@@ -24,6 +24,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { service_drafts } from '../runner/discussion_runner.mjs';
 import { member_drafts } from '../runner/free_runner.mjs';
 import { tts_settings } from '../runner/tts.mjs';
+import { install_runtime, set_account_clis, use_shared_programs } from '../runner/admin_panel.mjs';
+import { account_clis, copy_shared_cli, install_shared_runtime, read_os_users, shared_cli_state } from '../runner/os_users.mjs';
+import { cli_installations } from '../runner/adapters/index.mjs';
+import { apply_login, logout, start_login } from '../runner/cli_login.mjs';
 
 process.env.CODISCUSS_LANG = 'zh-CN';
 
@@ -106,6 +110,160 @@ function fixture() {
   const ops = { list_accounts: async () => [{ name: 'demo' }], shared_cli_state: () => ({}), service_overview: () => ({ running: true }), autostart_enabled: () => false };
   return { data, ops };
 }
+
+test('isolated program choices copy missing distributions, persist independently, and preserve identity and profile settings', () => {
+  const { data } = fixture();
+  const identity = { user: 'cd-demo', secret: 'encrypted-fixture' };
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: identity, other: { ...identity, clis: [] }, legacy: { ...identity } }));
+  const source = join(data, 'owner.exe'), target = join(data, 'copy.exe');
+  writeFileSync(source, 'program');
+  const sources = { fixture: { adapter: 'fixture', platform: 'Fixture', label: 'Fixture', source, target } };
+  const settings = join(instance_home(data, 'demo'), 'launch-settings.json');
+  writeFileSync(settings, JSON.stringify({ participants: { Fixture: { adapter: 'fixture', model: 'keep', executable: 'old' }, API: { adapter: 'api' } }, custom: true }));
+  const copies = [];
+  const install = (_python, options) => { copies.push(options.adapters); copy_shared_cli(sources.fixture); return { warnings: [] }; };
+  assert.deepEqual(set_account_clis(data, 'demo', ['fixture', 'fixture'], { sources, install }), { clis: ['fixture'], warnings: [] });
+  assert.deepEqual(copies, [['fixture']]);
+  assert.deepEqual(read_os_users(data).demo, { ...identity, clis: ['fixture'], clis_configured: true });
+  assert.deepEqual(account_clis(data, 'other', sources), []);
+  assert.deepEqual(account_clis(data, 'legacy', sources), [], 'new shared programs cannot silently enable another legacy account');
+  let saved = JSON.parse(readFileSync(settings, 'utf8'));
+  assert.equal(saved.custom, true);
+  assert.deepEqual(saved.participants.Fixture, { adapter: 'fixture', model: 'keep', executable: target });
+  assert.deepEqual(saved.participants.API, { adapter: 'api' });
+  set_account_clis(data, 'demo', [], { sources, install });
+  saved = JSON.parse(readFileSync(settings, 'utf8'));
+  assert.equal(saved.participants.Fixture.executable, '');
+  assert.deepEqual(account_clis(data, 'demo', sources), []);
+  use_shared_programs(data, 'demo', { sources });
+  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).participants.Fixture.executable, '', 'sync and restart cannot reenable disabled programs');
+  assert.equal(copies.length, 1);
+});
+
+test('isolated program choices refuse unknown, uninstalled and failed copies without changing the saved selection', async () => {
+  const { data, ops } = fixture();
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: { user: 'cd-demo', secret: 'fixture', clis: [] } }));
+  const source = join(data, 'missing.exe'), target = join(data, 'copy.exe');
+  const sources = { fixture: { adapter: 'fixture', platform: 'Fixture', label: 'Fixture', source, target } };
+  const install = () => { assert.fail('must validate before copying'); };
+  const selected = clis => set_account_clis(data, 'demo', clis, { sources, install });
+  assert.throws(() => selected('fixture'), /数组/);
+  assert.throws(() => selected(['unknown']), /未知/);
+  assert.throws(() => selected(['fixture']), /未安装/);
+  assert.throws(() => set_account_clis(data, 'other', [], { sources }), /尚未隔离/);
+  writeFileSync(source, 'program');
+  assert.throws(() => set_account_clis(data, 'demo', ['fixture'], { sources, install: () => ({ warnings: ['locked'] }) }), /复制失败/);
+  assert.deepEqual(read_os_users(data).demo.clis, []);
+  rmSync(source);
+  ops.set_account_clis = (_data, _name, clis) => selected(clis);
+  const { request } = await serve(data, ops);
+  assert.equal((await request('/api/accounts/demo/clis', { body: { clis: ['fixture'] } })).status, 401);
+  const cookie = (await request('/enter?key=owner-key')).headers.get('set-cookie').split(';')[0];
+  assert.equal((await request('/api/accounts/demo/clis', { cookie, body: { clis: ['fixture'] } })).status, 400);
+});
+
+test('admin account clis and runtime sync use the panel API for reads and writes', async () => {
+  const calls = [];
+  const run = args => admin_cli(args, { print() {}, client: async () => async (path, body) => { calls.push([path, body]); return {}; } });
+  await run(['account', 'clis', 'demo']);
+  await run(['account', 'clis', 'demo', '--set', 'claude,codex_cli']);
+  await run(['account', 'clis', 'demo', '--set', '']);
+  await run(['runtime', 'sync']);
+  assert.deepEqual(calls, [['accounts/demo/clis', undefined], ['accounts/demo/clis', { clis: ['claude', 'codex_cli'] }],
+    ['accounts/demo/clis', { clis: [] }], ['clis/install', {}]]);
+});
+
+test('failed CLI distribution copies never enable a partial program, and retry copies every file', () => {
+  const { data } = fixture();
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: { user: 'cd-demo', clis: [], clis_configured: false } }));
+  const source = join(data, 'source'), target = join(data, 'copy');
+  mkdirSync(source); mkdirSync(target);
+  writeFileSync(join(source, 'main.exe'), 'new'); writeFileSync(join(source, 'helper.exe'), 'helper');
+  writeFileSync(join(target, 'main.exe'), 'old-partial');
+  const sources = { fixture: { adapter: 'fixture', label: 'Fixture', platform: 'Fixture', source, target,
+    program: join(source, 'main.exe'), executable: join(target, 'main.exe'), folder: true, files: ['main.exe', 'helper.exe'] } };
+  let fail = true;
+  const install = (_python, options) => install_shared_runtime('', { ...options, run() {}, copy(from, to, config) {
+    if (fail && from.endsWith('helper.exe')) throw new Error('fixture helper copy failed');
+    cpSync(from, to, config);
+  } });
+  assert.throws(() => set_account_clis(data, 'demo', ['fixture'], { sources, install }), /helper copy failed/);
+  assert.equal(readFileSync(join(target, 'main.exe'), 'utf8'), 'old-partial');
+  assert.deepEqual(read_os_users(data).demo.clis, []);
+  assert.equal(read_os_users(data).demo.clis_configured, false);
+  assert.equal(existsSync(`${target}.codiscuss-copy.json`), false);
+  fail = false;
+  set_account_clis(data, 'demo', ['fixture'], { sources, install });
+  assert.equal(readFileSync(join(target, 'main.exe'), 'utf8'), 'new');
+  assert.equal(readFileSync(join(target, 'helper.exe'), 'utf8'), 'helper');
+  assert.equal(read_os_users(data).demo.clis_configured, true);
+});
+
+test('legacy Codex single-file copies survive account migration and default runtime sync', () => {
+  const { data } = fixture();
+  const home = join(data, 'owner'), shared = join(data, 'shared');
+  const sources = cli_installations(shared, { home, env: { APPDATA: join(home, 'npm-data'), PATH: '' } });
+  const legacy = join(shared, 'codex', 'codex.exe');
+  mkdirSync(dirname(legacy), { recursive: true }); writeFileSync(legacy, 'legacy');
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: { user: 'cd-demo' } }));
+  assert.equal(shared_cli_state(sources).programs.find(cli => cli.adapter === 'codex_cli').copied, true);
+  assert.deepEqual(account_clis(data, 'demo', sources), ['codex_cli']);
+  const settings = join(instance_home(data, 'demo'), 'launch-settings.json');
+  writeFileSync(settings, JSON.stringify({ participants: { Codex: { adapter: 'codex_cli', executable: legacy } } }));
+  let selected;
+  install_runtime(data, undefined, { sources, install: (_python, options) => { selected = options.adapters; return { warnings: [], missing: [] }; } });
+  assert.deepEqual(selected, ['codex_cli']);
+  assert.deepEqual(read_os_users(data).demo.clis, ['codex_cli']);
+  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).participants.Codex.executable, legacy);
+  mkdirSync(dirname(sources.codex.program), { recursive: true }); writeFileSync(sources.codex.program, 'new');
+  copy_shared_cli(sources.codex);
+  assert.equal(readFileSync(legacy, 'utf8'), 'new');
+  assert.equal(readFileSync(sources.codex.executable, 'utf8'), 'new');
+});
+
+test('an uninstalled source can be retained or removed but cannot be newly enabled from its shared copy', () => {
+  const { data } = fixture();
+  const target = join(data, 'copy.exe'), source = join(data, 'uninstalled.exe'); writeFileSync(target, 'copy');
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: { user: 'cd-demo', clis: ['fixture'], clis_configured: true } }));
+  const sources = { fixture: { adapter: 'fixture', platform: 'Fixture', label: 'Fixture', source, target } };
+  const install = () => assert.fail('an uninstalled source must never be copied');
+  assert.deepEqual(set_account_clis(data, 'demo', ['fixture'], { sources, install }).clis, ['fixture']);
+  assert.deepEqual(set_account_clis(data, 'demo', [], { sources, install }).clis, []);
+  assert.throws(() => set_account_clis(data, 'demo', ['fixture'], { sources, install }), /未安装/);
+});
+
+test('account add resumes an unfinished CLI selection but preserves a deliberately empty selection', async () => {
+  const account = { name: 'demo', os_user: 'cd-demo', protected: true, running: true, clis: [], clis_configured: false };
+  const calls = [];
+  let fail = true;
+  const run = () => admin_cli(['account', 'add', 'demo'], { print() {}, client: async () => async (path, body) => {
+    calls.push(path);
+    if (path === 'state') return { accounts: [account], clis: { app: true, python: true, programs: [{ adapter: 'claude', installed: true }] } };
+    if (path.endsWith('/clis')) { if (fail) throw new Error('copy failed'); account.clis_configured = true; account.clis = body.clis; }
+    return {};
+  } });
+  const previous_exit = process.exitCode;
+  const failed = await run();
+  process.exitCode = previous_exit;
+  assert.equal(failed.failed, 'copy failed');
+  fail = false;
+  await run();
+  assert.equal(calls.filter(path => path.endsWith('/clis')).length, 2);
+  account.clis = [];
+  await run();
+  assert.equal(calls.filter(path => path.endsWith('/clis')).length, 2);
+  assert.deepEqual(account.clis, []);
+});
+
+test('disabled CLI login writes are rejected before any account job starts', () => {
+  const { data } = fixture();
+  writeFileSync(join(data, 'os-users.json'), JSON.stringify({ demo: { user: 'cd-demo', clis: [] } }));
+  for (const cli of ['claude', 'codex', 'agy']) {
+    assert.throws(() => apply_login(data, 'demo', cli, { method: 'api_key', key: 'fixture' }), /未启用/);
+    assert.throws(() => logout(data, 'demo', cli), /未启用/);
+    assert.throws(() => start_login(data, 'demo', cli, 'subscription'), /未启用/);
+  }
+});
 
 test('opening a hosted shell uses the isolated identity and a visible persistent console without a tenant job', { skip: process.platform !== 'win32' }, () => {
   const { data } = fixture();

@@ -1,5 +1,5 @@
 /** Parts every software adapter shares: running programs, ending process trees, reading session logs and model catalogs. */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,16 @@ import { t } from '../i18n.mjs';
 
 // The room defines which website subcommands a task may run; adapters turn them into each software's permission rules.
 export { TASK_SUBCOMMANDS };
+
+/** Find a Windows program on PATH using the supplied environment. */
+export function program_on_path(name, env = process.env) {
+  return spawnSync('where.exe', [name], { encoding: 'utf8', windowsHide: true, env }).stdout?.split(/\r?\n/).find(Boolean)?.trim() || '';
+}
+
+/** Prefer the installer's standard location, then PATH; retain the expected path when absent. */
+export function installed_program(usual, name, env = process.env) {
+  return existsSync(usual) ? usual : program_on_path(name, env) || usual;
+}
 /** Only tasks carrying an external access context can run the remote project reader. */
 export function task_extra_commands(task) {
   const commands = task.extra_commands || [];

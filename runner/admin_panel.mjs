@@ -40,7 +40,8 @@ import { DIRECT_ACCOUNTS_FILE } from '../gateway/direct.mjs';
 import { hosted_cloud_base } from '../gateway/cloud_share.mjs';
 import { CLOUD_SHARE_BASE_HEADER } from '../backend/cloud_share_routes.mjs';
 import { apply_login, cancel_login, LOGIN_METHODS, login_progress, login_status, logout, start_login, submit_login } from './cli_login.mjs';
-import { clear_instance_flag, create_os_user, install_shared_runtime, restrict_other_drives, instance_flag_set, instance_key_file, instance_storage_token, place_instance_key, read_os_users, remove_os_user, run_as_user, shared_cli_state, shared_executables, shared_paths,
+import { cli_login_programs } from './adapters/index.mjs';
+import { account_clis, cli_sources, pin_legacy_account_clis, save_account_clis, shared_cli_copied, shared_cli_complete, clear_instance_flag, create_os_user, install_shared_runtime, restrict_other_drives, instance_flag_set, instance_key_file, instance_storage_token, place_instance_key, read_os_users, remove_os_user, run_as_user, shared_cli_state, shared_executables, shared_paths,
   start_instance_as_user } from './os_users.mjs';
 import { admin_storage_granted, create_object_storage_signer, grant_admin_storage } from './object_storage_signer.mjs';
 import { SKILLS, install_workflows, optional_skill_directory, optional_tree_hash, outdated_workflows, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
@@ -426,7 +427,7 @@ function instance_running(port) {
 async function list_accounts(data) {
   const users = read_os_users(data);
   return Promise.all(Object.entries(read_accounts(data)).map(async ([name, account]) => ({ name, port: account.port, home: account_home(data, name), project_data_root: account.project_data_root || '', disabled: Boolean(account.disabled), protected: account.protected === true,
-    os_user: users[name]?.user || '', running: await instance_running(account.port), keys: list_keys(instance_home(data, name)).length,
+    os_user: users[name]?.user || '', clis: account_clis(data, name), clis_configured: users[name]?.clis_configured !== false, running: await instance_running(account.port), keys: list_keys(instance_home(data, name)).length,
     // The AI environment is set up once account_env.mjs has run for its Windows user (it records skills in the service home).
     skills: Boolean(users[name]) && existsSync(join(instance_home(data, name), SKILL_RECORD)),
     external: Boolean(read_account_sites(data)[name]) })));
@@ -439,14 +440,40 @@ function write_settings(path, value) {
 }
 
 /** Point the account's command-line members and its website's Python at the shared copies every Windows user can run. */
-function use_shared_programs(data, name) {
+export function use_shared_programs(data, name, { sources = cli_sources(), clis = account_clis(data, name, sources) } = {}) {
   const service = instance_home(data, name), path = join(service, 'launch-settings.json');
   const settings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  const shared = shared_executables(), participants = { ...(settings.participants || {}) };
-  for (const [member, profile] of Object.entries(participants)) if (shared[profile?.adapter]) participants[member] = { ...profile, executable: shared[profile.adapter] };
+  const shared = shared_executables(sources), participants = { ...(settings.participants || {}) };
+  for (const [member, profile] of Object.entries(participants)) if (shared[profile?.adapter]) {
+    participants[member] = { ...profile, executable: clis.includes(profile.adapter) ? shared[profile.adapter] : '' };
+  }
+  for (const cli of Object.values(sources)) if (clis.includes(cli.adapter) && !Object.values(participants).some(profile => profile?.adapter === cli.adapter)) {
+    participants[cli.platform] = { adapter: cli.adapter, executable: shared[cli.adapter] };
+  }
   write_settings(path, { ...settings, participants });
   const local = join(service, 'local-settings.json'), python = shared_paths().python;
   if (existsSync(local) && existsSync(python)) write_settings(local, { ...JSON.parse(readFileSync(local, 'utf8')), python });
+}
+
+/** Enable only locally installed programs, copying missing shared distributions before changing the account. */
+export function set_account_clis(data, name, requested, { sources = cli_sources(), install = install_shared_runtime, point = use_shared_programs } = {}) {
+  if (!read_os_users(data)[name]) throw panel_error('托管账号尚未隔离：{value1}', { value1: name });
+  if (!Array.isArray(requested) || requested.some(id => typeof id !== 'string')) throw panel_error('软件清单必须是适配器编号数组');
+  const clis = [...new Set(requested)], programs = Object.values(sources);
+  const enabled = account_clis(data, name, sources);
+  for (const id of clis) {
+    const cli = programs.find(item => item.adapter === id);
+    if (!cli) throw panel_error('未知命令行软件：{adapter}', { adapter: id });
+    if (!existsSync(cli.program || cli.source) && !(enabled.includes(id) && shared_cli_copied(cli))) throw panel_error('本机未安装：{software}', { software: cli.label });
+  }
+  const missing = programs.filter(cli => clis.includes(cli.adapter) && existsSync(cli.program || cli.source) && !shared_cli_complete(cli));
+  pin_legacy_account_clis(data, sources);
+  const result = missing.length ? install('', { adapters: missing.map(cli => cli.adapter), clis: sources, runtime: false }) : { warnings: [] };
+  if (result.warnings?.length || result.missing?.length) throw panel_error('程序副本复制失败：{detail}', { detail: [...(result.warnings || []), ...(result.missing || [])].join('；') });
+  for (const cli of missing) if (!shared_cli_complete(cli)) throw panel_error('未能复制：{software}', { software: cli.label });
+  point(data, name, { sources, clis });
+  save_account_clis(data, name, clis);
+  return { clis, warnings: result.warnings };
 }
 
 /** The Python the owner's own website runs, which the shared copy is made from. */
@@ -455,9 +482,12 @@ function owner_python(data) {
 }
 
 /** Copy the shared programs, then point every account with its own Windows user at them. */
-function install_runtime(data) {
-  const result = install_shared_runtime(owner_python(data));
-  for (const name of Object.keys(read_os_users(data))) if (read_accounts(data)[name]) use_shared_programs(data, name);
+export function install_runtime(data, adapters, { sources = cli_sources(), install = install_shared_runtime } = {}) {
+  const selected = adapters ?? Object.values(sources).filter(shared_cli_copied).map(cli => cli.adapter);
+  if (!Array.isArray(selected) || selected.some(id => !Object.values(sources).some(cli => cli.adapter === id))) throw panel_error('软件清单必须是适配器编号数组');
+  pin_legacy_account_clis(data, sources);
+  const result = install(owner_python(data), { adapters: selected, clis: sources });
+  for (const name of Object.keys(read_os_users(data))) if (read_accounts(data)[name]) use_shared_programs(data, name, { sources });
   return result;
 }
 
@@ -1022,7 +1052,7 @@ function wanted_port(data, name, flag_set) {
 export function create_panel({ data, key, port, ops = {}, sessions = new Set() }) {
   const op = { list_accounts, add_account, reset_password, set_account_disabled, remove_account, run_instance, create_os_user, remove_os_user, restrict_other_drives, open_account_shell,
     login_status, apply_login, logout, start_login, login_progress, submit_login, cancel_login, install_runtime, prepare_account, account_env, account_skills, account_workflows, owner_env, owner_skills, shared_cli_state,
-    save_api_key, list_keys, remove_key, use_shared_programs, service_overview, run_owner_service, latest_version, published_versions, check_package, begin_update,
+    save_api_key, list_keys, remove_key, use_shared_programs, set_account_clis, service_overview, run_owner_service, latest_version, published_versions, check_package, begin_update,
     set_account_external, reconcile_external, autostart_enabled, set_autostart, entry_overview, start_entry, stop_entry, stop_tunnel, keep_tunnel, start_tunnel_setup, set_entry_way, set_relay_url, connect_site, make_access_code, join_relay, protect_account, start_verified, hand_over: () => {}, ...ops };
   const windows = process.platform === 'win32';
   const run_service = async command => {
@@ -1118,7 +1148,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       const restarts = hosting ? recovery.status() : {};
       return { libreoffice: soffice_status(), hosting, hosting_available: windows, version: VERSION, service, online_site: bound?.site || '', relay_region: bound?.region ?? 'apac', platform: process.platform,
         relay_health: read_relay_health(data, bound, service.running && service.pid),
-        launcher: windows && existsSync(launcher_path(data)), autostart: windows && op.autostart_enabled(), login_methods: LOGIN_METHODS, providers: API_PROVIDERS,
+        launcher: windows && existsSync(launcher_path(data)), autostart: windows && op.autostart_enabled(), login_methods: LOGIN_METHODS, login_programs: cli_login_programs(), providers: API_PROVIDERS,
         ...(hosting ? { accounts: (await op.list_accounts(data)).map(item => ({ ...item, last_restart: restarts[item.name] })), clis: op.shared_cli_state(), entry: await op.entry_overview(data, { reach: false }) }
           : { accounts: [], clis: {}, entry: null }) };
     }
@@ -1216,7 +1246,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // Hosting: only once the owner turned it on in setup.
     if (!hosting) throw panel_error('托管管理未打开');
     if (changing_hosting && method === 'POST') throw Object.assign(panel_error('托管服务正在切换，请稍后再试'), { status: 409 });
-    if (method === 'POST' && section === 'clis' && name === 'install') return op.install_runtime(data);
+    if (method === 'POST' && section === 'clis' && name === 'install') return op.install_runtime(data, body.adapters);
     // Hosted accounts' Windows users kept off every drive but the system drive; what they run must already lie there.
     if (method === 'POST' && section === 'drives' && name === 'restrict') {
       const accounts = read_accounts(data);
@@ -1268,6 +1298,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       return op.open_account_shell(data, name, { locale });
     }
     account();
+    if (action === 'clis' && method === 'GET') return { clis: account_clis(data, name) };
+    if (action === 'clis' && method === 'POST') return op.set_account_clis(data, name, body.clis);
     if (method === 'POST' && action === 'migrate-data') return recovery.manage(name, action,
       () => migrate_account_data(data, name, body.project_data_root, { stop: op.run_instance }));
     if (method === 'POST' && read_accounts(data)[name].project_migration && action !== 'stop') throw new Error('请先完成数据迁移 / Finish the pending data migration first');

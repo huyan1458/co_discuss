@@ -1,4 +1,11 @@
 {
+  "该账号未启用此命令行软件": "This command-line program is not enabled for this account",
+  "程序副本复制失败：{detail}": "Failed to copy the program: {detail}",
+  "软件清单必须是适配器编号数组": "The program list must be an array of adapter IDs",
+  "未知命令行软件：{adapter}": "Unknown command-line program: {adapter}",
+  "本机未安装：{software}": "Not installed on this computer: {software}",
+  "未能复制：{software}": "Could not copy: {software}",
+  "此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件": "Panel sign-in is not supported for this program. Set up an API key or configuration file in the account's own environment.",
   "私信窗口尚未配置，群上报未发送": "Direct messages is not configured. The group report was not sent",
   "群上报不能实时插话或要求向群发言": "A group report cannot interject or request a public group message",
   "处理群上报时只能回报原群或向房主提问": "While handling a group report, you may only reply to its source group or ask the owner a question",

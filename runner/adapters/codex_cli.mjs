@@ -5,11 +5,12 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
 import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, launch_directory, log_entries, model_entry, json_line, not_sent,
@@ -708,7 +709,56 @@ export function codex_quota(profile, { env = process.env, spawn_process = spawn 
 }
 
 /** Codex CLI's behaviour; its static facts are in profiles.mjs. */
+
+const CODEX_PACKAGE_FILE = 'codex-package.json';
+const CODEX_PLATFORM = process.arch === 'arm64' ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc'] : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
+
+/**
+ * Codex's native program as installed. npm puts it in a platform package with the tools it runs beside it (the whole
+ * folder is what the shared copy takes): nested under @openai/codex, or beside it with newer npm, in the npm folder the
+ * codex command is in (any prefix) or the default one. The standalone installer's release folder is taken whole too, found
+ * through the links it puts on PATH; any other codex.exe on PATH is taken alone (`single`). Returns { folder, program,
+ * single }; when Codex is not installed, the default npm place, so a message names where it was looked for.
+ */
+function codex_source(app_data, env, home) {
+  const [platform, triple] = CODEX_PLATFORM;
+  const command = program_on_path('codex.cmd', env);
+  const npm_folders = [...new Set([command ? dirname(command) : '', join(app_data, 'npm')].filter(Boolean))];
+  const folders = npm_folders.flatMap(npm => [join(npm, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', platform, 'vendor', triple),
+    join(npm, 'node_modules', '@openai', platform, 'vendor', triple)]);
+  const folder = folders.find(item => existsSync(join(item, 'bin', 'codex.exe')));
+  if (folder) return { folder, program: join(folder, 'bin', 'codex.exe'), single: false };
+  // An SSH session's PATH can lack the installer's folder, so its usual place is looked at as well.
+  const usual = join(home, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex.exe');
+  const standalone = program_on_path('codex.exe', env) || (existsSync(usual) ? usual : '');
+  if (standalone) {
+    const release = dirname(dirname(realpathSync(standalone)));
+    if (existsSync(join(release, CODEX_PACKAGE_FILE))) return { folder: release, program: join(release, 'bin', 'codex.exe'), single: false };
+    return { folder: dirname(standalone), program: standalone, single: true };
+  }
+  return { folder: folders.at(-2), program: join(folders.at(-2), 'bin', 'codex.exe'), single: false };
+}
+
+
+/** Locate the whole native distribution, including helper programs. */
+function installation(home, env, shared) {
+  const source = codex_source(env.APPDATA || join(home, 'AppData', 'Roaming'), env, home);
+  return source.single
+    ? { source: source.program, target: join(shared, 'codex', 'codex.exe') }
+    : { source: source.folder, program: source.program, target: join(shared, 'codex'), folder: true,
+      executable: join(shared, 'codex', 'bin', 'codex.exe'), legacy_bin: 'bin', legacy_executable: 'codex.exe',
+      legacy_executables: [join(shared, 'codex', 'codex.exe')] };
+}
+
 export const codex_cli = {
+  installation,
+  login: { key: 'codex', methods: [
+    { key: 'chatgpt', label: 'ChatGPT 账号登录', interactive: true, args: ['login'] },
+    { key: 'device', label: 'ChatGPT 设备码登录', interactive: true, args: ['login', '--device-auth'] },
+    { key: 'api_key', label: 'OpenAI API 密钥', fields: ['key'] },
+    { key: 'third_party', label: '第三方 API（Responses 兼容）', fields: ['base_url', 'key', 'model'] },
+    { key: 'access_token', label: 'Enterprise 访问令牌', fields: ['key'] },
+  ] },
   quota: codex_quota,
   readonly_artifact_directories,
   recover_turn, failure_class,

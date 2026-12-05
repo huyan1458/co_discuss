@@ -112,6 +112,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage attachments clear-batch --file FILE --confirm  按 JSON 中的 rooms、room_id 和 ids 批量清理附件原件') + '\n'
   + t('  account add <名> --project-data-root <目录>   将新账号的项目、工作区和成员草稿放在指定目录') + '\n'
   + t('  account migrate-data <名> --project-data-root <目录>   停止实例并迁移项目数据') + '\n'
+  + t('  account clis NAME [--set a,b]   查看或设置隔离账号启用的命令行软件') + '\n'
   + t('  account migration-backups <名>   查看各迁移备份的位置与字节数') + '\n'
   + t('  account release-backup <名> <迁移编号> <目录类别> --confirm   停止实例并释放指定备份') + '\n'
   + t('  skill install <目标> --group <组名>  安装该组官方随包技能') + '\n'
@@ -170,6 +171,10 @@ async function add_account(call, name, { isolate, start, project_data_root }) {
     if (isolate) {
       const state = await call('state');
       if (!state.clis?.app || !state.clis?.python) { await call('clis/install', {}); steps.push(t('已安装隔离账号的程序副本')); }
+      const current = state.accounts?.find(item => item.name === name);
+      if ((!existing?.os_user || current?.clis_configured === false) && Array.isArray(state.clis?.programs)) {
+        await call(`accounts/${name}/clis`, { clis: state.clis.programs.filter(program => program.installed).map(program => program.adapter) });
+      }
     }
     await call(`accounts/${name}/env/init`, {});
     steps.push(isolate ? t('已初始化 AI 环境') : t('已安装随包工作流'));
@@ -189,6 +194,8 @@ async function account_command(call, [action, name, id, kind], values) {
   if (action === 'list') return (await call('state')).accounts;
   need(name, t('account {value1} <名>', { value1: action }));
   if (action === 'add') return add_account(call, name, { isolate: !values['no-isolate'], start: !values['no-start'], project_data_root: values['project-data-root'] });
+  if (action === 'clis') return call(`accounts/${encodeURIComponent(name)}/clis`, values.set === undefined ? undefined
+    : { clis: values.set.flatMap(value => value.split(',')).map(value => value.trim()).filter(Boolean) });
   if (action === 'migrate-data') return call(`accounts/${name}/migrate-data`, { project_data_root: need(values['project-data-root'], '--project-data-root') });
   if (action === 'migration-backups') return call(`accounts/${name}/migration-backups`);
   if (action === 'release-backup') return call(`accounts/${name}/release-backup`, { id, kind, confirm: values.confirm === true });

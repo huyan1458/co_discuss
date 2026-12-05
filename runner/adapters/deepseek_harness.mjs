@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 
 import { t } from '../i18n.mjs';
 import { cli_delivery } from './cli.mjs';
+import { program_on_path } from './common.mjs';
 
 const SESSION_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const AUTH_ERRORS = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH']);
@@ -101,4 +102,18 @@ function deliver(config, binding, task, spawn_process) {
   }, spawn_process);
 }
 
-export const deepseek_harness = { id: 'deepseek_harness', deliver, invocation, lifecycle, events, failure_class };
+/** Copy the installed npm package with its private dependency tree and create a relocatable launcher. */
+function installation(home, env, shared) {
+  const command = program_on_path('dsh.cmd', env);
+  const npm = command ? dirname(command) : join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm');
+  const source = join(npm, 'node_modules', '@deepseek-ai', 'dsh');
+  const target = join(shared, 'dsh', 'node_modules', '@deepseek-ai', 'dsh');
+  const executable = join(shared, 'dsh', 'dsh.cmd');
+  const entry = join(target, 'lib', 'bin.js');
+  return { source, target, program: join(source, 'lib', 'bin.js'), folder: true, executable, copied_program: entry,
+    launcher: { path: executable, text: `@"${process.execPath}" "%~dp0node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n` } };
+}
+
+export const deepseek_harness = {
+  installation,
+  login: { key: 'deepseek_harness', methods: [] }, id: 'deepseek_harness', deliver, invocation, lifecycle, events, failure_class };

@@ -1,9 +1,10 @@
 /** Grok Build 2.x. Run one native headless turn in a process with its own daemon. */
+import { installed_program } from './common.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { t } from '../i18n.mjs';
@@ -281,7 +282,19 @@ function quota(profile, options = {}) {
   }, { ...options, spawn: options.spawn_process || options.spawn });
 }
 
+
+/** Locate the installed runtime and declare its shared copy. */
+function installation(home, env, shared) {
+  const program = installed_program(join(home, '.grok', 'bin', 'grok.exe'), 'grok.exe', env);
+  // PATH may point at a general-purpose tools folder. Copy only the known distribution members.
+  const files = ['grok.exe', 'agent.exe', 'agent-host.exe', 'agent-host.version', 'grove.exe', 'grove-fsmonitor.exe', 'grove-credential.exe'];
+  return { source: dirname(program), program, target: join(shared, 'grok'), executable: join(shared, 'grok', 'grok.exe'), folder: true,
+    files: files.filter(name => name === 'grok.exe' || existsSync(join(dirname(program), name))) };
+}
+
 export const grok_cli = {
+  installation,
+  login: { key: 'grok_cli', methods: [] },
   id: 'grok_cli', deliver, invocation, lifecycle, events, recover_turn, recovery_log: true, models: { list: models },
   session: { exists: session_exists, branch, settings: session_settings, usage: session_usage,
     list: list_sessions, preview: preview_session, compact: compact_session },

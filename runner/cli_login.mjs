@@ -16,9 +16,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { cli_sources, read_os_users, read_output, run_as_user, run_powershell } from './os_users.mjs';
+import { cli_login_methods, cli_login_programs } from './adapters/index.mjs';
+import { t } from './i18n.mjs';
+import { account_clis, cli_sources, shared_cli_executable, read_os_users, read_output, run_as_user, run_powershell } from './os_users.mjs';
 
-const AGENT = join(dirname(fileURLToPath(import.meta.url)), 'cli_login_agent.mjs');
+const AGENT = join(dirname(fileURLToPath(import.meta.url)), 'adapters', 'cli_login_agent.mjs');
 const POWERSHELL = 'powershell.exe';
 const AGENT_TIMEOUT_MS = 90_000;
 const LOGIN_TIMEOUT_S = 900;
@@ -30,35 +32,21 @@ const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1
  * `interactive` ones run the program's own login. Claude's setup token comes first (user's choice, 2026-11-12): it
  * lasts a year and avoids the subscription sign-in's refresh problems on Windows.
  */
-export const LOGIN_METHODS = {
-  claude: [
-    { key: 'setup_token', label: 'Setup Token（推荐）', fields: ['token'] },
-    { key: 'subscription', label: 'Claude 账号登录', interactive: true, args: ['auth', 'login'] },
-    { key: 'console', label: 'Anthropic Console 账号登录', interactive: true, args: ['auth', 'login', '--console'] },
-    { key: 'api_key', label: '官方 API 密钥', fields: ['key'] },
-    { key: 'third_party', label: '第三方 API（Anthropic 兼容）', fields: ['base_url', 'token', 'model', 'small_model'] },
-    { key: 'env', label: '高级：环境变量', fields: ['env'] },
-  ],
-  codex: [
-    { key: 'chatgpt', label: 'ChatGPT 账号登录', interactive: true, args: ['login'] },
-    { key: 'device', label: 'ChatGPT 设备码登录', interactive: true, args: ['login', '--device-auth'] },
-    { key: 'api_key', label: 'OpenAI API 密钥', fields: ['key'] },
-    { key: 'third_party', label: '第三方 API（Responses 兼容）', fields: ['base_url', 'key', 'model'] },
-    { key: 'access_token', label: 'Enterprise 访问令牌', fields: ['key'] },
-  ],
-  agy: [
-    { key: 'google', label: 'Google 账号登录', interactive: true, pty: true },
-  ],
-};
+export const LOGIN_METHODS = cli_login_methods();
 
 /** The programs a target runs: the owner's own copies, or the shared copies a hosted account's user runs. */
-function executables(target) {
-  return Object.fromEntries(Object.entries(cli_sources()).map(([key, cli]) => [key, target ? cli.executable || cli.target
+function executables(data, target) {
+  const enabled = target ? account_clis(data, target) : null;
+  return Object.fromEntries(Object.entries(cli_sources()).map(([key, cli]) => [key, enabled && !enabled.includes(cli.adapter) ? '' : target ? shared_cli_executable(cli)
     : cli.program || cli.source]));
 }
 
-function check_target(data, target) {
+function check_target(data, target, cli) {
   if (target && !read_os_users(data)[target]) throw new Error(`账号 ${target} 还没有 Windows 用户，它的 AI 用的是你自己的登录`);
+  if (target && cli) {
+    const program = cli_login_programs().find(item => item.key === cli);
+    if (!program || !account_clis(data, target).includes(program.adapter)) throw new Error(t('该账号未启用此命令行软件'));
+  }
 }
 
 // ---- Running as the target ----
@@ -73,7 +61,7 @@ function owner_folder(files) {
 
 /** Run the agent once as the target and return its JSON answer. */
 function agent(data, target, action, request) {
-  const files = { 'request.json': JSON.stringify({ ...request, executables: executables(target) }) };
+  const files = { 'request.json': JSON.stringify({ ...request, executables: executables(data, target) }) };
   let text;
   if (target) {
     files['agent.mjs'] = readFileSync(AGENT, 'utf8');
@@ -95,12 +83,19 @@ const quote = text => `'${String(text).replaceAll("'", "''")}'`;
 /** Which programs are signed in for a target, and how: { claude, codex, agy } of { installed, signed_in, method, detail }. */
 export function login_status(data, target) {
   check_target(data, target);
-  return agent(data, target, 'status', {});
+  const result = agent(data, target, 'status', {});
+  const programs = executables(data, target);
+  for (const [key, methods] of Object.entries(LOGIN_METHODS)) if (!methods.length) result[key] = {
+    installed: existsSync(programs[key]), signed_in: false, supported: false,
+    detail: t('此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件') };
+  if (!target) return result;
+  const enabled = account_clis(data, target);
+  return Object.fromEntries(cli_login_programs().filter(program => enabled.includes(program.adapter)).map(program => [program.key, result[program.key]]));
 }
 
 /** Sign a program in with values a person filled in (a token, a key, an address). */
 export function apply_login(data, target, cli, values) {
-  check_target(data, target);
+  check_target(data, target, cli);
   const method = LOGIN_METHODS[cli]?.find(item => item.key === values.method);
   if (!method || method.interactive) throw new Error('这种方式需要在登录窗口里完成');
   return agent(data, target, 'apply', { ...values, cli });
@@ -108,8 +103,8 @@ export function apply_login(data, target, cli, values) {
 
 /** Sign a program out, clearing what this panel wrote for it. */
 export function logout(data, target, cli) {
-  check_target(data, target);
-  if (!LOGIN_METHODS[cli]) throw new Error(`未知程序：${cli}`);
+  check_target(data, target, cli);
+  if (!LOGIN_METHODS[cli]?.length) throw new Error(t('此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件'));
   return agent(data, target, 'logout', { cli });
 }
 
@@ -122,17 +117,17 @@ const jobs = new Map();
  * gives it the code or address a person copied, cancel() stops it.
  */
 export function start_login(data, target, cli, method_key) {
-  check_target(data, target);
+  check_target(data, target, cli);
   const method = LOGIN_METHODS[cli]?.find(item => item.key === method_key && item.interactive);
   if (!method) throw new Error('这种方式不需要登录窗口');
-  const job = method.pty ? start_console(data, target, executables(target)[cli]) : start_agent_login(data, target, cli, method.args);
+  const job = method.pty ? start_console(data, target, executables(data, target)[cli]) : start_agent_login(data, target, cli, method.args);
   const id = randomUUID();
   jobs.set(id, { ...job, cli, method: method_key, target, started: Date.now(), typed_menu: false });
   return { id };
 }
 
 function start_agent_login(data, target, cli, args) {
-  const files = { 'request.json': JSON.stringify({ cli, args, executables: executables(target) }) };
+  const files = { 'request.json': JSON.stringify({ cli, args, executables: executables(data, target) }) };
   if (target) {
     files['agent.mjs'] = readFileSync(AGENT, 'utf8');
     return run_as_user(data, target, `& ${quote(process.execPath)} (Join-Path $Job 'agent.mjs') login $Job`, { files, wait: false });

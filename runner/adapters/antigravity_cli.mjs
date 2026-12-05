@@ -3,6 +3,7 @@
  * and a per-member `--settings` file so permissions apply without adding blank projects to the shared App sidebar.
  * Sessions are conversation databases, branched by copying them (not an official interface; tested on agy 1.4.9).
  */
+import { installed_program } from './common.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -1129,7 +1130,18 @@ function local_time(date) {
 }
 
 /** agy's behaviour; its static facts are in profiles.mjs. */
+
+/** Locate the installed runtime and declare its shared copy. */
+function installation(home, env, shared) {
+  const program = installed_program(join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'), 'agy.exe', env);
+  return { source: program, target: join(shared, 'agy.exe') };
+}
+
 export const antigravity_cli = {
+  installation,
+  login: { key: 'agy', methods: [
+    { key: 'google', label: 'Google 账号登录', interactive: true, pty: true },
+  ] },
   id: 'antigravity_cli', catalog_source: 'antigravity-cli',
   workspace_metadata: { files: ['GEMINI.md'], directories: ['.agents', '.agent', '.gemini'] },
   // A deleted room's session records and any legacy private agy projects are removed with it.

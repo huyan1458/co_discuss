@@ -3,6 +3,7 @@
  * member whose window is open, a task or private chat line posted into that window. Sessions are branched by Claude's own
  * --fork-session.
  */
+import { installed_program } from './common.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -1715,7 +1716,23 @@ async function quota(profile, { env = process.env, run = execFile } = {}) {
   });
 }
 
+
+/** Locate the installed runtime and declare its shared copy. */
+function installation(home, env, shared) {
+  const program = installed_program(join(home, '.local', 'bin', 'claude.exe'), 'claude.exe', env);
+  return { source: program, target: join(shared, 'claude.exe') };
+}
+
 export const claude = {
+  installation,
+  login: { key: 'claude', methods: [
+    { key: 'setup_token', label: 'Setup Token（推荐）', fields: ['token'] },
+    { key: 'subscription', label: 'Claude 账号登录', interactive: true, args: ['auth', 'login'] },
+    { key: 'console', label: 'Anthropic Console 账号登录', interactive: true, args: ['auth', 'login', '--console'] },
+    { key: 'api_key', label: '官方 API 密钥', fields: ['key'] },
+    { key: 'third_party', label: '第三方 API（Anthropic 兼容）', fields: ['base_url', 'token', 'model', 'small_model'] },
+    { key: 'env', label: '高级：环境变量', fields: ['env'] },
+  ] },
   quota,
   quota_identity: (_profile, { env = process.env } = {}) => env.CLAUDE_CONFIG_DIR || '',
   recover_turn,

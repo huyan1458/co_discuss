@@ -11,6 +11,7 @@ import { call, entry_address } from "./api.js";
 import AccountEnv from "./AccountEnv.vue";
 import AccountKeys from "./AccountKeys.vue";
 import AccountWorkflows from "./AccountWorkflows.vue";
+import CliPicker from "./CliPicker.vue";
 import LoginCard from "./LoginCard.vue";
 import { locale, t } from '../i18n.js';
 
@@ -36,6 +37,38 @@ function ask_release(row) {
   confirming.value = { action: "release-backup", row, title: t('释放迁移备份'), label: t('确认释放'),
     text: () => t('将停止实例，校验后删除备份 {path}（{bytes} 字节）。', { path: row.path, bytes: row.bytes }) };
 }
+// The programs this account may run. The draft follows the saved list until the owner ticks something, and is kept
+// while a save is on its way so a later refresh cannot undo the new choice.
+const clis_draft = ref(null), clis_saving = ref(false), copies_syncing = ref(false);
+const saved_clis = computed(() => account.value?.clis || []);
+const picked_clis = computed({ get: () => clis_draft.value ?? saved_clis.value, set: (value) => { clis_draft.value = value; } });
+const clis_changed = computed(() => picked_clis.value.join() !== saved_clis.value.join());
+const copies_outdated = computed(() => (state.value.clis?.programs || []).some((program) => program.copied && program.outdated));
+watch(() => props.name, () => { clis_draft.value = null; });
+async function save_clis() {
+  const name = props.name, clis = picked_clis.value;
+  clis_saving.value = true;
+  try {
+    const result = await call(`accounts/${name}/clis`, { clis });
+    for (const warning of result?.warnings || []) notify("warning", warning);
+    notify("info", t('已更新 {value1} 可用的命令行程序', { value1: name }));
+    await reload();
+    if (props.name === name) clis_draft.value = null;
+  } catch (failure) { notify("error", failure.message); }
+  finally { clis_saving.value = false; }
+}
+/** Bring every program already in the shared copy up to this computer's version. */
+async function sync_copies() {
+  copies_syncing.value = true;
+  try {
+    const result = await call("clis/install", {});
+    for (const warning of result?.warnings || []) notify("warning", warning);
+    notify("info", t('程序副本已同步'));
+    await reload();
+  } catch (failure) { notify("error", failure.message); }
+  finally { copies_syncing.value = false; }
+}
+
 // Both are needed before the account is given to someone else; until then the page opens with what is left to do.
 const secure = computed(() => Boolean(account.value?.os_user && account.value?.protected));
 
@@ -178,6 +211,17 @@ async function open_shell() {
       </div>
 
       <template v-if="account.os_user">
+        <article class="panel-card is-tall">
+          <div class="detail-clis-head"><span>{{ t('命令行程序') }} <small>{{ t('所有隔离账号共用一份副本，这里选择该账号可用哪些') }}</small></span></div>
+          <CliPicker v-model="picked_clis" :retained="saved_clis" :disabled="clis_saving" />
+          <div class="detail-clis-actions">
+            <button type="button" class="panel-button is-outline is-small" :disabled="copies_syncing || !copies_outdated"
+              :title="copies_outdated ? t('把副本更新到本机的版本，所有隔离账号一并生效') : t('副本已是最新')" @click="sync_copies">
+              <UIcon :name="copies_syncing ? 'i-lucide-loader' : 'i-lucide-refresh-cw'" :class="{ 'animate-spin': copies_syncing }" />{{ t('更新副本') }}</button>
+            <button type="button" class="panel-button is-primary is-small" :disabled="clis_saving || !clis_changed" @click="save_clis">
+              <UIcon v-if="clis_saving" name="i-lucide-loader" class="animate-spin" />{{ t('保存') }}</button>
+          </div>
+        </article>
         <article class="panel-card is-tall"><LoginCard :target="account.name" :who="t('托管账号 {value1}', { value1: account.name })" /></article>
         <article class="panel-card is-tall"><AccountEnv :account="account.name" /></article>
       </template>
@@ -258,5 +302,8 @@ async function open_shell() {
 .detail-name { color: var(--panel-text); font-weight: 600; }
 .detail-warn { color: var(--panel-amber); }
 .detail-op { min-height: 64px; }
+.detail-clis-head { margin-bottom: 6px; color: var(--panel-muted); font-size: 13px; font-weight: 500; }
+.detail-clis-head small { margin-left: 6px; color: var(--panel-faint); font-weight: 400; }
+.detail-clis-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .detail-login { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 </style>

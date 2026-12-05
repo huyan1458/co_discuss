@@ -93,6 +93,27 @@ const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 /** The descriptor of a configured adapter, or null for a value this version does not support. */
 export function adapter_of(id) { return ADAPTERS[id] || null; }
 
+/** Installed CLI distributions and their declared copy layout; no software-specific logic escapes this module. */
+export function cli_installations(shared, { home = homedir(), env = process.env } = {}) {
+  return Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.installation).map(adapter =>
+    [adapter.login.key, { adapter: adapter.id, label: adapter.label, platform: adapter.platform,
+      ...adapter.installation(home, env, shared) }]));
+}
+
+/** Panel sign-in methods; an empty list explicitly means no supported panel login. */
+export function cli_login_methods() {
+  return Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.installation).map(adapter =>
+    [adapter.login.key, adapter.login.methods]));
+}
+
+/** Login catalog for the panel, including programs with no supported interactive flow. */
+export function cli_login_programs() {
+  return Object.values(ADAPTERS).filter(adapter => adapter.installation).map(adapter => ({
+    key: adapter.login.key, adapter: adapter.id, label: adapter.label, platform: adapter.platform,
+    supported: adapter.login.methods.length > 0,
+  }));
+}
+
 /** Check the configured file against the adapter's supported Windows entry points. */
 export function valid_software_executable(id, path) {
   if (!path || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;

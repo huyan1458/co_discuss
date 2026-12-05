@@ -7,6 +7,7 @@
  * `interrupt` control request) and is answered next in the same process, as Codex's steer cuts its current response.
  * Not covered: an open WorkBuddy desktop window, the account's quota (the CLI only reports the credits each turn used).
  */
+import { installed_program } from './common.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -379,7 +380,16 @@ function defaults(_profile, { env = process.env, home = homedir() } = {}) {
   } catch { return { model: '', effort: '' }; }
 }
 
+
+/** Locate the installed runtime and declare its shared copy. */
+function installation(home, env, shared) {
+  const program = installed_program(join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'codebuddy', 'bin', 'codebuddy.exe'), 'codebuddy.exe', env);
+  return { source: program, target: join(shared, 'codebuddy.exe') };
+}
+
 export const codebuddy = {
+  installation,
+  login: { key: 'codebuddy', methods: [] },
   id: 'codebuddy', deliver, invocation, lifecycle, failure_class, recover_turn, recovery_log: true,
   workspace_metadata: { files: ['CODEBUDDY.md', 'CODEBUDDY.local.md'], directories: ['.codebuddy'] },
   events: claude.events,

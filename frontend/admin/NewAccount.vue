@@ -11,15 +11,21 @@ let pending_wizard = null;
  */
 import { computed, inject, ref, watch } from "vue";
 import { call, entry_address } from "./api.js";
+import CliPicker from "./CliPicker.vue";
 import { t } from '../i18n.js';
 
 const emit = defineEmits(["cancel", "done"]);
 const { state, reload, notify } = inject("panel");
 const wizard = pending_wizard || {
   name: ref(""), isolate: ref(state.value.platform === "win32"), start: ref(true),
-  steps: ref([]), running: ref(false), password: ref(""), project_data_root: ref(""),
+  steps: ref([]), running: ref(false), password: ref(""), project_data_root: ref(""), clis: ref(null),
 };
-const { name, isolate, start, steps, running, password, project_data_root } = wizard;
+const { name, isolate, start, steps, running, password, project_data_root, clis } = wizard;
+// Until the owner changes the ticks, every program installed on this computer is picked.
+const picked_clis = computed({
+  get: () => clis.value ?? (state.value.clis?.programs || []).filter((program) => program.installed).map((program) => program.adapter),
+  set: (value) => { clis.value = value; },
+});
 const valid = computed(() => /^[a-z0-9][a-z0-9_-]{1,16}$/.test(name.value.trim()));
 // Uppercase is unambiguous, so fold it as the user types instead of rejecting it.
 watch(name, (value) => { const lower = value.toLowerCase(); if (lower !== value) name.value = lower; });
@@ -38,6 +44,7 @@ function plan() {
     list.push({ key: "os-user", label: t('创建独立的 Windows 用户'), note: t('电脑会弹出一次管理员确认，请点“是”') });
     // The shared programs are copied once; later accounts reuse them.
     if (!state.value.clis?.app || !state.value.clis?.python) list.push({ key: "runtime", label: t('安装隔离账号的程序副本（命令行程序、共议、Python）') });
+    list.push({ key: "clis", label: t('启用所选的命令行程序（{value1} 个）', { value1: picked_clis.value.length }) });
   }
   list.push({ key: "env/init", label: isolate.value ? t('初始化 AI 环境（共议内置技能、系统提示词、随包工作流）') : t('安装随包工作流') });
   if (state.value.platform === "win32") list.push({ key: "protect", label: t('开启入口保护（只接受经入口和它自己的 AI 的访问）') });
@@ -48,6 +55,11 @@ function plan() {
 async function run_step(step, account) {
   if (step.key === "account") { const result = await call("accounts", { name: account, project_data_root: project_data_root.value.trim() }); password.value = result.password; return; }
   if (step.key === "runtime") { const result = await call("clis/install", {}); if (result.warnings?.length) throw new Error(result.warnings.join("；")); return; }
+  if (step.key === "clis") {
+    const result = await call(`accounts/${account}/clis`, { clis: picked_clis.value });
+    if (result?.warnings?.length) throw new Error(result.warnings.join("；"));
+    return;
+  }
   await call(`accounts/${account}/${step.key}`, {});
 }
 
@@ -56,6 +68,8 @@ async function go() {
   if (running.value || finished.value) return;
   if (!steps.value.length) {
     pending_wizard = wizard;
+    // Fix the picked programs now, so a refresh during the run cannot change what the retried step sends.
+    clis.value = picked_clis.value;
     steps.value = plan();
   }
   running.value = true;
@@ -99,6 +113,10 @@ const ICONS = { pending: "i-lucide-circle", running: "i-lucide-loader", done: "i
       </label>
       <label v-if="state.platform === 'win32'" class="new-check"><input v-model="isolate" type="checkbox" />
         <span><strong>{{ t('隔离（推荐）') }}</strong><small>{{ t('给它建一个独立的 Windows 用户：它的 AI 读不到你的个人文件，命令行登录和技能也和你分开。') }}</small></span></label>
+      <div v-if="state.platform === 'win32' && isolate" class="new-clis">
+        <small>{{ t('该账号可用的命令行程序，只能从本机已安装的软件中选择，之后可在账号页修改。') }}</small>
+        <CliPicker v-model="picked_clis" />
+      </div>
       <label class="new-check"><input v-model="start" type="checkbox" />
         <span><strong>{{ t('建好后启动它的网站') }}</strong><small>{{ t('之后也可以在账号页启动或停止。') }}</small></span></label>
     </form>
@@ -141,6 +159,8 @@ const ICONS = { pending: "i-lucide-circle", running: "i-lucide-loader", done: "i
 .new-check input { width: 16px; height: 16px; margin-top: 3px; accent-color: var(--panel-blue); }
 .new-check span { display: flex; flex-direction: column; gap: 3px; font-size: 14px; }
 .new-check small { color: var(--panel-faint); font-size: 12px; }
+.new-clis { display: flex; flex-direction: column; gap: 6px; margin-top: -4px; padding-inline-start: 26px; }
+.new-clis > small { color: var(--panel-faint); font-size: 12px; }
 .new-steps { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .new-steps li { display: flex; align-items: flex-start; gap: 10px; color: var(--panel-faint); }
 .new-steps li > [class*="icon"] { width: 18px; height: 18px; flex-shrink: 0; margin-top: 2px; }

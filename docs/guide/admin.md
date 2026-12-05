@@ -121,6 +121,14 @@ Windows 可以从托盘打开面板。macOS 和 Linux 的命令行入口见下�
    - **Cloudflare 隧道**：在“托管账号入口 → Cloudflare 隧道”点配置，按提示授权 Cloudflare 隧道并绑定托管在 Cloudflare 上的域名（命令行 `codiscuss admin entry tunnel <域名>`）。更改代理或网络设置后，点“重新连接”或运行 `codiscuss admin entry tunnel reconnect` 让隧道使用新路由。隧道持续 3 分钟连不上 Cloudflare 时，管理面板会自动重启它。切换时访问可能短暂中断，已登录的客户保留会话。
 4. **管理账号**：在托管账号页面可以启动/停止实例、停用/启用账号、重设密码、删除账号、配置由管理员提供的 API 密钥，并复制登录地址与账号发给对方。邀请外部专家需要该实例具备可用的线上中转入口。面板每分钟检查已要求运行的实例，端口拒绝连接时自动重启，10 分钟内最多 3 次。达到上限仍失败时，账号行显示最后原因，`codiscuss admin status` 可查最近一次尝试。修好原因后手动启动可恢复巡检。
 
+### 选择隔离账号使用的软件
+
+新建隔离账号时，在软件清单里选择要启用的命令行软件，默认勾选本机已安装的项目。本机没有安装的项目不能选择；请先由管理员在本机安装，再回来选择。已有账号可在账号页修改同一份清单。
+
+程序副本由所有隔离账号共用，启用清单按账号保存；取消启用后，该账号的实例将该软件视为未安装。更新副本保留各账号的选择。已启用的软件即使从管理员本机卸载，只要公共副本仍在，就可以保留或取消；取消后再次启用，需要先在本机重新安装。复制失败不会启用软件，可以从失败步骤重试。支持 Claude Code、Codex CLI、Antigravity CLI、CodeBuddy Code（WorkBuddy）、Grok Build CLI、DeepSeek Harness。安装与登录是两件事；登录区只列该账号已启用的软件，没有面板登录方式的会显示配置提示，需要在账号自己的环境中配置密钥或配置文件。
+
+命令行用 `codiscuss admin account clis NAME` 查看，用 `codiscuss admin account clis NAME --set claude,codex_cli` 设置；传 `--set=` 可全部取消。`codiscuss admin runtime sync` 同步已有程序副本。
+
 ### 把已有账号的项目数据迁到另一块盘
 
 先结束该账号正在执行的任务，并关闭仍在写项目文件的外部程序。在账号详情填入一个尚不存在的绝对路径（父目录须已存在），点“停止实例并迁移”。命令行可运行 `codiscuss admin account migrate-data <账号> --project-data-root <新目录>`。请选管理员控制的父目录，确保目标卷有空间容纳完整副本；隔离账号还需要能访问该卷。

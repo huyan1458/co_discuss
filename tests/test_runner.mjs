@@ -24,6 +24,69 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createServer } from 'node:http';
 import { createServer as createNetServer, Socket } from 'node:net';
 import { test } from 'node:test';
+import { cli_installations, cli_login_methods } from '../runner/adapters/index.mjs';
+import { install_shared_runtime, shared_cli_state } from '../runner/os_users.mjs';
+
+test('shared CLI installations discover all six distributions and copy required helpers and npm dependencies', () => {
+  const home = mkdtempSync(join(tmpdir(), 'cli-distributions-'));
+  try {
+    const env = { APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), PATH: '' };
+    const shared = join(home, 'shared');
+    const sources = cli_installations(shared, { home, env });
+    assert.deepEqual(Object.values(sources).map(cli => cli.adapter).sort(), ['antigravity_cli', 'claude', 'codebuddy', 'codex_cli', 'deepseek_harness', 'grok_cli']);
+    assert.equal(shared_cli_state(sources).programs.every(cli => !cli.installed && !cli.copied), true);
+    for (const cli of Object.values(sources)) {
+      const program = cli.program || cli.source;
+      mkdirSync(dirname(program), { recursive: true });
+      writeFileSync(program, 'fixture executable');
+    }
+    const helper = join(sources.codex.source, 'bin', 'helper.exe');
+    writeFileSync(helper, 'codex helper');
+    const grok_helper = join(sources.grok_cli.source, 'agent-host.exe');
+    writeFileSync(grok_helper, 'grok helper');
+    writeFileSync(join(sources.grok_cli.source, 'unrelated-owner-file.json'), 'must stay private');
+    const dependency = join(sources.deepseek_harness.source, 'node_modules', 'fixture', 'index.js');
+    mkdirSync(dirname(dependency), { recursive: true });
+    writeFileSync(dependency, 'npm dependency');
+    const found = cli_installations(shared, { home, env });
+    const result = install_shared_runtime('', { clis: found, runtime: false, run() {} });
+    assert.equal(result.installed.length, 6);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(readFileSync(join(found.codex.target, 'bin', 'helper.exe'), 'utf8'), 'codex helper');
+    assert.equal(readFileSync(join(found.grok_cli.target, 'agent-host.exe'), 'utf8'), 'grok helper');
+    assert.equal(existsSync(join(found.grok_cli.target, 'unrelated-owner-file.json')), false);
+    assert.equal(readFileSync(join(found.deepseek_harness.target, 'node_modules', 'fixture', 'index.js'), 'utf8'), 'npm dependency');
+    assert.match(readFileSync(found.deepseek_harness.executable, 'utf8'), /%~dp0node_modules/);
+    assert.equal(shared_cli_state(found).programs.every(cli => cli.installed && cli.copied && !cli.outdated), true);
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(found.claude.source, future, future);
+    assert.equal(shared_cli_state(found).programs.find(cli => cli.adapter === 'claude').outdated, true);
+    const methods = cli_login_methods();
+    assert.ok(methods.claude.some(method => method.key === 'subscription'));
+    for (const id of ['codebuddy', 'grok_cli', 'deepseek_harness']) assert.deepEqual(methods[id], []);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('shared CLI Codex installation retains standalone release layout and separate npm platform packages', () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-distribution-'));
+  try {
+    const env = { APPDATA: join(home, 'roaming'), PATH: '' }, shared = join(home, 'shared');
+    const release = join(home, '.codex', 'packages', 'standalone', 'current');
+    mkdirSync(join(release, 'bin'), { recursive: true });
+    writeFileSync(join(release, 'bin', 'codex.exe'), 'standalone');
+    writeFileSync(join(release, 'codex-package.json'), '{}');
+    let cli = cli_installations(shared, { home, env }).codex;
+    assert.equal(cli.source, release);
+    assert.equal(cli.folder, true);
+    const platform = process.arch === 'arm64' ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc'] : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
+    const npm = join(env.APPDATA, 'npm', 'node_modules', '@openai', platform[0], 'vendor', platform[1]);
+    mkdirSync(join(npm, 'bin'), { recursive: true });
+    writeFileSync(join(npm, 'bin', 'codex.exe'), 'npm');
+    cli = cli_installations(shared, { home, env }).codex;
+    assert.equal(cli.source, npm);
+    assert.equal(cli.program, join(npm, 'bin', 'codex.exe'));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';

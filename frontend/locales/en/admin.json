@@ -1,4 +1,6 @@
 {
+  "本机已卸载，副本仍可用": "Uninstalled here; shared copy available",
+  "此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件": "Panel sign-in is not supported for this program. Set up an API key or configuration file in the account's own environment.",
   "密钥详情": "Key details",
   "前往存储": "Open Storage",
   "修改密钥": "Edit key",
@@ -702,5 +704,16 @@
   "清空附件缓存": "Clear the attachment cache",
   "只清掉本机下载的副本，云空间里的原件不受影响。正在使用的文件会跳过；成员下次需要时会重新下载。": "Only the copies downloaded to this computer are removed; the originals in the cloud space are not affected. Files in use are skipped, and members download them again when they next need them.",
   "托管服务开关需要布尔值": "The hosting service switch requires a boolean value",
-  "托管服务正在切换，请稍后再试": "The hosting service is changing state. Try again shortly"
+  "托管服务正在切换，请稍后再试": "The hosting service is changing state. Try again shortly",
+  "暂未读取到本机的命令行程序": "No command-line programs read from this computer yet",
+  "本机未安装": "Not installed on this computer",
+  "本机的版本比副本新": "This computer has a newer version than the copy",
+  "启用所选的命令行程序（{value1} 个）": "Enable the selected command-line programs ({value1})",
+  "该账号可用的命令行程序，只能从本机已安装的软件中选择，之后可在账号页修改。": "Command-line programs this account can use, chosen from those installed on this computer. You can change them on the account page later.",
+  "已更新 {value1} 可用的命令行程序": "Updated the command-line programs {value1} can use",
+  "命令行程序": "Command-line programs",
+  "所有隔离账号共用一份副本，这里选择该账号可用哪些": "All isolated accounts share one copy; choose which ones this account can use",
+  "把副本更新到本机的版本，所有隔离账号一并生效": "Update the copy to this computer's versions, for all isolated accounts",
+  "副本已是最新": "The copy is up to date",
+  "更新副本": "Update copy"
 }

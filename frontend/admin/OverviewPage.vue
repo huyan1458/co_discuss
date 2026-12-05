@@ -25,10 +25,12 @@ const update = ref(null), checking = ref(false), confirming = ref(false);
 // the row is here, whichever entry tab is open, only when that left something for the owner to do (user 2026-11-19).
 const installing = ref(false);
 const runtime = computed(() => state.value.clis || {});
-const PARTS = [["claude", "Claude Code"], ["codex", "Codex"], ["agy", "Antigravity"], ["app", t('共议')], ["python", "Python"]];
+const PARTS = [["app", t('共议')], ["python", "Python"]];
 const runtime_ready = computed(() => PARTS.every(([key]) => runtime.value[key]));
 const runtime_stale = computed(() => runtime.value.app && runtime.value.app_version && runtime.value.app_version !== state.value.version);
-const runtime_outdated = computed(() => runtime.value.outdated || []);
+const runtime_outdated = computed(() => runtime.value.programs
+  ? runtime.value.programs.filter(program => program.copied && program.outdated).map(program => program.label)
+  : runtime.value.outdated || []);
 const runtime_needs_owner = computed(() => state.value.hosting && (!runtime_ready.value || runtime_stale.value || runtime_outdated.value.length > 0));
 
 async function install_runtime() {

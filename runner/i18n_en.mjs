@@ -1,5 +1,13 @@
 /** English CLI strings. */
 export default {
+  "该账号未启用此命令行软件": "This command-line program is not enabled for this account",
+  "程序副本复制失败：{detail}": "Failed to copy the program: {detail}",
+  "软件清单必须是适配器编号数组": "The program list must be an array of adapter IDs",
+  "未知命令行软件：{adapter}": "Unknown command-line program: {adapter}",
+  "本机未安装：{software}": "Not installed on this computer: {software}",
+  "未能复制：{software}": "Could not copy: {software}",
+  "此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件": "Panel sign-in is not supported for this program. Set up an API key or configuration file in the account's own environment.",
+  "  account clis NAME [--set a,b]   查看或设置隔离账号启用的命令行软件": "  account clis NAME [--set a,b]   View or set the command-line programs enabled for an isolated account",
   "Codex 会话未采用本次权限配置，未开始本轮；请更新 Codex CLI": "Codex did not apply this run's permission settings. No turn was started. Update Codex CLI.",
   "同一个房间不能同时排除和指定复盘。": "A room cannot be both excluded and pinned for review.",
   "复盘不能引用本次未入选的房间。": "This review can only cite rooms selected for this run.",

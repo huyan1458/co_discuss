@@ -20,6 +20,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { cli_installations } from './adapters/index.mjs';
 import { NO_DESKTOP_VARIABLE } from './adapters/profiles.mjs';
 import { t } from './i18n.mjs';
 
@@ -33,8 +34,6 @@ const APP_ROOT = join(SHARED_ROOT, 'app');
 const PYTHON_ROOT = join(SHARED_ROOT, 'python');
 // Holds the codiscuss command; an account's instance puts it on PATH so the AI members it starts can run it.
 const COMMAND_ROOT = join(SHARED_ROOT, 'bin');
-// Marks the root of Codex's standalone install: bin\codex.exe needs the helper programs and resources packaged around it.
-const CODEX_PACKAGE_FILE = 'codex-package.json';
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // What an account's instance runs from the shared copy of this program.
 const APP_PARTS = ['package.json', 'server.py', 'runner', 'gateway', 'backend', 'web', 'frontend/locales/en', '.agents', 'workflows', 'skills'];
@@ -62,61 +61,51 @@ const PIN_NEW_READ_ONLY = constants.O_RDONLY | constants.O_CREAT | constants.O_E
 
 /** Where the owner's own copies of the command-line programs are, and where the shared copy of each goes. */
 export function cli_sources(home = homedir(), env = process.env) {
-  const app_data = env.APPDATA || join(home, 'AppData', 'Roaming');
-  const local = env.LOCALAPPDATA || join(home, 'AppData', 'Local');
-  const codex = codex_source(app_data, env, home);
-  return {
-    claude: { label: 'Claude Code', source: installed_program(join(home, '.local', 'bin', 'claude.exe'), 'claude.exe', env), target: join(CLI_ROOT, 'claude.exe'), adapter: 'claude' },
-    codex: codex.single
-      ? { label: 'Codex', source: codex.program, target: join(CLI_ROOT, 'codex', 'codex.exe'), adapter: 'codex_cli' }
-      : { label: 'Codex', source: codex.folder, program: codex.program, target: join(CLI_ROOT, 'codex'), executable: join(CLI_ROOT, 'codex', 'bin', 'codex.exe'),
-        adapter: 'codex_cli', folder: true },
-    agy: { label: 'Antigravity CLI', source: installed_program(join(local, 'agy', 'bin', 'agy.exe'), 'agy.exe', env), target: join(CLI_ROOT, 'agy.exe'), adapter: 'antigravity_cli' },
-  };
+  return cli_installations(CLI_ROOT, { home, env });
 }
-
-/** The first `name` on PATH, or ''. */
-function on_path(name, env) {
-  const found = spawnSync('where.exe', [name], { encoding: 'utf8', windowsHide: true, env }).stdout?.split(/\r?\n/).find(Boolean);
-  return found?.trim() || '';
-}
-
-/** A program at its installer's usual place, else the one on PATH; the usual place when neither is there. */
-function installed_program(usual, name, env) {
-  return existsSync(usual) ? usual : on_path(name, env) || usual;
-}
-
-const CODEX_PLATFORM = process.arch === 'arm64' ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc'] : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
-
-/**
- * Codex's native program as installed. npm puts it in a platform package with the tools it runs beside it (the whole
- * folder is what the shared copy takes): nested under @openai/codex, or beside it with newer npm, in the npm folder the
- * codex command is in (any prefix) or the default one. The standalone installer's release folder is taken whole too, found
- * through the links it puts on PATH; any other codex.exe on PATH is taken alone (`single`). Returns { folder, program,
- * single }; when Codex is not installed, the default npm place, so a message names where it was looked for.
- */
-function codex_source(app_data, env, home) {
-  const [platform, triple] = CODEX_PLATFORM;
-  const command = on_path('codex.cmd', env);
-  const npm_folders = [...new Set([command ? dirname(command) : '', join(app_data, 'npm')].filter(Boolean))];
-  const folders = npm_folders.flatMap(npm => [join(npm, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', platform, 'vendor', triple),
-    join(npm, 'node_modules', '@openai', platform, 'vendor', triple)]);
-  const folder = folders.find(item => existsSync(join(item, 'bin', 'codex.exe')));
-  if (folder) return { folder, program: join(folder, 'bin', 'codex.exe'), single: false };
-  // An SSH session's PATH can lack the installer's folder, so its usual place is looked at as well.
-  const usual = join(home, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex.exe');
-  const standalone = on_path('codex.exe', env) || (existsSync(usual) ? usual : '');
-  if (standalone) {
-    const release = dirname(dirname(realpathSync(standalone)));
-    if (existsSync(join(release, CODEX_PACKAGE_FILE))) return { folder: release, program: join(release, 'bin', 'codex.exe'), single: false };
-    return { folder: dirname(standalone), program: standalone, single: true };
-  }
-  return { folder: folders.at(-2), program: join(folders.at(-2), 'bin', 'codex.exe'), single: false };
-}
-
 /** The shared program each adapter runs for accounts with their own Windows user. */
-export function shared_executables() {
-  return Object.fromEntries(Object.values(cli_sources()).map(cli => [cli.adapter, cli.executable || cli.target]));
+export function shared_executables(clis = cli_sources()) {
+  return Object.fromEntries(Object.values(clis).map(cli => [cli.adapter, shared_cli_executable(cli)]));
+}
+
+/** Use the current entry or an adapter-declared legacy entry while a copy awaits migration. */
+export function shared_cli_executable(cli) {
+  const current = cli.executable || cli.target;
+  return [current, ...(cli.legacy_executables || [])].find(existsSync) || current;
+}
+
+/** Whether a current or supported legacy shared entry exists. */
+export function shared_cli_copied(cli) { return existsSync(shared_cli_executable(cli)); }
+
+/** A receipt is written only after the complete distribution has been promoted. */
+export function shared_cli_complete(cli) {
+  try { return shared_cli_copied(cli) && JSON.parse(readFileSync(`${cli.target}.codiscuss-copy.json`, 'utf8')).complete === true; }
+  catch { return false; }
+}
+
+/** Enabled adapters of an isolated account; older accounts retain the already-copied programs. */
+export function account_clis(data, account, clis) {
+  const record = read_os_users(data)[account];
+  if (!record) return [];
+  if (Array.isArray(record.clis)) return record.clis;
+  return Object.values(clis || cli_sources()).filter(shared_cli_copied).map(cli => cli.adapter);
+}
+
+/** Persist an account's explicitly chosen adapters without changing its encrypted Windows identity. */
+export function save_account_clis(data, account, clis) {
+  const users = read_os_users(data);
+  if (!Object.hasOwn(users, account)) throw new Error(t('托管账号尚未隔离：{value1}', { value1: account }));
+  users[account] = { ...users[account], clis, clis_configured: true };
+  write_os_users(data, users);
+}
+
+/** Freeze legacy accounts' existing choices before a shared copy adds programs for another account. */
+export function pin_legacy_account_clis(data, clis = cli_sources()) {
+  const users = read_os_users(data);
+  const enabled = Object.values(clis).filter(shared_cli_copied).map(cli => cli.adapter);
+  let changed = false;
+  for (const record of Object.values(users)) if (!Array.isArray(record.clis)) { record.clis = [...enabled]; record.clis_configured = true; changed = true; }
+  if (changed) write_os_users(data, users);
 }
 
 /** The Windows user name of one account. */
@@ -336,7 +325,7 @@ icacls ${quote(project_data_root)} /grant:r ${quote(`${user}:(OI)(CI)M`)} /Q | O
 if ($LASTEXITCODE -ne 0) { throw '无法设置项目目录权限 / Failed to grant project access' }` : ''}
 ${register_task_script(account, user, '$secure', owner_sid({ run }))}
 'ok'`, { elevated: true });
-  write_os_users(data, { ...read_os_users(data), [account]: { user, secret } });
+  write_os_users(data, { ...read_os_users(data), [account]: { user, secret, clis: [], clis_configured: false } });
   return { user };
 }
 
@@ -727,6 +716,32 @@ export function sync_shared_skills(source, target) {
   }
 }
 
+/** Stage a whole CLI before replacing its shared copy; a failed copy leaves the old distribution intact. */
+export function copy_shared_cli(cli, copy = cpSync) {
+  mkdirSync(dirname(cli.target), { recursive: true });
+  const stage = mkdtempSync(join(dirname(cli.target), '.cli-stage-'));
+  const next = join(stage, 'next'), previous = join(stage, 'previous');
+  let moved = false, promoted = false;
+  try {
+    if (cli.files) {
+      mkdirSync(next);
+      for (const name of cli.files) copy(join(cli.source, name), join(next, name), { dereference: true });
+    } else copy(cli.source, next, { recursive: Boolean(cli.folder), dereference: true });
+    if (cli.legacy_bin && existsSync(join(cli.target, cli.legacy_executable))) {
+      copy(join(cli.source, cli.legacy_bin), next, { recursive: true, dereference: true });
+    }
+    if (existsSync(cli.target)) { renameSync(cli.target, previous); moved = true; }
+    renameSync(next, cli.target);
+    promoted = true;
+    if (cli.launcher) writeFileSync(cli.launcher.path, cli.launcher.text);
+    writeFileSync(`${cli.target}.codiscuss-copy.json`, JSON.stringify({ complete: true }));
+  } catch (error) {
+    if (promoted) rmSync(cli.target, { recursive: true, force: true });
+    if (moved) renameSync(previous, cli.target);
+    throw error;
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
 /**
  * Copy what an account's own Windows user needs to run to a folder every user can read: the owner's command-line
  * programs, this program (the owner's npm folder is inside the owner's profile, which other users cannot open) and the
@@ -736,18 +751,17 @@ export function sync_shared_skills(source, target) {
  * Returns:
  *   { installed: [label], missing: [label], warnings: [text] }.
  */
-export function install_shared_runtime(python_source = '', { run = run_powershell } = {}) {
+export function install_shared_runtime(python_source = '', { run = run_powershell, adapters, clis = cli_sources(), runtime = true, copy = cpSync } = {}) {
   const installed = [], missing = [], warnings = [];
   // Secured before anything is copied in: a file another user put there first would stay theirs.
   secure_shared_root({ run });
-  for (const cli of Object.values(cli_sources())) {
-    if (!existsSync(cli.source)) { missing.push(cli.label); continue; }
-    mkdirSync(dirname(cli.target), { recursive: true });
-    const failed = cli.folder ? copy_over(cli.source, cli.target) : (() => { try { cpSync(cli.source, cli.target, { force: true }); return ''; } catch (error) { return error.message; } })();
-    // Rooms created from a lone copy keep naming target\codex.exe in their saved settings: its helpers go beside it.
-    const legacy_failed = !failed && cli.folder && existsSync(join(cli.target, 'codex.exe')) ? copy_over(join(cli.source, 'bin'), cli.target) : '';
-    if (failed || legacy_failed) warnings.push(`${cli.label}：${failed || legacy_failed}`); else installed.push(cli.label);
+  for (const cli of Object.values(clis)) {
+    if (adapters && !adapters.includes(cli.adapter)) continue;
+    if (!existsSync(cli.program || cli.source)) { missing.push(cli.label); continue; }
+    try { copy_shared_cli(cli, copy); installed.push(cli.label); }
+    catch (error) { warnings.push(`${cli.label}：${error.message}`); }
   }
+  if (!runtime) return { installed, missing, warnings };
   mkdirSync(APP_ROOT, { recursive: true });
   let app_failed = APP_PARTS.filter(part => part !== 'skills' && existsSync(join(PACKAGE_ROOT, part)))
     .map(part => copy_over(join(PACKAGE_ROOT, part), join(APP_ROOT, part))).find(Boolean);
@@ -776,18 +790,20 @@ export function install_shared_runtime(python_source = '', { run = run_powershel
 export function outdated_programs(clis = cli_sources()) {
   const modified = path => { try { return statSync(path).mtimeMs; } catch { return 0; } };
   return Object.values(clis).filter(cli => {
-    const copy = modified(cli.executable || cli.target);
+    const copy = modified(cli.copied_program || shared_cli_executable(cli)) || modified(shared_cli_executable(cli));
     return copy > 0 && modified(cli.program || cli.source) > copy;
   }).map(cli => cli.label);
 }
 
 /** Which shared programs are installed ({ claude, codex, agy, app, python } booleans), the shared program's version, and which are behind. */
-export function shared_cli_state() {
-  const paths = shared_paths();
+export function shared_cli_state(clis = cli_sources()) {
+  const paths = shared_paths(), outdated = outdated_programs(clis);
   let app_version = '';
   try { app_version = JSON.parse(readFileSync(join(APP_ROOT, 'package.json'), 'utf8')).version; } catch { /* not installed */ }
-  return { ...Object.fromEntries(Object.entries(cli_sources()).map(([key, cli]) => [key, existsSync(cli.executable || cli.target)])),
-    app: existsSync(paths.local_script), python: existsSync(paths.python), app_version, outdated: outdated_programs() };
+  return { ...Object.fromEntries(Object.entries(clis).map(([key, cli]) => [key, shared_cli_copied(cli)])),
+    programs: Object.values(clis).map(cli => ({ adapter: cli.adapter, label: cli.label,
+      installed: existsSync(cli.program || cli.source), copied: shared_cli_copied(cli), outdated: outdated.includes(cli.label) })),
+    app: existsSync(paths.local_script), python: existsSync(paths.python), app_version, outdated };
 }
 
 // ---- The instance of an account with its own Windows user: a scheduled task ----
