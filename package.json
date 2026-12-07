@@ -1,6 +1,6 @@
 {
   "name": "ai_co_discuss",
-  "version": "0.6.19",
+  "version": "0.6.20",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
@@ -68,13 +68,13 @@
     "claude",
     "gemini"
   ],
-  "homepage": "https://github.com/huyan1458/ai_co_discuss#readme",
+  "homepage": "https://github.com/huyan1458/co_discuss#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/huyan1458/ai_co_discuss.git"
+    "url": "git+https://github.com/huyan1458/co_discuss.git"
   },
   "bugs": {
-    "url": "https://github.com/huyan1458/ai_co_discuss/issues"
+    "url": "https://github.com/huyan1458/co_discuss/issues"
   },
   "author": "huyan1458",
   "license": "MIT",
@@ -118,6 +118,7 @@
     ".agents/skills/experience-summary/**",
     ".agents/skills/model-generation/**",
     ".agents/skills/video-generation/**",
+    ".agents/skills/juice-design/**",
     ".agents/skills/screen-acceptance/**",
     ".agents/steward-skills/local-tts-setup/**",
     ".agents/steward-skills/local-stt-setup/**",
