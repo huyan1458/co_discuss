@@ -47,11 +47,31 @@ function get_bot(home, id) {
   return bots[id];
 }
 
-function bot_view(bot) {
-  const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url, last_test_at, last_test_ok } = bot;
+function bot_health_path(home, bot_id) {
+  if (typeof bot_id !== 'string' || !BOT_ID.test(bot_id)) throw new Error('moss_bot_not_found');
+  return join(home, 'notify', 'moss-bot-health', `${bot_id}.json`);
+}
+
+function bot_health(home, bot) {
+  try { return JSON.parse(readFileSync(bot_health_path(home, bot.bot_id), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return bot;
+}
+
+/** Save the latest observation separately from Webhook and MCP credentials. */
+export function record_moss_bot_health(home, bot_id, error = '') {
+  const path = bot_health_path(home, bot_id);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  atomic_json(path, { last_test_at: new Date().toISOString(), last_test_ok: !error, last_error: error });
+}
+
+function bot_view(home, bot) {
+  const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url } = bot;
+  const { last_test_at, last_test_ok, last_error } = bot_health(home, bot);
   return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url,
+    avatar: bot.avatar || '',
     mcp_token_masked: `••••${bot.mcp_token.slice(-4)}`, has_webhook: Boolean(bot.webhook_token),
-    last_test_at, last_test_ok };
+    last_test_at: last_test_at ?? null, last_test_ok: last_test_ok ?? false, last_error: last_error ?? '' };
 }
 
 function https_url(value) {
@@ -63,7 +83,7 @@ function https_url(value) {
 
 /** Return only persisted Bot metadata, with no usable token or Webhook URL. */
 export function list_moss_bots(home) {
-  return Object.values(read_bots(home)).filter(bot => bot.room_id).map(bot_view);
+  return Object.values(read_bots(home)).filter(bot => bot.room_id).map(bot => bot_view(home, bot));
 }
 
 /** Read a single active Bot for the runner's already verified room, never for a browser response. */
@@ -110,7 +130,7 @@ export function begin_moss_bot_probe(home, bot_id) {
 /** Verify both the Webhook response and the ticket-matched MCP return before reporting success. */
 export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout_ms = PROBE_TIMEOUT_MS }) {
   const bot = get_bot(home, input.bot_id), adapter = bot_adapter(bot.adapter);
-  const settings = adapter.webhook_settings(input);
+  const settings = adapter.webhook_settings(webhook_values(bot, input));
   const started = Date.now(), signal = AbortSignal.timeout(timeout_ms);
   const probe = await begin_probe(bot.bot_id, signal);
   let accepted = false, status = 0, mcp_received = false;
@@ -123,13 +143,22 @@ export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout
     await probe.close?.();
   }
   const ok = accepted && mcp_received;
-  save_bot(home, bot.bot_id, current => current && { ...current, last_test_at: new Date().toISOString(), last_test_ok: ok });
+  const error = ok ? '' : accepted ? 'mcp_callback_timeout' : 'webhook_not_accepted';
+  record_moss_bot_health(home, bot.bot_id, error);
   return { ok, webhook_accepted: accepted, webhook_status: status, mcp_received, elapsed_ms: Date.now() - started,
-    error: ok ? '' : accepted ? 'mcp_callback_timeout' : 'webhook_not_accepted' };
+    error };
 }
 
 function display_name(input, fallback) {
   return (typeof input.display_name === 'string' ? input.display_name.trim() : '') || fallback;
+}
+
+/** Treat blank or omitted Webhook fields as keeping the saved value. */
+function webhook_values(bot, input) {
+  return {
+    webhook_url: input.webhook_url === '' ? bot.webhook_url : input.webhook_url ?? bot.webhook_url,
+    webhook_token: input.webhook_token === '' ? bot.webhook_token : input.webhook_token ?? bot.webhook_token,
+  };
 }
 
 /** Exchange non-sensitive room metadata with the local backend and keep the Webhook in the local store only. */
@@ -139,18 +168,19 @@ export async function change_moss_bot(home, action, input, rooms) {
   if (action === 'delete') {
     if (bot.room_id) await rooms.archive(bot.room_id);
     save_bot(home, bot.bot_id, null);
+    rmSync(bot_health_path(home, bot.bot_id), { force: true });
     return { ok: true };
   }
   if (action === 'create' && input.adapter !== bot.adapter) throw new Error('invalid_remote_bot_adapter');
   if ((action === 'create') === Boolean(bot.room_id)) throw new Error('invalid_bot_room_state');
-  const credentials = adapter.webhook_settings({ webhook_url: input.webhook_url ?? bot.webhook_url,
-    webhook_token: input.webhook_token ?? bot.webhook_token });
+  const credentials = adapter.webhook_settings(webhook_values(bot, input));
   const update = { bot_id: bot.bot_id, adapter: bot.adapter, display_name: display_name(input, bot.display_name),
+    avatar: input.avatar === undefined ? bot.avatar || '' : input.avatar,
     external_url: input.external_url === undefined ? bot.external_url : https_url(input.external_url)?.href || '' };
   const room_id = bot.room_id || await rooms.create(update);
   if (bot.room_id) await rooms.update(room_id, update);
   if (typeof room_id !== 'string' || !room_id) throw new Error('missing_bot_room');
   const saved = { ...bot, ...update, ...credentials, room_id, enabled: true };
   save_bot(home, bot.bot_id, saved);
-  return { ok: true, bot: bot_view(saved), room_id };
+  return { ok: true, bot: bot_view(home, saved), room_id };
 }

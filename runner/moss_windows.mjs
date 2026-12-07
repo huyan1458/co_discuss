@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { adapter_profile } from './adapters/profiles.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings } from './launch_settings.mjs';
-import { MAX_EXTRA_DIRECTORIES } from './discussion_runner.mjs';
+import { api, MAX_EXTRA_DIRECTORIES } from './discussion_runner.mjs';
 import { group_private_sites, group_public_text, send_group_attachment, store_channel_files } from './channels.mjs';
 import { t } from './i18n.mjs';
 import { split_text } from './notice_text.mjs';
@@ -27,6 +27,7 @@ const GROUP_INGRESS = new Map();
 const MAX_OUTBOUND_PARTS = 3;
 const WORK_POLICIES = new Set(['answer', 'small', 'all']);
 const WINDOW_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const GROUP_META_MEMBER_LIMIT = 500;
 
 /** Compose the same window key for notifications, local settings, and task metadata. */
 export function moss_window_key(channel, chat_id) {
@@ -68,6 +69,28 @@ export function change_moss_window(home, key, change) {
     db.exec('COMMIT');
     return next || null;
   } finally { db.close(); }
+}
+
+/** Refresh the current group binding, preserving the room owner's alias. */
+export async function sync_moss_group_meta(home, channel, chat_id, { config, signal, require_enabled = true } = {}) {
+  const key = moss_window_key(channel.id, chat_id);
+  const binding = moss_windows(home)[key];
+  if (!binding || require_enabled && !binding.enabled) throw new Error(t('群窗口尚未开启'));
+  if (!channel.group_info) throw new Error(t('此通知渠道不支持刷新群信息。'));
+  if (binding.room !== config?.room || config?.moss_window?.channel !== channel.id || config?.moss_window?.chat_id !== chat_id)
+    throw new Error(t('这台电脑已不再接入该房间'));
+  const configured_room = await api(config, '');
+  if (configured_room.archived) throw new Error(t('群窗口尚未开启'));
+  const synced_at = new Date().toISOString();
+  const meta = await channel.group_info(home, chat_id, { signal });
+  const current = moss_windows(home)[key];
+  if (current?.room !== config.room || require_enabled && !current.enabled) throw new Error(t('群窗口尚未开启'));
+  const { window, title } = await api(config, '/window-meta', { ...meta, synced_at,
+    members: meta.members.slice(0, GROUP_META_MEMBER_LIMIT) });
+  change_moss_window(home, key, saved => saved?.room === config.room && (!require_enabled || saved.enabled) &&
+    (saved.meta_synced_at || '') <= window.synced_at
+    ? { ...saved, title: window.external_title || chat_id, meta_synced_at: window.synced_at } : null);
+  return { window, title };
 }
 
 function window_text(value) {

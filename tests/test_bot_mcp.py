@@ -60,11 +60,11 @@ class BotClient:
         assert status == 200, response
         return response["result"]
 
-    def create(self, bot="moss"):
+    def create(self, bot="moss", **metadata):
         status, room = self.room("", {"title": "Moss", "host": "Grok-Moss", "system_kind": "steward_bot",
             "members": [{"name": "Grok-Moss", "token": uuid.uuid4().hex, "adapter": "grok_bot"}],
             "external_bot": {"bot_id": bot, "adapter": "grok_bot", "display_name": "Moss",
-                             "external_url": "https://grok.com/"}})
+                             "external_url": "https://grok.com/", **metadata}})
         assert status == 201, room
         return room
 
@@ -128,15 +128,44 @@ def test_requires_separate_bot_credentials(client):
 
 
 def test_window_projection_rename_and_archive(client):
-    room = client.create()
+    avatar = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    room = client.create(avatar=avatar)
     room_id = room["id"]
     assert room["system_kind"] == "steward_bot"
+    assert room["external_bot"]["avatar"] == avatar
     assert client.room(f"/{room_id}")[1]["external_bot"] == room["external_bot"]
     listing = client.request("/api/rooms")[1]["rooms"]
     assert next(item for item in listing if item["id"] == room_id)["external_bot"] == room["external_bot"]
-    assert client.room(f"/{room_id}/external-bot", {"display_name": "New Moss"})[1]["external_bot"]["display_name"] == "New Moss"
+    endpoint = f"/{room_id}/external-bot"
+    projected = client.room(endpoint, {"display_name": "New Moss"})[1]["external_bot"]
+    assert (projected["display_name"], projected["avatar"]) == ("New Moss", avatar)
+    for invalid in ("https://example.invalid/avatar.png", "data:image/png;base64," + "A" * 60000, None):
+        assert client.room(endpoint, {"avatar": invalid})[0] == 400
+    assert client.room(f"/{room_id}")[1]["external_bot"] == projected
+    assert client.room(endpoint, {"avatar": ""})[1]["external_bot"]["avatar"] == ""
+    assert next(item for item in client.request("/api/rooms")[1]["rooms"] if item["id"] == room_id)["external_bot"]["avatar"] == ""
     assert client.room(f"/{room_id}/archive", {"actor": "用户"})[0] == 200
     assert client.room(f"/{room_id}")[1]["archived"] is True
+
+
+def test_bot_display_name_labels_the_member_and_its_existing_answers(client):
+    room = client.create(display_name="原名")
+    room_id = room["id"]
+    member = room["free"]["members"][0]
+    assert member["name"] == "Grok-Moss"
+    assert room["labels"][member["name"]] == "原名"
+
+    _, ticket, _ = client.start(room_id)
+    message_id = client.tool("submit_answer", ticket=ticket, answer="完成")["structuredContent"]["message_id"]
+    message_path = f"/{room_id}/messages/{message_id}"
+    assert client.room(message_path)[1]["author_label"] == "原名"
+
+    assert client.room(f"/{room_id}/external-bot", {"display_name": "新名称"})[0] == 200
+    updated = client.room(f"/{room_id}")[1]
+    assert updated["labels"][member["name"]] == updated["external_bot"]["display_name"] == updated["title"] == "新名称"
+    assert updated["free"]["members"][0]["id"] == member["id"]
+    message = client.room(message_path)[1]
+    assert (message["author"], message["author_label"]) == (member["name"], "新名称")
 
 
 def test_answer_completes_and_replays_once(client):
@@ -225,8 +254,27 @@ def test_setup_probe_is_scoped_and_does_not_write_messages(client, local):
     assert client.tool("submit_answer", ticket=ticket, answer="other")["isError"]
     assert client.tool("submit_answer", ticket=ticket, answer="pong")["structuredContent"] == {"ok": True, "probe": True}
     assert marker.exists()
+    assert not (local[1] / "notify" / "moss-bot-health" / "moss.json").exists()
     with closing(connect_db(local[0])) as database:
         assert database.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+
+
+def test_committed_progress_and_answer_refresh_only_this_bots_health(client, local):
+    room_id = client.create()["id"]
+    _, ticket, _ = client.start(room_id)
+    directory = local[1] / "notify" / "moss-bot-health"
+    health = directory / "moss.json"
+    assert client.tool("report_progress", ticket=ticket, text="")["isError"]
+    assert not health.exists()
+    assert client.tool("report_progress", ticket=ticket, text="Working")["structuredContent"]["ok"]
+    observed = json.loads(health.read_text(encoding="utf-8"))
+    assert observed["last_test_at"].endswith("Z")
+    assert (observed["last_test_ok"], observed["last_error"]) == (True, "")
+    health.write_text(json.dumps({**observed, "last_test_ok": False, "last_error": "mcp_callback_timeout"}))
+    assert client.tool("submit_answer", ticket=ticket, answer="Done")["structuredContent"]["ok"]
+    refreshed = json.loads(health.read_text(encoding="utf-8"))
+    assert (refreshed["last_test_ok"], refreshed["last_error"]) == (True, "")
+    assert not (directory / "other.json").exists()
 
 
 def test_migration_preserves_existing_rooms(local):
@@ -248,6 +296,20 @@ def test_migration_preserves_existing_rooms(local):
         assert client.create()["system_kind"] == "steward_bot"
 
 
+def test_avatar_migration_preserves_existing_bot_binding(local):
+    with serve(*local) as base:
+        client = BotClient(base)
+        room = client.create()
+    with closing(connect_db(local[0])) as database, database:
+        database.execute("ALTER TABLE moss_external_bots DROP COLUMN avatar")
+    init_database(local[0], seed=False)
+    init_database(local[0], seed=False)
+    with serve(*local) as base:
+        client.base = base
+        assert client.room(f"/{room['id']}")[1]["external_bot"] == room["external_bot"]
+        assert room["external_bot"]["avatar"] == ""
+
+
 def test_answer_rolls_back_if_ticket_receipt_cannot_be_saved(client, local):
     room_id = client.create()["id"]
     execution_id, ticket, _ = client.start(room_id)
@@ -257,6 +319,7 @@ def test_answer_rolls_back_if_ticket_receipt_cannot_be_saved(client, local):
     status, _ = client.rpc("tools/call", {"name": "codiscuss_submit_answer",
         "arguments": {"ticket": ticket, "answer": "retry this"}})
     assert status == 500
+    assert not (local[1] / "notify" / "moss-bot-health" / "moss.json").exists()
     view = client.room(f"/{room_id}/executions/{execution_id}")[1]
     assert view["status"] in ("dispatched", "started")
     assert view["bot_ticket"]["status"] == "active"

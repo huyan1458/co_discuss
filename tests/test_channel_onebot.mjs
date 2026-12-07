@@ -15,6 +15,7 @@ const OWNER = 10001, STRANGER = 10002, SELF = 20002;
 class FakeSocket extends EventTarget {
   static sockets = [];
   static sent = [];
+  static group_actions = [];
   static next_id = 500;
   constructor(url) {
     super();
@@ -27,8 +28,16 @@ class FakeSocket extends EventTarget {
     let data, retcode = 0;
     if (action === 'get_login_info') data = { user_id: SELF, nickname: 'bot' };
     else if (action === 'get_group_list') data = [401, 402, 403, 404].map(group_id => ({ group_id, group_name: `测试群${group_id}`, member_count: 2 }));
+    else if (action === 'get_group_info') {
+      FakeSocket.group_actions.push({ action, params });
+      data = { group_id: params.group_id, group_name: '新群名', member_count: 550 };
+    }
     else if (action === 'get_group_member_list') {
-      if (params.group_id === 401) data = [{ user_id: SELF }, { user_id: OWNER }];
+      if (params.no_cache) {
+        FakeSocket.group_actions.push({ action, params });
+        data = [{ user_id: SELF, role: 'member' }, { user_id: STRANGER, nickname: '管理员', role: 'admin' },
+          { user_id: OWNER, nickname: 'QQ 昵称', card: '群主名片', role: 'owner' }];
+      } else if (params.group_id === 401) data = [{ user_id: SELF }, { user_id: OWNER }];
       if (params.group_id === 402) data = [{ user_id: SELF }, { user_id: STRANGER }];
       if (params.group_id === 403) retcode = 100;
       if (params.group_id === 404) data = [{ user_id: SELF }];
@@ -61,8 +70,10 @@ test('OneBot: the token rides in the URL, the first sender of the code is the ow
 
   const posted = [];
   const groups = [];
+  const notices = [];
   receive_replies(home, { signal: controller.signal, on_reply: async target => { posted.push(target); return '已发到房间'; },
-    on_group: async (channel, item) => groups.push({ channel: channel.id, ...item }) });
+    on_group: async (channel, item) => groups.push({ channel: channel.id, ...item }),
+    on_group_event: (channel, event) => notices.push([channel.id, event.chat_id]) });
   await delay(20);
   FakeSocket.push(private_message(STRANGER, [{ type: 'text', data: { text: '000000000' } }]));
   FakeSocket.push(private_message(OWNER, [{ type: 'text', data: { text: configured.bind_code } }]));
@@ -97,6 +108,19 @@ test('OneBot: the token rides in the URL, the first sender of the code is the ow
   assert.equal(listed[1].owner_in_group, false);
   assert.ok(listed.slice(2).every(group => !Object.hasOwn(group, 'owner_in_group')));
   assert.ok((await onebot_channel.groups(home, { check_owner: false })).every(group => !Object.hasOwn(group, 'owner_in_group')));
+  const metadata = await onebot_channel.group_info(home, '401');
+  assert.equal(metadata.external_title, '新群名');
+  assert.equal(metadata.member_count, 550);
+  assert.deepEqual([metadata.owner_id, metadata.owner_name], [String(OWNER), '群主名片']);
+  assert.deepEqual(metadata.members.map(({ role, name }) => [role, name]),
+    [['owner', '群主名片'], ['admin', '管理员'], ['member', String(SELF)]]);
+  assert.deepEqual(FakeSocket.group_actions, ['get_group_info', 'get_group_member_list'].map(action =>
+    ({ action, params: { group_id: 401, no_cache: true } })));
+  for (const notice_type of ['group_increase', 'group_decrease', 'group_admin', 'group_card', 'notify'])
+    FakeSocket.push({ post_type: 'notice', notice_type, group_id: 401 });
+  FakeSocket.push({ post_type: 'notice', notice_type: 'notify', user_id: OWNER });
+  await delay(20);
+  assert.deepEqual(notices, Array.from({ length: 5 }, () => ['onebot', '401']));
   const count = FakeSocket.sent.length;
   await onebot_channel.deliver(home, '答复', { chat: { kind: 'group', id: '401' }, reply_to: '301', mention: [String(OWNER), '105'] });
   assert.equal(FakeSocket.sent.length, count + 1);

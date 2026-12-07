@@ -227,6 +227,13 @@ CREATE TABLE IF NOT EXISTS moss_windows (
     room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
     channel TEXT NOT NULL,
     chat_id TEXT NOT NULL,
+    external_title TEXT NOT NULL DEFAULT '',
+    alias TEXT NOT NULL DEFAULT '',
+    member_count INTEGER NOT NULL DEFAULT 0,
+    owner_id TEXT NOT NULL DEFAULT '',
+    owner_name TEXT NOT NULL DEFAULT '',
+    members TEXT NOT NULL DEFAULT '[]',
+    synced_at TEXT NOT NULL DEFAULT '',
     UNIQUE(channel,chat_id)
 );
 -- Group delegations and upward reports share a daily allowance, retained across conversation clears.
@@ -248,7 +255,8 @@ CREATE TABLE IF NOT EXISTS moss_window_clears (
     request_hash TEXT NOT NULL,
     channel TEXT,
     chat_id TEXT,
-    archived_at TEXT NOT NULL
+    archived_at TEXT NOT NULL,
+    window_meta TEXT NOT NULL DEFAULT '{}'
 );
 -- Platform message identity and sender metadata for messages received through an external MOSS window.
 CREATE TABLE IF NOT EXISTS external_message_sources (
@@ -2565,6 +2573,7 @@ CREATE TABLE IF NOT EXISTS moss_external_bots (
     adapter TEXT NOT NULL,
     display_name TEXT NOT NULL,
     external_url TEXT NOT NULL DEFAULT '',
+    avatar TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS bot_turn_tickets (

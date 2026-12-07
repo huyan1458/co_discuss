@@ -20,7 +20,7 @@ import StewardSettings from "./StewardSettings.vue";
 import MossRail from "./MossRail.vue";
 import MossWindowList, { preload_moss_windows } from "./MossWindowList.vue";
 import WorkflowOverview from "./WorkflowOverview.vue";
-import { is_moss_room, moss_avatar, moss_bot_name, room_attention, use_moss_scope } from "./moss.js";
+import { is_moss_room, moss_avatar, moss_bot_name, moss_group_title, moss_group_window, room_attention, use_moss_scope } from "./moss.js";
 import { failure_dismissed, wait_ended } from "./room-seen.js";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
 import EventLog from "./EventLog.vue";
@@ -85,9 +85,18 @@ const moss_rooms = computed(() => share.value ? [] : view.value.rooms.filter((it
 watch(() => moss_rooms.value.map((item) => `${item.id}:${item.latest_id}`).join(","), (key) => { if (key) preload_moss_windows(bridge, moss_rooms.value); }, { immediate: true });
 const moss_page_title = computed(() => {
   const kind = room.value?.system_kind;
-  if (kind === "steward_group") return t("MOSS · {name}", { name: room.value.title || room.value.window?.chat_id || "" });
-  if (kind === "steward_bot") return t("MOSS · {name}", { name: moss_bot_name(room.value) });
+  if (kind === "steward_group") return t("MOSS · {name}", { name: moss_group_title(room.value) });
+  if (kind === "steward_bot") return moss_bot_name(room.value);
   return kind === "steward_private" ? t("MOSS · 私信") : t("MOSS · 主理人");
+});
+const group_header_context = computed(() => {
+  if (room.value?.system_kind !== "steward_group") return null;
+  const win = moss_group_window(room.value);
+  const chat_id = win?.chat_id || "";
+  const count = Number(win?.member_count);
+  const has_count = Number.isFinite(count) && count > 0;
+  if (!chat_id && !has_count) return null;
+  return { chat_id, count: has_count ? count : 0 };
 });
 // The window list (§12.2) is a column left of the conversation where it fits, else a drawer opened from the header; the
 // conversation and right rail keep their place and width whichever window is open.
@@ -980,6 +989,7 @@ function resize_nav_by_key(event) {
             <div class="channel-title"><div class="channel-title-copy"><h1 :title="room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title">{{ room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title || t('共议') }}</h1></div><UBadge v-if="room?.archived" color="neutral" variant="subtle" size="sm">{{ t("已存档") }}</UBadge></div>
           </template>
           <span v-if="room && !middle_page && !steward_room" class="channel-header-context">{{ tabs.find((item) => item.value === view.tab)?.label }}<span>·</span>{{ t("{count} 条记录", { count: room.message_count }) }}<template v-if="created_label"><span>·</span><time :datetime="room.created_at" :title="format_datetime(room.created_at, { hour12: false })">{{ created_label }}</time></template><template v-if="busy_label"><span>·</span><span :title="t('房间忙碌的累计时间：成员执行时段合并计算，不含空闲与等待')">{{ busy_label }}</span></template></span>
+          <span v-else-if="group_header_context && !middle_page && !moss_tabs" class="channel-header-context"><template v-if="group_header_context.chat_id">{{ group_header_context.chat_id }}</template><template v-if="group_header_context.chat_id && group_header_context.count"><span>·</span></template><template v-if="group_header_context.count">{{ t("{count} 人", { count: group_header_context.count }) }}</template></span>
           <span v-else-if="creating_preview && !middle_page" class="channel-header-context">{{ t("消息") }}<span>·</span>{{ t("正在创建") }}</span>
           <div class="channel-header-actions">
             <span v-if="show_work_status && !moss_tabs" class="channel-work-status" :class="`is-${work_status.tone}`" :title="work_status.title">

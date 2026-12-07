@@ -76,6 +76,7 @@ const groups = computed(() => live("steward_group").map((room) => ({ room, state
   .sort((left, right) => Number(Boolean(right.state?.pending_owner)) - Number(Boolean(left.state?.pending_owner)) || activity(right.room) - activity(left.room)));
 // External bots' windows (`steward_bot`), after the groups, by last activity.
 const bots = computed(() => live("steward_bot").sort((left, right) => activity(right) - activity(left)));
+const first_bot_key = computed(() => bots.value[0]?.id || "");
 
 watch(() => [scope.value, ...[main_room.value, private_room.value, ...groups.value.map((item) => item.room), ...bots.value].filter(Boolean).map((room) => `${room.id}:${room.latest_id}`)].join(","),
   () => { for (const room of [main_room.value, private_room.value, ...groups.value.map((item) => item.room), ...bots.value]) if (room) load_excerpt(bridge, room); }, { immediate: true });
@@ -112,7 +113,7 @@ const cards = computed(() => [
       usage: t("今天 {used}/{limit}", { used: 0, limit: item.limit }) })),
   ...groups.value.map(({ room, state }) => ({ key: room.id, kind: "group", room, name: room.title || room.window?.chat_id || room.id, icon: "i-lucide-users",
     usage: t("今天 {used}/{limit}", { used: state?.used_today ?? 0, limit: state?.daily_limit ?? DEFAULT_DAILY_LIMIT }), waiting: Boolean(state?.pending_owner) })),
-  ...bots.value.map((room) => ({ key: room.id, kind: "bot", room, name: moss_bot_name(room), icon: "i-lucide-bot" })),
+  ...bots.value.map((room) => ({ key: room.id, kind: "bot", room, name: moss_bot_name(room), icon: "i-lucide-bot", avatar: room.external_bot?.avatar || "" })),
 ]);
 
 // 私聊 without a room yet: with no software chosen, the same first page as 主理人's (the window cannot be made before
@@ -182,12 +183,15 @@ async function join({ channel, group, settings, introduce }) {
 
 <template>
   <nav v-if="tabs" ref="strip" class="moss-window-tabs" role="tablist" :aria-label="t('MOSS 的窗口')">
-    <button v-for="card in cards" :key="card.key" type="button" role="tab" class="moss-window-tab" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
-      :aria-selected="is_current(card)" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
-      :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })"
-      @click="tab_click(card)" @pointerdown="press_start" @pointerup="press_end" @pointerleave="press_end" @pointercancel="press_end" @contextmenu.prevent="emit('all')">
-      <img v-if="card.kind === 'main'" :src="card.icon" class="moss-window-tab-avatar" alt="" /><span class="moss-window-tab-dot" aria-hidden="true"></span><span class="moss-window-tab-name">{{ card.name }}</span>
-    </button>
+    <template v-for="card in cards" :key="card.key">
+      <span v-if="card.key === first_bot_key" class="moss-window-tabs-sep" aria-hidden="true"></span>
+      <button type="button" role="tab" class="moss-window-tab" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
+        :aria-selected="is_current(card)" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
+        :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })"
+        @click="tab_click(card)" @pointerdown="press_start" @pointerup="press_end" @pointerleave="press_end" @pointercancel="press_end" @contextmenu.prevent="emit('all')">
+        <img v-if="card.kind === 'main'" :src="card.icon" class="moss-window-tab-avatar" alt="" /><img v-else-if="card.avatar" :src="card.avatar" class="moss-window-tab-avatar is-round" alt="" /><UIcon v-else-if="card.kind === 'bot'" :name="card.icon" class="moss-window-tab-icon" aria-hidden="true" /><span class="moss-window-tab-dot" aria-hidden="true"></span><span class="moss-window-tab-name">{{ card.name }}</span>
+      </button>
+    </template>
     <UDropdownMenu :items="add_items" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
       <button type="button" class="moss-window-tab is-add" :aria-label="t('添加窗口')" :title="t('添加窗口')"><UIcon name="i-lucide-plus" /></button>
     </UDropdownMenu>
@@ -201,23 +205,28 @@ async function join({ channel, group, settings, introduce }) {
     </header>
     <!-- One row per window, as a chat app lists conversations: picture with a state lamp, name and time, the last line. -->
     <ul class="moss-windows-list">
-      <li v-for="card in cards" :key="card.key">
-        <button type="button" class="moss-window-card" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
-          :aria-current="is_current(card) ? 'page' : undefined" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
-          :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })" @click="choose(card)">
-          <!-- A group shows the first character of its name, so folded pictures can be told apart. -->
-          <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><span v-else-if="card.kind === 'group' || card.kind === 'bot'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
-          <span v-if="!rail || drawer" class="moss-window-card-body">
-            <span class="moss-window-card-top"><strong>{{ card.name }}</strong><time>{{ time_of(card.room) }}</time></span>
-            <span class="moss-window-card-foot">
-              <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
-              <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
-              <span v-else-if="card.kind === 'bot' && state_of(card.room).kind === 'waiting_approval'" class="moss-window-card-waiting">{{ t("等待批准") }}</span>
-              <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
+      <template v-for="card in cards" :key="card.key">
+        <li v-if="card.key === first_bot_key" class="moss-windows-sep" role="separator" :aria-hidden="rail && !drawer ? 'true' : undefined">
+          <span v-if="!rail || drawer">{{ t("外部 Bot") }}</span>
+        </li>
+        <li>
+          <button type="button" class="moss-window-card" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
+            :aria-current="is_current(card) ? 'page' : undefined" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
+            :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })" @click="choose(card)">
+            <!-- A group shows the first character of its name, so folded pictures can be told apart. -->
+            <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><img v-else-if="card.avatar" :src="card.avatar" class="is-avatar" alt="" /><span v-else-if="card.kind === 'group'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
+            <span v-if="!rail || drawer" class="moss-window-card-body">
+              <span class="moss-window-card-top"><strong>{{ card.name }}</strong><time>{{ time_of(card.room) }}</time></span>
+              <span class="moss-window-card-foot">
+                <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
+                <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
+                <span v-else-if="card.kind === 'bot' && state_of(card.room).kind === 'waiting_approval'" class="moss-window-card-waiting">{{ t("等待批准") }}</span>
+                <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
+              </span>
             </span>
-          </span>
-        </button>
-      </li>
+          </button>
+        </li>
+      </template>
       <li>
         <UDropdownMenu :items="add_items" :content="{ align: 'start' }" :ui="{ content: 'channel-menu' }">
           <button type="button" class="moss-window-card is-add" :aria-label="t('添加窗口')" :title="rail && !drawer ? t('添加窗口') : undefined">
@@ -259,6 +268,7 @@ async function join({ channel, group, settings, introduce }) {
 .moss-window-card.is-muted { opacity: .55; }
 .moss-window-card-icon { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: color-mix(in srgb, var(--ui-text) 9%, transparent); color: var(--ui-text-muted); }
 .moss-window-card-icon > img { width: 30px; height: 30px; object-fit: contain; }
+.moss-window-card-icon > img.is-avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; }
 .moss-window-card-icon > :deep(svg) { width: 17px; height: 17px; }
 .moss-window-card-initial { color: var(--ui-text-toned); font-size: 15px; font-weight: 600; line-height: 1; }
 /* The state lamp on the picture's corner: grey idle, green working, amber waiting on you, red failed: the room lamps colours (#24099). */
@@ -280,18 +290,24 @@ async function join({ channel, group, settings, introduce }) {
 .moss-window-card.is-add { color: var(--ui-text-muted); font-size: 13px; }
 .moss-window-card.is-add > .moss-window-card-icon { border: 1px dashed var(--ui-border-accented); background: none; }
 @media (hover: hover) { .moss-window-card.is-add:hover { color: var(--ui-text-highlighted); } }
+/* Visual split before external bots, rendered only when at least one bot exists. */
+.moss-windows-sep { margin: 6px 10px 2px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 /* Folded: pictures only, centred in a 60px rail; the open window keeps the same tinted ground as when unfolded (no edge bar: on the seam it read as the site sidebar's marker). */
 .moss-windows.is-rail .moss-windows-head { justify-content: center; padding: 0; }
 .moss-windows.is-rail .moss-windows-list { justify-items: center; gap: 6px; padding: 4px 0 8px; }
+.moss-windows.is-rail .moss-windows-sep { width: 20px; height: 1px; margin: 2px auto; padding: 0; border: 0; background: var(--ui-border-accented); }
 .moss-windows.is-rail .moss-window-card { grid-template-columns: 36px; width: 48px; height: 48px; padding: 0 6px; border-radius: 12px; }
 /* The tab row: scrolls sideways, no bar, each tab one line; the dot says idle, working or waiting on you. */
 .moss-window-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .moss-window-tabs::-webkit-scrollbar { display: none; }
+.moss-window-tabs-sep { flex-shrink: 0; width: 1px; height: 14px; margin: 0 2px; background: var(--ui-border-accented); }
 .moss-window-tab { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; color: var(--ui-text-muted); font-size: 13px; white-space: nowrap; -webkit-touch-callout: none; user-select: none; }
 .moss-window-tab.is-current { background: color-mix(in srgb, var(--ui-bg-accented) 85%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
 .moss-window-tab.is-muted { opacity: .55; }
 .moss-window-tab.is-add { width: 30px; padding: 0; justify-content: center; border: 1px dashed var(--ui-border); }
 .moss-window-tab-avatar { width: 18px; height: 18px; object-fit: contain; }
+.moss-window-tab-avatar.is-round { border-radius: 50%; object-fit: cover; }
+.moss-window-tab-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-muted); }
 .moss-window-tab-name { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .moss-window-tab-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-text-dimmed); }
 .moss-window-tab[data-state="running"] .moss-window-tab-dot { background: var(--status-running); animation: channel-room-breathe 2s ease-in-out infinite; }

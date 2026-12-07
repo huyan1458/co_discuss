@@ -77,6 +77,40 @@ class DiscussionTests(unittest.TestCase):
             self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.room = self.request("/api/rooms", {"title": "测试议题", "goal": "保持完整记录"})[1]
 
+    def test_group_metadata_migrates_the_legacy_window_table(self):
+        if self.external:
+            self.skipTest("SQLite migration belongs to the local room service")
+        with closing(connect_db(self.database)) as connection, connection:
+            group = create_room(connection, {
+                "title": "旧群名", "host": "Codex", "system_kind": "steward_group",
+                "window": {"channel": "onebot", "chat_id": "42"},
+                "members": [{"name": "Codex", "token": self.member_tokens["Codex"]}],
+            }, self.owner)
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.executescript("""
+                ALTER TABLE moss_windows RENAME TO new_windows;
+                CREATE TABLE moss_windows (
+                    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+                    channel TEXT NOT NULL, chat_id TEXT NOT NULL, UNIQUE(channel,chat_id)
+                );
+                INSERT INTO moss_windows SELECT room_id,channel,chat_id FROM new_windows;
+                DROP TABLE new_windows;
+                ALTER TABLE moss_window_clears DROP COLUMN window_meta;
+            """)
+        for _ in range(2):
+            init_database(self.database, seed=False)
+        path = f"/api/rooms/{group['id']}"
+        status, room = self.request(path)
+        self.assertEqual(status, 200, room)
+        self.assertEqual((room["window"]["chat_id"], room["window"]["alias"], room["window"]["members"]), ("42", "", []))
+        status, synced = self.request(path + "/window-meta", {"external_title": "迁移后的群名", "member_count": 551,
+                                       "members": [{"id": str(index)} for index in range(550)]})
+        self.assertEqual(status, 200, synced)
+        self.assertEqual(synced["title"], "迁移后的群名")
+        self.assertEqual((len(synced["window"]["members"]), synced["window"]["member_count"]), (500, 551))
+        self.assertEqual(self.request(path + "/window-alias", {"alias": "访客"},
+                                      token=self.member_tokens["Codex"])[0], 403)
+
     def test_room_sites_store_only_password_protection_and_migrate_legacy_table(self):
         if self.external:
             self.skipTest("SQLite migration belongs to the local room service")

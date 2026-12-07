@@ -118,6 +118,24 @@ class MossWindowClearTests(unittest.TestCase):
             "submission_id": uuid.uuid4().hex,
         }, owner_token)
         self.assertEqual(status, 201, posted)
+        meta = {
+            "external_title": "原始测试群",
+            "member_count": 2,
+            "owner_id": "10001",
+            "owner_name": "群主甲",
+            "members": [
+                {"id": "10001", "name": "群主甲", "nickname": "群主甲", "card": "", "role": "owner"},
+                {"id": "10002", "name": "成员乙", "nickname": "成员乙", "card": "小乙", "role": "member"},
+            ],
+            "synced_at": "2026-12-07T14:20:00.000+00:00",
+        }
+        status, meta_result = self.request(f"/api/rooms/{old_room['id']}/window-meta", meta, owner_token)
+        self.assertEqual(status, 200, meta_result)
+        status, alias_result = self.request(f"/api/rooms/{old_room['id']}/window-alias", {
+            "alias": "项目备注群",
+        }, owner_token)
+        self.assertEqual(status, 200, alias_result)
+        expected_window = {**window, **meta, "alias": "项目备注群"}
 
         payload = self.clear_payload()
         new_token = uuid.uuid4().hex
@@ -130,11 +148,11 @@ class MossWindowClearTests(unittest.TestCase):
         status, new_room = self.request(path, payload, owner_token, new_token=new_token)
         self.assertEqual(status, 201, new_room)
         self.assertEqual(new_room["system_kind"], "steward_group")
-        self.assertEqual(new_room["window"], window)
+        self.assertEqual(new_room["window"], expected_window)
         self.assert_old_room_preserved(old_room, owner_token, "旧群消息")
         status, old_view = self.request(f"/api/rooms/{old_room['id']}", token=owner_token)
         self.assertEqual(status, 200, old_view)
-        self.assertEqual(old_view["window"], window)
+        self.assertEqual(old_view["window"], expected_window)
 
         status, new_external = self.request(f"/api/rooms/{new_room['id']}/messages", {
             "author": "用户", "text": "新群消息", "external": {
@@ -175,7 +193,7 @@ class MossWindowClearTests(unittest.TestCase):
             "actor": "用户", "archived_steward_only": True,
         }, owner_token)[0], 200)
         current = self.request(f"/api/rooms/{new_room['id']}", token=new_token)[1]
-        self.assertEqual(current["window"], window)
+        self.assertEqual(current["window"], expected_window)
 
 
 if __name__ == "__main__":

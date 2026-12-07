@@ -711,7 +711,7 @@ const summary = computed(() => {
       </section>
 
       <div class="create-accordions">
-        <details class="create-advanced" :open="Boolean(view.launch.create_preferences?.advanced_open)" @toggle="bridge.write_create_preferences({ advanced_open: $event.target.open })">
+        <details class="create-advanced">
           <summary><UIcon name="i-lucide-chevron-right" class="create-advanced-icon" />{{ t("高级设置") }}</summary>
           <HostWorkflowSwitch v-if="view.launch.available || view.launch.remote" :model-value="Boolean(view.create_host_workflows)" :permissions="view.create_host_permissions" @update:model-value="bridge.write_create_host_workflows($event)" />
           <ChainRoundsField :title="t('连续派活上限')" class="create-advanced-field" :model-value="view.create_chain_rounds" @update:model-value="bridge.write_create_chain_rounds($event)" />

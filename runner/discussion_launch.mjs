@@ -40,7 +40,7 @@ import { SCHEDULER_PROVIDERS, scheduler_check } from './scheduler.mjs';
 import { save_tts_settings, tts_release, tts_settings, tts_speak } from './tts.mjs';
 import { local_service_stop, local_services } from './tts_providers.mjs';
 import { CHANNELS, can_notify, moss_send_requirements, channel_command, weixin_command } from './channels.mjs';
-import { ask_group_task_limit, change_moss_window, clear_moss_group_pending, moss_group_access, moss_group_enabled, moss_group_failure, moss_group_task_usage, moss_window_key, moss_window_habits, moss_window_preferences, moss_window_usage, moss_windows, moss_windows_patch, note_text } from './moss_windows.mjs';
+import { ask_group_task_limit, change_moss_window, clear_moss_group_pending, moss_group_access, moss_group_enabled, moss_group_failure, moss_group_task_usage, moss_window_key, moss_window_habits, moss_window_preferences, moss_window_usage, moss_windows, moss_windows_patch, note_text, sync_moss_group_meta } from './moss_windows.mjs';
 import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, prepare_moss_bot, test_moss_bot } from './moss_bots.mjs';
 import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
@@ -6746,7 +6746,7 @@ export async function moss_bot_launch(home, method, path, input = {}, options = 
 /** Serve window settings via the local notify operation, which already supports paired devices. */
 export async function moss_group_command(home, input, options = {}) {
   const { action, channel: channel_id, chat_id } = input;
-  if (action === 'group-settings' && process.env.DISCUSS_ACCESS_FILE)
+  if (['group-settings', 'group-sync'].includes(action) && process.env.DISCUSS_ACCESS_FILE)
     throw new Error(t('MOSS 设置和请求只能由用户发起'));
   const channel = (options.channels || CHANNELS).find(candidate => candidate.id === channel_id);
   if (!channel?.capabilities?.groups) throw new Error(t('此通知渠道不支持 MOSS 群窗口。'));
@@ -6766,7 +6766,11 @@ export async function moss_group_command(home, input, options = {}) {
       }) };
   }
   const key = moss_window_key(channel_id, chat_id);
+  const sync = (room, require_enabled) => sync_moss_group_meta(home, channel, chat_id,
+    { config: moss_group_config(home, room), require_enabled });
+  if (action === 'group-sync') return sync(moss_windows(home)[key]?.room, false);
   const release = acquire_lock(join(home, 'moss-group-settings'));
+  let enabled_result;
   try {
     const current = moss_windows(home)[key];
     if (action === 'group-clear-pending') {
@@ -6812,12 +6816,14 @@ export async function moss_group_command(home, input, options = {}) {
     const { service_tier, window_software } = moss_group_view(home, latest, preferences, room);
     if (input.settings || (saved?.service_tier || '') !== service_tier)
       save_launch_settings(home, {}, { windows: { ...latest.steward?.windows, [key]: { ...preferences, service_tier } } });
-    change_moss_window(home, key, saved => ({ ...saved, enabled: true, room, title: group.title }));
+    change_moss_window(home, key, saved => ({ ...saved, enabled: true, room, title: saved?.title || group.title }));
     const introduction = input.introduce === true && !current?.enabled;
     const introduction_sent = introduction ? await introduce_moss_group(home, channel, group, key, options.log) : undefined;
-    return { enabled: true, room_id: room, title: group.title, group: { ...group, enabled: true, room, window_software },
+    enabled_result = { enabled: true, room_id: room, title: group.title, group: { ...group, enabled: true, room, window_software },
       ...(introduction ? { introduction_sent } : {}) };
   } finally { release(); }
+  const metadata = channel.group_info ? await sync(enabled_result.room_id).catch(error => { options.log?.(error.message); }) : null;
+  return { ...enabled_result, ...(metadata ? { title: metadata.title, window: metadata.window } : {}) };
 }
 
 async function introduce_moss_group(home, channel, group, key, log = () => {}) {
@@ -7270,7 +7276,7 @@ function keep_saved_locations(home, participants) {
 export function command_help(action) {
   if (action === 'quota-refresh') return t('用法：codiscuss launch quota-refresh [--account ACCOUNT]\n通过已登记的房间刷新本机账号额度。\n');
   if (action === 'strategies') return 'codiscuss launch strategies [list | set NAME --file FILE | delete NAME]\n';
-  if (action === 'notify') return t('用法：codiscuss launch notify [groups CHANNEL | group-enable CHANNEL CHAT_ID | group-disable CHANNEL CHAT_ID | group-clear-pending CHANNEL CHAT_ID]\n不带操作时列出通知渠道。群窗口操作可通过已配对电脑转交。\n');
+  if (action === 'notify') return t('用法：codiscuss launch notify [groups CHANNEL | group-enable CHANNEL CHAT_ID | group-disable CHANNEL CHAT_ID | group-clear-pending CHANNEL CHAT_ID | group-sync CHANNEL CHAT_ID]\n不带操作时列出通知渠道。群窗口操作可通过已配对电脑转交。\n');
   const HELP = help_text();
   if (!action) return HELP;
   const lines = HELP.split('\n');
@@ -7562,7 +7568,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'notify') {
     const [, action, channel, chat_id] = positionals;
     const payload = input || (action ? { action, channel, ...(chat_id ? { chat_id } : {}) } : {});
-    result = ['groups', 'group-enable', 'group-disable', 'group-settings', 'group-clear-pending'].includes(payload.action)
+    result = ['groups', 'group-enable', 'group-disable', 'group-settings', 'group-clear-pending', 'group-sync'].includes(payload.action)
       ? await moss_group_command(home, payload) : await channel_command(home, payload);
   }
   else if (positionals[0] === 'stt' && input) result = await stt_part(home, input);

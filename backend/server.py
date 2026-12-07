@@ -188,6 +188,16 @@ INVITED_COMMANDS = ("invited-list", "invited-join", "invited-trust", "invited-ai
                     "invited-lend", "invited-leave", "invited-remove", "invited-room")
 SITE_COMMANDS = ("site-stage", "site-publish", "site-list", "site-diagnose", "site-renew", "site-rollback", "site-revoke")
 ADMIN_OPERATIONS = ("rename", "archive", "restore", "delete", "auto-destroy", "auto-archive", "convert")
+WINDOW_SUMMARY_FIELDS = ("channel", "chat_id", "external_title", "alias", "member_count")
+WINDOW_MEMBER_LIMIT = 500
+WINDOW_MEMBER_COUNT_LIMIT = 2**31 - 1
+WINDOW_ALIAS_LIMIT = 80
+WINDOW_META_COLUMNS = (
+    ("external_title", "TEXT NOT NULL DEFAULT ''"), ("alias", "TEXT NOT NULL DEFAULT ''"),
+    ("member_count", "INTEGER NOT NULL DEFAULT 0"), ("owner_id", "TEXT NOT NULL DEFAULT ''"),
+    ("owner_name", "TEXT NOT NULL DEFAULT ''"), ("members", "TEXT NOT NULL DEFAULT '[]'"),
+    ("synced_at", "TEXT NOT NULL DEFAULT ''"),
+)
 # A room may destroy itself after this many days without a message; 0 keeps it. How often the website checks.
 AUTO_DESTROY_DAYS = (0, 1, 7, 30)
 AUTO_ARCHIVE_DAYS = (0, 1)
@@ -870,8 +880,19 @@ def init_database(database, seed=True):
                 connection.execute("PRAGMA auto_vacuum = INCREMENTAL")
             connection.execute("PRAGMA journal_mode = WAL")
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table, declarations in (("moss_windows", WINDOW_META_COLUMNS),
+                                        ("moss_window_clears", (("window_meta", "TEXT NOT NULL DEFAULT '{}'"),))):
+                if table in tables:
+                    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                    for name, declaration in declarations:
+                        if name not in columns:
+                            connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
             if "rooms" in tables and "host_strategy" not in {row[1] for row in connection.execute("PRAGMA table_info(rooms)")}:
                 connection.execute("ALTER TABLE rooms ADD COLUMN host_strategy TEXT NOT NULL DEFAULT ''")
+            if "moss_external_bots" in tables and "avatar" not in {
+                row[1] for row in connection.execute("PRAGMA table_info(moss_external_bots)")
+            }:
+                connection.execute("ALTER TABLE moss_external_bots ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
             if "room_members" in tables:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(room_members)")}
                 if "access" not in columns:
@@ -1124,9 +1145,7 @@ def require_room(connection, room_id, *, enforce_limits=True):
     room.pop("failure_reset_at", None)
     room["system_kind"] = directory["system_kind"]
     if room["system_kind"] == moss_window_messages.GROUP_KIND:
-        window = connection.execute("""SELECT channel,chat_id FROM moss_windows WHERE room_id=:room
-            UNION ALL SELECT channel,chat_id FROM moss_window_clears WHERE previous_room_id=:room""", {"room": room_id}).fetchone()
-        room["window"] = dict(window) if window else None
+        room["window"] = read_window_meta(connection, room_id)
     if room["system_kind"] == bot_mcp.KIND:
         room["external_bot"] = bot_mcp.public_metadata(connection, room_id)
     task = connection.execute("SELECT source_window_id,source_message_id,project_access FROM moss_task_rooms WHERE room_id=?", (room_id,)).fetchone()
@@ -1611,9 +1630,11 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
         LEFT JOIN waits ON waits.room_id=rooms.id {where}
         ORDER BY rooms.created_at, rooms.id""", {"now": int(time.time()), "submission_id": identifier})
     directory = {row["room_id"]: dict(row) for row in connection.execute("SELECT * FROM room_directory")}
-    windows = ({row["room_id"]: {"channel": row["channel"], "chat_id": row["chat_id"]}
-                for row in connection.execute("""SELECT room_id,channel,chat_id FROM moss_windows
-                   UNION ALL SELECT previous_room_id,channel,chat_id FROM moss_window_clears WHERE channel IS NOT NULL""")}
+    windows = ({row["room_id"]: {field: row[field] for field in WINDOW_SUMMARY_FIELDS}
+                for row in connection.execute("""SELECT room_id,channel,chat_id,external_title,alias,member_count FROM moss_windows
+                   UNION ALL SELECT previous_room_id,channel,chat_id,
+                   COALESCE(json_extract(window_meta,'$.external_title'),''),COALESCE(json_extract(window_meta,'$.alias'),''),
+                   COALESCE(json_extract(window_meta,'$.member_count'),0) FROM moss_window_clears WHERE channel IS NOT NULL""")}
                if include_group_windows else {})
     assignments = {row["room_id"]: row["folder_id"] for row in connection.execute("SELECT room_id,folder_id FROM room_folder_assignments")}
     # Only the public part of a share link, expired ones too (the share site keeps them renewable until the operator
@@ -2441,6 +2462,10 @@ def manage_room(connection, room_id, action, payload, *, automatic_archive=False
         title = str(payload.get("title", "")).strip()
         if not title or len(title) > 80:
             raise ValueError(Text('title 内容为空或超过 80 字'))
+        if room["system_kind"] == moss_window_messages.GROUP_KIND:
+            if room["archived"]:
+                raise FileExistsError(Text("MOSS 群窗口已关闭。"))
+            connection.execute("UPDATE moss_windows SET alias=? WHERE room_id=?", (title, room_id))
         connection.execute("UPDATE rooms SET title=? WHERE id=?", (title, room_id))
         # Naming a room means keeping it (user 2026-11-29, #16824): a quick room's auto-archive ends here.
         connection.execute("UPDATE room_directory SET archive_after_days=0,archive_set_at='' WHERE room_id=?", (room_id,))
@@ -3038,6 +3063,9 @@ def record_api_event(database, record):
             if isinstance(payload_to_log, dict) and "media_request" in payload_to_log:
                 # Audit records include rejected writes. Never record the raw display metadata there.
                 payload_to_log = {key: value for key, value in payload_to_log.items() if key != "media_request"}
+            if isinstance(payload_to_log, dict) and record["path"] == "/window-meta":
+                payload_to_log = {key: value for key, value in payload_to_log.items()
+                                  if key in ("external_title", "member_count", "synced_at")}
             if isinstance(payload_to_log, dict) and "proposal" in payload_to_log:
                 payload_to_log = {**payload_to_log, "proposal": True}
             if record["path"].startswith("/executions/") and isinstance(payload_to_log, dict):
@@ -3145,6 +3173,90 @@ def append_host_strategy(connection, room_id, payload):
     return {"host_strategy": strategy}
 
 
+def read_window_meta(connection, room_id):
+    """Read a live group binding or the snapshot left when its conversation was cleared."""
+    row = connection.execute("SELECT * FROM moss_windows WHERE room_id=?", (room_id,)).fetchone()
+    if row:
+        return {**{field: row[field] for field in WINDOW_SUMMARY_FIELDS},
+                "owner_id": row["owner_id"], "owner_name": row["owner_name"],
+                "members": json.loads(row["members"]), "synced_at": row["synced_at"]}
+    row = connection.execute("""SELECT channel,chat_id,window_meta FROM moss_window_clears
+        WHERE previous_room_id=? AND channel IS NOT NULL""", (room_id,)).fetchone()
+    if row:
+        return {"channel": row["channel"], "chat_id": row["chat_id"], "external_title": "", "alias": "",
+                "member_count": 0, "owner_id": "", "owner_name": "", "members": [], "synced_at": "",
+                **json.loads(row["window_meta"])}
+    return None
+
+
+def window_text(value, field, limit):
+    """Validate a single display field without interpreting provider text as instructions."""
+    if not isinstance(value, str) or len(value.strip()) > limit:
+        raise ValueError(Text("{field} 须为不超过 {limit} 字的文本", field=field, limit=limit))
+    return value.strip()
+
+
+def window_meta_fields(payload):
+    """Validate and bound the channel metadata snapshot, leaving owner aliases untouched."""
+    fields = {key: window_text(payload[key], key, limit) for key, limit in
+              (("external_title", WINDOW_ALIAS_LIMIT), ("owner_id", 80), ("owner_name", 120), ("synced_at", 64))
+              if key in payload}
+    if fields.get("synced_at"):
+        try:
+            synced_at = datetime.fromisoformat(fields["synced_at"])
+            if synced_at.tzinfo is None:
+                raise ValueError()
+            fields["synced_at"] = synced_at.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+        except (ValueError, OverflowError) as error:
+            raise ValueError(Text("日期筛选须为 YYYY-MM-DD 或 ISO 时间")) from error
+    if "member_count" in payload:
+        count = payload["member_count"]
+        if type(count) is not int or not 0 <= count <= WINDOW_MEMBER_COUNT_LIMIT:
+            raise ValueError(Text("{value1} 须为 {value2}–{value3} 的整数",
+                                  value1="member_count", value2=0, value3=WINDOW_MEMBER_COUNT_LIMIT))
+        fields["member_count"] = count
+    if "members" in payload:
+        if not isinstance(payload["members"], list):
+            raise ValueError(Text("请求必须是 JSON 对象"))
+        members = []
+        for member in payload["members"][:WINDOW_MEMBER_LIMIT]:
+            if not isinstance(member, dict):
+                raise ValueError(Text("请求必须是 JSON 对象"))
+            members.append({key: window_text(member.get(key, ""), f"members.{key}", limit) for key, limit in
+                            (("id", 80), ("name", 120), ("nickname", 120), ("card", 120), ("role", 12))})
+        fields["members"] = json.dumps(members, ensure_ascii=False)
+    return fields
+
+
+def update_window_meta(connection, room_id, action, payload):
+    """Update one active room's alias or provider fields and publish a new room revision."""
+    row = connection.execute("""SELECT r.title,d.archived,w.channel,w.chat_id,w.alias,w.external_title,w.synced_at
+        FROM rooms r JOIN room_directory d ON d.room_id=r.id LEFT JOIN moss_windows w ON w.room_id=r.id
+        WHERE r.id=? AND d.system_kind='steward_group'""", (room_id,)).fetchone()
+    if not row:
+        raise ValueError(Text("window 仅用于 steward_group 房间"))
+    if row["archived"] or not row["channel"]:
+        raise FileExistsError(Text("MOSS 群窗口已关闭。"))
+    fields = ({"alias": window_text(payload.get("alias"), "alias", WINDOW_ALIAS_LIMIT)}
+              if action == "window-alias" else window_meta_fields(payload))
+    if fields.get("synced_at") and fields["synced_at"] < row["synced_at"]:
+        fields = {}
+    title = row["title"]
+    if fields:
+        connection.execute(f"UPDATE moss_windows SET {','.join(f'{key}=?' for key in fields)} WHERE room_id=?",
+                           (*fields.values(), room_id))
+        if action == "window-alias":
+            title = fields["alias"] or row["external_title"] or row["chat_id"]
+        elif not row["alias"] and fields.get("external_title"):
+            title = fields["external_title"]
+        if title != row["title"]:
+            connection.execute("UPDATE rooms SET title=? WHERE id=?", (title, room_id))
+        else:
+            connection.execute("UPDATE room_revisions SET revision=(SELECT MAX(revision)+1 FROM room_revisions) WHERE room_id=?",
+                               (room_id,))
+    return {"window": read_window_meta(connection, room_id), "title": title}
+
+
 def create_room(connection, payload, control_token="", *, delegation=None, moss_created=False):
     """Create a credential-protected collaboration room, binding retries to the original credentials."""
     if payload.get("mode", "free") != "free":
@@ -3202,7 +3314,9 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if window:
         request_text += ":window:" + json.dumps(window, ensure_ascii=False, sort_keys=True)
     if external_bot:
-        request_text += ":external_bot:" + json.dumps(external_bot, ensure_ascii=False, sort_keys=True)
+        # Omitted and default avatars retain the pre-avatar creation fingerprint for safe retries.
+        signature = {key: value for key, value in external_bot.items() if key != "avatar" or value}
+        request_text += ":external_bot:" + json.dumps(signature, ensure_ascii=False, sort_keys=True)
     if preset:
         request_text += ":preset:" + preset
     legacy_request_text = None
@@ -3245,11 +3359,12 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if system_kind:
         connection.execute("UPDATE room_directory SET system_kind=?,position=0 WHERE room_id=?", (system_kind, room_id))
     if window:
-        connection.execute("INSERT INTO moss_windows(room_id,channel,chat_id) VALUES(?,?,?)",
-                           (room_id, window["channel"], window["chat_id"]))
+        connection.execute("INSERT INTO moss_windows(room_id,channel,chat_id,external_title) VALUES(?,?,?,?)",
+                           (room_id, window["channel"], window["chat_id"], settings["title"]))
     if external_bot:
-        connection.execute("""INSERT INTO moss_external_bots(room_id,bot_id,adapter,display_name,external_url,created_at)
-            VALUES(?,?,?,?,?,?)""", (room_id, *external_bot.values(), utc_now()))
+        connection.execute("""INSERT INTO moss_external_bots(room_id,bot_id,adapter,display_name,external_url,avatar,created_at)
+            VALUES(:room_id,:bot_id,:adapter,:display_name,:external_url,:avatar,:created_at)""",
+                           {**external_bot, "room_id": room_id, "created_at": utc_now()})
     if preset:
         connection.execute("INSERT INTO moss_task_rooms(room_id,source_window_id,source_message_id,project_access) VALUES(?,?,?,?)",
                            (room_id, delegation["source_window_id"] if delegation else None,
@@ -3262,6 +3377,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if limits:
         save_room_limits(connection, room_id, limits)
     save_room_access(connection, room_id, control_token, members, {"host": settings["host"], "created_at": utc_now()})
+    if external_bot:
+        bot_mcp.sync_member_label(connection, room_id, external_bot)
     sync_participants(connection, room_id)
     return {**require_room(connection, room_id), "duplicate": False, "submission_id": identifier}
 
@@ -3304,7 +3421,7 @@ def clear_moss_window(connection, room_id, payload, new_token):
         raise FileExistsError(Text('已固定的房间不能存档或销毁，请先取消固定'))
     if connection.execute("SELECT 1 FROM room_creations WHERE submission_id=?", (submission,)).fetchone():
         raise FileExistsError(Text('该建房提交编号已被其他内容使用'))
-    window = connection.execute("SELECT channel,chat_id FROM moss_windows WHERE room_id=?", (room_id,)).fetchone()
+    window = read_window_meta(connection, room_id)
     if old["system_kind"] == moss_window_messages.GROUP_KIND and not window:
         raise FileExistsError(Text("只能清空当前的 MOSS 窗口"))
     create = {key: old[key] or "" for key in ("title", "goal", "background", "boundaries", "system_kind")}
@@ -3314,14 +3431,20 @@ def clear_moss_window(connection, room_id, payload, new_token):
     if limits:
         create["limits"] = dict(limits)
     if window:
-        create["window"] = dict(window)
+        create["window"] = {field: window[field] for field in ("channel", "chat_id")}
         connection.execute("DELETE FROM moss_windows WHERE room_id=?", (room_id,))
     archive_room_work(connection, room_id)
     connection.execute("UPDATE room_directory SET archived=1,archive_after_days=0,archive_set_at='' WHERE room_id=?", (room_id,))
     room = create_room(connection, create, new_token)
-    channel, chat_id = tuple(window) if window else (None, None)
-    connection.execute("""INSERT INTO moss_window_clears(previous_room_id,room_id,submission_id,request_hash,channel,chat_id,archived_at)
-        VALUES(?,?,?,?,?,?,?)""", (room_id, room["id"], submission, request_hash, channel, chat_id, utc_now()))
+    channel, chat_id = (window["channel"], window["chat_id"]) if window else (None, None)
+    if window:
+        saved = {**window, "members": json.dumps(window["members"], ensure_ascii=False), "room_id": room["id"]}
+        connection.execute("""UPDATE moss_windows SET external_title=:external_title,alias=:alias,member_count=:member_count,
+            owner_id=:owner_id,owner_name=:owner_name,members=:members,synced_at=:synced_at WHERE room_id=:room_id""", saved)
+        room["window"] = window
+    connection.execute("""INSERT INTO moss_window_clears(previous_room_id,room_id,submission_id,request_hash,channel,chat_id,archived_at,window_meta)
+        VALUES(?,?,?,?,?,?,?,?)""", (room_id, room["id"], submission, request_hash, channel, chat_id, utc_now(),
+                                     json.dumps(window or {}, ensure_ascii=False)))
     moss_results.reconcile_delegations(connection, room_id)
     connection.moss_updates.add(room["id"])
     return {**room, **receipt}
@@ -9327,6 +9450,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
             response = bot_mcp.rpc(connection, bot_id, body, append, home)
             updates.update(connection.moss_updates)
+        bot_mcp.observe_callback(home, bot_id, body, response)
         for room_id in updates:
             self.server.hub.notify_update(room_id)
         if response is None:
@@ -9603,7 +9727,14 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             require_owner(connection, room_id, token)
             result = bot_mcp.update_metadata(connection, room_id, self.read_payload())
             connection.commit()
+            self.server.hub.notify_update(room_id)
             return self.respond({"external_bot": result})
+        if len(parts) == 4 and parts[3] in ("window-meta", "window-alias") and method == "POST":
+            begin_write(connection)
+            require_owner(connection, room_id, token)
+            result = update_window_meta(connection, room_id, parts[3], self.read_payload())
+            connection.commit()
+            return self.respond(result)
         if parts[3:] == ["host-room-post"] and method == "POST":
             begin_write(connection)
             require_owner(connection, room_id, token)

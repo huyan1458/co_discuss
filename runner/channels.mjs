@@ -16,7 +16,8 @@
  *   may name. Throws on failure after recording it for `status`.
  * - `receive(home, {on_message, log, signal, fetch_impl})`: until `signal` aborts, hand each owner message
  *   (`{text, quoted: [{id, text}], media}`) to `on_message` and send back the receipt text it returns, if any.
- *   Group events instead go to `on_group` with `chat`, `sender`, `mentioned` and `message_id`, without a receipt. Waits
+ *   Group messages go to `on_group` with `chat`, `sender`, `mentioned` and `message_id`, without a receipt.
+ *   Channels with `group_info(home, chat_id, options)` send roster notices to `on_group_event` with `chat_id`. Waits
  *   quietly while unbound, so binding from the page starts it without a restart.
  * - `command(home, action, input)`: its own binding actions (login, unbind…), or null for an unknown action.
  * - `not_ready`: what a test says when the channel is bound but cannot send yet.
@@ -256,10 +257,11 @@ async function route(home, channel, item, on_reply, on_moss, log) {
 }
 
 /** Receive the owner's replies on every channel until `signal` aborts; `on_reply` posts one and returns a receipt. */
-export async function receive_replies(home, { on_reply, on_moss, on_group, log = () => {}, signal, fetch_impl, websocket_impl } = {}) {
+export async function receive_replies(home, { on_reply, on_moss, on_group, on_group_event, log = () => {}, signal, fetch_impl, websocket_impl } = {}) {
   await Promise.all(CHANNELS.map(channel => channel.receive(home, {
     on_message: item => with_channel_locale(home, () => route(home, channel, item, on_reply, on_moss, log)),
     ...(on_group && channel.capabilities?.groups ? { on_group: item => with_channel_locale(home, () => on_group(channel, item)) } : {}),
+    ...(on_group_event && channel.group_info ? { on_group_event: item => with_channel_locale(home, () => on_group_event(channel, item)) } : {}),
     log, signal, fetch_impl, websocket_impl })));
 }
 

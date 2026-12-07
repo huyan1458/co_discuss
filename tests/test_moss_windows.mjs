@@ -139,6 +139,63 @@ async function real_group(t) {
   return { home, config, event, ops: { config, channel, request: api, log: error => assert.fail(error) } };
 }
 
+test('group metadata follows the channel and retains the owner alias across notify refreshes', async t => {
+  const { home, channel, event } = fixture(t);
+  await moss_test_site(t, home);
+  configure_group_test_adapter(home);
+  let title = '渠道名称';
+  let reads = 0;
+  channel.group_info = async () => {
+    reads++;
+    return { external_title: title, member_count: 550, owner_id: '1', owner_name: '群主',
+      members: Array.from({ length: 550 }, (_, index) => ({ id: String(index + 1), name: '群成员' })) };
+  };
+  const command = action => moss_group_command(home, { action, channel: channel.id, chat_id: '7' },
+    { channels: [channel], start_service: async () => ({ running: true }), log: message => assert.fail(message) });
+  const enabled = await command('group-enable');
+  assert.equal(enabled.title, title);
+  assert.equal(enabled.window.members.length, 500);
+  assert.equal(enabled.window.member_count, 550);
+  const { config } = configuration_snapshot(read_registry(home)[0]);
+  await api(config, '/window-alias', { alias: '  本机备注  ' });
+  title = '更新的 QQ 群名';
+  const { input } = relayed_command('https://example.com', 'notify', { action: 'group-sync', channel: channel.id, chat_id: '7' });
+  const synced = await moss_group_command(home, input, { channels: [channel] });
+  assert.equal(synced.title, '本机备注');
+  assert.equal(synced.window.external_title, title);
+  const list = await (await fetch(`${config.site}/api/rooms`)).json();
+  assert.deepEqual(list.rooms.find(room => room.id === config.room).window,
+    { channel: channel.id, chat_id: '7', external_title: title, alias: '本机备注', member_count: 550 });
+  assert.equal(moss_windows(home)['fake:7'].title, title);
+  assert.equal((await api(config, '/window-alias', { alias: '' })).title, title);
+  assert.equal((await api(config, '/rename', { actor: '用户', title: '通用入口的备注' })).window.alias, '通用入口的备注');
+  await assert.rejects(api(config, '/window-alias', { alias: 'a'.repeat(81) }), /HTTP 400/);
+
+  const service = new DiscussionService(home, undefined, message => assert.fail(message));
+  title = '群通知后的名称';
+  await Promise.all(Array.from({ length: 4 }, () => service.schedule_moss_group_meta(channel, '7')));
+  assert.equal(reads, 3, 'the notice burst takes one provider round trip');
+  assert.equal((await api(config, '')).window.external_title, title);
+  title = '群消息中的名称';
+  await service.moss_group_message(channel, event('rename-message', { chat: { id: '7', title }, mentioned: false }));
+  await service.group_meta_refreshes.get('fake:7')?.promise;
+  assert.equal((await api(config, '')).window.external_title, title);
+  await command('group-disable');
+  assert.equal(service.schedule_moss_group_meta(channel, '7'), undefined);
+  title = '关闭回应后仍可手动刷新';
+  assert.equal((await command('group-sync')).window.external_title, title);
+  assert.equal(moss_windows(home)['fake:7'].enabled, false);
+  const prior = (await api(config, '')).window;
+  const cleared = await steward_command(home, 'steward-window-clear', { window: 'fake:7', room_id: config.room },
+    { channels: [channel], start_service: async () => ({ running: true }) });
+  const next = read_registry(home).map(path => configuration_snapshot(path).config).find(room => room.room === cleared.room_id);
+  const archived = await api(config, '');
+  assert.equal(archived.archived, true);
+  assert.deepEqual(archived.window, prior);
+  assert.deepEqual((await api(next, '')).window, prior);
+  await assert.rejects(api(config, '/window-alias', { alias: '不改旧房间' }), /HTTP 40[09]/);
+});
+
 function group_pdf_fixture() {
   const content = 'BT /F1 12 Tf 20 60 Td (GROUP PDF 42) Tj ET\n';
   const objects = [

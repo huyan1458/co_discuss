@@ -211,6 +211,27 @@ async function groups(account, options) {
   return listed;
 }
 
+/** Read group metadata and its roster without using the provider's cache. */
+async function group_info(account, chat_id, options) {
+  const params = { group_id: Number(chat_id), no_cache: true };
+  const [info, roster] = await Promise.all([
+    call(account, 'get_group_info', params, options),
+    call(account, 'get_group_member_list', params, options),
+  ]);
+  if (String(info.group_id) !== chat_id || !Array.isArray(roster)) throw new Error(t('OneBot 未返回群信息。'));
+  const ranks = { owner: 0, admin: 1, member: 2 };
+  const members = roster.filter(item => item?.user_id != null).map(item => {
+    const id = String(item.user_id);
+    const nickname = String(item.nickname || '').trim();
+    const card = String(item.card || '').trim();
+    const role = Object.hasOwn(ranks, item.role) ? item.role : 'member';
+    return { id, nickname, card, name: card || nickname || id, role };
+  }).sort((left, right) => ranks[left.role] - ranks[right.role]);
+  const owner = members.find(member => member.role === 'owner');
+  return { external_title: String(info.group_name || ''), member_count: Math.max(members.length, Number(info.member_count) || 0),
+    owner_id: owner?.id || '', owner_name: owner?.name || '', members };
+}
+
 /** Check membership as best effort without delaying the group list for every provider timeout. */
 async function check_group_owners(account, entries, listed, parent_signal) {
   const deadline = AbortSignal.timeout(GROUP_MEMBER_CHECK_MS);
@@ -266,6 +287,14 @@ async function listen(account, options) {
     socket.addEventListener('message', event => {
       let data;
       try { data = JSON.parse(String(event.data)); } catch { return; }
+      if (data?.post_type === 'notice' && data.group_id != null && options.on_group_event) {
+        const current = group_account(options.home);
+        if (!options.signal.aborted && current?.owner_id && current.generation === account.generation) {
+          Promise.resolve().then(() => options.on_group_event({ chat_id: String(data.group_id) }))
+            .catch(error => options.log(error.message));
+        }
+        return;
+      }
       const parsed = owner_message(data) || (options.accept_group ? onebot_group_message(data, account.self_id) : null);
       if (parsed) queue = queue.then(() => resolve_files(account, parsed, options.signal)).then(item => {
         if (item.chat?.kind !== 'group') return options.accept(item);
@@ -327,6 +356,11 @@ export const onebot_channel = { ...channel,
     const account = group_account(home);
     if (!account?.owner_id) throw new Error(channel.not_ready);
     return groups(account, options);
+  },
+  group_info(home, chat_id, options) {
+    const account = group_account(home);
+    if (!account?.owner_id) throw new Error(channel.not_ready);
+    return group_info(account, chat_id, options);
   },
   receive(home, options) {
     return channel.receive(home, { ...options, home, accept_group: options.on_group });

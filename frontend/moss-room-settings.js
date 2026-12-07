@@ -1,5 +1,5 @@
 import { computed, inject, reactive, ref, watch } from "vue";
-import { MOSS_KINDS, WINDOW_DEFAULTS, begin_moss_change, load_moss_local, load_moss_steward, moss_local, moss_scope_state, moss_steward, moss_window_key, patch_moss_window, read_directories_of, use_moss_scope } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, MOSS_KINDS, WINDOW_DEFAULTS, begin_moss_change, load_moss_local, load_moss_steward, moss_group_window, moss_local, moss_scope_state, moss_steward, moss_window_key, moss_window_meta, patch_moss_window, patch_moss_window_meta, read_directories_of, use_moss_scope } from "./moss.js";
 import { locale, t } from "./i18n.js";
 import { create_latest_guard } from "./latest-guard.js";
 
@@ -28,14 +28,21 @@ export async function clear_window(bridge, room) {
  * @param {() => object} room_of The open room.
  */
 export function use_moss_room_settings(bridge, room_of) {
-  const { view } = inject("discussion");
+  const { view, act } = inject("discussion");
   const scope = use_moss_scope(view);
   const guard = create_latest_guard();
   const windows = reactive(new Map());
   const group_edits = reactive(new Map());
   const group_writes = create_latest_guard();
+  const alias_writes = create_latest_guard();
+  const syncing_rooms = reactive(new Set());
+  const alias_saving_rooms = reactive(new Set());
+  const auto_synced = new Set();
   const kind = computed(() => room_of()?.system_kind || "");
   const group_key = computed(() => kind.value === "steward_group" ? moss_window_key(room_of()) : "");
+  const group_window = computed(() => moss_group_window(room_of()));
+  const group_syncing = computed(() => syncing_rooms.has(room_of()?.id));
+  const alias_saving = computed(() => alias_saving_rooms.has(room_of()?.id));
   const window = computed(() => kind.value === "steward_private" ? "private" : group_key.value);
   const key = computed(() => JSON.stringify([scope.value, window.value, room_of()?.id]));
   const details = computed(() => windows.get(key.value));
@@ -78,8 +85,12 @@ export function use_moss_room_settings(bridge, room_of) {
   watch(scope, () => {
     guard.invalidate_all();
     group_writes.invalidate_all();
+    alias_writes.invalidate_all();
     windows.clear();
     group_edits.clear();
+    syncing_rooms.clear();
+    alias_saving_rooms.clear();
+    auto_synced.clear();
   }, { flush: "sync" });
   watch(key, (target) => {
     if (!MOSS_KINDS.includes(kind.value)) return;
@@ -91,6 +102,85 @@ export function use_moss_room_settings(bridge, room_of) {
     load_moss_local(bridge);
     load_detail("memory", entry, { action: "view", ...params }, target);
     load_detail("history", entry, params, target);
+  }, { immediate: true });
+
+  /** Pull fresh group metadata from the local channel service without clearing cached data. */
+  async function sync_group_meta({ silent = false } = {}) {
+    const current = room_of();
+    const win = current?.window;
+    if (current?.system_kind !== "steward_group" || current.archived || !view.value.launch?.available || !win?.channel || !win?.chat_id) return false;
+    const room_id = current.id;
+    if (syncing_rooms.has(room_id)) return false;
+    const connection = moss_scope_state.generation;
+    const read_key = `group-sync:${room_id}`, token = guard.next(read_key);
+    syncing_rooms.add(room_id);
+    try {
+      const result = await bridge.local_request("notify", { action: "group-sync", channel: win.channel, chat_id: win.chat_id });
+      if (moss_scope_state.generation !== connection || !guard.is_current(token, read_key)) return false;
+      const synced = result?.window || (result && typeof result === "object" && result.chat_id ? result : null);
+      if (synced) patch_moss_window_meta(room_id, { window: synced });
+      if (room_of()?.id === room_id) void act?.("refresh", { quiet_history: true })?.catch?.(() => {});
+      if (!silent) bridge.notify("info", t("群信息已更新"));
+      return true;
+    } catch (error) {
+      if (!silent && moss_scope_state.generation === connection) bridge.notify("error", error.message);
+      return false;
+    } finally {
+      syncing_rooms.delete(room_id);
+    }
+  }
+
+  /** Optimistically update this group window's alias (blank restores following the channel's group title). */
+  async function save_group_alias(raw_alias) {
+    const current = room_of();
+    if (!current?.id || current.system_kind !== "steward_group") return false;
+    const room_id = current.id;
+    const alias = String(raw_alias ?? "").trim().slice(0, GROUP_ALIAS_LIMIT);
+    const connection = moss_scope_state.generation;
+    const token = alias_writes.next(room_id);
+    const had_previous = moss_window_meta.has(room_id);
+    const previous = had_previous ? { ...moss_window_meta.get(room_id) } : null;
+    patch_moss_window_meta(room_id, { has_alias: true, alias });
+    alias_saving_rooms.add(room_id);
+    try {
+      const result = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/window-alias`, { alias });
+      if (moss_scope_state.generation !== connection || !alias_writes.is_current(token, room_id)) return false;
+      if (result?.window) patch_moss_window_meta(room_id, { window: result.window, has_alias: true, alias: result.window.alias ?? alias });
+      bridge.notify("info", alias ? t("群备注名已保存") : t("已恢复跟随原群名"));
+      if (room_of()?.id === room_id) {
+        await act?.("refresh", { quiet_history: true })?.catch?.(() => {});
+        if (moss_scope_state.generation === connection && alias_writes.is_current(token, room_id)) {
+          const latest = moss_window_meta.get(room_id);
+          if (latest) {
+            const next = { ...latest };
+            delete next.has_alias;
+            delete next.alias;
+            if (next.window) moss_window_meta.set(room_id, next);
+            else moss_window_meta.delete(room_id);
+          }
+        }
+      }
+      return true;
+    } catch (error) {
+      if (moss_scope_state.generation === connection && alias_writes.is_current(token, room_id)) {
+        if (had_previous) moss_window_meta.set(room_id, previous);
+        else moss_window_meta.delete(room_id);
+        bridge.notify("error", error.message);
+      }
+      return false;
+    } finally {
+      if (alias_writes.is_current(token, room_id)) alias_saving_rooms.delete(room_id);
+    }
+  }
+
+  // Silently sync fresh group metadata once per room when opening its 房间 tab (cache-first: never clears current display).
+  watch(() => [scope.value, kind.value, room_of()?.id, room_of()?.archived, Boolean(view.value.launch?.available),
+    room_of()?.window?.channel, room_of()?.window?.chat_id], ([current_scope, current_kind, room_id, archived, available, channel, chat_id]) => {
+    if (current_kind !== "steward_group" || !room_id || archived || !available || !channel || !chat_id) return;
+    const sync_key = `${current_scope}:${room_id}`;
+    if (auto_synced.has(sync_key)) return;
+    auto_synced.add(sync_key);
+    void sync_group_meta({ silent: true });
   }, { immediate: true });
 
   async function save(field, apply, request) {
@@ -196,5 +286,5 @@ export function use_moss_room_settings(bridge, room_of) {
     finally { entry.deleting.delete(room_id); }
   }
 
-  return { state, kind, group_key, group_value, save_steward, save_platform_formats, save_group, save_memory, set_group_enabled, remove_listed, save_roster, delete_history };
+  return { state, kind, group_key, group_value, group_window, group_syncing, alias_saving, sync_group_meta, save_group_alias, save_steward, save_platform_formats, save_group, save_memory, set_group_enabled, remove_listed, save_roster, delete_history };
 }

@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.26 (2026-12-07 06:52)
+
+- New: MOSS group windows sync group ID, owner, and member lists on the "Room" tab, with "Refresh group info" and custom "Group name (alias)".
+- Changed: External bot setup splits header key and value for copying, supports custom avatars, and adds "Test connection" with live status in the right panel.
+
 ## 0.6.25 (2026-12-07 05:35)
 
 - Fixed: Expired device pairing on the online site no longer stays stuck on stale pairing state; it now clears and prompts you to pair again.

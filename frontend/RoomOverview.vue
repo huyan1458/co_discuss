@@ -47,7 +47,7 @@ import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
-import { GROUP_NOTE_LIMIT, MOSS_KINDS, duty_schedule_label, moss_window_key } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_KINDS, duty_schedule_label, moss_group_title, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
@@ -136,6 +136,40 @@ const moss_rows = use_moss_room_settings(bridge, () => room.value);
 const moss_state = moss_rows.state;
 const moss_settings = computed(() => moss_state.settings || {});
 const moss_editable = computed(() => Boolean(view.value.access?.can_manage) && !room.value.archived && Boolean(moss_state.settings));
+const is_group_window = computed(() => room.value?.system_kind === "steward_group");
+const group_window = moss_rows.group_window;
+const group_display_title = computed(() => moss_group_title(room.value));
+const group_has_distinct_original = computed(() => Boolean(group_window.value?.alias && group_window.value?.external_title && group_window.value.alias !== group_window.value.external_title));
+const group_alias_editable = computed(() => is_group_window.value && Boolean(view.value.access?.can_manage) && !room.value.archived);
+const alias_editing = ref(false), alias_draft = ref("");
+function start_alias_edit() {
+  alias_draft.value = group_window.value?.alias || "";
+  alias_editing.value = true;
+}
+function cancel_alias_edit() {
+  alias_editing.value = false;
+  alias_draft.value = "";
+}
+function submit_alias_edit() {
+  const draft = alias_draft.value;
+  alias_editing.value = false;
+  void moss_rows.save_group_alias(draft);
+}
+const group_members = computed(() => Array.isArray(group_window.value?.members) ? group_window.value.members : []);
+const group_member_count = computed(() => {
+  const count = Number(group_window.value?.member_count);
+  return Number.isFinite(count) && count > 0 ? count : group_members.value.length;
+});
+const group_members_open = ref(false), group_member_query = ref("");
+const filtered_group_members = computed(() => {
+  const q = group_member_query.value.trim().toLowerCase();
+  if (!q) return group_members.value;
+  return group_members.value.filter((item) => [item.name, item.card, item.nickname, item.id].some((field) => String(field || "").toLowerCase().includes(q)));
+});
+const group_synced_label = computed(() => group_window.value?.synced_at
+  ? t("同步于 {time}", { time: format_datetime(group_window.value.synced_at, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) })
+  : t("尚未同步"));
+const GROUP_ROLE_BADGES = { owner: { label: t("群主"), color: "warning" }, admin: { label: t("管理员"), color: "info" } };
 const GROUP_RULES_LIMIT = 2000;
 const PLATFORM_FORMAT_LIMIT = 500;
 const platform_formats = computed(() => moss_settings.value.platform_format_items || []);
@@ -147,7 +181,13 @@ const clear_confirm = ref(false);
 const moss_editor_key = ref("group_rules");
 const moss_editor_open = ref(false);
 const memory_section = ref(null);
-watch(() => room.value.id, () => { moss_editor_open.value = false; });
+watch(() => room.value.id, () => {
+  moss_editor_open.value = false;
+  alias_editing.value = false;
+  alias_draft.value = "";
+  group_members_open.value = false;
+  group_member_query.value = "";
+});
 watch(() => [memory_editor_room.value, room.value.id, moss_editable.value, moss_state.memory, memory_section.value], () => {
   if (memory_editor_room.value !== room.value.id || !moss_editable.value || !moss_state.memory || moss_state.memory.error || !memory_section.value) return;
   memory_editor_room.value = "";
@@ -742,6 +782,86 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
 
 <template>
   <section class="merged-section room-overview" :aria-label="t('成员与设置')">
+    <section v-if="is_group_window" class="overview-section overview-group-info" :aria-label="t('群信息')">
+      <header class="overview-group-head">
+        <div class="overview-group-title"><UIcon name="i-lucide-users" /><h3>{{ t("群信息") }}</h3></div>
+        <div class="overview-group-sync">
+          <span class="overview-muted overview-group-synced" :title="group_window.synced_at ? format_datetime(group_window.synced_at, { hour12: false }) : undefined">{{ group_synced_label }}</span>
+          <UButton icon="i-lucide-refresh-cw" :label="t('刷新群信息')" size="xs" color="neutral" variant="ghost"
+            :loading="moss_rows.group_syncing.value"
+            :disabled="!view.launch.available || room.archived || moss_rows.group_syncing.value"
+            :title="!view.launch.available ? t('未连接本机服务，无法刷新群信息') : room.archived ? t('已存档窗口无法刷新群信息') : t('从聊天渠道拉取最新群名、群主与成员列表')"
+            @click="moss_rows.sync_group_meta()" />
+        </div>
+      </header>
+      <dl class="overview-settings">
+        <div>
+          <dt>{{ t("群名称（备注）") }}</dt>
+          <dd class="group-alias-cell">
+            <form v-if="alias_editing" class="group-alias-form" @submit.prevent="submit_alias_edit">
+              <div class="group-alias-input-row">
+                <UInput v-model="alias_draft" size="sm" :maxlength="GROUP_ALIAS_LIMIT" class="grow min-w-0"
+                  :placeholder="group_window.external_title || group_window.chat_id || t('输入备注名，留空恢复原群名')"
+                  :aria-label="t('群备注名')" autofocus @keydown.esc.prevent="cancel_alias_edit" />
+                <div class="group-alias-actions">
+                  <UButton :label="t('取消')" size="xs" color="neutral" variant="ghost" @click="cancel_alias_edit" />
+                  <UButton type="submit" :label="t('保存')" size="xs" class="channel-primary-button" />
+                </div>
+              </div>
+              <small class="overview-field-help">{{ t("留空保存可清空备注，恢复跟随原群名") }}</small>
+            </form>
+            <div v-else class="group-alias-display">
+              <div class="group-alias-main">
+                <span class="group-alias-name" :title="group_display_title">{{ group_display_title || "—" }}</span>
+                <UButton icon="i-lucide-pencil" :label="t('编辑')" size="xs" color="neutral" variant="ghost"
+                  :disabled="!group_alias_editable"
+                  :title="!view.access?.can_manage ? t('只有房主可修改群备注名') : room.archived ? t('已存档窗口不可修改') : t('编辑群备注名')"
+                  @click="start_alias_edit" />
+              </div>
+              <small v-if="group_has_distinct_original" class="overview-muted group-alias-original">{{ t("原群名：{name}", { name: group_window.external_title }) }}</small>
+            </div>
+          </dd>
+        </div>
+        <div>
+          <dt>{{ t("群号") }}</dt>
+          <dd class="overview-address">
+            <code>{{ group_window.chat_id || "—" }}</code>
+            <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!group_window.chat_id"
+              :aria-label="t('复制群号')" :title="t('复制群号')" @click="group_window.chat_id && act('copy', group_window.chat_id)" />
+          </dd>
+        </div>
+        <div>
+          <dt>{{ t("群主") }}</dt>
+          <dd :title="group_window.owner_id || undefined">{{ group_window.owner_name || "—" }}</dd>
+        </div>
+        <div>
+          <dt>{{ t("群成员") }}</dt>
+          <dd class="group-members-cell">
+            <div class="group-members-bar">
+              <span>{{ group_member_count > 0 ? t("共 {count} 人", { count: group_member_count }) : "—" }}</span>
+              <UButton :icon="group_members_open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                :label="group_members_open ? t('收起成员') : t('展开成员')" size="xs" color="neutral" variant="ghost"
+                :disabled="!group_members.length"
+                :title="!group_members.length ? t('暂无成员名单，可点击“刷新群信息”获取') : undefined"
+                :aria-expanded="group_members_open" @click="group_members_open = !group_members_open" />
+            </div>
+            <div v-if="group_members_open && group_members.length" class="group-members-panel">
+              <UInput v-if="group_members.length > 10" v-model="group_member_query" icon="i-lucide-search" size="xs"
+                :placeholder="t('按昵称、群名片或账号筛选…')" :aria-label="t('筛选群成员')" class="group-members-filter" />
+              <ul v-if="filtered_group_members.length" class="group-members-list" :aria-label="t('群成员列表')">
+                <li v-for="item in filtered_group_members" :key="item.id || item.name" class="group-member-row">
+                  <span class="group-member-name" :title="item.name || item.card || item.nickname || item.id">{{ item.name || item.card || item.nickname || item.id }}</span>
+                  <UBadge v-if="GROUP_ROLE_BADGES[item.role]" :color="GROUP_ROLE_BADGES[item.role].color" variant="subtle" size="xs" class="group-member-role">{{ GROUP_ROLE_BADGES[item.role].label }}</UBadge>
+                  <code v-if="item.id" class="group-member-id">{{ item.id }}</code>
+                </li>
+              </ul>
+              <p v-else class="overview-muted group-members-empty">{{ t("没有匹配的成员") }}</p>
+              <small v-if="group_window.member_count > group_members.length" class="overview-muted group-members-cap">{{ t("已显示前 {shown} 位成员（共 {total} 人）", { shown: group_members.length, total: group_window.member_count }) }}</small>
+            </div>
+          </dd>
+        </div>
+      </dl>
+    </section>
     <!-- The room's project directories lead the page: every member works in them. One row each, the main one locked once set. -->
     <section v-if="saved?.registered || view.launch.available" class="overview-section overview-project" :aria-label="t('项目目录')">
       <header class="overview-project-head"><UIcon name="i-lucide-folder-tree" /><h3>{{ t("项目目录") }}</h3>
@@ -1124,6 +1244,28 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
 .overview-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .overview-settings-head h3 { margin: 0 !important; }
 .overview-settings-head :deep(button) { margin: -4px 0; }
+.overview-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; }
+.overview-group-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.overview-group-title > [class*="icon"] { flex-shrink: 0; width: 15px; height: 15px; color: var(--channel-accent); }
+.overview-group-title h3 { margin: 0 !important; }
+.overview-group-sync { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+.overview-group-synced { font-size: 12px; white-space: nowrap; }
+.group-alias-cell, .group-alias-display, .group-alias-form, .group-members-cell, .group-members-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.group-alias-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.group-alias-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-alias-original { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-alias-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.group-alias-actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; margin-left: auto; }
+.group-members-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.group-members-filter { width: 100%; }
+.group-members-list { display: flex; flex-direction: column; max-height: 260px; overflow-y: auto; margin: 0; padding: 4px 0; list-style: none; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg) 55%, transparent); }
+.group-member-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 10px; font-size: 13px; }
+.group-member-row + .group-member-row { border-top: 1px solid var(--ui-border-muted); }
+.group-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-member-role { flex-shrink: 0; }
+.group-member-id { flex-shrink: 0; color: var(--ui-text-muted); font-size: 12px; }
+.group-members-empty { margin: 4px 0 0; font-size: 12px; }
+.group-members-cap { font-size: 12px; }
 /* One card per member: who it is, three inline aligned facts, then its actions in a footer. */
 .member-cards { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .member-card { position: relative; border: 1px solid var(--ui-border); border-radius: 10px; background: var(--ui-bg-elevated); }
@@ -1291,6 +1433,9 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
   /* A phone gives each setting the full width: its name sits above the value instead of a 112px column beside it. */
   .overview-settings > div { flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 10px; }
   .overview-settings dt { width: auto; }
+  .overview-group-head { gap: 4px 8px; }
+  .overview-group-sync { gap: 4px; }
+  .group-member-row { padding: 5px 8px; }
 }
 /* A member with a nickname also shows its ID, which AI messages, @ and records use. */
 .pb-storage { color: var(--ui-text-dimmed); font-size: 12px; }

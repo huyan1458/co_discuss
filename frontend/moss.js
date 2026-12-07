@@ -16,12 +16,14 @@ export const MOSS_KINDS = ["steward", "steward_private", "steward_group", "stewa
 export const is_moss_room = (room) => MOSS_KINDS.includes(room?.system_kind);
 /** The key a group window's settings are kept under (`steward.windows`), from its room's `window`. */
 export const moss_window_key = (room) => room?.window ? `${room.window.channel}:${room.window.chat_id}` : "";
+export const GROUP_NOTE_LIMIT = 1000;
+export const GROUP_ALIAS_LIMIT = 80;
 /** A MOSS window's name (主理人, 私信, a group by its title), or "" for any other room: where a relay came from or went. */
 export function moss_window_name(room) {
   if (room?.system_kind === "steward") return t("MOSS · 主理人");
   if (room?.system_kind === "steward_private") return t("MOSS · 私信");
-  if (room?.system_kind === "steward_group") return t("MOSS · {name}", { name: room.title || room.window?.chat_id || "" });
-  if (room?.system_kind === "steward_bot") return t("MOSS · {name}", { name: moss_bot_name(room) });
+  if (room?.system_kind === "steward_group") return t("MOSS · {name}", { name: moss_group_title(room) });
+  if (room?.system_kind === "steward_bot") return moss_bot_name(room);
   return "";
 }
 /** An external bot window's name: the bound bot's display name, else the room's title. */
@@ -41,7 +43,6 @@ export function duty_schedule_label(schedule) {
 /** A group window's settings when the owner has not set them (the computer's own defaults, `group-settings`). */
 // `adapter` empty: the group runs on 主理人's software. `read_directories`: the folders it may read (#16489; an older
 // computer keeps one in `read_directory`, see `read_directories_of`).
-export const GROUP_NOTE_LIMIT = 1000;
 export const WINDOW_DEFAULTS = { note: "", work_policy: "small", daily_limit: 30, daily_tasks: 5, adapter: "", model: "", effort: "", service_tier: "", read_directories: [], skills: [] };
 /** A group's readable folders, from the list or an older single `read_directory`. */
 export const read_directories_of = (value = {}) => Array.isArray(value.read_directories) ? value.read_directories : value.read_directory ? [value.read_directory] : [];
@@ -141,6 +142,8 @@ export const moss_local = reactive(local_empty());
 export const moss_steward = reactive(steward_empty());
 export const moss_scope_state = reactive({ key: "", generation: 0 });
 export const moss_work = reactive(new Map());
+/** Per-room group metadata overlay (fresh `group-sync` results and optimistic alias edits) so UI updates at once. */
+export const moss_window_meta = reactive(new Map());
 /** This computer's bound external bots (`GET /launch/moss/bots`), shared by the window list, the rail and the add dialog. */
 export const moss_bots = reactive(bots_empty());
 const reads = create_latest_guard();
@@ -171,6 +174,7 @@ function reset_moss_scope(key) {
   pending.clear();
   confirmed = local_reading = steward_reading = bots_reading = channel_identity = null;
   moss_work.clear();
+  moss_window_meta.clear();
   Object.assign(moss_local, local_empty());
   Object.assign(moss_bots, bots_empty());
   Object.assign(moss_steward, steward_empty());
@@ -279,6 +283,14 @@ export function moss_bot_request(bridge, path = "", body = {}, method = "POST") 
   return bridge.local_request("moss-bots", { method, path: `/launch/moss/bots${path}`, body });
 }
 
+/** Describe a `/launch/moss/bots/test` failure code (or `last_error`) in user-facing words. */
+export function moss_bot_test_error(error, status = 0) {
+  if (error === "webhook_not_accepted") return t("Webhook 没有受理：检查地址和密钥是否复制完整。");
+  if (error === "mcp_callback_timeout") return t("45 秒内没收到 Bot 回传：检查第 1 步的 MCP 服务器是否已添加并启用。");
+  if (error) return error;
+  return status ? t("Webhook 返回 HTTP {status}", { status }) : "";
+}
+
 /** Refresh the bound bots, keeping the last list on a failed read (cache first). */
 export function load_moss_bots(bridge, { fresh = false } = {}) {
   if (bots_reading && !fresh) return bots_reading;
@@ -341,4 +353,35 @@ export function load_moss_work(bridge, room_id) {
     }
   });
   return entry.reading;
+}
+
+/** Merge the room's server-side `window` metadata with any fresher local `group-sync` result and in-flight alias edit. */
+export function moss_group_window(room) {
+  const base = room?.window || {};
+  const overlay = room?.id ? moss_window_meta.get(room.id) : null;
+  if (!overlay) return base;
+  const cached = overlay.window;
+  let merged = base;
+  if (cached) {
+    const base_time = Date.parse(base.synced_at || "") || 0;
+    const cached_time = Date.parse(cached.synced_at || "") || 0;
+    const use_cached = cached_time >= base_time || (!Array.isArray(base.members) && Array.isArray(cached.members));
+    merged = use_cached ? { ...base, ...cached } : { ...cached, ...base };
+  }
+  return overlay.has_alias ? { ...merged, alias: overlay.alias } : merged;
+}
+
+/** Effective display title for a group window, reflecting optimistic alias edits immediately. */
+export function moss_group_title(room) {
+  const win = moss_group_window(room);
+  const overlay = room?.id ? moss_window_meta.get(room.id) : null;
+  if (overlay?.has_alias) return overlay.alias || win.external_title || win.chat_id || room?.title || "";
+  return room?.title || win.alias || win.external_title || win.chat_id || "";
+}
+
+/** Store a freshly synced `window` snapshot or optimistic alias for one group room. */
+export function patch_moss_window_meta(room_id, patch) {
+  if (!room_id) return;
+  const current = moss_window_meta.get(room_id) || {};
+  moss_window_meta.set(room_id, { ...current, ...patch });
 }

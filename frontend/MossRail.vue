@@ -8,7 +8,8 @@ import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { begin_moss_change, delegation_state, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { begin_moss_change, delegation_state, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { calendar_day, format_clock_time, format_date } from "./timezone.js";
 import { member_usage } from "./quota.js";
 import { t } from "./i18n.js";
 
@@ -54,8 +55,53 @@ const is_bot = computed(() => kind.value === "steward_bot");
 const bot = computed(() => is_bot.value ? view.value.room?.external_bot || null : null);
 const bot_profile = computed(() => adapter_profile(bot.value?.adapter));
 const bot_platform = computed(() => bot_profile.value?.platform || (bot_profile.value ? t(bot_profile.value.label) : ""));
+const bot_display_name = computed(() => moss_bot_name(view.value.room));
+const bot_subtitle = computed(() => {
+  const label = bot_profile.value ? t(bot_profile.value.label) : "";
+  return label && label !== bot_display_name.value ? label : "";
+});
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
 const bot_editing = ref(false);
+const BOT_LIGHTS = { idle: "i-lucide-circle", checking: "i-lucide-loader-circle", ok: "i-lucide-circle-check", failed: "i-lucide-circle-x" };
+const bot_testing = ref(false);
+const bot_test = ref(null);
+const bot_last_test_time = computed(() => {
+  const raw = bot_entry.value?.last_test_at;
+  const ms = raw ? Date.parse(raw) : 0;
+  if (!ms) return "";
+  const date = new Date(ms), today = new Date();
+  const clock = format_clock_time(date, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return calendar_day(date) === calendar_day(today) ? clock : `${format_date(date, { month: "numeric", day: "numeric" })} ${clock}`;
+});
+const bot_conn_status = computed(() => {
+  if (!bot_entry.value?.last_test_at) return { tone: "neutral", label: t("尚未检测") };
+  if (bot_entry.value.last_test_ok) return { tone: "success", label: t("连接正常 · {time}", { time: bot_last_test_time.value }) };
+  return { tone: "error", label: t("连接异常 · {time}", { time: bot_last_test_time.value }) };
+});
+const bot_conn_error = computed(() => bot_entry.value?.last_test_ok === false ? moss_bot_test_error(bot_entry.value.last_error) : "");
+async function run_bot_test() {
+  const id = bot.value?.bot_id;
+  if (!id || bot_testing.value || bot_reason.value) return;
+  const connection = moss_scope_state.generation, room_id = view.value.room?.id;
+  bot_testing.value = true;
+  bot_test.value = { webhook: "checking", mcp: "checking", detail: "" };
+  try {
+    const result = await moss_bot_request(bridge, "/test", { bot_id: id });
+    if (moss_scope_state.generation !== connection || view.value.room?.id !== room_id) return;
+    const webhook = result.webhook_accepted ? "ok" : "failed";
+    bot_test.value = { webhook, mcp: !result.webhook_accepted ? "idle" : result.mcp_received ? "ok" : "failed",
+      detail: moss_bot_test_error(result.error, !result.webhook_accepted ? result.webhook_status : 0) };
+  } catch (error) {
+    if (moss_scope_state.generation === connection && view.value.room?.id === room_id) {
+      bot_test.value = { webhook: "failed", mcp: "idle", detail: error.message };
+    }
+  } finally {
+    if (moss_scope_state.generation === connection) {
+      bot_testing.value = false;
+      load_moss_bots(bridge, { fresh: true });
+    }
+  }
+}
 const WAIT_TICK_MS = 5000;
 const now = ref(Date.now() / 1000);
 const tick = setInterval(() => { now.value = Date.now() / 1000; }, WAIT_TICK_MS);
@@ -77,7 +123,11 @@ const bot_reason = computed(() => {
   if (!view.value.launch.available) return t("连接本机服务后才能修改");
   return "";
 });
-watch(() => [scope.value, is_bot.value], () => { if (is_bot.value) load_moss_bots(bridge); }, { immediate: true });
+watch(() => [scope.value, is_bot.value, view.value.room?.id], () => {
+  bot_test.value = null;
+  bot_testing.value = false;
+  if (is_bot.value) load_moss_bots(bridge);
+}, { immediate: true });
 
 async function load() {
   const connection = moss_scope_state.generation;
@@ -298,15 +348,30 @@ const loaded_work = computed(() => {
       <h4 class="moss-heading">{{ t("外部 Bot") }}</h4>
       <!-- The same three lines as the software row, so a bot window's rail lines up with MOSS's other windows. -->
       <div class="pb-member moss-member">
-        <UAvatar icon="i-lucide-bot" size="xs" class="channel-avatar" />
+        <UAvatar :src="bot?.avatar || bot_entry?.avatar || undefined" :icon="bot?.avatar || bot_entry?.avatar ? undefined : 'i-lucide-bot'" size="xs" class="channel-avatar" />
         <div class="pb-member-body">
-          <div class="pb-member-name"><span class="moss-member-label">{{ moss_bot_name(view.room) }}</span></div>
-          <div class="moss-setup"><span>{{ bot_entry?.last_test_ok === false ? t("{name} · 上次测试未通过", { name: t(bot_profile?.label || "") }) : t(bot_profile?.label || "") || "—" }}</span></div>
+          <div class="pb-member-name"><span class="moss-member-label">{{ bot_display_name }}</span></div>
+          <div v-if="bot_subtitle" class="moss-setup"><span>{{ bot_subtitle }}</span></div>
           <div class="pb-member-status" :class="`is-${bot_wait ? 'warning' : status.tone}`"><span class="pb-dot"></span><span class="pb-member-status-text" role="status">{{ bot_wait ? t("等待批准") : status.label }}</span></div>
         </div>
         <UDropdownMenu :items="bot_menu" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
           <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('{value1} 的更多操作', { value1: moss_bot_name(view.room) })" />
         </UDropdownMenu>
+      </div>
+      <!-- Connectivity status from passive traffic or the last explicit probe, plus one-click test using saved credentials. -->
+      <div class="moss-bot-conn">
+        <div class="moss-bot-conn-head">
+          <span class="moss-bot-conn-state" :class="`is-${bot_conn_status.tone}`"><span class="pb-dot"></span><span>{{ bot_conn_status.label }}</span></span>
+          <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-plug-zap" :label="t('测试连接')" :loading="bot_testing" :disabled="Boolean(bot_reason) || !bot?.bot_id" :title="bot_reason || undefined" @click="run_bot_test" />
+        </div>
+        <p v-if="!bot_test && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
+        <template v-if="bot_test">
+          <ul class="moss-bot-lights" role="status">
+            <li :data-state="bot_test.webhook"><UIcon :name="BOT_LIGHTS[bot_test.webhook]" /><span>{{ t("Webhook 已受理") }}</span></li>
+            <li :data-state="bot_test.mcp"><UIcon :name="BOT_LIGHTS[bot_test.mcp]" /><span>{{ bot_test.mcp === "checking" ? t("等待 Bot 回传（最长 45 秒）…") : t("收到 Bot 回传") }}</span></li>
+          </ul>
+          <p v-if="bot_test.detail" class="moss-bot-conn-error">{{ bot_test.detail }}</p>
+        </template>
       </div>
       <!-- Only while a run waits (#16043): a floating-free note under the row, gone when the bot speaks again. -->
       <div v-if="bot_wait" class="moss-bot-wait" role="alert">
@@ -404,4 +469,18 @@ const loaded_work = computed(() => {
 .moss-bot-wait { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-warning) 12%, transparent); color: var(--ui-text-highlighted); font-size: 12px; line-height: 1.6; }
 .moss-bot-wait > p { margin: 0; }
 .moss-bot-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.moss-bot-conn { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
+.moss-bot-conn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.moss-bot-conn-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-muted); font-size: 12px; }
+.moss-bot-conn-state > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-conn-state.is-success .pb-dot { background: var(--ui-success); }
+.moss-bot-conn-state.is-error .pb-dot { background: var(--ui-error); }
+.moss-bot-conn-error { margin: 0; color: var(--ui-warning); font-size: 12px; line-height: 1.5; }
+.moss-bot-lights { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.moss-bot-lights > li { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); }
+.moss-bot-lights > li > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-dimmed); }
+.moss-bot-lights > li[data-state="checking"] > :deep(svg) { color: var(--ui-primary); animation: spin 1s linear infinite; }
+.moss-bot-lights > li[data-state="ok"] { color: var(--ui-text-highlighted); }
+.moss-bot-lights > li[data-state="ok"] > :deep(svg) { color: var(--ui-success); }
+.moss-bot-lights > li[data-state="failed"] > :deep(svg) { color: var(--ui-error); }
 </style>

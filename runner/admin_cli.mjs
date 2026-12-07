@@ -100,7 +100,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
-  + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
+  + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
   + '  storage object --provider s3 --url HTTPS_URL --region REGION --bucket BUCKET --key-file JSON_FILE [--account NAME]\n'
@@ -671,7 +671,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     media: () => rest.length === 1 ? admin_media(call, data, rest, values.file) : Promise.reject(new Error(HELP)),
     notify: () => {
       const [action, channel, chat_id] = rest;
-      if (!(action === 'groups' && rest.length === 2 || ['group-enable', 'group-disable', 'group-clear-pending'].includes(action) && rest.length === 3)) throw new Error(HELP);
+      if (!(action === 'groups' && rest.length === 2 || ['group-enable', 'group-disable', 'group-clear-pending', 'group-sync'].includes(action) && rest.length === 3)) throw new Error(HELP);
       return call('notify/moss-groups', { action, channel, ...(chat_id ? { chat_id } : {}) });
     },
     storage: () => {

@@ -23,7 +23,7 @@ import { DiscussionStore, acquire_lock, api, load_config, pause_if_running, serv
 import { FreeRoomRunner, LIVE, member_drafts, write_proactive_access } from './free_runner.mjs';
 import { CHANNELS, can_notify, flush_moss_channel_replies, moss_approval_text, moss_question_channels, moss_setup_text,
   notice_sent, receive_replies, route_moss_message, send_notice } from './channels.mjs';
-import { answer_moss_group_question, flush_moss_group, moss_window_key, moss_windows, route_moss_group, send_moss_group_question } from './moss_windows.mjs';
+import { answer_moss_group_question, flush_moss_group, moss_window_key, moss_windows, route_moss_group, send_moss_group_question, sync_moss_group_meta } from './moss_windows.mjs';
 import { SCHEDULER_PROVIDERS } from './scheduler.mjs';
 import { saved_api_keys } from './discussion_api.mjs';
 import { answer_by_weixin } from './question_weixin.mjs';
@@ -67,6 +67,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const REMOTE_SYNC_MS = 3000;
 // A relayed-command claim that waited at least this long is followed by the next one at once.
 const RELAY_RESTART_MIN_MS = 1000;
+const GROUP_META_DEBOUNCE_MS = 750;
+const GROUP_META_REFRESH_MS = 5 * 60_000;
 const START_WAIT_MS = 5000;
 // Pausing every room's running work before exit can take this long when many rooms are busy (an update stops it).
 const STOP_WAIT_MS = 60_000;
@@ -531,6 +533,7 @@ class RoomWorker {
 export class DiscussionService {
   constructor(home, create_runner, log = () => {}, guard = storage_guard) {
     this.home = home;
+    this.group_meta_refreshes = new Map();
     this.guard = guard;
     this.drafts_root = drafts_root(home);
     this.storage_audience = { restricted: Boolean(account_space(home).projects_root) };
@@ -1019,7 +1022,50 @@ export class DiscussionService {
     current.wake();
     return received;
   }
-  async moss_group_message(channel, item) {
+  /** Coalesce group notices and message title changes for the same active window. */
+  schedule_moss_group_meta(channel, chat_id, signal) {
+    const key = moss_window_key(channel.id, chat_id);
+    const window = moss_windows(this.home)[key];
+    if (signal?.aborted || !channel.group_info || !window?.enabled) return;
+    const pending = this.group_meta_refreshes.get(key);
+    if (pending) {
+      if (pending.running) pending.again = true;
+      return pending.promise;
+    }
+    const refresh = {};
+    refresh.promise = this.run_moss_group_refresh(channel, chat_id, key, refresh, signal)
+      .finally(() => this.group_meta_refreshes.delete(key));
+    this.group_meta_refreshes.set(key, refresh);
+    return refresh.promise;
+  }
+
+  /** Read the current binding after the debounce window, including a follow-up for in-flight group changes. */
+  async run_moss_group_refresh(channel, chat_id, key, refresh, signal) {
+    do {
+      refresh.running = refresh.again = false;
+      await new Promise(resolve => setTimeout(resolve, GROUP_META_DEBOUNCE_MS).unref());
+      if (signal?.aborted) return;
+      refresh.running = true;
+      try {
+        const room = moss_windows(this.home)[key]?.room;
+        const path = read_registry(this.home).find(file => registered_identity(file)?.room === room);
+        if (path) await sync_moss_group_meta(this.home, channel, chat_id, { config: configuration_snapshot(path).config, signal });
+      } catch (error) { if (!signal?.aborted) this.log(`${channel.label} ${chat_id}: ${error.message}`); }
+    } while (refresh.again);
+  }
+
+  /** Refresh enabled bindings at startup and periodically when provider notices are absent. */
+  async refresh_moss_groups(signal) {
+    for (const [key, window] of Object.entries(moss_windows(this.home))) {
+      if (signal?.aborted) return;
+      if (!window.enabled) continue;
+      const [channel_id, chat_id] = key.split(':');
+      const channel = CHANNELS.find(candidate => candidate.id === channel_id);
+      if (channel) await this.schedule_moss_group_meta(channel, chat_id, signal);
+    }
+  }
+
+  async moss_group_message(channel, item, signal) {
     const window = moss_windows(this.home)[moss_window_key(channel.id, item.chat.id)];
     const owner = channel.owner_id?.(this.home);
     if (owner && item.sender?.id === owner && item.mentioned === true) {
@@ -1031,6 +1077,7 @@ export class DiscussionService {
       }
     }
     if (!window?.enabled) return;
+    if (item.chat.title && item.chat.title !== window.title) this.schedule_moss_group_meta(channel, item.chat.id, signal);
     const path = read_registry(this.home).find(file => registered_identity(file)?.room === window.room);
     if (!path) return;
     const config = configuration_snapshot(path).config;
@@ -1455,9 +1502,18 @@ export async function run_service(home, output = () => {}) {
     (await import('./external_client.mjs')).start_external_client(home, { log: log_line, signal: relay_stop.signal });
     // The owner's Weixin replies come back here and go to the room their notice came from.
     receiving = receive_replies(home, { on_reply: reply => service.weixin_reply(reply), on_moss: reply => service.moss_reply(reply),
-      on_group: (channel, item) => service.moss_group_message(channel, item),
+      on_group: (channel, item) => service.moss_group_message(channel, item, relay_stop.signal),
+      on_group_event: (channel, item) => { service.schedule_moss_group_meta(channel, item.chat_id, relay_stop.signal); },
       log: log_line, signal: relay_stop.signal })
       .catch(error => log_line(`微信收件停止：${error.message}`));
+    let group_meta_refresh;
+    const refresh_groups = () => {
+      if (!group_meta_refresh) group_meta_refresh = service.refresh_moss_groups(relay_stop.signal)
+        .catch(error => log_line(error.message)).finally(() => { group_meta_refresh = null; });
+    };
+    refresh_groups();
+    const group_meta_timer = setInterval(refresh_groups, GROUP_META_REFRESH_MS).unref();
+    relay_stop.signal.addEventListener('abort', () => clearInterval(group_meta_timer), { once: true });
     let synced_at = 0, channels_checked_at = 0, swept_at = 0, relay_failed_at = 0;
     // A long-poll of its own: the site answers as soon as another device relays a command, and the next claim starts
     // the moment one returns, so a device sending several commands never waits on the loop; a failure retries after the sync interval.

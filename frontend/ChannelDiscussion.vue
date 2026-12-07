@@ -108,7 +108,7 @@ import { declined, awaiting_member, copy_seat_link as copy_seat } from "./extern
 import GuestPresence from "./GuestPresence.vue";
 import { member_protection, use_guest_state } from "./external-guests.js";
 import RequestStatus from "./RequestStatus.vue";
-import { delegation_state, moss_avatar, moss_local, moss_running, moss_window_name, report_state_label, report_tone } from "./moss.js";
+import { delegation_state, moss_avatar, moss_bot_name, moss_local, moss_running, moss_window_name, report_state_label, report_tone } from "./moss.js";
 
 const pending_seat = ref(null), pending_seat_open = ref(false);
 const emit = defineEmits(["detail", "edit", "open-room-message", "return-room", "dismiss-room-return"]);
@@ -656,16 +656,30 @@ const preview_opacity = useTransform(preview_visibility, [0, 1], [0, 1]);
 // A group window's messages come from the group's people (`external`, #15906): each shows the name the group gave, the
 // owner's own account as the owner, everyone else with the outside-user mark.
 const EXTERNAL_SPEAKER = "guest:";
+function author_identity(author) {
+  if (is_bot_window.value && author && author !== "用户" && author !== "系统") {
+    const base = bridge.identities[author] || {};
+    const avatar = room.value?.external_bot?.avatar || "";
+    return avatar ? { ...base, icon: avatar, bot_icon: undefined } : { ...base, icon: undefined, bot_icon: "i-lucide-bot" };
+  }
+  return bridge.identities[author];
+}
 function message_identity(message) {
   if (message.external && !message.external.owner) return bridge.identities[EXTERNAL_SPEAKER];
-  if (!message.relay_room) return bridge.identities[message.author];
+  if (!message.relay_room) return author_identity(message.author);
   const identity = bridge.identities[message.relay_member] || bridge.identities[message.relay_host]
     || Object.values(bridge.identities).find(item => item.label === message.relay_host);
   return identity?.style === "user" ? undefined : identity;
 }
+function author_display_name(author) {
+  if (is_bot_window.value && author && author !== "用户" && author !== "系统") {
+    return room.value?.external_bot?.display_name || bridge.display_name(author);
+  }
+  return bridge.display_name(author);
+}
 function message_name(message) {
   if (message.external) return message.external.sender_name || message.external.sender_id || bridge.display_name(message.author);
-  return message.relay_room ? message.relay_host : bridge.display_name(message.author);
+  return message.relay_room ? message.relay_host : author_display_name(message.author);
 }
 function relay_label(message) {
   const window = moss_window_name(room_of(message.relay_room));
@@ -1232,7 +1246,7 @@ function line_marks(author, execution, kind = "", at = null) {
   const host = host_at(at) === author || kind === "moderation";
   const line = execution?.line;
   const badges = [];
-  if (host) badges.push({ key: "host", label: t('主持'), title: t('主持人：接收未点名的消息并分派工作') });
+  if (host && !is_bot_window.value) badges.push({ key: "host", label: t('主持'), title: t('主持人：接收未点名的消息并分派工作') });
   if (execution?.followup_of) {
     badges.push({ key: "followup", label: t('续报'), title: t('执行 #{value1} 留下的后台任务在它结束后才回报，这是成员接着交来的结果', { value1: execution.followup_of }) });
   }
@@ -1353,6 +1367,7 @@ const recipient_hint = computed(() => {
       : t('发给 {value1}', { value1: names(named) });
   }
   if (named.length) return t('直接提问 {value1}，不计讨论轮次；同一成员完成当前执行后回答', { value1: names(named) });
+  if (is_bot_window.value) return t('发给 {value1}', { value1: moss_bot_name(room.value) });
   if (free_members.value.length === 1) return t('发给 {value1}', { value1: bridge.display_name(free_members.value[0].name) });
   if (relay_waits_owner.value && free_host.value) return t('接力在等你回答上方的问题卡；这条消息只发给主持人 {value1}', { value1: bridge.display_name(free_host.value.name) });
   if (free_host.value && free.value && queue?.busy) return t('房间正忙，这条排队后交给主持人 {value1}；@ 空闲成员可立即并行开工', { value1: bridge.display_name(free_host.value.name) });
@@ -1561,7 +1576,8 @@ const composer_placeholder = computed(() => {
     return composer_has_picture_draft.value ? t("描述参考图中的动作与镜头运动…") : t("描述你想生成的视频画面与镜头运动…");
   return relay_waits_owner.value ? t("接力在等你回答问题卡…")
     : is_group_window.value ? t("给 MOSS 发指令（默认不发群）")
-      : is_moss.value ? t("给 MOSS 发消息") : t("发消息到 # {value1}", { value1: room.value.title });
+      : is_bot_window.value ? t("给 {name} 发消息", { name: moss_bot_name(room.value) })
+        : is_moss.value ? t("给 MOSS 发消息") : t("发消息到 # {value1}", { value1: room.value.title });
 });
 
 function set_media_draft(patch) {
@@ -4965,6 +4981,8 @@ function message_card(message) {
     experience_intent: intent_lines.value.get(message.execution_id),
     experience_outputs: experience_outputs.value.get(message.request_message_id) || NO_ITEMS,
     channel_out: channel_out_label(message)[0], channel_out_title: channel_out_label(message)[1],
+    bot_avatar: is_bot_window.value ? room.value?.external_bot?.avatar || "" : "",
+    bot_name: is_bot_window.value ? room.value?.external_bot?.display_name || "" : "",
   };
   // Set after the dependencies are read: a fresh object each time would re-render every card; its text and edge stand in for it.
   // A follow-up's answer says so even once its execution has left the recent list.
@@ -5499,7 +5517,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <div ref="preview_content" class="channel-nav-preview-content">
           <h3 v-if="preview_is_round" class="channel-nav-preview-round">{{ preview_round }}</h3>
           <div class="channel-nav-preview-header">
-            <UAvatar :src="message_identity(preview)?.icon" :icon="preview.relay_room && !message_identity(preview)?.icon ? 'i-lucide-link' : undefined" :text="message_identity(preview)?.initials || '?'" :alt="message_name(preview)" size="sm" class="channel-avatar" :class="message_identity(preview)?.style" />
+            <UAvatar :src="message_identity(preview)?.icon" :icon="preview.relay_room && !message_identity(preview)?.icon ? 'i-lucide-link' : message_identity(preview)?.bot_icon || undefined" :text="message_identity(preview)?.initials || '?'" :alt="message_name(preview)" size="sm" class="channel-avatar" :class="message_identity(preview)?.style" />
             <strong>{{ message_name(preview) }}<template v-if="preview.relay_room"> · {{ relay_label(preview) }}</template></strong><span>#{{ preview.id }}</span>
           </div>
           <div class="channel-nav-preview-meta">{{ preview_round }} · <template v-if="!preview.relay_room">{{ bridge.sources[preview.source] }} · </template> {{ short_clock_time(preview.created_at) }}<span v-if="preview.kind === 'moderation'"> {{ t('· 主持人') }}</span><span v-else-if="preview.kind === 'receipt'"> {{ t('· 运行回执') }}</span></div>
@@ -5525,7 +5543,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, quiet_checkins, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, quiet_checkins, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -5648,9 +5666,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <UChatMessage v-else-if="message.cancelled_turn || message.cancelled_execution" :id="message.id" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message is-voided" :class="message.marks?.edge" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
           <template #body><template v-for="run in [voided_execution(message)]" :key="message.id">
             <div class="channel-message-byline">
-              <UAvatar :src="bridge.identities[message.author]?.icon" :text="bridge.identities[message.author]?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="bridge.identities[message.author]?.style" />
+              <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
               <div class="channel-message-meta">
-                <div class="channel-message-author"><strong>{{ bridge.display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge></div>
+                <div class="channel-message-author"><strong>{{ author_display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge></div>
                 <span v-if="run?.model || run?.effort" class="channel-message-provenance channel-message-model" :title="[run.model, run.effort].filter(Boolean).join(' · ')"><bdi v-if="run.model" class="channel-model-id">{{ run.model }}</bdi><span v-if="run.effort" class="channel-model-effort">{{ run.model ? ` · ${run.effort}` : run.effort }}</span></span>
               </div>
               <!-- How this one went, at the right (user 2026-11-21, #6823): state, time, one number (the execution when it
@@ -5681,7 +5699,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <LiveClock v-else-if="message.slot_card && message.queued && message.compact_queue" v-slot="{ now }">
           <ScheduleCard :id="`execution-${message.id}`" icon="i-lucide-clock" plain :expandable="false" :label="t('排队中')"
             :title="t('已等 {value1}', { value1: format_elapsed(Math.max(0, now - Math.floor(message.created_at))) })">
-            <template #text><span class="channel-checkin-line">{{ t('{member} 排队中：做完当前这件后接 #{message}', { member: bridge.display_name(message.author), message: message.request_message_id }) }}</span></template>
+            <template #text><span class="channel-checkin-line">{{ t('{member} 排队中：做完当前这件后接 #{message}', { member: author_display_name(message.author), message: message.request_message_id }) }}</span></template>
           </ScheduleCard>
         </LiveClock>
         <!-- Work in progress is a compact card: who and how long, the stage as the main line with the stop key at its end, -->
@@ -5690,9 +5708,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <div class="channel-working-head">
             <!-- The same byline as the answered card: name, tags and model at the left; start time and time used at the right. -->
             <div class="channel-message-byline">
-              <UAvatar :src="bridge.identities[message.author]?.icon" :text="bridge.identities[message.author]?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="bridge.identities[message.author]?.style" />
+              <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
               <div class="channel-message-meta">
-                <div class="channel-message-author"><strong>{{ bridge.display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UTooltip v-if="message.background" :text="t('后台进行：主持人没有等它，接着在做别的')"><UIcon name="i-lucide-split" class="channel-working-background" role="img" :aria-label="t('后台进行：主持人没有等它')" /></UTooltip></div>
+                <div class="channel-message-author"><strong>{{ author_display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UTooltip v-if="message.background" :text="t('后台进行：主持人没有等它，接着在做别的')"><UIcon name="i-lucide-split" class="channel-working-background" role="img" :aria-label="t('后台进行：主持人没有等它')" /></UTooltip></div>
                 <span v-if="message.model || message.effort" class="channel-message-provenance channel-message-model" :title="[message.model, message.effort].filter(Boolean).join(' · ')"><bdi v-if="message.model" class="channel-model-id">{{ message.model }}</bdi><span v-if="message.effort" class="channel-model-effort">{{ message.model ? ` · ${message.effort}` : message.effort }}</span></span>
               </div>
               <div class="channel-message-provenance channel-message-facts"><span v-if="message.replaced && !message.attempt" :title="replaced_title(message.replaced)">{{ t('重试') }}</span><time v-if="message.created_at" :title="format_datetime(message.created_at * 1000)">{{ short_clock_time(message.created_at * 1000) }}</time><LiveClock v-slot="{ now }"><span class="channel-message-elapsed">{{ working_elapsed(message, now) }}</span></LiveClock></div>
@@ -5746,9 +5764,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <UChatMessage v-else-if="message.slot_card && !message.failure" :id="`execution-${message.id}`" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
           <template #body>
             <div class="channel-message-byline">
-              <UAvatar :src="bridge.identities[message.author]?.icon" :text="bridge.identities[message.author]?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="bridge.identities[message.author]?.style" />
+              <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
               <div class="channel-message-meta">
-                <div class="channel-message-author"><strong>{{ bridge.display_name(message.author) }}</strong></div>
+                <div class="channel-message-author"><strong>{{ author_display_name(message.author) }}</strong></div>
               </div>
               <div class="channel-message-provenance channel-message-facts"><time v-if="message.created_at" :title="format_datetime(message.created_at * 1000)">{{ short_clock_time(message.created_at * 1000) }}</time><LiveClock v-slot="{ now }"><span class="channel-message-elapsed">{{ message.waiting ? t('手动启动{value1}', { value1: message.created_at ? t(' · 已等 {value1}', { value1: format_elapsed(Math.max(0, now - message.created_at)) }) : '' }) : t('已用 {value1}', { value1: format_elapsed(Math.max(0, now - message.created_at)) }) }}</span></LiveClock></div>
             </div>
@@ -5777,9 +5795,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         </UChatMessage>
         <section v-else-if="message.failure" :id="message.id" class="channel-message channel-failed-execution" :class="message.marks?.edge" :data-author="bridge.identities[message.author]?.style" :aria-label="`${bridge.display_name(message.author)} ${message.undeliverable ? t('无法投递') : t('执行失败')}`">
           <div class="channel-message-byline">
-            <UAvatar :src="bridge.identities[message.author]?.icon" :text="bridge.identities[message.author]?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="bridge.identities[message.author]?.style" />
+            <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
             <div class="channel-message-meta">
-              <div class="channel-message-author"><strong>{{ bridge.display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge></div>
+              <div class="channel-message-author"><strong>{{ author_display_name(message.author) }}</strong><UBadge v-for="badge in message.marks?.badges || []" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge></div>
               <span v-if="message.failure.model || message.failure.effort" class="channel-message-provenance channel-message-model" :title="[message.failure.model, message.failure.effort].filter(Boolean).join(' · ')"><bdi v-if="message.failure.model" class="channel-model-id">{{ message.failure.model }}</bdi><span v-if="message.failure.effort" class="channel-model-effort">{{ message.failure.model ? ` · ${message.failure.effort}` : message.failure.effort }}</span></span>
             </div>
             <div v-for="at in [message.slot_card ? message.created_at * 1000 : message.created_at]" :key="message.id" class="channel-message-provenance channel-message-facts"><UBadge :label="message.undeliverable ? t('无法投递') : t('执行失败')" color="error" variant="soft" size="xs" /><time :title="format_datetime(at)">{{ short_clock_time(at) }}</time><span v-if="message.failure.id">{{ t('执行 #{value1}', { value1: message.failure.id }) }}</span></div>
@@ -5837,7 +5855,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" @pointerenter="card.armed || arm_card(message.id, $event)" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room }]" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
           <template #body>
             <div class="channel-message-byline">
-              <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : undefined" :text="message_identity(message)?.initials || '?'" :alt="message_name(message)" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
+              <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : message_identity(message)?.bot_icon || undefined" :text="message_identity(message)?.initials || '?'" :alt="message_name(message)" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
               <div class="channel-message-meta">
                 <div class="channel-message-author"><strong>{{ message_name(message) }}</strong><UBadge v-if="message.external?.owner" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('你绑定的账号在群里的发言')">{{ t('房主') }}</UBadge><UBadge v-else-if="is_group_window && !message.external && !message.relay_room && message.author === '用户'" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('房主直接在网页下达的指令，不是群聊发言')">{{ t('房主指令') }}</UBadge><UBadge v-if="message.silent && !card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('这条回答没有经两步发送，只留在这里，没有发到群里')">{{ t('未发往群') }}</UBadge><UBadge v-if="card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="card.channel_out_title">{{ card.channel_out }}</UBadge><UBadge v-if="card.scheduled_duty" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('职责：{text}', { text: card.scheduled_duty })">{{ t('定时汇报') }}</UBadge><UBadge v-if="message.interjection_parent_id && !message.interjection_restarted" size="xs" color="neutral" variant="soft" class="channel-source">{{ interjection_label(message) }}</UBadge><span class="channel-message-round">{{ card.round_label }}</span><UBadge v-for="badge in card.line.badges.filter((item) => !item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="!QUIET_SOURCES.has(message.source)" size="xs" color="neutral" variant="soft" class="channel-source">{{ bridge.sources[message.source] }}</UBadge><UBadge v-if="message.kind === 'receipt'" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('运行回执') }}</UBadge><UBadge v-if="message.proactive" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员在自己的窗口里应用户要求主动发言，不是在回答房间的请求')">{{ t('主动发言') }}</UBadge><UBadge v-if="message.observation" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('旁观席成员的意见：它只读审视决策与改动，不派活')">{{ t('旁观意见') }}</UBadge><UBadge v-if="message.relay_room" :disabled="message.relay_title == null" as="button" type="button" size="xs" color="neutral" variant="soft" class="channel-source channel-relay-source" :title="t('另一房间的主持人经房主凭据在本房间发言；点击打开该房间')" @click="message.relay_title !== null && act('room', message.relay_room)">{{ relay_label(message) }}</UBadge><UBadge v-if="message.relay_room && is_group_window" size="xs" color="neutral" variant="soft" class="channel-source" :title="message.relay?.speak ? t('上级窗口要求 MOSS 把回答发到群里') : t('只办事并回报上级窗口，回答不发到群里')">{{ relay_mode(message.relay?.speak) }}</UBadge><UBadge v-if="message.submitted_by && message.submitted_by !== message.author && !(message.source === 'proxy' && message.submitted_by === '用户') && !message.author?.startsWith('guest:')" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('{value1} 代发', { value1: bridge.display_name(message.submitted_by) }) }}</UBadge><UBadge v-if="message.source === 'auto'" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员结束时没有提交回答，本机服务把它最后一段回复收录为本次回答')">{{ t('自动收录') }}</UBadge><UBadge v-for="badge in card.line.badges.filter((item) => item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="card.waits" size="xs" color="neutral" variant="soft" class="channel-source" :title="card.speaking_expert ? t('{value1} 说完后交给主持人处理', { value1: bridge.display_name(card.speaking_expert) }) : t('等待主持人处理')">{{ t('待主持人处理') }}</UBadge></div>
                 <span v-if="card.model || card.effort" class="channel-message-provenance channel-message-model" :title="[card.model, card.effort].filter(Boolean).join(' · ')"><bdi v-if="card.model" class="channel-model-id">{{ card.model }}</bdi><span v-if="card.effort" class="channel-model-effort">{{ card.model ? ` · ${card.effort}` : card.effort }}</span></span>

@@ -3,10 +3,15 @@
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from .admin import valid_avatar
 from .free_room import bump_room_revision, lease_expired
 from .runtime import begin_write, require_owner
 from .texts import Text
@@ -18,7 +23,7 @@ MAX_BODY = 128 * 1024
 MAX_CONTEXT = 8000
 MAX_PROGRESS = 1000
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url")
+IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url", "avatar")
 TICKET_PROPERTY = {"type": "string", "maxLength": 256}
 TOOL_ARGUMENTS = {
     "codiscuss_read_context": (("ticket",), {
@@ -39,7 +44,7 @@ def metadata(value):
     """Validate the public metadata before creating or updating a Bot window."""
     if not isinstance(value, dict) or set(value) - set(IDENTITY_FIELDS):
         raise ValueError(Text("external_bot 须为有效对象"))
-    bot_id, adapter, name, url = (value.get(key, "") for key in IDENTITY_FIELDS)
+    bot_id, adapter, name, url, avatar = (value.get(key, "") for key in IDENTITY_FIELDS)
     if not isinstance(bot_id, str) or not BOT_ID.fullmatch(bot_id):
         raise ValueError(Text("bot_id 无效"))
     if not isinstance(adapter, str) or not BOT_ID.fullmatch(adapter):
@@ -52,12 +57,12 @@ def metadata(value):
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
             raise ValueError(Text("external_url 须为 HTTPS 链接"))
-    return dict(zip(IDENTITY_FIELDS, (bot_id, adapter, name.strip(), url)))
+    return dict(zip(IDENTITY_FIELDS, (bot_id, adapter, name.strip(), url, valid_avatar(avatar))))
 
 
 def public_metadata(connection, room_id):
     """Return the window's non-secret binding."""
-    row = connection.execute("""SELECT bot_id,adapter,display_name,external_url
+    row = connection.execute("""SELECT bot_id,adapter,display_name,external_url,avatar
         FROM moss_external_bots WHERE room_id=?""", (room_id,)).fetchone()
     return dict(row) if row else None
 
@@ -65,7 +70,16 @@ def public_metadata(connection, room_id):
 def window_bindings(connection):
     """Return all public Bot window bindings for a directory projection."""
     return {row["room_id"]: {key: row[key] for key in IDENTITY_FIELDS} for row in connection.execute(
-        "SELECT room_id,bot_id,adapter,display_name,external_url FROM moss_external_bots")}
+        "SELECT room_id,bot_id,adapter,display_name,external_url,avatar FROM moss_external_bots")}
+
+
+def sync_member_label(connection, room_id, bot):
+    """Use the Bot display name as its member label without changing the runner identity."""
+    connection.execute("""INSERT INTO member_labels (room_id,name,label,updated_at)
+        SELECT room_id,name,?,? FROM room_members
+        WHERE room_id=? AND adapter=? AND access='runner' AND status<>'removed'
+        ON CONFLICT(room_id,name) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at""",
+                       (bot["display_name"], int(time.time()), room_id, bot["adapter"]))
 
 
 def update_metadata(connection, room_id, payload):
@@ -76,9 +90,12 @@ def update_metadata(connection, room_id, payload):
     updated = metadata({**current, **payload})
     if any(updated[key] != current[key] for key in ("bot_id", "adapter")):
         raise ValueError(Text("不能修改外部 Bot 的绑定"))
-    connection.execute("UPDATE moss_external_bots SET display_name=?,external_url=? WHERE room_id=?",
-                       (updated["display_name"], updated["external_url"], room_id))
+    connection.execute("UPDATE moss_external_bots SET display_name=?,external_url=?,avatar=? WHERE room_id=?",
+                       (updated["display_name"], updated["external_url"], updated["avatar"], room_id))
     connection.execute("UPDATE rooms SET title=? WHERE id=?", (updated["display_name"], room_id))
+    if "display_name" in payload:
+        sync_member_label(connection, room_id, updated)
+    bump_room_revision(connection, room_id)
     return updated
 
 
@@ -318,3 +335,31 @@ def rpc(connection, bot_id, payload, append, home):
     else:
         return rpc_error(identifier, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": identifier, "result": result}
+
+
+def observe_callback(home, bot_id, payload, response):
+    """Record a committed real callback without touching the Bot's credential file."""
+    if payload.get("method") != "tools/call" or not response:
+        return
+    params = payload.get("params")
+    result = response.get("result", {}).get("structuredContent", {})
+    if (not isinstance(params, dict) or params.get("name") not in ("codiscuss_submit_answer", "codiscuss_report_progress")
+            or result.get("ok") is not True or result.get("probe")):
+        return
+    directory = home / "notify" / "moss-bot-health"
+    path = directory / f"{bot_id}.json"
+    temporary = None
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
+            temporary = Path(output.name)
+            observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            json.dump({"last_test_at": observed_at, "last_test_ok": True, "last_error": ""}, output)
+        os.replace(temporary, path)
+    except OSError:
+        # The callback and its database commit have already succeeded.
+        if temporary:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass

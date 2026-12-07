@@ -2121,7 +2121,7 @@ async function panel_storage_steward(data) {
 }
 
 async function panel_moss_groups(data, input) {
-  if (!['groups', 'group-enable', 'group-disable', 'group-clear-pending'].includes(input?.action)) throw panel_error('接口不存在');
+  if (!['groups', 'group-enable', 'group-disable', 'group-clear-pending', 'group-sync'].includes(input?.action)) throw panel_error('接口不存在');
   return panel_moss_request(data, 'notify', input);
 }
 
