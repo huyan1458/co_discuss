@@ -16,14 +16,42 @@ export function search_params(query, options, extra = {}) {
 
 /**
  * The same search as a JavaScript pattern, used only to mark matches on screen; the site's answer decides what matches.
+ * In plain mode the words split on whitespace each match on their own (the site wants all of them in one field, in any
+ * order), so every word is marked; longer words come first so one inside another is not cut short. Whole-word and
+ * regex modes keep the whole text as one phrase or expression, as the site does.
  * Returns null when the text is empty or the pattern is one JavaScript cannot read (Python syntax it lacks).
  */
 export function search_pattern(query, options) {
-  if (!query) return null;
-  const body = options.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const word = options.word ? `(?<!${WORD_EDGE})(?:${body})(?!${WORD_EDGE})` : body;
-  try { return new RegExp(word, `gu${options.case ? "" : "i"}`); }
+  const text = String(query || "");
+  const escape = (term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let body;
+  if (options.regex) body = text;
+  else if (options.word) body = `(?<!${WORD_EDGE})(?:${escape(text)})(?!${WORD_EDGE})`;
+  else body = [...new Set(text.split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length).map(escape).join("|");
+  if (!text || !body) return null;
+  try { return new RegExp(body, `gu${options.case ? "" : "i"}`); }
   catch { return null; }
+}
+
+/**
+ * The parts of the transcript the site matched in the room on screen: a matched message's card, the attachment list of
+ * a message matched by a file name, a run's process notes or failure card. Marks go only there, so a row holding just
+ * one of several words is left unmarked. Elements inside another listed one are dropped.
+ */
+export function match_elements(root, matches) {
+  if (!root) return [];
+  const found = new Set();
+  const add = (selector) => { for (const element of root.querySelectorAll(selector)) found.add(element); };
+  for (const match of matches) {
+    const message = CSS.escape(String(match.message_id ?? ""));
+    if (match.kind === "message") add(`[data-message-id="${message}"]`);
+    else if (match.kind === "attachment") add(`[data-message-id="${message}"] .message-attachments`);
+    else if (match.kind === "execution") {
+      const run = CSS.escape(String(match.execution_id ?? ""));
+      add(`.channel-execution-notes[data-execution-id="${run}"], [id="failed-${run}"]`);
+    }
+  }
+  return [...found].filter((element) => ![...found].some((other) => other !== element && other.contains(element)));
 }
 
 /** Split a snippet into plain and matched pieces from the site's `[start, end]` ranges. */
@@ -45,13 +73,13 @@ export function snippet_parts(snippet, ranges) {
 const can_highlight = typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
 
 /**
- * Mark every match inside the transcript's message rows, the current row's ones in the stronger colour. The marks are
+ * Mark every match inside the given parts of the transcript's rows, the current row's ones in the stronger colour. The marks are
  * ranges over the existing text, so the transcript's own rendering is untouched.
  */
-export function paint_matches(root, pattern, current_row) {
+export function paint_matches(scopes, pattern, current_row) {
   if (!can_highlight) return;
   const all = [], current = [];
-  if (root && pattern) {
+  for (const root of pattern ? scopes : []) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => node.nodeValue.trim() && node.parentElement?.closest("[data-transcript-row]") && !node.parentElement.closest("button, [aria-hidden='true']")
         ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,

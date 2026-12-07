@@ -104,10 +104,13 @@ function sse(call, reply) {
   }
   if (call.path.endsWith('/messages')) {
     const events = [{ type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', content: [], model: call.body.model, stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } }];
-    (reply.content || []).forEach((block, index) => events.push(block.type === 'tool_use'
-      ? { type: 'content_block_start', index, content_block: { ...block, input: {} } } : { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
-    block.type === 'tool_use' ? { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } }
-      : { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }, { type: 'content_block_stop', index }));
+    (reply.content || []).forEach((block, index) => {
+      const start = block.type === 'tool_use' ? { ...block, input: {} } : block.type === 'thinking' ? block : { type: 'text', text: '' };
+      events.push({ type: 'content_block_start', index, content_block: start });
+      if (block.type === 'tool_use') events.push({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
+      if (block.type === 'text') events.push({ type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } });
+      events.push({ type: 'content_block_stop', index });
+    });
     events.push({ type: 'message_delta', delta: { stop_reason: reply.stop_reason }, usage: { output_tokens: 1 } }, { type: 'message_stop' });
     return events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
   }
@@ -893,6 +896,63 @@ test('on Windows a model API member needs a Bash, found where Pi looks for one',
   assert.equal(find_bash(home, { PATH: join(home, 'Git', 'bin') }, 'win32'), join(home, 'Git', 'bin', 'bash.exe'), 'or bash.exe on PATH');
   assert.equal(find_bash(home, {}, 'linux'), 'bash');
   assert.match(BASH_MISSING, /Git for Windows/);
+});
+
+test('Pi resumes signed thinking with binding controls for models declared compatible by its Anthropic catalog', { timeout: 30_000 }, async t => {
+  const beta = 'thinking-binding-controls-2026-08-01';
+  const signed = { type: 'thinking', thinking: 'Old thought', signature: 'fixture-signature' };
+  const cases = [
+    { model: 'claude-sonnet-5-5', api_protocol: 'anthropic', binding_controls: true },
+    { model: 'claude-opus-5', api_protocol: 'anthropic', binding_controls: true, effort: 'medium' },
+    { model: 'claude-opus-5-5', api_protocol: 'anthropic', binding_controls: true },
+    { model: 'claude-haiku-5-5', api_protocol: 'anthropic', binding_controls: true, effort: 'low' },
+    { model: 'claude-fable-5-1', api_protocol: 'anthropic', binding_controls: true },
+    { model: 'claude-fable-5-2', api_protocol: 'anthropic', binding_controls: true, effort: 'high' },
+    { model: 'claude-sonnet-4-6', api_protocol: 'anthropic', binding_controls: false },
+    { model: 'custom/claude-sonnet-5-5', api_protocol: 'anthropic', binding_controls: false },
+    { model: 'claude-sonnet-5-5', api_protocol: 'chat', binding_controls: false },
+  ];
+  for (const { model, api_protocol, binding_controls, effort } of cases) {
+    await t.test(`${api_protocol} ${model}`, async t => {
+      const home = mkdtempSync(join(tmpdir(), 'codiscuss-pi-thinking-'));
+      t.after(() => rmSync(home, { recursive: true, force: true }));
+      const anth = api_protocol === 'anthropic';
+      const mock = await model_fixture(t, (_call, calls) => anth
+        ? { stop_reason: 'end_turn', content: [...(calls.length === 1 ? [signed] : []), { type: 'text', text: 'OK' }] }
+        : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'OK' } }] });
+      const profile = { adapter: 'api', model, api_protocol, effort };
+      const context_file = join(home, 'context.json');
+      writeFileSync(context_file, JSON.stringify({ home, directory: home, profile, base_url: mock.base_url }));
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
+      const run = (prompt, session_id, images = []) => new Promise((resolve, reject) => {
+        let bound;
+        pi_delivery({ cli: process.env.CODISCUSS_PI_CLI, profile, key: SECRET, binding: { session_id }, task: {
+          id: 'free-thinking', directory: home, on_binding: id => { bound = id; },
+          on_failure: reason => reject(new Error(reason)), on_exit: () => resolve(bound),
+        }, service_home: home, context_file, prompt, images });
+      });
+      const session_id = await run('First turn', '', anth ? [{ type: 'image', data: png, mimeType: 'image/png' }] : []);
+      assert.ok(session_id);
+      assert.equal(await run('Continue the same session', session_id), session_id);
+      assert.equal(mock.calls.length, 2);
+      const { path, headers, body } = mock.calls[1];
+      assert.equal(path, anth ? '/custom/v1/messages' : '/custom/v1/chat/completions');
+      assert.equal(body.model, model);
+      assert.deepEqual(user_texts(mock.calls[1]), ['First turn', 'Continue the same session']);
+      assert.equal((headers['anthropic-beta'] || '').split(',').includes(beta), binding_controls);
+      assert.equal(body.thinking?.block_binding?.prefix_mismatch_behavior, binding_controls ? 'drop_block' : undefined);
+      if (binding_controls) {
+        assert.equal(body.thinking.type, 'adaptive');
+        assert.equal(body.messages.at(-1).output_config.effort, effort || 'high');
+      } else assert.equal(body.thinking, undefined);
+      if (anth) {
+        assert.equal(headers['x-api-key'], SECRET);
+        assert.equal(body.max_tokens, 32768);
+        assert.ok(body.messages[0].content.some(block => block.type === 'image'));
+        assert.deepEqual(body.messages.find(message => message.role === 'assistant').content.find(block => block.type === 'thinking'), signed);
+      }
+    });
+  }
 });
 
 test('a Pi session whose automatic compaction fails reports why and leaves the next execution a new session', async t => {

@@ -2682,12 +2682,14 @@ const peek_origin = ref(null);
 let peek_serial = 0;
 onBeforeUnmount(() => { peek_serial += 1; });
 watch(() => room.value?.id, () => { peek_serial += 1; peek_origin.value = null; }, { flush: "sync" });
-watch(() => view.value.tab, (tab) => { if (tab !== "discussion") peek_serial += 1; }, { flush: "sync" });
+// The transcript is on screen as the main tab or as one pane of a desktop split view (ChannelWorkspace.vue).
+const messages_shown = computed(() => view.value.tab === "discussion" || view.value.split === "discussion");
+watch(messages_shown, (shown) => { if (!shown) peek_serial += 1; }, { flush: "sync" });
 /** Show one message in place in the full transcript, keeping the first origin while the reader follows further references.
  * `way_back: false` shows it without the 返回原位置 pill (the room switch already has its own way back). */
 async function peek_message(id, from_tab = null, { way_back = true } = {}) {
   const mine = ++peek_serial;
-  const still_here = () => mine === peek_serial && view.value.tab === (from_tab || "discussion");
+  const still_here = () => mine === peek_serial && (from_tab ? view.value.tab === from_tab : messages_shown.value);
   const back_to_tab = from_tab && from_tab !== "discussion" ? () => act("tab", from_tab) : null;
   // Message numbers are shared by all rooms: a `#123` quoted from another room is not here; ask which room holds it.
   if (!view.value.messages.some((message) => message.id === id)) {
@@ -2715,7 +2717,7 @@ async function peek_message(id, from_tab = null, { way_back = true } = {}) {
   if (back_to_tab) {
     await act("tab", "discussion");
     await nextTick();
-    if (peek_serial !== mine || view.value.tab !== "discussion") return;
+    if (peek_serial !== mine || !messages_shown.value) return;
   }
   if (!peek_origin.value && way_back) peek_origin.value = { tail: follow_tail.value, anchor: active_message.value, back_to_tab };
   if (view.value.query || view.value.source_filter) {
@@ -3995,9 +3997,9 @@ watch([() => view.value.room?.id, () => view.value.query, () => view.value.sourc
   // Another room or filter opens its newest window without inheriting the previous scroll hold.
   release_reader();
 });
-watch(() => view.value.tab, (tab) => {
+watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
   reset_preview();
-  if (tab === "discussion") follow_messages();
+  if (shown && !was_shown) follow_messages();
 });
 // Each room keeps its reading place while another room is open, MOSS's windows included (#24119): the card on the
 // reading line and how far its top sits from that line. A room left at its end reopens at its end as before.

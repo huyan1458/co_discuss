@@ -67,7 +67,7 @@ async function measure() {
   topic_overflows.value = (topic_body.value?.scrollHeight || 0) > TOPIC_BODY_MAX_HEIGHT;
 }
 watch(() => JSON.stringify(topic.value), measure, { immediate: true });
-watch(() => view.value.tab, measure);
+watch([() => view.value.tab, () => view.value.split], measure);
 /**
  * Hidden until the room's details and transcript are both read: the directory entry a new room opens with has no members
  * or request, so showing it early made the card grow as they arrived (user 2026-11-18, #4818).

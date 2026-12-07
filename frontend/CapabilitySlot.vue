@@ -3,7 +3,7 @@ import { t } from "./i18n.js";
 
 defineProps({
   name: String, detail: String, icon: String, initials: String, avatarStyle: String,
-  status: Object, editing: Boolean, disabled: Boolean, settingsLabel: String,
+  status: Object, empty: Boolean, editing: Boolean, disabled: Boolean, settingsLabel: String,
   removable: Boolean, removeDisabled: Boolean, removeLabel: String, saving: Boolean,
 });
 defineEmits(["settings", "remove", "cancel", "done"]);
@@ -11,7 +11,8 @@ defineEmits(["settings", "remove", "cancel", "done"]);
 
 <template>
   <div class="capability-slot" :class="{ 'is-editing': editing }">
-    <div class="capability-card">
+    <div v-if="empty" class="capability-empty"><slot /></div>
+    <div v-else class="capability-card">
       <div class="capability-head">
         <UAvatar :src="icon" :text="initials" :alt="name" size="sm" class="channel-avatar" :class="avatarStyle" />
         <div class="capability-copy">
@@ -38,6 +39,7 @@ defineEmits(["settings", "remove", "cancel", "done"]);
 <style scoped>
 .capability-slot { min-width: 0; width: 100%; max-width: 560px; padding: 4px; border: 1px dashed var(--ui-border); border-radius: 9px; }
 .capability-slot.is-editing { padding: 0; border-color: transparent; }
+.capability-empty { display: grid; place-items: center; min-height: 62px; padding: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
 .capability-card { min-width: 0; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--ui-bg)); }
 .capability-head { display: flex; align-items: center; gap: 8px; padding: 10px; min-height: 60px; }
 .capability-slot.is-editing .capability-head { min-height: 44px; border-bottom: 1px solid var(--ui-border-muted); }

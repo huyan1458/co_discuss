@@ -169,9 +169,10 @@ const rail_inline = computed(() => viewport_width.value >= RAIL_BREAKPOINT);
 const nav_docked = computed(() => rail_inline.value && !nav_collapsed.value);
 // The rail and channel tools stay in place without a room so the layout never jumps; room-only controls are disabled.
 // A file preview docked beside the messages takes the rail's place until it closes; the rail's own setting is kept.
-const show_rail = computed(() => (invited_page.value || !workflow_page.value && !analytics_page.value && !experience_page.value && !steward_setup.value && view.value.tab === "discussion") && !rail_collapsed.value && !file_preview.dock_width);
-const message_tools = computed(() => Boolean(room.value) && view.value.tab === "discussion");
-const rail_toggles = computed(() => rail_inline.value && !file_preview.dock_width);
+// A split view takes the rail's width too: the rail folds while it lasts (its own setting is kept) and opens as a drawer.
+const show_rail = computed(() => (invited_page.value || !workflow_page.value && !analytics_page.value && !experience_page.value && !steward_setup.value && view.value.tab === "discussion") && !rail_collapsed.value && !file_preview.dock_width && !split_tab.value);
+const message_tools = computed(() => Boolean(room.value) && messages_on_screen.value);
+const rail_toggles = computed(() => rail_inline.value && !file_preview.dock_width && !split_tab.value);
 const info_label = computed(() => rail_toggles.value && (invited_page.value || view.value.tab === "discussion") ? (rail_collapsed.value ? t("展开房间概览") : t("收起房间概览")) : steward_room.value ? t("派出的工作") : t("讨论进度"));
 const LIVE_EXECUTION = ["dispatched", "started"];
 const STATUS_AVATARS = 4;
@@ -387,6 +388,156 @@ const free_room = computed(() => !["active", "paused"].includes(room.value?.sess
 watch(() => MERGED_TABS[view.value.tab], (merged) => { if (merged) act("tab", merged); }, { immediate: true });
 // MOSS windows have no 执行 tab and other rooms no 调度 tab (user #25354, #25356); a hidden tab still open falls back to 消息.
 watch(() => room.value && view.value.tab === (steward_room.value ? "timeline" : "scheduler"), (hidden) => { if (hidden) act("tab", "discussion"); }, { immediate: true });
+
+// Desktop split view (user #26772, #26776): the main tab on the left, a second tab on the right. Only where the right rail
+// can sit inline (1200px and wider); narrower it falls back to one pane and comes back when the window widens again.
+const SPLIT_RATIO_KEY = "ai-codiscuss-split-ratio";
+const SPLIT_RATIO_MIN = 0.25;
+const SPLIT_RATIO_MAX = 0.75;
+const SPLIT_RATIO_DEFAULT = 0.5;
+const SPLIT_RATIO_STEP = 0.02;
+const SPLIT_PANE_MIN = 360;
+const TAB_DRAG_THRESHOLD = 6;
+const split_choice = ref("");
+const split_ratio = ref(read_split_ratio());
+const split_drag = ref(null);
+const split_content = ref(null);
+const room_body = ref(null);
+const split_allowed = computed(() => rail_inline.value && !share.value && Boolean(room.value) && !middle_page.value);
+/** The tab in the right pane, "" while the view is single; never the main tab, so no page is mounted twice. */
+const split_tab = computed(() => split_allowed.value && split_choice.value !== view.value.tab
+  && tabs.value.some((item) => item.value === split_choice.value) ? split_choice.value : "");
+const split_item = computed(() => tabs.value.find((item) => item.value === split_tab.value) || null);
+/** The transcript is on screen as the main tab or in the right pane: searching, filtering and locating messages work. */
+const messages_on_screen = computed(() => view.value.tab === "discussion" || split_tab.value === "discussion");
+watch(split_tab, (value) => { if ((view.value.split || "") !== value) act("split", value); }, { immediate: true });
+// Choosing the right pane's tab as the main one swaps the two: the right pane takes the tab the left had.
+watch(() => view.value.tab, (tab, previous) => { if (split_choice.value === tab) split_choice.value = previous && previous !== tab ? previous : ""; });
+/** Which pane shows a tab: "main", "side" or "" when it is not on screen. */
+function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_tab.value ? "side" : ""; }
+function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
+/** Open a tab in the right pane. The main tab moved there leaves the left to the right pane's tab, or to 消息. */
+function open_split(tab) {
+  if (!split_allowed.value || !tab) return;
+  if (tab !== view.value.tab) { split_choice.value = tab; return; }
+  const left = split_tab.value || (tab === "discussion" ? tabs.value.find((item) => item.value !== tab)?.value : "discussion");
+  if (!left) return;
+  act("tab", left);
+  split_choice.value = tab;
+}
+function swap_split() { if (split_tab.value) act("tab", split_tab.value); }
+function close_split() { split_choice.value = ""; }
+const split_menu_items = computed(() => {
+  const choices = tabs.value.filter((item) => item.value !== view.value.tab).map((item) => ({
+    type: "checkbox", label: item.label, icon: item.icon, checked: item.value === split_tab.value, onSelect: () => open_split(item.value),
+  }));
+  const groups = [[{ type: "label", label: t("在右侧打开") }, ...choices]];
+  if (split_tab.value) groups.push([{ label: t("左右互换"), icon: "i-lucide-arrow-left-right", onSelect: swap_split }, { label: t("关闭分屏"), icon: "i-lucide-x", onSelect: close_split }]);
+  return groups;
+});
+const side_menu_items = computed(() => [tabs.value.filter((item) => item.value !== split_tab.value).map((item) => ({
+  label: item.label, icon: item.icon, onSelect: () => open_split(item.value),
+}))]);
+/** The tab trigger under a pointer event inside the tab bar, with its value. */
+function tab_target(event) {
+  const trigger = event.target.closest?.('[role="tab"]');
+  if (!trigger || trigger.disabled) return null;
+  const triggers = [...event.currentTarget.querySelectorAll('[role="tab"]')];
+  const item = tabs.value[triggers.indexOf(trigger)];
+  return item ? { trigger, item } : null;
+}
+// Dragging a tab (mouse or pen) to the right half opens it there; a press that does not move past the threshold is a click.
+const tab_drag = ref(null);
+function start_tab_drag(event) {
+  if (!split_allowed.value || event.button !== 0 || event.pointerType === "touch" || event.ctrlKey) return;
+  const target = tab_target(event);
+  if (!target) return;
+  // The tabs would switch on press: the press is held here and becomes a click on release unless it turns into a drag.
+  event.preventDefault();
+  tab_drag.value = { pointer: event.pointerId, value: target.item.value, label: target.item.label, icon: target.item.icon, x: event.clientX, y: event.clientY, start_x: event.clientX, start_y: event.clientY, active: false, over: false, zone: null };
+  document.addEventListener("pointermove", move_tab_drag);
+  document.addEventListener("pointerup", end_tab_drag);
+  document.addEventListener("pointercancel", cancel_tab_drag);
+}
+function hold_tab_press(event) { if (tab_drag.value) { event.preventDefault(); event.stopPropagation(); } }
+function move_tab_drag(event) {
+  const drag = tab_drag.value;
+  if (drag?.pointer !== event.pointerId) return;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  if (!drag.active && Math.hypot(drag.x - drag.start_x, drag.y - drag.start_y) < TAB_DRAG_THRESHOLD) return;
+  if (!drag.active) {
+    const rect = room_body.value?.getBoundingClientRect();
+    const shell = room_body.value?.closest(".channel-shell")?.getBoundingClientRect();
+    if (!rect || !shell) return;
+    const top = Math.max(rect.top, topbar.value.getBoundingClientRect().bottom);
+    const width = (shell.right - rect.left) / 2;
+    drag.active = true;
+    drag.zone = { left: shell.right - width, top, width, height: rect.bottom - top };
+  }
+  const zone = drag.zone;
+  drag.over = drag.x >= zone.left && drag.x <= zone.left + zone.width && drag.y >= zone.top && drag.y <= zone.top + zone.height;
+}
+function stop_tab_drag() {
+  tab_drag.value = null;
+  document.removeEventListener("pointermove", move_tab_drag);
+  document.removeEventListener("pointerup", end_tab_drag);
+  document.removeEventListener("pointercancel", cancel_tab_drag);
+}
+function end_tab_drag(event) {
+  const drag = tab_drag.value;
+  if (drag?.pointer !== event.pointerId) return;
+  stop_tab_drag();
+  if (!drag.active) selected_tab.value = drag.value;
+  else if (drag.over) open_split(drag.value);
+}
+function cancel_tab_drag(event) { if (tab_drag.value?.pointer === event.pointerId) stop_tab_drag(); }
+onBeforeUnmount(stop_tab_drag);
+const tab_drag_zone = computed(() => {
+  const zone = tab_drag.value?.active ? tab_drag.value.zone : null;
+  return zone ? { left: `${zone.left}px`, top: `${zone.top}px`, width: `${zone.width}px`, height: `${zone.height}px` } : null;
+});
+function read_split_ratio() {
+  try {
+    const saved = Number(localStorage.getItem(SPLIT_RATIO_KEY));
+    return saved >= SPLIT_RATIO_MIN && saved <= SPLIT_RATIO_MAX ? saved : SPLIT_RATIO_DEFAULT;
+  } catch { return SPLIT_RATIO_DEFAULT; }
+}
+function save_split_ratio() {
+  try { localStorage.setItem(SPLIT_RATIO_KEY, String(split_ratio.value)); } catch { /* Kept for this visit only. */ }
+}
+/** Keep the left pane's share within bounds that leave each pane at least SPLIT_PANE_MIN pixels where the width allows. */
+function clamp_split(ratio, width = split_content.value?.clientWidth || 0) {
+  const low = Math.max(SPLIT_RATIO_MIN, width ? SPLIT_PANE_MIN / width : 0);
+  const high = Math.max(low, Math.min(SPLIT_RATIO_MAX, width ? 1 - SPLIT_PANE_MIN / width : 1));
+  return Math.round(Math.min(high, Math.max(low, ratio)) * 1000) / 1000;
+}
+function start_split_resize(event) {
+  if (event.button !== 0 || !split_content.value) return;
+  event.preventDefault();
+  event.currentTarget.focus();
+  const rect = split_content.value.getBoundingClientRect();
+  split_drag.value = { pointer: event.pointerId, left: rect.left, width: rect.width };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function resize_split(event) {
+  const drag = split_drag.value;
+  if (drag?.pointer !== event.pointerId || !drag.width) return;
+  split_ratio.value = clamp_split((event.clientX - drag.left) / drag.width, drag.width);
+}
+function finish_split_resize(event) {
+  if (split_drag.value?.pointer !== event.pointerId) return;
+  split_drag.value = null;
+  if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  save_split_ratio();
+}
+function resize_split_by_key(event) {
+  const ratios = { ArrowLeft: split_ratio.value - SPLIT_RATIO_STEP, ArrowRight: split_ratio.value + SPLIT_RATIO_STEP, Home: SPLIT_RATIO_MIN, End: SPLIT_RATIO_MAX };
+  if (!Object.hasOwn(ratios, event.key)) return;
+  event.preventDefault();
+  split_ratio.value = clamp_split(ratios[event.key]);
+  save_split_ratio();
+}
 // A room shows the brief bar only while a discussion is running or paused; afterwards the rail opens the consensus dialog.
 const show_brief = computed(() => !!room.value && (!free_room.value || ["active", "paused"].includes(room.value.session?.status)));
 watch([show_brief, () => room.value?.id, () => view.value.tab], () => { brief_collapsed.value = true; });
@@ -436,7 +587,7 @@ function open_analytics() { nav_open.value = false; workflow_library.close_page(
 /** A find result in another room: open that room, then show the result there; a later step replaces an earlier one. */
 let find_room_serial = 0;
 function showing_discussion(room_id) {
-  return !middle_page.value && room.value?.id === room_id && view.value.tab === "discussion";
+  return !middle_page.value && room.value?.id === room_id && messages_on_screen.value;
 }
 async function open_find_room({ room_id, anchor_message_id }) {
   const mine = ++find_room_serial;
@@ -554,7 +705,7 @@ async function open_quoted_message({ room_id, message_id, from }) {
   // Back into the room the chain started from: there is no other room to return to.
   room_return.value = origin.room_id === room_id ? null : { ...origin, target: room_id };
   const pending_return = room_return.value;
-  if (view.value.tab !== "discussion") act("tab", "discussion");
+  if (!messages_on_screen.value) act("tab", "discussion");
   choose_room(room_id);
   const shown = await room_shown(room_id);
   if (!showing_discussion(room_id) || room_return.value !== pending_return) return;
@@ -583,15 +734,16 @@ async function return_to_room() {
   if (!origin.tail && typeof origin.anchor === "number") discussion_view.value?.show_match(origin.anchor);
   origin.back_to_tab?.();
 }
-/** Show a message in place in the transcript for a moment; the transcript offers a way back to where reading (and the tab) was. */
+/** Show a message in place in the transcript for a moment; the transcript offers a way back to where reading (and the tab) was.
+ * With the transcript already in one pane of a split view, it is shown there and the other pane stays as it is. */
 function open_detail(id) {
   info_open.value = false;
-  discussion_view.value?.peek_message(Number(id), view.value.tab);
+  discussion_view.value?.peek_message(Number(id), messages_on_screen.value ? null : view.value.tab);
 }
 /** Jump the transcript to one member's latest message or ongoing work card. */
 async function locate_member(name, { close_drawer = false } = {}) {
   if (close_drawer) info_open.value = false;
-  if (view.value.tab !== "discussion") {
+  if (!messages_on_screen.value) {
     await act("tab", "discussion");
     await nextTick();
   }
@@ -794,7 +946,7 @@ function resize_nav_by_key(event) {
 
     <main class="channel-main" :class="{ 'has-moss-windows': moss_list_docked, 'is-moss-rail': moss_list_docked && moss_list_rail }">
       <aside v-if="moss_list_docked" class="channel-moss-windows"><MossWindowList :rail="moss_list_rail" :setup="steward_setup ? steward_setup_window || 'main' : ''" @toggle="toggle_moss_rail" @open-room="choose_room" @notify-settings="open_settings()" /></aside>
-      <div ref="topbar" class="channel-topbar" :class="{ 'is-overlay': !middle_page && (room || creating_preview) && view.tab === 'discussion' }">
+      <div ref="topbar" class="channel-topbar" :class="{ 'is-overlay': !middle_page && (room || creating_preview) && view.tab === 'discussion' && !split_tab }">
         <header class="channel-header">
           <UTooltip v-if="rail_inline" :text="nav_collapsed ? t('展开房间栏') : t('收起房间栏')"><UButton icon="i-lucide-panel-left" color="neutral" variant="ghost" size="sm" class="channel-desktop-nav channel-icon-button channel-panel-toggle" :aria-label="nav_collapsed ? t('展开房间栏') : t('收起房间栏')" :aria-expanded="!nav_collapsed" aria-controls="channel-sidebar" @click="nav_collapsed = !nav_collapsed" /></UTooltip>
           <UButton v-else icon="i-lucide-panel-left" color="neutral" variant="ghost" size="sm" class="channel-mobile-nav channel-icon-button channel-panel-toggle" :aria-label="t('打开房间导航')" :aria-expanded="nav_open" @click="nav_open = true" />
@@ -842,7 +994,12 @@ function resize_nav_by_key(event) {
           <UTooltip v-if="!workflow_page && !analytics_page && !experience_page && !steward_setup" :text="info_label"><UButton icon="i-lucide-panel-right" color="neutral" variant="ghost" size="sm" class="channel-icon-button channel-panel-toggle channel-info-button" :aria-label="info_label" :disabled="!room && !invited_page && !(rail_inline && view.tab === 'discussion')" :aria-expanded="rail_toggles && (invited_page || view.tab === 'discussion') ? show_rail : info_open" @click="toggle_info" /></UTooltip>
         </header>
         <div v-if="(room || creating_preview) && !middle_page" class="channel-tabbar">
-          <UTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('房间视图')" />
+          <div class="channel-tab-triggers" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
+            <UTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('房间视图')" />
+          </div>
+          <UDropdownMenu v-if="split_allowed" :items="split_menu_items" :modal="false">
+            <UButton icon="i-lucide-columns-2" color="neutral" variant="ghost" size="sm" :aria-label="t('分屏')" :title="t('分屏')" />
+          </UDropdownMenu>
         </div>
         <!-- Only while there is a brief (a discussion runs or paused): an always-on empty row was a placeholder with nothing
              in it (#16043). Starting or ending a discussion is the user's own change of mode, so the row may come and go. -->
@@ -883,19 +1040,28 @@ function resize_nav_by_key(event) {
         </template>
         <StewardSettings choosing :key="steward_setup_window" :window="steward_setup_window" />
       </div></div></div>
-      <div v-else-if="room" v-show="!middle_page" class="channel-body" :class="{ 'channel-body-discussion': view.tab === 'discussion', 'is-moss': steward_room }">
-        <div class="channel-content">
-        <ChannelDiscussion ref="discussion_view" v-show="view.tab === 'discussion'" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
+      <div v-else-if="room" v-show="!middle_page" ref="room_body" class="channel-body" :class="{ 'channel-body-discussion': view.tab === 'discussion' && !split_tab, 'is-moss': steward_room }">
+        <div ref="split_content" class="channel-content" :class="{ 'channel-split': split_tab }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
+          <template v-if="split_item">
+            <div class="channel-split-head">
+              <UDropdownMenu :items="side_menu_items" :modal="false"><UButton :label="split_item.label" :icon="split_item.icon" trailing-icon="i-lucide-chevron-down" size="xs" variant="ghost" color="neutral" /></UDropdownMenu>
+              <UButton icon="i-lucide-arrow-left-right" size="xs" variant="ghost" color="neutral" :aria-label="t('左右互换')" :title="t('左右互换')" @click="swap_split" />
+              <UButton icon="i-lucide-x" size="xs" variant="ghost" color="neutral" :aria-label="t('关闭分屏')" :title="t('关闭分屏')" @click="close_split" />
+            </div>
+            <div class="channel-split-divider" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('调整分屏宽度')" :aria-valuenow="Math.round(split_ratio * 100)" @pointerdown="start_split_resize" @pointermove="resize_split" @pointerup="finish_split_resize" @pointercancel="finish_split_resize" @keydown="resize_split_by_key"></div>
+          </template>
+          <div v-if="tab_drag_zone" class="channel-split-drop" :class="{ 'is-over': tab_drag.over }" :style="tab_drag_zone"><span>{{ t('松开以在右侧打开「{tab}」', { tab: tab_drag.label }) }}</span></div>
+        <ChannelDiscussion ref="discussion_view" :class="pane_class('discussion')" v-show="pane_of('discussion')" :room-return="room_return && room?.id === room_return.target ? room_return : null" @detail="open_detail" @edit="modal = 'edit'" @open-room-message="open_quoted_message" @return-room="return_to_room" @dismiss-room-return="room_return = null" />
         <div v-if="share && SHARE_LOCKED[view.tab]" class="content-page channel-share-locked" role="tabpanel" :aria-label="SHARE_LOCKED[view.tab].title">
           <div class="channel-share-locked-sample" aria-hidden="true"><div v-for="row in SHARE_SAMPLE_ROWS" :key="row" class="channel-share-locked-row" :style="{ width: `${row}%` }"></div></div>
           <div class="channel-share-locked-note"><UIcon :name="SHARE_LOCKED[view.tab].icon" /><h2>{{ SHARE_LOCKED[view.tab].title }}</h2><p>{{ SHARE_LOCKED[view.tab].text }}</p>
             <UButton :to="share.home" target="_blank" rel="noopener noreferrer" icon="i-lucide-sparkles" :label="t('用自己的 AI 开一个房间')" color="primary" /></div>
         </div>
-        <div v-else-if="view.tab === 'overview'" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
+        <div :class="pane_class('overview')" v-else-if="pane_of('overview')" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('房间')">
           <RoomOverview />
           <TopicPanel v-if="!free_room" section="access" @open="modal = $event" @detail="open_detail" />
         </div>
-        <div v-if="view.tab === 'timeline'" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('执行')">
+        <div :class="pane_class('timeline')" v-if="pane_of('timeline')" v-keep-reading class="content-page merged-page" role="tabpanel" :aria-label="t('执行')">
           <div v-if="!share" class="timeline-switch" role="group" :aria-label="t('执行视图')">
             <UButton v-for="option in TIMELINE_VIEWS" :key="option.value" :label="option.label" size="xs" color="neutral"
               :variant="timeline_view === option.value ? 'soft' : 'ghost'" :aria-pressed="timeline_view === option.value" @click="timeline_view = option.value" />
@@ -903,16 +1069,16 @@ function resize_nav_by_key(event) {
           <ExecutionTimeline v-if="timeline_view === 'waterfall'" @detail="open_detail" />
           <EventLog v-else @detail="open_detail" />
         </div>
-        <div v-if="view.tab === 'files' && !share" v-keep-reading class="content-page" role="tabpanel" :aria-label="t('文件')">
+        <div :class="pane_class('files')" v-if="pane_of('files') && !share" v-keep-reading class="content-page" role="tabpanel" :aria-label="t('文件')">
           <ProjectFiles v-if="project_directory" :key="room.id" :directories="project_directories" />
           <div v-else-if="view.launch.room_models?.loading || (!view.launch.room_models && view.launch.available)" class="grid gap-4 py-4" role="status" :aria-label="t('正在读取项目目录')"><USkeleton class="h-6 w-40" /><USkeleton v-for="row in 6" :key="row" class="h-5 w-full" /></div>
           <p v-else-if="view.launch.room_models?.error" class="channel-files-unset" role="status">{{ view.launch.room_models.error }}<UButton :label="t('重试')" color="neutral" variant="link" size="xs" @click="bridge.reload_room_models()" /></p>
           <p v-else class="channel-files-unset" role="status">{{ t("当前未设置项目目录") }}</p>
         </div>
-        <div v-if="view.tab === 'scheduler' && !share" v-keep-reading class="content-page merged-page">
+        <div :class="pane_class('scheduler')" v-if="pane_of('scheduler') && !share" v-keep-reading class="content-page merged-page">
           <SchedulerLog :key="room.id" @detail="open_detail" />
         </div>
-        <div v-if="view.tab === 'private' && !share" v-keep-reading class="content-page private-page">
+        <div :class="pane_class('private')" v-if="pane_of('private') && !share" v-keep-reading class="content-page private-page">
           <PrivateChat :key="room.id" @click="open_message_ref($event, open_detail)" />
         </div>
         </div>

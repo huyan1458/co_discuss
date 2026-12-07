@@ -139,9 +139,9 @@ async function finish_settings() {
 
 <template>
   <div class="scheduler-settings">
-    <p v-if="!compact && !active" class="scheduler-description">{{ blocker ? `${description}（${blocker}）` : description }}</p>
-    <RosterAdd v-if="!disabled && !active" ref="add_row" :label="t('添加决策模型')" :items="add_items" @add="add_provider" />
-    <p v-if="!active" class="scheduler-empty">{{ disabled ? t('未开启') : t('未添加决策模型。只能放一个，点其他供应商会替换。') }}</p>
+    <p v-if="!compact" class="scheduler-description">{{ blocker ? `${description}（${blocker}）` : description }}</p>
+    <RosterAdd v-if="!disabled" ref="add_row" :label="t('添加决策模型')" :items="add_items" @add="add_provider" />
+    <CapabilitySlot v-if="!active" empty>{{ disabled ? t('未开启') : t('未添加决策模型。只能放一个，点其他供应商会替换。') }}</CapabilitySlot>
     <CapabilitySlot v-else :name="provider_label" :icon="PROVIDER_ICONS[scheduler.provider]?.icon" :initials="provider_label.slice(0, 2)"
       :avatar-style="PROVIDER_ICONS[scheduler.provider]?.style" :status="status" :detail="scheduler.model || t('未选择')"
       :editing="editing" :disabled="disabled" :saving="saving" :settings-label="t('设置智能调度的决策模型')"
@@ -152,7 +152,6 @@ async function finish_settings() {
           :color="check.state === 'ok' ? 'success' : check.state === 'error' ? 'error' : 'neutral'" :loading="check.state === 'loading'"
           :disabled="!scheduler.api_key_ref || !scheduler.model || !view.launch.available" @click="check_config" />
       </template>
-      <RosterAdd :label="t('添加决策模型')" :items="add_items" @add="add_provider" />
       <label class="scheduler-field"><span>{{ t('模型') }}</span><UInputMenu mode="autocomplete" ignore-filter :model-value="scheduler.model || ''" :items="model_items" value-key="value" @input="search_models" @update:open="reset_model_search" :aria-label="t('智能调度模型')" :placeholder="t('模型 ID')" size="xs" class="w-full" @update:model-value="write({ model: $event })" /></label>
       <label class="scheduler-field"><span>{{ t('密钥') }}</span>
         <UInput v-model="api_key" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" :placeholder="scheduler.api_key_ref ? SAVED_MARK : t('填写所选供应商的 API Key')" :aria-label="t('智能调度 API Key')" size="xs" class="w-full" :loading="saving" :ui="{ base: key_visible ? '' : 'scheduler-key-masked', trailing: 'pe-0.5' }" @keydown.enter.prevent="finish_settings">
@@ -166,7 +165,6 @@ async function finish_settings() {
 
 <style scoped>
 .scheduler-settings { display: grid; gap: 10px; min-width: 0; }
-.scheduler-empty { margin: 0; padding: 18px 12px; border: 1px dashed var(--ui-border); border-radius: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
 .scheduler-description { margin: 0; color: var(--ui-text-muted); font-size: 13px; }
 .scheduler-field { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-muted); font-size: 12px; }
 .scheduler-note { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.5; }

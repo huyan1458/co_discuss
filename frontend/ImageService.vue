@@ -260,12 +260,12 @@ function remove() {
 
 <template>
   <div class="image-service" :class="{ 'is-compact': compact }">
-    <div v-if="!compact && !enabled">
+    <div v-if="!compact">
       <p class="image-description">{{ modelService ? t('使用 Tripo 根据描述或参考图生成三维模型。') : video ? t('通过兼容 OpenAI /v1/videos 的接口生成视频。') : t('管理 API 生图。订阅生图由主持人安排，不受此开关限制。') }}</p>
     </div>
 
-    <RosterAdd v-if="!disabled && !enabled" ref="add_row" :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add" />
-    <p v-if="!enabled" class="image-empty">{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</p>
+    <RosterAdd v-if="!disabled" ref="add_row" :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add" />
+    <CapabilitySlot v-if="!enabled" empty>{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</CapabilitySlot>
     <CapabilitySlot v-else-if="!editing" :name="active_label" :status="status" :detail="card_detail"
       :icon="modelService ? '/icons/tripo.svg' : '/icons/openai.svg'" avatar-style="codex"
       :disabled="disabled" :settings-label="action_label" removable :remove-label="remove_label"
@@ -419,16 +419,6 @@ function remove() {
   margin: 2px 0 0;
   color: var(--ui-text-muted);
   font-size: 13px;
-}
-
-.image-empty {
-  margin: 0;
-  padding: 18px 12px;
-  border: 1px dashed var(--ui-border);
-  border-radius: 8px;
-  text-align: center;
-  color: var(--ui-text-muted);
-  font-size: 12px;
 }
 
 .model-specialist-row {

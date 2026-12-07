@@ -1,7 +1,7 @@
 <script setup>
 import { format_datetime } from "./timezone.js";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { clear_matches, paint_matches, search_params, search_pattern, snippet_parts } from "./search.js";
+import { clear_matches, match_elements, paint_matches, search_params, search_pattern, snippet_parts } from "./search.js";
 import { t } from "./i18n.js";
 import { create_latest_guard } from "./latest-guard.js";
 import LoadingOrb from "./loading/LoadingOrb.vue";
@@ -239,10 +239,11 @@ function repaint() {
     const root = document.querySelector(".channel-transcript");
     if (observer && root && observer.root !== root) { observer.disconnect(); observer.root = root; observer.observe(root, { childList: true, subtree: true, characterData: true }); }
     const here = current.value?.room_id === props.roomId ? current.value.anchor_message_id : null;
-    paint_matches(root, props.disabled ? null : pattern.value, here);
+    const matched = result.searched === key() ? result.matches.filter((match) => match.room_id === props.roomId) : [];
+    paint_matches(match_elements(root, matched), props.disabled ? null : pattern.value, here);
   });
 }
-watch([pattern, current, () => props.disabled, () => props.roomId], repaint);
+watch([pattern, () => result.matches, current, () => props.disabled, () => props.roomId], repaint);
 
 /** Ctrl+F (this scope) and Ctrl+Shift+F (every room) open the find bar instead of the browser's find while the messages are shown. */
 function on_global_key(event) {

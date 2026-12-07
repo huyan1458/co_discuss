@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.22 (2026-12-07 00:40)
+
+- New: Wide screens support "Split view"—drag a top-bar tab to the right or click "Split view" to view two tabs side by side, resize, swap or close.
+- New: Room and all-rooms search now accept space-separated keywords, matching items that contain all terms in any order.
+- Changed: Room setup tabs now keep their descriptions and service options before and after setup, with a checkmark on the active service.
+- Fixed: Signature mismatch errors on older thinking blocks when Anthropic API members continue chats on supported Claude models.
+
 ## 0.6.21 (2026-12-06 23:05)
 
 - New: The share image in the stats report is redesigned with a concurrency chart, a heatmap and project and model rankings; turn on "Hide project names" before sharing to show Project A, Project B and so on instead of folder names.

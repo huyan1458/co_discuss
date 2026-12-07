@@ -221,8 +221,8 @@ function lineup(item) {
 
 <style scoped>
 /* Large cards, three to a row on a wide screen (#15749): the canvas as a picture on top, the words below. */
-/* The page scrolls itself: its parent is a flex column that clips (#17240). The side padding keeps the content within 1320px. */
-.workflow-overview { flex: 1; display: grid; gap: 20px; align-content: start; min-height: 0; overflow-y: auto; padding: 24px max(28px, calc((100% - 1320px) / 2 + 28px)) 40px; }
+/* The page scrolls itself: its parent is a flex column that clips (#17240). Center the 1320px box itself so the vertical scrollbar sits visibly on the container's right edge (#26808, #26812). */
+.workflow-overview { flex: 1; display: grid; gap: 20px; align-content: start; width: min(100%, 1320px); margin-inline: auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) var(--ui-bg-muted); padding: 24px 28px 40px; }
 .workflow-overview-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .workflow-overview-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .workflow-overview-filter { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 12px; overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 999px; color: var(--ui-text-toned); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }

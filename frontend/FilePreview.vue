@@ -1074,7 +1074,8 @@ const dock_preferred = ref(read_dock_width());
 // The width right of the room list that the messages and the pane share; 0 when the window is too narrow to split.
 const dock_room = ref(0);
 const dock_max = computed(() => dock_room.value - DOCK_CHAT_MIN);
-const can_dock = computed(() => !view.value.share_draft && dock_max.value >= DOCK_MIN);
+// A split room view already holds two panes, so the preview floats there instead of squeezing in a third (ChannelWorkspace.vue).
+const can_dock = computed(() => !view.value.share_draft && !view.value.split && dock_max.value >= DOCK_MIN);
 const device_ratio = ref(window.devicePixelRatio || 1);
 const snap_pixel = (value) => Math.round(value * device_ratio.value) / device_ratio.value;
 const clamp_dock = (width) => snap_pixel(Math.min(dock_max.value, Math.max(DOCK_MIN, width)));
@@ -1476,7 +1477,7 @@ async function back_to_folder() {
   file_preview.reveal_root = item.root || 0;
   file_preview.reveal_name = item.directory || "";
   file_preview.reveal_path = item.path.split("/").slice(0, -1).join("/");
-  act("tab", "files");
+  if (view.value.split !== "files") act("tab", "files");
 }
 
 function close_all() {
@@ -1509,7 +1510,7 @@ async function reveal_folder(path) {
   file_preview.reveal_root = root || 0;
   file_preview.reveal_name = directory || "";
   file_preview.reveal_path = path;
-  act("tab", "files");
+  if (view.value.split !== "files") act("tab", "files");
 }
 
 // Back on a tab (or in the window again), it is where it was left; a new tab starts at the top.
@@ -1770,7 +1771,7 @@ async function add_excerpt() {
   clear_selection();
   if (!view.value.room) await to_tab_room();
   if (!view.value.room) return;
-  act("tab", "discussion");
+  if (view.value.split !== "discussion") act("tab", "discussion");
   if (docked.value) put_excerpt(excerpt);
   else fold(() => put_excerpt(excerpt));
 }

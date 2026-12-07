@@ -85,7 +85,7 @@ function toggle() {
 </script>
 
 <template>
-  <div ref="row" class="channel-answer-summary channel-execution-notes">
+  <div ref="row" class="channel-answer-summary channel-execution-notes" :data-execution-id="runId || undefined">
     <small>{{ count || live ? t("过程说明") : t("过程") }}</small>
     <div class="channel-message-text">
       <ol v-if="(live || open) && notes?.length" :class="{ 'is-live': live }">

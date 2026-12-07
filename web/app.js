@@ -826,7 +826,8 @@ function external_identity(name) {
 const state = { attachment_limit_mib: 20, object_storage: false, rooms: [], folders: [], room: null, page: 1, pages: 1, query: "", query_options: null, mention_only: false, host_only: false, authors: [], card_kinds: [],
   named_followup: false, create_discussion: false, create_goal: null,
   archive_view: false, directory_sort: "manual", management: null, dragged_room: null, folder_moves: new Map(), folder_version: 0,
-  reply_to: null, tab: "discussion", refresh_version: 0, context_dirty: false, topic_dirty: false,
+  // `split`: the tab shown in the right pane of a desktop split view ("" while single), set by the room view.
+  reply_to: null, tab: "discussion", split: "", refresh_version: 0, context_dirty: false, topic_dirty: false,
   context_edit_version: 0, topic_edit_version: 0,
   snapshot_id: 0, pending_room: null, toast_timer: null, queued_taken: 0, composer_restored: 0,
   // When live room data stopped (page hidden, connection lost); null while it is current. Silence is judged only up to here.
@@ -2555,7 +2556,7 @@ function schedule_earlier_prefetch(room_id = state.room?.id) {
     clearTimeout(earlier_prefetch_timer);
     earlier_prefetch_timer = 0;
   }
-  if (!room_id || SHARE || state.query || state.tab !== "discussion" || state.room?.id !== room_id || typeof setTimeout !== "function") return;
+  if (!room_id || SHARE || state.query || !messages_shown() || state.room?.id !== room_id || typeof setTimeout !== "function") return;
   const key = message_history_key(room_id);
   const base = message_history_for(key);
   if (state.message_history?.key !== key || !base?.has_earlier || !base.messages.length) return;
@@ -2569,7 +2570,7 @@ function schedule_earlier_prefetch(room_id = state.room?.id) {
 
 /** Fetch the next older page ahead of scroll-up; quiet failures clear the slot so explicit reads still report errors. */
 function prefetch_earlier_messages(room_id = state.room?.id) {
-  if (!room_id || SHARE || state.query || state.tab !== "discussion" || state.room?.id !== room_id) return null;
+  if (!room_id || SHARE || state.query || !messages_shown() || state.room?.id !== room_id) return null;
   const key = message_history_key(room_id);
   if (earlier_read?.key === key) return null;
   const base = message_history_for(key);
@@ -2708,7 +2709,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
   const trace = start_trace?.("room");
   const room_read = request_json(`/api/rooms/${room_id}`, undefined, undefined, trace).then(room => { trace?.received(); return room; });
   const history_key = message_history_key(room_id, state.query);
-  const history_read = state.tab === "discussion" ? read_message_history(room_id, state.query, current, start_trace) : null;
+  const history_read = messages_shown() ? read_message_history(room_id, state.query, current, start_trace) : null;
   // Only a transcript not yet read shows the loading state; re-reading an empty room keeps its empty view.
   if (history_read && !state.messages.length && state.message_history?.key !== history_key) { state.messages_loading = true; publish_view(); }
   try {
@@ -3017,6 +3018,21 @@ async function select_room(room_id) {
     // A cached room shows at once while this read is still out; the page waits for it (`opening`) before locating a newer message.
     if (opened && state.room?.id === room_id) publish_view();
   }
+}
+
+/** Whether the transcript is on screen: the main tab, or the right pane of a split view. */
+function messages_shown() {
+  return state.tab === "discussion" || state.split === "discussion";
+}
+
+/** Show a tab in the right pane of the split view ("" closes it); the transcript is read when it comes into view there. */
+function select_split(tab_name) {
+  const next = tab_name || "";
+  if (state.split === next) return;
+  const was_shown = messages_shown();
+  state.split = next;
+  if (!was_shown && messages_shown()) run_action(refresh_room);
+  publish_view();
 }
 
 /** Switch between history, manually maintained state, and participation guidance; `refresh: false` when the caller reads the room itself. */
@@ -12888,7 +12904,7 @@ function view_snapshot() {
         site_left_out: (share_draft.files || []).filter(file => !file.site_type).map(file => file.file_name) },
       days: share_draft.days || SHARE_DEFAULT_DAYS, linked: Boolean(share_draft.linked || share_link(share_draft.room_id)), link: share_draft.link || null, cover_images: share_draft.cover_images || [], sites: share_draft.sites || [], card_defaults: share_draft.card_defaults || null, upload: share_draft.upload ? { ...share_draft.upload } : null } : null,
     share_links: SHARE ? {} : share_links(), share_days: SHARE_DAYS,
-    tab: state.tab, snapshot_id: state.snapshot_id, context_dirty: state.context_dirty,
+    tab: state.tab, split: state.split, snapshot_id: state.snapshot_id, context_dirty: state.context_dirty,
     theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
     create_host_strategy: state.create_host_strategy || "", host_strategies: state.launch.host_strategies || [],
     host_strategy_pending: Object.fromEntries([...(state.host_strategy_writes || [])].map(([room_id, write]) => [room_id, write.value])) };
@@ -13995,7 +14011,7 @@ async function import_rooms({ files, folder_id = null }) {
 async function execute_view_action(name, value) {
   if (!["refresh", "create"].includes(name)) state.navigation_version++;
   const event = { preventDefault() {} };
-  const actions = { open_share_card, edit_share_card, refresh: refresh_room, room: select_room, tab: select_tab,
+  const actions = { open_share_card, edit_share_card, refresh: refresh_room, room: select_room, tab: select_tab, split: select_split,
     archives: toggle_archives, backup: backup_room, backup_rooms, share_job_refresh, share_job_action, share_select_days, share_open, share_prepare, share_room, share_cancel, share_publish, share_include_files, share_toggle_kind, share_toggle_file, share_revoke, share_renew, share_copy, import_rooms, manage_channel, retry_destruction, destroy_all_rooms, move_channel, create_folder, move_folder, rename_folder, delete_folder, sort_directory,
     send: recipient => send_from_composer(event, recipient), discard_sending, retry_sending, choose_attachments, remove_attachment, preview_attachment,
     create: ({ folder_id, accepted, rejected, auto_archive }) => submit_room(event, folder_id, { accepted, rejected, auto_archive }), quick_create: quick_create_room, welcome: open_welcome,

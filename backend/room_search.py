@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from contextlib import closing
-from heapq import nlargest, nsmallest
+from heapq import merge, nlargest, nsmallest
 import json
 import os
 from pathlib import Path
@@ -59,23 +59,43 @@ class SearchPattern:
         self.regex = params.get("regex") == "1"
         self.word = params.get("word") == "1"
         flags = 0 if params.get("case") == "1" else re.IGNORECASE
+        terms = (self.query,) if self.regex or self.word else dict.fromkeys(self.query.split())
         try:
-            self.pattern = re.compile(self.query if self.regex else re.escape(self.query), flags)
+            self.patterns = tuple(re.compile(term if self.regex else re.escape(term), flags) for term in terms)
         except (re.error, OverflowError, RecursionError) as error:
             raise ValueError(Text("正则表达式无效：{reason}", reason=str(error))) from error
 
-    def spans(self, value):
-        """Yield matching Python spans without crossing a Unicode word boundary."""
-        for match in self.pattern.finditer(value):
+    def _spans(self, value, pattern):
+        for match in pattern.finditer(value):
             start, end = match.span()
             if self.word and ((start and WORD_CHAR.match(value, start - 1))
                               or WORD_CHAR.match(value, end)):
                 continue
             yield start, end
 
+    def spans(self, value):
+        """Yield ordered Python spans in a matching field, merging overlapping terms."""
+        streams = [self._spans(value, pattern) for pattern in self.patterns]
+        if len(streams) == 1:
+            yield from streams[0]
+        elif streams:
+            spans = merge(*streams)
+            first = next(spans, None)
+            if first is None:
+                return
+            start, end = first
+            for next_start, next_end in spans:
+                if next_start < end:
+                    end = max(end, next_end)
+                else:
+                    yield start, end
+                    start, end = next_start, next_end
+            yield start, end
+
     def matches(self, _operator, value):
-        """Implement the SQLite REGEXP function for this request's compiled pattern."""
-        return next(self.spans(value), None) is not None
+        """Match all compiled terms in this same searchable field."""
+        return bool(self.patterns) and all(next(self._spans(value, pattern), None) is not None
+                                           for pattern in self.patterns)
 
     def number_hit(self, number):
         """Match the displayed #number, with exact bare numbers also accepted."""
@@ -242,12 +262,13 @@ def search(connection, scopes, params, message_query, grouped):
     matches come first, then rooms with more matches, each room's matches in timeline order.
     """
     pattern = SearchPattern(params)
+    if not pattern.query or not pattern.patterns:
+        return {"rooms" if grouped else "matches": [], "total": 0, "truncated": False}
     if not grouped:
-        return (search_transcript(connection, scopes[0][1], pattern, message_query, ROOM_LIMIT)
-                if pattern.query else {"matches": [], "total": 0, "truncated": False})
+        return search_transcript(connection, scopes[0][1], pattern, message_query, ROOM_LIMIT)
     newest = params.get("order") == "recent"
     rooms, total, truncated = [], 0, False
-    for summary, scope in scopes if pattern.query else ():
+    for summary, scope in scopes:
         result = search_transcript(connection, scope, pattern, message_query, GROUP_LIMIT, newest)
         if result["total"]:
             rooms.append({**summary, "matches": result["matches"], "total": result["total"]})

@@ -1104,6 +1104,28 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("unterminated character set", error["error"])
 
+    def test_search_matches_all_whitespace_separated_terms_in_one_result(self):
+        """Both search scopes highlight every visible term in either order, without combining results."""
+        texts = ["🐈 Grok 目前有哪些套餐？", "这个套餐支持 Grok", "只有 GROK", "只有套餐"]
+        ids = [self.post(text, f"search-terms-{index}")[1]["message"]["id"] for index, text in enumerate(texts)]
+        room_id = self.room["id"]
+        base = f"/api/rooms/{room_id}/search"
+        query = urlencode({"q": "grok \t 套餐"})
+        status, result = self.request(f"{base}?{query}")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual([(item["message_id"], item["snippet"], item["ranges"]) for item in result["matches"]],
+                         [(ids[0], texts[0], [[3, 7], [13, 15]]), (ids[1], texts[1], [[2, 4], [7, 11]])])
+        grouped = self.request(f"/api/search?{query}")[1]["rooms"]
+        self.assertEqual(next(group["matches"] for group in grouped if group["room_id"] == room_id), result["matches"])
+        self.assertEqual(self.request(f"{base}?{query}&case=1")[1]["total"], 0)
+        phrase = urlencode({"q": texts[1], "word": 1})
+        self.assertEqual([item["message_id"] for item in self.request(f"{base}?{phrase}")[1]["matches"]], [ids[1]])
+        self.assertEqual(self.request(f"{base}?{query}&word=1")[1]["total"], 0)
+        overlap = self.request(f"{base}?q=gro+rok")[1]["matches"]
+        self.assertEqual(overlap[0]["ranges"], [[3, 7]])
+        self.assertEqual(self.request(f"{base}?q={ids[0]}")[1]["matches"][0]["snippet"], f"#{ids[0]}")
+
     def test_message_list_search_mode_uses_search_filters_and_keeps_legacy_q(self):
         """Opt-in search mode shares search anchors while legacy q keeps its prior substring behavior."""
         first = self.post("needle NEEdle needlessly", "search-list-fixture-001")[1]["message"]
@@ -1158,6 +1180,8 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(hits[0]["attachment_id"], attachment["id"])
         self.assertEqual([item["execution_id"] for item in hits[1:]], [execution_id, execution_id])
         self.assertEqual(hits[2]["note_seq"], 1)
+        split_fields = urlencode({"q": "任务 search-needle"})
+        self.assertEqual(self.request(f"{base}/search?{split_fields}")[1]["total"], 0)
         status, page = self.request(base + "/messages?q=search-needle&search=1&withdrawn=include&after=0")
         self.assertEqual(status, 200, page)
         self.assertEqual({item["id"] for item in page["messages"]}, {item["anchor_message_id"] for item in hits})

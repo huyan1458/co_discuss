@@ -23,8 +23,10 @@ export function private_session(key) {
 
 /** Show one member's execution on the private-chat page; `act` is the room's action dispatcher. */
 export function open_private_chat(act, member, execution_id = null) {
-  private_chat.room_key = private_room_key(window.discuss_view?.snapshot());
+  const view = window.discuss_view?.snapshot();
+  private_chat.room_key = private_room_key(view);
   private_chat.member = member;
   private_chat.execution_id = execution_id;
-  act("tab", "private");
+  // Already open in the right pane of a split view: it shows the member there, the transcript stays on the left.
+  if (view?.split !== "private") act("tab", "private");
 }

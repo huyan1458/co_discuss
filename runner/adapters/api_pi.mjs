@@ -102,15 +102,19 @@ export function pi_thinking(profile) {
 }
 
 /** The provider our extension registers for one member: its Base URL, protocol and model, its key from the environment. */
-export function pi_provider(profile, base_url, key = '') {
+export function pi_provider(profile, base_url, key = '', builtin_model) {
   const api = PI_APIS[profile.api_protocol];
   if (!api) throw new Error('不支持的 API 请求协议');
   // Pi's Anthropic SDK adds /v1 itself; the other protocols take the root including the version, as we store it.
   const url = profile.api_protocol === 'anthropic' ? base_url.replace(/\/v1$/, '') : base_url;
+  // Copy only the thinking settings, not the built-in endpoint, image limits or token budgets.
+  const binding = api === 'anthropic-messages' && builtin_model?.compat?.supportsMidConvoEffort === true
+    ? { compat: { supportsMidConvoEffort: true, forceAdaptiveThinking: builtin_model.compat.forceAdaptiveThinking },
+      thinkingLevelMap: builtin_model.thinkingLevelMap } : {};
   // Pi drops the thinking level for a model not marked as reasoning, so only a chosen effort marks it.
   return { name: 'CoDiscuss', baseUrl: url, apiKey: key || '$CODISCUSS_PI_KEY', api, models: [{ id: profile.model, name: profile.model,
     reasoning: Boolean(pi_thinking(profile)), input: takes_images(profile) ? ['text', 'image'] : ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: CONTEXT_WINDOW,
-    maxTokens: MAX_OUTPUT_TOKENS }] };
+    maxTokens: MAX_OUTPUT_TOKENS, ...binding }] };
 }
 
 function vision_key(profile) {

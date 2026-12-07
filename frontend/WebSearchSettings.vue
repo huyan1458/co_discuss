@@ -35,7 +35,7 @@ async function save() {
 
 <template>
   <div class="search-service">
-    <p v-if="!compact && !configured">{{ t('填入 DeepSeek API Key 后，API 成员可联网搜索，网页抓取优先本机直连，必要时由 DeepSeek 兜底。DeepSeek 按有结果的请求计费。') }}</p>
+    <p v-if="!compact">{{ t('填入 DeepSeek API Key 后，API 成员可联网搜索，网页抓取优先本机直连，必要时由 DeepSeek 兜底。DeepSeek 按有结果的请求计费。') }}</p>
     <CapabilitySlot name="DeepSeek" icon="/icons/deepseek.svg" initials="DS" :status="status" :detail="t('本机共用')"
       :editing="editing" :disabled="disabled" :saving="saving" :settings-label="t('设置联网搜索')"
       :removable="configured" remove-disabled :remove-label="t('共享 API Key 请在管理面板移除')"

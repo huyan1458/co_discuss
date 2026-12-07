@@ -70,7 +70,7 @@ async function check_key() {
 
 <template>
   <div class="design-service" :class="{ 'is-compact': compact }">
-    <p v-if="!compact && !settings?.configured" class="design-description">{{ t('“高级设计师”成员用 Juice 为网站、文档和幻灯片定风格。不需要在房间里开启。') }}</p>
+    <p v-if="!compact" class="design-description">{{ t('“高级设计师”成员用 Juice 为网站、文档和幻灯片定风格。不需要在房间里开启。') }}</p>
     <CapabilitySlot name="Juice" initials="J" avatar-style="codex" :detail="t('本机共用')"
       :status="status" :editing="open" :disabled="disabled" :saving="saving" :removable="Boolean(settings?.configured)"
       :settings-label="t('设置品味模型')" :remove-label="t('清除密钥')"
