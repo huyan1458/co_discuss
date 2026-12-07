@@ -2593,13 +2593,14 @@ class MultiMemberTests(FreeRoomTests):
                                             "failure_class": "auth"}, self.owner)
         self.assertEqual(status, 200, failed)
         self.assertEqual(failed["failure"], {"class": "auth", "lasting": True})
-        self.assertIn("重新登录", self.messages()[-1][1])
+        self.assertIn("鉴权失败", self.messages()[-1][1])
+        self.assertIn("登录或密钥", self.messages()[-1][1])
         self.say("再问一次", to=["Claude"])
         claude = next(item for item in self.request(f"{self.path}/inbox", token=self.owner)[1]["members"] if item["name"] == "Claude")
         self.assertFalse(claude.get("held_until"), "only quota holds deliveries until a reset")
         status, retried = self.request(url, {"action": "retry"}, self.owner)
         self.assertEqual(status, 200, retried)
-        self.assertIn("重新登录该软件之前，重试仍会失败", retried["warning"])
+        self.assertIn("修复登录或密钥之前，重试仍会失败", retried["warning"])
         truncated = self.reserve_for("Claude")[1]
         status, failed = self.request(f"{self.path}/executions/{truncated['id']}", {"action": "fail",
             "reason": "模型输出在 1 个 token 处达到输出上限后结束，未提交结果", "failure_class": "output_truncated"}, self.owner)

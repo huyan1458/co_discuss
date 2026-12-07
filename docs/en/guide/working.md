@@ -77,6 +77,8 @@ New messages wait above the composer while the intended member or room is busy. 
 
 ### 5. Private chat and interruptions during a run
 
+In a split desktop view, a file opens in the pane showing Files, or in the right pane if neither pane shows Files. You can still type or scroll in the other pane. The back arrow keeps the file tabs and reveals the page underneath. Select a parent folder in the breadcrumb to open it in Files. Choose “Switch to floating window” for more space, then “Return to pane” to dock it again. Each room remembers its split when you switch away and back.
+
 Open private chat to see what a member is doing, redirect it midway through a run, or ask it something privately without adding it to the room.
 
 - **Read a private chat.** Select a tool title to see the full command. Expand or collapse long output, read formatted Markdown replies and progress notes, and select a message number to open the original. Scrolling up immediately stops following new output. Scroll to the bottom or select “↓ New output” to resume. Switching members within Private chat opens directly at that member’s last reading position. A first visit, or a return after leaving at the bottom, opens at the latest output. Returning from another tab shows the latest cached output at the bottom and refreshes it in the background. Queued lines show a waiting status. Software receipt is shown only after a matching confirmation.

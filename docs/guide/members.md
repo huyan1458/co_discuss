@@ -136,7 +136,9 @@ Grok CLI 还会读取账号的套餐、额度使用百分比和下次重置时�
 
 `setup` 默认将房间技能装到 `~/.grok/skills/`。Grok 也可以直接读取任务文件列出的技能绝对路径。经 Grok 信任的项目会加载根目录到工作目录的 `AGENTS.md` 和 `.grok/rules/*.md`，并发现对应目录中的 `.grok/skills/` 和 `.grok/agents/`。如需启用这些项目文件，可在 Grok 原生终端中打开项目并确认信任。用户级规则可放在 `~/.grok/AGENTS.md`，自定义子 agent 可放在 `~/.grok/agents/`。共议的成员系统提示词通过会话传入，用户可自行维护 Grok 的规则文件。
 
-Grok Build CLI 目前不提供房间手动接管、备份后的手动恢复、强度切换或原生图片附件输入。继续使用原生终端时，可以用 `grok --resume 会话ID` 续接自己的会话。
+在 Grok 成员卡和右栏成员菜单可选择模型。以本机 Grok 登录账号的模型目录为准，思考强度只显示所选模型支持的档位。例如 Grok 4.7 提供 Low 到 Extra High，Claude Opus 5.5 还提供 Max。原生目录只返回模型名时，仍可切换模型，强度由 Grok 决定。上下文长度和快慢档位在 Grok 原生终端中设置。
+
+Grok Build CLI 目前不提供房间手动接管、备份后的手动恢复或原生图片附件输入。继续使用原生终端时，可以用 `grok --resume 会话ID` 续接自己的会话。
 
 Grok 模型 API 仍使用独立的 API 密钥配置。
 
@@ -146,13 +148,11 @@ Grok 模型 API 仍使用独立的 API 密钥配置。
 
 在接入电脑上安装官方 npm 包 `@deepseek-ai/dsh`，用 `dsh --version` 确认安装（Windows 可用 `dsh.cmd --version`）。运行 `codiscuss setup --clients dsh`，或在本机软件设置里填写 `dsh` 的完整路径（Windows 填 npm 安装的 `dsh.cmd`）。在“订阅”行选择“DSH”，卡片背面的接入方式仍写“DeepSeek Harness”，项目权限只有“全放开”。旧版 setup 把 Harness 存在 DeepSeek 设置下的，升级后自动移到 DSH，“DeepSeek API”独立走模型 API。
 
-默认无头配置从启动环境或 Harness 的 `.env` 读取 `DEEPSEEK_API_KEY`，不使用桌面版登录，也不读取共议为 DeepSeek 模型 API 成员保存的密钥。成员出现在房间前可以先用 `dsh --profile headless --json "回复一行文字"` 验证模型配置。
-
-如果密钥只保存在 Harness 的桌面应用里，可以按 [Harness 的无头凭据说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials) 为 headless 启用自身的凭据存储。无需把密钥复制到共议。
+无头投递会经 Harness 官方 `--patch` 启用其原生凭据存储（桌面版在 Models 页保存的密钥与账号登录），同时支持启动环境或 Harness `.env` 中的 `DEEPSEEK_API_KEY`；共议不会读取或复制这些密钥文件，也不混用共议为 DeepSeek 模型 API 成员保存的密钥。成员出现在房间前可以先用 `dsh --profile headless --json "回复一行文字"` 验证安装。
 
 在 Windows 上用 npm 安装的 `dsh.cmd` 接入 0.2.2-rc.3 时，运行共议的 Node.js 需要 24.9.0 或更新版本。
 
-房间会显示步骤、工具和文字进度，支持停止及在同一项目目录中续接。回退保留 Harness 的原会话，房间分支从新会话开始。不支持原窗口接管、执行中插话、私聊、图片直传，也不在共议里选择模型或查询额度。Windows 0.2.2-rc.3 已验证真实模型的投递、停止及停止后续接，验收时为 headless 临时启用了原生凭据存储。
+在 DSH 成员卡和右栏成员菜单可选择模型与思考强度（Off、Low、High、Max 四档），模型列表读取本机 Harness 已认证的官方 API 与账号线路。房间会显示步骤、工具和文字进度，支持停止及在同一项目目录中续接。回退保留 Harness 的原会话，房间分支从新会话开始。不支持原窗口接管、执行中插话、私聊、图片直传或查询额度。Windows 0.2.2-rc.3 已验证真实模型的投递、模型与思考强度切换、停止及停止后续接。
 
 ## 手动接入
 

@@ -277,8 +277,11 @@ const local_state = computed(() => {
   if (saved.value.error) return { text: t("读取本机配置失败：{error}", { error: saved.value.error }), retry: true };
   return saved.value.registered === false ? { text: t("本机没有登记此房间，模型与权限不可见。") } : null;
 });
-/** An agy member waits for its default model to be read, so its switches stay greyed out until then. */
-const waiting = (name) => Boolean(saved.value?.participants?.[name]?.defaults_pending);
+/** Mute only a member whose shown model is still waiting for its software default query. */
+const waiting = (name) => {
+  const profile = saved.value?.participants?.[name];
+  return Boolean(profile?.defaults_pending && !profile.model && !profile.actual_model && !profile.default_model);
+};
 // Members whose switch is being saved: the new choice already shows, and only that member's switches wait.
 // The round limit the field shows: the saved one, or the value being saved until the room refreshes.
 const saving_rounds = ref(false), rounds_shown = ref(0);
@@ -895,7 +898,7 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
               <span class="overview-muted">{{ t("群里的 MOSS 自己不动手干活，要做的事新建房间委托出去；其他主持人操作一律不可用。") }}</span>
             </SettingSummaryRow></dd></div>
           <div v-if="saved?.registered"><dt>{{ t("联网搜索") }}</dt><dd>
-            <WebSearchSettings compact :disabled="!view.access?.can_manage || room.archived || !(view.launch.available || view.launch.remote)" /></dd></div>
+            <WebSearchSettings :disabled="!view.access?.can_manage || room.archived || !(view.launch.available || view.launch.remote)" /></dd></div>
           <div v-if="saved?.registered"><dt>{{ t("API 请求上限") }}</dt><dd>
             <ApiRequestsField :model-value="requests_shown" :disabled="!view.access?.can_manage || room.archived || saving_requests" @update:model-value="save_requests" /></dd></div>
           <div v-if="room.system_kind === 'steward_private'"><dt>{{ t("说话方式") }}</dt><dd>
@@ -972,24 +975,24 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
         <div><dt>{{ t("主持策略") }}</dt><dd>
           <HostStrategySettings :model-value="room_host_strategy" :disabled="!view.access?.can_manage || room.archived" @update:model-value="bridge.set_room_host_strategy?.($event)" /></dd></div>
         <div><dt>{{ t("智能调度") }}</dt><dd>
-          <SchedulerSettings v-if="saved?.registered" room compact :free="free" :disabled="!view.access?.can_manage || room.archived" />
+          <SchedulerSettings v-if="saved?.registered" room :free="free" :disabled="!view.access?.can_manage || room.archived" />
           <template v-else>{{ scheduler }}</template></dd></div>
         <div v-if="saved?.registered" id="room-media-image"><dt>{{ t("生图") }}</dt><dd>
-          <ImageService compact :enabled="Boolean(room_media.image_generation)" :mode="room_image_mode(room_media)"
+          <ImageService :enabled="Boolean(room_media.image_generation)" :mode="room_image_mode(room_media)"
             :disabled="!view.access?.can_manage || room.archived"
             @update:enabled="set_room_media({ image_generation: $event })"
             @update:mode="set_room_media({ image_mode: $event })" /></dd></div>
         <div v-if="saved?.registered" id="room-media-video"><dt>{{ t("生视频") }}</dt><dd>
-          <VideoService compact :enabled="Boolean(room_media.video_generation)" :disabled="!view.access?.can_manage || room.archived"
+          <VideoService :enabled="Boolean(room_media.video_generation)" :disabled="!view.access?.can_manage || room.archived"
             @update:enabled="set_room_media({ video_generation: $event })" /></dd></div>
         <div v-if="saved?.registered" id="room-media-model"><dt>{{ t("生模型") }}</dt><dd>
-          <ImageService compact model-service :enabled="Boolean(room_media.model_generation)" :disabled="!view.access?.can_manage || room.archived"
+          <ImageService model-service :enabled="Boolean(room_media.model_generation)" :disabled="!view.access?.can_manage || room.archived"
             :specialist="room_media.model_specialist"
             :specialist-options="(room.members || []).filter(item => item.status === 'active').map(item => ({ value: item.name, label: item.label || bridge.display_name(item.name) }))"
             @update:specialist="set_room_media({ model_specialist: $event })"
             @update:enabled="set_room_media({ model_generation: $event })" /></dd></div>
         <div v-if="saved?.registered" id="room-media-design"><dt>{{ t("品味模型") }}</dt><dd>
-          <DesignService compact :disabled="!view.access?.can_manage || room.archived" /></dd></div>
+          <DesignService :disabled="!view.access?.can_manage || room.archived" /></dd></div>
         <div><dt>{{ t("工作流") }}</dt><dd class="overview-workflow">
           <WorkflowControl v-if="workflow" :workflow="workflow" />
           <UBadge v-if="workflow?.scope === 'project'" color="neutral" variant="subtle" size="sm">{{ workflow.project_name ? t('项目 · {name}', { name: workflow.project_name }) : t('项目') }}</UBadge>
@@ -1007,7 +1010,7 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
           <ChainRoundsField no-help :name="t('关联房间互传条数')" :unlimited-label="t('关联房间互传条数不限')" :unit="t('条')" :disabled="!view.access?.can_manage || room.archived || !view.launch.available" :model-value="view.create_relay_rounds ?? 0" @update:model-value="bridge.write_create_relay_rounds($event)" />
           <small class="overview-field-help">{{ view.launch.available ? t("本机所有关联房间共用，修改立即生效；你在任一房间发言后重新计数。") : t("连接本机服务后可设置。") }}</small></dd></div>
         <div v-if="saved?.registered"><dt>{{ t("联网搜索") }}</dt><dd>
-          <WebSearchSettings compact :disabled="!view.access?.can_manage || room.archived || !(view.launch.available || view.launch.remote)" /></dd></div>
+          <WebSearchSettings :disabled="!view.access?.can_manage || room.archived || !(view.launch.available || view.launch.remote)" /></dd></div>
         <div v-if="saved?.registered"><dt>{{ t("API 请求上限") }}</dt><dd>
           <ApiRequestsField :model-value="requests_shown" :disabled="!view.access?.can_manage || room.archived || saving_requests" @update:model-value="save_requests" /></dd></div>
         <div v-if="!free"><dt>{{ t("逐人追问") }}</dt><dd>{{ room.named_followup ? t('开启：主持人每轮给每位专家写针对性追问') : t('关闭：首轮后请专家回应上一轮观点') }}</dd></div>

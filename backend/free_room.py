@@ -2593,7 +2593,7 @@ def wake_after_failure(connection, execution_id, requests, reason):
     elif quota:
         text = Text("{name} 额度已用尽，处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。重置时间未知，它暂时长期不可用，程序暂停给它投递；请主持人改派其他成员或告知用户，不要重试。", **facts)
     elif failure_class_of(connection, execution_id) == "auth":
-        text = Text("{name} 的登录已失效，处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。需要用户在本机重新登录该软件后才能再用它；程序不自动重试，请主持人改派其他成员或告知用户。", **facts)
+        text = Text("{name} 鉴权失败，处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。需要用户按失败原因在本机检查登录或密钥后才能再用它；程序不自动重试，请主持人改派其他成员或告知用户。", **facts)
     elif failure_class_of(connection, execution_id) == "compaction_failed":
         text = Text("{name} 的上下文压缩失败，处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。请缩短输入或拆分任务后再决定是否重试；程序不自动重试。", **facts)
     elif failure_class_of(connection, execution_id) == "policy_blocked":
@@ -5558,7 +5558,7 @@ def execution_action(connection, room_id, execution_id, token, payload, member=N
             if quota["resets"] else Text("这次执行因额度用尽失败（重置时间未知）；额度重置前重试多半仍会失败，可改派其他成员。")
         return {**detail, "warning": warning, "warning_text": text_payload(warning)}
     if action == "retry" and signed_out:
-        warning = Text("这次执行因登录失效失败；用户在本机重新登录该软件之前，重试仍会失败。")
+        warning = Text("这次执行因鉴权失败而中断；用户在本机按失败原因修复登录或密钥之前，重试仍会失败。")
         return {**detail, "warning": warning, "warning_text": text_payload(warning)}
     return {**detail, "duplicate": duplicate} if action == "stopped" else detail
 

@@ -151,8 +151,10 @@ export function access_levels(adapter) {
  */
 export function access_options(adapter, full_only_hint = '') {
   const levels = access_levels(adapter), profile = adapter_profile(adapter);
+  const unsupported_fallback = levels.length === 1 && levels[0] === 'full'
+    ? t('此软件在本机不支持该档位，只能全放开') : t('该软件不支持此档位');
   return PROJECT_ACCESS.map(value => {
-    if (!levels.includes(value)) return { value, label: ACCESS_LABELS[value], hint: profile?.unsupported_hints?.[value] || t('该软件不支持此档位'), disabled: true };
+    if (!levels.includes(value)) return { value, label: ACCESS_LABELS[value], hint: profile?.unsupported_hints?.[value] || unsupported_fallback, disabled: true };
     if (full_only_hint && value !== 'full') return { value, label: ACCESS_LABELS[value], hint: full_only_hint, disabled: true };
     return { value, label: ACCESS_LABELS[value], hint: profile?.access_hints?.[value] || '' };
   });

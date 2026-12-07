@@ -9,6 +9,8 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Pi's extension loader binds static SDK imports to its own bundled modules.
+import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { execute_tool, extension_context, participant_tools } from './api.mjs';
 import { PI_PROVIDER, PI_TEXT_PROVIDER, pi_provider } from './api_pi.mjs';
 import { takes_images } from './profiles.mjs';
@@ -108,7 +110,7 @@ function result_text(result) {
   return typeof result === 'string' ? result : JSON.stringify(result);
 }
 
-export default async function codiscuss_room(pi) {
+export default function codiscuss_room(pi) {
   const setup = JSON.parse(readFileSync(process.env.CODISCUSS_PI_CONTEXT, 'utf8'));
   const key = process.env.CODISCUSS_PI_KEY || '';
   // Pi's shell commands inherit this process's environment: the key leaves it once read, and the provider holds it.
@@ -116,9 +118,8 @@ export default async function codiscuss_room(pi) {
   const redact = text => (key ? String(text).replaceAll(key, '[已隐藏]') : String(text));
   const context = extension_context(setup, key);
   const { profile, base_url } = setup;
-  // Pi resolves this SDK import against the same installed runtime that will send the request.
   const builtin_model = profile.api_protocol === 'anthropic'
-    ? (await import('@earendil-works/pi-ai/providers/all')).getBuiltinModel('anthropic', profile.model) : undefined;
+    ? getBuiltinModel('anthropic', profile.model) : undefined;
   pi.registerProvider(PI_PROVIDER, pi_provider(profile, base_url, key, builtin_model));
   // Switched to when the provider refuses images (api_pi.mjs `pi_delivery`).
   if (takes_images(profile)) pi.registerProvider(PI_TEXT_PROVIDER, pi_provider({ ...profile, image_input: 'text' }, base_url, key, builtin_model));

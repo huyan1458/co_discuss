@@ -2,22 +2,26 @@
 /**
  * Juice design service of this computer: the key used by the built-in "Senior Designer" preset. Not a room switch —
  * the key belongs to the computer and is handed only to Senior Designer members' room tasks.
- * Props: `compact` (room settings row without the title block), `disabled` (read-only viewers).
+ * Prop: `disabled` makes the card read-only.
  * Reads and writes `design-settings` ({ configured, public_key }; the key is sealed with RSA-OAEP like Tripo) and checks
  * with `design-check` ({ ok, error? }), which reads the account and bills nothing.
  */
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { cached_media_settings, read_media_settings, write_media_settings } from "./ImageService.vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
+import CapabilitySection from "./CapabilitySection.vue";
 import { t } from "./i18n.js";
 
-defineProps({ compact: Boolean, disabled: Boolean });
+const props = defineProps({ disabled: Boolean });
 const emit = defineEmits(["configured"]);
 const { bridge, view } = inject("discussion");
 const scope = computed(() => view.value.file_cache_scope || "");
 const settings = computed(() => cached_media_settings(scope.value, "design"));
 const open = ref(false), entered = ref(""), saving = ref(false), check = ref("");
-const status = computed(() => settings.value?.configured ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
+const configured = computed(() => Boolean(settings.value?.configured));
+const status = computed(() => configured.value ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
+const options = computed(() => [{ value: "design", name: "Juice", icon: "/icons/juice.svg", initials: "J", style: "codex",
+  selected: configured.value, disabled: props.disabled, aria_label: t("添加 Juice") }]);
 watch(() => Boolean(settings.value?.configured), configured => emit("configured", configured), { immediate: true });
 
 async function refresh() {
@@ -69,9 +73,9 @@ async function check_key() {
 </script>
 
 <template>
-  <div class="design-service" :class="{ 'is-compact': compact }">
-    <p v-if="!compact" class="design-description">{{ t('“高级设计师”成员用 Juice 为网站、文档和幻灯片定风格。不需要在房间里开启。') }}</p>
-    <CapabilitySlot name="Juice" initials="J" avatar-style="codex" :detail="t('本机共用')"
+  <CapabilitySection :description="t('用 Juice 为网站、文档和幻灯片定风格。')" :label="t('添加 Juice')" :items="options" @add="!configured && (open = true)">
+    <CapabilitySlot v-if="!configured && !open" empty>{{ t('未添加。请配置 Juice 密钥。') }}</CapabilitySlot>
+    <CapabilitySlot v-else name="Juice" icon="/icons/juice.svg" initials="J" avatar-style="codex" :detail="t('本机共用')"
       :status="status" :editing="open" :disabled="disabled" :saving="saving" :removable="Boolean(settings?.configured)"
       :settings-label="t('设置品味模型')" :remove-label="t('清除密钥')"
       @settings="open = true" @cancel="open = false" @done="save()" @remove="save(true)">
@@ -85,12 +89,9 @@ async function check_key() {
       </label>
       <p class="design-note">{{ t('密钥保存在本机，只交给“高级设计师”成员的房间任务。') }}</p>
     </CapabilitySlot>
-  </div>
+  </CapabilitySection>
 </template>
 
 <style scoped>
-.design-service { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--ui-border-muted); min-width: 0; }
-.design-service.is-compact { padding-top: 0; border-top: 0; }
-.design-description { margin: 2px 0 0; color: var(--ui-text-muted); font-size: 13px; }
 .design-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
 </style>

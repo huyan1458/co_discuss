@@ -7,7 +7,7 @@ const session_titles = new Map();
 import { t } from './i18n.js';
 /** Show one participant instance and its actual software configuration boundary. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { motion, useSpring } from "motion-v";
+import { frame, motion, useSpring } from "motion-v";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import ApiSettings from "./ApiSettings.vue";
@@ -69,6 +69,41 @@ const card = ref(null), front_button = ref(null), back_button = ref(null);
 const back = ref(false), visible_back = ref(false);
 // 3D only while turning: a face left in a 3D layer re-rasterizes its text on every edit and visibly wobbles.
 const turning = ref(false);
+const flat_label = ref(null);
+let label_projection = null;
+
+// Keep glyphs at their resting size. The projected column reveals them as the card turns.
+function prepare_label() {
+  const root = card.value;
+  const source = root?.querySelector(".model-field-label");
+  if (!source || !flat_label.value) return;
+  const box = source.getBoundingClientRect();
+  const body = source.closest(".expert-card-back-body").getBoundingClientRect();
+  if (!box.width || box.bottom <= body.top || box.top >= body.bottom) return;
+  const bounds = root.getBoundingClientRect();
+  const scale = bounds.width / root.offsetWidth;
+  label_projection = { source };
+  Object.assign(flat_label.value.style, {
+    top: `${(box.top - bounds.top) / scale}px`,
+    clipPath: `inset(${Math.max(0, body.top - box.top) / scale}px 0 ${Math.max(0, box.bottom - body.bottom) / scale}px 0)`,
+  });
+  root.dataset.projectLabel = "";
+}
+
+function project_label() {
+  if (!label_projection || !flat_label.value) return;
+  const bounds = card.value.getBoundingClientRect();
+  const box = label_projection.source.getBoundingClientRect();
+  const scale = bounds.width / card.value.offsetWidth;
+  const x = Math.round(box.left * devicePixelRatio) / devicePixelRatio;
+  flat_label.value.style.left = `${(x - bounds.left) / scale}px`;
+  flat_label.value.style.width = `${box.width / scale}px`;
+}
+
+function release_label() {
+  label_projection = null;
+  if (card.value) delete card.value.dataset.projectLabel;
+}
 const profile = computed(() => preset.value ? {
   ...view.value.launch.profiles[bridge.platform_of(props.name)],
   model: "", effort: "", service_tier: "", system_prompt: "", project_access: "read", ...preset.value,
@@ -153,9 +188,14 @@ const speed_badge = computed(() => {
   if (!chosen && models.value.speed_known && !models.value.service_tiers?.includes(tier)) return "";
   return tier === "priority" || tier === "ultrafast" ? tier : "";
 });
-const configuration_note = computed(() => configurable.value && connection.value.length ? t('补齐上方连接后，可在这里选择模型与思考强度。')
-  : profile.value.adapter ? t('模型与思考强度在 App 原聊天中选择，本页不覆盖 App 设置。') : t('先选择软件入口。支持启动参数的 CLI 可在这里设置模型与强度。'));
-const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
+const configuration_note = computed(() => {
+  if (configurable.value && connection.value.length) return t('补齐上方连接后，可在这里选择模型与思考强度。');
+  const facts = adapter_profile(profile.value.adapter);
+  if (facts?.kind === "app") return t('模型与思考强度在 App 原聊天中选择，本页不覆盖 App 设置。');
+  if (facts?.kind === "cli") return t('此软件未提供可读取的模型列表。');
+  return t('先选择软件入口。支持启动参数的 CLI 可在这里设置模型与强度。');
+});
+const EFFORT_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
 // An empty choice shows what the software's own settings select; only when they say nothing does the software decide.
 // agy's default effort belongs to its default model, so a chosen model keeps its own default instead.
 const default_effort = computed(() => profile.value.adapter === "antigravity_cli" && profile.value.model ? "" : models.value.defaults?.effort);
@@ -234,6 +274,7 @@ function focus_face() {
 
 /** Expose the incoming face when the spring crosses the edge. */
 function reveal(degrees) {
+  if (label_projection) frame.postRender(project_label);
   const next = degrees >= BACK_ANGLE / 2;
   if (visible_back.value === next) return;
   visible_back.value = next;
@@ -244,6 +285,7 @@ const stop_observing = angle.on("change", reveal);
 const stop_settling = angle.on("animationComplete", () => {
   // At rest the card is drawn flat (no 3D transform), so a spring that stops a hair short of its target shows no tilt.
   turning.value = false;
+  release_label();
   focus_face();
 });
 
@@ -567,6 +609,7 @@ watch(back, (open) => {
 
 watch(back, (next) => {
   const target = next ? BACK_ANGLE : 0;
+  if (!turning.value && document.documentElement.dataset.motion !== "off") prepare_label();
   turning.value = document.documentElement.dataset.motion !== "off";
   if (turning.value) angle.set(target);
   else angle.jump(target);
@@ -682,6 +725,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         </span>
       </div>
     </motion.div>
+    <span v-if="configurable" ref="flat_label" class="expert-card-flat-label" aria-hidden="true">{{ t('模型') }}</span>
     <SessionBrowser v-if="browse_adapter" v-model:open="browsing" :name="name" :adapter="browse_adapter" :directory="browse_directory" :selected="profile.session_id || ''" @pick="resume_session" />
     <MemberDescriptionDialog v-model:open="describing" :name="name" :platform="preset ? '' : bridge.default_name(bridge.platform_of(name))" :default_label="bridge.default_name(name)" :text="description" :label="preset ? preset.label || '' : bridge.label_draft(name)" :template="preset ? '' : bridge.description_template(name)" @save="save_description" />
     <MemberTextDialog v-model:open="prompt_open" v-model:draft="prompt_draft" :title="t('{value1} 的专属提示词', { value1: name })"
@@ -714,7 +758,10 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 </template>
 
 <style scoped>
-.expert-card { min-width: 0; outline: none; container-type: inline-size; }
+.expert-card { position: relative; min-width: 0; outline: none; container-type: inline-size; }
+.expert-card-flat-label { display: none; position: absolute; overflow: hidden; white-space: nowrap; pointer-events: none; font-size: 11px; color: var(--ui-text-dimmed); }
+.expert-card[data-project-label][data-face="back"] .expert-card-flat-label { display: block; }
+.expert-card[data-project-label] :deep(.model-field-label) { opacity: 0; }
 .expert-card.is-turning { perspective: 900px; }
 /* Both faces keep one size; long settings scroll inside the back while its actions stay in place.
    Perspective makes the turn read as a flip rather than a squeeze; the faces stay flat, and
@@ -756,7 +803,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card-facts .expert-card-status.is-ready > i { background: var(--ui-success, #3fb27f); }
 .expert-card-facts .expert-card-status.is-warn > i { background: var(--ui-warning, #e0a33a); }
 .expert-card-facts .expert-card-status.is-error > i { background: var(--ui-error, #e5484d); }
-.expert-card-facts { display: grid; gap: 4px; width: 100%; margin: 0; padding-top: 10px; border-top: 1px solid var(--ui-border-muted); font-size: 11px; }
+/* Keep the spacing between successive rows in whole pixels. */
+.expert-card-facts { display: grid; gap: 4px; width: 100%; margin: 0; padding-top: 10px; border-top: 1px solid var(--ui-border-muted); font-size: 11px; line-height: 15px; }
 .expert-card-facts > div { display: grid; grid-template-columns: 3em minmax(0, 1fr); gap: 8px; }
 .expert-card-facts dt { color: var(--ui-text-dimmed); white-space: nowrap; }
 .expert-card-facts dd { overflow: hidden; margin: 0; color: var(--ui-text-toned); white-space: nowrap; text-overflow: ellipsis; }
@@ -815,7 +863,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card.is-manual .expert-card-face { border-style: dashed; }
 .expert-card-manual { display: grid; gap: 4px; width: 100%; color: var(--ui-text-muted); font-size: 11px; line-height: 1.7; }
 .expert-card-manual > p { margin: 0; }
-.expert-card :deep(.expert-card-note > span) { flex-shrink: 0; width: 13px; height: 13px; margin-top: 3px; }
+/* The icon centers on the note's first line (11px × 1.7) and stays there when the text wraps. */
+.expert-card :deep(.expert-card-note > .iconify) { flex-shrink: 0; width: 13px; height: 13px; margin-top: 3px; }
 /* A member with a nickname also shows its ID, which AI messages, @ and records use. */
 /* Narrow card (two per row on a phone): the name moves under the avatar so the corner tools leave it the full
    width, the card grows by that line, and 恢复默认 joins the settings flow instead of sitting under the actions. */

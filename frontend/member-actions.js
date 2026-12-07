@@ -67,12 +67,13 @@ export function member_model_settings(member, view, bridge) {
   else if (external_of(member)) reason = t("外部成员在自己的电脑上设置模型与强度。");
   else if (member.access !== "runner") reason = t("在它自己的会话里设置");
   else if (!view.launch.available) reason = t("连接本机服务后读取模型列表");
-  else if (profile?.defaults_pending || !adapter) reason = t("尚未读取成员的模型设置。");
+  else if (!adapter) reason = saved?.room_id === view.room.id && saved.error
+    ? t("未能读取成员的模型设置。") : t("尚未读取成员的模型设置。");
   else if (adapter.kind === "app") reason = t("模型与思考强度在 App 原聊天中选择，本页不覆盖 App 设置。");
   return { draft, typed: !adapter?.models, reason };
 }
 
-const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
+const EFFORT_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
 
 /** List the available effort levels for the currently selected model. */
 export function member_efforts(draft, state) {

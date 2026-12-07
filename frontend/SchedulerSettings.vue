@@ -2,16 +2,16 @@
 import { use_model_search } from "./ModelEffortPicker.vue";
 /**
  * Optional smart scheduling: the new-room form edits the draft for the room to create; the room's settings (`room`) edit
- * the open room's own scheduling, shown `compact` as a switch with a one-line summary whose settings open on demand.
+ * the open room's own scheduling, with settings that open on demand.
  * The key goes only to the local private store.
  */
 import { computed, inject, nextTick, ref, watch } from "vue";
-import RosterAdd from "./RosterAdd.vue";
+import CapabilitySection from "./CapabilitySection.vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
 import { t } from './i18n.js';
 
 const props = defineProps({ free: { type: Boolean, default: false }, blocker: { type: String, default: "" },
-  room: { type: Boolean, default: false }, compact: { type: Boolean, default: false }, disabled: { type: Boolean, default: false } });
+  room: { type: Boolean, default: false }, disabled: { type: Boolean, default: false } });
 const { view, bridge } = inject("discussion");
 // The open room's saved scheduling, with the key saved on this computer for its provider's root.
 const room_saved = computed(() => {
@@ -50,11 +50,11 @@ const active = computed(() => Boolean(scheduler.value.enabled) && !props.blocker
 const add_row = ref(null);
 const add_items = computed(() => providers.value.map(({ value, label }) => {
   const selected = active.value && scheduler.value.provider === value;
-  return { value, name: label, initials: label.slice(0, 2), ...PROVIDER_ICONS[value], disabled: Boolean(props.blocker), selected,
+  return { value, name: label, initials: label.slice(0, 2), ...PROVIDER_ICONS[value], disabled: props.disabled || Boolean(props.blocker), selected,
     title: selected ? t('当前决策模型') : active.value ? t('替换为 {value1}', { value1: label }) : label, aria_label: active.value && !selected ? t('替换决策模型为 {value1}', { value1: label }) : t('添加决策模型 {value1}', { value1: label }) };
 }));
 const api_key = ref(""), key_visible = ref(false), saving = ref(false);
-// The card shows a summary; its settings stay behind "设置" like the participant cards. A compact row shows only the back.
+// The card shows a summary; its settings open in place on demand.
 const editing = ref(false);
 // Opening the back remembers the settings so Cancel can restore them.
 let opened_with = null;
@@ -119,8 +119,8 @@ async function check_config() {
   catch (failure) { check.value = { state: "error" }; bridge.notify("error", failure.message); }
 }
 const description = computed(() => props.free
-  ? t('接入决策模型，推荐更适合回答的成员，由你一键采纳。')
-  : t('接入决策模型，自动安排插话回应与下一轮发言。'));
+  ? t('推荐适合回答的成员。')
+  : t('自动安排插话回应与下一轮发言。'));
 
 /** Persist the entered key and close only after the write succeeds. */
 async function finish_settings() {
@@ -138,10 +138,8 @@ async function finish_settings() {
 </script>
 
 <template>
-  <div class="scheduler-settings">
-    <p v-if="!compact" class="scheduler-description">{{ blocker ? `${description}（${blocker}）` : description }}</p>
-    <RosterAdd v-if="!disabled" ref="add_row" :label="t('添加决策模型')" :items="add_items" @add="add_provider" />
-    <CapabilitySlot v-if="!active" empty>{{ disabled ? t('未开启') : t('未添加决策模型。只能放一个，点其他供应商会替换。') }}</CapabilitySlot>
+  <CapabilitySection ref="add_row" class="scheduler-settings" :description="description" :label="t('添加决策模型')" :items="add_items" @add="add_provider">
+    <CapabilitySlot v-if="!active" empty>{{ blocker || (disabled ? t('未开启') : t('未添加决策模型。只能放一个，点其他供应商会替换。')) }}</CapabilitySlot>
     <CapabilitySlot v-else :name="provider_label" :icon="PROVIDER_ICONS[scheduler.provider]?.icon" :initials="provider_label.slice(0, 2)"
       :avatar-style="PROVIDER_ICONS[scheduler.provider]?.style" :status="status" :detail="scheduler.model || t('未选择')"
       :editing="editing" :disabled="disabled" :saving="saving" :settings-label="t('设置智能调度的决策模型')"
@@ -160,12 +158,10 @@ async function finish_settings() {
       </label>
       <p class="scheduler-note">{{ t('决策模型只做选择、不生成文本，只按输入计费。判断时会把房间标题和最近 10～20 条消息发给所选供应商；密钥只存本机。') }}</p>
     </CapabilitySlot>
-  </div>
+  </CapabilitySection>
 </template>
 
 <style scoped>
-.scheduler-settings { display: grid; gap: 10px; min-width: 0; }
-.scheduler-description { margin: 0; color: var(--ui-text-muted); font-size: 13px; }
 .scheduler-field { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-muted); font-size: 12px; }
 .scheduler-note { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.5; }
 .scheduler-settings :deep(.scheduler-key-masked) { -webkit-text-security: disc; }

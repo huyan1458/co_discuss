@@ -8,12 +8,15 @@ export function search_key_configured(keys = {}) {
 <script setup>
 import { computed, inject, ref } from "vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
+import CapabilitySection from "./CapabilitySection.vue";
 import { t } from "./i18n.js";
 
-defineProps({ disabled: Boolean, compact: Boolean });
+const props = defineProps({ disabled: Boolean });
 const { bridge, view } = inject("discussion");
 const editing = ref(false), key = ref(""), key_visible = ref(false), saving = ref(false);
 const configured = computed(() => search_key_configured(view.value.launch.api_keys));
+const options = computed(() => [{ value: "search", name: "DeepSeek", icon: "/icons/deepseek.svg", initials: "DS",
+  selected: configured.value, disabled: props.disabled, aria_label: t("添加 DeepSeek 搜索") }]);
 const status = computed(() => configured.value ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
 function close() {
   editing.value = false;
@@ -34,9 +37,10 @@ async function save() {
 </script>
 
 <template>
-  <div class="search-service">
-    <p v-if="!compact">{{ t('填入 DeepSeek API Key 后，API 成员可联网搜索，网页抓取优先本机直连，必要时由 DeepSeek 兜底。DeepSeek 按有结果的请求计费。') }}</p>
-    <CapabilitySlot name="DeepSeek" icon="/icons/deepseek.svg" initials="DS" :status="status" :detail="t('本机共用')"
+  <CapabilitySection class="search-service" :description="t('用 DeepSeek 搜索网页，必要时辅助抓取。')"
+    :label="t('添加 DeepSeek 搜索')" :items="options" @add="!configured && (editing = true)">
+    <CapabilitySlot v-if="!configured && !editing" empty>{{ t('未添加。请配置 DeepSeek 密钥。') }}</CapabilitySlot>
+    <CapabilitySlot v-else name="DeepSeek" icon="/icons/deepseek.svg" initials="DS" :status="status" :detail="t('本机共用')"
       :editing="editing" :disabled="disabled" :saving="saving" :settings-label="t('设置联网搜索')"
       :removable="configured" remove-disabled :remove-label="t('共享 API Key 请在管理面板移除')"
       @settings="editing = true" @cancel="close" @done="save">
@@ -50,11 +54,10 @@ async function save() {
       <p>{{ t('密钥存在这台电脑，所有房间共用。DeepSeek 成员优先使用自己的 Key。') }}</p>
       <p v-if="configured">{{ t('共享 API Key 请在管理面板移除') }}</p>
     </CapabilitySlot>
-  </div>
+  </CapabilitySection>
 </template>
 
 <style scoped>
-.search-service { display: grid; gap: 10px; min-width: 0; }
 .search-service p { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
 .search-service :deep(.search-key-masked) { -webkit-text-security: disc; }
 </style>

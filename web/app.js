@@ -4043,6 +4043,8 @@ async function save_member_choice(command, name, choice) {
       state.launch.room_models = { ...models, loading: false, revision: "", participants: {
         ...models.participants, [name]: { ...models.participants[name], ...fields }
       } };
+      mark_launch_changed();
+      resume_room_models_if_incomplete(room_id);
     }
     return member_choices.get(key) === entry;
   })();
@@ -4392,7 +4394,9 @@ async function inherit_host_access(room_id, name, previous) {
     if (models?.room_id === room_id && models.participants?.[name]) {
       state.launch.room_models = { ...models, loading: false, revision: "", participants: { ...models.participants,
         [name]: { ...models.participants[name], project_access: result.project_access } } };
+      mark_launch_changed();
       publish_view();
+      resume_room_models_if_incomplete(room_id);
     }
     notify("info", t('{name} 接任主持人，项目权限已随原主持人改为“{level}”', { name, level: ACCESS_LABELS[result.project_access] || result.project_access }));
   } catch (error) {
@@ -4461,7 +4465,11 @@ async function invite_member({ name, access, project_access = "read", session_id
   // The admission answer carries the new roster, so the next invitation in a batch names its instance without a full reload.
   // The local service wraps it as `free`; the site's own /members answers with the roster view itself.
   const roster = result.free || (Array.isArray(result.members) ? result : null);
-  if (state.room?.id === room_id && roster && state.room.free) state.room.free = roster;
+  if (state.room?.id === room_id && roster && state.room.free) {
+    state.room.free = roster;
+    if (Array.isArray(roster.members)) state.room.members = roster.members;
+    if (access === "runner") load_room_models();
+  }
   await Promise.all([send_descriptions(room_id, token, { [record.member.name]: description_draft(name) }),
     send_labels(room_id, token, { [record.member.name]: label_drafts[name] })]);
   delete description_drafts[name];
@@ -9702,6 +9710,41 @@ function room_models_fields(result) {
     video_generation: Boolean(result.video_generation), model_specialist: result.model_specialist || "", model_generation: Boolean(result.model_generation), model_configured: Boolean(result.model_configured), video_configured: Boolean(result.video_configured) };
 }
 
+const room_models_defaults_reads = new Map();
+
+/** Merge only queried software defaults into a newer snapshot without overwriting acknowledged member choices. */
+function merge_room_model_defaults(target, pending, fetched_participants, failed = false) {
+  if (!target?.participants) return false;
+  let changed = false;
+  for (const name of pending) {
+    const existing = target.participants[name];
+    if (!existing?.defaults_pending) continue;
+    const fetched = fetched_participants?.[name];
+    const next = { ...existing, defaults_pending: false };
+    if (failed) {
+      next.defaults_failed = true;
+    } else if (fetched && fetched.adapter === existing.adapter) {
+      for (const field of ["default_model", "default_effort", "default_service_tier", "defaults_failed"]) {
+        if (fetched[field] !== undefined) next[field] = fetched[field];
+        else delete next[field];
+      }
+    }
+    target.participants[name] = next;
+    changed = true;
+  }
+  return changed;
+}
+
+/** Resume loading room models if an optimistic update replaced the snapshot while defaults or new members were still missing. */
+function resume_room_models_if_incomplete(room_id) {
+  const models = state.launch.room_models;
+  if (!state.launch.available || state.room?.id !== room_id || models?.room_id !== room_id) return;
+  const participants = models.participants || {};
+  const has_pending = Object.values(participants).some(profile => profile?.defaults_pending) && !room_models_defaults_reads.has(room_id);
+  const missing_woken = (state.room.members || []).some(member => member.access === "runner" && !participants[member.name]);
+  if (has_pending || missing_woken) load_room_models();
+}
+
 async function load_room_models(force = false) {
   const room = state.room;
   // The saved project directory also applies to rooms containing only manual members.
@@ -9726,6 +9769,7 @@ async function load_room_models(force = false) {
   publish_view();
   const active = () => state.launch.room_models === current && state.room?.id === room.id;
   const live = () => active() && version === room_config_version(room.id);
+  const same_room_live = () => state.room?.id === room.id && version === room_config_version(room.id) && state.launch.room_models?.room_id === room.id;
   // agy is run to name its default model, which takes seconds; everything else is shown first and agy follows.
   try {
     const result = preloaded || await local_launch_request("room-models", { room_id: room.id, quick: true });
@@ -9753,13 +9797,29 @@ async function load_room_models(force = false) {
   }
   const pending = Object.entries(current.participants || {}).filter(([, profile]) => profile.defaults_pending).map(([name]) => name);
   if (!pending.length || !live()) return;
+  const defaults_token = {};
+  room_models_defaults_reads.set(room.id, defaults_token);
+  let defaults_updated = false;
   try {
     const result = await local_launch_request("room-models", { room_id: room.id });
-    if (live() && result.room_id === room.id) current.participants = result.participants;
+    if (live() && result.room_id === room.id) {
+      current.participants = result.participants;
+      defaults_updated = true;
+    } else if (same_room_live() && !state.launch.room_models.loading && result.room_id === room.id) {
+      defaults_updated = merge_room_model_defaults(state.launch.room_models, pending, result.participants, false);
+    }
   } catch {
-    // A slow agy that fails to answer keeps its model unknown rather than guessed.
-    if (live()) for (const name of pending) current.participants[name] = { ...current.participants[name], defaults_pending: false, defaults_failed: true };
-  } finally { if (live()) { mark_launch_changed(); publish_view(); } }
+    // A slow software default query that fails keeps its model unknown rather than guessed.
+    if (live()) {
+      for (const name of pending) current.participants[name] = { ...current.participants[name], defaults_pending: false, defaults_failed: true };
+      defaults_updated = true;
+    } else if (same_room_live() && !state.launch.room_models.loading) {
+      defaults_updated = merge_room_model_defaults(state.launch.room_models, pending, null, true);
+    }
+  } finally {
+    if (room_models_defaults_reads.get(room.id) === defaults_token) room_models_defaults_reads.delete(room.id);
+    if (defaults_updated) { mark_launch_changed(); publish_view(); }
+  }
 }
 
 /** Read this computer's saved choices again, as after a failed read. */
@@ -10577,8 +10637,11 @@ function participant_access(name, room) {
   return "CLI";
 }
 
-// App and web clients keep model selection in the original conversation.
-const MODEL_CLIENTS = ["codex_cli", "claude", "antigravity_cli"];
+/** Read the CLI model-list capability from the same profiles as launch validation. */
+function cli_model_catalog(adapter) {
+  const facts = window.discuss_backup?.adapter_profile(adapter);
+  return facts?.kind === "cli" && Boolean(facts.models);
+}
 /** Whether this page sets the software's project access per run: its adapter profile lists the levels; Apps keep their own. */
 function access_settable(adapter) {
   return Boolean(window.discuss_backup?.adapter_profile(adapter)?.access_levels);
@@ -10665,12 +10728,15 @@ function launch_model_state(name, launch = state.launch, profile = launch.profil
   const items = [{ label: defaults.model ? t('软件默认 · {value1}', { value1: defaults.model }) : t('软件默认模型'), value: "__default__" }, ...sort_model_items(named_items)];
   // The model is known not to run here only when this software's list was read and lacks it; a software that also takes
   // models beyond its list (`models_open`, Claude's aliases) is never flagged. The local service refuses such a member.
-  const open = Boolean(window.discuss_backup?.adapter_profile(profile.adapter)?.models_open);
+  const facts = window.discuss_backup?.adapter_profile(profile.adapter);
+  const open = Boolean(facts?.models_open);
   const unknown = Boolean(profile.model && !selected && models.length && !catalog?.error && !open);
   const loading = Boolean(catalog?.loading && !models.length);
   // "Software default" offers the levels of the model the software's own settings name, when the list has it.
-  const effective = selected || (!profile.model && models.find(model => defaults.model ? model.id === defaults.model : model.is_default));
-  const tiers = window.discuss_backup?.adapter_profile(profile.adapter)?.service_tiers || [];
+  const effective = selected || (!profile.model && (models.find(model => model.id === profile.actual_model)
+    || models.find(model => defaults.model ? model.id === defaults.model : model.is_default)));
+  const effort_supported = Boolean(facts?.efforts?.length || facts?.efforts_per_model);
+  const tiers = facts?.service_tiers || [];
   const speed_known = Array.isArray(effective?.service_tiers);
   const faster = speed_known ? tiers.filter(tier => tier !== "default" && effective.service_tiers.includes(tier)) : [];
   const service_tiers = portable && !speed_known ? tiers
@@ -10682,16 +10748,17 @@ function launch_model_state(name, launch = state.launch, profile = launch.profil
     const disabled = speed_known && value !== "default" && !faster.includes(value);
     return { label: service_tier_label(value), value, disabled, ...(disabled ? { hint: t("所选模型不支持该速度档位") } : {}) };
   })] : [];
-  return { supported: MODEL_CLIENTS.includes(profile.adapter), items, defaults, loading, refreshing: Boolean(catalog?.loading), unknown,
-    efforts: effective?.efforts, speed_known, service_tiers, service_tier_items, source: MODEL_SOURCE_LABELS[catalog?.source] || catalog?.source || "",
-    effort_note: !effective
-      ? t('选择模型后显示可用思考强度；默认值由软件决定。') : t('所选模型不提供单独思考强度。'),
+  return { supported: cli_model_catalog(profile.adapter), items, defaults, loading, refreshing: Boolean(catalog?.loading), unknown,
+    efforts: effective?.efforts, effort_supported, speed_known, service_tiers, service_tier_items, source: MODEL_SOURCE_LABELS[catalog?.source] || catalog?.source || "",
+    effort_note: !effort_supported && facts?.kind === "cli" ? t('{value1} 不提供单独的思考强度设置。', { value1: facts.label })
+      : !effective ? t('选择模型后显示可用思考强度；默认值由软件决定。')
+        : !effective.efforts && effort_supported ? t('软件未返回所选模型的思考强度列表。') : t('所选模型不提供单独思考强度。'),
     error: catalog?.error || (!launch.available ? t('连接本机服务后读取模型列表') : !catalog ? t('尚未读取此软件的模型列表') : "") };
 }
 
 /** Read model metadata only; never launch an AI task or persist discovered choices as defaults. */
 async function load_launch_models(name, force = false, profile = state.launch.profiles[name] || {}) {
-  if (!state.launch.available || (!MODEL_CLIENTS.includes(profile.adapter) && profile.adapter !== "api")) return;
+  if (!state.launch.available || (!cli_model_catalog(profile.adapter) && profile.adapter !== "api")) return;
   if (profile.adapter === "api" && (!force || !profile.api_key_ref)) return;
   const catalogs = state.launch.model_catalogs ||= {}, key = model_catalog_key(profile);
   if (catalogs[key]?.loading || (!force && catalogs[key])) return;
@@ -11299,11 +11366,12 @@ function full_only_hint(adapter) {
 /** Classic select options; an empty value inherits the launch-wide setting. */
 const ACCESS_LABELS = { read: t('只读'), write: t('可写'), auto: t('自动'), full: t('全放开') };
 
-// Mirrors access_options in runner/expert_prompts.mjs; agy and API show 自动 disabled, and the shared setting stays 只读 / 可写.
+// Mirrors access_options in runner/expert_prompts.mjs; levels not declared by the adapter profile stay disabled, and the shared setting stays 只读 / 可写.
 function access_options(value = "", inherit = "", adapter = "") {
   const levels = !inherit ? [["read", t('只读')], ["write", t('可写')]] : [["read", t('只读')], ["write", t('可写')], ["auto", t('自动')], ["full", t('全放开')]];
   const options = [...(inherit ? [["", inherit]] : []), ...levels];
-  const disabled = key => key === "auto" && ["antigravity_cli", "api"].includes(adapter);
+  const offered = adapter ? window.discuss_backup?.adapter_profile(adapter)?.access_levels : null;
+  const disabled = key => Boolean(key && offered && !offered.includes(key));
   return options.map(([key, label]) => `<option value="${key}" ${(value || (inherit ? "" : "read")) === key ? "selected" : ""}${disabled(key) ? " disabled" : ""}>${label}</option>`).join("");
 }
 

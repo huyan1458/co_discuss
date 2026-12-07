@@ -49,12 +49,12 @@ import { use_model_search } from "./ModelEffortPicker.vue";
  */
 import { computed, inject, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { create_latest_guard } from "./latest-guard.js";
-import RosterAdd from "./RosterAdd.vue";
+import CapabilitySection from "./CapabilitySection.vue";
 import ModelSettings from "./ModelSettings.vue";
 import CapabilitySlot from "./CapabilitySlot.vue";
 import { t } from "./i18n.js";
 
-const props = defineProps({ enabled: Boolean, mode: { type: String, default: "api" }, disabled: Boolean, compact: Boolean, video: Boolean, modelService: Boolean, specialist: String, specialistOptions: { type: Array, default: () => [] } });
+const props = defineProps({ enabled: Boolean, mode: { type: String, default: "api" }, disabled: Boolean, video: Boolean, modelService: Boolean, specialist: String, specialistOptions: { type: Array, default: () => [] } });
 const emit = defineEmits(["update:enabled", "update:mode", "update:specialist"]);
 const { bridge, view } = inject("discussion");
 const LABEL = props.modelService ? "Tripo" : props.video ? "OpenAI Videos" : "OpenAI Images";
@@ -72,6 +72,8 @@ const settings = reactive({ ...empty_settings(), ...cached_media_settings(scope.
 let confirmed = cached_media_settings(scope.value, service_mode) ? snapshot() : null;
 const unavailable = ref("");
 const add_row = ref(null);
+const description = computed(() => props.modelService ? t("用 Tripo 生成三维模型。")
+  : props.video ? t("用兼容 OpenAI 的接口生视频。") : t("配置 API 生图，不影响订阅生图。"));
 const add_items = computed(() => [{ value: service_mode, name: LABEL, initials: props.modelService ? "T" : "OI", icon: props.modelService ? "/icons/tripo.svg" : "/icons/openai.svg", style: "codex",
   disabled: props.disabled || (props.video && Boolean(unavailable.value)), selected: props.enabled,
   title: unavailable.value ? t("需连接本机服务：{value1}", { value1: unavailable.value }) : props.enabled ? t("已添加") : LABEL,
@@ -259,12 +261,8 @@ function remove() {
 </script>
 
 <template>
-  <div class="image-service" :class="{ 'is-compact': compact }">
-    <div v-if="!compact">
-      <p class="image-description">{{ modelService ? t('使用 Tripo 根据描述或参考图生成三维模型。') : video ? t('通过兼容 OpenAI /v1/videos 的接口生成视频。') : t('管理 API 生图。订阅生图由主持人安排，不受此开关限制。') }}</p>
-    </div>
-
-    <RosterAdd v-if="!disabled" ref="add_row" :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add" />
+  <CapabilitySection ref="add_row" class="image-service" :description="description"
+    :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add">
     <CapabilitySlot v-if="!enabled" empty>{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</CapabilitySlot>
     <CapabilitySlot v-else-if="!editing" :name="active_label" :status="status" :detail="card_detail"
       :icon="modelService ? '/icons/tripo.svg' : '/icons/openai.svg'" avatar-style="codex"
@@ -397,30 +395,10 @@ function remove() {
 
       <p v-if="!subscription_only" class="image-note">{{ video ? t('地址、密钥、模型和限额存于这台电脑，所有房间共用。兼容 OpenAI /v1/videos。') : t('地址、密钥和模型存在这台电脑，所有房间共用；每张图按所配账号计费。') }}</p>
     </CapabilitySlot>
-  </div>
+  </CapabilitySection>
 </template>
 
 <style scoped>
-.image-service {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--ui-border-muted);
-  min-width: 0;
-}
-
-.image-service.is-compact {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.image-description {
-  margin: 2px 0 0;
-  color: var(--ui-text-muted);
-  font-size: 13px;
-}
-
 .model-specialist-row {
   display: flex;
   align-items: center;

@@ -4797,7 +4797,7 @@ function can_retry(report) {
 function failure_advice(report) {
   return ({
     quota: t('额度已用尽，请等待重置或改派其他成员。'),
-    auth: t('登录已失效，请在本机重新登录后再试。'),
+    auth: t('鉴权失败，请按上方失败原因检查登录或密钥。'),
     output_truncated: t('输出达到上限，请缩短要求的输出或拆分任务。'),
     compaction_failed: t('上下文压缩失败，请缩短输入或拆分任务后再试。'),
     policy_blocked: t('安全策略拒绝，请核对请求内容与服务许可要求，不要原样重试。'),

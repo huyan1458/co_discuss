@@ -673,18 +673,17 @@ const summary = computed(() => {
           <div v-for="tab in capability_tabs" v-show="capability_tab === tab.id" :id="'capability-panel-' + tab.id"
             :key="tab.id" class="create-capability-panel" role="tabpanel" :aria-labelledby="'capability-tab-' + tab.id">
             <SchedulerSettings v-if="tab.id === 'scheduler'" :free="true" :blocker="scheduling_blocker" />
-            <p v-else-if="!local_capabilities" class="fine-print">{{ t('连接本机服务后可开启') }}</p>
-            <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation"
+            <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation" :disabled="!local_capabilities"
           :mode="view.create_image_mode" @update:enabled="bridge.write_create_image_generation"
           @update:mode="bridge.write_create_media({ image_mode: $event })" />
-            <VideoService v-else-if="tab.id === 'video'" :enabled="view.create_video_generation"
+            <VideoService v-else-if="tab.id === 'video'" :enabled="view.create_video_generation" :disabled="!local_capabilities"
           @update:enabled="bridge.write_create_media({ video_generation: $event })" />
-            <ImageService v-else-if="tab.id === 'model'" model-service :enabled="view.create_model_generation"
+            <ImageService v-else-if="tab.id === 'model'" model-service :enabled="view.create_model_generation" :disabled="!local_capabilities"
           :specialist="view.create_model_specialist" :specialist-options="selected_names.map(name => ({ value: name, label: bridge.display_name(name) }))"
           @update:specialist="bridge.write_create_media({ model_specialist: $event })"
           @update:enabled="bridge.write_create_media({ model_generation: $event })" />
-            <DesignService v-else-if="tab.id === 'design'" @configured="design_configured = $event" />
-            <WebSearchSettings v-else-if="tab.id === 'search'" />
+            <DesignService v-else-if="tab.id === 'design'" :disabled="!local_capabilities" @configured="design_configured = $event" />
+            <WebSearchSettings v-else-if="tab.id === 'search'" :disabled="!local_capabilities" />
           </div>
         </div>
       </section>

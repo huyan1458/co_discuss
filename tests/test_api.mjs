@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -898,7 +898,23 @@ test('on Windows a model API member needs a Bash, found where Pi looks for one',
   assert.match(BASH_MISSING, /Git for Windows/);
 });
 
-test('Pi resumes signed thinking with binding controls for models declared compatible by its Anthropic catalog', { timeout: 30_000 }, async t => {
+/** Stage the CoDiscuss side of a global install without letting its imports reach the checkout's dev dependency. */
+async function isolated_pi_delivery(t) {
+  const root = mkdtempSync(join(tmpdir(), 'codiscuss-pi-global-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const modules = join(root, 'node_modules');
+  const install = join(modules, 'ai_co_discuss');
+  cpSync(join(ROOT, 'runner'), join(install, 'runner'), { recursive: true });
+  cpSync(join(ROOT, 'package.json'), join(install, 'package.json'));
+  const shadow = join(modules, '@earendil-works', 'pi-ai');
+  mkdirSync(shadow, { recursive: true });
+  writeFileSync(join(shadow, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-ai', exports: {} }));
+  // The real Pi CLI is outside this prefix and can resolve its own SDK.
+  return (await import(pathToFileURL(join(install, 'runner/adapters/api_pi.mjs')).href)).pi_delivery;
+}
+
+test('an isolated CoDiscuss install loads Pi and resumes signed thinking using its Anthropic catalog', { timeout: 30_000 }, async t => {
+  const run_pi = await isolated_pi_delivery(t);
   const beta = 'thinking-binding-controls-2026-08-01';
   const signed = { type: 'thinking', thinking: 'Old thought', signature: 'fixture-signature' };
   const cases = [
@@ -926,7 +942,7 @@ test('Pi resumes signed thinking with binding controls for models declared compa
       const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
       const run = (prompt, session_id, images = []) => new Promise((resolve, reject) => {
         let bound;
-        pi_delivery({ cli: process.env.CODISCUSS_PI_CLI, profile, key: SECRET, binding: { session_id }, task: {
+        run_pi({ cli: process.env.CODISCUSS_PI_CLI, profile, key: SECRET, binding: { session_id }, task: {
           id: 'free-thinking', directory: home, on_binding: id => { bound = id; },
           on_failure: reason => reject(new Error(reason)), on_exit: () => resolve(bound),
         }, service_home: home, context_file, prompt, images });

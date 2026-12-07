@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { member_actions, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { member_actions, member_model_settings, member_efforts, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { slash_insertion } from "../runner/slash_names.mjs";
@@ -3736,6 +3736,7 @@ test('a slash workflow request previews cards, recalls members only on confirmat
 
 test("model discovery shares executable catalogs without leaking a late response into another software draft", async () => {
   const f = theme_fixture(), state = f.context.test_state, requests = [];
+  f.context.window.discuss_backup = { adapter_profile };
   Object.assign(f.context, { render_launch_settings() {} });
   Object.assign(state.launch, { available: true, profiles: { Codex: { adapter: "codex_cli", executable: "first.exe" }, "Codex-2": { adapter: "codex_cli", executable: "first.exe" } } });
   let release;
@@ -3755,6 +3756,33 @@ test("model discovery shares executable catalogs without leaking a late response
   f.context.local_launch_request = async () => ({ adapter: "codex_cli", models: [{ id: "second-model" }] });
   await f.context.load_launch_models("Codex-2");
   assert.equal(f.context.launch_model_state("Codex-2").items[1].value, "second-model");
+});
+
+test("Grok CLI model menus follow profiles and use the actual model's supported effort levels", async () => {
+  const { context } = theme_fixture(), state = context.test_state;
+  context.window.discuss_backup = { adapter_profile };
+  Object.assign(state.launch, { available: true, profiles: { Grok: { adapter: "grok_cli", executable: "grok.exe" } },
+    room_models: { room_id: "quick", participants: { Grok: { adapter: "grok_cli", actual_model: "grok-4.7" } } } });
+  context.local_launch_request = async (command, input) => {
+    assert.equal(command, "models");
+    assert.equal(input.adapter, "grok_cli");
+    return { adapter: "grok_cli", models: [
+      { id: "grok-4.7", efforts: ["low", "xhigh"] },
+      { id: "claude-opus-5-5", efforts: ["high", "max"], is_default: true },
+    ] };
+  };
+  const member = { name: "Grok", access: "runner" };
+  const view = { room: { id: "quick" }, launch: state.launch, access: { can_manage: true } };
+  const member_state = member_model_settings(member, view, { platform_of: name => name });
+  assert.equal(member_state.reason, "");
+  const profile = state.launch.profiles.Grok;
+  await context.load_launch_models("Grok");
+  const card = context.launch_model_state("Grok", state.launch, profile);
+  assert.equal(card.supported, true);
+  assert.ok(card.items.some(item => item.value === "grok-4.7"));
+  const menu = context.launch_model_state("Grok", state.launch, { ...member_state.draft, executable: "grok.exe" });
+  assert.deepEqual(Array.from(member_efforts(profile, menu), item => item.value), ["", "low", "xhigh"]);
+  assert.deepEqual(Array.from(member_efforts(profile, card), item => item.value), ["", "high", "max"]);
 });
 
 test("speed badges use the explicit or inherited acceleration of a local member", () => {
@@ -6789,4 +6817,170 @@ test("personal host strategy names are compared without letter case, in the page
   assert.match(page.name_problem("save tokens"), /内置/, "a lower-case English built-in name is refused");
   assert.match(page.name_problem("省 token"), /内置/);
   assert.equal(page.name_problem("MINE"), "", "an existing personal name in another case is an overwrite, not a clash");
+});
+
+test("project access options and rail submenu disable unsupported levels with a reason from the adapter profile", () => {
+  for (const adapter of ["deepseek_harness", "grok_cli"]) {
+    const options = access_options(adapter);
+    assert.deepEqual(options.map(item => [item.value, Boolean(item.disabled)]), [
+      ["read", true], ["write", true], ["auto", true], ["full", false],
+    ]);
+    for (const item of options.filter(option => option.disabled)) {
+      assert.equal(item.hint, "此软件在本机不支持该档位，只能全放开");
+    }
+  }
+  const agy_auto = access_options("antigravity_cli").find(item => item.value === "auto");
+  assert.equal(agy_auto.disabled, true);
+  assert.match(agy_auto.hint, /agy/);
+  const free_board = readFileSync(new URL("../frontend/FreeBoard.vue", import.meta.url), "utf8");
+  const start = free_board.indexOf("function access_menu(member)");
+  const end = free_board.indexOf("/** Switch one member's project files", start);
+  const switched = [];
+  const context = vm.createContext({
+    t, access_options,
+    view: { value: { access: { can_manage: true }, launch: { available: true, room_models: { room_id: "r1",
+      participants: { DSH: { adapter: "deepseek_harness", project_access: "full" } } } } } },
+    room: { value: { id: "r1" } },
+    bridge: { full_only_hint: () => "" },
+    protection_of: () => null,
+    project_files: () => ({ value: "full", editable: true }),
+    switch_access: (...args) => switched.push(args),
+  });
+  vm.runInContext(free_board.slice(start, end), context);
+  const [entry] = context.access_menu({ name: "DSH", observer: false });
+  assert.equal(entry.disabled, false);
+  assert.deepEqual(entry.children.map(item => [item.label, item.disabled, item.checked]), [
+    ["只读", true, false], ["可写", true, false], ["自动", true, false], ["全放开", false, true],
+  ]);
+  for (const item of entry.children.slice(0, 3)) {
+    assert.equal(item.description, "此软件在本机不支持该档位，只能全放开");
+    assert.equal(item.title, "此软件在本机不支持该档位，只能全放开");
+    item.onSelect();
+  }
+  assert.equal(switched.length, 0, "disabled access choices never trigger switch_access");
+  const f = theme_fixture();
+  f.context.window.discuss_backup = { adapter_profile };
+  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="read"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="write"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="auto"\s+disabled/);
+  assert.doesNotMatch(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="full"[^>]*disabled/);
+});
+
+test("auth failure advice uses generic credential guidance rather than assuming sign-in expiry", async () => {
+  const start = discussion_source.indexOf("function failure_advice(report)");
+  const end = discussion_source.indexOf("/** Put the original text back", start);
+  const context = vm.createContext({ t });
+  vm.runInContext(discussion_source.slice(start, end), context);
+  const advice = context.failure_advice({ failure_class: "auth" });
+  assert.match(advice, /鉴权失败/);
+  assert.match(advice, /登录或密钥/);
+  assert.doesNotMatch(advice, /登录已失效/);
+  const { failure_class_label } = await import("../frontend/analytics-state.js");
+  assert.equal(failure_class_label("auth"), "鉴权失败");
+});
+
+test("defaults_pending does not block model selection for a known adapter and effort off renders as Off", () => {
+  const member = { name: "Antigravity-preset1", access: "runner" };
+  const make_view = (participants) => ({
+    room: { id: "r1" }, access: { can_manage: true },
+    launch: { available: true, saved_profiles: {}, room_models: { room_id: "r1", participants } },
+  });
+  const bridge = { platform_of: (name) => name.split("-")[0] };
+  const explicit = member_model_settings(member, make_view({
+    "Antigravity-preset1": { adapter: "antigravity_cli", model: "gemini-4-carbon-low", defaults_pending: true },
+  }), bridge);
+  assert.equal(explicit.reason, "", "an explicit model on a known adapter stays editable while defaults query runs");
+  assert.equal(explicit.draft.model, "gemini-4-carbon-low");
+  const implicit = member_model_settings(member, make_view({
+    "Antigravity-preset1": { adapter: "antigravity_cli", defaults_pending: true },
+  }), bridge);
+  assert.equal(implicit.reason, "", "even without an explicit model, choosing a model manually is not locked");
+  const unknown = member_model_settings(member, make_view({}), bridge);
+  assert.equal(unknown.reason, "尚未读取成员的模型设置。");
+  const efforts = member_efforts({ adapter: "deepseek_harness" }, { efforts: ["off", "low", "high", "max"] });
+  assert.deepEqual(efforts.map((item) => [item.value, item.label]), [
+    ["", "默认强度"], ["off", "Off"], ["low", "Low"], ["high", "High"], ["max", "Max"],
+  ]);
+});
+
+test("room_models preserves acknowledged access or model updates without stranding defaults_pending", async () => {
+  const { context } = theme_fixture();
+  context.structuredClone = structuredClone;
+  const state = context.test_state;
+  state.room = { id: "r1", members: [{ name: "Antigravity-preset1", access: "runner" }] };
+  state.launch.available = true;
+  const slow_defaults = Promise.withResolvers();
+  let full_reads = 0;
+  context.local_launch_request = (command, body) => {
+    if (command === "room-models" && body.quick) {
+      return Promise.resolve({ room_id: "r1", participants: {
+        "Antigravity-preset1": { adapter: "antigravity_cli", model: "gemini-4-carbon-low", project_access: "read", defaults_pending: true },
+      } });
+    }
+    if (command === "room-models") {
+      full_reads++;
+      return slow_defaults.promise;
+    }
+    if (command === "room-member-access") {
+      return Promise.resolve({ changed: true, project_access: "full" });
+    }
+    if (command === "room-member-model") {
+      return Promise.resolve({ model: body.model, effort: body.effort, model_pending: "next" });
+    }
+    return Promise.resolve({});
+  };
+
+  const loading = context.load_room_models(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(full_reads, 1, "second-step defaults query starts after quick read");
+  assert.equal(state.launch.room_models.participants["Antigravity-preset1"].defaults_pending, true);
+
+  // Promoting to host inherits access and replaces state.launch.room_models mid-query.
+  await context.inherit_host_access("r1", "Antigravity-preset1", "Claude");
+  assert.equal(context.shown_launch().room_models.participants["Antigravity-preset1"].project_access, "full");
+  await context.set_member_model({ name: "Antigravity-preset1", model: "gemini-4-neon-high", effort: "" });
+
+  // Slow defaults query finishes with older access/model; only defaults merge in and defaults_pending clears.
+  slow_defaults.resolve({ room_id: "r1", participants: {
+    "Antigravity-preset1": { adapter: "antigravity_cli", model: "gemini-4-carbon-low", project_access: "read", default_model: "gemini-4-default", default_effort: "", defaults_pending: false },
+  } });
+  await loading;
+  const shown = context.shown_launch().room_models.participants["Antigravity-preset1"];
+  assert.equal(shown.defaults_pending, false);
+  assert.equal(shown.default_model, "gemini-4-default");
+  assert.equal(shown.project_access, "full", "inherited host access is not overwritten by slower defaults query");
+  assert.equal(shown.model, "gemini-4-neon-high", "saved model choice is not overwritten by slower defaults query");
+  assert.equal(shown.model_pending, "next");
+});
+
+test("inviting a runner member updates room members and triggers room_models load even without full refresh", async () => {
+  const { context, storage } = theme_fixture();
+  context.structuredClone = structuredClone;
+  context.window.discuss_backup = { adapter_profile };
+  const state = context.test_state;
+  const members = [{ name: "Claude", access: "runner" }];
+  state.room = { id: "r1", mode: "free", members: [...members], free: { members: [...members] } };
+  state.launch.available = true;
+  state.launch.profiles.Antigravity = { adapter: "antigravity_cli", project_access: "read" };
+  storage.set("discuss-access:r1", "owner-secret");
+  const room_model_calls = [];
+  context.local_launch_request = async (command, body) => {
+    if (command === "room-member") {
+      const next = [...members, { name: body.name, access: "runner" }];
+      return { member: body.name, free: { members: next } };
+    }
+    if (command === "room-models") {
+      room_model_calls.push(body);
+      return { room_id: "r1", participants: {
+        Claude: { adapter: "claude", project_access: "read" },
+        Antigravity: { adapter: "antigravity_cli", project_access: "read", defaults_pending: false, default_model: "gemini-4-default" },
+      } };
+    }
+    return {};
+  };
+  await context.invite_member({ name: "Antigravity", access: "runner", project_access: "read", refresh: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(state.room.members.some((item) => item.name === "Antigravity"), "room.members syncs with the returned roster");
+  assert.ok(room_model_calls.length >= 1, "load_room_models runs right after inviting a runner member");
+  assert.equal(state.launch.room_models.participants.Antigravity.adapter, "antigravity_cli");
 });

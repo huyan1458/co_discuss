@@ -1639,6 +1639,10 @@ function open_entry(entry) {
 
 <style scoped>
 .project-files { --row-height: 34px; }
+@container split-files (max-width: 560px) {
+  .project-explorer :is(.project-files-columns, .project-file-row) { grid-template-columns: 16px minmax(0, 1fr) 48px 28px; gap: 6px; }
+  .project-files-columns > :last-child, .project-file-row time { display: none; }
+}
 :is(.project-files-ask, .project-properties, .project-explorer-path, .project-selection-count, .project-file-row, .project-files-empty) { line-height: 20px; }
 .project-file-row :is(time, .project-file-size), .project-properties-note, .project-files-empty.is-small { line-height: 18px; }
 .project-files-group, .project-files-columns { line-height: 17px; }

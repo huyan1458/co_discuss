@@ -393,11 +393,19 @@ function access_menu(member) {
   if (!files.value) return [];
   const adapter = saved.participants[member.name].adapter;
   return [{ label: t("项目权限"), icon: "i-lucide-folder-lock", disabled: !files.editable,
-    children: access_options(adapter, bridge.full_only_hint?.(adapter)).map((option) => ({
+    children: access_options(adapter, bridge.full_only_hint?.(adapter)).map((option) => {
       // The observer seat holds only a read-only member; the website refuses raising it.
-      type: "checkbox", label: t(option.label), checked: files.value === option.value, disabled: option.disabled || (member.observer && option.value !== "read"),
-      description: member.observer && option.value !== "read" ? t("旁观席成员只能只读，撤下旁观席后再调高") : undefined,
-      onSelect: () => switch_access(member, files.value, option.value) })) }];
+      const observer_locked = Boolean(member.observer && option.value !== "read");
+      const disabled = Boolean(option.disabled || observer_locked);
+      const reason = observer_locked
+        ? t("旁观席成员只能只读，撤下旁观席后再调高")
+        : option.disabled && option.hint ? t(option.hint) : undefined;
+      return {
+        type: "checkbox", slot: "access", label: t(option.label), checked: files.value === option.value, disabled,
+        description: reason, title: reason || (option.hint ? t(option.hint) : undefined),
+        onSelect: () => { if (!disabled) switch_access(member, files.value, option.value); },
+      };
+    }) }];
 }
 
 /** Switch one member's project files; the change applies from its next request and keeps its session. */
@@ -426,7 +434,8 @@ function model_menu(member) {
   const model_reason = reason || (!has_models && (unavailable || (typed
     ? t("在房间页输入模型 ID。") : t("尚未读取此软件的模型列表"))));
   const efforts = state ? member_efforts(draft, state) : [];
-  const effort_reason = reason || (!efforts.length && (unavailable || state?.effort_note || t("所选模型不提供单独思考强度。")));
+  const effort_reason = reason || (!efforts.length && ((state?.effort_supported === false ? state.effort_note : unavailable)
+    || state?.effort_note || t("所选模型不提供单独思考强度。")));
   const save = next => save_member_model(bridge, member.name, next, view);
   return [
     choice_submenu(t("模型"), "i-lucide-cpu", model_reason, items, draft?.model || "__default__",
@@ -707,8 +716,8 @@ watch(() => room.value.id, () => { starting.value = false; });
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
               <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" mode="row" class="pb-member-usage" /></div>
             </div>
-            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /></UDropdownMenu>
-            </div></UContextMenu>
+            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
+            </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>
           </MemoBlock>
         </template>
       </SpeakingOrder>

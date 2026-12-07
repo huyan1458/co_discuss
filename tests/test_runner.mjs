@@ -108,7 +108,7 @@ import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
 import { host_control, participant_profile, restore_room, room_profiles, save_launch_settings } from '../runner/discussion_launch.mjs';
-import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_models } from '../runner/adapters/index.mjs';
+import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
 import { codebuddy_rule_path } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
 import { adapter_profile, inherited_access, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
@@ -2937,7 +2937,12 @@ test('DSH runs headless with exact stdin, binds the native session, and captures
     { type: 'tool_result', callId: 'toolu_1', status: 'completed', result: 'fixture output' }, DSH_FINAL];
   const turn = await dsh_test_turn(t, wire);
   assert.deepEqual(turn.outcome, { success: true });
-  assert.deepEqual(turn.cli.calls[0].args, ['--profile', 'headless', '--json', '--permission-mode', 'danger-full-access', '--approval-policy', 'never', '-']);
+  const credentials_path = join(dirname(turn.access_path), 'deepseek-harness-credentials.yaml');
+  assert.deepEqual(turn.cli.calls[0].args, ['--profile', 'headless', '--patch', credentials_path,
+    '--json', '--permission-mode', 'danger-full-access', '--approval-policy', 'never', '-']);
+  assert.deepEqual(JSON.parse(readFileSync(credentials_path, 'utf8')), [
+    { id: 'credentials', disabled: false }, { id: 'authorization', disabled: false }, { id: 'deepseek-account', disabled: false },
+  ]);
   assert.equal(turn.cli.calls[0].input, turn.prompt);
   assert.deepEqual(turn.sessions, [DSH_SESSION]);
   assert.equal(JSON.parse(readFileSync(turn.access_path, 'utf8')).session_id, DSH_SESSION);
@@ -2981,10 +2986,17 @@ test('DSH classifies recorded missing-key, HTTP 401 and 429 failures without tre
   for (const [code, failure_class] of [['MISSING_CREDENTIAL', 'auth'], ['AUTH', 'auth'], ['RATE_LIMIT', 'quota'], ['SERVER', undefined]]) {
     const error = { code, message: 'provider failure' };
     const turn = await dsh_test_turn(t, [DSH_OPEN, { ...DSH_FINAL, reason: { kind: 'error', error } }], { exit_code: 1 });
-    assert.equal(turn.outcome.error, error.message);
+    if (code === 'MISSING_CREDENTIAL') {
+      assert.match(turn.outcome.error, /未配置 DeepSeek API Key.*Models.*DEEPSEEK_API_KEY/);
+      const detail = execution_details('deepseek_harness', turn.logs.join(''));
+      assert.equal(detail.entries.find(entry => entry.kind === 'error')?.body, turn.outcome.error);
+    } else assert.equal(turn.outcome.error, error.message);
     assert.equal(turn.outcome.failure_class, failure_class);
     assert.deepEqual(turn.notes, []);
-    if (failure_class) assert.equal(turn.outcome.retryable, false);
+    if (failure_class) {
+      assert.equal(turn.outcome.retryable, false);
+      assert.equal(turn.cli.calls.length, 1);
+    }
   }
 });
 
@@ -2997,7 +3009,9 @@ test('DSH setup and capabilities expose only the tested room connection and full
   assert.equal(profile.capabilities.rewind, 'kept');
   assert.equal(capabilities_of('deepseek_harness').confines_reads, false);
   assert.equal(adapter_of('deepseek_harness').session, undefined);
-  assert.equal(adapter_of('deepseek_harness').models, undefined);
+  assert.equal(profile.models, true);
+  assert.deepEqual(profile.efforts, ['off', 'low', 'high', 'max']);
+  assert.equal(typeof adapter_of('deepseek_harness').models?.list, 'function');
   for (const project_access of [undefined, 'read', 'write', 'auto']) {
     await assert.rejects(dsh_test_turn(t, [], { profile_patch: { project_access } }), /全放开/);
   }
@@ -3014,7 +3028,7 @@ test('DSH Windows npm shim uses its installed JS entry without a shell', { skip:
     assert.equal(participant_profile('DSH', room_profile, {}, false).executable, profile.executable);
     assert.throws(() => participant_profile('Codex', { Codex: { ...profile, adapter: 'codex_cli' } }, {}, false), /可执行文件/);
     const original = Object.getOwnPropertyDescriptor(process.versions, 'node');
-    const invoke = () => adapter_of('deepseek_harness').invocation(profile, {}, { prompt: 'fixture' });
+    const invoke = () => adapter_of('deepseek_harness').invocation(profile, {}, { prompt: 'fixture', access_path: join(profile.cwd, 'access.json') });
     try {
       Object.defineProperty(process.versions, 'node', { value: '24.8.9' });
       assert.throws(invoke, /24\.9\.0.*24\.8\.9/);
@@ -3029,6 +3043,86 @@ test('DSH Windows npm shim uses its installed JS entry without a shell', { skip:
   assert.equal(turn.cli.calls[0].settings.shell, false);
   assert.match(turn.cli.calls[0].args[0], /[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/);
   assert.equal(turn.cli.calls[0].input, turn.prompt);
+});
+
+test('DSH discovers authenticated models via ACP and passes model and effort through a per-turn patch', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsh-model-test-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const base_profile = { adapter: 'deepseek_harness', executable: process.execPath, project_access: 'full', cwd };
+  assert.deepEqual(await software_defaults(base_profile), { model: '', effort: '' });
+
+  // ACP discovery returns multi-provider models and reasoning efforts, ignores probe sentinel, and never calls session/prompt.
+  const acp_script = options_payload => `
+    const lines = require('node:readline').createInterface({ input: process.stdin });
+    lines.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'session/prompt') process.exit(1);
+      const result = id === 1 ? { protocolVersion: 1 } : id === 2 ? { sessionId: 'probe-1', configOptions: ${JSON.stringify(options_payload)} } : {};
+      process.stdout.write(JSON.stringify({ id, result }) + '\\n');
+    });`;
+  const multi = [
+    { id: 'model', options: [
+      { group: 'deepseek-official', name: 'DeepSeek', options: [
+        { value: JSON.stringify(['deepseek-official', '__codiscuss_probe__']), name: '__codiscuss_probe__' },
+        { value: JSON.stringify(['deepseek-official', 'deepseek-flash']), name: 'DeepSeek-V4.1-Flash' },
+        { value: JSON.stringify(['deepseek-official', 'deepseek-v4-pro']), name: 'DeepSeek-V4-Pro' },
+      ] },
+      { group: 'deepseek-account', name: 'DeepSeek Account', options: [
+        { value: JSON.stringify(['deepseek-account', 'deepseek-flash']), name: 'DeepSeek-V4.1-Flash' },
+      ] },
+    ] },
+    { id: 'reasoning_effort', options: ['off', 'low', 'high', 'max', 'unsupported'].map(value => ({ value })) },
+  ];
+  let seen_args = [];
+  const catalog = await software_models(base_profile, {
+    spawn: (_file, args, options) => {
+      seen_args = args;
+      return spawn(process.execPath, ['-e', acp_script(multi)], options);
+    },
+  });
+  assert.equal(seen_args[0], '--profile');
+  assert.equal(seen_args[1], 'acp');
+  assert.equal(seen_args[2], '--patch');
+  assert.equal(catalog.error, undefined);
+  assert.deepEqual(catalog.models.map(({ id, label, efforts, is_default }) => [id, label, efforts, is_default]), [
+    ['deepseek-official/deepseek-flash', 'DeepSeek-V4.1-Flash (DeepSeek)', ['off', 'low', 'high', 'max'], true],
+    ['deepseek-official/deepseek-v4-pro', 'DeepSeek-V4-Pro (DeepSeek)', ['off', 'low', 'high', 'max'], undefined],
+    ['deepseek-account/deepseek-flash', 'DeepSeek-V4.1-Flash (DeepSeek Account)', ['off', 'low', 'high', 'max'], undefined],
+  ]);
+
+  // Unauthenticated ACP returns only the probe sentinel; discard it so the UI reports an empty catalog.
+  const empty_only = [{ id: 'model', options: [{ group: 'deepseek-official', name: 'DeepSeek', options: [
+    { value: JSON.stringify(['deepseek-official', '__codiscuss_probe__']), name: '__codiscuss_probe__' },
+  ] }] }];
+  const empty_catalog = await software_models(base_profile, {
+    spawn: (_file, _args, options) => spawn(process.execPath, ['-e', acp_script(empty_only)], options),
+  });
+  assert.deepEqual(empty_catalog.models, []);
+  assert.ok(empty_catalog.error);
+
+  // Per-turn model and effort override uses a separate --patch overlay without mutating the shared credentials overlay.
+  const access_path = join(cwd, 'access.json');
+  const read_patches = args => args.flatMap((arg, index) => arg === '--patch' ? [JSON.parse(readFileSync(args[index + 1], 'utf8'))] : []);
+  const explicit = adapter_of('deepseek_harness').invocation(
+    { ...base_profile, model: 'deepseek-account/deepseek-v4-pro', effort: 'max' }, {}, { id: 'free-9', access_path, prompt: 'hi' });
+  assert.deepEqual(read_patches(explicit.args), [
+    [{ id: 'credentials', disabled: false }, { id: 'authorization', disabled: false }, { id: 'deepseek-account', disabled: false }],
+    [{ id: 'agent-default-model', config: { provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'max' } }],
+  ]);
+  const bare = adapter_of('deepseek_harness').invocation(
+    { ...base_profile, model: 'deepseek-v4-pro' }, {}, { id: 'free-10', access_path, prompt: 'hi' });
+  assert.deepEqual(read_patches(bare.args)[1], [
+    { id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } },
+  ]);
+  const effort_only = adapter_of('deepseek_harness').invocation(
+    { ...base_profile, effort: 'off' }, {}, { id: 'free-11', access_path, prompt: 'hi' });
+  assert.deepEqual(read_patches(effort_only.args)[1], [
+    { id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } },
+  ]);
+  assert.throws(() => adapter_of('deepseek_harness').invocation(
+    { ...base_profile, effort: 'medium' }, {}, { id: 'free-12', access_path, prompt: 'hi' }), /不支持思考强度/);
+  assert.throws(() => adapter_of('deepseek_harness').invocation(
+    { ...base_profile, model: 'bad model!' }, {}, { id: 'free-13', access_path, prompt: 'hi' }), /模型名称无效/);
 });
 
 test('Grok binds the native fork UUID and resumes that UUID without requesting another fork', async t => {
@@ -3106,6 +3200,32 @@ test('Grok refuses lower permissions and ignores the signed-out model placeholde
   }
 });
 
+test('Grok discovers model-specific effort without a default query or model turn', async () => {
+  const profile = { adapter: 'grok_cli', executable: process.execPath, project_access: 'full', effort: 'xhigh' };
+  assert.deepEqual(await software_defaults(profile), { model: '', effort: '' });
+  const { args } = adapter_of('grok_cli').invocation(profile, { session_id: randomUUID() }, { prompt: 'OK' });
+  assert.equal(args[args.indexOf('--effort') + 1], 'xhigh');
+  const script = `
+    const lines = require('node:readline').createInterface({ input: process.stdin });
+    const level = value => ({ value });
+    lines.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'session/prompt') process.exit(1);
+      const result = id === 1 ? { authMethods: [{ id: 'cached_token' }] } : id === 3 ? {
+        models: { currentModelId: 'grok-4.7', availableModels: [
+          { modelId: 'grok-4.7', _meta: { reasoningEfforts: ['low','medium','high','xhigh'].map(level) } },
+          { modelId: 'claude-opus-5-5', _meta: { reasoningEfforts: ['high','max'].map(level) } },
+          { modelId: 'composer-2.5' },
+        ] },
+      } : {};
+      process.stdout.write(JSON.stringify({ id, result }) + '\\n');
+    });`;
+  const result = await software_models(profile, { spawn: (_file, _args, options) => spawn(process.execPath, ['-e', script], options) });
+  assert.deepEqual(result.models.map(({ id, efforts, is_default }) => [id, efforts, is_default]), [
+    ['grok-4.7', ['low', 'medium', 'high', 'xhigh'], true], ['claude-opus-5-5', ['high', 'max'], undefined], ['composer-2.5', [], undefined],
+  ]);
+});
+
 test('Grok reports exact turn tokens and single-call context without double-counting cached inputs', async t => {
   const { observe_session } = await import('../runner/adapters/index.mjs');
   const home = mkdtempSync(join(tmpdir(), 'grok-usage-'));
@@ -3126,6 +3246,8 @@ test('Grok reports exact turn tokens and single-call context without double-coun
   assert.deepEqual(await observe(end), {
     settings: { model: 'grok-4.7', effort: '' }, usage: { turn, context: { used: 23858, window: 0 } },
   });
+  writeFileSync(join(directory, 'grok-session-effort'), 'grok-4.7\nxhigh\n');
+  assert.equal((await observe(end)).settings.effort, 'xhigh');
   assert.deepEqual((await observe({ ...end, modelUsage: { 'grok-4.7': { modelCalls: 2 } } })).usage, { turn });
   assert.equal((await observe({ ...end, sessionId: randomUUID() })).usage, null);
   assert.equal((await observe({ ...end, stopReason: 'cancelled' })).usage, null);

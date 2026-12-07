@@ -78,7 +78,7 @@
   "暂无样本": "No samples",
   "主理人的派活分析技能未获准或暂不可用": "MOSS dispatch analysis is not enabled or is currently unavailable",
   "额度用尽": "Quota reached",
-  "登录失效": "Signed out",
+  "鉴权失败": "Authentication failed",
   "输出截断": "Output truncated",
   "压缩失败": "Compaction failed",
   "策略拦截": "Policy blocked",

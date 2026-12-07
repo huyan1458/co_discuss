@@ -23,6 +23,8 @@ import { INLINE_VISUAL_SANDBOX, RELAY_FRAME, relay_frame_loaded, inline_visual_d
 // and scroll position, so the user can go to the messages or another room and come back. Mounted once for the workspace,
 // so only closing (or reloading the site) clears it; each tab reads from the room it was opened in.
 const { view, bridge, act } = inject("discussion");
+const props = defineProps({ splitHost: HTMLElement });
+const emit = defineEmits(["show-files"]);
 // Each tab: { id, room_id, directory, root (its index among the room's project directories), path, data (the room-files answer), loading, error, source, scroll, request }.
 const tabs = ref([]);
 const active_id = ref("");
@@ -76,14 +78,20 @@ const scope_of = (room_id) => { const folder = room_folders.value.get(room_id); 
 const current_scope = computed(() => scope_of(view.value.share_draft?.room_id || view.value.room?.id || ""));
 const shown_tabs = computed(() => tabs.value.filter((item) => scope_of(item.room_id) === current_scope.value));
 const scope_states = new Map();
-watch(current_scope, (next, previous) => {
+const split_preview_room = ref("");
+watch([current_scope, () => view.value.room?.id, () => Boolean(props.splitHost)], ([next, room_id], [previous, previous_id, was_split]) => {
+  if (next === previous) {
+    if (room_id !== previous_id && was_split && open.value) minimize();
+    return;
+  }
   const left = tabs.value.find((item) => item.id === active_id.value);
   if (left && open.value && scroller()) left.scroll = scroller().scrollTop;
-  if (previous) { scope_states.set(previous, { active_id: active_id.value, open: open.value }); }
+  if (previous) scope_states.set(previous, { active_id: active_id.value, open: open.value, split_room: split_preview_room.value });
   const kept = scope_states.get(next);
+  split_preview_room.value = kept?.split_room || "";
   const active = shown_tabs.value.find((item) => item.id === kept?.active_id) || shown_tabs.value[shown_tabs.value.length - 1];
   active_id.value = active?.id || "";
-  open.value = Boolean(active && kept?.open);
+  open.value = Boolean(active && kept?.open && (!kept.split_room || kept.split_room === room_id));
 });
 const tab = computed(() => shown_tabs.value.find(item => item.id === active_id.value) || null);
 const active_path = computed(() => tab.value?.path || "");
@@ -1074,14 +1082,20 @@ const dock_preferred = ref(read_dock_width());
 // The width right of the room list that the messages and the pane share; 0 when the window is too narrow to split.
 const dock_room = ref(0);
 const dock_max = computed(() => dock_room.value - DOCK_CHAT_MIN);
-// A split room view already holds two panes, so the preview floats there instead of squeezing in a third (ChannelWorkspace.vue).
-const can_dock = computed(() => !view.value.share_draft && !view.value.split && dock_max.value >= DOCK_MIN);
+const can_dock = computed(() => !view.value.share_draft && (Boolean(props.splitHost) || dock_max.value >= DOCK_MIN));
 const device_ratio = ref(window.devicePixelRatio || 1);
 const snap_pixel = (value) => Math.round(value * device_ratio.value) / device_ratio.value;
 const clamp_dock = (width) => snap_pixel(Math.min(dock_max.value, Math.max(DOCK_MIN, width)));
 const dock_width = computed(() => can_dock.value ? clamp_dock(dock_preferred.value || dock_room.value / 2) : 0);
 const dock_chosen = ref(read_dock_choice());
-const docked = computed(() => open.value && can_dock.value && dock_chosen.value);
+const split_floating = ref(false);
+watch([open, () => view.value.room?.id, () => Boolean(props.splitHost)], ([visible, id, split]) => {
+  if (visible) split_preview_room.value = split ? id : "";
+});
+const docked = computed(() => open.value && can_dock.value && (props.splitHost ? !split_floating.value : dock_chosen.value));
+const in_pane = computed(() => docked.value && Boolean(props.splitHost));
+const dock_label = computed(() => docked.value ? t("切换为悬浮窗口") : props.splitHost ? t("收回分屏") : t("切换为右侧分屏"));
+watch([open, () => props.splitHost], () => { split_floating.value = false; });
 let dock_drag = null;
 
 function read_dock_choice() {
@@ -1116,7 +1130,7 @@ function publish_dock(width) {
   window.dispatchEvent(new Event("resize"));
 }
 watch(open, (value) => { if (value) measure_dock(); }, { flush: "sync" });
-watch(() => docked.value ? dock_width.value : 0, publish_dock, { flush: "post" });
+watch(() => docked.value && !in_pane.value ? dock_width.value : 0, publish_dock, { flush: "post" });
 function dock_press(event) {
   if (event.button !== 0) return;
   event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -1173,8 +1187,9 @@ function clamp_float_top(top) {
 
 /** Put the floating button on its side of the content column, at the top or where it was dragged to. */
 function place_float() {
-  const content = document.querySelector(".channel-content")?.getBoundingClientRect();
-  const right = document.querySelector(".channel-main")?.getBoundingClientRect().right ?? window.innerWidth;
+  const pane = props.splitHost?.getBoundingClientRect();
+  const content = pane || document.querySelector(".channel-content")?.getBoundingClientRect();
+  const right = pane?.right ?? document.querySelector(".channel-main")?.getBoundingClientRect().right ?? window.innerWidth;
   // Measured with the page unscrolled: a phone's keyboard (open while commenting) scrolls the page up, and a top taken
   // then would leave the button above the screen once the keyboard closes.
   float_place.value = content ? { left: content.left, right, top: clamp_float_top(content.top + window.scrollY + FLOAT_GAP) }
@@ -1182,6 +1197,13 @@ function place_float() {
   if (float_side.value === "right") float_place.value.left = float_place.value.right - FLOAT_WIDTH;
   if (float_top !== null) float_place.value.top = clamp_float_top(float_top);
 }
+watch(() => props.splitHost, (host, _, on_cleanup) => {
+  place_float();
+  if (!host) return;
+  const observer = new ResizeObserver(place_float);
+  observer.observe(host);
+  on_cleanup(() => observer.disconnect());
+}, { flush: "post" });
 
 const float_style = computed(() => {
   if (float_drag_place.value) return { left: `${float_drag_place.value.left}px`, top: `${float_drag_place.value.top}px` };
@@ -1318,8 +1340,11 @@ async function unfold() {
 async function toggle_dock() {
   if (folding) return;
   const element = frame.value, from = element?.getBoundingClientRect();
-  dock_chosen.value = !dock_chosen.value;
-  try { localStorage.setItem(FLOATING_KEY, dock_chosen.value ? "0" : "1"); } catch { /* Kept for this visit only. */ }
+  if (props.splitHost) split_floating.value = !split_floating.value;
+  else {
+    dock_chosen.value = !dock_chosen.value;
+    try { localStorage.setItem(FLOATING_KEY, dock_chosen.value ? "0" : "1"); } catch { /* Kept for this visit only. */ }
+  }
   if (!element || motion_disabled()) return;
   await nextTick();
   if (frame.value !== element) return;
@@ -1506,11 +1531,14 @@ async function to_tab_room(room_id = tab.value?.room_id) {
 async function reveal_folder(path) {
   const { room_id, root, directory } = tab.value;
   if (!await to_tab_room(room_id)) return;
-  if (!docked.value) fold();
+  if (props.splitHost) minimize();
+  else if (!docked.value) fold();
   file_preview.reveal_root = root || 0;
   file_preview.reveal_name = directory || "";
   file_preview.reveal_path = path;
-  if (view.value.split !== "files") act("tab", "files");
+  if (view.value.split === "files" || view.value.tab === "files") return;
+  if (props.splitHost) emit("show-files");
+  else act("tab", "files");
 }
 
 // Back on a tab (or in the window again), it is where it was left; a new tab starts at the top.
@@ -1868,8 +1896,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <UModal :open="preview_visible" :title="preview_name" :description="active_path" :content="modal_content" :modal="!can_dock" :overlay="!can_dock" :transition="!can_dock && !fold_fading"
-    :ui="{ content: `project-editor${can_dock ? ' is-switchable' : ''}${docked ? ' is-docked' : ''}`, overlay: fold_fading ? 'project-editor-overlay-folding' : '' }" @update:open="value => value ? (open = true) : fold()">
+  <UModal :open="preview_visible" :portal="in_pane ? splitHost : true" :title="preview_name" :description="active_path" :content="modal_content" :modal="!can_dock" :overlay="!can_dock" :transition="!can_dock && !fold_fading"
+    :ui="{ content: `project-editor${can_dock ? ' is-switchable' : ''}${docked ? ' is-docked' : ''}${in_pane ? ' is-in-pane' : ''}`, overlay: fold_fading ? 'project-editor-overlay-folding' : '' }" @update:open="value => value ? (open = true) : fold()">
     <template #content>
      <div ref="frame" class="project-editor-frame" :class="{ 'is-docked': docked }" :style="{ '--file-device-pixel': `${1 / device_ratio}px` }" :data-preview-room="tab?.room_id" @touchstart.passive="preview_touch_start" @touchmove="preview_touch_move"
        @touchend="preview_touch_end" @touchcancel="cancel_touch">
@@ -1882,10 +1910,11 @@ onBeforeUnmount(() => {
           <span>{{ fold_corner.active ? t('松手最小化') : t('拖到此处最小化') }}</span>
         </div>
       </Teleport>
-      <div v-if="docked" class="file-dock-resizer" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('调整文件预览宽度')" :aria-valuemin="DOCK_MIN" :aria-valuemax="dock_max" :aria-valuenow="dock_width"
+      <div v-if="docked && !in_pane" class="file-dock-resizer" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('调整文件预览宽度')" :aria-valuemin="DOCK_MIN" :aria-valuemax="dock_max" :aria-valuenow="dock_width"
         :title="t('拖动调整文件预览宽度，也可使用左右方向键')" @pointerdown="dock_press" @pointermove="dock_move" @pointerup="dock_release" @pointercancel="dock_release" @keydown="dock_key"></div>
       <div ref="head_element" class="project-editor-head" :class="{ 'is-tight': tight_head && !folded_actions }">
         <div class="project-editor-tablist" role="tablist" :aria-label="t('已打开的文件')">
+          <UButton v-if="in_pane" class="file-pane-back" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="sm" :title="t('收起预览')" :aria-label="t('收起预览')" @click="minimize" />
           <div v-for="item in shown_tabs" :key="item.id" class="project-editor-tab" :class="{ 'is-active': item.id === active_id }" :title="item.path">
             <button type="button" role="tab" class="project-editor-tab-name" :aria-selected="item.id === active_id" @click="activate(item.id)">
               <UIcon :name="file_type(tab_name(item))[1]" class="project-file-icon" :class="file_type(tab_name(item))[2]" /><span>{{ tab_name(item) }}</span>
@@ -1921,7 +1950,7 @@ onBeforeUnmount(() => {
             <UDropdownMenu :items="active_more_menu" :disabled="!active_more_menu.length" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="sm" :aria-label="t('更多操作')" :title="active_more_menu.length ? t('更多操作') : t('当前预览方式不支持此操作')" :disabled="!active_more_menu.length" :loading="folded_actions ? (tab?.starting_edit || tab?.loading_original) : Boolean(tab?.loading_original)" /></UDropdownMenu>
           </span>
           <span v-if="!narrow" class="project-editor-sep" aria-hidden="true"></span>
-          <UButton v-if="can_dock" :icon="docked ? 'i-lucide-picture-in-picture-2' : 'i-lucide-panel-right'" color="neutral" variant="ghost" size="sm" :title="docked ? t('切换为悬浮窗口') : t('切换为右侧分屏')" :aria-label="docked ? t('切换为悬浮窗口') : t('切换为右侧分屏')" @click="toggle_dock" />
+          <UButton v-if="can_dock" :icon="docked ? 'i-lucide-picture-in-picture-2' : 'i-lucide-panel-right'" color="neutral" variant="ghost" size="sm" :title="dock_label" :aria-label="dock_label" @click="toggle_dock" />
           <UButton :icon="narrow ? 'i-lucide-chevron-down' : 'i-lucide-minus'" color="neutral" variant="ghost" size="sm" :title="t('收起到屏幕边缘（手机上也可下拉收起）')" :aria-label="t('收起预览')" @click="fold" />
           <UButton v-if="!narrow" icon="i-lucide-x" color="neutral" variant="ghost" size="sm" :title="shown_tabs.length > 1 ? t('关闭全部文件') : t('关闭预览')" :aria-label="shown_tabs.length > 1 ? t('关闭全部文件') : t('关闭预览')" @click="close_all" />
         </div>
@@ -2064,7 +2093,7 @@ onBeforeUnmount(() => {
 
   <!-- Folded: a floating button on a screen edge, over every channel and room, until the files are closed. -->
   <Teleport to="body">
-    <div v-if="shown_tabs.length && !open" class="file-float" :data-preview-room="tab?.room_id" :class="{ 'is-right': float_side === 'right' && !float_drag_place, 'is-dragging': float_drag_place }" :style="float_style"
+    <div v-if="shown_tabs.length && !open && (!split_preview_room || split_preview_room === view.room?.id)" class="file-float" :data-preview-room="tab?.room_id" :class="{ 'is-right': float_side === 'right' && !float_drag_place, 'is-dragging': float_drag_place }" :style="float_style"
       @pointerdown="float_press" @pointermove="float_move" @pointerup="float_release" @pointercancel="float_release" @click.capture="float_click">
       <button type="button" class="file-float-open" :title="shown_tabs.length > 1 ? t('回到文件预览（{value1} 个文件）', { value1: shown_tabs.length }) : t('回到文件预览：{value1}', { value1: preview_name })" @click="unfold">
         <UIcon :name="preview_type[1]" class="project-file-icon" :class="preview_type[2]" /><span class="file-float-name">{{ preview_name }}</span>
@@ -2092,6 +2121,8 @@ onBeforeUnmount(() => {
 }
 /* Split pane: the full height of the window's right side, joined to the messages by a line that can be dragged. */
 :global(.project-editor.is-docked) { inset: 0 0 0 auto; width: var(--file-dock-width); height: 100dvh; margin: 0; }
+:global(.project-editor.is-in-pane) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
+.file-pane-back { position: sticky; left: 0; z-index: 1; flex: none; background: var(--ui-bg-elevated); }
 .project-editor-frame.is-docked { position: relative; border-width: 0 0 0 1px; border-color: var(--ui-border); border-radius: 0; box-shadow: none; }
 .file-dock-resizer { position: absolute; inset: 0 auto 0 0; z-index: 6; width: 6px; cursor: col-resize; touch-action: none; transition: background .12s; }
 .file-dock-resizer:hover, .file-dock-resizer:active, .file-dock-resizer:focus-visible { outline: none; background: var(--ui-primary); }

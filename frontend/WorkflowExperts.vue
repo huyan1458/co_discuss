@@ -42,7 +42,7 @@ const preset_skill_source = computed(() => !props.preset ? null : {
   ...(props.preset.room_id ? { room_id: props.preset.room_id } : {}),
   ...(props.preset.cwd ? { cwd: props.preset.cwd } : {}),
 });
-const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
+const EFFORT_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max", ultra: "Ultra" };
 const DEFAULT_MODEL = "__default__";
 // A select option cannot have an empty value; the card stores the default strength as "".
 const DEFAULT_EFFORT = "__default__";

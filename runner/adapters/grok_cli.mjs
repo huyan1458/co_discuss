@@ -1,15 +1,16 @@
 /** Grok Build 2.x. Run one native headless turn in a process with its own daemon. */
 import { installed_program } from './common.mjs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { t } from '../i18n.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { DENIAL_FIELD, json_line, MAX_DENIALS, MODEL_PATTERN, model_entry, page_sessions, query_catalog, same_path, tree_killable, trim_preview } from './common.mjs';
+import { adapter_profile } from './profiles.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SIGNED_OUT = /\b(?:not signed in|not authenticated|authentication required)\b/i;
@@ -18,6 +19,7 @@ const START_FLAGS = ['--no-leader', '--no-auto-update'];
 const NATIVE_TIMEOUT_MS = 45_000;
 const EXPORT_LIMIT = 2 * 1024 * 1024;
 const RECOVERY_KIND = 'grok_process';
+const CATALOG_TIMEOUT_MS = 8000;
 
 /** Use an exact UUID and stdin so Grok never treats task text as flags or exposes it in argv. */
 function invocation(config, binding, task) {
@@ -26,6 +28,7 @@ function invocation(config, binding, task) {
   const source = binding.fork?.from || binding.session_id;
   if ((source || binding.fork) && !UUID.test(source)) throw new Error(t('Grok 会话 ID 必须是 UUID'));
   if (config.model) args.push('--model', config.model);
+  if (config.effort) args.push('--effort', config.effort);
   if (task.system_text) args.push('--rules', task.system_text);
   if (source) args.push('--resume', source);
   if (!source) args.push('--session-id', task.grok_session);
@@ -220,13 +223,19 @@ async function compact_session(id, { profile, signal, spawn_process = spawn } = 
   });
 }
 
-/** Read the actual model from the 2.0.9 session marker. It does not provide the effective reasoning effort. */
+/** Report only the model and matching effort recorded by the software for this session. */
 function session_settings(id, options) {
   const directory = session_directory(id, options);
   const file = directory && join(directory, 'grok-session-model');
   const model = file && existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
-  return { model: MODEL_PATTERN.test(model) ? model : '', effort: '' };
+  if (!MODEL_PATTERN.test(model)) return { model: '', effort: '' };
+  const effort_file = join(directory, 'grok-session-effort');
+  if (!existsSync(effort_file)) return { model, effort: '' };
+  const [effort_model, effort] = readFileSync(effort_file, 'utf8').trim().split(/\r?\n/);
+  return { model, effort: model === effort_model && grok_efforts().includes(effort) ? effort : '' };
 }
+
+function grok_efforts() { return adapter_profile('grok_cli').efforts; }
 
 /** Use only the complete, exact invocation's final totals. The per-session SQLite ledger is cumulative. */
 function session_usage(id, { log_path = '' } = {}) {
@@ -253,7 +262,7 @@ function branch(_profile, session_id, markers, { always }) {
 }
 
 /** The CLI can exit zero while printing an anonymous placeholder catalog. Discard it. */
-function models(profile, options) {
+function text_models(profile, options) {
   return query_catalog(profile, [...START_FLAGS, 'models'], () => {
     const list = [];
     let signed_out = false;
@@ -265,6 +274,64 @@ function models(profile, options) {
       if (match && MODEL_PATTERN.test(match[1])) list.push(model_entry(match[1]));
     } };
   }, options);
+}
+
+function catalog_entries(catalog) {
+  if (!Array.isArray(catalog?.availableModels)) return [];
+  return catalog.availableModels.flatMap(model => {
+    const levels = model?._meta?.reasoningEfforts;
+    const efforts = Array.isArray(levels) ? levels.map(level => level?.value).filter(level => grok_efforts().includes(level)) : [];
+    const entry = model_entry(model?.modelId, model?.name, efforts);
+    if (!entry) return [];
+    return [{ ...entry, ...(entry.id === catalog.currentModelId ? { is_default: true } : {}) }];
+  });
+}
+
+/** Read model metadata via native ACP discovery only. Room turns still use the headless event stream. */
+async function metadata_models(profile, options = {}) {
+  let session_id = '';
+  const cwd = options.cwd || tmpdir();
+  try {
+    return await query_catalog(profile, ['--no-auto-update', 'agent', '--no-leader', 'stdio'], (send, finish) => {
+      let entries = [];
+      const request = (id, method, params) => send({ jsonrpc: '2.0', id, method, params });
+      const open = () => request(3, 'session/new', { cwd, mcpServers: [] });
+      return { start: () => request(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} }), complete: () => entries, line(line) {
+        const response = json_line(line);
+        if (!response?.id) return;
+        if (response.id === 4) return finish(null, entries);
+        if (response.error) return finish(null, []);
+        if (response.id === 1) {
+          if (response.result?.authMethods?.some(method => method.id === 'cached_token')) {
+            request(2, 'authenticate', { methodId: 'cached_token', _meta: { headless: true } });
+          } else open();
+        }
+        if (response.id === 2) open();
+        if (response.id === 3) {
+          const id = response.result?.sessionId;
+          entries = catalog_entries(response.result?.models);
+          if (UUID.test(id)) session_id = id;
+          if (session_id) request(4, 'session/close', { sessionId: session_id });
+          else finish(null, entries);
+        }
+      } };
+    }, { ...options, cwd, timeout_ms: options.timeout_ms ?? CATALOG_TIMEOUT_MS,
+      spawn: options.spawn || ((...args) => tree_killable(spawn(...args))) });
+  } finally {
+    // session/new leaves a local history entry even without a prompt. Delete only the query's own newly issued UUID.
+    if (session_id && !options.spawn) {
+      await new Promise(resolve => execFile(profile.executable, [...START_FLAGS, 'sessions', 'delete', session_id],
+        { cwd, env: options.env, windowsHide: true, timeout: CATALOG_TIMEOUT_MS }, () => resolve()));
+    }
+  }
+}
+
+async function models(profile, options) {
+  try {
+    const catalog = await metadata_models(profile, options);
+    if (catalog.length) return catalog;
+  } catch { /* Older builds can still supply basic model IDs. */ }
+  return text_models(profile, options);
 }
 
 /** Read the official account endpoint through the CLI without a model turn. Free reports no period length. */

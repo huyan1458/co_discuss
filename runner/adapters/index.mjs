@@ -580,7 +580,7 @@ export async function software_effort(profile, options = {}) {
 
 /** What a CLI runs with when the card leaves model or effort empty. */
 export async function software_defaults(profile, options = {}) {
-  return (await adapter_of(profile.adapter)?.models?.defaults(profile, options)) || { model: '', effort: '' };
+  return (await adapter_of(profile.adapter)?.models?.defaults?.(profile, options)) || { model: '', effort: '' };
 }
 
 /** A cheap marker of the software's default-model setting, so a cached default is read again after the user changes it. */

@@ -136,7 +136,9 @@ You can browse local sessions with a recorded project directory. Previews use th
 
 By default, `setup` installs the room skills in `~/.grok/skills/`. Grok can also read the absolute skill paths listed in its task file. In a trusted project, Grok loads `AGENTS.md` and `.grok/rules/*.md` from the repository root down to the working directory. It also discovers `.grok/skills/` and `.grok/agents/` along the same path. To enable these files, open the project in Grok’s own terminal and grant folder trust. Put user-level rules in `~/.grok/AGENTS.md` and custom subagents in `~/.grok/agents/`. CoDiscuss passes member system prompts through the session, so you can maintain Grok’s rule files separately.
 
-Grok Build CLI currently has no manual room takeover, manual restore from backups, reasoning-effort selector, or native image attachments. In Grok’s own terminal, you can resume your session with `grok --resume SESSION_ID`.
+Choose a model from the Grok member card or the sidebar member menu. The list follows the signed-in Grok account, and the effort picker offers only the levels supported by that model. For example, Grok 4.7 offers Low through Extra High, while Claude Opus 5.5 also offers Max. If the CLI only returns model names, you can still choose a model and let Grok choose its effort. Use Grok’s own terminal for context length and speed.
+
+Grok Build CLI currently has no manual room takeover, manual restore from backups, or native image attachments. In Grok’s own terminal, you can resume your session with `grok --resume SESSION_ID`.
 
 Grok model API members use a separate API key configuration.
 
@@ -146,13 +148,11 @@ Grok model API members use a separate API key configuration.
 
 Install the official npm package `@deepseek-ai/dsh` on the connected computer and check `dsh --version` (`dsh.cmd --version` also works on Windows). Run `codiscuss setup --clients dsh`, or enter the complete path to `dsh` (the npm-installed `dsh.cmd` on Windows) in the local software settings. Choose “DSH” in the “Subscription” row. The back of the member card still shows “DeepSeek Harness” as the connection. Its only project access level is “Full access”. If an older setup saved Harness under DeepSeek, it moves to DSH after the upgrade. “DeepSeek API” remains a separate model API card.
 
-The default headless profile gets `DEEPSEEK_API_KEY` from its launch environment or the Harness `.env` files. It does not use the desktop sign-in or the key CoDiscuss stores for DeepSeek model API members. To check the model configuration before adding a member, run `dsh --profile headless --json "Reply with one line"`.
-
-If your key is saved only in the Harness desktop app, you can enable the Harness credential store for headless mode by following [the Harness headless credentials guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials). You do not need to copy the key into CoDiscuss.
+Headless delivery uses the official Harness `--patch` flag to enable its native credential store (keys saved on the desktop app’s Models page and account sign-in), alongside `DEEPSEEK_API_KEY` in the launch environment or Harness `.env` files. CoDiscuss does not read or copy those credential files, and does not use the key stored for DeepSeek model API members. To check the installation before adding a member, run `dsh --profile headless --json "Reply with one line"`.
 
 On Windows, using the npm-installed `dsh.cmd` for 0.2.2-rc.3 requires CoDiscuss to run on Node.js 24.9.0 or newer.
 
-Rooms show step, tool, and text progress. They can stop a turn and resume the session in the same project directory. Rewinding the room keeps the original Harness session unchanged, and branching a room starts a new session. This connection does not offer open-window takeover, mid-turn steering, private chat, direct image input, model selection in CoDiscuss, or quota lookup. Delivery, stop, and resume after stop were verified with a live model on Windows 0.2.2-rc.3, with the Harness credential store temporarily enabled for headless mode.
+Choose a model and thinking effort (Off, Low, High, or Max) from the DSH member card or the sidebar member menu; the model list reflects the official API and account routes authenticated in Harness on this computer. Rooms show step, tool, and text progress, and can stop a turn and resume the session in the same project directory. Rewinding the room keeps the original Harness session unchanged, and branching a room starts a new session. This connection does not offer open-window takeover, mid-turn steering, private chat, direct image input, or quota lookup. Live-model delivery, model and thinking-effort switching, stop, and resume after stop were verified on Windows 0.2.2-rc.3.
 
 ## Manual connection
 

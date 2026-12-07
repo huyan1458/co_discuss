@@ -398,7 +398,15 @@ const SPLIT_RATIO_DEFAULT = 0.5;
 const SPLIT_RATIO_STEP = 0.02;
 const SPLIT_PANE_MIN = 360;
 const TAB_DRAG_THRESHOLD = 6;
-const split_choice = ref("");
+const room_splits = ref(new Map());
+const split_choice = computed({
+  get: () => room_splits.value.get(room.value?.id)?.side || "",
+  set(side) {
+    if (side) room_splits.value.set(room.value.id, { main: view.value.tab, side });
+    else room_splits.value.delete(room.value?.id);
+  },
+});
+const preview_host = ref(null);
 const split_ratio = ref(read_split_ratio());
 const split_drag = ref(null);
 const split_content = ref(null);
@@ -412,7 +420,15 @@ const split_item = computed(() => tabs.value.find((item) => item.value === split
 const messages_on_screen = computed(() => view.value.tab === "discussion" || split_tab.value === "discussion");
 watch(split_tab, (value) => { if ((view.value.split || "") !== value) act("split", value); }, { immediate: true });
 // Choosing the right pane's tab as the main one swaps the two: the right pane takes the tab the left had.
-watch(() => view.value.tab, (tab, previous) => { if (split_choice.value === tab) split_choice.value = previous && previous !== tab ? previous : ""; });
+watch([() => room.value?.id, () => view.value.tab], ([id, tab], [previous_id, previous_tab]) => {
+  const split = room_splits.value.get(id);
+  if (!split) return;
+  if (id !== previous_id) {
+    if (tab !== split.main) act("tab", split.main);
+  } else if (tab !== split.main) {
+    room_splits.value.set(id, { main: tab, side: tab === split.side ? previous_tab : split.side });
+  }
+});
 /** Which pane shows a tab: "main", "side" or "" when it is not on screen. */
 function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_tab.value ? "side" : ""; }
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
@@ -1043,6 +1059,7 @@ function resize_nav_by_key(event) {
       <div v-else-if="room" v-show="!middle_page" ref="room_body" class="channel-body" :class="{ 'channel-body-discussion': view.tab === 'discussion' && !split_tab, 'is-moss': steward_room }">
         <div ref="split_content" class="channel-content" :class="{ 'channel-split': split_tab }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
           <template v-if="split_item">
+            <div ref="preview_host" class="channel-preview-host channel-split-pane" :class="view.tab === 'files' ? 'is-main' : 'is-side'"></div>
             <div class="channel-split-head">
               <UDropdownMenu :items="side_menu_items" :modal="false"><UButton :label="split_item.label" :icon="split_item.icon" trailing-icon="i-lucide-chevron-down" size="xs" variant="ghost" color="neutral" /></UDropdownMenu>
               <UButton icon="i-lucide-arrow-left-right" size="xs" variant="ghost" color="neutral" :aria-label="t('左右互换')" :title="t('左右互换')" @click="swap_split" />
@@ -1159,7 +1176,7 @@ function resize_nav_by_key(event) {
     <USlideover v-model:open="moss_windows_open" side="bottom" :title="t('MOSS 的窗口')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-moss-windows-drawer' }">
       <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings()" /></template>
     </USlideover>
-    <FilePreview />
+    <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
   </div>

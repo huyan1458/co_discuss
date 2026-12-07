@@ -211,7 +211,7 @@ export function inline_ratio(numerator, denominator) {
 export function failure_class_label(kind) {
   const labels = {
     quota: t("额度用尽"),
-    auth: t("登录失效"),
+    auth: t("鉴权失败"),
     output_truncated: t("输出截断"),
     compaction_failed: t("压缩失败"),
     policy_blocked: t("策略拦截"),

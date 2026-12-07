@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.23 (2026-12-07 02:15)
+
+- New: Grok Build CLI members now support selecting reasoning effort levels per model.
+- New: DSH (DeepSeek Harness) now supports model and reasoning effort selection, and uses native desktop credentials automatically.
+- Changed: Files opened in "Split view" preview inside one pane with "Switch to floating window" and "Return to pane", remembered per room.
+- Changed: Unified service card layout across configuration tabs in room creation and right-panel settings.
+
 ## 0.6.22 (2026-12-07 00:40)
 
 - New: Wide screens support "Split view"—drag a top-bar tab to the right or click "Split view" to view two tabs side by side, resize, swap or close.
