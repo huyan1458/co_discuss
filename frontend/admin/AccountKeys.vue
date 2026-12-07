@@ -15,7 +15,7 @@ const { state, notify, refreshed, choose: choose_page } = inject("panel");
 const keys = ref([]), adding = ref(false), saving = ref(false), removing = ref(null);
 const detail = ref(null), editing = ref(null), deleting = ref(false);
 const details = ref({});
-const presets = computed(() => Object.entries(state.value.providers || {}).filter(([key]) => key !== "OpenAI").map(([key, provider]) => ({ key, ...provider })));
+const presets = computed(() => Object.entries(state.value.providers || {}).map(([key, provider]) => ({ key, ...provider })));
 const form = ref({ preset: "", base_url: "", api_key: "" });
 const base = computed(() => (props.account ? `accounts/${props.account}/keys` : "owner/keys"));
 // A key of a known model API stays with the model APIs even when a speech service uses it too (OpenAI).

@@ -14,6 +14,7 @@ import { local_settings } from './discussion_setup.mjs';
 import { access_levels, PROJECT_ACCESS } from './expert_prompts.mjs';
 import { proactive_patch, proactive_settings, scheduled_duties } from './steward_proactive.mjs';
 import { resolve_locale, t } from './i18n.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { parse_markdown } from './workflows.mjs';
 
 const PROJECT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -86,7 +87,7 @@ export function steward_room_permissions(settings) {
 
 function read_steward_settings(config) {
   const path = config.api_home && join(config.api_home, 'launch-settings.json');
-  return path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+  return path && existsSync(path) ? launch_settings(config.api_home) : null;
 }
 
 /** Publish the currently saved owner permission on each task. */

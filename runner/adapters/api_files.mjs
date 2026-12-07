@@ -173,6 +173,11 @@ export function project_path(project, requested) {
   return target(project, requested).path;
 }
 
+/** Check where a prospective output may be written without creating it. */
+export function project_write_path(project, requested) {
+  return target(project, requested, false, true).path;
+}
+
 /** A file's observed version: a later mutation fails when it changed since the read. */
 function version(info) {
   return `${info.mtimeMs}:${info.size}`;

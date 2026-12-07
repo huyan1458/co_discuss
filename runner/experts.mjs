@@ -1,9 +1,10 @@
-import { ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS } from './expert_prompts.mjs';
+import { ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, LEGACY_SENIOR_DESIGNER, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { atomic_json } from './files.mjs';
+import { t } from './i18n.mjs';
 import { expert_disk_key, expert_skills, parse_markdown, serialize_markdown } from './workflows.mjs';
 
 const ID = /^[a-zA-Z0-9_]{1,16}$/;
@@ -50,7 +51,9 @@ export function project_experts(home, root, validate) {
     const skills = checked(join(directory, disk), join(directory, disk, 'skills'));
     if (existsSync(skills)) for (const entry of readdirSync(skills)) checked(join(skills, entry), join(skills, entry, 'SKILL.md'));
     result.push({ ...preset, id, platform: fields.platform, scope: root ? 'project' : 'global',
-      ...(root ? { project_id: root.id, project_name: root.name, readonly: root.readonly } : {}), skills: expert_skills(join(directory, disk)) });
+      ...(root ? { project_id: root.id, project_name: root.name, readonly: root.readonly } : {}),
+      ...(!root && fields.builtin_role === SENIOR_DESIGNER_ROLE ? { builtin_role: SENIOR_DESIGNER_ROLE } : {}),
+      skills: expert_skills(join(directory, disk)) });
   }
   return result;
 }
@@ -69,7 +72,7 @@ function with_expert_lock(home, action) {
   } finally { lock.close(); }
 }
 
-function update_definition(home, root, input, validate) {
+function update_definition(home, root, input, validate, builtin_role) {
   const directory = root_path(root, home);
   const name = input.preset?.name || input.name || '';
   const id = input.id || name.split('-').at(-1);
@@ -93,9 +96,11 @@ function update_definition(home, root, input, validate) {
   const preset = Object.fromEntries(['name', 'system_prompt', ...FIELDS].filter(key => input.preset[key] !== undefined).map(key => [key, input.preset[key]]));
   validate?.(preset);
   if (name !== platform && name !== platform + '-' + id) throw new Error('专家名称与编号不一致');
-  if (existsSync(path) && parse_markdown(readFileSync(path, 'utf8'), path).fields.platform !== platform) throw new Error('此专家编号已由另一个平台使用');
-  if (existsSync(path) && !input.overwrite) throw Object.assign(new Error('专家已存在'), { code: 'preset_exists', details: {} });
+  const original = existsSync(path) ? parse_markdown(readFileSync(path, 'utf8'), path).fields : null;
+  if (original && original.platform !== platform) throw new Error('此专家编号已由另一个平台使用');
+  if (original && !input.overwrite) throw Object.assign(new Error('专家已存在'), { code: 'preset_exists', details: {} });
   const fields = Object.fromEntries(FIELDS.map(key => [key, preset[key]]));
+  if (!root && (builtin_role || original?.builtin_role) === SENIOR_DESIGNER_ROLE) fields.builtin_role = SENIOR_DESIGNER_ROLE;
   mkdirSync(dirname(path), { recursive: true });
   for (const leftover of readdirSync(dirname(path))) {
     if (/\.md\.[0-9a-f-]{36}\.tmp$/.test(leftover)) rmSync(join(dirname(path), leftover), { force: true });
@@ -105,6 +110,34 @@ function update_definition(home, root, input, validate) {
     writeFileSync(tmp, serialize_markdown({ name: name === platform ? '' : id, platform, ...fields }, preset.system_prompt));
     renameSync(tmp, path);
   } finally { rmSync(tmp, { force: true }); }
+}
+
+/** A platform change keeps the same global role and private knowledge, without overwriting another preset. */
+export function change_designer_platform(home, source, preset, validate) {
+  return with_expert_lock(home, () => {
+    const current = project_experts(home, null, validate).find(item => item.name === source && item.builtin_role === SENIOR_DESIGNER_ROLE);
+    if (!current || typeof preset?.name !== 'string' || !preset.name.endsWith('-' + SENIOR_DESIGNER_ROLE))
+      throw new Error(t('只能切换内置高级设计师的平台。'));
+    const reset = preset.name === source ? {} : { model: '', effort: '', service_tier: '' };
+    transfer_designer(home, current, { ...current, ...reset, ...preset }, validate);
+  });
+}
+
+function transfer_designer(home, source, preset, validate) {
+  const input = { action: 'save', preset, overwrite: preset.name === source.name };
+  update_definition(home, null, input, validate, SENIOR_DESIGNER_ROLE);
+  if (preset.name === source.name) return;
+  const directory = root_path(null, home), id = SENIOR_DESIGNER_ROLE;
+  const target = expert_disk_key(directory, preset.name.split('-')[0], id);
+  const from = expert_disk_key(directory, source.platform, id);
+  const skills = checked(join(directory, from), join(directory, from, 'skills'));
+  if (existsSync(skills)) {
+    const target_folder = checked(join(directory, target));
+    mkdirSync(target_folder, { recursive: true });
+    renameSync(join(directory, target + '.md'), join(target_folder, target + '.md'));
+    cpSync(skills, join(target_folder, 'skills'), { recursive: true });
+  }
+  update_definition(home, null, { action: 'delete', name: source.name });
 }
 
 function update_templates(home, templates) {
@@ -133,7 +166,11 @@ function backup_legacy_skills(source, destination) {
 export function ensure_global_experts_migrated(home) {
   const marker = join(home, 'experts-migrated-v1');
   const architect_marker = join(home, 'expert-architect-installed');
-  if (existsSync(marker)) return install_architect_preset(home, architect_marker);
+  const designer_marker = join(home, 'expert-senior-designer-installed');
+  if (existsSync(marker)) {
+    install_additional_preset(home, architect_marker, ARCHITECT_PRESET);
+    return migrate_designer(home, designer_marker);
+  }
   with_expert_lock(home, () => {
     if (existsSync(marker)) return;
     const legacy = join(home, 'expert-presets.json'), archived = legacy + '.migrated';
@@ -172,21 +209,42 @@ export function ensure_global_experts_migrated(home) {
           cpSync(backup, join(directory, disk, 'skills'), { recursive: true });
         }
       }
-      update_definition(home, null, { action: 'save', preset, overwrite: true });
+      update_definition(home, null, { action: 'save', preset, overwrite: true }, undefined,
+        original === SENIOR_DESIGNER_PRESET ? SENIOR_DESIGNER_ROLE : undefined);
     }
     update_templates(home, data.description_templates);
     if (existsSync(legacy)) renameSync(legacy, archived);
     writeFileSync(architect_marker, '1\n');
+    writeFileSync(designer_marker, '2\n');
     writeFileSync(marker, '1\n');
   });
 }
 
-function install_architect_preset(home, marker) {
+/** Upgrade the original Codex card while preserving edits and honoring previous deletion. */
+function migrate_designer(home, marker) {
+  if (existsSync(marker) && readFileSync(marker, 'utf8').trim() === '2') return;
+  with_expert_lock(home, () => {
+    const installed = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : '';
+    if (installed === '2') return;
+    const presets = project_experts(home, null);
+    const old = presets.find(item => item.name === LEGACY_SENIOR_DESIGNER);
+    const new_taken = presets.some(item => item.name === SENIOR_DESIGNER_PRESET.name);
+    if (old && installed === '1') {
+      const next = new_taken ? old : { ...old, name: SENIOR_DESIGNER_PRESET.name, model: SENIOR_DESIGNER_PRESET.model, effort: '', service_tier: '' };
+      transfer_designer(home, old, next);
+    } else if (!installed && !new_taken) {
+      update_definition(home, null, { action: 'save', preset: SENIOR_DESIGNER_PRESET }, undefined, SENIOR_DESIGNER_ROLE);
+    }
+    writeFileSync(marker, '2\n');
+  });
+}
+
+function install_additional_preset(home, marker, preset) {
   if (existsSync(marker)) return;
   with_expert_lock(home, () => {
     if (existsSync(marker)) return;
-    if (!project_experts(home, null).some(preset => preset.name === ARCHITECT_PRESET.name))
-      update_definition(home, null, { action: 'save', preset: ARCHITECT_PRESET });
+    if (!project_experts(home, null).some(item => item.name === preset.name))
+      update_definition(home, null, { action: 'save', preset });
     writeFileSync(marker, '1\n');
   });
 }

@@ -8,7 +8,7 @@ npm 安装默认提供本机站点，没有随包可直接使用的公共线上�
 
 - 线上站点**不保存房间和消息**，也没有账号密码；它只保存你绑定的电脑和电脑签过名的设备名单，房间数据始终留在你家里电脑上。
 - 想让本机 AI 协助部署或更新时，在设置的设备配对区域点“让平台主理人部署”。主理人会在每次写入你的 Cloudflare 账号前核对资源并请你确认。部署记录留在本机的[主理人对话](steward.md)。更换主理人软件后，在主理人页面的“主理人配置”下可查看和管理“旧对话”。
-- 如果你是通过 `npm install --global ai_co_discuss` 安装的，手里没有源码仓库，自行部署时先运行 `git clone https://github.com/huyan1458/ai_co_discuss.git`，再进入 `ai_co_discuss` 目录。也可以下载源码 ZIP 并解压。npm 安装包没有完整的 Cloudflare 构建源码和部署模板。接下来按[部署指南](../deployment.md#cloudflare-pages--functions--d1)创建资源、初始化数据库并部署。
+- 如果你是通过 `npm install --global ai_co_discuss` 安装的，手里没有源码仓库，自行部署时先运行 `git clone https://github.com/huyan1458/co_discuss.git`，再进入 `ai_co_discuss` 目录。也可以下载源码 ZIP 并解压。npm 安装包没有完整的 Cloudflare 构建源码和部署模板。接下来按[部署指南](../deployment.md#cloudflare-pages--functions--d1)创建资源、初始化数据库并部署。
 
 ## 怎么操作
 

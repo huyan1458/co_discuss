@@ -521,6 +521,8 @@ test('a folder card member keeps its knowledge in the workflow; a panel expert i
   assert.equal(member_knowledge(home, 'Antigravity-writer', workflow), '', 'a card file has no knowledge, whatever the service home holds');
   assert.equal(member_knowledge(home, 'Claude-jack', workflow), join(home, 'experts', 'jack', 'skills'), 'a panel expert by its name');
   assert.equal(member_knowledge(home, 'Claude-jack2', null), join(home, 'experts', 'jack', 'skills'));
+  assert.equal(member_knowledge(home, 'Codex-2', null, [], { preset_scope: 'global', preset_source: 'Claude-jack' }),
+    join(home, 'experts', 'jack', 'skills'), 'a switched card keeps the original preset skills');
   assert.equal(member_knowledge(home, 'Claude-luke', null), '', 'the workflow\'s luke and a panel luke share nothing');
   // The host is told which cards keep skills.
   const field = workflow_task_field(workflow, [{ name: 'Claude-luke', status: 'active' }, { name: 'Claude-kit', status: 'active' }], {});

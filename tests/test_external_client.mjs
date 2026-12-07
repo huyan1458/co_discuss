@@ -165,6 +165,18 @@ async function joined(t, b, extra = {}) {
   return { home, record };
 }
 
+test('an external invitation migrates a legacy Claude API and reports Anthropic on first use', async t => {
+  const b = fake_b(), home = home_dir(t);
+  const path = join(home, 'launch-settings.json');
+  const profile = { adapter: 'api', base_url: 'https://api.anthropic.com/v1', api_protocol: 'anthropic',
+    model: 'claude-sonnet-5-5', api_key_ref: 'fixture-key-ref' };
+  const deepseek = { ...profile, base_url: 'https://api.deepseek.com/v1', api_protocol: 'chat', model: 'deepseek-flash' };
+  writeFileSync(path, JSON.stringify({ participants: { Claude: profile, DeepSeek: deepseek } }));
+  await invited_command(home, 'invited-join', { invite: link(b.fingerprint), adapter: 'api' }, { fetcher: b.fetcher });
+  assert.deepEqual([b.state.redeemed.adapter, b.state.redeemed.platform, b.state.redeemed.model], ['api', 'Anthropic', profile.model]);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).participants, { Claude: { adapter: 'claude' }, Anthropic: profile, DeepSeek: deepseek });
+});
+
 /** Joined, with the owner having chosen to be asked before every wake. */
 async function joined_asking(t, b) {
   const { home, record } = await joined(t, b);

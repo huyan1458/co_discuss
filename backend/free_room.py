@@ -79,6 +79,22 @@ LAYOUT_AFTER_SQL = f"""COALESCE((SELECT MAX(l.after_message_id) FROM member_requ
 # When the work behind a request (aliased `r`) started, ordering cards under the same message: its execution's own start
 # time (including `host_failed:<id>` wake-ups, so the failed card stays visible and the wake-up follows below it).
 LAYOUT_AT_SQL = "(SELECT created_at FROM member_executions WHERE id=r.execution_id)"
+# First attempts from the same parallel dispatch share an anchor and sort by the original recipient order.
+# Older messages and ordinary host dispatches already have that order in their request IDs.
+REQUEST_LAYOUT_SLOT_SQL = f"""CASE WHEN r.purpose='ask' AND {LAYOUT_AFTER_SQL}=r.message_id
+    AND NOT EXISTS (SELECT 1 FROM free_queue q WHERE q.message_id=r.message_id)
+    AND NOT EXISTS (SELECT 1 FROM free_relay_steps s WHERE s.batch_id=r.message_id)
+    THEN COALESCE((SELECT CAST(j.key AS INTEGER)+1 FROM message_recipient_orders o,json_each(o.names) j
+        JOIN room_members m ON m.id=r.member_id AND m.name=j.value WHERE o.message_id=r.message_id),
+        CASE WHEN EXISTS(SELECT 1 FROM member_requests other WHERE other.message_id=r.message_id
+            AND other.id<>r.id AND other.purpose='ask' AND other.created_by=r.created_by) THEN r.id END)
+    END"""
+EXECUTION_REQUESTS_SQL = """(r.execution_id=e.id OR r.id IN
+    (SELECT request_id FROM retried_requests WHERE execution_id=e.id))"""
+EXECUTION_LAYOUT_SLOT_SQL = f"""(SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM retried_requests previous WHERE previous.request_id=r.id AND previous.execution_id<e.id)
+    THEN {REQUEST_LAYOUT_SLOT_SQL} END
+    FROM member_requests r WHERE {EXECUTION_REQUESTS_SQL} ORDER BY {LAYOUT_AFTER_SQL} DESC,r.id DESC LIMIT 1)"""
 # Rounds used and the owner's additions in the room's recent chains, for "第 2/3 轮"; parameter: the room.
 # A round is a host dispatch, a host-requested continue or an idle check-in. A relay's later steps in the same pass
 # (`free_relay_steps`) ride on its first, so a whole pass is one round.
@@ -1428,7 +1444,7 @@ def recent_executions_snapshot(connection, room_id, span):
             AND w.message_id IN (SELECT message_id FROM member_requests WHERE execution_id=e.id
                 UNION SELECT r.message_id FROM retried_requests rr JOIN member_requests r ON r.id=rr.request_id WHERE rr.execution_id=e.id)
             LIMIT 1) AS replaces_execution_id,
-        e.created_at AS layout_at,
+        e.created_at AS layout_at,{EXECUTION_LAYOUT_SLOT_SQL} AS layout_slot,
         CASE WHEN e.status IN ('dispatched','started') THEN {LAST_NOTE_SQL} ELSE '' END AS last_note,
         (SELECT denials FROM execution_denials WHERE execution_id=e.id) AS denials,{CAPABILITY_COLUMNS},
         (SELECT failure_class FROM execution_failures WHERE execution_id=e.id) AS failure_class,
@@ -1532,6 +1548,7 @@ def assemble_executions(connection, room_id, rows):
             "change_summary": change_summary(changes[execution_id], diffs.get(execution_id), row["changes_provisional"]),
             "answer_id": max((r["answer_id"] for r in own if r["answer_id"] is not None), default=None),
             "request_message_id": row["request_message_id"], "layout_after": row["layout_after"], "layout_at": row["layout_at"],
+            "layout_slot": row["layout_slot"],
             "requests": [{**{key: request[key] for key in ("id", "message_id", "purpose", "status", "answer_id")},
                           **sources[request["id"]]} for request in own],
             **{key: counts[key] for key in ("notes", "steps", "commands", "edits")},
@@ -1911,13 +1928,15 @@ def free_view_snapshot(connection, room_id):
     names = {row["id"]: row["name"] for row in connection.execute("SELECT id,name FROM room_members WHERE room_id=?", (room_id,))}
     next_batch = next_batch_request_ids(connection, members)
     request_rows = connection.execute(
-        """SELECT id,member_id,message_id,status,execution_id,answer_id,chain_id,batch_id,purpose,created_by,created_at,
+        f"""SELECT id,member_id,message_id,status,execution_id,answer_id,chain_id,batch_id,purpose,created_by,created_at,
         (SELECT reason FROM request_cancel_reasons c WHERE c.request_id=member_requests.id) AS cancel_reason,
         (SELECT outcome FROM external_declines x WHERE x.request_id=member_requests.id) AS external_outcome,
         (SELECT after_message_id FROM request_layout l WHERE l.request_id=member_requests.id) AS layout_after,
         COALESCE((SELECT MAX(MAX(rr.retried_at, e.finished_at, e.created_at)) FROM retried_requests rr
             JOIN member_executions e ON e.id=rr.execution_id WHERE rr.request_id=member_requests.id),
             created_at) AS layout_at,
+        (SELECT {REQUEST_LAYOUT_SLOT_SQL} FROM member_requests r WHERE r.id=member_requests.id AND NOT EXISTS
+            (SELECT 1 FROM retried_requests rr WHERE rr.request_id=r.id)) AS layout_slot,
         EXISTS(SELECT 1 FROM retried_requests rr WHERE rr.request_id=member_requests.id) AS retried FROM member_requests
         WHERE id IN (
             SELECT id FROM member_requests WHERE room_id=? AND status IN ('pending','delivering')

@@ -4212,7 +4212,7 @@ test('settings prompt preview preserves actual host delivery order, wording and 
   const { free_task_files, prompt_layers } = await import('../runner/free_runner.mjs');
   const { experience_entries_revision } = await import('../runner/host_experience.mjs');
   const platform = 'Antigravity', model = 'gemini-4-neon';
-  const configured = { adapter: 'antigravity_cli', model, project_access: 'read', cwd: f.directory };
+  const configured = { adapter: 'antigravity_cli', executable: process.execPath, model, project_access: 'read', cwd: f.directory };
   const state = { entries: [{ id: 'rule-a', enabled: true, text: '经验甲' }, { id: 'rule-b', enabled: false, text: '经验乙' }], suggestions: [] };
   state.organized = { text: '整理后的经验 [rule-a]', entries_revision: experience_entries_revision(state) };
   const settings = { participants: { [platform]: configured }, host_experience: state, system_prompts: {
@@ -5456,37 +5456,80 @@ test('a card added to a workflow in use joins when the host names it, and a refr
 });
 
 for (const configured of [false, true]) {
-  test(`DeepSeek and Grok workflow cards ${configured ? 'prefer configured local software over an API key' : 'fall back to a saved official API key without local settings'}`, async t => {
+  test(`Grok workflow cards ${configured ? 'use configured local software' : 'do not fall back to an API key'}`, async t => {
     const f = await fixture(t), token = randomUUID() + randomUUID(), id = 'provider-test';
-    const providers = [['DeepSeek', 'deepseek_harness'], ['Grok', 'grok_cli']];
-    const local = Object.fromEntries(providers.map(([platform, adapter]) => [platform, { adapter, executable: process.execPath }]));
-    const keys = Object.fromEntries(providers.map(([platform]) => [platform,
-      save_api_key(f.home, { base_url: API_PROVIDERS[platform].base_url, api_key: 'test-only' }).api_key_ref]));
+    const local = { Grok: { adapter: 'grok_cli', executable: process.execPath } };
+    save_api_key(f.home, { base_url: 'https://api.x.ai/v1', api_key: 'test-only' });
     save_launch_settings(f.home, { participants: { ...f.input.participants, ...(configured ? local : {}) } });
     const workflow = { id, label: 'Provider test', skill: 'Try the configured providers.', agents: [] };
     save_workflow(f.home, workflow, validate_preset, REPLACE);
     const launched = await launch_discussion(f.home, { site: f.site, entry: 'web', participants: f.input.participants, token,
       workflow: { id, members: {} }, room: { title: 'Provider test', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
-    const agents = providers.map(([platform]) => ({ card: platform.toLowerCase(), name: platform + '-' + platform.toLowerCase(), project_access: 'full' }));
+    const agents = [{ card: 'grok', name: 'Grok-grok', project_access: 'full' }];
     save_workflow(f.home, { ...workflow, agents }, validate_preset, REPLACE);
-    const joined = await room_workflow(f.home, { site: f.site, room_id: launched.room.id, token, action: 'sync' });
-    const members = load_config(launched.config_path).participants;
-    for (const [platform, adapter] of providers) {
-      const name = platform + '-' + platform.toLowerCase();
-      assert.equal(joined.members[platform.toLowerCase()], name);
-      const member = members[name];
-      if (configured) {
-        assert.equal(member.adapter, adapter);
-        assert.equal(member.executable, process.execPath);
-        assert.equal(member.api_key_ref, undefined);
-      } else {
-        assert.equal(member.adapter, 'api');
-        assert.equal(member.base_url, API_PROVIDERS[platform].base_url);
-        assert.equal(member.api_key_ref, keys[platform]);
-      }
-    }
+    const sync = () => room_workflow(f.home, { site: f.site, room_id: launched.room.id, token, action: 'sync' });
+    if (!configured) return assert.rejects(sync, /Grok-grok/);
+    assert.equal((await sync()).members.grok, 'Grok-grok');
+    const member = load_config(launched.config_path).participants['Grok-grok'];
+    assert.deepEqual([member.adapter, member.executable, member.api_key_ref], ['grok_cli', process.execPath, undefined]);
   });
 }
+
+for (const target_configured of [false, true]) {
+  test(`legacy launch-settings move API profiles ${target_configured ? 'without overwriting dedicated cards' : 'to their dedicated cards'}`, async t => {
+    const f = await fixture(t);
+    const api = (base_url, api_protocol, model) => ({
+      adapter: 'api', base_url, api_protocol, model, api_key_ref: 'test-key-ref', system_prompt: 'old prompt',
+    });
+    const old = {
+      Claude: api('https://api.anthropic.com/v1', 'anthropic', 'claude-sonnet-5-5'),
+      Codex: api('https://api.openai.com/v1', 'responses', 'gpt-6.1-sol'),
+      Antigravity: api('https://generativelanguage.googleapis.com/v1beta', 'gemini', 'gemini-4-argon'),
+      Grok: api('https://api.x.ai/v1', 'responses', 'grok-4.7'),
+      CodeBuddy: api('https://example.invalid/v1', 'chat', 'model'),
+    };
+    const active = target_configured ? {
+      Anthropic: { ...old.Claude, model: 'existing-claude' }, OpenAI: { ...old.Codex, model: 'existing-openai' },
+    } : {};
+    const expected = {
+      Claude: { adapter: 'claude' }, Codex: { adapter: 'codex_cli' }, Antigravity: { adapter: 'antigravity_cli' },
+      Grok: { adapter: 'grok_cli' }, CodeBuddy: { adapter: 'codebuddy' },
+      Anthropic: active.Anthropic || old.Claude, OpenAI: active.OpenAI || old.Codex,
+    };
+    mkdirSync(f.home, { recursive: true });
+    const path = join(f.home, 'launch-settings.json');
+    writeFileSync(path, JSON.stringify({ participants: { ...old, ...active } }));
+    assert.deepEqual(launch_settings(f.home).participants, expected);
+    const migrated = readFileSync(path, 'utf8');
+    const backup = target_configured ? { Claude: old.Claude, Codex: old.Codex } : undefined;
+    assert.deepEqual(JSON.parse(migrated).participants, expected, 'the read itself persists the upgrade');
+    assert.deepEqual(JSON.parse(migrated).legacy_api_profiles, backup);
+    assert.deepEqual(launch_settings(f.home).participants, expected);
+    assert.equal(readFileSync(path, 'utf8'), migrated);
+    const response = save_launch_settings(f.home, { channel_locale: 'en' });
+    assert.equal(response.legacy_api_profiles, undefined, 'settings responses do not expose the backup');
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).legacy_api_profiles, backup);
+  });
+}
+
+test('DeepSeek Harness saved under DeepSeek moves to its own DSH platform, leaving DeepSeek cards on the API', async t => {
+  const f = await fixture(t), token = randomUUID() + randomUUID(), id = 'dsh-move';
+  const dsh = { adapter: 'deepseek_harness', executable: process.execPath };
+  const api_key_ref = save_api_key(f.home, { base_url: API_PROVIDERS.DeepSeek.base_url, api_key: 'test-only' }).api_key_ref;
+  // Written as an older setup left it; saving through the settings API now refuses this pairing.
+  writeFileSync(join(f.home, 'launch-settings.json'), JSON.stringify({ participants: { ...f.input.participants, DeepSeek: dsh } }));
+  const saved = launch_settings(f.home).participants;
+  assert.deepEqual([saved.DeepSeek, saved.DSH], [undefined, dsh]);
+  save_workflow(f.home, { id, label: 'DSH', skill: 'Try both.', agents: [] }, validate_preset, REPLACE);
+  const launched = await launch_discussion(f.home, { site: f.site, entry: 'web', participants: f.input.participants, token,
+    workflow: { id, members: {} }, room: { title: 'DSH', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
+  save_workflow(f.home, { id, label: 'DSH', skill: 'Try both.', agents: [
+    { card: 'api', name: 'DeepSeek-api', project_access: 'read' }, { card: 'harness', name: 'DSH-harness', project_access: 'full' }] }, validate_preset, REPLACE);
+  await room_workflow(f.home, { site: f.site, room_id: launched.room.id, token, action: 'sync' });
+  const members = load_config(launched.config_path).participants;
+  assert.deepEqual([members['DeepSeek-api'].adapter, members['DeepSeek-api'].api_key_ref], ['api', api_key_ref]);
+  assert.equal(members['DSH-harness'].adapter, 'deepseek_harness');
+});
 
 test('a sub-workflow brings its own cards only when the host uses it, and sends them away when done', async t => {
   const f = await fixture(t), token = randomUUID() + randomUUID();
@@ -5518,6 +5561,15 @@ test('a sub-workflow brings its own cards only when the host uses it, and sends 
   room = await api(config, '');
   assert.equal(room.free.members.find(member => member.name === 'Claude-hero').status, 'active');
   assert.equal(room.free.members.length, 3);
+});
+
+test('inviting a switched preset keeps the new adapter and the source preset in the room configuration', async t => {
+  const f = await fixture(t), token = randomUUID() + randomUUID();
+  const launched = await launch_discussion(f.home, { ...f.input, token }, f.options);
+  const name = 'Codex-2', profile = { ...f.input.participants.Codex, preset_scope: 'global', preset_source: 'Claude-reviewer' };
+  await room_member(f.home, { site: f.site, token, room_id: launched.room.id, action: 'add', name, participants: { [name]: profile } });
+  const saved = load_config(launched.config_path).participants[name];
+  assert.deepEqual([saved.adapter, saved.preset_scope, saved.preset_source], ['codex_cli', 'global', 'Claude-reviewer']);
 });
 
 test('one card brings several members under names of their own, and each comes back to its own session', async t => {

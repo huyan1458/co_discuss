@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { adapter_profile } from './adapters/profiles.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { MAX_EXTRA_DIRECTORIES } from './discussion_runner.mjs';
 import { group_private_sites, group_public_text, send_group_attachment, store_channel_files } from './channels.mjs';
 import { t } from './i18n.mjs';
@@ -144,8 +145,7 @@ export function moss_windows_patch(value) {
 
 /** Read just the MOSS settings section for a new task, so habit changes do not restart a window. */
 export function moss_task_settings(home) {
-  try { return JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).steward || {}; }
-  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+  return launch_settings(home).steward || {};
 }
 
 /** Build the group task's trusted operating instructions and the owner's custom speaking preferences. */

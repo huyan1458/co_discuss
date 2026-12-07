@@ -33,7 +33,7 @@ npm run test:pages
 ## 源码运行
 
 ```sh
-git clone https://github.com/huyan1458/ai_co_discuss.git
+git clone https://github.com/huyan1458/co_discuss.git
 cd ai_co_discuss
 npm ci
 npm link

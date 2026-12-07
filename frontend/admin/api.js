@@ -18,7 +18,7 @@ export async function call(path, body) {
 }
 
 // Provider presets keyed as the server sends them, with the icon each shows.
-const PROVIDER_ICONS = { Codex: "openai", OpenAI: "openai", Claude: "claude", Antigravity: "gemini", DeepSeek: "deepseek", Qwen: "qwen", Grok: "grok" };
+const PROVIDER_ICONS = { OpenAI: "openai", Anthropic: "claude", DeepSeek: "deepseek", Qwen: "qwen" };
 
 /** The icon file of a provider preset, or "" for one without. */
 export function provider_icon(key) {
@@ -27,7 +27,7 @@ export function provider_icon(key) {
 
 /** The preset whose address a saved key belongs to, so the key list can show its name and icon. */
 export function provider_of(providers, base_url) {
-  const found = Object.entries(providers).find(([key, provider]) => key !== "OpenAI" && provider.base_url && provider.base_url === base_url);
+  const found = Object.entries(providers).find(([, provider]) => provider.base_url && provider.base_url === base_url);
   return found ? { key: found[0], ...found[1] } : { key: "Custom", label: t('自定义接口') };
 }
 

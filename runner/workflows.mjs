@@ -1260,25 +1260,29 @@ export function member_knowledge(home, member_name, workflow, project_dirs = [],
     return join(folder, SKILLS_DIRECTORY);
   }
   if (!home) return '';
+  // After a draft switches platforms, its skills still belong to the exact source preset.
+  const source = /^([A-Za-z]+)(?:-([A-Za-z0-9_]{1,16}))?$/.exec(profile.preset_source || '');
+  const platform = source?.[1] || member_name.split('-')[0];
+  const keys = source ? [source[2] || platform] : name_keys(member_name);
   const roots = project_dirs.map(item => typeof item === 'string' ? item : item.path).filter(Boolean);
   for (const path of profile.preset_scope === 'global' ? [] : roots) {
     const id = createHash('sha256').update(resolve(path).toLowerCase()).digest('hex').slice(0, 16);
     if (profile.preset_project_id && profile.preset_project_id !== id) continue;
-    for (const key of name_keys(member_name)) {
+    for (const key of keys) {
       const base = join(path, '.codiscuss');
       const parent = join(base, 'experts');
       if (lstatSync(base, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
-      const disk = expert_disk_key(parent, member_name.split('-')[0], key);
+      const disk = expert_disk_key(parent, platform, key);
       const folder = join(parent, disk), definition = join(folder, disk + '.md');
       if ([base, parent, folder, definition].some(part => lstatSync(part, { throwIfNoEntry: false })?.isSymbolicLink()) || !existsSync(definition)) continue;
-      if (parse_markdown(readFileSync(definition, 'utf8'), definition).fields.platform !== member_name.split('-')[0]) continue;
+      if (parse_markdown(readFileSync(definition, 'utf8'), definition).fields.platform !== platform) continue;
       assert_no_links(folder);
       if (expert_skills(folder).length) return join(folder, SKILLS_DIRECTORY);
     }
   }
-  if (profile.preset_scope !== 'project') for (const key of name_keys(member_name)) {
+  if (profile.preset_scope !== 'project') for (const key of keys) {
     const root = experts_home(home);
-    const directory = join(root, expert_disk_key(root, member_name.split('-')[0], key));
+    const directory = join(root, expert_disk_key(root, platform, key));
     if (expert_skills(directory).length) return join(directory, SKILLS_DIRECTORY);
   }
   return '';

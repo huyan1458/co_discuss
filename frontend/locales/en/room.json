@@ -430,7 +430,7 @@
   "配置 {value1} 的启动方式": "Configure how {value1} starts",
   "未配置，点击配置": "Not configured. Click to set up",
   "填写 API Key 后即可添加。": "Enter an API key to add it.",
-  "也可以在这台电脑安装 {value1} 后运行 codiscuss setup。": "You can also install {value1} on this computer and run codiscuss setup.",
+  "在这台电脑安装 {value1} 后运行 codiscuss setup。": "Install {value1} on this computer, then run codiscuss setup.",
   "补齐上方连接后，可在这里选择模型与思考强度。": "Complete the connection above to choose a model and effort here.",
   "模型与思考强度在 App 原聊天中选择，本页不覆盖 App 设置。": "Choose the model and effort in the original App chat. This page does not override App settings.",
   "先选择软件入口。支持启动参数的 CLI 可在这里设置模型与强度。": "Choose an entry point first. For CLIs that accept launch options, you can set the model and effort here.",

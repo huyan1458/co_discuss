@@ -2,13 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
-## 0.6.19 (2026-12-05 04:48)
+## 0.6.20 (2026-12-06 20:28)
 
-- Changed: This release only contains behind-the-scenes improvements; nothing changes in rooms.
-
-## 0.6.18 (2026-12-05 04:19)
-
-- Changed: This release only contains behind-the-scenes stability fixes; nothing changes in rooms.
+- New: The built-in "Senior Designer" preset handles visuals and layout for websites, documents and slides; with a Juice key set under "Web design", Juice can set the style first.
+- Changed: "Add AI" now has "Subscription" and "API" rows, each sortable; API members use cards such as "Anthropic API", "OpenAI API" and "DeepSeek API".
+- Changed: Preset cards can switch "Platform" on the back while keeping the role, prompt and skills.
+- Changed: External experts are now invited after the room is created, from "Invite AI".
+- Changed: When one message mentions several members, their cards follow the mention order instead of who finished first.
 
 ## 0.6.17 (2026-12-05 03:53)
 

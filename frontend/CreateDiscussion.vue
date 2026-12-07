@@ -15,15 +15,15 @@ import RosterAdd from "./RosterAdd.vue";
 import SchedulerSettings from "./SchedulerSettings.vue";
 import ImageService from "./ImageService.vue";
 import VideoService from "./VideoService.vue";
+import DesignService from "./DesignService.vue";
 import WebSearchSettings from "./WebSearchSettings.vue";
 import HostWorkflowSwitch from "./HostWorkflowSwitch.vue";
 import HostStrategySettings from "./HostStrategySettings.vue";
-import ExternalExpertCard from "./ExternalExpertCard.vue";
 import WorkflowPicker from "./WorkflowPicker.vue";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
-import { invite_after_creation } from "./external-members.js";
+import { ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
 import { access_options } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
@@ -31,13 +31,9 @@ import { t } from "./i18n.js";
 const emit = defineEmits(["submit", "cancel"]);
 const { view, bridge, is_running, act } = inject("discussion");
 const EXPERT_CONTAINER = "new-expert-modes";
-const platforms = Object.keys(bridge.identities).filter((name) => name !== "用户");
-// The official row's order is the user's (user 2026-11-29, #16674): it orders the chips and decides quick creation's host.
-const experts_order = computed(() => view.value.launch.create_preferences?.platform_order || []);
-const experts = computed(() => {
-  const rank = (name) => { const index = experts_order.value.indexOf(name); return index < 0 ? Infinity : index; };
-  return [...platforms].sort((first, second) => rank(first) - rank(second));
-});
+const platforms = Object.keys(bridge.launch_clients);
+// Keep the saved order for quick creation. The picker displays its platforms in two separate rows.
+const experts = computed(() => ordered_roster_platforms(platforms, view.value.launch.create_preferences?.platform_order));
 /** Save a dragged official or preset order, keeping items not shown in their relative order. */
 function reorder_experts(order) {
   if (order[0]?.startsWith(PRESET_PREFIX)) {
@@ -48,7 +44,7 @@ function reorder_experts(order) {
     bridge.reorder_expert_presets?.(order.map((value) => value.slice(PROJECT_PRESET_PREFIX.length)));
     return;
   }
-  bridge.write_create_preferences({ platform_order: [...order, ...experts.value.filter((name) => !order.includes(name))] });
+  bridge.write_create_preferences({ platform_order: reorder_roster_platforms(experts.value, order) });
 }
 const field_id = (key) => `new-room-${key}`;
 const value = (key) => view.value.fields[field_id(key)] ?? "";
@@ -316,13 +312,6 @@ async function import_expert_files(input) {
     else { expert_import.value = null; bridge.notify("error", error.message); }
   }
 }
-// An AI on another computer joins like a manual member: its card here holds the invitation's choices, and the room
-// generates the invitation once it exists. The same chip and card as the invite dialog.
-const EXTERNAL_CHIP = "external:computer";
-// External expert cards, each `{ id, draft }`; the same AI may be invited more than once.
-const external_drafts = ref([]);
-let external_seq = 0;
-const panel_directories = computed(() => [view.value.launch.workspace?.cwd, ...(view.value.launch.workspace?.extra_directories || [])].filter(Boolean));
 // A platform not set up yet stays grey at the end of its row; its chip opens the setup instead of adding a member.
 const configuring = ref("");
 const unconfigured_chip = (name) => bridge.platform_configured(name) ? {} : { unconfigured: true, title: t("未配置，点击配置"), aria_label: t("配置 {value1}", { value1: bridge.default_name(bridge.platform_of(name)) }) };
@@ -335,14 +324,15 @@ function configure_platform(value) {
   configuring.value = bridge.platform_of(value.startsWith(PRESET_PREFIX) ? value.slice(PRESET_PREFIX.length) : value);
 }
 const library_items = computed(() => [...experts.value.map((name) => ({ value: name, name: bridge.default_name(name), ...bridge.identities[name], sortable: true,
-  disabled: !bridge.launch_clients[name], title: library_description(name), aria_label: t("添加 {name} 实例", { name }), ...unconfigured_chip(name) })),
+  primaryGroup: roster_platform_group(name), title: library_description(name), aria_label: t("添加 {name} 实例", { name }), ...unconfigured_chip(name) })),
   ...view.value && bridge.expert_presets().map((preset, index) => ({ value: PRESET_PREFIX + preset.name, name: preset.label || preset.name, ...bridge.identities[bridge.platform_of(preset.name)],
-    separated: index === 0, sortable: true, title: preset.description || t("专家预设"), aria_label: t("添加预设 {name}", { name: preset.label || preset.name }), removable: true, ...unconfigured_chip(preset.name) })),
+    separated: index === 0, sortable: true, title: preset.description || t("专家预设"), aria_label: t("添加预设 {name}", { name: preset.label || preset.name }), removable: true })),
   ...project_presets.value.map((preset) => ({
     value: PROJECT_PRESET_PREFIX + bridge.preset_key(preset),
     name: preset.label || preset.name,
     ...bridge.identities[bridge.platform_of(preset.name)],
     row: t("项目预设"),
+    projectPreset: true,
     tag: multi_project_roots.value && preset.project_name ? preset.project_name : preset.readonly ? t("只读") : "",
     title: [
       preset.project_name ? `${t("项目")}：${preset.project_name}` : "",
@@ -352,10 +342,7 @@ const library_items = computed(() => [...experts.value.map((name) => ({ value: n
     aria_label: t("添加项目预设 {name}", { name: preset.label || preset.name }),
     sortable: true,
     removable: !preset.readonly,
-    ...unconfigured_chip(preset.name),
-  })),
-  ...view.value.launch.available || view.value.launch.remote ? [{ value: EXTERNAL_CHIP, name: t("外部专家"), icon: "/icons/external-expert.svg", style: "external",
-    row: t("外部"), title: t("对方电脑上的 AI，只读本房间开放的内容"), aria_label: t("邀请外部专家") }] : []]);
+  }))]);
 
 /** Remove a global or project preset from the add row. */
 function remove_preset(value) {
@@ -378,7 +365,6 @@ function remove_preset(value) {
 
 /** Admit one library role, woken by the local service until its card says otherwise; a preset adds its own named instance. */
 function add_expert(name) {
-  if (name === EXTERNAL_CHIP) { external_drafts.value = [...external_drafts.value, { id: ++external_seq, draft: {} }]; return; }
   if (!selected_names.value.length) nextTick(apply_host_access);
   if (name.startsWith(PROJECT_PRESET_PREFIX)) {
     const key = name.slice(PROJECT_PRESET_PREFIX.length);
@@ -413,6 +399,27 @@ function apply_host_access() {
   bridge.write_launch(name, "project_access", level);
 }
 
+/** A preset moved to another platform: take the old card out and add one from the moved preset, keeping the host. */
+function replace_expert(name, preset_name) {
+  const hosted = host.value === name;
+  remove_expert(name);
+  add_expert(PRESET_PREFIX + preset_name);
+  const added = selected_names.value.find((item) => bridge.preset_origin(item) === preset_name);
+  if (hosted && added) write("host", added);
+}
+
+/** Change only this draft member, leaving its position and host role intact. */
+function change_expert_platform(name, platform) {
+  const replacement = bridge.switch_preset_platform(name, platform, selected_names.value);
+  if (!replacement) return;
+  const hosted = host.value === name;
+  added_order.value = added_order.value.map(item => item === name ? replacement : item);
+  bridge.write_expert(EXPERT_CONTAINER, replacement, selected.value[name]);
+  bridge.write_expert(EXPERT_CONTAINER, name, "");
+  if (hosted) write("host", replacement);
+  ensure_host();
+}
+
 /** Remove a role, repair the host and return keyboard focus to the library entry. */
 function remove_expert(name) {
   set_expert_mode(name, "");
@@ -428,10 +435,6 @@ function submit(options) {
   if (submit_disabled.value) return;
   limit_picker.value?.settle();
   goal_config.value?.settle();
-  // The room this submission creates generates the invitation when it opens (ChannelWorkspace).
-  // Reading needs a directory: without one picked here the invitation can only be for discussing.
-  const drafts = external_drafts.value.map((item) => item.draft).filter((draft) => draft.level);
-  invite_after_creation.value = drafts.length ? { drafts, known: (view.value.rooms || []).map((item) => item.id), at: Date.now() } : null;
   emit("submit", options?.auto_archive ? options : undefined);
 }
 
@@ -549,7 +552,6 @@ watch(() => [view.value.launch.workspace?.cwd || "", view.value.launch.workspace
 const summary = computed(() => {
   const names = Object.keys(selected.value);
   const parts = [chosen_workflow.value ? t("工作流「{name}」", { name: chosen_workflow.value.label }) : t("协作房间"), names.length ? t("{count} 位 AI", { count: names.length }) : t("暂无成员"), host.value ? t("{name} 主持", { name: bridge.member_label(host.value) }) : t("暂无主持人")];
-  if (external_drafts.value.length) parts.splice(2, 0, t("{count} 位外部专家待签到", { count: external_drafts.value.length }));
   if (discussing.value) {
     const rounds = value("limit-max_rounds"), minutes = value("limit-max_minutes");
     parts.push(t("开启讨论"), [rounds && Number(rounds) ? t("{count} 轮", { count: rounds }) : t("不限轮次"), minutes && Number(minutes) ? format_duration(Number(minutes)) : t("不限时长")].join(" / "));
@@ -599,7 +601,7 @@ const summary = computed(() => {
           </UPopover>
           <UButton v-if="chosen_workflow || workflow_reading" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('清除工作流')" :title="t('清除工作流：撤下它带入的成员，你自己加的保留')" @click="clear_workflow" />
         </div>
-        <RosterAdd ref="library" :label="t('添加 AI')" :primary-label="t('官方')" :items="library_items" @add="add_expert" @configure="configure_platform" @remove="remove_preset" @reorder="reorder_experts" />
+        <RosterAdd ref="library" :label="t('添加 AI')" :items="library_items" @add="add_expert" @configure="configure_platform" @remove="remove_preset" @reorder="reorder_experts" />
         <div class="create-expert-io">
           <UDropdownMenu :items="expert_items" :ui="{ content: 'channel-menu' }"><UButton :label="t('导入导出专家')" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
           <input :ref="expert_inputs.md" type="file" accept=".md,text/markdown" hidden @change="read_expert('md', $event)" />
@@ -612,12 +614,11 @@ const summary = computed(() => {
             <UButton :label="expert_import.kind === 'preset' ? t('取消') : t('保留本机的')" size="xs" color="neutral" variant="ghost" @click="expert_import = null" />
           </div>
         </div>
-        <div v-if="selected_names.length || external_drafts.length" class="create-experts" role="group" :aria-label="t('参与的 AI')">
+        <div v-if="selected_names.length" class="create-experts" role="group" :aria-label="t('参与的 AI')">
           <ExpertCard v-for="name in selected_names" :key="name" :name="name" :mode="selected[name]" :choices="access_choices(name)"
             :status="expert_status(name)" :host="host === name" :hostable="host_options.includes(name)" hosting
             :project-roots="project_roots" :cwd="view.launch.workspace?.cwd || ''"
-            @host="write('host', name)" @remove="remove_expert(name)" @mode="set_expert_mode(name, $event)" />
-          <ExternalExpertCard v-for="item in external_drafts" :key="`external-${item.id}`" v-model:draft="item.draft" :paths="panel_directories" @remove="external_drafts = external_drafts.filter((entry) => entry !== item)" />
+            @host="write('host', name)" @remove="remove_expert(name)" @mode="set_expert_mode(name, $event)" @replace="replace_expert(name, $event)" @platform="change_expert_platform(name, $event)" />
         </div>
         <p v-else class="create-experts-empty">{{ t("请至少添加一位成员。同一平台可添加多位，各自独立会话。") }}</p>
         <div v-if="selected_names.length" class="fine-print create-hint create-host-hint">
@@ -634,6 +635,7 @@ const summary = computed(() => {
           :specialist="view.create_model_specialist" :specialist-options="selected_names.map(name => ({ value: name, label: bridge.display_name(name) }))"
           @update:specialist="bridge.write_create_media({ model_specialist: $event })"
           @update:enabled="bridge.write_create_media({ model_generation: $event })" />
+        <DesignService v-if="view.launch.available || view.launch.remote" />
         <WebSearchSettings v-if="view.launch.available || view.launch.remote" />
       </section>
 

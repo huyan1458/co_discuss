@@ -125,7 +125,7 @@ Windows 可以从托盘打开面板。macOS 和 Linux 的命令行入口见下�
 
 新建隔离账号时，在软件清单里选择要启用的命令行软件，默认勾选本机已安装的项目。本机没有安装的项目不能选择；请先由管理员在本机安装，再回来选择。已有账号可在账号页修改同一份清单。
 
-程序副本由所有隔离账号共用，启用清单按账号保存；取消启用后，该账号的实例将该软件视为未安装。更新副本保留各账号的选择。已启用的软件即使从管理员本机卸载，只要公共副本仍在，就可以保留或取消；取消后再次启用，需要先在本机重新安装。复制失败不会启用软件，可以从失败步骤重试。支持 Claude Code、Codex CLI、Antigravity CLI、CodeBuddy Code（WorkBuddy）、Grok Build CLI、DeepSeek Harness。安装与登录是两件事；登录区只列该账号已启用的软件，没有面板登录方式的会显示配置提示，需要在账号自己的环境中配置密钥或配置文件。
+程序副本由所有隔离账号共用，启用清单按账号保存；取消启用后，该账号的实例将该软件视为未安装。更新副本保留各账号的选择。已启用的软件即使从管理员本机卸载，只要公共副本仍在，就可以保留或取消；取消后再次启用，需要先在本机重新安装。复制失败不会启用软件，可以从失败步骤重试。支持 Claude Code、Codex CLI、Antigravity CLI、CodeBuddy Code（WorkBuddy）、Grok Build CLI、DSH（DeepSeek Harness）。安装与登录是两件事；登录区只列该账号已启用的软件，没有面板登录方式的会显示配置提示，需要在账号自己的环境中配置密钥或配置文件。
 
 命令行用 `codiscuss admin account clis NAME` 查看，用 `codiscuss admin account clis NAME --set claude,codex_cli` 设置；传 `--set=` 可全部取消。`codiscuss admin runtime sync` 同步已有程序副本。
 

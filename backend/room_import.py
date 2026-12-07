@@ -158,6 +158,9 @@ def record_statements(tables, room_id, maps):
     statements += [("INSERT INTO message_dispatch_reasons (message_id,reason) VALUES (?,?)",
                     (messages[row["message_id"]], remap_text(row["reason"], messages)))
                    for row in tables.get("message_dispatch_reasons", []) if row["message_id"] in messages]
+    statements += [("INSERT INTO message_recipient_orders (message_id,names) VALUES (?,?)",
+                    (messages[row["message_id"]], row["names"]))
+                   for row in tables.get("message_recipient_orders", []) if row["message_id"] in messages]
     statements += [("INSERT INTO message_timings (message_id,elapsed_seconds) VALUES (?,?)", (messages[row["message_id"]], row["elapsed_seconds"]))
                    for row in tables.get("message_timings", [])]
     statements += [("""INSERT INTO attachments (id,room_id,message_id,position,file_name,content_type,size,sha256,actor,submission_id,created_at,cleared_at,storage)

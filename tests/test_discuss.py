@@ -68,6 +68,11 @@ class CliTests(unittest.TestCase):
                           "--submission-id", str(uuid.uuid4()))
         self.room = result["id"]
 
+    def test_default_room_includes_dsh_and_codebuddy(self):
+        """A room created with default CLI participants includes both registered platforms."""
+        room = self.cli("room", "view", self.room)
+        self.assertTrue({"DSH", "CodeBuddy"} <= room["experts"].keys())
+
     def create_discussion_room(self):
         """Create a free room with a runner host and member credentials, then open a real session."""
         names = ("Codex", "Claude", "Antigravity", "DeepSeek", "Qwen", "Grok")
@@ -419,7 +424,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(preview["body"]["request_ids"], [3])
         preview = self.cli(*args, "--execution", 4, "--to", "Codex", "--to", "Codex", "--submission-id", str(uuid.uuid4()), "--dry-run")
         self.assertEqual(preview["body"]["to"], ["Codex"])
-        for author, target in (("Claude-review", "Codex-2"), ("OpenAI", "Custom"), ("Custom-review", "OpenAI-2")):
+        for author, target in (("Claude-review", "Codex-2"), ("OpenAI", "Custom"), ("Custom-review", "OpenAI-2"),
+                               ("Anthropic-review", "Anthropic-2")):
             preview = self.cli("message", "post", room["id"], "--as", author, "--kind", "chat", "--body", "x", "--to", target,
                                "--execution", 4, "--submission-id", str(uuid.uuid4()), "--dry-run")
             self.assertEqual((preview["body"]["author"], preview["body"]["to"]), (author, [target]))

@@ -802,6 +802,7 @@
   "（本机未配置）": " (not configured locally)",
   "默认": "Default",
   "专家配置": "Agent settings",
+  "换软件后保留角色、提示词和技能，模型与强度恢复默认": "Switching the app keeps the role, prompt and skills; model and effort return to defaults",
   "每张卡片用哪个软件、模型、强度与项目权限；改完点工作流页的“保存”写入。": "Choose the app, model, effort and project access for each card. Click Save on the workflow page to apply changes.",
   "连接本机服务后才能读取模型列表与本机已配置的软件。": "Connect the local service to read model lists and apps configured on this computer.",
   "{value1}的专家配置": "Agent settings for {value1}",

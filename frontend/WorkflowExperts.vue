@@ -24,6 +24,8 @@ const open = defineModel("open", { type: Boolean, default: false });
 const focus = defineModel("focus", { type: String, default: "" });
 // A panel preset's 高级配置 (`{ name, label, scope?, project_id?, room_id?, cwd?, readonly? }`): its skills only; empty for the workflow's 专家配置.
 const props = defineProps({ preset: { type: Object, default: null } });
+// The card was moved to another platform's preset (`builtin_role` presets only): its new preset name.
+const emit = defineEmits(["replace"]);
 const { view, bridge } = inject("discussion");
 const { draft, subs, saved_id, saved_scope, saved_project_id, draft_readonly, writable_roots, dirty, scope, reload, save, busy } = use_workflow_library();
 function workflow_scope_params() {
@@ -206,6 +208,26 @@ function access_items(agent) {
 /** The software's preset prompt, sent when the card has none of its own. */
 const preset_prompt = (agent) => EXPERT_PROMPT_PRESETS[profile(agent).adapter] || "";
 
+// A built-in role's global preset (the senior designer) may move to another platform; it keeps its role and skills.
+const preset_platform = computed(() => props.preset?.builtin_role && props.preset.scope === "global" ? bridge.platform_of(props.preset.name) : "");
+const preset_platform_items = computed(() => preset_platform.value ? platform_items({ name: props.preset.name, card: props.preset.name.slice(preset_platform.value.length + 1) }) : []);
+const platform_saving = ref(false);
+/** Move the preset to another platform (model and strength reset there), then swap the card for the new preset. */
+async function change_preset_platform(name) {
+  if (!name || name === preset_platform.value || platform_saving.value) return;
+  const target = `${name}-${props.preset.builtin_role}`;
+  platform_saving.value = true;
+  try {
+    const { room_id, cwd } = props.preset;
+    // The card's room or directory keeps the project presets this answer also carries.
+    await bridge.save_presets({ action: "design-platform", source: props.preset.name, preset: { name: target },
+      ...(room_id ? { room_id } : {}), ...(cwd ? { cwd } : {}) }, { room_id: room_id || "" });
+    open.value = false;
+    emit("replace", target);
+  } catch (error) { bridge.notify("error", error.message); }
+  finally { platform_saving.value = false; }
+}
+
 /** Replace the card in its part, so the canvas and the unsaved-changes check see the change. */
 function update(part, card, patch) {
   part.agents = part.agents.map((agent) => agent.card === card ? { ...agent, ...patch } : agent);
@@ -243,7 +265,10 @@ watch([open, () => entries.value.map((entry) => entry.agent.name).join()], ([sho
     :content="{ onInteractOutside: (event) => event.preventDefault() }"
     :ui="{ content: 'glass-panel studio-modal workflow-experts-modal', body: 'dialog-body workflow-experts-body', footer: 'workflow-experts-footer' }">
     <template #body>
-      <!-- 高级配置 of a panel preset: only its skills; its software, model and prompt stay on the card's back. -->
+      <!-- 高级配置 of a panel preset: only its skills (and, for a built-in role, its software); its model and prompt stay on the card's back. -->
+      <label v-if="preset_platform" class="workflow-experts-field workflow-experts-preset-platform"><span>{{ t('软件') }}</span>
+        <USelect :model-value="preset_platform" :items="preset_platform_items" :loading="platform_saving" :disabled="platform_saving" :aria-label="t('软件')" class="w-full"
+          :title="t('换软件后保留角色、提示词和技能，模型与强度恢复默认')" @update:model-value="change_preset_platform" /></label>
       <ExpertSkills v-if="preset && preset_skill_source" :source="preset_skill_source" :blocked="preset.readonly ? t('只读项目目录中的专家技能不可修改') : ''" />
       <template v-else>
         <p v-if="!view.launch.available" class="workflow-experts-note">{{ t('连接本机服务后才能读取模型列表与本机已配置的软件。') }}</p>
@@ -389,6 +414,7 @@ watch([open, () => entries.value.map((entry) => entry.agent.name).join()], ([sho
 .workflow-experts-pane { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
 .workflow-experts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
 .workflow-experts-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.workflow-experts-preset-platform { max-width: 280px; margin-bottom: 12px; }
 .workflow-experts-field > span:first-child { font-size: 12px; color: var(--ui-text-muted); }
 .workflow-experts-prompt, .workflow-experts-skills { flex: 1; min-height: 0; }
 .workflow-experts-prompt > span:first-child { color: var(--ui-text-dimmed); }

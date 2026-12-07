@@ -6,6 +6,8 @@ Message a member or host, understand main and branch work and assignment labels,
 
 ### 1. Message and mention members
 
+When you mention several members in one message to work in parallel, their cards follow the order you first mention them, regardless of who starts or finishes first.
+
 - **Mention members.** Type `@` in the composer at the bottom of the page, choose one or more members, enter a task, and press `Enter` to send. Use `Shift+Enter` for a new line. The list follows the room's speaking order with the host selected by default; Chinese names can be found by pinyin or its initials, such as `@oub` for 欧包. Mentioned members work in parallel. You can also type `@` to find and quote files or folders in a project directory.
 - **Use a member’s local skills.** After selecting `@member`, type `/` to find skills installed in that member’s local AI app. Click a result or press `Enter` or `Tab` to insert it into the draft. Typing `/` on its own lists modes, workflows, and platform skills.
 - **Send without a mention.** The host routes messages without an `@` mention. If the room has only one member, the message goes directly to it. With smart scheduling enabled, a message clearly addressed to one member may go directly to that member.

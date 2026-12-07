@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { member_actions } from "../frontend/member-actions.js";
+import { member_actions, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { slash_insertion } from "../runner/slash_names.mjs";
@@ -883,37 +883,69 @@ test('all providers expose API without installed software and keys never enter d
   } });
   state.launch.api_providers = API_PROVIDERS;
   state.launch.available = true;
+  const bridge = f.context.window.discuss_view;
+  assert.deepEqual(Object.keys(bridge.launch_clients).filter(name => bridge.launch_clients[name].some(item => item.value === 'api')).sort(),
+    ['Anthropic', 'Custom', 'DeepSeek', 'OpenAI', 'Qwen']);
+  for (const name of ['Claude', 'Codex', 'CodeBuddy', 'Antigravity', 'Grok', 'DSH']) {
+    assert.ok(bridge.launch_clients[name].length > 0);
+    bridge.default_launch_entry(name);
+    assert.notEqual(state.launch.profiles[name]?.adapter, 'api');
+  }
+  assert.equal(bridge.default_name('Anthropic-review'), 'Anthropic API-review');
+  assert.equal(bridge.platform_identity('Anthropic').icon, '/icons/claude.svg');
+  assert.equal(bridge.default_name('DSH-review'), 'DSH-review');
+  assert.equal(bridge.launch_clients.DSH[0].label, 'DeepSeek Harness');
   for (const name of Object.keys(API_PROVIDERS)) {
     assert.ok(f.context.window.discuss_view.launch_clients[name].some(item => item.value === 'api'));
     f.context.write_launch_field(name, 'adapter', 'api');
     assert.equal(state.launch.profiles[name].base_url, API_PROVIDERS[name].base_url);
     assert.equal(state.launch.profiles[name].executable, undefined);
   }
-  f.context.write_launch_field('Grok', 'base_url', 'https://openrouter.ai/api/v1');
-  f.context.write_launch_field('Grok', 'api_protocol', 'chat');
-  f.context.write_launch_field('Grok', 'model', 'vendor/model.1');
-  await f.context.save_launch_api_key('Grok', 'temporary-test-secret');
+  f.context.write_launch_field('Custom', 'base_url', 'https://openrouter.ai/api/v1');
+  f.context.write_launch_field('Custom', 'api_protocol', 'chat');
+  f.context.write_launch_field('Custom', 'model', 'vendor/model.1');
+  await f.context.save_launch_api_key('Custom', 'temporary-test-secret');
   assert.ok(!JSON.stringify(state).includes('temporary-test-secret'));
   assert.ok(!JSON.stringify(f.context.launch_options()).includes('temporary-test-secret'));
   assert.ok(!JSON.stringify([...f.storage]).includes('temporary-test-secret'));
-  assert.equal(state.launch.profiles.Grok.api_key_ref, 'opaque-key-ref');
-  await f.context.load_launch_models('Grok');
+  assert.equal(state.launch.profiles.Custom.api_key_ref, 'opaque-key-ref');
+  await f.context.load_launch_models('Custom');
   assert.equal(calls.length, 1, 'API discovery is explicit, never automatic');
-  await f.context.load_launch_models('Grok', true);
-  assert.equal(f.context.launch_model_state('Grok').items[0].value, 'vendor/model.1');
-  assert.equal(f.context.launch_model_state('Grok').items[0].label, 'vendor/model.1');
-  f.context.write_launch_field('Grok', 'base_url', 'https://api.x.ai/v1');
-  assert.equal(state.launch.profiles.Grok.api_key_ref, undefined);
+  await f.context.load_launch_models('Custom', true);
+  assert.equal(f.context.launch_model_state('Custom').items[0].value, 'vendor/model.1');
+  assert.equal(f.context.launch_model_state('Custom').items[0].label, 'vendor/model.1');
+  f.context.write_launch_field('Custom', 'base_url', 'https://api.x.ai/v1');
+  assert.equal(state.launch.profiles.Custom.api_key_ref, undefined);
+});
+
+test('official roster uses the default group order and preserves the other row when reordering', () => {
+  const names = ['Custom', 'CodeBuddy', 'Qwen', 'DSH', 'DeepSeek', 'Antigravity', 'Grok', 'Codex', 'OpenAI', 'Anthropic', 'Claude'];
+  const defaults = ordered_roster_platforms(names);
+  assert.deepEqual(defaults.filter(name => roster_platform_group(name) === 'subscription'),
+    ['Claude', 'Codex', 'Antigravity', 'Grok', 'CodeBuddy', 'DSH']);
+  assert.deepEqual(defaults.filter(name => roster_platform_group(name) === 'api'),
+    ['Anthropic', 'OpenAI', 'DeepSeek', 'Qwen', 'Custom']);
+  const saved = ['DeepSeek', 'Codex', 'Claude', 'OpenAI'];
+  const current = ordered_roster_platforms(names, saved);
+  assert.deepEqual(current.slice(0, saved.length), saved);
+  const api = current.filter(name => roster_platform_group(name) === 'api');
+  const revised = reorder_roster_platforms(current, api.toReversed());
+  assert.deepEqual(revised.filter(name => roster_platform_group(name) === 'api'), api.toReversed());
+  for (const name of current.filter(name => roster_platform_group(name) === 'subscription')) {
+    assert.equal(revised.indexOf(name), current.indexOf(name));
+  }
 });
 
 test('API project access is chosen like a CLI, and switching software drops a level the new one may lack', async () => {
   const f = theme_fixture(), state = f.context.test_state, calls = [];
+  f.context.window.discuss_backup = { adapter_profile };
   Object.assign(f.context, { render_launch_settings() {}, render_launch_summaries() {}, refresh_room: async () => {},
     local_launch_request: async (route, payload) => { calls.push(payload); return { free: { members: [] } }; } });
   state.launch.workspace = { cwd: 'C:\\project', project_access: 'read' };
   state.launch.profiles.Codex = { adapter: 'codex_cli', project_access: 'full', cwd: 'C:\\project' };
   f.context.write_launch_field('Codex', 'adapter', 'api');
   assert.equal(f.context.launch_can_set_access('Codex'), true);
+  assert.equal(f.context.supported_access('deepseek_harness', 'read'), 'full', 'a software offering only 全放开 is invited at it');
   assert.equal(state.launch.profiles.Codex.project_access, undefined, 'a CLI-only level does not carry over to the API');
   assert.equal(state.launch.profiles.Codex.cwd, 'C:\\project');
   assert.equal(f.context.launch_access('Codex'), 'read');
@@ -2259,7 +2291,8 @@ function expert_card_fixture(initial_preset = null) {
     stop: () => calls.push(["stop"]) };
   const reads = [];
   const bridge = { launch_clients: { Codex: [{ value: "codex_cli", label: "Codex CLI" }, { value: "codex", label: "Codex App" }] },
-    launch_can_set_access: (name, launch) => ['codex_cli', 'claude', 'antigravity_cli', 'api'].includes(launch.profiles[name]?.adapter),
+    launch_can_set_access: (name, launch) => Boolean(adapter_profile(launch.profiles[name]?.adapter)?.access_levels),
+    supported_access: (adapter, level) => level,
     full_only_hint: () => '',
     launch_model_state: (name, launch, profile = launch.profiles[name]) => ({ supported: profile?.adapter === "codex_cli", efforts: ["low", "high"] }),
     load_launch_models: name => reads.push(name),
@@ -2340,7 +2373,8 @@ function create_form_fixture() {
       view.value.experts[id][`${name}-${number}`] = mode;
     } };
   const context = vm.createContext({ computed, ref, nextTick, defineProps: () => ({}), defineEmits: () => event => submissions.push(event),
-    invite_after_creation: ref(null),
+    ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
+    use_workflow_library: () => ({ all_list: ref(null) }),
     inject: () => ({ view, bridge, is_running: name => pending.value === name, act: () => {} }), onMounted: callback => callback(), onBeforeUnmount: () => {},
     window: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} }, document: { hidden: false },
     watch: (...args) => { const stop = watch(...args); cleanups.push(stop); return stop; } });
@@ -3484,6 +3518,33 @@ test('room collaboration settings apply only to the current room without changin
   assert.deepEqual(store.saved, { host_workflows: false, chain_rounds: 10, api_max_requests: 300, image_generation: false });
 });
 
+test('switching a preset card changes its platform defaults without rewriting the saved role', () => {
+  const { context } = theme_fixture(), state = context.test_state, bridge = context.window.discuss_view;
+  context.structuredClone = structuredClone;
+  const preset = { name: 'Claude-reviewer', label: 'Reviewer', model: 'old-model', effort: 'high', description: 'Review the draft',
+    system_prompt: 'Stay independent', scope: 'global' };
+  state.launch.available = true;
+  state.launch.presets = [preset];
+  state.launch.saved_profiles = {
+    Claude: { adapter: 'claude', executable: 'claude' },
+    Codex: { adapter: 'codex_cli', executable: 'codex', model: 'target-default', effort: 'low' },
+  };
+  state.launch.profiles = structuredClone(state.launch.saved_profiles);
+  bridge.apply_expert_preset(preset.name, preset);
+  assert.equal(bridge.switch_preset_platform('Claude', 'Codex', []), '', 'official cards cannot switch');
+  const name = bridge.switch_preset_platform(preset.name, 'Codex', ['Codex-2']);
+  assert.equal(name, 'Codex-3');
+  assert.equal(state.launch.profiles[name].adapter, 'codex_cli');
+  assert.equal(state.launch.profiles[name].model, 'target-default');
+  assert.equal(state.launch.profiles[name].effort, 'low');
+  assert.equal(state.launch.profiles[name].system_prompt, preset.system_prompt);
+  assert.equal(state.launch.profiles[name].preset_source, preset.name);
+  assert.equal(bridge.description_draft(name), preset.description);
+  assert.equal(bridge.member_label(name), preset.label);
+  assert.equal(bridge.preset_origin_info(name).name, preset.name);
+  assert.equal(state.launch.presets[0].model, 'old-model');
+});
+
 test('expert presets reorder across global and project scopes, prune deleted keys, and require confirmation before removal', async () => {
   const store = { saved: {} }, f = create_preferences_fixture(store), { context, state } = f;
   state.launch.presets = [
@@ -3781,6 +3842,55 @@ function execution_member(id, name = "Codex", status = "dispatched", extra = {})
   return { id, name, access: "runner", status: "active", adapter: "claude_code", pending: 0,
     execution: { id, status, stale: false, created_at: 1000, activity_at: 1000, ...extra } };
 }
+
+test("parallel mention cards keep receipt slots through partial queue, work and answers", () => {
+  const message = { id: 1, author: "用户", created_at: new Date(1000 * 1000).toISOString() };
+  const members = ["Gemini", "Codex", "DeepSeek"].map((name, index) => ({
+    id: index + 1, name, access: "runner", status: "active",
+  }));
+  const names = ["DeepSeek", "Codex", "Gemini"];
+  const f = free_card_fixture({ messages: [message], members });
+  const order = () => [...f.state.layout.value].slice(1).map(card => card.author);
+  f.view.recipient_previews = [{ message, ordered: true, members: [...members].reverse() }];
+  assert.deepEqual(order(), names);
+
+  const queued = (name, id, layout_slot) => ({
+    id, member_id: members.find(member => member.name === name).id, message_id: 1,
+    status: "pending", purpose: "ask", created_at: 1001, layout_after: 1, layout_slot,
+  });
+  const gemini = queued("Gemini", 10, 3), codex = queued("Codex", 11, 2), deepseek = queued("DeepSeek", 12, 1);
+  f.room.free.requests = [gemini];
+  assert.deepEqual(order(), names, "the first formal request does not move ahead of receipts");
+
+  f.view.recipient_previews = [];
+  f.room.free.queued_messages = { items: [{ message_id: 1, to: names.slice(0, 2), recipient_order: names }] };
+  assert.deepEqual(order(), names, "busy recipients keep their positions before their requests are released");
+
+  const start = (request, id, time) => {
+    const member = f.room.free.members.find(member => member.id === request.member_id);
+    member.execution = { id, status: "started", created_at: time, activity_at: time };
+    f.room.free.executions.push({ ...member.execution, member_id: member.id, member: member.name,
+      request_message_id: 1, layout_after: 1, layout_at: time, layout_slot: request.layout_slot });
+    f.room.free.requests = f.room.free.requests.filter(row => row.id !== request.id);
+  };
+  start(gemini, 21, 1001);
+  assert.deepEqual(order(), names);
+  f.room.free.queued_messages.items = [];
+  f.room.free.requests = [deepseek, codex];
+  start(codex, 22, 1001);
+  start(deepseek, 23, 1010);
+  assert.deepEqual(order(), names, "same-second and later starts do not reorder cards");
+
+  for (const name of ["Codex", "DeepSeek", "Gemini"]) {
+    const member = f.room.free.members.find(member => member.name === name);
+    const execution = f.room.free.executions.find(item => item.id === member.execution.id);
+    f.view.messages.push({ ...execution, id: f.view.messages.length + 1, author: name, execution_id: execution.id,
+      created_at: new Date(1020 * 1000).toISOString() });
+    member.execution = null;
+    execution.status = "completed";
+    assert.deepEqual(order(), names);
+  }
+});
 
 test("retry cards read full notes without a prior expansion and report errors on an explicit expansion", async () => {
   const f = free_card_fixture({ members: [execution_member(9, "Codex", "started", { notes: 2, last_note: "Latest" })] });
@@ -4894,6 +5004,8 @@ test("@ names a member by its on-screen nickname or its member name, longest fir
   assert.equal(named("@Antigravity 看看"), "Antigravity");
   assert.equal(named("@Claude评审 你来"), "Claude-1", "the longer nickname does not also name Claude");
   assert.equal(named("@Claude 和 @Claude评审"), "Claude,Claude-1");
+  assert.deepEqual([...f.context.mentioned_members("`@Claude评审` @Codex @Claude @Gemini @Claude评审 @Codex", names)],
+    ["Codex", "Claude", "Antigravity", "Claude-1"], "first prose mention wins independently of roster and handle length");
   assert.equal(named("`@Codex` 只是引用"), "");
   state.room = { labels: { Codex: "Gemini" } };
   assert.equal(named("@Gemini 你在吗"), "", "a nickname two members share names neither");
@@ -4910,7 +5022,9 @@ test("external members read the room view's external field, and only declined or
   assert.equal(external_tag(member, now), "外部 · 只读文件 · 剩 2 小时", "short enough for the rail at 1440 wide");
   assert.equal(external_tag(member, now, { full: true }), "外部 · 消息和项目 · 剩余 2 小时", "the full wording for its hover text");
   assert.equal(external_tag({ ...member, adapter: "api", external: { ...member.external, platform: "DeepSeek", model: "deepseek-flash" } }, now, { full: true }),
-    "外部 · DeepSeek · deepseek-flash · 消息和项目 · 剩余 2 小时", "hover names the vendor the other computer reports");
+    "外部 · DeepSeek API · deepseek-flash · 消息和项目 · 剩余 2 小时", "hover names the vendor the other computer reports");
+  assert.equal(external_tag({ ...member, adapter: "deepseek_harness", external: { ...member.external, platform: "DSH" } }, now, { full: true }),
+    "外部 · DSH · 消息和项目 · 剩余 2 小时");
   assert.equal(external_tag({ ...member, status: "removed" }, now), "外部 · 已结束");
   assert.equal(external_of({ id: 1, name: "Codex", access: "runner" }), null, "an ordinary member is not external");
   assert.equal(remaining_label(now - 1, now), "已到期");

@@ -132,15 +132,14 @@ export const NO_DESKTOP_VARIABLE = 'CODISCUSS_NO_DESKTOP';
 export const no_desktop = () => globalThis.process?.env?.[NO_DESKTOP_VARIABLE] === '1';
 /** API slot defaults; identity and wire protocol stay independent, and a custom slot starts without a provider. */
 export const API_PROVIDERS = {
-  Codex: { label: 'OpenAI', base_url: 'https://api.openai.com/v1', api_protocol: 'responses', models: ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'] },
-  Claude: { label: 'Anthropic', base_url: 'https://api.anthropic.com/v1', api_protocol: 'anthropic', models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'] },
-  Antigravity: { label: 'Google', base_url: 'https://generativelanguage.googleapis.com/v1beta', api_protocol: 'gemini', models: ['gemini-4-argon', 'gemini-3.8-flash'] },
-  DeepSeek: { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', api_protocol: 'chat', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+  Anthropic: { label: 'Anthropic API', base_url: 'https://api.anthropic.com/v1', api_protocol: 'anthropic', models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'] },
+  DeepSeek: { label: 'DeepSeek API', base_url: 'https://api.deepseek.com/v1', api_protocol: 'chat', models: ['deepseek-flash', 'deepseek-v4-pro'] },
   Qwen: { label: '阿里云百炼', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_protocol: 'chat', models: ['qwen3.8-flash', 'qwen3.7-plus', 'qwen3.8-max'] },
-  Grok: { label: 'xAI', base_url: 'https://api.x.ai/v1', api_protocol: 'responses', models: ['grok-4.7'] },
-  OpenAI: { label: 'OpenAI', base_url: 'https://api.openai.com/v1', api_protocol: 'responses', models: ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'] },
+  OpenAI: { label: 'OpenAI API', base_url: 'https://api.openai.com/v1', api_protocol: 'responses', models: ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'] },
   Custom: { label: '自定义 API', base_url: '', api_protocol: 'chat', models: [] },
 };
+/** Dedicated API slots replacing the former API entry on a local software card. */
+export const LEGACY_API_TARGETS = { Claude: 'Anthropic', Codex: 'OpenAI' };
 /**
  * Image models this computer's image service (image_service.mjs) offers for the Images API, newest first: 2.6 adds
  * complexity, SVG and GIF output; 2.5 and 2.6 take markup edits and the xhigh / max qualities (OpenAI docs, 2026-11-10).
@@ -280,7 +279,7 @@ export const ADAPTER_PROFILES = {
   deepseek_harness: {
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
-    platform: 'DeepSeek', label: 'DeepSeek Harness', kind: 'cli', location: 'executable', fields: [],
+    platform: 'DSH', platform_label: 'DSH', label: 'DeepSeek Harness', kind: 'cli', location: 'executable', fields: [],
     client: 'dsh', efforts: null, access_levels: ['full'], host_existing: false,
     access_hints: { full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批') },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
@@ -421,6 +420,9 @@ export function format_plan_label(account, plan) {
 export function platform_adapters(platform) {
   return ADAPTER_IDS.filter(id => ADAPTER_PROFILES[id].platform === platform || ADAPTER_PROFILES[id].platform === '');
 }
+
+/** Platforms with a dedicated API card or a local software adapter. */
+export const AI_PLATFORMS = [...new Set([...Object.keys(API_PROVIDERS), ...ADAPTER_IDS.map(id => ADAPTER_PROFILES[id].platform).filter(Boolean)])];
 
 /**
  * Whether a member's usual delivery takes images with its prompt: its software always does, or its model does by the

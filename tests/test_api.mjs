@@ -169,6 +169,8 @@ test('provider presets preserve model IDs, separate identity from protocol and b
   const f = await site_fixture(t);
   assert.equal(API_PROVIDERS.OpenAI.base_url, 'https://api.openai.com/v1');
   assert.equal(API_PROVIDERS.OpenAI.api_protocol, 'responses');
+  assert.equal(API_PROVIDERS.Anthropic.base_url, 'https://api.anthropic.com/v1');
+  assert.equal(API_PROVIDERS.Anthropic.api_protocol, 'anthropic');
   assert.equal(API_PROVIDERS.Custom.base_url, '');
   assert.equal(API_PROVIDERS.Custom.api_protocol, 'chat');
   assert.equal(api_base_url('https://openrouter.ai/api/v1/'), 'https://openrouter.ai/api/v1');
@@ -188,7 +190,7 @@ test('four protocols authenticate correctly and preserve tool result pairing and
   const f = await site_fixture(t);
   const mock = await model_fixture(t, call => call.path.endsWith('/models') ? { data: [{ id: 'vendor/model.1' }] } : tool_reply(call, 'read_room'));
   for (const api_protocol of ['responses', 'anthropic', 'gemini', 'chat']) {
-    const profile = { ...profiles(f.home, mock.base_url).Codex, api_protocol };
+    const profile = { ...profiles(f.home, mock.base_url).OpenAI, api_protocol };
     const context = { system: 'test', history: api_history(profile, 'user request'), tools: participant_tools({ role: 'expert' }) };
     const calls = await api_generate(profile, SECRET, context);
     assert.equal(calls[0].name, 'read_room');
@@ -387,10 +389,10 @@ test('pause aborts an in-flight API request and prevents a late tool response fr
   let release;
   const mock = await model_fixture(t, async call => {
     await new Promise(resolve => { release = resolve; });
-    return tool_reply(call, 'arrange_turns', { turns: [{ expert: 'Grok', question: '不应写入' }] });
+    return tool_reply(call, 'arrange_turns', { turns: [{ expert: 'Anthropic', question: '不应写入' }] });
   });
   const f = await site_fixture(t), participants = profiles(f.home, mock.base_url);
-  const r = await start_free_session(t, { fixture: f, participants: { Grok: participants.Grok }, host: 'Grok', title: '暂停 API' });
+  const r = await start_free_session(t, { fixture: f, participants: { Anthropic: participants.Anthropic }, host: 'Anthropic', title: '暂停 API' });
   await until(() => Boolean(release), () => r.runner.tick());
   const discussion = await api(r.config, '/discussion');
   await api(r.config, '/discussion', { action: 'pause', revision: discussion.revision });
@@ -404,7 +406,7 @@ test('pause aborts an in-flight API request and prevents a late tool response fr
 test('provider errors fail the session request after bounded retries without leaking an upstream key', async t => {
   const mock = await model_fixture(t, () => { throw new Error(`upstream echoed ${SECRET}`); });
   const f = await site_fixture(t), participants = profiles(f.home, mock.base_url);
-  const r = await start_free_session(t, { fixture: f, participants: { Grok: participants.Grok }, host: 'Grok', title: 'API 错误' });
+  const r = await start_free_session(t, { fixture: f, participants: { OpenAI: participants.OpenAI }, host: 'OpenAI', title: 'API 错误' });
   await until(async () => mock.calls.length > 0, () => r.runner.tick());
   // Pi waits 2, 4 and 8 seconds between its retries.
   await until(async () => (await api(r.config, '/inbox')).executions.length === 0, () => r.runner.tick(), 40000);

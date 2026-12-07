@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, createPublicKey, publicEncrypt, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,11 +9,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-import { host_control, launch_discussion, room_models, room_settings, save_launch_settings } from '../runner/discussion_launch.mjs';
-import { load_config } from '../runner/discussion_runner.mjs';
+import { draw_design, expert_presets, host_control, launch_discussion, presets_command, room_models, room_settings, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { api, load_config } from '../runner/discussion_runner.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { with_child_environment } from '../runner/adapters/index.mjs';
+import { allowed_command } from '../runner/adapters/claude_lockdown_hook.mjs';
 import { model_environment } from '../runner/model_service.mjs';
+import { design_check, design_environment } from '../runner/design_service.mjs';
+import { LEGACY_SENIOR_DESIGNER, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from '../runner/expert_prompts.mjs';
+import { change_project_expert } from '../runner/experts.mjs';
+import { free_task_files } from '../runner/free_runner.mjs';
 import { save_image_settings } from '../runner/image_service.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { open_relay_request, relayed_command, run_launch_command } from '../runner/remote_launch.mjs';
@@ -572,6 +577,158 @@ test('launch rejects member credentials when assigning a model specialist', asyn
     if (previous === undefined) delete process.env.DISCUSS_ACCESS_FILE;
     else process.env.DISCUSS_ACCESS_FILE = previous;
   }
+});
+
+test('Juice settings and checks do not expose the key or provider bodies', async t => {
+  const f = await media_room(t);
+  const [settings, check] = ['/api/local/design-settings', '/api/local/design-check'];
+  const initial = await json(f.site, settings, {}, LOCAL);
+  assert.equal(initial.status, 200, JSON.stringify(initial.body));
+  assert.equal(initial.body.configured, false);
+  assert.equal((await json(f.site, check, {}, LOCAL)).body.ok, false);
+  for (const path of [settings, check]) {
+    assert.equal((await json(f.site, path, {}, { ...LOCAL, 'X-Acting-Member-Token': f.config.members.Codex.token })).status, 403);
+  }
+  const api_key = randomUUID();
+  const key = createPublicKey({ key: initial.body.public_key, format: 'jwk' });
+  const input = { sealed_key: publicEncrypt({ key, oaepHash: 'sha256' }, Buffer.from(api_key)).toString('base64') };
+  const relay = relayed_command(f.site, 'design-settings', input);
+  assert.equal(relayed_command(f.site, 'design-check', {}).command, 'design-check');
+  const saved = await json(f.site, settings, relay.input, LOCAL);
+  assert.deepEqual(saved.body, { ...initial.body, configured: true });
+  const received = await design_check(f.home, async (url, options) => {
+    assert.equal(url, 'https://api.tryjuice.ai/v1/me');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Bearer ' + api_key);
+    assert.ok(options.headers['User-Agent']);
+    return new Response(api_key);
+  });
+  assert.deepEqual(received, { ok: true });
+  const rejected = await design_check(f.home, async () => new Response(api_key, { status: 401 }));
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /401/);
+  assert.ok(!JSON.stringify(rejected).includes(api_key));
+  assert.equal((await json(f.site, settings, { clear: true }, LOCAL)).body.configured, false);
+});
+
+test('Juice key reaches only the preset seat in a room task, not an unrelated or replaced seat', async t => {
+  const f = await media_room(t);
+  const { name, system_prompt } = SENIOR_DESIGNER_PRESET;
+  save_launch_settings(f.home, { participants: { Codex: { adapter: 'codex_cli', executable: process.execPath },
+    Claude: { adapter: 'claude', executable: process.execPath } } });
+  const preset = expert_presets(f.home).presets.find(item => item.builtin_role === SENIOR_DESIGNER_ROLE);
+  assert.deepEqual([preset.name, preset.model], ['Claude-senior_designer', 'claude-opus-5-5']);
+  const designer_origin = { preset_scope: 'global', preset_origin: SENIOR_DESIGNER_ROLE };
+  const invite = async (seat, profile) => {
+    const response = await json(f.site, '/api/local/room-member', { ...f.proof, action: 'add', name: seat,
+      participants: { [seat]: { executable: process.execPath, ...profile } } }, LOCAL);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.free.members.find(item => item.name === seat);
+  };
+  const member = await invite(name, { adapter: 'claude', ...designer_origin, system_prompt: 'Customized designer prompt' });
+  const ordinary = await invite('Codex-senior_designer', { adapter: 'codex_cli', preset_scope: 'global', system_prompt });
+  const config = () => load_config(f.config_path);
+  const execution = { id: 1, requests: [{ id: 1, message_id: 1, purpose: 'ask' }] };
+  const unconfigured = free_task_files(config(), member, execution, {});
+  assert.match(readFileSync(unconfigured.task_path, 'utf8'), /juice-design/);
+  assert.match(JSON.parse(readFileSync(unconfigured.task_path, 'utf8')).instructions, /本机未配置 Juice|Juice is not configured/);
+  const api_key = randomUUID();
+  const file = join(f.home, 'private-design-input.json');
+  writeFileSync(file, JSON.stringify({ api_key }), { mode: 0o600 });
+  const response = await admin_cli(['media', 'design-settings', '--data', f.home, '--file', file],
+    { client: async () => async () => ({}), print: () => {} });
+  assert.equal(response.configured, true);
+  assert.ok(!JSON.stringify(response).includes(api_key));
+  const digest = seat => with_child_environment(execFileSync, () => design_environment(config(), seat))(
+    process.execPath, ['-e', "process.stdout.write(require('node:crypto').createHash('sha256').update(process.env.JUICE_API_KEY || '').digest('hex'))"],
+    { encoding: 'utf8', env: { ...process.env, JUICE_API_KEY: 'ambient-fixture' } });
+  const expected = value => createHash('sha256').update(value).digest('hex');
+  assert.equal(digest({ ...member, label: 'Renamed' }), expected(api_key));
+  assert.equal(digest(ordinary), expected(''));
+  assert.equal(digest({ ...member, id: member.id + 1 }), expected(''));
+  assert.equal(digest(null), expected(''));
+  const next = { name: 'Codex-senior_designer', model: 'different-model' };
+  const switched = presets_command(f.home, { action: 'design-platform', source: name, preset: next }).presets;
+  assert.equal(switched.some(item => item.name === name), false);
+  assert.deepEqual(switched.filter(item => item.builtin_role === SENIOR_DESIGNER_ROLE).map(item => [item.name, item.model]),
+    [[next.name, next.model]]);
+  const switched_seat = await invite('Codex-senior_designer2', { adapter: 'codex_cli', ...designer_origin,
+    model: next.model, system_prompt: 'Another edited prompt' });
+  assert.equal(digest(switched_seat), expected(api_key));
+  assert.equal(digest(member), expected(api_key));
+  const task = free_task_files(config(), member, execution, {});
+  assert.equal(task.juice_process, true);
+  assert.ok(!readFileSync(task.task_path, 'utf8').includes(api_key));
+});
+
+test('Juice migrates the installed Codex preset without discarding its custom prompt or label', async t => {
+  const f = await media_room(t);
+  writeFileSync(join(f.home, 'experts-migrated-v1'), '1\n');
+  writeFileSync(join(f.home, 'expert-senior-designer-installed'), '1\n');
+  change_project_expert(f.home, null, { action: 'save',
+    preset: { name: LEGACY_SENIOR_DESIGNER, label: 'Customized', system_prompt: 'Keep this prompt' } });
+  const presets = expert_presets(f.home).presets;
+  assert.equal(presets.some(item => item.name === LEGACY_SENIOR_DESIGNER), false);
+  const designer = presets.find(item => item.builtin_role === SENIOR_DESIGNER_ROLE);
+  assert.deepEqual([designer.name, designer.model, designer.label, designer.system_prompt],
+    ['Claude-senior_designer', 'claude-opus-5-5', 'Customized', 'Keep this prompt']);
+});
+
+test('Juice launch design refuses other seats and writes only inside the writable task project', async t => {
+  const cwd = mkdtempSync(join(ROOT, '.test-tmp', 'juice-project-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const f = await media_room(t, { cwd });
+  const name = expert_presets(f.home).presets.find(item => item.builtin_role === SENIOR_DESIGNER_ROLE).name;
+  const result = await json(f.site, '/api/local/room-member', {
+    ...f.proof, action: 'add', name, cwd,
+    participants: { [name]: { executable: process.execPath, adapter: 'claude', project_access: 'write',
+      preset_scope: 'global', preset_origin: SENIOR_DESIGNER_ROLE } },
+  }, LOCAL);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const config = load_config(f.config_path);
+  const member = result.body.free.members.find(item => item.name === name);
+  const ordinary = result.body.free.members.find(item => item.name === 'Codex');
+  const unrelated_task = free_task_files(config, ordinary, { id: 91, requests: [] }, {});
+  const previous = process.env.JUICE_API_KEY;
+  process.env.JUICE_API_KEY = 'fixture-juice-key';
+  t.after(() => previous === undefined ? delete process.env.JUICE_API_KEY : process.env.JUICE_API_KEY = previous);
+  const file = join(cwd, 'request.json');
+  const cmd = access_file => draw_design(f.home, { file, access_file });
+  await assert.rejects(cmd(unrelated_task.access_path), /本席位不能使用 Juice|This seat cannot use Juice/);
+  assert.equal(allowed_command('codiscuss launch design --file request.json', unrelated_task.extra_commands), false);
+  await api(config, '/messages', { author: '用户', text: 'Design this page', to: [name], submission_id: randomUUID() });
+  const execution = await api(config, '/executions', { member_id: member.id, client_id: randomUUID() });
+  const read_only = { ...config, participants: { ...config.participants, [name]: { ...config.participants[name], project_access: 'read' } } };
+  const readonly_task = free_task_files(read_only, member, execution, {});
+  await assert.rejects(cmd(readonly_task.access_path), /当前项目只读|project is read-only/);
+  const task = free_task_files(config, member, execution, {});
+  assert.equal(allowed_command('codiscuss launch design --file request.json', task.extra_commands), true);
+  const real_fetch = globalThis.fetch, requests = [], image = 'https://cdn.example.test/asset.png';
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith(f.site)) return real_fetch(url, options);
+    requests.push({ url: String(url), options });
+    if (String(url) === image) {
+      assert.equal(options.headers.Authorization, undefined);
+      return new Response('image bytes');
+    }
+    assert.equal(new URL(url).origin, 'https://api.tryjuice.ai');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-juice-key');
+    if (options.method === 'POST') return Response.json({ id: 'gen_fixture' });
+    return Response.json({ status: 'completed', artifacts: {
+      html: `<img src="${image}">`, assets: [{ url: image, content_type: 'image/png' }],
+    } });
+  };
+  t.after(() => { globalThis.fetch = real_fetch; });
+  writeFileSync(file, JSON.stringify({ prompt: 'Example', out: '../outside' }));
+  await assert.rejects(cmd(task.access_path), /outside the project/);
+  assert.equal(requests.length, 0);
+  writeFileSync(file, JSON.stringify({ prompt: 'Example', out: 'designs' }));
+  assert.equal((await cmd(task.access_path)).ok, true);
+  assert.equal((await cmd(task.access_path)).ok, true);
+  const submits = requests.filter(item => item.options.method === 'POST');
+  assert.equal(submits.length, 2);
+  assert.equal(submits[0].options.headers['Idempotency-Key'], submits[1].options.headers['Idempotency-Key']);
+  assert.equal(readFileSync(join(cwd, 'designs/gen_fixture/index.html'), 'utf8'), '<img src="assets/0.png">');
 });
 
 test('Tripo settings keep keys private across local and paired updates and modeling child launches', async t => {

@@ -12,7 +12,7 @@ import subprocess
 import sys
 from threading import BoundedSemaphore
 
-from .free_room import LAYOUT_AFTER_SQL, member_display_names
+from .free_room import EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, member_display_names
 from .texts import Text
 
 
@@ -41,7 +41,8 @@ WITH executions AS MATERIALIZED (
             OR r.id IN (SELECT request_id FROM retried_requests WHERE execution_id=e.id)) AS request_message_id,
         (SELECT MAX(answer_id) FROM member_requests r WHERE r.execution_id=e.id) AS answer_id,
         (SELECT MAX({LAYOUT_AFTER_SQL}) FROM member_requests r WHERE r.execution_id=e.id
-            OR r.id IN (SELECT request_id FROM retried_requests WHERE execution_id=e.id)) AS layout_after
+            OR r.id IN (SELECT request_id FROM retried_requests WHERE execution_id=e.id)) AS layout_after,
+        {EXECUTION_LAYOUT_SLOT_SQL} AS layout_slot
     FROM (SELECT DISTINCT execution_id FROM hits) h JOIN member_executions e ON e.id=h.execution_id
     JOIN room_members m ON m.id=e.member_id
 )
@@ -104,7 +105,8 @@ def snippet_ranges(text, spans):
 def message_rows(connection, room, cutoff, message_query):
     """Get layout metadata for allowed rows and body text only when it matches."""
     return {row["id"]: row for row in connection.execute(f"""
-        SELECT id,author,created_at,execution_id,request_message_id,layout_after,layout_at,interjection_parent_id,withdrawn,
+        SELECT id,author,created_at,CAST(strftime('%s',created_at) AS INTEGER) AS epoch,
+            execution_id,request_message_id,layout_after,layout_at,layout_slot,interjection_parent_id,withdrawn,
             CASE WHEN withdrawn='' AND text REGEXP 1 THEN text END AS hit,
             (SELECT s.sender_name FROM external_message_sources s WHERE s.message_id=transcript.id) AS sender_name
         FROM ({message_query}) transcript WHERE room_id=? AND (? IS NULL OR id<=?)
@@ -121,6 +123,14 @@ def previous_root(roots, after):
     return roots[index - 1] if index else 0
 
 
+def card_position(messages, after, slot, at, identity):
+    """Use the transcript order for both answer text and execution hits."""
+    anchor = messages.get(after)
+    if slot is not None and anchor and anchor["epoch"] is not None:
+        return (anchor["epoch"], 0, after, slot, *identity)
+    return (at or 0, 1, 0, 0, *identity)
+
+
 def timeline_positions(messages):
     """Map visible transcript messages to their display order and top-level anchor."""
     withdrawn = {key for key, row in messages.items() if row["withdrawn"]}
@@ -131,11 +141,12 @@ def timeline_positions(messages):
     for key, row in messages.items():
         if key in root_ids:
             parent = row["interjection_parent_id"]
-            positions[key] = ((parent if parent in root_ids else key, int(parent in root_ids), 0, 0, key), key)
+            positions[key] = ((parent if parent in root_ids else key, int(parent in root_ids), 0, 0, 0, 0, 0, key), key)
         else:
             anchor = previous_root(roots, row["layout_after"])
             target = anchor if anchor and anchor not in withdrawn else key
-            positions[key] = ((anchor, 2, row["layout_at"] or 0, row["execution_id"] or 0, key), target)
+            order = card_position(messages, row["layout_after"], row["layout_slot"], row["layout_at"], (row["execution_id"] or 0, key))
+            positions[key] = ((anchor, 2, *order), target)
     return roots, positions
 
 
@@ -184,7 +195,7 @@ def execution_hits(connection, scope, layout):
                  "created_at": row["hit_at"] or messages[key]["created_at"]}
         if row["seq"] is not None:
             field["note_seq"] = row["seq"]
-        order = (anchor, 2, row["created_at"], row["id"], 0)
+        order = (anchor, 2, *card_position(messages, row["layout_after"], row["layout_slot"], row["created_at"], (row["id"], 0)))
         if answer and not answer["withdrawn"] and row["seq"] is not None:
             order, field["anchor_message_id"] = positions[answer["id"]]
             field["message_id"] = answer["id"]

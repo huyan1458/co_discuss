@@ -6,10 +6,8 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 
 const props = defineProps({
   label: { type: String, required: true },
-  // Each item: { value, name, icon, lucide, initials, style, title, aria_label, disabled, unconfigured, selected, separated, removable, sortable, row, tag }; unconfigured greys the chip, puts it last in its row and makes a click emit configure instead of add; separated starts a second row (the presets); row puts the item on its own row under that label, after the others; selected marks the chip filling a single slot; removable lets that row's 管理 mode show a delete button that asks confirmation before emitting remove.
+  // primaryGroup puts official platforms in a subscription or API row; row adds a named secondary row.
   items: { type: Array, required: true },
-  // The first row's label; the member library calls its platforms 官方 (user 2026-11-29, #16674).
-  primaryLabel: { type: String, default: "" },
 });
 // sortable items can be dragged within their row while it is in 管理 mode; reorder emits the row's values in the new order.
 const emit = defineEmits(["add", "remove", "configure", "reorder"]);
@@ -30,13 +28,17 @@ function confirm_remove() {
 const drag = ref(null);
 /** Platforms and presets each get a labelled row, so wrapped chips line up under the first chip instead of the label. */
 const groups = computed(() => {
-  const listed = props.items.filter((item) => !item.row);
+  const listed = props.items.filter((item) => !item.row && !item.primaryGroup);
   const split = listed.findIndex((item) => item.separated);
-  const first = props.primaryLabel || t("添加");
-  const rows = split < 0 ? [{ label: first, primary: Boolean(props.primaryLabel), items: listed }] : [{ label: first, primary: Boolean(props.primaryLabel), items: listed.slice(0, split) }, { label: t("预设"), items: listed.slice(split) }];
+  const rows = [
+    { label: t("订阅"), primary: true, items: props.items.filter(item => item.primaryGroup === "subscription") },
+    { label: "API", primary: true, items: props.items.filter(item => item.primaryGroup === "api") },
+    { label: t("添加"), items: split < 0 ? listed : listed.slice(0, split) },
+    { label: t("预设"), items: split < 0 ? [] : listed.slice(split) },
+  ];
   for (const item of props.items.filter((entry) => entry.row)) {
     const group = rows.find((existing) => existing.label === item.row);
-    if (group) group.items.push(item); else rows.push({ label: item.row, items: [item] });
+    if (group) group.items.push(item); else rows.push({ label: item.row, projectPreset: item.projectPreset, items: [item] });
   }
   return rows.filter((group) => group.items.length)
     .map((group) => {
@@ -92,10 +94,12 @@ defineExpose({ focus_first });
 
 <template>
   <div ref="row" class="roster-add" role="group" :aria-label="label">
+    <span v-if="groups.some(group => group.primary)" class="roster-add-label roster-add-heading">{{ t("官方") }}</span>
     <template v-for="group in groups" :key="group.label">
-      <span class="roster-add-label">{{ group.label }}</span>
+      <span v-if="group.projectPreset && !groups.some(row => row.label === t('预设'))" class="roster-add-label roster-add-heading">{{ t("预设") }}</span>
+      <span class="roster-add-label" :class="{ 'roster-add-subgroup': group.primary || group.projectPreset }">{{ group.label }}</span>
       <div class="roster-add-chips">
-        <span v-for="item in group.items" :key="item.value" class="roster-add-chip" :data-sort-row="group.label" :data-sort-value="item.value" :class="{ 'is-selected': item.selected, 'is-disabled': (item.disabled || item.unconfigured) && !sorting(group, item), 'is-removable': managing_row === group.label && item.removable, 'is-sortable': sorting(group, item), 'is-lifted': drag?.value === item.value }"
+        <span v-for="item in group.items" :key="item.value" class="roster-add-chip" :data-sort-row="group.label" :data-sort-value="item.value" :class="{ 'is-selected': item.selected, 'is-disabled': (item.disabled || item.unconfigured) && !sorting(group, item), 'is-unconfigured': group.primary && item.unconfigured, 'is-removable': managing_row === group.label && item.removable, 'is-sortable': sorting(group, item), 'is-lifted': drag?.value === item.value }"
           @pointerdown="press(group, item, $event)" @pointermove="move" @pointerup="release" @pointercancel="release">
           <!-- While sorting, a chip only moves: a press must not also add the member. -->
           <button type="button" class="roster-add-main" :disabled="item.disabled && !sorting(group, item)" :title="sorting(group, item) ? (group.primary ? t('拖动调整顺序；快速创建时选排在最前且可唤醒的作为主持人') : t('拖动调整顺序')) : item.title" :aria-label="item.aria_label" :aria-pressed="item.selected === undefined ? undefined : item.selected"
@@ -116,10 +120,13 @@ defineExpose({ focus_first });
 /* Labels share one narrow column; each row's chips wrap inside the second column. */
 .roster-add { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px 10px; }
 .roster-add-label { color: var(--ui-text-toned); font-size: 12px; line-height: 30px; white-space: nowrap; }
+.roster-add-heading { grid-column: 1 / -1; line-height: 18px; font-weight: 600; }
+.roster-add-subgroup { padding-inline-start: 8px; font-size: 11px; }
 .roster-add-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .roster-add-chip { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; height: 30px; border: 1px solid var(--ui-border-muted); border-radius: 999px; color: var(--ui-text-toned); }
 .roster-add-chip:hover:not(.is-disabled) { border-color: var(--ui-border-accented); background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 .roster-add-chip.is-disabled { opacity: .45; }
+.roster-add-chip.is-unconfigured { filter: grayscale(1); }
 .roster-add-chip.is-selected { border-color: var(--channel-accent); color: var(--ui-text-highlighted); }
 .roster-add-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 9px 0 4px; border-radius: inherit; font-size: 12px; }
 .roster-add-chip:is(.is-removable, .is-sortable) .roster-add-mark { visibility: hidden; }
@@ -146,6 +153,7 @@ defineExpose({ focus_first });
 /* Touch screens: chips, delete buttons and 管理 get finger-sized targets. */
 @media (pointer: coarse) {
   .roster-add-label { line-height: 36px; }
+  .roster-add-heading { line-height: 18px; }
   .roster-add-chip, .roster-add-manage { height: 36px; }
   .roster-add-remove { height: 32px; }
 }

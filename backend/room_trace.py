@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 
-from .free_room import LAYOUT_AFTER_SQL, member_events, require_member, require_owner_or_host
+from .free_room import EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, member_events, require_member, require_owner_or_host
 
 
 TRACE_PAGE = 50
@@ -138,7 +138,7 @@ def trace_executions(connection, room_id, reader, execution_ids, messages):
         row = connection.execute(f"""SELECT e.id AS execution_id,e.member_id,e.status,e.created_at,
             (SELECT MAX({LAYOUT_AFTER_SQL}) FROM member_requests r WHERE r.execution_id=e.id
                 OR r.id IN (SELECT request_id FROM retried_requests WHERE execution_id=e.id)) AS layout_after,
-            e.created_at AS layout_at,
+            e.created_at AS layout_at,{EXECUTION_LAYOUT_SLOT_SQL} AS layout_slot,
             t.attempt,t.retry_at,t.stopped,f.failure_class
             FROM member_executions e LEFT JOIN execution_retries t ON t.execution_id=e.id
             LEFT JOIN execution_failures f ON f.execution_id=e.id
@@ -149,6 +149,7 @@ def trace_executions(connection, room_id, reader, execution_ids, messages):
             data["layout_at"] = row["layout_at"] or row["created_at"]
             if row["layout_after"] not in messages:
                 data["layout_after"] = None
+                data["layout_slot"] = None
             yield current_record("execution", data)
 
 
@@ -212,6 +213,7 @@ def message_trace(connection, room_id, token, anchor, options):
         for field in ("layout_after", "interjection_parent_id"):
             message[field] = anchor[field] if anchor[field] in messages else None
         message["layout_at"] = anchor["layout_at"]
+        message["layout_slot"] = anchor["layout_slot"] if message["layout_after"] is not None else None
     offset = (page - 1) * TRACE_PAGE
     return {"message": message, "read_until": cutoff, "page": page,
             "records": records[offset:offset + TRACE_PAGE],

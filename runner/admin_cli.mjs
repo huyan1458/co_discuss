@@ -453,7 +453,7 @@ function site_version_summary(row) {
   const comparisons = { unreadable: t('无法读取'), site_older: t('站点较旧'), computer_older: t('电脑较旧'), equal: t('一致') };
   return { ...row, site_version: row.site_version || comparisons.unreadable, comparison: comparisons[row.comparison],
     ...(row.comparison === 'site_older' ? {
-      hint: t('请按部署文档 Docker 部分的“更新”一节更新站点：https://github.com/huyan1458/ai_co_discuss/blob/main/docs/deployment.md#docker'),
+      hint: t('请按部署文档 Docker 部分的“更新”一节更新站点：https://github.com/huyan1458/co_discuss/blob/main/docs/deployment.md#docker'),
     } : {}) };
 }
 
@@ -567,18 +567,22 @@ function cloud_share_command(call, path, action, days) {
   throw new Error(HELP);
 }
 
-const MEDIA_ADMIN_ACTIONS = new Set(['image-settings', 'image-check', 'image-generate', 'model-settings', 'video-settings', 'video-check', 'video-generate', 'media-job']);
+const MEDIA_ADMIN_ACTIONS = new Set(['image-settings', 'image-check', 'image-generate', 'model-settings', 'video-settings', 'video-check', 'video-generate', 'design-settings', 'design-check', 'media-job']);
 
 /** Use the authenticated admin panel session before calling the same local media service as the website. */
 async function admin_media(call, data, [action], file) {
   if (!MEDIA_ADMIN_ACTIONS.has(action) || ((action.endsWith('-generate') || action === 'media-job') && !file) || (action.endsWith('-check') && file))
-    throw new Error(t('用法：codiscuss admin media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|media-job> [--file FILE]'));
+    throw new Error(t('用法：codiscuss admin media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]'));
   await call('state');
   const { media_command } = await import('./discussion_launch.mjs');
   let input = file ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : null;
   if (action === 'model-settings' && input && !process.env.DISCUSS_ACCESS_FILE) {
     const { seal_admin_model_settings } = await import('./model_service.mjs');
     input = seal_admin_model_settings(data, input);
+  }
+  if (action === 'design-settings' && input && !process.env.DISCUSS_ACCESS_FILE) {
+    const { seal_admin_design_settings } = await import('./design_service.mjs');
+    if (typeof input === 'object' && !Array.isArray(input)) input = seal_admin_design_settings(data, input);
   }
   return media_command(data, action, input);
 }
@@ -599,7 +603,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   } });
   const [command, ...rest] = positionals;
   if (!command || values.help || command === 'help') return print(HELP +
-    t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|media-job> [--file FILE]  管理本机媒体服务\n'));
+    t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n'));
   if (command === 'shell') {
     need(rest[0], t('账号'));
     if (rest.length !== 1) throw new Error(HELP);

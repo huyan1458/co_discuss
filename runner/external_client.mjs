@@ -17,6 +17,7 @@ import { gunzipSync } from 'node:zlib';
 import { adapter_capabilities, adapter_profile, API_PROVIDERS, lockdown_support } from './adapters/profiles.mjs';
 import { correctable_refusals, external_task_text, MAX_REFUSAL_RETRIES, refusal_retry_prompt, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { t } from './i18n.mjs';
 import { model_catalog_reader } from './model_catalog.mjs';
 import { mirror_pin, mirror_proposal, mirror_pull, mirror_rm, mirror_status } from './patch_mirror.mjs';
@@ -436,7 +437,7 @@ function check_ai(home, input) {
 
 /** The saved model API this AI runs on, as `[participant name, settings]`; empty when this computer has none. */
 function saved_api(home, ai) {
-  const settings = read_json(join(home, 'launch-settings.json'), { participants: {} });
+  const settings = launch_settings(home);
   const saved = Object.entries(settings.participants || {}).filter(([, profile]) => profile?.adapter === ai.adapter && profile.base_url);
   return saved.find(([, profile]) => !ai.model || profile.model === ai.model) || saved[0] || [];
 }
@@ -791,7 +792,7 @@ function software_profile(home, ai) {
     const { base_url, api_protocol, api_key_ref, image_input, model } = api;
     return { base_url, api_protocol, api_key_ref, image_input, model };
   }
-  const settings = read_json(join(home, 'launch-settings.json'), { participants: {} });
+  const settings = launch_settings(home);
   const saved = Object.values(settings.participants || {}).filter(profile => profile?.adapter === ai.adapter);
   const executable = saved.find(profile => profile.executable)?.executable;
   return executable ? { executable } : null;

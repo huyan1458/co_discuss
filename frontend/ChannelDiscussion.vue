@@ -966,7 +966,8 @@ const free_busy = computed(() => {
         activity: execution.activity, activity_at: execution.activity_at, model: execution.model || "", effort: execution.effort || "", notes: execution.notes || 0, last_note: execution.last_note || "", steps: execution.steps || 0, tools: execution.tools || [],
         background_tasks: execution.background_tasks || [],
         execution_id: execution.id, request_message_id: report?.request_message_id, work_message_id, layout_after: report?.layout_after,
-        layout_at: report?.layout_at ?? execution.created_at, background: detached || Boolean(report?.background), detached, detach_blocked,
+        layout_at: report?.layout_at ?? execution.created_at, layout_slot: report?.layout_slot,
+        background: detached || Boolean(report?.background), detached, detach_blocked,
         discussion_request: report?.requests?.find((request) => request.discussion_session_id),
         marks: line_marks(member.name, report) }];
     }
@@ -1062,16 +1063,26 @@ const free_queued = computed(() => {
       const queued_at = request.layout_at ?? request.created_at;
       return { id: `queued-${request.id}`, author: member.name, member_id: member.id, queued: true, slot_card: true, text,
         compact_queue: busy && member.access !== "manual" && !member.quota_until, created_at: queued_at, request_message_id: request.message_id,
-        layout_after: request.layout_after ?? request.message_id, layout_at: queued_at, marks: line_marks(member.name, null) };
+        layout_after: request.layout_after ?? request.message_id, layout_at: queued_at, layout_slot: request.layout_slot, marks: line_marks(member.name, null) };
     });
-  for (const { message, members: recipients } of view.value.recipient_previews || []) {
-    for (const member of recipients) {
+  const messages = new Map((view.value.messages || []).map(message => [message.id, message]));
+  const previews = new Map((view.value.recipient_previews || []).map(preview => [preview.message.id, preview]));
+  for (const item of room.value.free?.queued_messages?.items || []) {
+    const message = messages.get(item.message_id);
+    if (!message || previews.has(message.id) || !item.recipient_order || !item.to?.length) continue;
+    previews.set(message.id, { message, ordered: true, recipient_order: item.recipient_order,
+      members: item.to.map(name => [...members.values()].find(member => member.name === name)).filter(Boolean) });
+  }
+  for (const { message, members: recipients, ordered, recipient_order } of previews.values()) {
+    for (const [index, member] of recipients.entries()) {
       if (requests.some(request => request.message_id === message.id && request.member_id === member.id)) continue;
       const busy = ["dispatched", "started"].includes(member.execution?.status);
       const created_at = Date.parse(message.created_at) / 1000;
       cards.push({ id: `receipt-${message.id}-${member.id}`, author: member.name, member_id: member.id,
         queued: true, slot_card: true, provisional: true, created_at, request_message_id: message.id,
-        layout_after: message.id, layout_at: created_at, marks: line_marks(member.name, null),
+        layout_after: message.id, layout_at: created_at,
+        layout_slot: ordered ? (recipient_order ? recipient_order.indexOf(member.name) : index) + 1 : null,
+        marks: line_marks(member.name, null),
         compact_queue: busy && member.access !== "manual" && !member.quota_until,
         text: busy ? t('排队中，等它做完当前工作') : t('等待开始…') });
     }
@@ -2879,7 +2890,7 @@ const free_failures = computed(() => {
   return all_executions.value.filter((execution) => execution.status === "failed")
     .map((execution) => ({ id: `failed-${execution.id}`, author: execution.member || names.get(execution.member_id) || t('成员'), slot_card: true, created_at: execution.created_at,
       execution_id: execution.id, request_message_id: execution.request_message_id, layout_after: execution.layout_after,
-      layout_at: execution.layout_at, discussion_request: execution.requests?.find((request) => request.discussion_session_id),
+      layout_at: execution.layout_at, layout_slot: execution.layout_slot, discussion_request: execution.requests?.find((request) => request.discussion_session_id),
       marks: line_marks(execution.member || names.get(execution.member_id), execution, "", execution.layout_after),
       failure: { ...execution, followed: followed.has(execution.id), elapsed_seconds: execution.finished_at ? Math.max(0, execution.finished_at - execution.created_at) : null } }))
     .concat(undeliverable_requests());
@@ -2891,7 +2902,7 @@ function undeliverable_requests() {
     .map((request) => {
       const queued_at = request.layout_at ?? request.created_at;
       return { id: `undeliverable-${request.id}`, author: blocked.get(request.member_id).name, slot_card: true, undeliverable: true,
-        created_at: queued_at, request_message_id: request.message_id, layout_after: request.layout_after ?? request.message_id, layout_at: queued_at,
+        created_at: queued_at, request_message_id: request.message_id, layout_after: request.layout_after ?? request.message_id, layout_at: queued_at, layout_slot: request.layout_slot,
         failure: { role: blocked.get(request.member_id).role, result: blocked.get(request.member_id).adopt_error } };
     });
 }
@@ -2942,8 +2953,8 @@ function toggle_rewound(id) {
 /**
  * One rule places every card, whatever its kind (working, failed, stopped, answer, arrangement, missed turn): it shows
  * under the top-level message at or before `layout_after`, the room's latest message when its request was made, and
- * cards under the same message follow the order their work started (`layout_at`). Both are fixed when the request is
- * made, so a card keeps its place once shown, and nothing nests under another card: an older nesting would pull later
+ * parallel first attempts use the original recipient slots; other cards follow the order their work started (`layout_at`).
+ * Cards share the same placement regardless of status. An older nesting would pull later
  * work up above what the user posted meanwhile. Kinds differ only in how a card looks.
  */
 /** Slot card id → id of the message it shows under; filled with the layout, read when locating a filtered card. */
@@ -3034,19 +3045,23 @@ const free_layout = computed(() => {
       const request = execution.requests?.find((item) => item.discussion_session_id);
       if (request || execution.capabilities) place({ id: `stopped-${execution.id}`, author: execution.member,
         slot_card: true, cancelled_execution: execution, execution_id: execution.id, request_message_id: execution.request_message_id,
-        layout_after: execution.layout_after, layout_at: execution.layout_at, discussion_request: request, marks: line_marks(execution.member, execution) });
+        layout_after: execution.layout_after, layout_at: execution.layout_at, layout_slot: execution.layout_slot,
+        discussion_request: request, marks: line_marks(execution.member, execution) });
     }
   }
   free_queued.value.forEach(place);
   const tail = free_working.value.map((item) => ({ ...without_progress(item), slot_card: true })).filter((item) => !place(item));
   const is_pending = (item) => Boolean(item.queued || item.undeliverable);
-  const by_start = (left, right) => ((left.layout_at ?? 0) - (right.layout_at ?? 0))
+  const by_id = new Map(messages.map(message => [message.id, message]));
+  const sort_time = item => (item.layout_slot && Date.parse(by_id.get(item.layout_after)?.created_at) / 1000) || item.layout_at || 0;
+  const by_start = (left, right) => (sort_time(left) - sort_time(right))
+    || (Number(!left.layout_slot) - Number(!right.layout_slot))
+    || (left.layout_slot && right.layout_slot ? left.layout_after - right.layout_after || left.layout_slot - right.layout_slot : 0)
     || (Number(is_pending(left)) - Number(is_pending(right)))
     || ((left.execution_id || 0) - (right.execution_id || 0));
   const ordered = [];
   layout_anchors.clear();
   // Each card remembers the message it shows under, so a filtered card can lead back to its place in the full transcript.
-  const by_id = new Map(messages.map(message => [message.id, message]));
   const supplements = new Map();
   const pending = (sending_previews.value || []).map((preview, index) => {
     const parent_id = interjection_parent(preview, messages);

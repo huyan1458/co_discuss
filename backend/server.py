@@ -64,7 +64,7 @@ from .external_members import (GUEST_SERVICE_ACTIONS, add_guest_question_origin,
                                guest_display_names, guest_error, guest_guard,
                                guest_mode_active, guest_origin, guest_owner_api, guest_path, guest_projection)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
-from .free_room import (ADAPTER_VALUE, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
+from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
 from .room_trace import message_trace
 from .free_room import review_capability, review_roster, checked_review_plan, save_review_plan, check_review_retry
@@ -77,7 +77,7 @@ from .room_search import run_search
 from .runner_room_revision import add_triggers, fingerprint as runner_room_fingerprint, install as install_runner_room_revision
 from .visual_fences import FENCE, QUOTE, fold_message_visuals
 from .identity import MAX_ROOM_AGENTS, PARTICIPANTS, default_label, default_label_text, is_ai, is_participant
-from .message_queue import SUPPLEMENT_EXECUTION_SQL, drain as drain_queue, enqueue, enqueue_share, queue_action, queue_split, queue_view
+from .message_queue import SUPPLEMENT_EXECUTION_SQL, drain as drain_queue, enqueue, enqueue_share, queue_action, queue_split, queue_view, save_recipient_order
 from .room_import import import_room, imported_attachment
 from .object_storage import (DOWNLOAD_SECONDS, OBJECT_MAX_BYTES, ObjectMissing, StorageUnavailable, configured_storage,
                              object_storage_quota_mib, object_storage_retention_days, object_storage_threshold_mib,
@@ -159,7 +159,7 @@ LOCAL_LAUNCH_TIMEOUT = 60
 MEDIA_GENERATION_TIMEOUT = 960
 MEDIA_GENERATION_COMMANDS = ("image-generate", "video-generate")
 MEDIA_ROOM_COMMANDS = MEDIA_GENERATION_COMMANDS + ("media-job",)
-MEDIA_COMMANDS = MEDIA_ROOM_COMMANDS + ("model-settings", "video-settings", "video-check")
+MEDIA_COMMANDS = MEDIA_ROOM_COMMANDS + ("model-settings", "video-settings", "video-check", "design-settings", "design-check")
 MEDIA_META_CHOICES = {
     "mode": {"image", "video"}, "action": {"generate", "edit"},
     "quality": {"auto", "low", "medium", "high", "xhigh", "max"},
@@ -319,7 +319,7 @@ ROOM_BACKUP_QUERIES = {
     "session_requests": "SELECT * FROM session_requests WHERE session_id IN (SELECT id FROM discussion_sessions WHERE room_id=?) ORDER BY id",
     "task_message_sources": "SELECT * FROM task_message_sources WHERE session_id IN (SELECT id FROM discussion_sessions WHERE room_id=?) ORDER BY message_id",
     **{table: f"SELECT * FROM {table} WHERE message_id IN (SELECT id FROM messages WHERE room_id=?) ORDER BY message_id"
-       for table in ("message_details", "message_summaries", "message_timings", "message_dispatch_reasons", "message_host_experience")},
+       for table in ("message_details", "message_summaries", "message_timings", "message_dispatch_reasons", "message_host_experience", "message_recipient_orders")},
 }
 ROOM_BACKUP_QUERIES["room_creations"] = "SELECT submission_id,room_id FROM room_creations WHERE room_id=?"
 # Shared membership plus free-room requests; credential hashes are never exported.
@@ -339,6 +339,7 @@ THEN messages.author ELSE '用户' END) AS submitted_by,
 COALESCE(summaries.text,'') AS summary, COALESCE(summaries.author,'') AS summary_by, timing.elapsed_seconds,
 media.message_id AS no_wake_id, media.media_meta,
 answered.execution_id, answered.request_message_id, answered.layout_after, answered.layout_at, COALESCE(withdrawn.kind,'') AS withdrawn,
+(SELECT {EXECUTION_LAYOUT_SLOT_SQL} FROM member_executions e WHERE e.id=answered.execution_id) AS layout_slot,
 EXISTS(SELECT 1 FROM member_executions e WHERE e.id=answered.execution_id AND {SUPPLEMENT_EXECUTION_SQL}) AS background_supplement,
 CASE WHEN messages.author='用户' THEN (
   SELECT CASE WHEN COUNT(parent_id)=COUNT(*) AND MIN(parent_id)=MAX(parent_id) THEN MIN(parent_id) END
@@ -5428,6 +5429,10 @@ def append_free_message(connection, room, payload, actor):
             after_free_message(connection, room_id, cursor.lastrowid, actor, payload)
         if payload.get("proactive") is not True:
             complete_session_requests(connection, room_id, payload, actor, cursor.lastrowid)
+    if actor == "用户" and not no_wake and not mode_command and not payload.get("relay"):
+        original = queued_share if waiting else payload
+        if original.get("to") and not original.get("sequential") and original.get("order") != "auto":
+            save_recipient_order(connection, cursor.lastrowid, original["to"])
     saved_message = connection.execute(f"{MESSAGE_QUERY} WHERE messages.id=?", (room_id, cursor.lastrowid)).fetchone()
     if waiting:
         enqueue_share(connection, room_id, queued_share, cursor.lastrowid, waiting)

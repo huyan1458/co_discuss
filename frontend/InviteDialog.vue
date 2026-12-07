@@ -8,6 +8,7 @@ import ExternalExpertCard from "./ExternalExpertCard.vue";
 import ExternalGuestCard from "./ExternalGuestCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
+import { ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { copy_seat_link, external_of, room_operations, runner_text, seat_options } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
@@ -77,11 +78,7 @@ const launch_lead = computed(() => {
 // Board errors from earlier actions stay out of the dialog until this invite is submitted.
 const invite_tried = ref(false);
 // Same official order as the new-room panel (user 2026-11-29, #16674).
-const invite_choices = computed(() => {
-  const order = view.value.launch.create_preferences?.platform_order || [];
-  const rank = (name) => { const index = order.indexOf(name); return index < 0 ? Infinity : index; };
-  return Object.keys(bridge.launch_clients).sort((first, second) => rank(first) - rank(second));
-});
+const invite_choices = computed(() => ordered_roster_platforms(Object.keys(bridge.launch_clients), view.value.launch.create_preferences?.platform_order));
 /** Save a dragged official or preset order, keeping items this row did not show after it. */
 function reorder_choices(order) {
   if (order[0]?.startsWith(PRESET_PREFIX)) {
@@ -92,8 +89,7 @@ function reorder_choices(order) {
     bridge.reorder_expert_presets?.(order.map((value) => value.slice(PROJECT_PRESET_PREFIX.length)));
     return;
   }
-  const saved = view.value.launch.create_preferences?.platform_order || [];
-  bridge.write_create_preferences({ platform_order: [...order, ...saved.filter((name) => !order.includes(name))] });
+  bridge.write_create_preferences({ platform_order: reorder_roster_platforms(invite_choices.value, order) });
 }
 const invite_presets = computed(() => view.value && bridge.expert_presets());
 const project_presets = computed(() => {
@@ -173,14 +169,15 @@ function configure_platform(value) {
   if (name) configuring.value = bridge.platform_of(name);
 }
 const library_items = computed(() => [...invite_choices.value.map((name) => ({ value: name, name: bridge.default_name(name), ...bridge.identities[name], sortable: true,
-  title: invite_count(name) ? t("已在场 {count} 位 · 将添加新实例", { count: invite_count(name) }) : "", aria_label: t("添加 {name} 实例", { name }), ...unconfigured_chip(name) })),
+  primaryGroup: roster_platform_group(name), title: invite_count(name) ? t("已在场 {count} 位 · 将添加新实例", { count: invite_count(name) }) : "", aria_label: t("添加 {name} 实例", { name }), ...unconfigured_chip(name) })),
   ...invite_presets.value.map((preset, index) => ({ value: PRESET_PREFIX + preset.name, name: preset.label || preset.name, ...bridge.identities[bridge.platform_of(preset.name)],
-    separated: index === 0, sortable: true, title: preset.description || t("专家预设"), aria_label: t("添加预设 {name}", { name: preset.label || preset.name }), removable: true, ...unconfigured_chip(preset.name) })),
+    separated: index === 0, sortable: true, title: preset.description || t("专家预设"), aria_label: t("添加预设 {name}", { name: preset.label || preset.name }), removable: true })),
   ...project_presets.value.map((preset) => ({
     value: PROJECT_PRESET_PREFIX + bridge.preset_key(preset),
     name: preset.label || preset.name,
     ...bridge.identities[bridge.platform_of(preset.name)],
     row: t("项目预设"),
+    projectPreset: true,
     tag: preset.project_name || (preset.readonly ? t("只读") : ""),
     title: [
       preset.readonly ? t("只读目录") : "",
@@ -189,7 +186,6 @@ const library_items = computed(() => [...invite_choices.value.map((name) => ({ v
     aria_label: t("添加项目预设 {name}", { name: preset.label || preset.name }),
     sortable: true,
     removable: !preset.readonly,
-    ...unconfigured_chip(preset.name),
   })),
   // Its own row: it opens the invitation panel instead of adding a card.
   { value: EXTERNAL_CHIP, name: t("外部专家"), icon: "/icons/external-expert.svg", style: "external", row: t("外部"),
@@ -217,6 +213,19 @@ function remove_library_preset(value) {
   if (preset && !preset.readonly) return bridge.delete_expert_preset({
     name: preset.name, scope: "project", project_id: preset.project_id, room_id: room.value.id,
   });
+}
+
+/** A preset moved to another platform: drop the old pick and add one from the moved preset. */
+function replace_invite_pick(pick, preset_name) {
+  invite_picks.value = invite_picks.value.filter((item) => item !== pick);
+  add_library_item(PRESET_PREFIX + preset_name);
+}
+
+/** Change the draft seat without saving a change to the library preset. */
+function change_pick_platform(pick, platform) {
+  const taken = [...taken_names.value, ...invite_picks.value.flatMap(item => [item.name, pick_instances.value.get(item)])];
+  const name = bridge.switch_preset_platform(pick.name, platform, taken);
+  if (name) pick.name = name;
 }
 
 /** Add a preset's card under a name no member or other pick holds, set up from the preset. */
@@ -411,12 +420,12 @@ async function refresh_after(invited_any) {
         <!-- A workflow invitation only confirms the workflow's own cards; the platform and preset rows belong to ordinary invitations. -->
         <template v-if="!invite_workflow">
           <PlatformConfigDialog v-model="configuring" />
-          <RosterAdd :label="t('选择 AI（可多选）')" :primary-label="t('官方')" :items="library_items" @add="add_library_item" @configure="configure_platform" @remove="remove_library_preset" @reorder="reorder_choices" />
+          <RosterAdd :label="t('选择 AI（可多选）')" :items="library_items" @add="add_library_item" @configure="configure_platform" @remove="remove_library_preset" @reorder="reorder_choices" />
         </template>
         <p v-for="member in invite_workflow?.existing || []" :key="member.card" class="fine-print">{{ bridge.display_name(member.name) }}{{ t('：') }}{{ record(member.name)?.status === 'away' ? t('确认后请回，保留原会话') : t('已在场，沿用原成员') }}</p>
         <div v-if="invite_picks.length || (external_drafts.length || guest_card) && !invite_workflow" class="pb-invite-cards">
           <div v-for="pick in invite_picks" :key="pick.id" class="pb-invite-pick">
-            <ExpertCard :name="pick.name" :mode="pick.mode" :choices="pick.card ? ['cli'] : ['cli', 'manual']" :status="invite_status(pick.name)" :directory="view.launch.room_models?.project_directory || ''" :workflow="pick.card ? invite_workflow?.label || '' : ''" @mode="pick.mode = $event" @remove="invite_picks = invite_picks.filter((item) => item !== pick)" />
+            <ExpertCard :key="pick.name" :name="pick.name" :mode="pick.mode" :choices="pick.card ? ['cli'] : ['cli', 'manual']" :status="invite_status(pick.name)" :directory="view.launch.room_models?.project_directory || ''" :workflow="pick.card ? invite_workflow?.label || '' : ''" @mode="pick.mode = $event" @remove="invite_picks = invite_picks.filter((item) => item !== pick)" @replace="replace_invite_pick(pick, $event)" @platform="change_pick_platform(pick, $event)" />
             <p v-if="pick_instances.get(pick) !== pick.name" class="fine-print">{{ t("同一 AI 已有实例，将以 {name} 加入，使用独立会话。", { name: pick_instances.get(pick) }) }}</p>
           </div>
           <template v-if="!invite_workflow"><ExternalExpertCard v-for="item in external_drafts" :key="`external-${item.id}`" v-model:draft="item.draft" :paths="room_directories" @remove="external_drafts = external_drafts.filter((entry) => entry !== item)" /></template>

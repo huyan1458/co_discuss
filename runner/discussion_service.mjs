@@ -15,6 +15,7 @@ import { same_session_family } from './adapters/profiles.mjs';
 import { room_directories } from './project_files.mjs';
 import { ensure_global_experts_migrated } from './experts.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import * as storage_guard from './storage_guard.mjs';
 import { relay_health_writer } from './relay_health.mjs';
 import { text_locale, t, with_channel_locale } from './i18n.mjs';
@@ -138,21 +139,25 @@ function rename_saved_members(home) {
   const launches = join(home, 'launches');
   const configs = new Set(read_registry(home));
   if (existsSync(launches)) for (const entry of readdirSync(launches)) configs.add(join(launches, entry, 'config.json'));
-  const files = [join(home, 'launch-settings.json'), join(home, 'expert-presets.json')];
+  const settings_file = join(home, 'launch-settings.json');
+  if (existsSync(settings_file)) with_launch_settings_lock(home, () => rename_platform_file(settings_file));
+  const files = [join(home, 'expert-presets.json')];
   for (const path of configs) {
     files.push(path, join(dirname(path), 'launch.json'));
     // A manual member's credential file keeps its path, which the member's own session was given; only the name inside changes.
     if (existsSync(dirname(path))) for (const entry of readdirSync(dirname(path))) if (/^manual-.+\.access\.json$/.test(entry)) files.push(join(dirname(path), entry));
   }
-  for (const path of files) {
-    if (!existsSync(path)) continue;
-    const text = readFileSync(path, 'utf8'), renamed = rename_platform_text(text);
-    if (renamed !== text) atomic_json(path, JSON.parse(renamed));
-  }
+  for (const path of files) rename_platform_file(path);
   for (const path of configs) {
     const runtime = join(dirname(path), 'runtime', 'runtime.sqlite3');
     if (existsSync(runtime)) migrate_runtime_ids(runtime);
   }
+}
+
+function rename_platform_file(path) {
+  if (!existsSync(path)) return;
+  const text = readFileSync(path, 'utf8'), renamed = rename_platform_text(text);
+  if (renamed !== text) atomic_json(path, JSON.parse(renamed));
 }
 
 /** Rename member names in one runtime store: exact values, member-context keys and member names inside stored JSON. */
@@ -335,8 +340,7 @@ async function moss_phone_link(home, site, room = '', page = 'settings') {
 function group_ops(home, config, log, wake) {
   const channel = CHANNELS.find(item => item.id === config.moss_window.channel && item.capabilities?.groups);
   if (!channel?.ready(home)) return null;
-  const path = join(home, 'launch-settings.json');
-  const choice = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).create_preferences?.scheduler : null;
+  const choice = launch_settings(home).create_preferences?.scheduler;
   const base_url = SCHEDULER_PROVIDERS[choice?.provider]?.base_url;
   const api_key_ref = base_url && saved_api_keys(home)[base_url];
   const scheduler = choice?.enabled !== false && choice?.model && api_key_ref ? { ...choice, base_url, api_key_ref } : null;
@@ -1431,7 +1435,7 @@ export async function run_service(home, output = () => {}) {
       updated_at: Math.floor(Date.now() / 1000), rooms: [] });
     // Loaded lazily: the relay runs launches, and the launch module itself depends on this one.
     const { relay_commands, sync_remote_launches } = await import('./remote_launch.mjs');
-    if (existsSync(join(home, 'launch-settings.json')) && JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).steward?.adapter) {
+    if (launch_settings(home).steward?.adapter) {
       const { sync_steward_platform_skills } = await import('./steward.mjs');
       try { sync_steward_platform_skills(home); } catch (error) { log_line(error.message); }
     }

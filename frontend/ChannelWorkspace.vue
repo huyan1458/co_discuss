@@ -33,7 +33,7 @@ import RoomFindBar from "./RoomFindBar.vue";
 import InvitedRoomPage from "./InvitedRoomPage.vue";
 import InvitedRoomRail from "./InvitedRoomRail.vue";
 import JoinInvitedDialog from "./JoinInvitedDialog.vue";
-import { room_operations, INVITE_AFTER_CREATION_MS, invite_after_creation, seat_options, take_join_fragment, use_invited_rooms } from "./external-members.js";
+import { take_join_fragment, use_invited_rooms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
@@ -56,20 +56,6 @@ const SHARE_LOCKED = {
   files: { icon: "i-lucide-files", title: t("项目文件"), text: t("在自己的房间里，这里浏览项目目录、预览成员改动过的文件。分享页不包含项目文件。") },
 };
 const SHARE_SAMPLE_ROWS = [92, 76, 84, 60, 88, 70, 80, 54];
-// The external experts the new-room panel asked for: the room it created adds their seats by itself.
-watch(() => [room.value?.id, view.value.launch.room_models], async ([id, models]) => {
-  const waiting = invite_after_creation.value;
-  if (!id || !waiting) return;
-  if (Date.now() - waiting.at > INVITE_AFTER_CREATION_MS) { invite_after_creation.value = null; return; }
-  if (waiting.known.includes(id)) return;
-  if (waiting.drafts.some((draft) => draft.level === "read") && (models?.room_id !== id || models.loading || !models.project_directory)) return;
-  invite_after_creation.value = null;
-  const paths = [models?.project_directory, ...(models?.extra_directories || [])];
-  try {
-    for (const draft of waiting.drafts) await room_operations(bridge).create_invite(id, seat_options(draft, paths));
-    await act("refresh");
-  } catch (error) { bridge.notify("error", error.message); }
-});
 const created_label = computed(() => {
   const date = new Date(room.value?.created_at || "");
   if (Number.isNaN(date.getTime())) return "";

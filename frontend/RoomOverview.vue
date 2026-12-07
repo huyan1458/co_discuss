@@ -13,6 +13,7 @@ import AttachmentCleaner from "./AttachmentCleaner.vue";
 import AutoDestroyField from "./AutoDestroyField.vue";
 import ImageService from "./ImageService.vue";
 import VideoService from "./VideoService.vue";
+import DesignService from "./DesignService.vue";
 import { room_image_mode } from "./use-discussion.js";
 import SchedulerSettings from "./SchedulerSettings.vue";
 import WebSearchSettings from "./WebSearchSettings.vue";
@@ -987,6 +988,8 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
             :specialist-options="(room.members || []).filter(item => item.status === 'active').map(item => ({ value: item.name, label: item.label || bridge.display_name(item.name) }))"
             @update:specialist="set_room_media({ model_specialist: $event })"
             @update:enabled="set_room_media({ model_generation: $event })" /></dd></div>
+        <div v-if="saved?.registered" id="room-media-design"><dt>{{ t("网页设计") }}</dt><dd>
+          <DesignService compact :disabled="!view.access?.can_manage || room.archived" /></dd></div>
         <div><dt>{{ t("工作流") }}</dt><dd class="overview-workflow">
           <WorkflowControl v-if="workflow" :workflow="workflow" />
           <UBadge v-if="workflow?.scope === 'project'" color="neutral" variant="subtle" size="sm">{{ workflow.project_name ? t('项目 · {name}', { name: workflow.project_name }) : t('项目') }}</UBadge>

@@ -17,6 +17,7 @@ import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readd
 import { syncBuiltinESMExports } from 'node:module';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { model_settings, model_specialist_patch, seal_admin_model_settings } from '../runner/model_service.mjs';
+import { design_settings, seal_admin_design_settings } from '../runner/design_service.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -279,7 +280,7 @@ test('Claude, Codex and Pi report the latest input context and observed limits',
     return Response.json({ balance_infos: [{ total_balance: '23.50', currency: 'CNY' }] });
   };
   assert.deepEqual(await account_quota(profile, { home, fetch_impl }),
-    { windows: [], label: 'DeepSeek', balance: { amount: '23.50', currency: 'CNY' } });
+    { windows: [], label: 'DeepSeek API', balance: { amount: '23.50', currency: 'CNY' } });
 });
 
 test('Codex reads account limits over stdio without opening a conversation', async () => {
@@ -2820,6 +2821,7 @@ function fake_cli(events, options = {}) {
       }
       fs.writeFileSync('stdin.txt', input);
       ${options.tripo_probe ? `fs.writeFileSync(${JSON.stringify(options.tripo_probe)}, require('node:crypto').createHash('sha256').update(process.env.TRIPO_API_KEY || '').digest('hex'));` : ''}
+      ${options.juice_probe ? `fs.writeFileSync(${JSON.stringify(options.juice_probe)}, require('node:crypto').createHash('sha256').update(process.env.JUICE_API_KEY || '').digest('hex'));` : ''}
       process.stderr.write(${JSON.stringify(stderr || 'diagnostic 中文')});
       const output = Buffer.from(${JSON.stringify(events.map(event => JSON.stringify(event)).join('\r\n') + '\r\n')});
       const split = Math.max(1, output.indexOf(Buffer.from('中文')) + 1);
@@ -2989,7 +2991,7 @@ test('DSH classifies recorded missing-key, HTTP 401 and 429 failures without tre
 test('DSH setup and capabilities expose only the tested room connection and full access', async t => {
   const profile = adapter_profile('deepseek_harness');
   assert.deepEqual(profile.access_levels, ['full']);
-  assert.equal(profile.platform, 'DeepSeek');
+  assert.equal(profile.platform, 'DSH');
   assert.equal(setup_clients().find(client => client.key === 'dsh').adapter, 'deepseek_harness');
   assert.deepEqual(profile.capabilities.delivery, { stoppable: true, progress: true });
   assert.equal(profile.capabilities.rewind, 'kept');
@@ -3008,8 +3010,8 @@ test('DSH Windows npm shim uses its installed JS entry without a shell', { skip:
     const directory = join(profile.cwd, 'node_modules', '@deepseek-ai', 'dsh', 'lib');
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'bin.js'), '');
-    const room_profile = { DeepSeek: profile };
-    assert.equal(participant_profile('DeepSeek', room_profile, {}, false).executable, profile.executable);
+    const room_profile = { DSH: profile };
+    assert.equal(participant_profile('DSH', room_profile, {}, false).executable, profile.executable);
     assert.throws(() => participant_profile('Codex', { Codex: { ...profile, adapter: 'codex_cli' } }, {}, false), /可执行文件/);
     const original = Object.getOwnPropertyDescriptor(process.versions, 'node');
     const invoke = () => adapter_of('deepseek_harness').invocation(profile, {}, { prompt: 'fixture' });
@@ -8144,6 +8146,26 @@ for (const route of ['modeler', 'other', 'private']) {
     assert.equal(readFileSync(probe, 'utf8'), createHash('sha256').update(route === 'modeler' ? secret : '').digest('hex'));
   });
 }
+
+test('Juice key reaches a standalone Claude CLI room child without entering its task file', async t => {
+  const f = await fixture(t);
+  const home = f.config.directory, api_key = randomUUID();
+  const probe = join(home, 'juice-child-key-digest');
+  design_settings(home, seal_admin_design_settings(home, { api_key }));
+  f.config.api_home = home;
+  f.config.members.Codex.design_specialist_id = f.member.id;
+  f.config.participants.Codex = { adapter: 'claude', executable: process.execPath, project_access: 'write' };
+  const cli = fake_cli([{ type: 'system', subtype: 'init', session_id: 'juice-claude' },
+    { type: 'result', subtype: 'success', session_id: 'juice-claude', result: 'done' }], { juice_probe: probe });
+  const deliver = (profile, binding, task) => deliver_task(profile, binding, task, cli.spawn_process, join(home, 'user'));
+  await new FreeRoomRunner(f.config, f.store, deliver).tick();
+  assert.equal(cli.calls.length, 1);
+  await cli.calls[0].closed;
+  assert.equal(readFileSync(probe, 'utf8'), createHash('sha256').update(api_key).digest('hex'));
+  const data = readFileSync(runtime_file(home, 'free-1.task.json'), 'utf8');
+  assert.match(data, /juice-design/);
+  assert.ok(!data.includes(api_key));
+});
 
 test('a private chat line runs as a turn of the idle member session and reports its last remark as the reply', async t => {
   const f = await fixture(t);

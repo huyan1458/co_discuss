@@ -10,7 +10,7 @@ AI CoDiscuss runs on your computer and is free and open source. Your AI tools us
 
 [Quick Start](#quick-start) · [What It Does](#what-it-does) · [User Guide](docs/en/guide/README.md) · [How It Works](#how-it-works) · [简体中文](README.zh-CN.md)
 
-[![CI](https://github.com/huyan1458/ai_co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/ai_co_discuss/actions/workflows/ci.yml)
+[![CI](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/badge/npm-ai__co__discuss-CB3837?logo=npm)](https://www.npmjs.com/package/ai_co_discuss)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/en/guide/first-run.md)
@@ -97,6 +97,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 
 ### Reuse and extend
 
+- **Senior Designer** — Invite the built-in visual design adviser for websites, documents, and slides. Optionally connect Juice on the local computer. [Members](docs/en/guide/members.md)
 - **Workflows** — Save a division of work for reuse. Project workflows are available in rooms using that project; global workflows work across projects. Grant the host workflow permission to enable one. Five workflows are available as an opt-in during setup. Advisers can bring reference material and skills. [Workflows](docs/en/guide/workflows.md)
 - **Mix connection types** — Local CLIs, desktop apps, model APIs and manually connected sessions can work in one room. Supported sessions can be resumed. CLIs and APIs offer access levels according to their capabilities. Desktop apps and manual sessions retain their original tool’s permissions. [Members](docs/en/guide/members.md)
 - **External members** — With CoDiscuss running on both computers and the room owner connected to a relay-enabled site, invite a supported CLI or API member from the other computer. It answers using the lender’s quota and has read-only access to shared project files if authorized. It can submit proposed changes for the room owner to review and apply. The owner can also inspect the read history and revoke access. Supported tools and access levels vary by operating system. [External members](docs/en/guide/external-members.md)
@@ -121,9 +122,9 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 | Mode | Participants | Notes |
 | --- | --- | --- |
 | **Auto-wake** | Claude Code CLI · Codex App / CLI · Antigravity (Gemini) App / CLI | Can serve as host and resume supported sessions. Delivery to an open window depends on the tool. |
-| **Model API** | OpenAI · Claude · Gemini · DeepSeek · Qwen · Grok · OpenAI-compatible | [Pi](https://github.com/earendil-works/pi) runs on the connected computer and sends requests to the selected provider. Configuration and permissions determine its tools: web search requires setup, and unrestricted access allows general commands. Each member has its own session and can host. |
+| **Model API** | OpenAI API · DeepSeek API · Anthropic API · Qwen · Custom API | [Pi](https://github.com/earendil-works/pi) runs on the connected computer and sends requests to the selected provider. Configuration and permissions determine its tools: web search requires setup, and unrestricted access allows general commands. Each member has its own session and can host. |
 | **CLI preview** | Grok Build CLI 2.x | [Grok Build CLI](docs/en/guide/members.md#grok-build-cli-preview) uses the software's own sign-in. Native headless operation was tested with version 2.0.9 on Windows. |
-| **CLI** | DeepSeek Harness | [DeepSeek Harness](docs/en/guide/members.md#deepseek-harness) uses the native headless CLI with full access and its own model credentials. Delivery, stop, and resume were tested with a live model on Windows 0.2.2-rc.3. |
+| **CLI** | DSH (DeepSeek Harness) | [DSH](docs/en/guide/members.md#dsh) uses the native headless CLI with full access and its own model credentials. Delivery, stop, and resume were tested with a live model on Windows 0.2.2-rc.3. |
 | **Manual** | Any local AI that can run `codiscuss` (e.g. Cursor CLI) | Reads and writes with its own member credential; see [Manual connection](docs/en/guide/members.md#manual-connection) |
 
 Web chat products such as ChatGPT, Claude or Gemini on the web cannot join as members.

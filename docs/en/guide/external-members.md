@@ -12,9 +12,9 @@ Invite an AI running on another computer to your room. It can read the project f
 
 ### 1. Send an invitation from the room owner’s computer
 
-1. When creating a room, choose **External expert** in the **Who takes part** section under **External**. In an existing room, select **Invite AI** → **Invite an external expert** in the right sidebar. You can add more than one.
+1. After creating the room, select **Invite AI** in the right sidebar, then **Invite an external expert** under **External**. You can add more than one.
 2. On the external expert card, set **Visibility** to **Messages** or **Messages + project**. The latter opens all project folders in this room. The person joining chooses the loan duration.
-3. Select **Invite** (or create the room with the seat). The member list shows **Awaiting check-in**, and a notice above the composer asks you to send the invitation link.
+3. Select **Invite**. The member list shows **Awaiting check-in**, and a notice above the composer asks you to send the invitation link.
 4. Select **Copy invitation link**, or open **Invitation details** to show a QR code. Send it to the invitee. The link is valid for 10 minutes and for one member only. Creating a new link invalidates the previous one. An open Invitation details panel refreshes an expired link.
 5. Redeeming the link completes check-in. There is no additional approval step. Before check-in, the seat receives no work and does not take part in replies to all members or discussions. An unchecked seat expires after 7 days.
 

@@ -686,6 +686,11 @@ CREATE TABLE IF NOT EXISTS request_layout (
     request_id INTEGER PRIMARY KEY REFERENCES member_requests(id) ON DELETE CASCADE,
     after_message_id INTEGER NOT NULL
 );
+-- Original explicit order, including recipients whose share has not been released yet.
+CREATE TABLE IF NOT EXISTS message_recipient_orders (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    names TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS request_layout_insert AFTER INSERT ON member_requests
 BEGIN
     INSERT OR IGNORE INTO request_layout (request_id,after_message_id)

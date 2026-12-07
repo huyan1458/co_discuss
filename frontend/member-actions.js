@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { external_of } from './external-members.js';
-import { adapter_profile } from '../runner/adapters/profiles.mjs';
+import { adapter_profile, platform_adapters } from '../runner/adapters/profiles.mjs';
 /**
  * What an owner can do with one free-room member. The rail's member menu is the quick entry and the room overview
  * lays the same actions out in full, so both read them from here instead of keeping two lists.
@@ -8,12 +8,27 @@ import { adapter_profile } from '../runner/adapters/profiles.mjs';
 const LIVE = ["dispatched", "started"];
 /** Longest display name a member may be given. */
 export const MAX_LABEL = 32;
+const DEFAULT_PLATFORM_ORDER = ["Claude", "Codex", "Antigravity", "Grok", "CodeBuddy", "DSH", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Custom"];
+
+/** Use saved positions first and append new platforms in the default presentation order. */
+export function ordered_roster_platforms(names, saved = []) {
+  return [...new Set([...saved, ...DEFAULT_PLATFORM_ORDER, ...names])].filter(name => names.includes(name));
+}
+
+/** Classify a card by adapter kind, independently of what this computer has set up. */
+export function roster_platform_group(name) {
+  return platform_adapters(name).some(adapter => adapter_profile(adapter).kind !== "api") ? "subscription" : "api";
+}
+
+/** Replace only the positions of chips in the row being reordered. */
+export function reorder_roster_platforms(current, order) {
+  const reordered = new Set(order);
+  let index = 0;
+  return current.map(name => reordered.has(name) ? order[index++] : name);
+}
 
 /** A member is busy while it has queued requests or a live execution. */
 export const busy = (member) => member.pending > 0 || LIVE.includes(member.execution?.status);
-
-// CLIs and API members this tool grants project access per run; App members are left to their own settings.
-const ACCESS_CLIENTS = ["codex_cli", "claude", "antigravity_cli", "api"];
 
 /**
  * A member's project file access and whether the owner can switch it here; anything that cannot says why on hover.
@@ -32,7 +47,8 @@ export function project_files(member, saved, view, held = null) {
   const profile = saved?.participants?.[member.name];
   if (!profile) return { text: "—" };
   if (profile.project_access === "own") return { text: t("自行决定"), hint: t("手动接入的成员，由本机服务投递时仍沿用它自己会话的软件权限") };
-  if (!ACCESS_CLIENTS.includes(profile.adapter)) return { text: t("App 内设置"), hint: t("App 成员的权限在 App 里设置") };
+  // CLIs and API members get project access per run from their adapter's levels; App members keep their own settings.
+  if (!adapter_profile(profile.adapter)?.access_levels) return { text: t("App 内设置"), hint: t("App 成员的权限在 App 里设置") };
   if (profile.own_project) return { text: t("agy 内设置"), hint: t("续接它自己的 agy 对话，权限沿用该对话所在项目") };
   if (profile.defaults_pending) return { value: profile.project_access || "read", hint: t("正在读取 agy 的配置") };
   return { value: profile.project_access || "read", editable: view.access?.can_manage && view.launch.available };

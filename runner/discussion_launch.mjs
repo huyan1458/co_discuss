@@ -1,5 +1,7 @@
 import { model_configured, model_settings, model_specialist_patch } from './model_service.mjs';
-import { ensure_global_experts_migrated, replace_global_experts, change_project_expert, project_experts } from './experts.mjs';
+import { bind_design_member, design_check, design_settings, is_design_member } from './design_service.mjs';
+import { generate_design } from './design_generate.mjs';
+import { ensure_global_experts_migrated, replace_global_experts, change_designer_platform, change_project_expert, project_experts } from './experts.mjs';
 import { detect_python, local_settings } from './discussion_setup.mjs';
 /** Shared launch configuration for an existing AI conversation and the local website. */
 import { spawn } from 'node:child_process';
@@ -30,8 +32,9 @@ import { inspect_room_patch, patch_error, patch_root, run_room_patch } from './p
 import { pairing_origins, list_devices, machine_fingerprint, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
-import { ADAPTER_IDS, ADAPTER_PROFILES, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
+import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
+import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import { account_object_storage } from './attachment_policy.mjs';
 import { SCHEDULER_PROVIDERS, scheduler_check } from './scheduler.mjs';
 import { save_tts_settings, tts_release, tts_settings, tts_speak } from './tts.mjs';
@@ -40,14 +43,14 @@ import { CHANNELS, can_notify, moss_send_requirements, channel_command, weixin_c
 import { ask_group_task_limit, change_moss_window, clear_moss_group_pending, moss_group_access, moss_group_enabled, moss_group_failure, moss_group_task_usage, moss_window_key, moss_window_habits, moss_window_preferences, moss_window_usage, moss_windows, moss_windows_patch, note_text } from './moss_windows.mjs';
 import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
-import { open_project } from './adapters/api_files.mjs';
+import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
 import { active_suggestions, admission_view, change_managed_experience, experience_suggestions, experiences, has_expired_entries, legacy_text, needs_experience_maintenance, normalize_experience_expiry, set_legacy_experience } from './host_experience.mjs';
-import { access_levels, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, MAX_EXPERT_PROMPT, PROJECT_ACCESS } from './expert_prompts.mjs';
-import { acquire_lock, api, check_extra_directories, DiscussionStore, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
+import { access_levels, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
+import { acquire_lock, api, check_extra_directories, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
-import { account_prompt_sections, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
+import { account_prompt_sections, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
 import { skill_digest } from './discussion_skills.mjs';
 import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_member_list, WORKFLOW_ID_PATTERN,
   card_folder, expert_disk_key, CARD_ID_PATTERN, expert_skills, experts_home, load_room_workflow as load_workflow_for_cards, parse_markdown, serialize_markdown, SKILL_FILE,
@@ -65,7 +68,7 @@ const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', impor
 
 // A platform is a type; `Claude-review` is another Claude instance with its own session, model and effort. An ID is
 // English letters, digits and underscores only; a Chinese name is a display label.
-const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|Qwen|Grok|OpenAI|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
+const INSTANCE_PATTERN = new RegExp(`^(${AI_PLATFORMS.join('|')})(?:-[0-9A-Za-z_]{1,16})?$`);
 
 /** The platform of an AI instance name, or null. */
 export function platform_of(name) { return typeof name === 'string' ? INSTANCE_PATTERN.exec(name)?.[1] ?? null : null; }
@@ -199,6 +202,7 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch video-generate --file FILE
       codiscuss launch media-job --file FILE
       codiscuss launch image --file REQUEST [--access-file FILE]
+      codiscuss launch design --file REQUEST [--access-file FILE]
       codiscuss launch tts-settings [--file FILE]
       codiscuss launch tts --file FILE
       codiscuss launch tts-release
@@ -276,6 +280,7 @@ image-check 检查这台电脑已保存的生图服务：用密钥读取地址�
 ${t("image-generate 使用房主凭据生成或编辑图片并返回附件，不自动发消息。文件包含 site、room_id、token 与 image 的参数。")}
 ${t("video-settings 读取本机视频配置，传入非空配置文件时保存。")}
 ${t("video-check 核对已保存的视频地址、密钥和模型，不生成视频。")}
+${t('design --file REQUEST 仅高级设计师的房间任务可用。请求 JSON 包含 prompt、out，可选 images、reference_ids、count；输出目录须在可写项目内。')}
 ${t("video-generate 使用房主凭据生成视频并返回附件。文件包含 site、room_id、token、prompt，可选 model、seconds、size、input_reference、file_name、save_path。")}
 ${t("media-job 使用 site、room_id、token、job_id 查询生成任务。image-generate 和 video-generate 带 async: true 与 submission_id 时立即返回任务，同一提交编号不能更换参数。")}
 ${t("image 使用成员凭据上传生成的图片。文件须包含 action（generate 或 edit）与 prompt。")}
@@ -297,7 +302,7 @@ room-invites 列出房间未兑换的邀请（不含配对码）；须提供 roo
 room-invite-revoke 撤销一条未兑换的邀请；须提供 room_id、token、invite_id。
 ${t("guest-invite 邀请一位外部用户用浏览器限时进入房间，返回链接（15 分钟内未打开即作废）；须提供 room_id、token、revision（先读 /api/rooms/房间/guest 的 revision），可选 label、scope（chat/project）、private_chat、mode（conservative/trust）、duration_seconds（默认 900，最长 86400）、site_url。")}
 projects 读取本机已配置的项目（名称与绝对路径）；提供 JSON（projects 列表）时整体替换保存。
-prompts 查看或修改本机为所有成员（program）、房间主持人（host，谁当主持人谁收到）与各平台（Claude、Codex、Antigravity、DeepSeek、Qwen、Grok、OpenAI、Custom）设置的系统提示词；set 读 UTF-8 文件，空文件即清除；下次投递起生效，手动启动与外部成员不带。
+${t('prompts 查看或修改本机为所有成员（program）、房间主持人（host）与各平台（{platforms}）设置的系统提示词。set 读 UTF-8 文件，空文件即清除。下次投递起生效，手动启动与外部成员不带。', { platforms: AI_PLATFORMS.join(', ') })}
   ${t('prompts list --builtin 列出随包默认值；rule-list 列出本机生效规则。')}
   ${t('prompts preview 不指定对象时返回默认预览和可选对象。')}
   ${t('prompts rule-enable ID 启用；rule-disable ID 关闭；rule-set ID --file FILE 改正文；rule-reset ID 恢复随包默认值。')}
@@ -581,9 +586,8 @@ function expert_readiness(home, preset) {
 }
 
 /** Read private defaults without selecting a global room or identity. */
-export function launch_settings(home) {
-  const path = join(home, 'launch-settings.json');
-  const settings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { participants: {} };
+export function launch_settings(home, options) {
+  const settings = read_launch_settings(home, options);
   for (const profile of Object.values(settings.participants || {})) for (const field of LEGACY_PROFILE_FIELDS) delete profile?.[field];
   if (settings.host_experience) settings.system_prompts = { ...settings.system_prompts, host: legacy_text(settings.host_experience) };
   return { ...settings, host_strategies: settings.host_strategies ?? [] };
@@ -1441,7 +1445,6 @@ const CREATE_PREFERENCE_RANGES = { max_rounds: [0, 100], max_minutes: [0, 1440],
   api_max_requests: [0, MAX_API_MAX_REQUESTS] };
 const CREATE_PREFERENCE_FLAGS = ['named_followup', 'host_workflows', 'advanced_open', 'image_generation', 'video_generation', 'model_generation'];
 const MAX_PREFERENCE_MODEL_LENGTH = 200;
-const SETTINGS_LOCK_WAIT_MS = 5000;
 // The official row's saved order (user 2026-11-29, #16674) and preset rows' saved order; unknown keys are ignored by the page.
 const MAX_PLATFORM_ORDER = 100;
 const MAX_PRESET_ORDER = 200;
@@ -2151,11 +2154,8 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
   }
   const choices = Object.hasOwn(input, 'participant_choices') ? validate_participant_choices(input.participant_choices) : null;
   const prompts = Object.hasOwn(input, 'system_prompts') ? validate_system_prompts(input.system_prompts) : null;
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  const lock = new DatabaseSync(join(home, 'launch-settings-lock.sqlite3'));
-  try {
-    lock.exec(`PRAGMA busy_timeout=${SETTINGS_LOCK_WAIT_MS}; BEGIN IMMEDIATE`);
-    const previous = launch_settings(home);
+  return with_launch_settings_lock(home, () => {
+    const previous = launch_settings(home, { locked: true });
     const settings = { ...previous, ...patch };
     if (update_strategies) settings.host_strategies = validate_host_strategies(update_strategies(previous.host_strategies));
     if (['zh-CN', 'en'].includes(input.channel_locale) && (!input.channel_locale_default || !settings.channel_locale))
@@ -2188,10 +2188,10 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
       delete settings.system_prompts?.host;
     }
     atomic_json(join(home, 'launch-settings.json'), settings);
-    lock.exec('COMMIT');
+    delete settings.legacy_api_profiles;
     if (settings.host_experience) settings.system_prompts = { ...settings.system_prompts, host: legacy_text(settings.host_experience) };
     return settings;
-  } finally { lock.close(); }
+  });
 }
 
 function merge_steward_settings(previous, patch) {
@@ -2228,7 +2228,7 @@ function validate_system_prompts(value) {
     if (!value.platforms || typeof value.platforms !== 'object' || Array.isArray(value.platforms)) throw new Error('platforms 须为对象');
     patch.platforms = {};
     for (const [platform, item] of Object.entries(value.platforms)) {
-      if (!Object.hasOwn(API_PROVIDERS, platform)) throw new Error(`未知平台：${platform}`);
+      if (!AI_PLATFORMS.includes(platform)) throw new Error(`未知平台：${platform}`);
       patch.platforms[platform] = text(platform, item);
     }
   }
@@ -2297,11 +2297,8 @@ function merge_system_prompts(previous = {}, patch) {
 export function save_managed_prompt(home, text) {
   const value = String(text ?? '').trim();
   if (value.length > MAX_EXPERT_PROMPT) throw new Error(`管理员提示词最多 ${MAX_EXPERT_PROMPT} 字`);
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  const lock = new DatabaseSync(join(home, 'launch-settings-lock.sqlite3'));
-  try {
-    lock.exec(`PRAGMA busy_timeout=${SETTINGS_LOCK_WAIT_MS}; BEGIN IMMEDIATE`);
-    const settings = launch_settings(home);
+  return with_launch_settings_lock(home, () => {
+    const settings = launch_settings(home, { locked: true });
     settings.system_prompts = { ...(settings.system_prompts || {}), managed: value };
     if (settings.host_experience || settings.system_prompts?.host) {
       settings.host_experience = experiences(settings);
@@ -2309,9 +2306,8 @@ export function save_managed_prompt(home, text) {
       delete settings.system_prompts?.host;
     }
     atomic_json(join(home, 'launch-settings.json'), settings);
-    lock.exec('COMMIT');
     return value;
-  } finally { lock.close(); }
+  });
 }
 
 const PROJECT_NAME_LIMIT = 80;
@@ -2388,7 +2384,7 @@ export function save_expert_presets(home, input) {
   const presets = input.presets === undefined ? [] : Array.isArray(input.presets)
     ? input.presets.map(item => {
       if (item?.scope !== 'global') return item;
-      const { scope, id, platform, skills, ...preset } = item;
+      const { scope, id, platform, skills, builtin_role, ...preset } = item;
       return preset;
     }) : input.presets;
   const templates = input.description_templates === undefined ? current.description_templates : input.description_templates;
@@ -2417,11 +2413,16 @@ export function save_expert_presets(home, input) {
 function validate_profile(name, profile, binding = false) {
   if (!clients_of(name) || !profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error(`不支持的软件配置：${name}`);
   if (profile.adapter && !clients_of(name).includes(profile.adapter)) throw new Error(`${name} 的客户端不匹配`);
+  if (!binding && profile.adapter === 'api' && !Object.hasOwn(API_PROVIDERS, platform_of(name)))
+    throw new Error(t('此软件不再提供 API 接入，请选择独立的 API 卡片。'));
   // Session bindings and project write access apply to one launch only, never to machine defaults.
-  const fields = binding ? [...PROFILE_FIELDS, 'session_id', 'project_access', 'preset_scope', 'preset_project_id'] : PROFILE_FIELDS;
+  const fields = binding ? [...PROFILE_FIELDS, 'session_id', 'project_access', 'preset_scope', 'preset_project_id', 'preset_origin', 'preset_source'] : PROFILE_FIELDS;
   if (Object.keys(profile).some(key => !fields.includes(key))) throw new Error('软件配置包含不支持的字段；默认配置不能保存房间或会话绑定');
   if (profile.preset_scope && !['global', 'project'].includes(profile.preset_scope)) throw new Error('专家作用域无效');
   if (profile.preset_project_id && !/^[0-9a-f]{16}$/.test(profile.preset_project_id)) throw new Error('专家项目编号无效');
+  if (profile.preset_source !== undefined && (!platform_of(profile.preset_source) || !profile.preset_scope))
+    throw new Error(t('专家预设来源无效'));
+  if (profile.preset_origin !== undefined && profile.preset_origin !== SENIOR_DESIGNER_ROLE) throw new Error(t('专家预设来源无效'));
   for (const [key, value] of Object.entries(profile)) {
     if (key === 'allowed_tools') {
       if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error(`${name}.allowed_tools 必须为工具名称数组`);
@@ -2571,6 +2572,13 @@ function launch_members(input, names, options) {
   }));
 }
 
+/** Resolve the submitted card reference against the local expert library, never against task or prompt text. */
+function design_origin(home, profile) {
+  if (profile?.preset_scope !== 'global' || profile.preset_origin !== SENIOR_DESIGNER_ROLE) return {};
+  const registered = expert_presets(home).presets.some(item => item.builtin_role === SENIOR_DESIGNER_ROLE);
+  return registered ? { builtin_role: SENIOR_DESIGNER_ROLE } : {};
+}
+
 /**
  * Merge one participant's machine defaults with this launch's overrides and check its software. A launch from another
  * device (`input.without_saved_tools`) takes no tool approvals saved here, whichever way its members are named.
@@ -2578,7 +2586,7 @@ function launch_members(input, names, options) {
 export function participant_profile(name, defaults, input, current_host) {
   const platform = platform_of(name);
   // An extra instance starts from its platform's settings but never from another instance's bound session.
-  const { session_id: ignored_session, preset_scope: ignored_scope, preset_project_id: ignored_project_id, ...inherited } = name === platform ? {} : input.participants?.[platform] || {};
+  const { session_id: ignored_session, preset_scope: ignored_scope, preset_project_id: ignored_project_id, preset_origin: ignored_origin, preset_source: ignored_source, ...inherited } = name === platform ? {} : input.participants?.[platform] || {};
   const saved = { ...defaults[platform], ...(name === platform ? {} : defaults[name]) };
   if (input.without_saved_tools) delete saved.allowed_tools;
   // An adopted session keeps its own model and effort, and its adapter may differ from the saved one (App vs CLI),
@@ -2734,6 +2742,7 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
     if (input.member_token !== undefined && (typeof input.member_token !== 'string' || input.member_token.length < 32 || input.member_token.length > 256)) throw new Error('member_token 须为 32–256 字符');
     if (current?.status === 'active' && input.member_token && config.members?.[name]?.token === input.member_token) {
       const view = await site_request(input.site, `/api/rooms/${input.room_id}/members/${current.id}`, input.token, { action: 'active', token: input.member_token }, headers);
+      if (bind_design_member(config, current)) atomic_json(path, config);
       return { room_id: input.room_id, member: name, access: current.access, free: view, access_file: null };
     }
     if (action === 'add' && !current && config.participants[name] && !locked) {
@@ -2752,6 +2761,7 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
     const pending = input.retry_token && config.members?.[name]?.pending === input.retry_token;
     const token = input.member_token || (pending ? config.members[name].token : `${randomUUID()}${randomUUID()}`);
     let profile = config.participants[name];
+    let next;
     if (!manual) {
       if (action === 'add') {
         profile = participant_profile(name, launch_settings(home).participants, { ...input, cwd: input.cwd || config.cwd }, false);
@@ -2762,8 +2772,9 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
       }
       if (!profile) throw new Error(`${name} 没有本机接入配置；请移除后重新邀请`);
       if (action === 'rejoin') assert_catalog_model(home, name, profile);
-      const next = { ...config, participants: { ...config.participants, [name]: profile },
-        members: { ...config.members, [name]: { token, pending: input.retry_token || '' } } };
+      next = { ...config, participants: { ...config.participants, [name]: profile },
+        members: { ...config.members, [name]: { ...(action === 'rejoin' ? config.members?.[name] : design_origin(home, profile)),
+          token, pending: input.retry_token || '' } } };
       validate_config(next, dirname(path));
       atomic_json(path, next);
     }
@@ -2781,6 +2792,7 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
       if (input.copy_from && !manual && [400, 403, 404, 409].includes(error.status)) atomic_json(path, config);
       throw error;
     }
+    if (next && action === 'add' && bind_design_member(next, view.members?.find(member => member.name === name))) atomic_json(path, next);
     if (manual && input.copy_from) access_file = manual_access(path, input, name, token);
     return { room_id: input.room_id, member: name, access: manual ? 'manual' : 'runner', free: view, access_file,
       ...(input.copy_from ? { label: view.labels?.[name], description: view.descriptions?.[name],
@@ -3786,6 +3798,11 @@ async function perform_launch(home, context, options) {
       apply_group_work_directory(config, input.room.submission_id, { ...options.group_work, cwd: room.delegation_cwd });
     }
     await verify_control(config, room);
+    if (!previous?.finished) for (const member of room.members || []) {
+      if (!config.members[member.name]) continue;
+      Object.assign(config.members[member.name], design_origin(home, config.participants[member.name]));
+      bind_design_member(config, member);
+    }
     if (!previous?.finished && input.model_specialist !== undefined)
       Object.assign(config, model_specialist_patch(input, room.members));
     Object.assign(progress, { stage: 'created', room_id: room.id });
@@ -3876,6 +3893,9 @@ export function presets_command(home, input = {}, restricted = false) {
     const root = roots.find(item => input.project_id ? item.id === input.project_id : item.primary);
     if (!root) throw new Error('找不到已授权的项目目录');
     if (input.action !== 'list') change_project_expert(home, root, input, validate_preset);
+  } else if (input.action === 'design-platform') {
+    ensure_global_experts_migrated(home);
+    change_designer_platform(home, input.source, input.preset, validate_preset);
   } else if (input.action === 'save' || input.action === 'delete') {
     ensure_global_experts_migrated(home);
     change_project_expert(home, null, input, validate_preset);
@@ -4455,6 +4475,64 @@ const guest_refusal = action => t('外部用户在场期间，主持人暂不能
 
 const IMAGE_ACTIONS = { generate: 'generate_image', edit: 'edit_image' };
 
+const DESIGN_REQUEST_BYTES = 256 * 1024;
+const DESIGN_WRITE_LEVELS = new Set(['write', 'auto', 'full']);
+const design_refusal = () => new Error(t('本席位不能使用 Juice。'));
+const design_read_only = () => new Error(t('当前项目只读，不能保存 Juice 设计稿。'));
+
+/** Run Juice from the current designer execution; the secret comes only from that process environment. */
+export async function draw_design(home, { access_file, file }) {
+  if (!access_file) throw design_refusal();
+  const access = JSON.parse(readFileSync(resolve(access_file), 'utf8').replace(/^\uFEFF/, ''));
+  const path = registered_room_path(home, String(access.site || '').replace(/\/$/, ''), access.room);
+  if (!path || !Number.isSafeInteger(access.execution_id) || access.private_chat) throw design_refusal();
+  const saved = configuration_snapshot(path).config.members?.[access.member];
+  if (!saved || saved.token !== access.token || !Number.isSafeInteger(saved.design_specialist_id)) throw design_refusal();
+  const config = load_config(path);
+  const task = JSON.parse(readFileSync(join(member_runtime(config, access.member), `free-${access.execution_id}.task.json`), 'utf8'));
+  if (task.execution_id !== access.execution_id || task.member !== access.member || task.observer) throw design_refusal();
+  if (!DESIGN_WRITE_LEVELS.has(task.project_access)) throw design_read_only();
+  if (!task.cwd) throw new Error(t('请先为设计师指定项目目录。'));
+  const verify = () => verify_design_execution(path, config, access, task.cwd);
+  await verify();
+  const key = process.env.JUICE_API_KEY;
+  if (!key) throw new Error(t('本机未配置 Juice。'));
+  if (!file) throw new Error(t('用 --file 指定 Juice 请求 JSON。'));
+  const { project, read } = design_project(home, path, config, access, task);
+  const input = JSON.parse(read(file, DESIGN_REQUEST_BYTES).toString('utf8').replace(/^\uFEFF/, ''));
+  return generate_design(key, input, { project, read, assert_active: verify });
+}
+
+/** Recheck the live seat and its current write permission before spending credits or saving. */
+async function verify_design_execution(path, config, access, cwd) {
+  const current = configuration_snapshot(path).config;
+  const saved = current.members?.[access.member];
+  if (!saved || saved.token !== access.token) throw design_refusal();
+  const execution = await api(config, `/executions/${access.execution_id}`, undefined, access.token);
+  if (!is_design_member(current, { name: access.member, id: execution.member_id })
+      || !['dispatched', 'started'].includes(execution.status)) throw design_refusal();
+  const profile = current.participants?.[access.member];
+  const project = profile?.cwd || current.cwd;
+  if (!DESIGN_WRITE_LEVELS.has(profile?.project_access) || !project || resolve(project) !== resolve(cwd)
+      || guest_protection(await guest_state(config)) === 'conservative') throw design_read_only();
+}
+
+function design_project(home, path, config, access, task) {
+  const extra = task.extra_directories || [];
+  const read_project = open_project({ cwd: task.cwd, project_access: 'read', extra_directories: extra }, [home, dirname(path)]);
+  const drafts = open_project({ cwd: member_drafts(config, access.member), project_access: 'read',
+    extra_directories: (task.attachment_directories || []).map(path => ({ path, access: 'read' })) }, [dirname(path)]);
+  const protected_roots = [...(access.file_scope?.deny_write || []), ...extra.filter(item => item.access === 'read').map(item => item.path)];
+  const project = open_project({ cwd: task.cwd, project_access: 'write' }, [home, dirname(path), ...protected_roots]);
+  return { project, read: (file, limit) => {
+    try { return read_project_bytes(read_project, file, limit).data; }
+    catch (error) {
+      if (!isAbsolute(file)) throw error;
+      return read_project_bytes(drafts, file, limit).data;
+    }
+  } };
+}
+
 /**
  * One drawing by a member, with its task credential: `{action: generate|edit, ...the image tool's arguments}` (the same
  * arguments an API member's generate_image / edit_image take). Allowed only while the room's owner has drawing on and
@@ -4783,6 +4861,8 @@ export async function media_command(home, command, input) {
   if (command === 'image-settings') return input && Object.keys(input).length ? save_image_settings(home, input) : image_settings(home);
   if (command === 'image-check') return image_check(home);
   if (command === 'model-settings') return model_settings(home, input || {});
+  if (command === 'design-settings') return design_settings(home, input ?? {});
+  if (command === 'design-check') return design_check(home);
   if (command === 'video-settings') return input && Object.keys(input).length ? save_video_settings(home, input) : video_settings(home);
   if (command === 'video-check') return video_check(home);
   if (command === 'media-job') return media_job_status(home, input);
@@ -4804,7 +4884,8 @@ function card_api_profile(home, platform) {
 
 /** The platforms a card may name on this computer: saved software settings, or an API with a saved key. */
 function configured_platforms(home) {
-  return [...new Set([...Object.keys(launch_settings(home).participants), ...Object.keys(API_PROVIDERS).filter(platform => card_api_profile(home, platform))])];
+  const saved = Object.keys(launch_settings(home).participants);
+  return [...new Set([...saved, ...Object.keys(API_PROVIDERS)])].filter(platform => card_platform_ready(home, platform));
 }
 
 /** The library as listed: each workflow with the cards this computer cannot start, and the platforms cards may name here. */
@@ -4815,7 +4896,10 @@ function workflow_library(home) {
 /** Whether a card's platform can start here: saved software settings, or an API with a saved key. */
 function card_platform_ready(home, name) {
   const platform = platform_of(name || '');
-  return Boolean(platform && (launch_settings(home).participants[platform] || card_api_profile(home, platform)));
+  if (!platform) return false;
+  const saved = launch_settings(home).participants[platform];
+  const location = adapter_profile(saved?.adapter)?.location;
+  return Boolean(saved ? (location ? saved[location] : saved.adapter === 'api') : card_api_profile(home, platform));
 }
 
 /**
@@ -5357,6 +5441,7 @@ async function host_invite(ctx, options) {
   const service_tier = host_service_tier(options.service_tier);
   const profile = host_invite_profile(ctx.home, name, { ...options, service_tier });
   if (options.system_prompt !== undefined) profile.system_prompt = options.system_prompt;
+  if (options.preset_origin) Object.assign(profile, { preset_scope: 'global', preset_origin: options.preset_origin });
   const joined = await room_member(ctx.home, { ...ctx.owner, action: 'add', name, participants: { [name]: profile } },
     false, ctx.headers, options.required_capability);
   await write_member_identity(ctx, joined.member, identity);
@@ -5380,12 +5465,18 @@ async function host_copy_member(ctx, options) {
 
 /** Resolve a local preset before invitation, keeping its access subject to the host's normal cap. */
 function host_invite_preset(home, options) {
-  const preset = BUILTIN_EXPERT_PRESETS.find(item => item.name === options.preset) || expert_presets(home).presets.find(item => item.name === options.preset);
+  const library = expert_presets(home).presets;
+  const saved = library.find(item => item.name === options.preset);
+  const preset = ([SENIOR_DESIGNER_PRESET.name, LEGACY_SENIOR_DESIGNER].includes(options.preset)
+    ? saved || library.find(item => item.builtin_role === SENIOR_DESIGNER_ROLE)
+    : BUILTIN_EXPERT_PRESETS.find(item => item.name === options.preset) || saved);
   if (!preset) throw new Error(t('找不到成员预设 {name}', { name: options.preset }));
   if (options.name !== undefined || options.member !== undefined) throw new Error(t('--preset 不能与 --name 或 --member 一起使用'));
   const { name, label, description, project_access, model, effort, service_tier, system_prompt } = preset;
   const overrides = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
-  return { name, label, description, access: project_access, model, effort, service_tier, ...overrides, new: true, system_prompt,
+  return { name, label, description, access: preset.builtin_role === SENIOR_DESIGNER_ROLE ? SENIOR_DESIGNER_PRESET.project_access : project_access,
+    model, effort, service_tier, ...overrides, new: true, system_prompt,
+    ...(preset.builtin_role === SENIOR_DESIGNER_ROLE ? { preset_origin: SENIOR_DESIGNER_ROLE } : {}),
     ...(preset === CODEX_IMAGE_PRESET ? { required_capability: 'native_image_gen' } : {}) };
 }
 
@@ -5573,6 +5664,7 @@ function steward_template_members(home, template, preferences) {
     const preset = roles[item.name];
     const profile = { ...defaults, ...(preset?.system_prompt !== undefined ? { system_prompt: preset.system_prompt } : {}),
       ...(preset ? { preset_scope: 'global' } : {}),
+      ...(preset?.builtin_role === SENIOR_DESIGNER_ROLE ? { preset_origin: SENIOR_DESIGNER_ROLE } : {}),
       ...(adapter ? { adapter } : {}), ...(model !== undefined ? { model } : {}),
       ...(effort !== undefined ? { effort } : {}), ...(service_tier !== undefined ? { service_tier } : {}), project_access: !project_access || project_access === 'read' ? 'read' : 'write',
       cwd: '', session_id: '', source_thread_id: '', project_name: '', project_id: '' };
@@ -7208,7 +7300,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     const layers = launch_settings(home).system_prompts || {};
     const read = name => ['program', 'host'].includes(name) ? layers[name] || '' : layers.platforms?.[name] || '';
     if (op === 'list') return process.stdout.write(`${JSON.stringify({ program: read('program'), host: read('host'), platforms: layers.platforms || {} })}\n`);
-    if (!key || (!['program', 'host'].includes(key) && !Object.hasOwn(API_PROVIDERS, key))) throw new Error(`须指定 program、host 或平台：${Object.keys(API_PROVIDERS).join('、')}`);
+    if (!key || (!['program', 'host'].includes(key) && !AI_PLATFORMS.includes(key))) throw new Error(`须指定 program、host 或平台：${AI_PLATFORMS.join('、')}`);
     if (op === 'get') return process.stdout.write(`${read(key)}\n`);
     if (op !== 'set' || !values.file) throw new Error('用法：codiscuss launch prompts set program|平台 --file FILE');
     const text = readFileSync(values.file, 'utf8').replace(/^\uFEFF/, '');
@@ -7219,6 +7311,11 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     if (!values.file) throw new Error('用 --file 指定请求 JSON：{"action":"generate"|"edit","prompt":"…",…}');
     const request = JSON.parse(readFileSync(values.file, 'utf8').replace(/^﻿/, ''));
     const result = await draw_image(service_home(), { request, access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE });
+    return process.stdout.write(`${JSON.stringify(result)}\n`);
+  }
+  if (positionals[0] === 'design') {
+    const result = await draw_design(service_home(), { file: values.file, access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE });
+    if (!result.ok) process.exitCode = 1;
     return process.stdout.write(`${JSON.stringify(result)}\n`);
   }
   if (['workflow-check', 'workflow-save'].includes(positionals[0])) {
@@ -7335,7 +7432,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'storage') result = await (await import('./admin_storage.mjs')).storage_details(home);
   else if (positionals[0] === 'storage-clean') result = await (await import('./admin_storage.mjs')).clean_storage(home, input || {});
   else if (positionals[0] === 'image-settings') result = input && Object.keys(input).length ? save_image_settings(home, input) : image_settings(home);
-  else if (['image-generate', 'model-settings', 'video-settings', 'video-check', 'video-generate', 'media-job'].includes(positionals[0])) {
+  else if (['image-generate', 'model-settings', 'video-settings', 'video-check', 'video-generate', 'design-settings', 'design-check', 'media-job'].includes(positionals[0])) {
     if (values['access-file'] !== undefined)
       throw media_job_failure('media_owner_required', '媒体生成须使用房间控制凭据', 403);
     result = await media_command(home, positionals[0], input);

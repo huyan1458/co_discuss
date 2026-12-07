@@ -780,15 +780,18 @@ const TURN_LABELS = { pending: t('待处理'), notified: t('已通知，待回�
 const PLATFORM_IDENTITIES = {
   "用户": { label: "User", initials: "U", style: "user", icon: "/icons/user.svg", description: t('发起与协助') },
   Claude: { initials: "CL", style: "claude", icon: "/icons/claude.svg", description: t('AI 身份') },
-  Codex: { initials: "CX", style: "codex", icon: "/icons/openai.svg", api_label: "OpenAI API", description: t('AI 身份') },
+  Codex: { initials: "CX", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
   CodeBuddy: { initials: "CB", style: "codebuddy", icon: "/icons/codebuddy.svg", description: t('AI 身份') },
   // The platform ID is Antigravity (the software); screens show its nickname Gemini.
   Antigravity: { label: "Gemini", initials: "GM", style: "gemini", icon: "/icons/gemini.svg", description: t('AI 身份') },
-  DeepSeek: { initials: "DS", style: "deepseek", icon: "/icons/deepseek.svg", description: t('AI 身份') },
+  DeepSeek: { label: t('DeepSeek API'), initials: "DS", style: "deepseek", icon: "/icons/deepseek.svg", description: t('AI 身份') },
+  // DeepSeek Harness is its own software channel; DeepSeek stays the model API member run through Pi.
+  DSH: { label: "DSH", initials: "DSH", style: "deepseek", icon: "/icons/deepseek.svg", no_api: true, description: t('AI 身份') },
   Qwen: { initials: "QW", style: "qwen", icon: "/icons/qwen.svg", description: t('AI 身份') },
   Grok: { initials: "GK", style: "grok", icon: "/icons/grok.svg", description: t('AI 身份') },
-  OpenAI: { initials: "OA", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
-  Custom: { label: t('自定义 API'), initials: "API", style: "custom", icon: "/icons/custom-api.svg", api_label: t('自定义 API'), description: t('AI 身份') },
+  OpenAI: { label: t('OpenAI API'), initials: "OA", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
+  Anthropic: { label: t('Anthropic API'), initials: "AN", style: "claude", icon: "/icons/claude.svg", description: t('AI 身份') },
+  Custom: { label: t('自定义 API'), initials: "API", style: "custom", icon: "/icons/custom-api.svg", description: t('AI 身份') },
 };
 // An instance shows its platform's nickname with its own suffix: Antigravity-2 → Gemini-2.
 const EXTERNAL_ICON = "/icons/external-expert.svg";
@@ -991,13 +994,16 @@ Object.assign(state.launch, { room_templates: [], default_room_template_id: "" }
 let participant_choices_pending = {}, participant_choices_saving = null;
 const PLATFORM_CLIENTS = { Claude: [{ value: "claude", label: "Claude Code CLI" }],
   Codex: [{ value: "codex_cli", label: "Codex CLI" }, { value: "codex", label: "Codex App" }],
-  Antigravity: [{ value: "antigravity_cli", label: "Antigravity CLI" }, { value: "antigravity", label: "Antigravity App" }] };
-for (const name of Object.keys(PLATFORM_IDENTITIES).filter(name => name !== "用户")) {
-  (PLATFORM_CLIENTS[name] ||= []).push({ value: "api", label: PLATFORM_IDENTITIES[name].api_label || `${PLATFORM_IDENTITIES[name].label || name} API` });
+  CodeBuddy: [{ value: "codebuddy", label: "CodeBuddy Code CLI" }],
+  Antigravity: [{ value: "antigravity_cli", label: "Antigravity CLI" }, { value: "antigravity", label: "Antigravity App" }],
+  Grok: [{ value: "grok_cli", label: "Grok Build CLI" }],
+  DSH: [{ value: "deepseek_harness", label: "DeepSeek Harness" }] };
+for (const name of ["DeepSeek", "Qwen", "OpenAI", "Anthropic", "Custom"]) {
+  PLATFORM_CLIENTS[name] = [{ value: "api", label: PLATFORM_IDENTITIES[name].label || `${name} API` }];
 }
 // A platform is a type; `Claude-review` is another instance of it. Lookups by instance name fall back to the
 // platform, while iteration still lists the platforms only.
-const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|Qwen|Grok|OpenAI|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
+const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Qwen|Grok|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
 /** The platform of an AI instance name, or null for the user and invalid names. */
 function platform_of(name) { return INSTANCE_PATTERN.exec(String(name))?.[1] ?? null; }
 /** Resolve instance names to their platform's entry without listing instances as keys. */
@@ -3042,8 +3048,7 @@ function message_payload(recipient) {
   const active = members.filter(member => member.status === "active" && (member.access !== "manual" || member.registered_at)
     && (member.access !== "external" || member.external?.claimed_at !== 0)).map(member => member.name);
   // Members are named by the nickname shown on screen (or their name); the request carries the member name.
-  const named_here = mentioned_members(text, active);
-  const mentioned_member = name => named_here.has(name);
+  const named_here = [...mentioned_members(text, active)];
   const session = state.room.session;
   const session_live = session && ["active", "paused"].includes(session.status);
   if (recipient) {
@@ -3052,15 +3057,14 @@ function message_payload(recipient) {
     return payload;
   }
   if (session_live) {
-    const direct = active.filter(mentioned_member);
-    if (direct.length) payload.to = direct;
+    if (named_here.length) payload.to = named_here;
     return payload;
   }
   // @mentions outside code name members (@全体成员 or @all names them all, answering at once or in turn as smart scheduling decides;
   // @全体依次 or @all-seq has them answer one after another, the host first); without any, the server gives the message to the only member or the host.
   const sequential = mentioned(text, "全体依次") || mentioned(text, "all-seq");
   const everyone = !sequential && (mentioned(text, "全体成员") || mentioned(text, "all"));
-  const named = sequential || everyone ? active : active.filter(mentioned_member);
+  const named = sequential || everyone ? active : named_here;
   if (named.length) payload.to = named;
   if (sequential && named.length) payload.sequential = true;
   if (everyone && named.length) payload.order = "auto";
@@ -3125,19 +3129,22 @@ function render_message_body(message) {
 }
 
 /**
- * The members a text @names, longest handle first: once "@Claude评审" names one member, the shorter "@Claude" inside it
+ * The members a text @names, in first mention order. Match longest handles first so "@Claude评审" names one member and "@Claude" inside it
  * does not also name another (Chinese nicknames have no space after them).
  */
 function mentioned_members(text, names) {
   let prose = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "").replace(/^>.*$/gm, "");
   const handles = names.flatMap(name => mention_handles(name, names).map(handle => ({ name, handle })))
     .sort((left, right) => right.handle.length - left.handle.length);
-  const found = new Set();
+  const positions = new Map();
   for (const { name, handle } of handles) {
     const pattern = new RegExp(`(^|[\\s(（，,。；;：:、])@${handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "gu");
-    prose = prose.replace(pattern, (match, lead) => { found.add(name); return lead + " ".repeat(match.length - lead.length); });
+    prose = prose.replace(pattern, (match, lead, offset) => {
+      positions.set(name, Math.min(positions.get(name) ?? Infinity, offset + lead.length));
+      return lead + " ".repeat(match.length - lead.length);
+    });
   }
-  return found;
+  return new Set([...positions].sort((left, right) => left[1] - right[1]).map(([name]) => name));
 }
 
 /** Whether plain text (not code or quotes) names a member with @, so a typed mention selects it. */
@@ -3664,7 +3671,7 @@ function unique_instance(base, taken) {
 /** Start an instance's card from its platform's software settings plus the preset's choices. */
 function apply_expert_preset(name, preset) {
   const { session_id, system_prompt, ...base } = state.launch.profiles[platform_of(name)] || {};
-  const profile = { ...structuredClone(base), project_access: full_only_hint(base.adapter) ? "full" : preset.project_access || "read" };
+  const profile = { ...structuredClone(base), project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, preset.project_access || "read") };
   for (const field of ["model", "effort", "service_tier", "system_prompt"]) if (Object.hasOwn(preset, field)) profile[field] = preset[field];
   if (!preset._from_workflow && preset.scope === "project") {
     profile.preset_scope = "project";
@@ -3674,6 +3681,9 @@ function apply_expert_preset(name, preset) {
     else profile.preset_scope = "global";
     delete profile.preset_project_id;
   }
+  if (!preset._from_workflow && platform_of(preset.name) !== platform_of(name)) profile.preset_source = preset.name;
+  if (!preset._from_workflow && preset.scope !== "project" && preset.builtin_role) profile.preset_origin = preset.builtin_role;
+  else delete profile.preset_origin;
   state.launch.profiles = { ...state.launch.profiles, [name]: profile };
   description_drafts[name] = preset.description || "";
   // A second copy of a preset keeps the number its instance name got: 评审官 → 评审官2.
@@ -3689,6 +3699,7 @@ function apply_expert_preset(name, preset) {
       project_id: preset.project_id || "",
       project_name: preset.project_name || "",
       readonly: Boolean(preset.readonly),
+      builtin_role: preset.builtin_role,
       skills: Array.isArray(preset.skills) ? [...preset.skills] : undefined,
     };
   } else delete preset_origins[name];
@@ -3706,6 +3717,38 @@ function preset_origin_info(name) {
   const origin = preset_origins[name];
   if (!origin) return null;
   return typeof origin === "string" ? { name: origin, scope: "global", project_id: "", readonly: false } : origin;
+}
+
+/** Switch a draft to another platform's defaults while retaining the source preset and role. */
+function switch_preset_platform(name, platform, taken) {
+  const origin = preset_origin_info(name);
+  if (!origin || platform_of(name) === platform || platform_of(platform) !== platform || !platform_configured(platform)) return "";
+  const defaults = state.launch.saved_profiles?.[platform] || state.launch.profiles[platform];
+  const provider = state.launch.api_providers?.[platform];
+  const key = provider_api_key(platform);
+  const { session_id, source_thread_id, system_prompt, ...base } = defaults?.adapter ? defaults
+    : key && provider ? { adapter: "api", base_url: provider.base_url, api_protocol: provider.api_protocol, model: provider.models?.[0] || "", api_key_ref: key } : {};
+  if (!base.adapter) return "";
+  if (editing_create_launch()) create_form_edited = true;
+  mark_launch_changed();
+  const previous = state.launch.profiles[name] || {};
+  const instance = unique_instance(platform, new Set([platform, ...taken]));
+  state.launch.profiles[instance] = { ...structuredClone(base),
+    project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, previous.project_access || "read"),
+    preset_scope: origin.scope, preset_source: origin.name,
+    ...(origin.project_id ? { preset_project_id: origin.project_id } : {}),
+    ...(previous.preset_origin ? { preset_origin: previous.preset_origin } : {}),
+    ...(Object.hasOwn(previous, "system_prompt") ? { system_prompt: previous.system_prompt } : {}),
+  };
+  fill_api_key(state.launch.profiles[instance]);
+  preset_origins[instance] = origin;
+  description_drafts[instance] = description_draft(name);
+  label_drafts[instance] = member_label(name);
+  clear_card_drafts(name);
+  if (platform_of(name) !== name) delete state.launch.profiles[name];
+  else state.launch.profiles[name] = structuredClone(state.launch.saved_profiles?.[name] || {});
+  publish_view();
+  return instance;
 }
 
 /** Rename one card before the room or invitation is submitted; empty goes back to its default name. */
@@ -3792,6 +3835,7 @@ async function save_expert_preset(name, label, options = {}) {
       project_id: saved?.project_id || project_id,
       project_name: saved?.project_name || origin?.project_name || "",
       readonly: false,
+      builtin_role: saved?.builtin_role,
       skills: saved?.skills || origin?.skills,
     };
     if (scope === "project") {
@@ -3801,6 +3845,8 @@ async function save_expert_preset(name, label, options = {}) {
       profile.preset_scope = "global";
       delete profile.preset_project_id;
     }
+    if (scope === "global" && saved?.builtin_role) profile.preset_origin = saved.builtin_role;
+    else delete profile.preset_origin;
     if (scope === "project" && room_id && state.room?.id === room_id) await reload_room_models().catch(() => {});
     publish_view();
     show_toast(scope === "project" ? t('已存为项目预设「{value1}」', { value1: preset.label || id }) : t('已存为预设「{value1}」', { value1: preset.label || id }));
@@ -4374,7 +4420,7 @@ async function invite_member({ name, access, project_access = "read", session_id
   const instance = unique_instance(name, taken);
   const adapter = (state.launch.profiles[name] || state.launch.profiles[platform_of(name)])?.adapter;
   const record = prepare_member_request(room_id, `add:${name}:${access}`, { name: instance, access, adapter: "", session_mode: "new" },
-    { project_access: full_only_hint(adapter) ? "full" : project_access, session_id: session_id.trim() });
+    { project_access: full_only_hint(adapter) ? "full" : supported_access(adapter, project_access), session_id: session_id.trim() });
   let result;
   if (access === "runner") {
     const draft = launch_options();
@@ -4505,7 +4551,8 @@ async function finish_message(result, job) {
   sent_message.rendered_summary = render_room_markdown(sent_message.summary || "");
   const members = predicted_recipients(job.payload, state.room, state.launch?.room_models);
   if (members.length || job.preview.routing) job.saved_message = sent_message;
-  if (members.length) recipient_previews.set(saved_id, { room_id, message: sent_message, members });
+  if (members.length) recipient_previews.set(saved_id, { room_id, message: sent_message, members,
+    ordered: job.payload.to?.length > 1 && !job.payload.sequential && job.payload.order !== "auto" });
   publish_view();
   await shared_room_refresh(true, true).promise.catch(() => {});
   if (state.room?.id === room_id && !state.messages.some(message => message.id === saved_id)) {
@@ -10480,7 +10527,7 @@ function participant_files(name, room, saved) {
   if (member?.access !== "runner") return "";
   const profile = saved?.room_id === room.id ? saved.participants?.[name] : null;
   if (!profile) return "";
-  if (!ACCESS_CLIENTS.includes(profile.adapter) || profile.own_project || profile.project_access === "own") return "";
+  if (!access_settable(profile.adapter) || profile.own_project || profile.project_access === "own") return "";
   return ACCESS_LABELS[profile.project_access] || t('只读');
 }
 
@@ -10516,8 +10563,18 @@ function participant_access(name, room) {
 
 // App and web clients keep model selection in the original conversation.
 const MODEL_CLIENTS = ["codex_cli", "claude", "antigravity_cli"];
-// Mirrors the adapters with access_levels in runner/adapters/profiles.mjs; this classic script cannot import it.
-const ACCESS_CLIENTS = [...MODEL_CLIENTS, "api"];
+/** Whether this page sets the software's project access per run: its adapter profile lists the levels; Apps keep their own. */
+function access_settable(adapter) {
+  return Boolean(window.discuss_backup?.adapter_profile(adapter)?.access_levels);
+}
+
+/** The level a software runs at when asked for `level`: that level if it offers it, else the nearest stronger one, else its strongest. */
+function supported_access(adapter, level = "read") {
+  const levels = window.discuss_backup?.adapter_profile(adapter)?.access_levels;
+  if (!levels || levels.includes(level)) return level;
+  const order = ["read", "write", "auto", "full"];
+  return levels.find(item => order.indexOf(item) > order.indexOf(level)) || levels.at(-1);
+}
 const MODEL_SOURCE_LABELS = { "codex-app-server": t('来自 Codex CLI 模型列表'), "claude-cli": t('来自 Claude CLI 模型列表'), "antigravity-cli": t('来自 Antigravity CLI 模型列表') };
 
 // The last list each software gave, kept in this browser per computer: a list shows at once and is replaced when the
@@ -10685,9 +10742,7 @@ function fill_api_key(profile) {
 /** A card woken by the local service on a platform without local software starts on its API, unless it already names an entry. */
 function default_launch_entry(name) {
   const profile = state.launch.profiles[name];
-  if (profile?.adapter === "api" || local_entry_ready(profile)) return;
-  const local_software = LAUNCH_CLIENTS[name]?.some(item => item.value !== "api");
-  if (provider_api_key(name) || (!local_software && !profile?.adapter)) write_launch_field(name, "adapter", "api");
+  if (!profile?.adapter && LAUNCH_CLIENTS[name]?.some(item => item.value === "api")) write_launch_field(name, "adapter", "api");
 }
 
 /** Whether a profile names local software this computer can start. */
@@ -10710,7 +10765,8 @@ function platform_configured(name) {
   const platform = platform_of(name);
   if (!state.launch.available) return true;
   const profile = state.launch.profiles[platform];
-  return local_entry_ready(profile) || Boolean(profile?.adapter === "api" && profile.base_url && profile.api_key_ref) || Boolean(provider_api_key(platform));
+  if (!LAUNCH_CLIENTS[platform]?.some(item => item.value === "api")) return local_entry_ready(profile);
+  return Boolean(profile?.adapter === "api" && profile.base_url && profile.api_key_ref) || Boolean(provider_api_key(platform));
 }
 
 /** A platform card's model and effort are usage preferences: remember them as that software's default, like other form
@@ -11212,7 +11268,7 @@ function launch_summary(name) {
 
 /** Only native CLI adapters and API members expose a project read/write choice in this page. */
 function launch_can_set_access(name, launch = state.launch) {
-  return ACCESS_CLIENTS.includes(launch.profiles[name]?.adapter);
+  return access_settable(launch.profiles[name]?.adapter);
 }
 
 function launch_access(name) {
@@ -13972,8 +14028,8 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
-  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, full_only_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
   upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,
@@ -13982,7 +14038,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   attachment_preview_download_url, download_attachment_via_cloud, open_attachment_local,
   can_cloud_open_attachment, open_attachment_url, attachment_url_is_external,
   write_expert: write_view_expert, add_instance: add_view_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
-  reload_workflows, save_card_preset, import_expert, workflow_preset, write_create_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
+  reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
   write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset,
   admin: { register: register_admin, login: login_admin, logout: logout_admin,
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,

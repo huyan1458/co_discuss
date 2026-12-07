@@ -51,6 +51,7 @@ import { hosted_prompt, import_skill, library_root, list_library, remove_library
 import { local_status, save_site_connection } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import { autostart_enabled, launcher_path, set_autostart } from './launcher.mjs';
 import { show_tray } from './tray.mjs';
 import { OPERATOR_EVENTS_FILE } from './account_space.mjs';
@@ -442,15 +443,17 @@ function write_settings(path, value) {
 /** Point the account's command-line members and its website's Python at the shared copies every Windows user can run. */
 export function use_shared_programs(data, name, { sources = cli_sources(), clis = account_clis(data, name, sources) } = {}) {
   const service = instance_home(data, name), path = join(service, 'launch-settings.json');
-  const settings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  const shared = shared_executables(sources), participants = { ...(settings.participants || {}) };
-  for (const [member, profile] of Object.entries(participants)) if (shared[profile?.adapter]) {
-    participants[member] = { ...profile, executable: clis.includes(profile.adapter) ? shared[profile.adapter] : '' };
-  }
-  for (const cli of Object.values(sources)) if (clis.includes(cli.adapter) && !Object.values(participants).some(profile => profile?.adapter === cli.adapter)) {
-    participants[cli.platform] = { adapter: cli.adapter, executable: shared[cli.adapter] };
-  }
-  write_settings(path, { ...settings, participants });
+  with_launch_settings_lock(service, () => {
+    const settings = read_launch_settings(service, { locked: true });
+    const shared = shared_executables(sources), participants = { ...(settings.participants || {}) };
+    for (const [member, profile] of Object.entries(participants)) if (shared[profile?.adapter]) {
+      participants[member] = { ...profile, executable: clis.includes(profile.adapter) ? shared[profile.adapter] : '' };
+    }
+    for (const cli of Object.values(sources)) if (clis.includes(cli.adapter) && !Object.values(participants).some(profile => profile?.adapter === cli.adapter)) {
+      participants[cli.platform] = { adapter: cli.adapter, executable: shared[cli.adapter] };
+    }
+    atomic_json(path, { ...settings, participants });
+  });
   const local = join(service, 'local-settings.json'), python = shared_paths().python;
   if (existsSync(local) && existsSync(python)) write_settings(local, { ...JSON.parse(readFileSync(local, 'utf8')), python });
 }
@@ -870,7 +873,12 @@ function key_references(service, ref) {
       other ||= config.scheduler?.api_key_ref === ref;
     }
   }
-  for (const file of ['launch-settings.json', 'image-settings.json', 'video-settings.json']) {
+  try {
+    const settings = read_launch_settings(service);
+    other ||= settings.api_key_ref === ref || Object.values(settings.participants || {}).some(profile => profile?.api_key_ref === ref);
+  }
+  catch { throw panel_error('无法读取密钥用途配置'); }
+  for (const file of ['image-settings.json', 'video-settings.json']) {
     const config = key_settings(join(service, file));
     other ||= config.api_key_ref === ref || Object.values(config.participants || {}).some(profile => profile?.api_key_ref === ref);
   }

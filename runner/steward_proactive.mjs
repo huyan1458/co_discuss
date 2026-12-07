@@ -5,6 +5,7 @@ import { route_scheduled_report, scheduled_report_channel } from './channels.mjs
 import { api } from './discussion_runner.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { t } from './i18n.mjs';
 
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -345,8 +346,7 @@ export function read_review_context(message, fallback_timezone) {
 }
 
 function account_reports(home) {
-  const path = join(home, 'launch-settings.json');
-  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).host_experience?.reviews || [] : [];
+  return launch_settings(home).host_experience?.reviews || [];
 }
 const wall_ms = ({ year, month, day, hour, minute }) => Date.UTC(year, month - 1, day, hour, minute);
 

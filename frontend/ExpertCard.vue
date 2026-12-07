@@ -55,7 +55,8 @@ const props = defineProps({
 const trust = defineModel("trust", { type: Object, default: null });
 // Library edits stay in this draft; no room profile, software default or saved expert preset is changed.
 const preset = defineModel("preset", { type: Object, default: null });
-const emit = defineEmits(["remove", "mode", "host"]);
+// `replace`: the card's preset moved to another platform; the parent swaps this card for one from that preset.
+const emit = defineEmits(["remove", "mode", "host", "replace", "platform"]);
 const { view, bridge } = inject("discussion");
 // Feel.words("smooth, crisp"): 2.615 Hz reads as a deliberate turn; ζ .96 avoids bounce.
 // Unit mass: this is a button-controlled angular spring, with no drag-weight effect.
@@ -97,6 +98,7 @@ async function check_api() {
 // Without the local service here, the paired computer wakes the member with the software configured there.
 const relay_client = computed(() => !view.value.launch.available && view.value.launch.relay?.clients[bridge.platform_of(props.name)]);
 const entry_label = computed(() => entry_items.value.find((item) => item.value === (relay_client.value || profile.value.adapter))?.label
+  || adapter_profile(relay_client.value || profile.value.adapter)?.label
   || (view.value.launch.relay && !view.value.launch.available ? t('电脑上未配置') : t('待选择 App / CLI')));
 const manual = computed(() => props.mode === "manual");
 // A manual card has nothing to configure, so the front states what testing showed about taking over a window that is already open.
@@ -172,7 +174,7 @@ const effort_label = computed(() => profile.value.effort ? EFFORT_LABELS[profile
 const sets_access = computed(() => Boolean(preset.value) || automatic.value && bridge.launch_can_set_access(props.name, view.value.launch));
 const local_connection = computed(() => !preset.value && automatic.value && profile.value.adapter !== "api");
 const full_only = computed(() => bridge.full_only_hint(profile.value.adapter));
-const access = computed(() => full_only.value ? "full" : profile.value.project_access || view.value.launch.workspace?.project_access || "read");
+const access = computed(() => full_only.value ? "full" : bridge.supported_access(profile.value.adapter, profile.value.project_access || view.value.launch.workspace?.project_access || "read"));
 // Who starts the member and whether it can host: the two things the delivery choice changes and a user must see before inviting.
 const launch_fact = computed(() => props.mode === "manual" ? t('你来启动 · 自主发言')
   : t('程序启动 · {value1}', { value1: resuming.value ? t('续接会话') : profile.value.adapter === "api" ? t('调用 API') : t('新会话') }));
@@ -333,7 +335,15 @@ const writable_projects = computed(() => {
   return roots.filter((root) => !root.readonly);
 });
 const preset_origin_data = computed(() => view.value ? bridge.preset_origin_info(props.name) : null);
-const own_preset = computed(() => Boolean(preset_origin_data.value && !preset_origin_data.value.readonly)
+const current_platform = computed(() => bridge.platform_of(props.name));
+const platform_choices = computed(() => {
+  if (!preset_origin_data.value || !view.value.launch.available || props.workflow || props.joining || props.settingsOnly) return [];
+  return Object.keys(bridge.launch_clients)
+    .filter(name => name === current_platform.value || bridge.platform_configured(name))
+    .map(name => ({ value: name, label: bridge.default_name(name) }));
+});
+const own_preset = computed(() => Boolean(preset_origin_data.value && !preset_origin_data.value.readonly
+  && bridge.platform_of(preset_origin_data.value.name) === current_platform.value)
   || (!preset_origin_data.value && view.value.launch.presets.some((item) => item.name === props.name)));
 // An advisor: a member added from a saved global or project preset that keeps skills of its own.
 const skills_preset_info = computed(() => {
@@ -349,6 +359,7 @@ const skills_preset_info = computed(() => {
       cwd: card_cwd.value,
       readonly: Boolean(origin.readonly),
       skilled: bridge.preset_skilled(origin),
+      builtin_role: origin.builtin_role || "",
     };
   }
   if (view.value.launch.presets.some((item) => item.name === props.name)) {
@@ -619,7 +630,10 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
           <button v-if="skills_preset_info" type="button" class="expert-card-back-tool" :aria-label="t('{value1} 的高级配置', { value1: name })" :title="skills_preset_info.skilled ? t('高级配置：这位顾问的技能') : t('高级配置：给这位专家添加技能，带技能的预设就是顾问')" @click="advanced_open = true"><UIcon name="i-lucide-settings-2" /></button>
           <UButton v-if="api_mode" icon="i-lucide-zap" :aria-label="t('检查 {value1} 的 API 配置', { value1: name })" :title="t('检查配置：发送一次极短请求，核对地址、密钥、协议与模型')" size="xs" :color="api_check.state === 'ok' ? 'success' : api_check.state === 'error' ? 'error' : 'neutral'" variant="ghost" :loading="api_check.state === 'loading'" :disabled="!profile.api_key_ref || !profile.model || !view.launch.available" @click="check_api" /></span></div>
         <div v-if="!preset && automatic && !restricted && entry_items.length > 1" class="expert-card-field">
-          <span>{{ t('接入') }}</span><USelect :model-value="profile.adapter || ''" :items="entry_items" :placeholder="t('选择 API / App / CLI')" :aria-label="t('{value1} 软件入口', { value1: name })" size="xs" class="w-full" @update:model-value="bridge.write_launch(name, 'adapter', $event)" />
+          <span>{{ t('接入') }}</span><USelect :model-value="profile.adapter || ''" :items="entry_items" :placeholder="t('选择 CLI / App')" :aria-label="t('{value1} 软件入口', { value1: name })" size="xs" class="w-full" @update:model-value="bridge.write_launch(name, 'adapter', $event)" />
+        </div>
+        <div v-if="platform_choices.length" class="expert-card-field">
+          <span>{{ t('平台') }}</span><USelect :model-value="current_platform" :items="platform_choices" :aria-label="t('平台')" size="xs" class="w-full" @update:model-value="emit('platform', $event)" />
         </div>
         <div v-for="item in restricted ? [] : connection" :key="item.field" class="expert-card-field">
           <span>{{ item.label }}</span><UInput :model-value="profile[item.field] || ''" :placeholder="item.placeholder" :aria-label="`${name} ${item.placeholder}`" size="xs" class="w-full" @update:model-value="bridge.write_launch(name, item.field, $event)" />
@@ -675,7 +689,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
       :placeholder="t('例如：回答先给结论，控制在三段以内。')" :max="MAX_EXPERT_PROMPT" :rows="8" :readonly="Boolean(workflow)"
       :note="workflow ? t('只读') : prompt_note" :source="prompt_source" :fixed="prompt_fixed" :changed="prompt_changed" @save="save_prompt">
     </MemberTextDialog>
-    <WorkflowExperts v-if="skills_preset_info" v-model:open="advanced_open" :preset="{ ...skills_preset_info, label: member_label }" />
+    <WorkflowExperts v-if="skills_preset_info" v-model:open="advanced_open" :preset="{ ...skills_preset_info, label: member_label }" @replace="emit('replace', $event)" />
     <UModal :content="{ onInteractOutside: (event) => event.preventDefault() }" v-model:open="naming" :title="t('存为专家预设')" :description="t('存下描述、提示词、项目权限、模型与强度，之后在“预设”或“项目预设”行一键加入。')" :ui="{ content: 'glass-panel studio-modal expert-naming-modal', body: 'dialog-body' }">
       <template #body>
         <form class="expert-card-naming" @submit.prevent="save_named_preset">

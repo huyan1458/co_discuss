@@ -185,6 +185,16 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(platform_of("Claude-2"), "Claude")
         self.assertEqual(default_label("CodeBuddy-2"), "CodeBuddy-2")
 
+    def test_api_card_labels_do_not_change_platform_ids(self):
+        """API cards have display names while accepting their original instance IDs."""
+        from backend.identity import default_label, platform_of
+        for platform in ("Anthropic", "OpenAI", "DeepSeek"):
+            name = f"{platform}-review"
+            self.assertEqual(platform_of(name), platform)
+            self.assertEqual(default_label(name), f"{platform} API-review")
+        self.assertEqual(default_label("Claude-review"), "Claude-review")
+        self.assertEqual(default_label("DSH-review"), "DSH-review")
+
     def test_seed_templates_and_custom_default_labels_preserve_originals(self):
         """Only marked sample content and an unchanged default nickname receive display templates."""
         from backend.identity import default_label, default_label_text
@@ -5972,6 +5982,48 @@ class DiscussionTests(unittest.TestCase):
         self.assertTrue(any(item["status"] == "pending" for item in detail["free"]["requests"]))
         listed = next(item for item in self.request("/api/rooms")[1]["rooms"] if item["id"] == room["id"])
         self.assertEqual((listed["attention"], detail["attention"]), ("running", "running"))
+
+    def test_parallel_mention_slots_survive_split_delivery_and_answers(self):
+        """The later release keeps the original anchor and rank, even after newer messages."""
+        names = ("Claude", "Antigravity", "Codex")
+        members = [{"name": name, "access": "runner", "token": self.member_tokens[name]} for name in reversed(names)]
+        status, self.room = self.request("/api/rooms", {"title": "Parallel slots", "mode": "free", "host": "Codex", "members": members})
+        self.assertEqual(status, 201, self.room)
+        base = f"/api/rooms/{self.room['id']}"
+
+        def send(text, recipients):
+            return self.request(base + "/messages", {"author": "用户", "text": text,
+                "to": list(recipients), "queue": True, "submission_id": uuid.uuid4().hex})
+
+        def answer(name, execution):
+            status, result = self.request(base + "/messages", {"author": name, "text": "slot answer",
+                "submission_id": uuid.uuid4().hex, **execution}, token=self.member_tokens[name])
+            self.assertEqual(status, 201, result)
+            return result["message"]
+
+        self.assertEqual(send("Earlier task", ["Claude"])[0], 201)
+        busy = self.reserve_member("Claude")
+        status, sent = send("Parallel task", names)
+        self.assertEqual(status, 201, sent)
+        anchor = sent["message"]["id"]
+        self.assertEqual(sent["queue"]["items"][0]["recipient_order"], list(names))
+        initial = self.request(base)[1]["free"]["requests"]
+        self.assertEqual({row["member"]: row["layout_slot"] for row in initial if row["message_id"] == anchor},
+                         {"Antigravity": 2, "Codex": 3})
+        codex = self.reserve_member("Codex")
+        anti = self.reserve_member("Antigravity")
+        self.assertEqual(answer("Codex", codex)["layout_slot"], 3)
+        answer("Claude", busy)
+        released = self.request(base)[1]["free"]["requests"]
+        self.assertIn(("Claude", anchor, 1), [(row["member"], row["layout_after"], row["layout_slot"]) for row in released])
+        claude = self.reserve_member("Claude")
+        expected = {"Claude": 1, "Antigravity": 2, "Codex": 3}
+        detail = self.request(base)[1]["free"]
+        self.assertEqual({row["member"]: row["layout_slot"] for row in detail["executions"] if row["layout_after"] == anchor}, expected)
+        self.assertEqual(answer("Antigravity", anti)["layout_slot"], 2)
+        self.assertEqual(answer("Claude", claude)["layout_slot"], 1)
+        history = self.request(base + "/messages?before=0&limit=20")[1]["messages"]
+        self.assertEqual({row["author"]: row["layout_slot"] for row in history if row["layout_after"] == anchor}, expected)
 
     def test_room_list_latest_speech_follows_the_owner_and_members(self):
         """The recent-activity order moves on the owner's messages and on a member's reply."""

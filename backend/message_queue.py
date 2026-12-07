@@ -105,6 +105,9 @@ def queue_view(connection, room_id):
             item["to"] = list(named)
         if payload.get("message_id"):
             item.update(message_id=payload["message_id"], waiting_for=payload.get("to", []))
+            order = connection.execute("SELECT names FROM message_recipient_orders WHERE message_id=?", (item["message_id"],)).fetchone()
+            if order:
+                item["recipient_order"] = json.loads(order["names"])
         item["send_mode"] = send_mode(connection, room_id, payload)
         items.append(item)
     paused = connection.execute("SELECT 1 FROM queued_message_pauses WHERE room_id=?", (room_id,)).fetchone() is not None
@@ -243,6 +246,13 @@ def share_payload(payload, waiting, message_id):
     return {**payload, "to": list(waiting), "message_id": message_id, "attachment_ids": []}
 
 
+def save_recipient_order(connection, message_id, names):
+    """Pin the explicit order before delivery can split it into separate requests."""
+    if names and len(set(names)) > 1:
+        connection.execute("INSERT OR REPLACE INTO message_recipient_orders VALUES (?,?)",
+                           (message_id, json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)))
+
+
 def enqueue_share(connection, room_id, payload, message_id, waiting):
     """Queue the share of a just-posted message that its busy named members wait for."""
     share = share_payload(payload, waiting, message_id)
@@ -261,8 +271,11 @@ def give_share(connection, room_id, payload, names):
             connection.execute("SELECT 1 FROM message_withdrawals WHERE message_id=?", (message_id,)).fetchone():
         return None
     for member_id in (named_members(connection, room_id, {"to": names}) or {}).values():
-        connection.execute("""INSERT OR IGNORE INTO member_requests (room_id,member_id,message_id,chain_id,batch_id,purpose,created_by,created_at)
+        request = connection.execute("""INSERT OR IGNORE INTO member_requests (room_id,member_id,message_id,chain_id,batch_id,purpose,created_by,created_at)
             VALUES (?,?,?,?,0,'ask','user',?)""", (room_id, member_id, message_id, message_id, int(time.time())))
+        if request.rowcount:
+            connection.execute("""UPDATE request_layout SET after_message_id=? WHERE request_id=? AND
+                EXISTS (SELECT 1 FROM message_recipient_orders WHERE message_id=?)""", (message_id, request.lastrowid, message_id))
     return message_id
 
 
@@ -306,6 +319,8 @@ def post_item(connection, room_id, row, post, names=None):
     if payload.get("relay"):
         connection.execute("""UPDATE room_relay_sends SET target_message_id=?,state='delivered'
             WHERE target_room_id=? AND queued_id=? AND state='queued'""", (result["message"]["id"], room_id, row["id"]))
+    if waiting:
+        save_recipient_order(connection, result["message"]["id"], present)
     keep_rest(connection, row, payload, waiting, result["message"]["id"])
     return result
 

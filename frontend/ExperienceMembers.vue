@@ -6,7 +6,7 @@
  * out of the list until chosen from 添加.
  */
 import { computed, inject, nextTick, ref } from "vue";
-import { API_PROVIDERS } from "../runner/adapters/profiles.mjs";
+import { AI_PLATFORMS } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 import { prompts, save_member_prompt } from "./system-prompts-store.js";
 
@@ -20,9 +20,9 @@ const platform_label = name => name === "Custom" ? t("自定义 API") : bridge.p
 const label_of = key => key === PROGRAM ? t("所有成员") : platform_label(key);
 const text_of = key => (key === PROGRAM ? prompts.value?.program : prompts.value?.platforms?.[key]) || "";
 // Written groups, plus the one being added so its editor has a place.
-const groups = computed(() => [PROGRAM, ...Object.keys(API_PROVIDERS)].filter(key => text_of(key) || editing.value === key));
+const groups = computed(() => [PROGRAM, ...AI_PLATFORMS].filter(key => text_of(key) || editing.value === key));
 // 添加 offers 所有成员 and the platforms set up on this computer that have nothing written yet.
-const addable = computed(() => [PROGRAM, ...Object.keys(API_PROVIDERS).filter(name => bridge.platform_configured(name))]
+const addable = computed(() => [PROGRAM, ...AI_PLATFORMS.filter(name => bridge.platform_configured(name))]
   .filter(key => !text_of(key) && editing.value !== key));
 const add_items = computed(() => [addable.value.map(key => ({ label: label_of(key), onSelect: () => start(key) }))]);
 const folded = key => !expanded.value[key] && (text_of(key).split("\n").length > FOLDED_LINES || text_of(key).length > 240);

@@ -10,7 +10,7 @@
 
 [快速开始](#快速开始) · [能做什么](#能做什么) · [用户手册](docs/guide/README.md) · [工作原理](#工作原理) · [English](README.md)
 
-[![CI](https://github.com/huyan1458/ai_co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/ai_co_discuss/actions/workflows/ci.yml)
+[![CI](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/badge/npm-ai__co__discuss-CB3837?logo=npm)](https://www.npmjs.com/package/ai_co_discuss)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/guide/first-run.md)
@@ -97,6 +97,7 @@ codiscuss setup
 
 ### 复用与扩展
 
+- **高级设计师**：邀请内置顾问设计网站、文档和幻灯片的视觉与版式，可选用本机配置的 Juice。 [成员](docs/guide/members.md)
 - **工作流**：保存可重复的多人分工。项目工作流用于关联项目的房间，全局工作流可跨项目；授权主持人后可启用。五套随包流程默认不安装，可在安装时勾选。流程中的顾问可带自己的资料和技能。 [工作流](docs/guide/workflows.md)
 - **混合接入**：本地 CLI、桌面 App、模型 API 与手动接入的会话可以同房工作。支持的已有会话可续接。CLI 和 API 按支持的档位设置项目权限；App 和手动会话沿用原软件权限。 [成员](docs/guide/members.md)
 - **外部成员**：两端运行共议服务、房主电脑绑定已部署中转的线上站点后，可邀请对方支持的 CLI 或 API 成员。对方用自己的额度回答，获准后可只读房主开放的项目，并提交变更提案。房主检查提案后决定是否应用到项目，也可查看读取记录、撤销访问。可借出的软件和权限档位因系统而异。 [跨电脑协作](docs/guide/external-members.md)
@@ -121,9 +122,9 @@ codiscuss setup
 | 接入方式 | 参与者 | 说明 |
 | --- | --- | --- |
 | **自动唤醒** | Claude Code CLI · Codex App / CLI · Antigravity（Gemini）App / CLI | 可担任主持人；支持的已有会话可续接，原窗口行为因软件而异 |
-| **模型 API** | OpenAI · Claude · Gemini · DeepSeek · Qwen · Grok · OpenAI 兼容服务 | [Pi](https://github.com/earendil-works/pi) 在接入电脑上运行，请求发给所选服务商。可用工具由配置和权限决定；配置后可搜索网页，全放开档可运行通用命令。成员有独立会话，可担任主持人。 |
+| **模型 API** | OpenAI API · DeepSeek API · Anthropic API · Qwen · 自定义 API | [Pi](https://github.com/earendil-works/pi) 在接入电脑上运行，请求发给所选服务商。可用工具由配置和权限决定；配置后可搜索网页，全放开档可运行通用命令。成员有独立会话，可担任主持人。 |
 | **CLI 预览** | Grok Build CLI 2.x | [Grok Build CLI](docs/guide/members.md#grok-build-cli-预览) 使用原软件登录，原生无头运行已用 Windows 2.0.9 实测。 |
-| **CLI** | DeepSeek Harness | [DeepSeek Harness](docs/guide/members.md#deepseek-harness) 通过原生无头 CLI 接入，使用全放开及 Harness 自己的模型凭据。Windows 0.2.2-rc.3 已用真实模型验证投递、停止和续接。 |
+| **CLI** | DSH（DeepSeek Harness） | [DSH](docs/guide/members.md#dsh) 通过原生无头 CLI 接入，使用全放开及 Harness 自己的模型凭据。Windows 0.2.2-rc.3 已用真实模型验证投递、停止和续接。 |
 | **手动接入** | 任何可运行 `codiscuss` 的本地 AI（如 Cursor CLI） | 凭自己的成员凭证读写，见[手动接入](docs/guide/members.md#手动接入) |
 
 网页版 ChatGPT、Claude、Gemini 不能作为成员接入。

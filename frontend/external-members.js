@@ -7,7 +7,7 @@
  *
  * Contracts: room routes 子Task1 CONTRACT §1–2, invitations 子Task2 CONTRACT §2.2, invited records 子Task4 CONTRACT §1–2.
  */
-import { computed, effectScope, inject, ref, shallowRef, watch } from "vue";
+import { computed, effectScope, inject, ref, watch } from "vue";
 import { locale, t } from "./i18n.js";
 import { cache_scope } from "./latest-guard.js";
 import { adapter_profile, API_PROVIDERS, lockdown_support } from "../runner/adapters/profiles.mjs";
@@ -122,7 +122,7 @@ export function external_ai(member) {
   const profile = adapter_profile(member?.adapter);
   if (!profile) return "";
   const details = member.external || {};
-  const name = profile.kind === "api" ? t(API_PROVIDERS[details.platform]?.label || profile.label) : profile.label;
+  const name = profile.kind === "api" ? t(API_PROVIDERS[details.platform]?.label || profile.label) : profile.platform_label || profile.label;
   return [name, details.model].filter(Boolean).join(" · ");
 }
 
@@ -157,21 +157,12 @@ export function external_tag(member, now = Date.now(), { full = false } = {}) {
 /** Whether the invited computer turned a request down or let it time out (`external_outcome` on the request). */
 export const declined = (request) => request?.external_outcome === "declined" || request?.external_outcome === "timeout";
 
-/** B's operations on its invitations and external members. */
-/**
- * An invitation the new-room panel asked for, waiting for the room it creates: `{ options, known, at }`, where `options`
- * are the card's choices and `known` the rooms that existed when it was submitted. The first new room opened within
- * INVITE_AFTER_CREATION_MS takes it; a failed creation leaves it to expire.
- */
-export const invite_after_creation = shallowRef(null);
-
 /** An external expert card's choices as the seat request: reading needs a directory, else it is for discussing; directories go by their place in `paths` (main first), never as paths. */
 export function seat_options(draft, paths) {
   const level = draft.level === "read" && !draft.directories?.length ? "discuss" : draft.level;
   const folders = (draft.directories || []).map((path) => paths.indexOf(path)).filter((index) => index >= 0);
   return { level, ...(level === "read" ? { folders } : {}) };
 }
-export const INVITE_AFTER_CREATION_MS = 120000;
 
 /**
  * The online site an invitation link would go through, for an invite card's front, from this computer's service

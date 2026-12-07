@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { api_base_url, api_models, read_saved_api_key } from './discussion_api.mjs';
 import { adapter_capabilities, IMAGE_MODELS } from './adapters/profiles.mjs';
 import { atomic_json } from './files.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { t } from './i18n.mjs';
 
 const SETTINGS_FILE = 'image-settings.json';
@@ -53,7 +54,7 @@ export function validate_image_limits(args, limits) {
 function saved_participants(home) {
   if (!home) return {};
   try {
-    return JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).participants || {};
+    return launch_settings(home).participants || {};
   } catch { return {}; }
 }
 
