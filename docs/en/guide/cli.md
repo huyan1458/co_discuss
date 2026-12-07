@@ -37,6 +37,20 @@ The local site stores rooms and serves the web interface. The discussion service
 | Start automatically at Windows sign-in | `codiscuss service autostart on` |
 | Open or stop the local management panel | `codiscuss panel` / `codiscuss panel stop` |
 
+### Room background services
+
+While working on a room task, a member can use `codiscuss daemon` to keep a project preview or another service running across turns. The local discussion service must be running. Only members with “Full access” or whose original session is managed by the local service and retains its own permissions can start a service. Members with “Read-only” access can list services and read logs. With “Can write” or “Automatic”, they can also stop services they started, but cannot start new ones.
+
+| Task | Command |
+| --- | --- |
+| Start an existing Node preview script | `codiscuss daemon start --name preview --port 4173 -- node preview.mjs` |
+| Read startup options from a file | `codiscuss daemon start --file start.json` |
+| List the room’s services and their IDs | `codiscuss daemon list` |
+| Read the latest lines of a service’s log | `codiscuss daemon logs ID --lines 200` |
+| Stop a service you started | `codiscuss daemon stop ID` |
+
+Use `--` to separate CoDiscuss options from the program and its arguments. In the example, `--port` declares the script’s listening port. It does not configure the port for the script. Use `--ready-pattern` to wait for specific text in the log. If you provide a port without a pattern, CoDiscuss checks the local port instead. The default `--wait-ms` is 5000 and the maximum is 30000. Use `--replace` to replace a service you started with the same name. A startup file can be as simple as `{"name":"preview","command":"node","args":["preview.mjs"],"port":4173}`. The program runs directly without a shell. Run `codiscuss daemon --help` for usage or see [View and close background services](working.md#view-and-close-background-services) for the room owner's web controls.
+
 ### Online site and external members
 
 | Task | Command |
@@ -125,6 +139,8 @@ The `codiscuss admin <subcommand>` commands cover panel operations, updates, onl
 Run `codiscuss admin skill official` to list officially bundled skills. Use `skill list <target>` to check installed sources and update status, `skill install <target> <name> --source official` to install or update, and `skill remove <target> <name>` to remove an optional skill. Use `owner` for the administrator.
 
 Run `codiscuss admin shell <account>` to open PowerShell as an isolated hosted account to sign in to sites or configure its environment. The admin panel must run in an interactive Windows desktop session. The window opens on that desktop, not in the SSH client.
+
+While the management panel is running, administrators can use `codiscuss admin daemon list`, `codiscuss admin daemon logs ID`, or `codiscuss admin daemon stop ID` to list services, read logs, or stop one service. Use `codiscuss admin daemon stop-all --room ROOM` to stop background services in one room. Omitting `--room` applies to all rooms managed by that discussion service instance. If the list changes, the command refuses to stop the services. Review the list before trying again. Member task credentials cannot run admin commands.
 
 ## How to find full help
 

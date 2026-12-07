@@ -235,11 +235,22 @@ async function main(args = process.argv.slice(2)) {
   const [command] = args;
   if (command === 'patch' && (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))))
     throw new Error(t('房间成员不能应用或撤销补丁，请使用 codiscuss execution proposal 查看提案。'));
-  if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n');
+  if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n  ' + t('daemon  管理房间后台服务') + '\n');
+  if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   const access = bound_access_guard(args);
-  if (access && command === 'admin' && args[1] === 'media')
-    throw new Error(t('房间成员凭据不能管理本机媒体服务'));
   await moss_window_guard(args);
+  if (command === 'daemon') {
+    const { daemon_cli } = await import('./room_daemons.mjs');
+    const end = args.indexOf('--');
+    const flags = args.slice(1, end < 0 ? undefined : end);
+    const index = flags.findIndex(arg => /^--access-file(?:=|$)/.test(arg));
+    const file = index < 0 ? null : flags[index].startsWith('--access-file=') ? flags[index].slice(14) : flags[index + 1];
+    const member = access || (file && bound_access_guard([], { DISCUSS_ACCESS_FILE: file }));
+    const result = await daemon_cli(service_home(), args.slice(1), member);
+    process.stdout.write((result.help || JSON.stringify(result, null, 2)) + '\n');
+    if (result.ok === false) process.exitCode = 1;
+    return result;
+  }
   if (command === 'patch') return patch_cli(args.slice(1));
   if (command === 'service') return service_cli(args.slice(1));
   if (command === 'launch' && access?.transport === 'external' && access.file_scope) {
@@ -271,7 +282,6 @@ async function main(args = process.argv.slice(2)) {
     (action, input = {}) => launch_main([action], JSON.stringify(input)));
   if (command === 'token') return admin_main(args.slice(1));
   if (command === 'panel') return (await import('./admin_panel.mjs')).panel_main(args.slice(1));
-  if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   if (command === 'launcher') return (await import('./launcher.mjs')).launcher_main();
   // Rooms on other computers this one was invited to, and the AI's entry to them (runner/external_client.mjs).
   if (['join', 'invited', 'repo', 'external-proxy'].includes(command)) return (await import('./external_client.mjs')).external_main(command, args.slice(1));

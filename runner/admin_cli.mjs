@@ -101,6 +101,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
+  + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
   + '  storage object --provider s3 --url HTTPS_URL --region REGION --bucket BUCKET --key-file JSON_FILE [--account NAME]\n'
   + t('  storage object [--account NAME] [[--url URL --key-file FILE|- | --use-admin] [--retention-days N] [--quota-mib N] [--threshold-mib N] | --test | --clear]  管理云空间') + '\n'
@@ -600,10 +601,14 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     days: { type: 'string' }, purge: { type: 'boolean' }, folder: { type: 'boolean' },
     set: { type: 'string', multiple: true }, 'base-url': { type: 'string' }, file: { type: 'string' }, group: { type: 'string' },
     full: { type: 'boolean' }, config: { type: 'string' }, site: { type: 'string' }, source: { type: 'string' },
+    room: { type: 'string' }, lines: { type: 'string' }, 'access-file': { type: 'string' },
   } });
+  if (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg)))
+    throw new Error(t('房间成员凭据不能使用管理命令'));
   const [command, ...rest] = positionals;
   if (!command || values.help || command === 'help') return print(HELP +
-    t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n'));
+    t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
+    t('  daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]  管理房间后台服务\n'));
   if (command === 'shell') {
     need(rest[0], t('账号'));
     if (rest.length !== 1) throw new Error(HELP);
@@ -625,6 +630,26 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     return result;
   }
   const call = await with_elevation(await client(data), data);
+  if (command === 'daemon') {
+    const [action, id, ...extra] = rest;
+    if (extra.length || !((['list', 'stop-all'].includes(action) && !id) || (['logs', 'stop'].includes(action) && id)))
+      throw new Error(t('用法：codiscuss admin daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]'));
+    const room_id = values.room;
+    let request = { action, room_id, id, lines: values.lines };
+    if (action === 'stop-all') {
+      const { revision } = await call('daemon', { action: 'list', room_id });
+      if (typeof revision !== 'string' || !revision.trim()) throw new Error(t('全部关闭前须先读取后台服务列表并提供名单版本'));
+      request = { action: 'stop_all', room_id, revision };
+    }
+    const result = await call('daemon', request);
+    print(`${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
+  if (command === 'moss-bots') {
+    const result = await admin_moss_bots(call, rest, values.file);
+    print(`${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
   if (command === 'quota-usage' && !rest.length) {
     const result = await call('site/quota-usage', { weeks: values.weeks });
     print(`${JSON.stringify(result, null, 2)}\n`);
@@ -722,4 +747,16 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   // A step that failed part way (account add) is reported in the result, and in the exit code for scripts.
   if (result?.failed) process.exitCode = 1;
   return result;
+}
+
+/** Pass the same owner-only operation as the management UI; Webhook keys are read from a file, not command arguments. */
+async function admin_moss_bots(call, [action, bot_id, extra], file) {
+  const base = '/launch/moss/bots';
+  const methods = { list: 'GET', prepare: 'POST', test: 'POST', create: 'POST', update: 'PATCH', delete: 'DELETE' };
+  const by_id = ['update', 'delete'].includes(action);
+  const uses_file = ['prepare', 'test', 'create', 'update'].includes(action);
+  if (!Object.hasOwn(methods, action) || extra || (by_id ? !/^[A-Za-z0-9_-]{1,64}$/.test(bot_id || '') : bot_id) || Boolean(file) !== uses_file)
+    throw new Error(HELP);
+  const path = by_id ? `${base}/${bot_id}` : ['prepare', 'test'].includes(action) ? `${base}/${action}` : base;
+  return call('notify/moss-bots', { method: methods[action], path, ...(file ? { body: JSON.parse(readFileSync(file, 'utf8')) } : {}) });
 }

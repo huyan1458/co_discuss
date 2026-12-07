@@ -742,6 +742,8 @@ const is_moss = computed(() => ["steward", "steward_private"].includes(room.valu
 const is_private_window = computed(() => room.value?.system_kind === "steward_private");
 // A group window shows group chat and private instructions from the owner.
 const is_group_window = computed(() => room.value?.system_kind === "steward_group");
+// An external bot's window keeps a clean MOSS conversation surface without a collaboration topic card.
+const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const group_disabled = computed(() => is_group_window.value && (room.value.archived ||
   !(moss_local.groups?.find(group => group.room === room.value.id)?.enabled ?? room.value.group_enabled)));
 const composer_blocked = computed(() => view.value.share || group_disabled.value || view.value.destroying.includes(room.value?.id));
@@ -3821,7 +3823,7 @@ glide.on("animationComplete", () => {
 async function follow_messages(smooth = false) {
   await nextTick();
   const element = transcript.value;
-  if (prepend_anchor) return;
+  if (prepend_anchor || (toggle_hold && smooth !== true)) return;
   // A reader scrolling near the end is still scrolling: the follow waits until they stop (release_reader). Only the glide
   // of their own send goes at once.
   if (follow_tail.value && element && smooth !== true && reader_busy()) { follow_pending = true; arm_settle(); }
@@ -4037,7 +4039,6 @@ async function toggle_answer(message, event) {
   const anchor = collapsing ? control : card;
   const top = anchor.getBoundingClientRect().top;
   const hold = { card };
-  follow_tail.value = false;
   toggle_hold = hold;
   glide.stop();
   release_reader();
@@ -5048,7 +5049,6 @@ function keep_toggle_place(event) {
   const working_notes_toggle = control.classList.contains("channel-working-count");
   const anchor = working_notes_toggle ? control : inline_toggle ? control.closest(".channel-message-visual") || control : card;
   let top = anchor.getBoundingClientRect().top;
-  follow_tail.value = false;
   glide.stop();
   release_reader();
   if (inline_toggle) {
@@ -5064,7 +5064,7 @@ function keep_toggle_place(event) {
   const until = performance.now() + TOGGLE_HOLD_MS;
   const align = () => {
     // Layout scroll events can still carry the input timestamp from before the click. Yield to new input at its source.
-    if (!anchor.isConnected) { toggle_hold = null; return; }
+    if (!anchor.isConnected) { toggle_hold = null; track_scroll(); return; }
     const drift = anchor.getBoundingClientRect().top - top;
     if (Math.abs(drift) >= 0.5) {
       const desired = element.scrollTop + drift;
@@ -5527,11 +5527,11 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
     </div>
     <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, quiet_checkins, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
-      <div v-if="top_topic_visible && !is_moss && !is_group_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
+      <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
         <USeparator v-if="divider" :label="divider" class="channel-date-divider" />
         <DiscussionEndCard v-if="message.id === end_anchor && !view_query && !view_source_filter" />
-        <TopicCard v-if="message.id === topic_anchor && !view_query && !view_source_filter" :ref="(card) => topic_card = card" @edit="emit('edit')" />
+        <TopicCard v-if="message.id === topic_anchor && !is_moss && !is_group_window && !is_bot_window && !view_query && !view_source_filter" :ref="(card) => topic_card = card" @edit="emit('edit')" />
         <!-- A free-room working card holds the slot its answer will take. -->
         <template v-if="message.preview">
           <template v-for="card in [message.preview]" :key="card.id">

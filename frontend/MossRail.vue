@@ -1,13 +1,14 @@
 <script setup>
-import { computed, inject, reactive, ref, watch } from "vue";
+import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { access_label, access_levels, access_options } from "../runner/expert_prompts.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import ContextMeter from "./ContextMeter.vue";
 import MossSoftwareDialog from "./MossSoftwareDialog.vue";
+import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { begin_moss_change, delegation_state, load_moss_steward, load_moss_work, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { begin_moss_change, delegation_state, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
 import { member_usage } from "./quota.js";
 import { t } from "./i18n.js";
 
@@ -46,6 +47,37 @@ const kind = computed(() => view.value.room?.system_kind);
 const settings_window = computed(() => kind.value === "steward_private" ? "private" : kind.value === "steward_group" ? moss_window_key(view.value.room) : "");
 // 软件与模型 on the row itself (#17383): switch software or model, or start a fresh session, for this window.
 const choosing = ref(false);
+
+// An external bot's window (`steward_bot`): the bot as one member row, what its software is from the adapter layer
+// (never its name), and an amber reminder when its run waits on an approval in its own app (contract §4).
+const is_bot = computed(() => kind.value === "steward_bot");
+const bot = computed(() => is_bot.value ? view.value.room?.external_bot || null : null);
+const bot_profile = computed(() => adapter_profile(bot.value?.adapter));
+const bot_platform = computed(() => bot_profile.value?.platform || (bot_profile.value ? t(bot_profile.value.label) : ""));
+const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
+const bot_editing = ref(false);
+const WAIT_TICK_MS = 5000;
+const now = ref(Date.now() / 1000);
+const tick = setInterval(() => { now.value = Date.now() / 1000; }, WAIT_TICK_MS);
+onUnmounted(() => clearInterval(tick));
+const bot_wait = computed(() => is_bot.value ? moss_bot_wait(moss_member.value, bot_profile.value, now.value) : null);
+function open_bot_app() { if (bot.value?.external_url) window.open(bot.value.external_url, "_blank", "noopener,noreferrer"); }
+async function end_bot_wait() {
+  const member = moss_member.value;
+  if (!member) return;
+  try { await act("change_member", { member_id: member.id, name: member.name, action: "interrupt" }); }
+  catch (error) { bridge.notify("error", error.message); }
+}
+const bot_menu = computed(() => [[
+  { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => { bot_editing.value = true; } },
+  { label: t("打开 {platform} ↗", { platform: bot_platform.value }), icon: "i-lucide-external-link", disabled: !bot.value?.external_url, onSelect: open_bot_app },
+]]);
+const bot_reason = computed(() => {
+  if (!view.value.access?.can_manage || view.value.share) return t("只有房主可以修改外部 Bot 的配置。");
+  if (!view.value.launch.available) return t("连接本机服务后才能修改");
+  return "";
+});
+watch(() => [scope.value, is_bot.value], () => { if (is_bot.value) load_moss_bots(bridge); }, { immediate: true });
 
 async function load() {
   const connection = moss_scope_state.generation;
@@ -262,7 +294,30 @@ const loaded_work = computed(() => {
   <!-- A room's rail in structure and classes: title bar level with the page header, flat sections, a member row. -->
   <div class="moss-rail progress-board is-docked">
     <header class="pb-header"><strong>MOSS</strong></header>
-    <section class="pb-section" :aria-label="t('软件')">
+    <section v-if="is_bot" class="pb-section" :aria-label="t('外部 Bot')">
+      <h4 class="moss-heading">{{ t("外部 Bot") }}</h4>
+      <!-- The same three lines as the software row, so a bot window's rail lines up with MOSS's other windows. -->
+      <div class="pb-member moss-member">
+        <UAvatar icon="i-lucide-bot" size="xs" class="channel-avatar" />
+        <div class="pb-member-body">
+          <div class="pb-member-name"><span class="moss-member-label">{{ moss_bot_name(view.room) }}</span></div>
+          <div class="moss-setup"><span>{{ bot_entry?.last_test_ok === false ? t("{name} · 上次测试未通过", { name: t(bot_profile?.label || "") }) : t(bot_profile?.label || "") || "—" }}</span></div>
+          <div class="pb-member-status" :class="`is-${bot_wait ? 'warning' : status.tone}`"><span class="pb-dot"></span><span class="pb-member-status-text" role="status">{{ bot_wait ? t("等待批准") : status.label }}</span></div>
+        </div>
+        <UDropdownMenu :items="bot_menu" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
+          <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('{value1} 的更多操作', { value1: moss_bot_name(view.room) })" />
+        </UDropdownMenu>
+      </div>
+      <!-- Only while a run waits (#16043): a floating-free note under the row, gone when the bot speaks again. -->
+      <div v-if="bot_wait" class="moss-bot-wait" role="alert">
+        <p>{{ bot_wait.approval ? t("{platform} 在等你批准一个操作，去它的 App 里确认后会自动继续。", { platform: bot_platform }) : t("{platform} 已 {seconds} 秒没有动静，可能在等你批准。", { platform: bot_platform, seconds: bot_wait.silent_seconds }) }}</p>
+        <div class="moss-bot-wait-actions">
+          <UButton v-if="bot?.external_url" size="xs" color="warning" variant="soft" icon="i-lucide-external-link" :label="t('打开 {platform} ↗', { platform: bot_platform })" @click="open_bot_app" />
+          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-circle-stop" :label="t('结束等待')" :disabled="Boolean(bot_reason)" :title="bot_reason || undefined" @click="end_bot_wait" />
+        </div>
+      </div>
+    </section>
+    <section v-else class="pb-section" :aria-label="t('软件')">
       <h4 class="moss-heading">{{ t("软件") }}</h4>
       <!-- The same three lines whether loading or loaded, so nothing below moves when the settings arrive. -->
       <UContextMenu :items="menu" :ui="{ content: 'channel-menu' }" @update:open="load_menu">
@@ -292,7 +347,7 @@ const loaded_work = computed(() => {
         <UIcon name="i-lucide-chevron-right" class="moss-experience-arrow" />
       </button>
     </section>
-    <section class="pb-section moss-work" :aria-label="t('派出的工作')">
+    <section v-if="!is_bot" class="pb-section moss-work" :aria-label="t('派出的工作')">
       <h4 class="moss-heading">{{ t("派出的工作") }}<span v-if="work.length">{{ work.length }}</span></h4>
       <ul v-if="work.length">
         <li v-for="item in work" :key="item.id">
@@ -310,6 +365,7 @@ const loaded_work = computed(() => {
     <ConfirmDialog :open="Boolean(archive_target)" :title="t('存档「{name}」', { name: archive_target?.title || '' })" :description="t('存档后房间移入已存档列表，记录保留，可随时恢复。')"
       :confirm-label="t('存档')" @update:open="!$event && (archive_target = null)" @confirm="archive_room" />
     <MossSoftwareDialog v-model:open="choosing" />
+    <MossAddBotDialog v-if="is_bot" v-model:open="bot_editing" :bot="bot_entry || bot" />
   </div>
 </template>
 
@@ -345,4 +401,7 @@ const loaded_work = computed(() => {
 .moss-work:lang(en) .channel-relay-report { max-width: 55%; height: auto; min-height: 18px; padding-block: 2px; line-height: 12px; white-space: normal; }
 .moss-work-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; line-height: 1.7; }
 .moss-work-archived { margin-top: 8px; }
+.moss-bot-wait { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-warning) 12%, transparent); color: var(--ui-text-highlighted); font-size: 12px; line-height: 1.6; }
+.moss-bot-wait > p { margin: 0; }
+.moss-bot-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 </style>

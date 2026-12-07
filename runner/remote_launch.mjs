@@ -36,12 +36,12 @@ const RELAY_CIPHER_INFO = 'codiscuss-relay-v1';
 const LAUNCH_SCRIPT = fileURLToPath(new URL('./discussion_launch.mjs', import.meta.url));
 // What a connected browser may ask the local bridge for, minus the folder dialog nobody would see and pairing itself.
 export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'model-settings', 'video-settings', 'video-check', 'design-settings', 'design-check', 'settings', 'templates', 'launch', 'wipe-histories', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
-  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
-  'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'project-cloud-status', 'storage', 'storage-clean', 'steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
+  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
+  'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'project-cloud-status', 'storage', 'storage-clean', 'steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory', 'moss-bots', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Rooms on other computers this one was invited to (runner/external_client.mjs): its paired devices manage them as here.
   'invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-lend', 'invited-leave', 'invited-remove', 'invited-room']);
 export const ROOM_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'launch', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
-  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
+  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Invites to members on other computers: paired devices issue them as this computer does (PLAN §4.2 item 1).
   'room-invite', 'room-invites', 'room-invite-revoke',
@@ -325,7 +325,7 @@ export function relayed_command(site, action, payload) {
   if (action === 'workflows' && payload.folder) throw new Error('其他设备请选择 zip 或文件夹导入工作流');
   const member_credential = (action === 'room-patch' || MEDIA_ROOM_COMMANDS.includes(action))
     && ('access_file' in payload || '_moss_owner' in payload);
-  return { command: action === 'launch' ? 'start' : action, input, browser: action === 'launch',
+  return { command: action === 'launch' ? 'start' : action, input, browser: action === 'launch' || action === 'moss-bots',
     ...(member_credential ? { member_credential: true } : {}) };
 }
 
@@ -355,11 +355,18 @@ export function run_launch_command({ command, input, browser, device, member_cre
   return new Promise(resolve => {
     const media = MEDIA_ROOM_COMMANDS.includes(command);
     const patch = command === 'room-patch';
+    const structured_status = media || patch || command === 'room-daemons';
     const refuse_patch = () => ({ status: 403, body: { code: 'owner_required', error: t('应用或撤销补丁须使用房间控制凭据') } });
     if (patch && (member_credential || process.env.DISCUSS_ACCESS_FILE)) return resolve(refuse_patch());
+    if (command === 'moss-bots' && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE))
+      return resolve({ status: 403, body: { error: t('只有本机管理员可以管理外部 Bot') } });
     if (device && command === 'room-settings' && Object.hasOwn(input, 'model_specialist') && !input.token) {
       try { input = paired_media_payload(service_home(), input); } catch { input = null; }
       if (!input) return resolve({ status: 403, body: { error: t('仅房主可指定建模专家') } });
+    }
+    if (command === 'room-daemons' && device && !input?.token) {
+      try { input = paired_media_payload(service_home(), { ...input, token: '' }) || input; }
+      catch { return resolve({ status: 403, body: { error: t('无权执行此后台服务操作') } }); }
     }
     if ((patch || command === 'quota-refresh') && device && !input?.token) {
       try { input = paired_media_payload(service_home(), input); }
@@ -395,9 +402,9 @@ export function run_launch_command({ command, input, browser, device, member_cre
       try {
         if (!code) return resolve({ status: 200, body: JSON.parse(stdout) });
         const body = JSON.parse(stderr.trim());
-        const status = (media || patch) && Number.isInteger(body.http_status) && body.http_status >= 400 && body.http_status < 600
+        const status = structured_status && Number.isInteger(body.http_status) && body.http_status >= 400 && body.http_status < 600
           ? body.http_status : 400;
-        if (media || patch) delete body.http_status;
+        if (structured_status) delete body.http_status;
         resolve({ status, body });
       }
       catch { resolve({ status: 400, body: { error: stderr.trim() || '本机操作失败' } }); }

@@ -264,6 +264,12 @@ export const ADAPTER_PROFILES = {
       system_prompt: 'launch' },
     rules: [PROGRESS_RULE],
   },
+  grok_bot: {
+    platform: 'Grok', label: 'Grok Bot', kind: 'remote_bot', fields: [],
+    models: false, efforts: null, access_levels: null, host_existing: false,
+    capabilities: { delivery: { stoppable: false, progress: true }, rewind: 'kept', project: false,
+      images: false, remote_approval_wait_seconds: 45 },
+  },
   grok_cli: {
     setup_probe: { key: 'grok', commands: ['grok'], skills: ['.grok', 'skills'],
       windows_paths: [['USERPROFILE', '.grok', 'bin', 'grok.exe']], posix_paths: [['HOME', '.grok', 'bin', 'grok']] },

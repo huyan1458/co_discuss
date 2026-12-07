@@ -78,6 +78,7 @@ import { codebuddy } from './codebuddy.mjs';
 import { codex } from './codex_app.mjs';
 import { codex_cli } from './codex_cli.mjs';
 import { grok_cli } from './grok_cli.mjs';
+import { grok_bot } from './grok_bot.mjs';
 import { deepseek_harness } from './deepseek_harness.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
 import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
@@ -92,7 +93,7 @@ export function takes_images(profile, service_home = '') {
   return profile_takes_images(vision_profile(profile, service_home));
 }
 
-export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, deepseek_harness, api]
+export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, grok_bot, deepseek_harness, api]
   .map(behaviour => [behaviour.id, { ...adapter_profile(behaviour.id), ...behaviour }]));
 const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 

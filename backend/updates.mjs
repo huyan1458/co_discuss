@@ -51,6 +51,7 @@ export class MachineRelay {
       return new Response(null, { status: 101, webSocket: pair[0], headers: { "Sec-WebSocket-Protocol": RELAY_PROTOCOL } });
     }
     if (request.method === "POST" && role === "request") return Response.json(await this.relay(await request.json()));
+    if (request.method === "POST" && role === "bot_mcp") return this.bot_mcp(request);
     if (request.method === "POST" && role === "entry") return this.entry(request);
     if (request.method === "POST" && role === "cloud-share") {
       const token = request.headers.get("X-Cloud-Share-Token") || "";
@@ -108,7 +109,7 @@ export class MachineRelay {
   }
 
   /** Hand one request to the computer and wait for its answer; the outcome is unconfirmed when it does not come in time. */
-  relay({ id, envelope, wait, guest }) {
+  relay({ id, envelope, wait, guest, bot_mcp }) {
     const machine = this.machine();
     if (!machine) {
       if (!this.reported_missing) console.warn(JSON.stringify({ event: "machine_unregistered", source: "device_request" }));
@@ -119,10 +120,23 @@ export class MachineRelay {
     return new Promise(resolve => {
       const limit = Number.isInteger(wait) ? Math.min(Math.max(wait, 1000), RELAY_MAX_WAIT_MS) : RELAY_WAIT_MS;
       const timer = setTimeout(() => this.request_timeout(machine, id), limit);
-      this.pending.set(id, { resolve, timer, guest, machine, started: performance.now() });
-      try { machine.send(JSON.stringify({ type: "request", id, envelope })); }
+      this.pending.set(id, { resolve, timer, guest, machine, bot_mcp: Boolean(bot_mcp), started: performance.now() });
+      try { machine.send(JSON.stringify(bot_mcp ? { type: "bot_mcp", id, ...bot_mcp } : { type: "request", id, envelope })); }
       catch { this.settle(id, { id, status: "offline" }); }
     });
+  }
+
+  /** Send one Bot RPC on an isolated frame and never persist its credentials or retry it. */
+  async bot_mcp(request) {
+    if (!this.machine()) return Response.json({ error: "computer_offline" }, { status: 503 });
+    const { bot_id, authorization, payload } = await request.json();
+    const result = await this.relay({ id: crypto.randomUUID(), bot_mcp: { bot_id, authorization, payload } });
+    if (result.status !== "done") return Response.json({ error: "computer_offline" }, { status: 503 });
+    const { status, body } = result.response || {};
+    if (!Number.isInteger(status) || status < 200 || status > 599)
+      return Response.json({ error: "bad_gateway" }, { status: 502 });
+    return new Response([204, 205, 304].includes(status) ? null : body, { status,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   }
 
   /**
@@ -186,7 +200,9 @@ export class MachineRelay {
 
   /** Timeouts belong to the socket that received the request. Never replay an unconfirmed operation. */
   request_timeout(socket, id) {
-    if (this.pending.get(id)?.machine !== socket) return;
+    const waiting = this.pending.get(id);
+    if (waiting?.machine !== socket) return;
+    if (waiting.bot_mcp) return this.settle(id, { id, status: "unknown" });
     const state = socket.deserializeAttachment() ?? {};
     const timeouts = (state.timeouts || 0) + 1;
     this.settle(id, { id, status: "unknown", ...(state.probes ? { connection: state.connection,
@@ -275,10 +291,11 @@ export class MachineRelay {
       return;
     }
     if (typeof frame.type === "string" && frame.type.startsWith("entry-") && typeof frame.id === "string") this.entry_frame(frame);
-    else if (frame.type === "response" && typeof frame.id === "string") {
+    else if (["response", "bot_mcp_result"].includes(frame.type) && typeof frame.id === "string") {
       const waiting = this.pending.get(frame.id);
-      if (waiting && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
-      if (waiting) this.settle(frame.id, { id: frame.id, status: "done", response: frame.envelope,
+      if (!waiting || waiting.bot_mcp !== (frame.type === "bot_mcp_result")) return;
+      if (!waiting.bot_mcp && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
+      this.settle(frame.id, { id: frame.id, status: "done", response: frame.envelope,
         frame_bytes: message.length, roundtrip_ms: Math.round(performance.now() - waiting.started), machine_colo: socket.deserializeAttachment()?.colo || null });
     }
     else if (frame.type === "event") this.broadcast({ type: "change", rooms: Array.isArray(frame.rooms) ? frame.rooms.slice(0, 100) : null });

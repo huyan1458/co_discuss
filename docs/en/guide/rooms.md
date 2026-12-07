@@ -55,7 +55,7 @@ Rooms created by a host inherit its folder. Select the arrow to the left of the 
 
 ### 3. Set project directories and browse project files
 
-In a desktop window at least 1200 pixels wide, drag the Files tab to the right to browse files alongside messages. You can drag other tabs too, or use **Split view** to choose the right tab. Drag the divider to resize the panes. The app remembers the ratio. Use the right pane’s title to switch tabs or its buttons to swap or close the panes. Narrowing the window shows a single pane, and widening it restores the split.
+In a desktop window at least 1200 pixels wide, drag the Files tab to the right to browse files alongside messages. The right pane shows only its current tab. Drag another unused tab from the left to replace it. The active tab cannot be dragged, and the tab already open on the right is disabled on the left. Drag the divider to resize the panes. The app remembers the ratio. Select Close split view (×) at the end of the right pane to return to a single pane. Narrowing the window shows a single pane, and widening it restores the split.
 
 When viewing a project image through the relay on another device, supported images open as a “Reduced preview”. Choose “View original” for full detail (under file actions on narrow screens). Save downloads the original file. The local computer displays the original directly, as do other devices when a smaller preview cannot be generated.
 

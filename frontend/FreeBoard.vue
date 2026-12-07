@@ -12,6 +12,7 @@ import { t } from './i18n.js';
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import InviteDialog from "./InviteDialog.vue";
 import LinkedRooms from "./LinkedRooms.vue";
+import RoomDaemons from "./RoomDaemons.vue";
 import WorkflowControl from "./WorkflowControl.vue";
 import { active_workflow } from "./workflow-state.js";
 import StartDiscussionDialog from "./StartDiscussionDialog.vue";
@@ -757,6 +758,7 @@ watch(() => room.value.id, () => { starting.value = false; });
       <p v-if="read && !can_start" class="pb-free-note">{{ t('开启讨论或 Goal 需要一位由本机唤醒的 AI 主持人。') }}</p>
     </section>
     <section v-if="has_history" class="pb-actions pb-history-actions" :aria-label="t('共识与讨论记录')"><UButton icon="i-lucide-history" :label="t('共识与讨论记录')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block" @click="emit('history')" /></section>
+    <RoomDaemons />
     <LinkedRooms />
   <StartDiscussionDialog v-model:open="starting" />
   <StartGoalDialog v-model:open="goal_dialog" :edit="Boolean(goal)" :initial="goal" />

@@ -684,11 +684,29 @@ async function handle_public_cloud_share(request, env, path) {
 }
 
 /** Dispatch Worker requests, including public links to the computer and static page assets. */
+/** Forward only the public Bot RPC, without accepting device or owner credentials. */
+async function handle_bot_mcp(request, env, path) {
+  const match = /^\/api\/bot-mcp\/([a-f0-9]{32})\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (!match) return respond({ error: "not_found" }, 404);
+  if (request.method === "DELETE") return new Response(null, { status: 204 });
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST, DELETE" } });
+  if (request.headers.has("Origin")) return respond({ error: "origin_not_allowed" }, 403);
+  if (!env.RELAY) return respond({ error: "computer_offline" }, 503);
+  const authorization = request.headers.get("Authorization") || "";
+  if (!/^Bearer [A-Za-z0-9_-]{1,256}$/.test(authorization)) return respond({ error: "invalid_bot_credential" }, 401);
+  const payload = await read_payload(request, 64 * 1024);
+  const target = await machine_relay(env, match[1]);
+  return target.fetch("https://relay.internal/", { method: "POST",
+    headers: { "X-Relay-Role": "bot_mcp", "Content-Type": "application/json" },
+    body: JSON.stringify({ bot_id: match[2], authorization, payload }) });
+}
+
 async function fetch_request(request, env) {
   const url = new URL(request.url);
   const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
   try {
     if (parts[0] === "api" && parts[1] === "cloud-share") return await handle_public_cloud_share(request, env, url.pathname);
+    if (parts[0] === "api" && parts[1] === "bot-mcp") return await handle_bot_mcp(request, env, url.pathname);
     if (url.pathname === "/robots.txt") return respond("User-agent: *\nAllow: /\n", 200, true);
     if (parts[0] !== "api") return env.ASSETS.fetch(request);
     if (!["GET", "POST"].includes(request.method)) return new Response(null, { status: 501 });

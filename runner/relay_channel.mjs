@@ -238,6 +238,24 @@ function local_origin(home) {
   return `http://127.0.0.1:${local_settings(home).port || 8765}`;
 }
 
+/** Forward a Bot frame to one fixed loopback route, without bridge or paired-device credentials. */
+export async function answer_bot_mcp(home, frame, fetcher = fetch) {
+  const { id, bot_id, authorization, payload } = frame;
+  const answer = (status, body = null) => ({ type: 'bot_mcp_result', id, envelope: { status, body } });
+  if (typeof bot_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(bot_id)) return answer(404);
+  if (typeof authorization !== 'string' || !/^Bearer [A-Za-z0-9_-]{1,256}$/i.test(authorization)) return answer(401);
+  try {
+    const response = await fetcher(`${local_origin(home)}/api/bot-mcp/${bot_id}`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS),
+      headers: { authorization, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return answer(response.status, await response.text());
+  } catch {
+    return answer(503, JSON.stringify({ error: 'computer_offline' }));
+  }
+}
+
 /** The headers that make a request to the local website act as this computer's bridge for one paired website. */
 function bridge_headers(home, site) {
   return { 'X-CoDiscuss-Bridge': bridge_token(home, site), 'X-CoDiscuss-Bridge-Site': site };
@@ -681,13 +699,26 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
         }
         if (frame.type === 'probe-reply' && frame.seq === outstanding_probe) { outstanding_probe = null; return; }
         if (typeof frame.type === 'string' && frame.type.startsWith('entry')) return entry(frame);
-        if (frame.type !== 'request' || typeof frame.id !== 'string' || !frame.envelope) return;
+        const bot_mcp = frame.type === 'bot_mcp';
+        if (typeof frame.id !== 'string' || (!bot_mcp && (frame.type !== 'request' || !frame.envelope))) return;
         // Disconnecting or re-pairing the website ends this connection at once, not at its next reconnect.
         const current = machine_links(home).sites[site];
         if (current?.token !== link.token || current?.private_key?.d !== link.private_key?.d) {
           log(`${site}: 配对已撤销或更换，关闭中转连接`);
           finish(opened, { kind: 'unpaired', code: 1000, initiator: 'local' });
           return socket.close(1000, 'unpaired');
+        }
+        if (bot_mcp) {
+          const response = await answer_bot_mcp(home, frame);
+          if (!finished && socket.readyState === WebSocket.OPEN) {
+            const output = JSON.stringify(response);
+            try {
+              socket.send(Buffer.byteLength(output) <= FRAME_MAX_BYTES ? output : JSON.stringify({
+                ...response, envelope: { status: 502, body: null },
+              }));
+            } catch { /* The channel closed before the Bot response could be sent. */ }
+          }
+          return;
         }
         arrivals?.(frame.id);
         const received = Date.now();

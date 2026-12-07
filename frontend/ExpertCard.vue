@@ -7,7 +7,7 @@ const session_titles = new Map();
 import { t } from './i18n.js';
 /** Show one participant instance and its actual software configuration boundary. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { frame, motion, useSpring } from "motion-v";
+import { motion, useSpring } from "motion-v";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import ApiSettings from "./ApiSettings.vue";
@@ -60,8 +60,8 @@ const emit = defineEmits(["remove", "mode", "host", "replace", "platform"]);
 const { view, bridge } = inject("discussion");
 // Feel.words("smooth, crisp"): 2.615 Hz reads as a deliberate turn; ζ .96 avoids bounce.
 // Unit mass: this is a button-controlled angular spring, with no drag-weight effect.
-// Settle within 1° and below 30°/s: the default 0.5°, 2°/s tail keeps text in a 3D layer for ~0.45s
-// after the turn looks done, so it shimmers and then jumps a pixel when the card goes flat.
+// Settle within 1° and below 30°/s: the default 0.5°, 2°/s tail keeps the card in a composited layer for ~0.45s
+// after the turn looks done. At 1° cos(1°) is 0.99985 (<0.05px on a 272px card), so settling is seamless.
 const FLIP_SPRING = { mass: 1, stiffness: 270.0323764138049, damping: 31.550710806760762, restDelta: 1, restSpeed: 30 };
 const BACK_ANGLE = 180;
 const angle = useSpring(0, FLIP_SPRING);
@@ -69,40 +69,12 @@ const card = ref(null), front_button = ref(null), back_button = ref(null);
 const back = ref(false), visible_back = ref(false);
 // 3D only while turning: a face left in a 3D layer re-rasterizes its text on every edit and visibly wobbles.
 const turning = ref(false);
-const flat_label = ref(null);
-let label_projection = null;
+// Orthographic horizontal projection cos(θ) keeps every row at its exact resting Y while the 3D shell turns in perspective.
+const face_scale = ref(1);
 
-// Keep glyphs at their resting size. The projected column reveals them as the card turns.
-function prepare_label() {
-  const root = card.value;
-  const source = root?.querySelector(".model-field-label");
-  if (!source || !flat_label.value) return;
-  const box = source.getBoundingClientRect();
-  const body = source.closest(".expert-card-back-body").getBoundingClientRect();
-  if (!box.width || box.bottom <= body.top || box.top >= body.bottom) return;
-  const bounds = root.getBoundingClientRect();
-  const scale = bounds.width / root.offsetWidth;
-  label_projection = { source };
-  Object.assign(flat_label.value.style, {
-    top: `${(box.top - bounds.top) / scale}px`,
-    clipPath: `inset(${Math.max(0, body.top - box.top) / scale}px 0 ${Math.max(0, box.bottom - body.bottom) / scale}px 0)`,
-  });
-  root.dataset.projectLabel = "";
-}
-
-function project_label() {
-  if (!label_projection || !flat_label.value) return;
-  const bounds = card.value.getBoundingClientRect();
-  const box = label_projection.source.getBoundingClientRect();
-  const scale = bounds.width / card.value.offsetWidth;
-  const x = Math.round(box.left * devicePixelRatio) / devicePixelRatio;
-  flat_label.value.style.left = `${(x - bounds.left) / scale}px`;
-  flat_label.value.style.width = `${box.width / scale}px`;
-}
-
-function release_label() {
-  label_projection = null;
-  if (card.value) delete card.value.dataset.projectLabel;
+function sync_face_scale(degrees) {
+  if (!turning.value) { face_scale.value = 1; return; }
+  face_scale.value = Math.max(0.001, Math.abs(Math.cos(degrees * Math.PI / 180)));
 }
 const profile = computed(() => preset.value ? {
   ...view.value.launch.profiles[bridge.platform_of(props.name)],
@@ -274,7 +246,7 @@ function focus_face() {
 
 /** Expose the incoming face when the spring crosses the edge. */
 function reveal(degrees) {
-  if (label_projection) frame.postRender(project_label);
+  sync_face_scale(degrees);
   const next = degrees >= BACK_ANGLE / 2;
   if (visible_back.value === next) return;
   visible_back.value = next;
@@ -285,7 +257,7 @@ const stop_observing = angle.on("change", reveal);
 const stop_settling = angle.on("animationComplete", () => {
   // At rest the card is drawn flat (no 3D transform), so a spring that stops a hair short of its target shows no tilt.
   turning.value = false;
-  release_label();
+  face_scale.value = 1;
   focus_face();
 });
 
@@ -609,10 +581,14 @@ watch(back, (open) => {
 
 watch(back, (next) => {
   const target = next ? BACK_ANGLE : 0;
-  if (!turning.value && document.documentElement.dataset.motion !== "off") prepare_label();
   turning.value = document.documentElement.dataset.motion !== "off";
-  if (turning.value) angle.set(target);
-  else angle.jump(target);
+  if (turning.value) {
+    sync_face_scale(angle.get());
+    angle.set(target);
+  } else {
+    face_scale.value = 1;
+    angle.jump(target);
+  }
 });
 // Prefetch as soon as the card can use a catalog, so flipping does not wait on a slow CLI query.
 watch(() => [configurable.value, view.value.launch.available, profile.value.adapter],
@@ -623,8 +599,11 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 <template>
   <div ref="card" class="expert-card" :class="{ 'is-configurable': configurable, 'is-host': host, 'is-static': !automatic, 'is-manual': manual, 'is-joining': joining, 'is-turning': turning }"
     :data-identity="bridge.identities[name]?.style" :data-face="visible_back ? 'back' : 'front'" tabindex="-1" @keydown.esc="escape">
-    <motion.div class="expert-card-turn" :style="{ rotateY: angle }">
-      <div class="expert-card-face expert-card-front" :inert="visible_back" :aria-hidden="visible_back">
+    <div class="expert-card-stage">
+      <motion.div class="expert-card-turn" aria-hidden="true" :style="{ rotateY: angle }">
+        <div class="expert-card-shell" />
+      </motion.div>
+      <div class="expert-card-face expert-card-front" :style="turning && !visible_back ? { transform: `scaleX(${face_scale})` } : undefined" :inert="visible_back" :aria-hidden="visible_back">
         <component :is="can_flip ? 'button' : 'div'" ref="front_button" :type="can_flip ? 'button' : undefined" class="expert-card-open" :class="{ 'is-static': !can_flip, 'has-modes': mode_options.length > 1 }"
           :aria-label="can_flip ? card_label : undefined" :title="can_flip ? t('点击翻面设置') : undefined" @click="flip(true)">
           <span class="expert-card-identity">
@@ -663,7 +642,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         </span>
         <span v-else-if="$slots['settings-actions']" class="expert-card-tools"><slot name="settings-actions" /></span>
       </div>
-      <div v-if="can_flip" class="expert-card-face expert-card-back" :inert="!visible_back" :aria-hidden="!visible_back">
+      <div v-if="can_flip" class="expert-card-face expert-card-back" :style="turning && visible_back ? { transform: `scaleX(${face_scale})` } : undefined" :inert="!visible_back" :aria-hidden="!visible_back">
         <!-- nowheel / nopan / nodrag: inside the workflow canvas the wheel and a finger scroll these settings instead of zooming, panning or dragging the card (Vue Flow skips such elements); no effect elsewhere. -->
         <div class="expert-card-back-body nowheel nopan nodrag">
         <div class="expert-card-heading"><strong>{{ member_label }}<span v-if="member_label !== name">{{ name }}</span><span>{{ t('设置') }}</span></strong>
@@ -724,8 +703,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
           <button ref="back_button" type="button" class="expert-card-flip is-done" :aria-label="t('保存并返回 {value1} 角色卡片', { value1: name })" @click="flip(false)"><UIcon name="i-lucide-check" />{{ t('完成') }}</button>
         </span>
       </div>
-    </motion.div>
-    <span v-if="configurable" ref="flat_label" class="expert-card-flat-label" aria-hidden="true">{{ t('模型') }}</span>
+    </div>
     <SessionBrowser v-if="browse_adapter" v-model:open="browsing" :name="name" :adapter="browse_adapter" :directory="browse_directory" :selected="profile.session_id || ''" @pick="resume_session" />
     <MemberDescriptionDialog v-model:open="describing" :name="name" :platform="preset ? '' : bridge.default_name(bridge.platform_of(name))" :default_label="bridge.default_name(name)" :text="description" :label="preset ? preset.label || '' : bridge.label_draft(name)" :template="preset ? '' : bridge.description_template(name)" @save="save_description" />
     <MemberTextDialog v-model:open="prompt_open" v-model:draft="prompt_draft" :title="t('{value1} 的专属提示词', { value1: name })"
@@ -759,24 +737,22 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 
 <style scoped>
 .expert-card { position: relative; min-width: 0; outline: none; container-type: inline-size; }
-.expert-card-flat-label { display: none; position: absolute; overflow: hidden; white-space: nowrap; pointer-events: none; font-size: 11px; color: var(--ui-text-dimmed); }
-.expert-card[data-project-label][data-face="back"] .expert-card-flat-label { display: block; }
-.expert-card[data-project-label] :deep(.model-field-label) { opacity: 0; }
-.expert-card.is-turning { perspective: 900px; }
 /* Both faces keep one size; long settings scroll inside the back while its actions stay in place.
-   Perspective makes the turn read as a flip rather than a squeeze; the faces stay flat, and
-   the hidden one is switched by data-face at 90°, where the card is edge-on. */
-.expert-card-turn { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100cqi; }
-.expert-card-face { grid-area: 1 / 1; min-width: 0; min-height: 0; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, var(--ui-bg)); box-shadow: var(--channel-shadow-control); }
+   The shell turns in 3D with perspective so the card visibly flips rather than squeezes, while
+   both faces stay in 2D and clip to the shell's projected span so glyphs never warp or jump a pixel. */
+.expert-card-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100cqi; }
+.expert-card.is-turning .expert-card-stage { perspective: 900px; }
+.expert-card-turn { grid-area: 1 / 1; display: grid; min-width: 0; min-height: 0; pointer-events: none; }
+.expert-card-shell { border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, var(--ui-bg)); box-shadow: var(--channel-shadow-control); }
+.expert-card-face { grid-area: 1 / 1; min-width: 0; min-height: 0; border: 1px solid transparent; border-radius: 8px; }
 .expert-card[data-face="front"] .expert-card-back, .expert-card[data-face="back"] .expert-card-front { visibility: hidden; }
-.expert-card.is-host .expert-card-front { border-color: color-mix(in srgb, #e0b44a 45%, var(--ui-border)); }
+.expert-card.is-host[data-face="front"] .expert-card-shell { border-color: color-mix(in srgb, #e0b44a 45%, var(--ui-border)); }
 .expert-card-front { position: relative; display: flex; flex-direction: column; }
 .expert-card-back { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 8px; }
-.expert-card.is-turning .expert-card-back { transform: rotateY(180deg); }
-/* At rest the card lies flat: both rotations cancel out, and dropping them keeps text out of a 3D layer. */
+/* At rest the shell lies flat: dropping transform avoids leaving a 3D compositing layer around the card. */
 .expert-card:not(.is-turning) .expert-card-turn { transform: none !important; }
 .expert-card-back-body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: 2px; overflow-y: auto; scrollbar-width: thin; }
-.expert-card:hover .expert-card-face { border-color: var(--ui-border-accented); }
+.expert-card:hover .expert-card-shell { border-color: var(--ui-border-accented); }
 .expert-card-open { display: flex; flex: 1; flex-direction: column; gap: 10px; width: 100%; min-width: 0; padding: 12px 12px 48px; text-align: left; border-radius: inherit; outline: none; }
 .expert-card-open.is-static { cursor: default; padding-bottom: 12px; }
 .expert-card-open.has-modes { padding-bottom: 8px; }
@@ -834,7 +810,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .expert-card-heading strong { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .expert-card-heading strong > span { font-size: 10px; font-weight: 400; color: var(--ui-text-muted); }
-.expert-card :deep(.expert-card-field) { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; }
+.expert-card :deep(.expert-card-field) { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
+.expert-card :deep(.expert-card-modes button) { line-height: 16px; }
 .expert-card :deep(.expert-card-catalog) { display: flex; align-items: baseline; gap: 8px; margin: -6px 0 0 34px; color: var(--ui-text-dimmed); font-size: 10px; overflow-wrap: anywhere; }
 .expert-card :deep(.expert-card-catalog > span) { flex: 1; }
 .expert-card :deep(.expert-card-catalog > button) { flex-shrink: 0; color: var(--channel-accent); }
@@ -860,7 +837,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card.is-joining :deep(.expert-card-catalog) { margin-left: calc(4.5em + 8px); }
 .expert-card-warning { margin: -4px 0 0 calc(4.5em + 8px); color: var(--ui-warning, #e0a33a); font-size: 11px; line-height: 1.5; }
 /* A manual card is set by the user's own AI session, not this page: a dashed frame and a system-given name. */
-.expert-card.is-manual .expert-card-face { border-style: dashed; }
+.expert-card.is-manual .expert-card-shell { border-style: dashed; }
 .expert-card-manual { display: grid; gap: 4px; width: 100%; color: var(--ui-text-muted); font-size: 11px; line-height: 1.7; }
 .expert-card-manual > p { margin: 0; }
 /* The icon centers on the note's first line (11px × 1.7) and stays there when the text wraps. */
@@ -869,7 +846,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 /* Narrow card (two per row on a phone): the name moves under the avatar so the corner tools leave it the full
    width, the card grows by that line, and 恢复默认 joins the settings flow instead of sitting under the actions. */
 @container (max-width: 220px) {
-  .expert-card-turn { height: 272px; }
+  .expert-card-stage { height: 272px; }
   .expert-card-identity { flex-wrap: wrap; row-gap: 6px; padding-right: 0; }
   .expert-card-names { flex-basis: 100%; }
   .expert-card :deep(.expert-card-defaults) { position: static; align-self: flex-start; margin-left: -4px; }

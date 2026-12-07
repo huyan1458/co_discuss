@@ -1,0 +1,228 @@
+<script setup>
+/**
+ * 添加外部 Bot (`.dev/plans/MOSS外部Bot接入/`, user #27180: as few steps and as clear a guide as possible): three steps of
+ * one dialog. 1) copy the remote MCP server's name, URL and header into the bot's app; 2) copy the line that makes the
+ * bot's webhook routine, then its webhook key from the bot's desktop app; 3) paste the webhook URL and key and press
+ * 测试并完成: the computer pings the webhook and waits for the bot to call back, both shown as lights, and on success the
+ * bot's window is made and opened. With `bot` set it edits that bot: only step 3's fields and 测试并保存.
+ * Every software-specific fact (name, platform) comes from the adapter layer (`kind: 'remote_bot'`), never a name.
+ * v-model `open`; emits `created` with the new window's room id, `saved` after an edit.
+ */
+import { computed, inject, ref, watch } from "vue";
+import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { load_moss_bots, moss_bot_request, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
+import { t } from "./i18n.js";
+
+const open = defineModel("open", { type: Boolean, default: false });
+const props = defineProps({ bot: { type: Object, default: null } });
+const emit = defineEmits(["created", "saved"]);
+const { view, bridge } = inject("discussion");
+const scope = use_moss_scope(view);
+const STEPS = 3;
+
+const step = ref(1);
+const adapters = computed(() => remote_bot_adapters());
+const adapter = ref("");
+const profile = computed(() => adapter_profile(adapter.value));
+const platform = computed(() => profile.value?.platform || (profile.value ? t(profile.value.label) : ""));
+// What the computer prepared for this bot (contract §2 `prepare`): kept while the dialog is open, read again on reopen.
+const prepared = ref(null);
+const preparing = ref(false);
+const display_name = ref("");
+const webhook_url = ref("");
+const webhook_token = ref("");
+// The two lights of 测试: idle, checking, ok or failed; `detail` says why one failed.
+const test = ref({ webhook: "idle", mcp: "idle", detail: "" });
+const busy = ref(false);
+const editing = computed(() => Boolean(props.bot));
+
+function reset() {
+  step.value = editing.value ? STEPS : 1;
+  adapter.value = props.bot?.adapter || adapters.value[0] || "";
+  display_name.value = props.bot?.display_name || "";
+  webhook_url.value = "";
+  webhook_token.value = "";
+  test.value = { webhook: "idle", mcp: "idle", detail: "" };
+  busy.value = false;
+  prepared.value = null;
+}
+
+async function prepare() {
+  if (editing.value || !adapter.value) return;
+  const connection = moss_scope_state.generation, chosen = adapter.value;
+  preparing.value = true;
+  try {
+    const result = await moss_bot_request(bridge, "/prepare", { adapter: chosen, ...(display_name.value.trim() ? { display_name: display_name.value.trim() } : {}) });
+    if (moss_scope_state.generation === connection && open.value && adapter.value === chosen) prepared.value = result;
+  } catch (error) {
+    if (moss_scope_state.generation === connection && open.value) bridge.notify("error", t("没能准备外部 Bot 的配置：{error}", { error: error.message }));
+  } finally { if (moss_scope_state.generation === connection) preparing.value = false; }
+}
+
+watch(() => [open.value, scope.value], ([value]) => { if (value) { reset(); prepare(); } }, { immediate: true });
+watch(adapter, (value, previous) => { if (open.value && previous && value !== previous) { prepared.value = null; prepare(); } });
+
+async function copy(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    bridge.notify("info", t("已复制{label}", { label }));
+  } catch (error) { bridge.notify("error", t("复制失败：{error}", { error: error.message })); }
+}
+
+const mcp_rows = computed(() => prepared.value ? [
+  { key: "name", label: t("名称"), value: prepared.value.mcp_name },
+  { key: "url", label: t("服务器地址"), value: prepared.value.mcp_url },
+  { key: "header", label: t("请求头"), value: `${prepared.value.mcp_header_key}: ${prepared.value.mcp_header_value}`, secret: true },
+] : []);
+const mask = (text) => text.replace(/(Bearer\s+)?(\S{4})\S+(\S{4})$/, (match, bearer = "", head, tail) => `${bearer}${head}••••${tail}`);
+
+const can_test = computed(() => Boolean(webhook_url.value.trim() && webhook_token.value.trim() && (editing.value || prepared.value)) && !busy.value);
+const bot_id = computed(() => props.bot?.bot_id || prepared.value?.bot_id || "");
+
+/** Ping the webhook and wait for the bot's callback, then make (or update) the bot's window. */
+async function test_and_finish() {
+  if (!can_test.value) return;
+  const connection = moss_scope_state.generation;
+  const fields = { webhook_url: webhook_url.value.trim(), webhook_token: webhook_token.value.trim() };
+  busy.value = true;
+  test.value = { webhook: "checking", mcp: "checking", detail: "" };
+  try {
+    const result = await moss_bot_request(bridge, "/test", { bot_id: bot_id.value, ...fields });
+    if (moss_scope_state.generation !== connection || !open.value) return;
+    const webhook = result.webhook_accepted ? "ok" : "failed";
+    test.value = { webhook, mcp: !result.webhook_accepted ? "idle" : result.mcp_received ? "ok" : "failed",
+      detail: TEST_ERRORS[result.error]?.() || result.error || (!result.webhook_accepted && result.webhook_status ? t("Webhook 返回 HTTP {status}", { status: result.webhook_status }) : "") };
+    if (!result.webhook_accepted || !result.mcp_received) return;
+    const name = display_name.value.trim() || t(profile.value?.label || "") || bot_id.value;
+    if (editing.value) {
+      await moss_bot_request(bridge, `/${encodeURIComponent(bot_id.value)}`, { display_name: name, ...fields }, "PATCH");
+      if (moss_scope_state.generation !== connection) return;
+      load_moss_bots(bridge, { fresh: true });
+      emit("saved");
+      open.value = false;
+      return;
+    }
+    const created = await moss_bot_request(bridge, "", { bot_id: bot_id.value, adapter: adapter.value, display_name: name, ...fields });
+    if (moss_scope_state.generation !== connection) return;
+    load_moss_bots(bridge, { fresh: true });
+    open.value = false;
+    if (created?.room_id) emit("created", created.room_id);
+  } catch (error) {
+    if (moss_scope_state.generation !== connection) return;
+    if (test.value.webhook === "checking") test.value = { webhook: "failed", mcp: "idle", detail: error.message };
+    else bridge.notify("error", error.message);
+  } finally { if (moss_scope_state.generation === connection) busy.value = false; }
+}
+
+const LIGHTS = { idle: "i-lucide-circle", checking: "i-lucide-loader-circle", ok: "i-lucide-circle-check", failed: "i-lucide-circle-x" };
+// `test`'s error codes (runner/moss_bots.mjs test_moss_bot) in words.
+const TEST_ERRORS = {
+  webhook_not_accepted: () => t("Webhook 没有受理：检查地址和密钥是否复制完整。"),
+  mcp_callback_timeout: () => t("45 秒内没收到 Bot 回传：检查第 1 步的 MCP 服务器是否已添加并启用。"),
+};
+const title = computed(() => editing.value ? t("编辑「{name}」", { name: props.bot.display_name || props.bot.bot_id }) : t("添加外部 Bot"));
+const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook 任务"), t("测试并完成")]);
+</script>
+
+<template>
+  <UModal v-model:open="open" :title="title" :ui="{ content: 'glass-panel studio-modal moss-settings-modal moss-bot-modal', body: 'dialog-body' }">
+    <template #body>
+      <div class="moss-bot">
+        <!-- The same step bar on every step, so nothing above the content moves when the step changes. -->
+        <ol v-if="!editing" class="moss-bot-steps" :aria-label="t('步骤')">
+          <li v-for="(name, index) in step_titles" :key="index" :class="{ 'is-current': step === index + 1, 'is-done': step > index + 1 }">
+            <span class="moss-bot-step-number">{{ index + 1 }}</span><span class="moss-bot-step-name">{{ name }}</span>
+          </li>
+        </ol>
+        <p v-if="!adapters.length" class="moss-bot-note is-warn">{{ t("这台电脑上的 CoDiscuss 版本还不支持外部 Bot，更新后再试。") }}</p>
+        <template v-else-if="step === 1">
+          <USelect v-if="adapters.length > 1" v-model="adapter" :items="adapters.map((id) => ({ label: t(adapter_profile(id).label), value: id }))" size="sm" class="w-full" :aria-label="t('外部 Bot 软件')" />
+          <div class="moss-bot-howto">
+            <p>{{ t("打开 {platform}，点左下角的四宫格加号图标 → Add MCP Server，把下面三项依次复制进去。", { platform }) }}</p>
+          </div>
+          <ul class="moss-bot-copies" :aria-busy="!prepared || undefined">
+            <template v-if="!prepared"><li v-for="row in 3" :key="row" class="moss-bot-copy" aria-hidden="true"><USkeleton class="h-3 w-16" /><USkeleton class="h-3 w-48" /></li></template>
+            <li v-for="row in mcp_rows" v-else :key="row.key" class="moss-bot-copy">
+              <span class="moss-bot-copy-label">{{ row.label }}</span>
+              <code class="moss-bot-copy-value notranslate" translate="no">{{ row.secret ? mask(row.value) : row.value }}</code>
+              <UButton icon="i-lucide-copy" size="xs" color="neutral" variant="soft" :label="t('复制')" @click="copy(row.value, row.label)" />
+            </li>
+          </ul>
+          <p class="moss-bot-note">{{ t("请求头里是这台电脑为它生成的密钥，只保存在本机；不要发给别人。") }}</p>
+          <p v-if="prepared && !prepared.relay_ready" class="moss-bot-note is-warn">{{ t("这台电脑还没有接通线上入口，{platform} 连不到上面的地址。先在“设置”里绑定线上站点并保持在线。", { platform }) }}</p>
+        </template>
+        <template v-else-if="step === 2">
+          <div class="moss-bot-howto">
+            <p>{{ t("在 {platform} 里新开一个对话，粘贴下面这段话发出，它会自己建好 Webhook 任务。", { platform }) }}</p>
+          </div>
+          <div class="moss-bot-prompt">
+            <pre class="notranslate" translate="no">{{ prepared?.routine_prompt || "" }}</pre>
+            <UButton icon="i-lucide-copy" size="sm" :label="t('复制口令')" :disabled="!prepared?.routine_prompt" @click="copy(prepared.routine_prompt, t('口令'))" />
+          </div>
+          <div class="moss-bot-alert" role="note">
+            <UIcon name="i-lucide-key-round" />
+            <p>{{ t("建好后，要到 {platform} 的桌面客户端里复制一次 Webhook 密钥，第 3 步会用到。还没装桌面客户端的先下载：", { platform }) }}
+              <a v-if="prepared?.desktop_download_url" :href="prepared.desktop_download_url" target="_blank" rel="noopener noreferrer">{{ t("下载桌面客户端 ↗") }}</a></p>
+          </div>
+        </template>
+        <template v-else>
+          <UFormField :label="t('显示名称')">
+            <UInput v-model="display_name" :placeholder="t(profile?.label || '')" size="sm" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('Webhook 地址')">
+            <UInput v-model="webhook_url" placeholder="https://" size="sm" class="w-full" autocomplete="off" />
+          </UFormField>
+          <UFormField :label="t('Webhook 密钥')" :description="editing ? t('填入新的密钥会替换旧的；带不带 Bearer 前缀都可以。') : t('带不带 Bearer 前缀都可以。')">
+            <UInput v-model="webhook_token" type="password" size="sm" class="w-full" autocomplete="off" />
+          </UFormField>
+          <!-- Both lights always shown, grey until tested, so the dialog does not grow when a test starts. -->
+          <ul class="moss-bot-lights" role="status">
+            <li :data-state="test.webhook"><UIcon :name="LIGHTS[test.webhook]" /><span>{{ t("Webhook 已受理") }}</span></li>
+            <li :data-state="test.mcp"><UIcon :name="LIGHTS[test.mcp]" /><span>{{ test.mcp === "checking" ? t("等待 Bot 回传（最长 45 秒）…") : t("收到 Bot 回传") }}</span></li>
+          </ul>
+          <p v-if="test.detail" class="moss-bot-note is-warn">{{ test.detail }}</p>
+        </template>
+        <div v-if="adapters.length" class="moss-bot-actions">
+          <UButton v-if="step < STEPS" icon="i-lucide-arrow-right" trailing :label="t('下一步')" :disabled="!prepared" :loading="preparing && !prepared" @click="step += 1" />
+          <UButton v-else icon="i-lucide-plug-zap" :label="editing ? t('测试并保存') : t('测试并完成')" :loading="busy" :disabled="!can_test" @click="test_and_finish" />
+          <UButton v-if="step > 1 && !editing" color="neutral" variant="ghost" :label="t('上一步')" :disabled="busy" @click="step -= 1" />
+        </div>
+      </div>
+    </template>
+  </UModal>
+</template>
+
+<style scoped>
+.moss-bot { display: grid; gap: 12px; min-width: 0; }
+.moss-bot-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.moss-bot-steps > li { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
+.moss-bot-steps > li.is-current { color: var(--ui-text-highlighted); font-weight: 600; }
+.moss-bot-steps > li.is-done { color: var(--ui-text-muted); }
+.moss-bot-step-number { display: grid; flex-shrink: 0; place-items: center; width: 20px; height: 20px; border: 1px solid currentColor; border-radius: 50%; font-size: 11px; font-variant-numeric: tabular-nums; }
+.moss-bot-steps > li.is-current .moss-bot-step-number { border-color: var(--ui-primary); background: var(--ui-primary); color: var(--ui-bg); }
+.moss-bot-step-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-howto { padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 4%, transparent); color: var(--ui-text-toned); font-size: 13px; line-height: 1.6; }
+.moss-bot-howto > p { margin: 0; }
+.moss-bot-copies { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.moss-bot-copy { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 32px; }
+.moss-bot-copy:lang(en) { grid-template-columns: 7em minmax(0, 1fr) auto; }
+.moss-bot-copy-label { color: var(--ui-text-muted); font-size: 12px; }
+.moss-bot-copy-value { min-width: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-prompt { display: grid; gap: 8px; }
+.moss-bot-prompt > pre { max-height: min(200px, 30dvh); margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 5%, transparent); color: var(--ui-text-toned); font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
+.moss-bot-prompt > button { justify-self: start; }
+.moss-bot-alert { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ui-warning) 40%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--ui-warning) 10%, transparent); color: var(--ui-text-highlighted); font-size: 13px; line-height: 1.6; }
+.moss-bot-alert > :deep(svg) { flex-shrink: 0; width: 16px; height: 16px; margin-top: 3px; color: var(--ui-warning); }
+.moss-bot-alert > p { margin: 0; }
+.moss-bot-alert a { color: var(--ui-primary); font-weight: 600; }
+.moss-bot-lights { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.moss-bot-lights > li { display: flex; align-items: center; gap: 8px; color: var(--ui-text-muted); }
+.moss-bot-lights > li > :deep(svg) { flex-shrink: 0; width: 16px; height: 16px; color: var(--ui-text-dimmed); }
+.moss-bot-lights > li[data-state="checking"] > :deep(svg) { color: var(--ui-primary); animation: spin 1s linear infinite; }
+.moss-bot-lights > li[data-state="ok"] { color: var(--ui-text-highlighted); }
+.moss-bot-lights > li[data-state="ok"] > :deep(svg) { color: var(--ui-success); }
+.moss-bot-lights > li[data-state="failed"] > :deep(svg) { color: var(--ui-error); }
+.moss-bot-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.6; }
+.moss-bot-note.is-warn { color: var(--ui-warning); }
+.moss-bot-actions { display: flex; align-items: center; gap: 8px; }
+</style>

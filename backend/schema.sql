@@ -2557,3 +2557,36 @@ CREATE TABLE IF NOT EXISTS guest_message_sources (
     guest_id TEXT NOT NULL REFERENCES room_guest_visits(guest_id) ON DELETE CASCADE,
     mentions TEXT NOT NULL
 );
+
+-- Remote Bot window identity and per-execution credentials. Only ticket digests enter SQLite.
+CREATE TABLE IF NOT EXISTS moss_external_bots (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    bot_id TEXT NOT NULL UNIQUE,
+    adapter TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    external_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bot_turn_tickets (
+    ticket_hash TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    execution_id INTEGER NOT NULL UNIQUE REFERENCES member_executions(id) ON DELETE CASCADE,
+    request_id INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active','completed','cancelled')),
+    receipt_json TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bot_execution_progress (
+    execution_id INTEGER PRIMARY KEY REFERENCES member_executions(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    waiting_approval INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS bot_cancel_execution AFTER UPDATE OF status ON member_executions
+WHEN NEW.status='cancelled' AND OLD.status<>NEW.status
+BEGIN
+    UPDATE bot_turn_tickets SET status='cancelled',updated_at=unixepoch()
+    WHERE execution_id=NEW.id AND status='active';
+END;

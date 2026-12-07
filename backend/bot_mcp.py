@@ -1,0 +1,320 @@
+"""Authenticate external Bot connectors and bind MCP tool calls to a room execution."""
+
+import hashlib
+import hmac
+import json
+import re
+import time
+from urllib.parse import urlsplit
+
+from .free_room import bump_room_revision, lease_expired
+from .runtime import begin_write, require_owner
+from .texts import Text
+
+KIND = "steward_bot"
+BOT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+TICKET_HASH = re.compile(r"[0-9a-f]{64}")
+MAX_BODY = 128 * 1024
+MAX_CONTEXT = 8000
+MAX_PROGRESS = 1000
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url")
+TICKET_PROPERTY = {"type": "string", "maxLength": 256}
+TOOL_ARGUMENTS = {
+    "codiscuss_read_context": (("ticket",), {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 6},
+        "before_id": {"type": "integer", "minimum": 1},
+    }, "Read recent visible messages for this task. Use before_id to page back."),
+    "codiscuss_report_progress": (("ticket", "text"), {
+        "text": {"type": "string", "maxLength": MAX_PROGRESS},
+        "waiting_approval": {"type": "boolean", "default": False},
+    }, "Report progress or an explicit wait for approval in Grok."),
+    "codiscuss_submit_answer": (("ticket", "answer"), {
+        "answer": {"type": "string"},
+    }, "Submit this task's final answer. Retry with the same ticket and answer."),
+}
+
+
+def metadata(value):
+    """Validate the public metadata before creating or updating a Bot window."""
+    if not isinstance(value, dict) or set(value) - set(IDENTITY_FIELDS):
+        raise ValueError(Text("external_bot 须为有效对象"))
+    bot_id, adapter, name, url = (value.get(key, "") for key in IDENTITY_FIELDS)
+    if not isinstance(bot_id, str) or not BOT_ID.fullmatch(bot_id):
+        raise ValueError(Text("bot_id 无效"))
+    if not isinstance(adapter, str) or not BOT_ID.fullmatch(adapter):
+        raise ValueError(Text("adapter 无效"))
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        raise ValueError(Text("display_name 须为 1–80 字"))
+    if not isinstance(url, str) or len(url) > 2048 or any(ord(char) <= 32 for char in url):
+        raise ValueError(Text("external_url 须为 HTTPS 链接"))
+    if url:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+            raise ValueError(Text("external_url 须为 HTTPS 链接"))
+    return dict(zip(IDENTITY_FIELDS, (bot_id, adapter, name.strip(), url)))
+
+
+def public_metadata(connection, room_id):
+    """Return the window's non-secret binding."""
+    row = connection.execute("""SELECT bot_id,adapter,display_name,external_url
+        FROM moss_external_bots WHERE room_id=?""", (room_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def window_bindings(connection):
+    """Return all public Bot window bindings for a directory projection."""
+    return {row["room_id"]: {key: row[key] for key in IDENTITY_FIELDS} for row in connection.execute(
+        "SELECT room_id,bot_id,adapter,display_name,external_url FROM moss_external_bots")}
+
+
+def update_metadata(connection, room_id, payload):
+    """Change the window title and public Bot metadata, preserving its identity."""
+    current = public_metadata(connection, room_id)
+    if not current:
+        raise LookupError(Text("外部 Bot 窗口不存在"))
+    updated = metadata({**current, **payload})
+    if any(updated[key] != current[key] for key in ("bot_id", "adapter")):
+        raise ValueError(Text("不能修改外部 Bot 的绑定"))
+    connection.execute("UPDATE moss_external_bots SET display_name=?,external_url=? WHERE room_id=?",
+                       (updated["display_name"], updated["external_url"], room_id))
+    connection.execute("UPDATE rooms SET title=? WHERE id=?", (updated["display_name"], room_id))
+    return updated
+
+
+def authorized(home, bot_id, authorization):
+    """Validate the distinct Bot credential using the runner's private settings."""
+    if not home or not BOT_ID.fullmatch(bot_id) or not authorization.startswith("Bearer "):
+        return False
+    try:
+        data = json.loads((home / "notify" / "moss-bots.json").read_text(encoding="utf-8-sig"))
+        bots = data.get("bots", data) if isinstance(data, dict) else {}
+        entry = bots.get(bot_id) if isinstance(bots, dict) else None
+    except (OSError, ValueError):
+        return False
+    token = entry.get("mcp_token") if isinstance(entry, dict) else None
+    supplied = authorization.removeprefix("Bearer ")
+    return isinstance(token, str) and bool(token) and hmac.compare_digest(token.encode(), supplied.encode())
+
+
+def accept_probe(home, bot_id, digest, args):
+    """A setup probe can acknowledge pong only, without a room, execution or answer."""
+    directory = home / "notify" / "moss-bot-probes"
+    path = directory / f"{digest}.json"
+    try:
+        probe = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(probe, dict) or probe.get("bot_id") != bot_id or args.get("answer") != "pong"
+                or type(probe.get("expires_at")) is not int or probe["expires_at"] <= int(time.time() * 1000)):
+            return False
+        (directory / f"{digest}.received").touch(exist_ok=True)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def linked_request(connection, room_id, execution_id, request_id):
+    """Read the authoritative request, execution and Bot-window association."""
+    return connection.execute("""SELECT r.status AS request_status,r.message_id,r.execution_id,
+        e.status AS execution_status,e.lease_until,m.status AS member_status,e.member_id,b.bot_id,d.archived
+        FROM member_requests r JOIN member_executions e ON e.id=? AND e.room_id=r.room_id AND e.member_id=r.member_id
+        JOIN room_members m ON m.id=e.member_id
+        JOIN moss_external_bots b ON b.room_id=r.room_id AND b.adapter=m.adapter
+        JOIN room_directory d ON d.room_id=r.room_id AND d.system_kind=?
+        WHERE r.room_id=? AND r.id=?""", (execution_id, KIND, room_id, request_id)).fetchone()
+
+
+def live_request(link):
+    """Only an active Bot window and its attached delivering request can use a ticket."""
+    return (link and not link["archived"] and link["member_status"] == "active"
+            and link["request_status"] == "delivering" and link["execution_status"] in ("dispatched", "started")
+            and not lease_expired(link["lease_until"], int(time.time())))
+
+
+def issue_ticket(connection, room_id, execution_id, token, payload):
+    """Register the runner's ticket hash without receiving or storing its secret."""
+    begin_write(connection)
+    require_owner(connection, room_id, token)
+    request_id, digest = payload.get("request_id"), payload.get("ticket_hash")
+    if (type(request_id) is not int or not 0 < request_id < 2**63
+            or not isinstance(digest, str) or not TICKET_HASH.fullmatch(digest)):
+        raise ValueError(Text("request_id 或 ticket_hash 无效"))
+    link = linked_request(connection, room_id, execution_id, request_id)
+    if not live_request(link) or link["execution_id"] != execution_id:
+        raise FileExistsError(Text("执行已结束或请求不属于该执行"))
+    found = connection.execute("SELECT * FROM bot_turn_tickets WHERE execution_id=? OR ticket_hash=?",
+                               (execution_id, digest)).fetchall()
+    if found:
+        saved = found[0]
+        if (len(found) != 1 or saved["execution_id"] != execution_id or saved["ticket_hash"] != digest
+                or saved["request_id"] != request_id or saved["status"] != "active"):
+            raise FileExistsError(Text("本次执行已有其他任务票据"))
+    else:
+        now = int(time.time())
+        connection.execute("""INSERT INTO bot_turn_tickets
+            (ticket_hash,bot_id,room_id,execution_id,request_id,status,created_at,updated_at)
+            VALUES(?,?,?,?,?,'active',?,?)""", (digest, link["bot_id"], room_id, execution_id, request_id, now, now))
+    return {"status": "active", "execution_id": execution_id, "request_id": request_id}
+
+
+def ticket_status(connection, room_id, execution_id):
+    """Expose the ticket state to its room owner without exposing credential material."""
+    row = connection.execute("""SELECT request_id,status FROM bot_turn_tickets
+        WHERE room_id=? AND execution_id=?""", (room_id, execution_id)).fetchone()
+    return dict(row) if row else None
+
+
+def tool_error(code):
+    """Return a stable tool error without exposing room data or credentials."""
+    return {"isError": True, "content": [{"type": "text", "text": code}]}
+
+
+def tool_result(data):
+    """Emit the JSON both as structured output and as text for older MCP clients."""
+    return {"structuredContent": data, "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+
+
+def tools_list():
+    """Describe the three allowed tools and their argument bounds."""
+    return {"tools": [
+        {"name": name, "description": description, "inputSchema": {
+            "type": "object", "required": required, "additionalProperties": False,
+            "properties": {"ticket": TICKET_PROPERTY, **properties},
+        }} for name, (required, properties, description) in TOOL_ARGUMENTS.items()
+    ]}
+
+
+def context(connection, ticket, args):
+    """Page through unwithdrawn messages up to the execution's discussion cutoff."""
+    limit, before = args.get("limit", 6), args.get("before_id", 2**63 - 1)
+    if type(limit) is not int or not 1 <= limit <= 10 or type(before) is not int or not 1 <= before < 2**63:
+        return tool_error("invalid_context_range")
+    boundary = connection.execute("""SELECT MIN(s.read_until) FROM session_requests s
+        JOIN member_requests r ON r.id=s.member_request_id
+        WHERE r.execution_id=? AND s.purpose='discuss'""", (ticket["execution_id"],)).fetchone()[0]
+    if boundary is not None:
+        before = min(before, boundary + 1)
+    rows = connection.execute("""SELECT m.id,m.author,substr(m.text,1,?) AS text FROM messages m JOIN message_details d ON d.message_id=m.id
+        WHERE m.room_id=? AND m.id<? AND d.kind='chat' AND m.source<>'system'
+        AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)
+        ORDER BY m.id DESC LIMIT ?""", (MAX_CONTEXT, ticket["room_id"], before, limit)).fetchall()
+    remaining = MAX_CONTEXT
+    messages = []
+    for row in rows:
+        text = row["text"][:remaining]
+        messages.append({"id": row["id"], "author": row["author"], "text": text})
+        remaining -= len(text)
+        if not remaining:
+            break
+    return tool_result({"messages": list(reversed(messages))})
+
+
+def progress(connection, ticket, args):
+    """Save the current remote progress for the original execution."""
+    text, waiting = args.get("text"), args.get("waiting_approval", False)
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROGRESS or type(waiting) is not bool:
+        return tool_error("invalid_progress")
+    connection.execute("""INSERT INTO bot_execution_progress(execution_id,text,waiting_approval,updated_at)
+        VALUES(?,?,?,?) ON CONFLICT(execution_id) DO UPDATE SET text=excluded.text,
+        waiting_approval=excluded.waiting_approval,updated_at=excluded.updated_at""",
+        (ticket["execution_id"], text.strip(), int(waiting), int(time.time())))
+    connection.execute("UPDATE member_executions SET activity=?,activity_at=? WHERE id=?",
+                       ("waiting_approval" if waiting else "thinking", int(time.time()), ticket["execution_id"]))
+    bump_room_revision(connection, ticket["room_id"])
+    connection.moss_updates.add(ticket["room_id"])
+    return tool_result({"ok": True, "waiting_approval": waiting})
+
+
+def submit_answer(connection, ticket, link, args, append):
+    """Persist one canonical room answer and a matching replay receipt."""
+    answer = args.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return tool_error("invalid_answer")
+    digest = hashlib.sha256(answer.encode()).hexdigest()
+    if ticket["status"] == "completed":
+        receipt = json.loads(ticket["receipt_json"])
+        if digest != receipt.pop("answer_hash"):
+            return tool_error("answer_conflict")
+        return tool_result({**receipt, "duplicate": True})
+    member = connection.execute("SELECT * FROM room_members WHERE id=?", (link["member_id"],)).fetchone()
+    message = append(ticket["room_id"], member, {"author": member["name"], "text": answer, "source": "api",
+        "execution_id": ticket["execution_id"], "submission_id": f"bot-turn-{ticket['execution_id']}"})
+    receipt = {"ok": True, "message_id": message["id"], "execution_id": ticket["execution_id"], "duplicate": False}
+    connection.execute("""UPDATE bot_turn_tickets SET status='completed',receipt_json=?,updated_at=? WHERE ticket_hash=?""",
+                       (json.dumps({**receipt, "answer_hash": digest}), int(time.time()), ticket["ticket_hash"]))
+    return tool_result(receipt)
+
+
+def call_tool(connection, bot_id, params, append, home):
+    """Dispatch one allowlisted tool with execution authorization under the writer lock."""
+    name, args = params.get("name"), params.get("arguments")
+    if not isinstance(name, str) or name not in TOOL_ARGUMENTS or not isinstance(args, dict):
+        return tool_error("invalid_tool")
+    required, properties, _ = TOOL_ARGUMENTS[name]
+    if set(required) - args.keys() or args.keys() - (properties.keys() | {"ticket"}):
+        return tool_error("invalid_arguments")
+    secret = args["ticket"]
+    if not isinstance(secret, str) or not 1 <= len(secret) <= 256:
+        return tool_error("invalid_ticket")
+    digest = hashlib.sha256(secret.encode()).hexdigest()
+    if name == "codiscuss_submit_answer" and accept_probe(home, bot_id, digest, args):
+        return tool_result({"ok": True, "probe": True})
+    begin_write(connection)
+    ticket = connection.execute("SELECT * FROM bot_turn_tickets WHERE bot_id=? AND ticket_hash=?",
+                                (bot_id, digest)).fetchone()
+    if not ticket or ticket["status"] == "cancelled":
+        return tool_error("invalid_ticket")
+    link = linked_request(connection, ticket["room_id"], ticket["execution_id"], ticket["request_id"])
+    if ticket["status"] == "completed" and name == "codiscuss_submit_answer" and link and not link["archived"]:
+        return submit_answer(connection, ticket, link, args, append)
+    late_answer = (name == "codiscuss_submit_answer" and link and not link["archived"]
+                   and link["member_status"] == "active" and link["execution_status"] == "failed"
+                   and link["request_status"] == "failed")
+    if (ticket["status"] != "active" or not (live_request(link) or late_answer)
+            or link["execution_id"] != ticket["execution_id"]):
+        return tool_error("execution_closed")
+    if name == "codiscuss_read_context":
+        result = context(connection, ticket, args)
+        if not result.get("isError"):
+            now = int(time.time())
+            connection.execute("UPDATE bot_turn_tickets SET updated_at=? WHERE ticket_hash=?",
+                               (max(now, ticket["created_at"] + 1), ticket["ticket_hash"]))
+            connection.execute("UPDATE member_executions SET activity_at=? WHERE id=?", (now, ticket["execution_id"]))
+            bump_room_revision(connection, ticket["room_id"])
+            connection.moss_updates.add(ticket["room_id"])
+        return result
+    if name == "codiscuss_report_progress":
+        return progress(connection, ticket, args)
+    return submit_answer(connection, ticket, link, args, append)
+
+
+def rpc_error(identifier, code, message):
+    """Build a JSON-RPC error with a stable machine-readable code."""
+    return {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
+
+
+def rpc(connection, bot_id, payload, append, home):
+    """Handle one stateless, JSON-response MCP request or notification."""
+    identifier = payload.get("id")
+    if identifier is not None and type(identifier) not in (str, int):
+        return rpc_error(None, -32600, "Invalid Request")
+    method = payload.get("method")
+    if payload.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        return rpc_error(identifier, -32600, "Invalid Request")
+    if "id" not in payload:
+        return None
+    params = payload.get("params", {})
+    if not isinstance(params, dict):
+        return rpc_error(identifier, -32602, "Invalid params")
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        result = {"protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "CoDiscuss Bot", "version": "1.0.0"}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = tools_list()
+    elif method == "tools/call":
+        result = call_tool(connection, bot_id, params, append, home)
+    else:
+        return rpc_error(identifier, -32601, "Method not found")
+    return {"jsonrpc": "2.0", "id": identifier, "result": result}

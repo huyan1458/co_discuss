@@ -4,13 +4,15 @@ import moss_waiting_src from "./moss-waiting.png";
 import { computed, effectScope, reactive, watch } from "vue";
 import { cache_scope, create_latest_guard } from "./latest-guard.js";
 import { locale, t } from "./i18n.js";
+import { ADAPTER_IDS, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { failure_dismissed, is_unread, wait_ended } from "./room-seen.js";
 
 /**
  * MOSS's three kinds of window (`.dev/plans/MOSS对外窗口/` §12.1): the owner's own (主理人), the private chat every channel
  * comes into (私聊), and one per chat group. Each is a room of its kind; all show as MOSS pages.
  */
-export const MOSS_KINDS = ["steward", "steward_private", "steward_group"];
+// `steward_bot`: an external bot's window (`.dev/plans/MOSS外部Bot接入/CONTRACT_PHASE1.md` §1), one per bound bot.
+export const MOSS_KINDS = ["steward", "steward_private", "steward_group", "steward_bot"];
 export const is_moss_room = (room) => MOSS_KINDS.includes(room?.system_kind);
 /** The key a group window's settings are kept under (`steward.windows`), from its room's `window`. */
 export const moss_window_key = (room) => room?.window ? `${room.window.channel}:${room.window.chat_id}` : "";
@@ -19,8 +21,11 @@ export function moss_window_name(room) {
   if (room?.system_kind === "steward") return t("MOSS · 主理人");
   if (room?.system_kind === "steward_private") return t("MOSS · 私信");
   if (room?.system_kind === "steward_group") return t("MOSS · {name}", { name: room.title || room.window?.chat_id || "" });
+  if (room?.system_kind === "steward_bot") return t("MOSS · {name}", { name: moss_bot_name(room) });
   return "";
 }
+/** An external bot window's name: the bound bot's display name, else the room's title. */
+export const moss_bot_name = (room) => room?.external_bot?.display_name || room?.title || room?.id || "";
 /**
  * When a scheduled duty runs (`schedule: {at, weekdays?}`, weekdays 0–6 from Sunday, none for every day), in the page's
  * language; "" for a duty that answers to state instead of the clock.
@@ -85,9 +90,17 @@ export function moss_running(room) {
  * @param {object} [open_room] The room on screen, with its live member states.
  * @returns {{ kind: string, label: string, running?: boolean } | null}
  */
-export function moss_window_state(room, open_room) {
+export function moss_window_state(room, open_room, now = Date.now() / 1000) {
   const is_open = Boolean(open_room?.free) && room.id === open_room.id;
   const entry = is_open && Object.hasOwn(open_room, "attention") ? open_room : room;
+  if (room.system_kind === "steward_bot") {
+    const target = is_open ? open_room : room;
+    const member = (target?.free?.members || []).find((item) => item.status !== "removed");
+    const profile = adapter_profile(target?.external_bot?.adapter || room.external_bot?.adapter);
+    if (moss_bot_wait(member, profile, now) || (!is_open && (entry.waiting_user_since > 0 || entry.attention === "waiting_user"))) {
+      return { kind: "waiting_approval", label: t("等待批准"), running: true };
+    }
+  }
   if (is_open ? moss_running(open_room) : room.running) return { kind: "running", label: t("进行中"), running: true };
   const own = room_attention(entry, false);
   const asks = own?.kind === "running" || (own?.kind === "failed" && failure_dismissed(entry))
@@ -122,16 +135,19 @@ export const report_tone = (state) => REPORT_TONES[state] || "";
 export const delegation_state = (message) => message.relay_report_state || "running";
 
 const local_empty = () => ({ channels: null, groups: null, error: "", loading: false });
+const bots_empty = () => ({ items: null, error: "", loading: false });
 const steward_empty = () => ({ status: null, settings: null, error: "", loading: false });
 export const moss_local = reactive(local_empty());
 export const moss_steward = reactive(steward_empty());
 export const moss_scope_state = reactive({ key: "", generation: 0 });
 export const moss_work = reactive(new Map());
+/** This computer's bound external bots (`GET /launch/moss/bots`), shared by the window list, the rail and the add dialog. */
+export const moss_bots = reactive(bots_empty());
 const reads = create_latest_guard();
 const writes = create_latest_guard();
 const pending = new Map();
 let confirmed = null;
-let local_reading, steward_reading;
+let local_reading, steward_reading, bots_reading;
 let channel_identity = null;
 let observed_view, scope_effect;
 
@@ -153,9 +169,10 @@ function reset_moss_scope(key) {
   reads.invalidate_all();
   writes.invalidate_all();
   pending.clear();
-  confirmed = local_reading = steward_reading = channel_identity = null;
+  confirmed = local_reading = steward_reading = bots_reading = channel_identity = null;
   moss_work.clear();
   Object.assign(moss_local, local_empty());
+  Object.assign(moss_bots, bots_empty());
   Object.assign(moss_steward, steward_empty());
   moss_scope_state.key = key;
   moss_scope_state.generation += 1;
@@ -248,6 +265,57 @@ export function load_moss_steward(bridge) {
     }
   });
   return steward_reading;
+}
+
+/**
+ * One call to the computer's external-bot API (`/launch/moss/bots…`, contract §2); every bot request goes through here,
+ * as the `moss-bots` local action carrying `{ method, path, body }`.
+ * @param {object} bridge The page bridge.
+ * @param {string} [path] After `moss/bots`: "", "/prepare", "/test" or "/<bot_id>".
+ * @param {object} [body] The request body.
+ * @param {string} [method] GET, POST, PATCH or DELETE.
+ */
+export function moss_bot_request(bridge, path = "", body = {}, method = "POST") {
+  return bridge.local_request("moss-bots", { method, path: `/launch/moss/bots${path}`, body });
+}
+
+/** Refresh the bound bots, keeping the last list on a failed read (cache first). */
+export function load_moss_bots(bridge, { fresh = false } = {}) {
+  if (bots_reading && !fresh) return bots_reading;
+  const key = "bots", token = reads.next(key);
+  moss_bots.loading = true;
+  bots_reading = Promise.resolve().then(async () => {
+    try {
+      if (!reads.is_current(token, key)) return;
+      const { bots } = await moss_bot_request(bridge, "", {}, "GET");
+      if (reads.is_current(token, key)) Object.assign(moss_bots, { items: Array.isArray(bots) ? bots : [], error: "" });
+    } catch (error) {
+      if (reads.is_current(token, key)) moss_bots.error = error.message;
+    } finally {
+      if (reads.is_current(token, key)) { moss_bots.loading = false; bots_reading = null; }
+    }
+  });
+  return bots_reading;
+}
+
+/** The adapters whose software is a remote bot (`kind: 'remote_bot'`), read from the adapter layer, never by name. */
+export const remote_bot_adapters = () => ADAPTER_IDS.filter((id) => adapter_profile(id)?.kind === "remote_bot");
+
+/**
+ * Whether an external bot's run looks stuck on an approval in its own app: it said so (`waiting_approval`), or it has
+ * been silent past its software's declared `remote_approval_wait_seconds` (contract §4). Null when no run is going.
+ * @param {object|undefined} member The bot's member in its open room, with its live execution.
+ * @param {object|null} profile Its adapter profile.
+ * @param {number} now Seconds since the epoch.
+ * @returns {{ approval: boolean, silent_seconds: number } | null}
+ */
+export function moss_bot_wait(member, profile, now) {
+  const execution = member?.execution;
+  if (!["dispatched", "started"].includes(execution?.status)) return null;
+  const limit = profile?.capabilities?.remote_approval_wait_seconds;
+  const silent = Math.max(0, Math.floor(now - (execution.activity_at || execution.created_at || now)));
+  if (execution.activity === "waiting_approval") return { approval: true, silent_seconds: silent };
+  return limit && silent >= limit ? { approval: false, silent_seconds: silent } : null;
 }
 
 /** Refresh a room's delegated work, retaining its last snapshot on transient failure. */

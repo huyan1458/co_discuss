@@ -49,7 +49,7 @@ from .remote_launch import (COMMAND_WAIT_MAX, claim_machine_commands, finish_mac
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
                         room_failure_wakes, room_quiet_checkins, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
-from . import moss_channel_sends
+from . import bot_mcp, moss_channel_sends
 from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
                         relay_execution_roots, relay_provenance, wake_host, MAX_INTERJECTION_LENGTH)
 from .free_room import ROOM_FAILURE_RESET_SQL, ROOM_WAITING_SINCE_SQL, STEWARD_SESSION_TEMPLATE, convert_suggestion, message_suggestions, replace_steward_member, save_suggestions, sync_participants
@@ -1127,6 +1127,8 @@ def require_room(connection, room_id, *, enforce_limits=True):
         window = connection.execute("""SELECT channel,chat_id FROM moss_windows WHERE room_id=:room
             UNION ALL SELECT channel,chat_id FROM moss_window_clears WHERE previous_room_id=:room""", {"room": room_id}).fetchone()
         room["window"] = dict(window) if window else None
+    if room["system_kind"] == bot_mcp.KIND:
+        room["external_bot"] = bot_mcp.public_metadata(connection, room_id)
     task = connection.execute("SELECT source_window_id,source_message_id,project_access FROM moss_task_rooms WHERE room_id=?", (room_id,)).fetchone()
     room["preset"] = "task" if task else ""
     if task and task["source_window_id"]:
@@ -1618,9 +1620,10 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
     # purges them); the manage token stays behind the owner-only share-link read.
     links = {row["room_id"]: {"url": row["url"], "expires_at": row["expires_at"]} for row in connection.execute(
         "SELECT room_id,url,expires_at FROM room_share_links")}
+    bots = bot_mcp.window_bindings(connection)
     rows = [row for row in rows
             if (include_group_windows or directory[row["id"]]["system_kind"] not in
-                (moss_window_messages.GROUP_KIND, "steward_private"))
+                (moss_window_messages.GROUP_KIND, "steward_private", bot_mcp.KIND))
             and (not exclude_steward or directory[row["id"]]["system_kind"] != "steward")]
     templates = directory_room_templates(connection, [row["id"] for row in rows])
     idle = directory_idle_fields(connection, rows, directory)
@@ -1634,7 +1637,8 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
               "archive_after_days": directory[row["id"]]["archive_after_days"],
               "archive_from": idle.get(row["id"], {}).get("archive_from"),
               "folder_id": assignments[row["id"]], "texts": room_display_texts(connection, dict(row), templates=templates.get(row["id"], {})),
-              "share_link": links.get(row["id"]), **({"window": windows[row["id"]]} if row["id"] in windows else {})}
+              "share_link": links.get(row["id"]), **({"window": windows[row["id"]]} if row["id"] in windows else {}),
+               **({"external_bot": bots[row["id"]]} if row["id"] in bots else {})}
              for row in rows]
     return {"rooms": sorted(rooms, key=lambda room: directory[room["id"]]["position"]),
             **folder_directory(connection)}
@@ -3146,8 +3150,11 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if payload.get("mode", "free") != "free":
         raise ValueError(Text('房间模式只能为 free'))
     system_kind = payload.get("system_kind", "")
-    if system_kind not in ("", "steward", "steward_private", "steward_group"):
-        raise ValueError(Text("system_kind 只能为空字符串、steward、steward_private 或 steward_group"))
+    if system_kind not in ("", *MOSS_WINDOW_KINDS, bot_mcp.KIND):
+        raise ValueError(Text("system_kind 无效"))
+    external_bot = bot_mcp.metadata(payload.get("external_bot")) if system_kind == bot_mcp.KIND else None
+    if external_bot is None and "external_bot" in payload:
+        raise ValueError(Text("external_bot 仅用于 steward_bot 房间"))
     window = payload.get("window")
     if system_kind == "steward_group":
         if (not isinstance(window, dict) or set(window) != {"channel", "chat_id"}
@@ -3157,7 +3164,7 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     elif "window" in payload:
         raise ValueError(Text("window 仅用于 steward_group 房间"))
     members = member_values(payload.get("members"))
-    if system_kind in ("steward", "steward_private", "steward_group") and len(members) != 1:
+    if system_kind and len(members) != 1:
         raise ValueError(STEWARD_MEMBER_LIMIT)
     preset = payload.get("preset", "")
     if preset not in ("", "task") or preset and (system_kind or len(members) != 1 or members[0]["access"] != "runner"
@@ -3169,6 +3176,9 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if system_kind in ("steward_private", moss_window_messages.GROUP_KIND) and (
             members[0]["access"] != "runner" or settings["host"] != members[0]["name"]):
         raise ValueError(Text("私聊或群窗口须由唯一托管成员担任主持人"))
+    if external_bot and (members[0]["access"] != "runner" or members[0]["adapter"] != external_bot["adapter"]
+                         or settings["host"] != members[0]["name"]):
+        raise ValueError(Text("外部 Bot 窗口须由绑定的唯一托管成员担任主持人"))
     limits = limit_values(payload["limits"]) if "limits" in payload else None
     if not token_hash(control_token):
         raise ValueError(Text('建房须提供房主控制凭据'))
@@ -3191,6 +3201,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         request_text += ":system_kind:" + system_kind
     if window:
         request_text += ":window:" + json.dumps(window, ensure_ascii=False, sort_keys=True)
+    if external_bot:
+        request_text += ":external_bot:" + json.dumps(external_bot, ensure_ascii=False, sort_keys=True)
     if preset:
         request_text += ":preset:" + preset
     legacy_request_text = None
@@ -3207,6 +3219,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
             if previous["request_text"] not in (request_text, legacy_request_text):
                 raise FileExistsError(Text('该建房提交编号已被其他内容使用'))
             return {**require_room(connection, previous["room_id"]), "duplicate": True, "submission_id": identifier}
+    if external_bot and connection.execute("SELECT 1 FROM moss_external_bots WHERE bot_id=?", (external_bot["bot_id"],)).fetchone():
+        raise FileExistsError(Text("该外部 Bot 已绑定窗口"))
     if system_kind == "steward_group":
         existing = connection.execute("""SELECT w.room_id,d.archived FROM moss_windows w
             JOIN room_directory d ON d.room_id=w.room_id WHERE w.channel=? AND w.chat_id=?""",
@@ -3233,6 +3247,9 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if window:
         connection.execute("INSERT INTO moss_windows(room_id,channel,chat_id) VALUES(?,?,?)",
                            (room_id, window["channel"], window["chat_id"]))
+    if external_bot:
+        connection.execute("""INSERT INTO moss_external_bots(room_id,bot_id,adapter,display_name,external_url,created_at)
+            VALUES(?,?,?,?,?,?)""", (room_id, *external_bot.values(), utc_now()))
     if preset:
         connection.execute("INSERT INTO moss_task_rooms(room_id,source_window_id,source_message_id,project_access) VALUES(?,?,?,?)",
                            (room_id, delegation["source_window_id"] if delegation else None,
@@ -5667,6 +5684,8 @@ def post_host_relay(connection, host, target, payload, execution_id):
     roots = relay_execution_roots(connection, room_id, host["id"], execution_id)
     chain, origin = relay_provenance(connection, room_id, host["id"], execution_id, roots)
     room = require_room(connection, target)
+    if bot_mcp.KIND in (room["system_kind"], source["system_kind"]):
+        raise PermissionError(Text("外部 Bot 窗口仅接收用户直接发送的任务"))
     if room["system_kind"] == "steward" and origin == "external":
         raise PermissionError(Text("群友发起的任务不能转交给主理人"))
     if source["system_kind"] == moss_window_messages.GROUP_KIND:
@@ -7675,6 +7694,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return self.respond({"error": Text("地址不存在")}, 404)
             if method == "GET" and (share := cloud_shares.PUBLIC_PATH.fullmatch(parsed.path)):
                 return cloud_shares.redeem(self, share, connect_db, stored_object_download)
+            if parts[:2] == ["api", "bot-mcp"] and len(parts) == 3:
+                return self.handle_bot_mcp(parts[2], method)
             if self.entry_refused(method, parsed):
                 return None
             try:
@@ -8043,6 +8064,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         """Handle JSON mutations and explicit binary attachment uploads."""
         self.dispatch("POST")
 
+    def do_DELETE(self):
+        """Allow the stateless MCP endpoint to acknowledge session deletion."""
+        if urlsplit(self.path).path.startswith("/api/bot-mcp/"):
+            return self.dispatch("DELETE")
+        self.send_error(501, "Unsupported method ('DELETE')")
+
     def do_HEAD(self):
         """Apply the credential boundary to HEAD, which otherwise has no routes."""
         self.dispatch("HEAD")
@@ -8350,13 +8377,18 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if route == ["open-file"] and method == "POST" and not self.can_open_local_files():
             raise PermissionError(Text('仅限在本机管理员本地网页中打开本地文件'))
         site = self.local_request_site(method)
+        if route == ["moss-bots"]:
+            return self.handle_local_moss_bots(method)
+        if route == ["room-daemons"] and (self.entry_member_request() or self.read_only_request()
+                or self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER)):
+            raise PermissionError(Text('需要管理员登录'))
         if len(route) == 1 and route[0] in MEDIA_COMMANDS + ("room-patch",):
             if method == "OPTIONS":
                 return self.respond({"ok": True})
             if method != "POST":
                 raise LookupError(Text('本机入口不存在'))
             return self.handle_local_media_command(route[0], site)
-        if method == "OPTIONS" and route in (["settings"], ["object-storage-settings"], ["launch"], ["wipe-histories"], ["room-models"], ["quota-refresh"], ["room-skills"], ["room-files"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"], ["room-profiles"], ["room-restore"], ["room-fork"], ["models"], ["sessions"], ["api-key"], ["api-check"],
+        if method == "OPTIONS" and route in (["settings"], ["object-storage-settings"], ["launch"], ["wipe-histories"], ["room-models"], ["quota-refresh"], ["room-skills"], ["room-files"], ["room-daemons"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"], ["room-profiles"], ["room-restore"], ["room-fork"], ["models"], ["sessions"], ["api-key"], ["api-check"],
                                              ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["device-pairing"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS):
             return self.respond({"ok": True})
         if route in (["settings"], ["object-storage-settings"]) and method in ("GET", "POST"):
@@ -8386,7 +8418,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             command = route[0]
         elif route in (["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"]) and method == "POST":
             command = route[0]
-        elif route in (["room-profiles"], ["room-skills"], ["room-files"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-restore"], ["room-fork"]) and method == "POST":
+        elif route in (["room-profiles"], ["room-skills"], ["room-files"], ["room-daemons"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-restore"], ["room-fork"]) and method == "POST":
             command = route[0]
         elif route == ["open-file"] and method == "POST":
             command = route[0]
@@ -8445,12 +8477,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if command == "room-media" and payload.get("page") is True and not self.can_open_local_files():
                 raise PermissionError(Text('仅限在本机管理员本地网页中打开本地文件'))
             payload.pop("_moss_owner", None)
-            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS:
+            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS:
                 payload.pop("access_file", None)
                 payload.update(site=site, entry="web")
             if command == "execution-details" and payload.get("wakeup_text") is True:
                 self.authorize_wakeup_text(payload)
-            if command in ("quota-refresh", "room-skills", "room-files", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
+            if command in ("quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
                 with closing(connect_db(self.server.database)) as connection:
                     if (command in ("room-member-access", "room-member-model", "room-member-adapter", "room-settings")
                             and not self.headers.get("X-Discussion-Token") and not self.headers.get(ACTING_MEMBER_HEADER)
@@ -8490,6 +8522,21 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.open_local_room_attachment(payload)
         # A connected website's page is another device's entry: it gets the same limits as the relay.
         return self.run_local_command(command, payload, remote=bool(self.bridge_origin) and command != "machine-link")
+
+    def handle_local_moss_bots(self, method):
+        """Expose Bot management only to the computer's authenticated owner page."""
+        if method != "POST":
+            raise LookupError(Text("本机入口不存在"))
+        if (self.bridge_origin or self.has_explicit_room_token or self.read_only_request()
+                or any(self.headers.get(header) is not None for header in
+                       (ACTING_MEMBER_HEADER, PROPOSAL_ACTING_MEMBER_HEADER))):
+            raise PermissionError(Text("需要管理员登录"))
+        with closing(connect_db(self.server.database)) as connection:
+            if not (self.local_visitor() or self.admin_session(connection)):
+                raise PermissionError(Text("需要管理员登录"))
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError(Text("本机操作须使用 application/json"))
+        return self.run_local_command("moss-bots", self.read_payload(), remote=True)
 
     def authorize_wakeup_text(self, payload):
         """Never lift an explicit member or cross-room identity to owner when reading wakeup text."""
@@ -8881,11 +8928,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         return self.run_local_command(command, {**request, "site": site, "token": token}, remote=bool(self.bridged or self.bridge_origin))
 
     def local_command_result(self, command, payload, configuration_locked=False, remote=False):
-        """Run the fixed local Node entrypoint; returns `(status, result)`, 400 with its error when it fails."""
+        """Run the fixed local Node entrypoint, preserving structured failure statuses such as a stale daemon roster."""
         arguments = ["node", str(ROOT / "runner" / "discussion_launch.mjs"), command]
         if remote:
             arguments.append("--remote")
-        if command in ("start", "room-config"):
+        if command in ("start", "room-config", "moss-bots"):
             arguments.append("--browser")
         if configuration_locked:
             arguments.append("--configuration-locked")
@@ -9253,6 +9300,39 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return result
             time.sleep(MACHINE_COMMAND_POLL_SECONDS)
 
+    def handle_bot_mcp(self, bot_id, method):
+        """Serve the scoped MCP endpoint using its own Bot credential."""
+        home = self.server.service_home or Path.home() / ".codiscuss"
+        if self.headers.get("Origin"):
+            return self.respond({"error": "origin_not_allowed"}, 403)
+        if not bot_mcp.authorized(home, bot_id, self.headers.get("Authorization", "")):
+            self.close_connection = True
+            return self.respond({"error": "invalid_bot_credential"}, 401)
+        if method == "DELETE":
+            return self.send_payload(204, "application/json", b"")
+        if method != "POST":
+            return self.respond({"error": "method_not_allowed"}, 405)
+        try:
+            body = self.read_payload(bot_mcp.MAX_BODY)
+        except (ValueError, TypeError):
+            self.close_connection = True
+            return self.respond(bot_mcp.rpc_error(None, -32700, "Invalid JSON request"), 400)
+        updates = set()
+        with closing(connect_db(self.server.database)) as connection, connection:
+            def append(room_id, member, payload):
+                result = append_message(connection, room_id, payload, member)
+                drain_room_queue(connection, room_id)
+                updates.add(room_id)
+                return result["message"]
+
+            response = bot_mcp.rpc(connection, bot_id, body, append, home)
+            updates.update(connection.moss_updates)
+        for room_id in updates:
+            self.server.hub.notify_update(room_id)
+        if response is None:
+            return self.send_payload(202, "application/json", b"")
+        return self.respond(response)
+
     def handle_api(self, connection, parts, params, method):
         """Handle room, state, and message operations used by the web UI."""
         if method == "POST" and parts[:2] == ["api", "rooms"]:
@@ -9363,7 +9443,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 room = self.create_group_delegation(connection, payload, token)
             else:
                 moss_created = payload.get("moss_created") is True
-                if (payload.get("system_kind") in ("steward", "steward_private", "steward_group")
+                if (payload.get("system_kind") in (*MOSS_WINDOW_KINDS, bot_mcp.KIND)
                         or payload.get("preset") == "task" or moss_created):
                     self.require_steward_creator(connection, token)
                 room = create_room(connection, payload, token, moss_created=moss_created)
@@ -9518,6 +9598,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 body, (token, acting), append_free_message, get_message)
             connection.commit()
             return self.respond(result, status)
+        if parts[3:] == ["external-bot"] and method == "POST":
+            begin_write(connection)
+            require_owner(connection, room_id, token)
+            result = bot_mcp.update_metadata(connection, room_id, self.read_payload())
+            connection.commit()
+            return self.respond({"external_bot": result})
         if parts[3:] == ["host-room-post"] and method == "POST":
             begin_write(connection)
             require_owner(connection, room_id, token)
@@ -10905,6 +10991,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             execution_id = int(parts[4])
             if method == "GET":
                 result = view_execution(connection, room_id, execution_id, token)
+                if api_actor(connection, room_id, token) == "owner":
+                    ticket = bot_mcp.ticket_status(connection, room_id, execution_id)
+                    if ticket:
+                        result["bot_ticket"] = ticket
                 if result.get("proposal"):
                     boundary = session_read_boundary(connection, room_id, token)
                     if boundary is not None and proposal_row(connection, room_id, execution_id)["message_id"] > boundary:
@@ -10912,8 +11002,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             else:
                 payload = self.read_payload()
                 heartbeat = payload.get("action") in ("renew", "segments")
-                result = execution_action(connection, room_id, execution_id, token,
-                                          {**payload, "by_host": self.acting_host(connection, room_id)})
+                if payload.get("action") == "bot-ticket":
+                    result = bot_mcp.issue_ticket(connection, room_id, execution_id, token, payload)
+                else:
+                    result = execution_action(connection, room_id, execution_id, token,
+                                              {**payload, "by_host": self.acting_host(connection, room_id)})
         elif parts[3:] == ["members"] and method == "POST":
             result = add_member(connection, room_id, token, self.read_payload(), utc_now(),
                                 acting_token=self.headers.get(ACTING_MEMBER_HEADER, ""))

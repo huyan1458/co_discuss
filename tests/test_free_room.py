@@ -2693,6 +2693,35 @@ class MultiMemberTests(FreeRoomTests):
         room = self.request(self.path)[1]
         self.assertEqual([item["cancel_reason"] for item in room["free"]["requests"] if item["member"] == "Claude"], ["user_stop"])
 
+    def test_switching_host_clears_quota_held_former_hosts_pending_notice_and_drains_queue(self):
+        """Pending host-only requests (like notice) on a quota-held ex-host must cancel on host change so the room unblocks."""
+        # Codex starts as host: fail Codex with quota, then leave a pending system notice on Codex.
+        FreeRoomTests.say(self, "先看看")
+        host_run = self.reserve_for("Codex")[1]
+        self.assertEqual(self.request(f"{self.path}/executions/{host_run['id']}", {
+            "action": "fail", "reason": "用量已达上限", "failure_class": "quota", "reset_at": int(time.time()) + 3600,
+        }, self.owner)[0], 200)
+        self.say("请帮查一下", to=["Claude"])
+        member_run = self.reserve_for("Claude")[1]
+        self.assertEqual(self.request(f"{self.path}/executions/{member_run['id']}", {
+            "action": "fail", "reason": "执行失败",
+        }, self.owner)[0], 200)
+        before = self.request(self.path)[1]["free"]
+        self.assertIn("Codex", before["queued_messages"]["busy_members"])
+        self.assertTrue(any(r["member"] == "Codex" and r["purpose"] == "notice" and r["status"] == "pending" for r in before["requests"]))
+        # Queue an owner message while the quota-held host's pending notice keeps the room busy.
+        queued = FreeRoomTests.say(self, "继续修", queue=True)
+        self.assertEqual((queued[0], bool(queued[1].get("queued"))), (201, True), queued)
+        # Switch host to Claude: Codex's pending notice must be cancelled, unblocking the room and draining the queued message.
+        claude_id = self.member_id("Claude")
+        self.assertEqual(self.request(f"{self.path}/members/{claude_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        after = self.request(self.path)[1]["free"]
+        self.assertNotIn("Codex", after["queued_messages"]["busy_members"])
+        self.assertEqual(after["queued_messages"]["items"], [])
+        codex_notices = [r for r in after["requests"] if r["member"] == "Codex" and r["purpose"] == "notice"]
+        self.assertTrue(codex_notices and all(r["status"] == "cancelled" and r["cancel_reason"] == "rerouted" for r in codex_notices))
+        self.assertTrue(any(r["member"] == "Claude" and r["purpose"] == "route" and r["status"] == "pending" for r in after["requests"]))
+
     def test_archive_voids_open_work(self):
         """Archiving a free room cancels delivering and pending requests so nothing is answered or delivered later."""
         self.say("给 Claude", to=["Claude"])

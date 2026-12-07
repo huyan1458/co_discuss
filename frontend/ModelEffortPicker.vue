@@ -94,7 +94,7 @@ defineExpose({ load_models, models });
 <template>
   <div class="model-effort-picker">
     <div class="expert-card-field">
-      <span class="model-field-label">{{ t('模型') }}</span>
+      <span>{{ t('模型') }}</span>
       <UInput v-if="model_input" :model-value="profile.model || ''" :placeholder="t('留空使用默认模型')" :aria-label="t('{value1} 使用的模型', { value1: name })" size="xs" class="w-full" @update:model-value="emit('model', $event)" />
       <div v-else class="model-picker"><USelectMenu value-key="value" :model-value="profile.model || '__default__'" :items="models.items" :title="models.source" :ui="{ base: 'model-select', content: 'model-select-menu' }" :aria-label="t('{value1} 使用的模型', { value1: name })" size="xs" class="w-full" @update:model-value="emit('model', $event)" /><ModelRefresh :loading="models.refreshing" :disabled="!view.launch.available" @refresh="load_models(true)" /></div>
     </div>

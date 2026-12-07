@@ -93,3 +93,8 @@ export function destroy_room_sessions(config, used, options = {}, executed = [])
   }
   return items;
 }
+
+/** Close the room's managed background services independently of its AI sessions. */
+export async function destroy_room_daemons(daemons, { site, room }) {
+  if (site && room) await daemons?.destroy(site, room);
+}

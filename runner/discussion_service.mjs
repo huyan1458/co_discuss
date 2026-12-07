@@ -31,7 +31,8 @@ import { OPERATOR_EVENTS_FILE, account_space, drafts_root } from './account_spac
 import { install_pi, pi_outdated } from './pi_runtime.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { STEWARD_PROACTIVE_POLL_MS } from './steward_proactive.mjs';
-import { destroy_draft_space, destroy_room_sessions, room_bindings } from './room_destruction.mjs';
+import { destroy_draft_space, destroy_room_daemons, destroy_room_sessions, room_bindings } from './room_destruction.mjs';
+import { daemon_control, RoomDaemons } from './room_daemons.mjs';
 
 // A destroyed room's cleanup result is reported a few times before giving up; the receipt then shows the room as still cleaning.
 const DESTRUCTION_REPORT_TRIES = 5;
@@ -914,6 +915,7 @@ export class DiscussionService {
   }
   /** Remove what a room deleted on its website left here, and report it when the website confirms it was destroyed. */
   async clean_removed_room(path, worker, config, directory) {
+    await destroy_room_daemons(this.room_daemons, config || worker.state).catch(error => this.log(error.message));
     await worker.close(false);
     this.workers.delete(path);
     // AI sessions are removed only for a room the website confirms was destroyed and still accepts this room's credential:
@@ -1422,13 +1424,16 @@ export async function run_service(home, output = () => {}) {
   service.push = true;
   const stop_path = join(home, 'stop.request');
   if (existsSync(stop_path)) unlinkSync(stop_path);
-  let share_manager;
+  let share_manager, close_daemons;
   let stopped = false, syncing = null, relaying = null, channels = null, direct = null, receiving = null, updating_pi = null, pi_checked = false;
   const relay_stop = new AbortController();
   const stop = () => { stopped = true; relay_stop.abort(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
+    const { authenticate_room_daemon } = await import('./discussion_launch.mjs');
+    service.room_daemons = new RoomDaemons(home, { log: log_line });
+    close_daemons = await daemon_control(home, service.room_daemons, input => authenticate_room_daemon(home, input));
     share_manager = (await import('./share_service.mjs')).start_share_manager(home);
     log_line(`讨论服务已启动 pid=${process.pid}`);
     atomic_json(join(home, 'status.json'), { pid: process.pid, ready: true,
@@ -1504,6 +1509,7 @@ export async function run_service(home, output = () => {}) {
     }
   } finally {
     relay_stop.abort();
+    await close_daemons?.().catch(error => log_line(error.message));
     share_manager?.close();
     direct?.close();
     await Promise.all([syncing, relaying, channels?.done(), receiving, updating_pi]);

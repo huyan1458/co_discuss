@@ -1529,6 +1529,9 @@ def assemble_executions(connection, room_id, rows):
         FROM execution_interjections i
         WHERE execution_id IN (SELECT value FROM json_each(?)) ORDER BY id""", ids, "execution_id")
     progress = execution_progress(connection, ids)
+    bot_progress = {item["execution_id"]: bot_progress_view(item) for item in connection.execute(
+        """SELECT * FROM bot_execution_progress WHERE execution_id IN (SELECT value FROM json_each(?))""",
+        (json.dumps(ids),))}
     proposals = proposal_summaries(connection, ids)
     changes = {row["id"]: attributed_changes(row) for row in rows}
     changed = [key for key, paths in changes.items() if paths]
@@ -1543,6 +1546,7 @@ def assemble_executions(connection, room_id, rows):
         counts = progress[execution_id]
         executions.append({**public_execution(row), "texts": text_field(metadata, "result"),
             **({"proposal": proposals[execution_id]} if execution_id in proposals else {}),
+            **({"external_bot_progress": bot_progress[execution_id]} if execution_id in bot_progress else {}),
             "member": row["member"], "cwd": row["cwd"], "last_note": row["last_note"],
             "changes_recorded": bool(row["changes"]), "request_ids": [request["id"] for request in own],
             "change_summary": change_summary(changes[execution_id], diffs.get(execution_id), row["changes_provisional"]),
@@ -4692,6 +4696,11 @@ def open_execution(connection, room_id, member, payload, request_ids=None):
     return execution_detail(connection, connection.execute("SELECT * FROM member_executions WHERE id=?", (cursor.lastrowid,)).fetchone())
 
 
+def bot_progress_view(row):
+    """Return the latest progress and explicit approval state of a remote Bot."""
+    return {"text": row["text"], "waiting_approval": bool(row["waiting_approval"]), "updated_at": row["updated_at"]}
+
+
 def execution_detail(connection, row):
     """Describe one execution with the requests it carries and the member's read cursor."""
     member = connection.execute("SELECT * FROM room_members WHERE id=?", (row["member_id"],)).fetchone()
@@ -4712,6 +4721,13 @@ def execution_detail(connection, row):
     tag_request_relays(connection, row["room_id"], requests)
     tag_group_requests(connection, row["room_id"], requests)
     detail = public_execution(row)
+    bot_progress = connection.execute("SELECT * FROM bot_execution_progress WHERE execution_id=?", (row["id"],)).fetchone()
+    if bot_progress:
+        detail["external_bot_progress"] = bot_progress_view(bot_progress)
+    bot_activity = connection.execute("""SELECT updated_at FROM bot_turn_tickets
+        WHERE execution_id=? AND updated_at>created_at""", (row["id"],)).fetchone()
+    if bot_activity:
+        detail["external_bot_activity_at"] = bot_activity["updated_at"]
     kind = connection.execute("SELECT system_kind FROM room_directory WHERE room_id=?", (row["room_id"],)).fetchone()
     if kind and kind["system_kind"] == "steward":
         usage = connection.execute("SELECT input,output FROM execution_usage WHERE execution_id=?", (row["id"],)).fetchone()
@@ -6579,6 +6595,10 @@ def batch_member_presence(connection, room_id, token, payload):
     return free_view(connection, room_id)
 
 
+# Requests that only belong to the member currently serving as host; pending ones are cancelled on host change.
+HOST_ONLY_PENDING_PURPOSES = ("route", "group", "notice", "handoff", "goal_start", "goal_continue", "discuss_start", "discuss_host")
+
+
 def member_action(connection, room_id, member_id, token, payload, *, return_view=True):
     """Owner sends a member away, brings it back with a new credential, or removes it.
 
@@ -6644,8 +6664,11 @@ def member_action(connection, room_id, member_id, token, payload, *, return_view
             old_host = connection.execute("SELECT id FROM room_members WHERE room_id=? AND role='host' AND id<>?", (room_id, member_id)).fetchone()
             if old_host:
                 routed = open_route_messages(connection, old_host["id"], pending_only=True)
-                record_cancel_reasons(connection, "member_id=? AND purpose IN ('route','group') AND status='pending'", (old_host["id"],), "rerouted")
-                connection.execute("UPDATE member_requests SET status='cancelled' WHERE member_id=? AND purpose IN ('route','group') AND status='pending'", (old_host["id"],))
+                marks = ",".join("?" * len(HOST_ONLY_PENDING_PURPOSES))
+                where = f"member_id=? AND purpose IN ({marks}) AND status='pending'"
+                params = (old_host["id"], *HOST_ONLY_PENDING_PURPOSES)
+                record_cancel_reasons(connection, where, params, "rerouted")
+                connection.execute(f"UPDATE member_requests SET status='cancelled' WHERE {where}", params)
             connection.execute("UPDATE room_members SET role='member' WHERE room_id=? AND role='host'", (room_id,))
         connection.execute("UPDATE room_members SET role=? WHERE id=?", (role, member_id))
         if role == "host":

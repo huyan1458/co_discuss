@@ -75,6 +75,12 @@ New messages wait above the composer while the intended member or room is busy. 
 
 - **Continue without waiting**: On the running card, use “Continue without waiting” next to “Stop”. The execution keeps running while its batch, relay, or discussion moves on. It no longer holds up room-wide messages, but new requests addressed to that member still wait for its session to free up. Its answer appears as a “Background follow-up” and notifies the host. Failures notify the host without automatic retries.
 
+#### View and close background services
+
+If a preview or another service needs to stay up after a member replies, ask the member to start it with [`codiscuss daemon start`](cli.md#room-background-services). When a room has these services, the owner sees “Background services” in the right sidebar. Select “Log” to see a service’s output, “Close” to stop one service, or “Close all” to stop the running services in this room. If the list has changed, the page refreshes it so you can review it before trying again.
+
+The room’s “Stop all” button only stops member runs and pending requests. It leaves background services running. Destroying the room or shutting down the local discussion service cleans up the managed processes. Paired phones and tablets can also view logs and close services, but cannot open addresses marked “Opens only on the computer running the service”.
+
 ### 5. Private chat and interruptions during a run
 
 In a split desktop view, a file opens in the pane showing Files, or in the right pane if neither pane shows Files. You can still type or scroll in the other pane. The back arrow keeps the file tabs and reveals the page underneath. Select a parent folder in the breadcrumb to open it in Files. Choose “Switch to floating window” for more space, then “Return to pane” to dock it again. Each room remembers its split when you switch away and back.

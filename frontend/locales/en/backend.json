@@ -1246,5 +1246,22 @@
   "意图编号无效。": "Invalid intent ID.",
   "找不到提出这条意图的执行。": "Cannot find the execution that raised this intent.",
   "主持人不在房间，无法交给它去做。": "The host is not in the room, so it cannot take this on.",
-  "用户同意你在执行 #{execution_id} 中提出的意图（编号 {intent_id}）。请在后台完成，不占用主线：起草较长时派一位成员用 --detach 去写，本次执行尽快结束，等它交回再提交。经验用 experience-propose 带 intent 字段提交成品；工作流先用 workflow-creator 写出草稿并保存为未启用，再提交 kind 为 workflow 的成品。做不成就在回答里说明原因。": "The user agreed to the intent you raised in execution #{execution_id} (ID {intent_id}). Finish it in the background without holding the main thread: if drafting will take a while, have a member write it with --detach, end this execution soon and submit when it hands back. For a rule, submit the finished suggestion with experience-propose and the intent field; for a workflow, first write a draft with workflow-creator and save it disabled, then submit a suggestion with kind workflow. If you cannot, say why in your answer."
+  "用户同意你在执行 #{execution_id} 中提出的意图（编号 {intent_id}）。请在后台完成，不占用主线：起草较长时派一位成员用 --detach 去写，本次执行尽快结束，等它交回再提交。经验用 experience-propose 带 intent 字段提交成品；工作流先用 workflow-creator 写出草稿并保存为未启用，再提交 kind 为 workflow 的成品。做不成就在回答里说明原因。": "The user agreed to the intent you raised in execution #{execution_id} (ID {intent_id}). Finish it in the background without holding the main thread: if drafting will take a while, have a member write it with --detach, end this execution soon and submit when it hands back. For a rule, submit the finished suggestion with experience-propose and the intent field; for a workflow, first write a draft with workflow-creator and save it disabled, then submit a suggestion with kind workflow. If you cannot, say why in your answer.",
+  "external_bot 须为有效对象": "external_bot must be a valid object.",
+  "bot_id 无效": "Invalid Bot ID.",
+  "adapter 无效": "Invalid adapter.",
+  "display_name 须为 1–80 字": "The display name must be 1–80 characters.",
+  "external_url 须为 HTTPS 链接": "The external URL must use HTTPS.",
+  "外部 Bot 窗口不存在": "The external Bot window does not exist.",
+  "不能修改外部 Bot 的绑定": "The external Bot binding cannot be changed.",
+  "request_id 或 ticket_hash 无效": "Invalid request ID or ticket hash.",
+  "执行已结束或请求不属于该执行": "The execution has ended or the request does not belong to it.",
+  "本次执行已有其他任务票据": "This execution already has a different ticket.",
+  "system_kind 无效": "Invalid system_kind.",
+  "external_bot 仅用于 steward_bot 房间": "external_bot can only be used in steward_bot rooms.",
+  "外部 Bot 窗口须由绑定的唯一托管成员担任主持人": "The external Bot window must be hosted by its only registered runner member.",
+  "该外部 Bot 已绑定窗口": "This external Bot is already linked to a window.",
+  "外部 Bot 窗口仅接收用户直接发送的任务": "External Bot windows only accept tasks sent directly by the user.",
+  "无权执行此后台服务操作": "You do not have permission to perform this background service operation.",
+  "需要管理员登录": "Administrator sign-in is required."
 }

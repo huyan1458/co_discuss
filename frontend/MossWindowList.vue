@@ -44,9 +44,10 @@ import { format_date, format_clock_time, calendar_day } from "./timezone.js";
  * waits on the owner. Docked as a column left of the conversation on a wide screen; in a drawer on a phone (`drawer`).
  * Emits `open-room` with a room id and `notify-settings` when the owner should bind a chat channel first.
  */
-import { computed, inject, nextTick, ref, watch } from "vue";
+import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import MossJoinGroup from "./MossJoinGroup.vue";
-import { load_moss_steward, moss_avatar, moss_steward, moss_window_key, moss_window_state, use_moss_scope } from "./moss.js";
+import MossAddBotDialog from "./MossAddBotDialog.vue";
+import { load_moss_steward, moss_avatar, moss_bot_name, moss_steward, moss_window_key, moss_window_state, use_moss_scope } from "./moss.js";
 import { t } from "./i18n.js";
 
 // `tabs`: a narrow screen's top bar (Fable #16822, #16829): the same windows in the same order as one row of tabs, name
@@ -73,14 +74,21 @@ const channel_bound = computed(() => channels.value === null ? null : channels.v
 
 const groups = computed(() => live("steward_group").map((room) => ({ room, state: group_state.value[moss_window_key(room)] || null }))
   .sort((left, right) => Number(Boolean(right.state?.pending_owner)) - Number(Boolean(left.state?.pending_owner)) || activity(right.room) - activity(left.room)));
+// External bots' windows (`steward_bot`), after the groups, by last activity.
+const bots = computed(() => live("steward_bot").sort((left, right) => activity(right) - activity(left)));
 
-watch(() => [scope.value, ...[main_room.value, private_room.value, ...groups.value.map((item) => item.room)].filter(Boolean).map((room) => `${room.id}:${room.latest_id}`)].join(","),
-  () => { for (const room of [main_room.value, private_room.value, ...groups.value.map((item) => item.room)]) if (room) load_excerpt(bridge, room); }, { immediate: true });
+watch(() => [scope.value, ...[main_room.value, private_room.value, ...groups.value.map((item) => item.room), ...bots.value].filter(Boolean).map((room) => `${room.id}:${room.latest_id}`)].join(","),
+  () => { for (const room of [main_room.value, private_room.value, ...groups.value.map((item) => item.room), ...bots.value]) if (room) load_excerpt(bridge, room); }, { immediate: true });
 
-const STATES = { running: () => t("工作中"), awaiting: () => t("等你回答"), waiting_user: () => t("等你回答"), failed: () => t("执行失败"), new: () => t("有新结果") };
+const WAIT_TICK_MS = 5000;
+const now = ref(Date.now() / 1000);
+const wait_tick = setInterval(() => { if (bots.value.length) now.value = Date.now() / 1000; }, WAIT_TICK_MS);
+onUnmounted(() => clearInterval(wait_tick));
+
+const STATES = { running: () => t("工作中"), awaiting: () => t("等你回答"), waiting_user: () => t("等你回答"), waiting_approval: () => t("等待批准"), failed: () => t("执行失败"), new: () => t("有新结果") };
 // The same judgement as the sidebar's MOSS lamp, so a window at work lights its tab even when another window is open (#24197).
 function state_of(room) {
-  const attention = room ? moss_window_state(room, view.value.room) : null;
+  const attention = room ? moss_window_state(room, view.value.room, now.value) : null;
   return { kind: attention?.kind || "idle", label: STATES[attention?.kind]?.() || t("空闲") };
 }
 function time_of(room) {
@@ -104,6 +112,7 @@ const cards = computed(() => [
       usage: t("今天 {used}/{limit}", { used: 0, limit: item.limit }) })),
   ...groups.value.map(({ room, state }) => ({ key: room.id, kind: "group", room, name: room.title || room.window?.chat_id || room.id, icon: "i-lucide-users",
     usage: t("今天 {used}/{limit}", { used: state?.used_today ?? 0, limit: state?.daily_limit ?? DEFAULT_DAILY_LIMIT }), waiting: Boolean(state?.pending_owner) })),
+  ...bots.value.map((room) => ({ key: room.id, kind: "bot", room, name: moss_bot_name(room), icon: "i-lucide-bot" })),
 ]);
 
 // 私聊 without a room yet: with no software chosen, the same first page as 主理人's (the window cannot be made before
@@ -126,6 +135,17 @@ async function choose(card) {
 // "加入群" (#16110): pick a group and its settings in a dialog, then turn it on here. The card shows at once; once the
 // computer has made the group's window, it opens; a refusal takes the card away and says why.
 const add_open = ref(false);
+// "+" offers both ways to add a window; 添加外部 Bot opens its three-step dialog and, once made, the bot's window.
+const bot_open = ref(false);
+const add_items = computed(() => [[
+  { label: t("加入群"), icon: "i-lucide-users", onSelect: () => { add_open.value = true; } },
+  { label: t("添加外部 Bot"), icon: "i-lucide-bot", onSelect: () => { bot_open.value = true; } },
+]]);
+async function bot_created(room_id) {
+  const connection = moss_scope_state.generation;
+  try { await bridge.show_steward_room(room_id); }
+  catch (error) { if (moss_scope_state.generation === connection) bridge.notify("error", error.message); }
+}
 // Tabs: a long press (or a right click) opens the full list instead of switching; the open window's tab is kept in view.
 const strip = ref(null);
 const LONG_PRESS_MS = 550;
@@ -168,7 +188,9 @@ async function join({ channel, group, settings, introduce }) {
       @click="tab_click(card)" @pointerdown="press_start" @pointerup="press_end" @pointerleave="press_end" @pointercancel="press_end" @contextmenu.prevent="emit('all')">
       <img v-if="card.kind === 'main'" :src="card.icon" class="moss-window-tab-avatar" alt="" /><span class="moss-window-tab-dot" aria-hidden="true"></span><span class="moss-window-tab-name">{{ card.name }}</span>
     </button>
-    <button type="button" class="moss-window-tab is-add" :aria-label="t('加入群')" :title="t('加入群')" @click="add_open = true"><UIcon name="i-lucide-plus" /></button>
+    <UDropdownMenu :items="add_items" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
+      <button type="button" class="moss-window-tab is-add" :aria-label="t('添加窗口')" :title="t('添加窗口')"><UIcon name="i-lucide-plus" /></button>
+    </UDropdownMenu>
   </nav>
   <nav v-else class="moss-windows" :class="{ 'is-drawer': drawer, 'is-rail': rail && !drawer }" :aria-label="t('MOSS 的窗口')">
     <header v-if="!drawer" class="moss-windows-head">
@@ -184,26 +206,30 @@ async function join({ channel, group, settings, introduce }) {
           :aria-current="is_current(card) ? 'page' : undefined" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
           :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })" @click="choose(card)">
           <!-- A group shows the first character of its name, so folded pictures can be told apart. -->
-          <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><span v-else-if="card.kind === 'group'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
+          <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><span v-else-if="card.kind === 'group' || card.kind === 'bot'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
           <span v-if="!rail || drawer" class="moss-window-card-body">
             <span class="moss-window-card-top"><strong>{{ card.name }}</strong><time>{{ time_of(card.room) }}</time></span>
             <span class="moss-window-card-foot">
               <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
               <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
+              <span v-else-if="card.kind === 'bot' && state_of(card.room).kind === 'waiting_approval'" class="moss-window-card-waiting">{{ t("等待批准") }}</span>
               <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
             </span>
           </span>
         </button>
       </li>
       <li>
-        <button type="button" class="moss-window-card is-add" :aria-label="t('加入群')" :title="rail && !drawer ? t('加入群') : undefined" @click="add_open = true">
-          <span class="moss-window-card-icon"><UIcon name="i-lucide-plus" /></span>
-          <span v-if="!rail || drawer" class="moss-window-card-add">{{ t("加入群") }}</span>
-        </button>
+        <UDropdownMenu :items="add_items" :content="{ align: 'start' }" :ui="{ content: 'channel-menu' }">
+          <button type="button" class="moss-window-card is-add" :aria-label="t('添加窗口')" :title="rail && !drawer ? t('添加窗口') : undefined">
+            <span class="moss-window-card-icon"><UIcon name="i-lucide-plus" /></span>
+            <span v-if="!rail || drawer" class="moss-window-card-add">{{ t("添加窗口") }}</span>
+          </button>
+        </UDropdownMenu>
       </li>
     </ul>
   </nav>
   <MossJoinGroup v-model:open="add_open" @confirm="join" @notify-settings="emit('notify-settings')" />
+  <MossAddBotDialog v-model:open="bot_open" @created="bot_created" />
   <UModal v-model:open="private_help" :title="t('私信')" :ui="{ content: 'glass-panel studio-modal channel-folder-modal', body: 'dialog-body' }">
     <template #body>
       <div class="moss-private-help">
@@ -238,7 +264,7 @@ async function join({ channel, group, settings, introduce }) {
 /* The state lamp on the picture's corner: grey idle, green working, amber waiting on you, red failed: the room lamps colours (#24099). */
 .moss-window-card-lamp { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border: 2px solid var(--moss-windows-bg, var(--ui-bg)); border-radius: 50%; background: var(--ui-text-dimmed); }
 .moss-window-card[data-state="running"] .moss-window-card-lamp { background: var(--status-running); animation: channel-room-breathe 2s ease-in-out infinite; }
-.moss-window-card:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="owner"]) .moss-window-card-lamp { background: var(--status-waiting); }
+.moss-window-card:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"], [data-state="owner"]) .moss-window-card-lamp { background: var(--status-waiting); }
 .moss-window-card[data-state="failed"] .moss-window-card-lamp { background: var(--status-error); }
 .moss-window-card[data-state="new"] .moss-window-card-lamp { background: var(--status-new); }
 .moss-window-card-body { display: grid; grid-template-rows: 20px 18px; min-width: 0; }
@@ -269,7 +295,7 @@ async function join({ channel, group, settings, introduce }) {
 .moss-window-tab-name { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .moss-window-tab-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-text-dimmed); }
 .moss-window-tab[data-state="running"] .moss-window-tab-dot { background: var(--status-running); animation: channel-room-breathe 2s ease-in-out infinite; }
-.moss-window-tab:is([data-state="awaiting"], [data-state="waiting_user"]) .moss-window-tab-dot { background: var(--status-waiting); }
+.moss-window-tab:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"]) .moss-window-tab-dot { background: var(--status-waiting); }
 .moss-window-tab[data-state="failed"] .moss-window-tab-dot { background: var(--status-error); }
 .moss-window-tab[data-state="new"] .moss-window-tab-dot { background: var(--status-new); }
 /* A group waiting on your answer: the brightest dot, with a ring so it reads at a glance. */

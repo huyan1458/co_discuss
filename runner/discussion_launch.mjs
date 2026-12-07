@@ -29,7 +29,7 @@ import { cloud_project_source, cloud_landing_target, project_cloud_status, read_
 import { delete_entry, make_folder, paste_entry, read_text, rename_entry, save_text, upload_part } from './project_manage.mjs';
 import { guard_remote_directories, guard_remote_request, list_remote_directories, remote_allows, remote_roots } from './remote_policy.mjs';
 import { inspect_room_patch, patch_error, patch_root, run_room_patch } from './patch_apply.mjs';
-import { pairing_origins, list_devices, machine_fingerprint, revoke_device, start_pairing } from './device_auth.mjs';
+import { pairing_origins, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
@@ -41,6 +41,7 @@ import { save_tts_settings, tts_release, tts_settings, tts_speak } from './tts.m
 import { local_service_stop, local_services } from './tts_providers.mjs';
 import { CHANNELS, can_notify, moss_send_requirements, channel_command, weixin_command } from './channels.mjs';
 import { ask_group_task_limit, change_moss_window, clear_moss_group_pending, moss_group_access, moss_group_enabled, moss_group_failure, moss_group_task_usage, moss_window_key, moss_window_habits, moss_window_preferences, moss_window_usage, moss_windows, moss_windows_patch, note_text } from './moss_windows.mjs';
+import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, prepare_moss_bot, test_moss_bot } from './moss_bots.mjs';
 import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
@@ -57,6 +58,7 @@ import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow
   SKILL_NAME_PATTERN, SKILLS_DIRECTORY, workflow_part_files, write_workflow_part_file, delete_workflow_part_file } from './workflows.mjs';
 import { assert_shared_home, CONNECTION_FIELDS, configuration_snapshot, phone_link, read_registry, registered_identity, register_room, service_home, service_pid, start_service } from './discussion_service.mjs';
 import { site_fetch } from './entry_client.mjs';
+import { authorize_daemon, DAEMON_ACTIONS, DAEMON_LIMITS, daemon_request, daemon_revision } from './room_daemons.mjs';
 import { channel_locale, t, with_channel_locale } from './i18n.mjs';
 import { EXPERIENCE_REVIEW_DUTY, edit_steward_memory, move_steward_memory, post_steward_request, require_steward_skill, require_steward_software, steward_access, steward_defaults, steward_private_defaults, steward_private_patch, steward_profile, steward_room_permissions, steward_settings_patch, steward_site, steward_software, steward_status, sync_steward_platform_skills } from './steward.mjs';
 import { duty_schedule_options } from './steward.mjs';
@@ -1010,6 +1012,63 @@ export async function room_files(home, raw, { trust = false, remote = false, loc
   const directory = files_root(home, config, root);
   if (input.folders) return { room_id: input.room_id, root, folders: read_project_folders(directory, input.folders) };
   return { room_id: input.room_id, root, ...read_project_files(directory, input.path, input.offset) };
+}
+
+/** The browser and encrypted relay may manage existing services, never launch a program. */
+export async function room_daemons(home, { site, room_id, token, action, id, lines, revision }) {
+  if (!DAEMON_ACTIONS.includes(action)) throw new Error(t('无权执行此后台服务操作'));
+  if (action === 'list' && typeof room_id === 'string' && /^[\w-]+$/.test(room_id)
+    && !registered_room_path(home, media_room_site(home, site, room_id), room_id))
+    return { ok: true, daemons: [], limits: DAEMON_LIMITS, revision: daemon_revision(site, room_id, []) };
+  return daemon_request(home, { site, room_id, token, action, id, lines, revision });
+}
+
+async function daemon_member(home, { action, member_access: access }) {
+  const no_access = () => new Error(t('无权执行此后台服务操作'));
+  if (!access || typeof access.site !== 'string' || typeof access.room !== 'string' || typeof access.member !== 'string'
+    || typeof access.token !== 'string' || !access.token) throw no_access();
+  const path = registered_room_path(home, access.site, access.room);
+  if (!path) throw no_access();
+  const { config: raw, version } = configuration_snapshot(path);
+  const config = validate_config(raw, dirname(path));
+  if (config.moss_window || config.steward || config.steward_private || !Object.hasOwn(config.members || {}, access.member)
+    || config.members[access.member].token !== access.token) throw no_access();
+  const profile = Object.hasOwn(config.participants || {}, access.member) && config.participants[access.member];
+  const room = await api(config, '');
+  const roster = (room.free?.members || []).find(member => member.name === access.member && member.status === 'active' && member.access === 'runner');
+  if (!profile || !roster) throw no_access();
+  const level = profile.project_access || config.project_access || 'read';
+  authorize_daemon(action, level);
+  if (action === 'start' || action === 'stop') {
+    if (!Number.isSafeInteger(access.execution_id) || access.execution_id <= 0) throw no_access();
+    const [execution, guest] = await Promise.all([api(config, `/executions/${access.execution_id}`), guest_state(config)]);
+    if (execution.member !== access.member || !['dispatched', 'started'].includes(execution.status) || execution.paused_at
+      || !(execution.lease_until > Math.floor(Date.now() / 1000)) || execution.restricted_origin
+      || execution.restricted_group_report || guest_protection(guest) === 'conservative'
+      || configuration_snapshot(path).version !== version) throw no_access();
+    // A tier raised during a live execution cannot promote the already-delivered restricted task.
+    let task;
+    try { task = JSON.parse(readFileSync(join(member_runtime(config, access.member), `free-${access.execution_id}.task.json`), 'utf8')); }
+    catch { throw no_access(); }
+    if (task.execution_id !== access.execution_id || task.member !== access.member) throw no_access();
+    authorize_daemon(action, task.project_access);
+  }
+  const labels = room.labels || {};
+  return { site: config.site, room_id: config.room, access: level, created_by: access.member,
+    created_by_label: labels[access.member] || roster.label || access.member, execution_id: access.execution_id ?? null,
+    cwd: profile.cwd || config.cwd || undefined };
+}
+
+/** Resolve identity and access using the registered config and room, not client-supplied access fields. */
+export async function authenticate_room_daemon(home, input) {
+  if (Object.hasOwn(input, 'member_access')) return daemon_member(home, input);
+  if (!DAEMON_ACTIONS.includes(input.action) || typeof input.room_id !== 'string' || !/^[\w-]+$/.test(input.room_id)
+    || typeof input.token !== 'string' || !input.token) throw new Error(t('无权执行此后台服务操作'));
+  const site = media_room_site(home, input.site, input.room_id);
+  if (!site || typeof site !== 'string' || !registered_room_path(home, site, input.room_id))
+    throw new Error(t('无权执行此后台服务操作'));
+  const { config } = await member_room_context(home, { site, room_id: input.room_id, token: input.token });
+  return { site: config.site, room_id: config.room };
 }
 
 /** Start a file-page cloud copy only after checking the room owner's project access. */
@@ -2532,7 +2591,8 @@ function woken_member(member) { return typeof member === 'string' || !member.acc
 function free_launch_config(home, input, room, directory, options) {
   const group = room.system_kind === 'steward_group';
   const private_window = room.system_kind === 'steward_private';
-  const defaults = room.system_kind === 'steward' || private_window || group || input.steward_task ? {} : options.defaults || launch_settings(home).participants;
+  const defaults = room.system_kind === 'steward' || room.system_kind === 'steward_bot' || private_window || group || input.steward_task
+    ? {} : options.defaults || launch_settings(home).participants;
   const names = room.members.filter(woken_member).map(member => typeof member === 'string' ? member : member.name);
   const participants = Object.fromEntries(names.map(name => [name, participant_profile(name, defaults, input, false)]));
   for (const [name, profile] of Object.entries(participants)) assert_model_available(home, name, profile);
@@ -2602,6 +2662,8 @@ export function participant_profile(name, defaults, input, current_host) {
   validate_profile(name, profile, true);
   if (!clients_of(name)?.includes(profile.adapter)) throw new Error(`请配置 ${name} 的 CLI / App 客户端，或在专家配置里把这位专家换成本机已配置的软件`);
   const facts = adapter_profile(profile.adapter);
+  if (facts?.kind === 'remote_bot' && input.room?.system_kind !== 'steward_bot')
+    throw new Error(t('请从 MOSS 的外部 Bot 设置创建窗口'));
   if (facts?.kind === 'api') {
     if (input.entry === 'conversation' && current_host) throw new Error('API 主持人请从网页启动；当前软件会话主持须选择对应 CLI / App');
     return profile;
@@ -3757,6 +3819,8 @@ async function prepare_launch(home, input, directory, options = {}) {
 export async function launch_discussion(home, raw, options = {}) {
   assert_shared_home(home);
   const input = launch_input(raw);
+  if (input.room?.system_kind === 'steward_bot' && !options.external_bot)
+    throw new Error(t('请从 MOSS 的外部 Bot 设置创建窗口'));
   if ((input.room?.system_kind === 'steward_group' && !options.group_channel_label) ||
       (input.room?.system_kind === 'steward_private' && !options.steward_private)) throw new Error(t('请从 MOSS 的聊天窗口设置开启群窗口。'));
   // A room created from the page without a project works in its own folder of the draft space, which is then its project.
@@ -6636,6 +6700,49 @@ async function create_moss_group(home, channel, chat, preferences, options) {
   return launched.room.id;
 }
 
+/** Bind an isolated remote adapter through the standard room launch journal. */
+function moss_bot_rooms(home) {
+  const room_api = async (room_id, path, input) => {
+    const config = room_config_by_id(home, room_id);
+    if (!config || config.site !== steward_site(home) || (await api(config, '')).system_kind !== 'steward_bot')
+      throw new Error('invalid_bot_room_state');
+    return api(config, path, input);
+  };
+  return {
+    async create(metadata) {
+      const platform = adapter_profile(metadata.adapter).platform;
+      const result = await launch_discussion(home, { site: steward_site(home), entry: 'web', without_saved_tools: true,
+        participants: { [platform]: { adapter: metadata.adapter } },
+        room: { title: metadata.display_name, mode: 'free', host: platform, members: [platform],
+          system_kind: 'steward_bot', external_bot: metadata, submission_id: `moss-bot-${metadata.bot_id}` },
+      }, { external_bot: true });
+      return result.room.id;
+    },
+    update: (room_id, metadata) => room_api(room_id, '/external-bot', metadata),
+    archive: room_id => room_api(room_id, '/archive', { actor: '用户' }),
+  };
+}
+
+/** Dispatch the owner-only /launch/moss/bots API. The HTTP entrypoint must authenticate the owner first. */
+export async function moss_bot_launch(home, method, path, input = {}, options = {}) {
+  if (process.env.DISCUSS_ACCESS_FILE) throw new Error(t('只有本机管理员可以管理外部 Bot'));
+  const base = '/launch/moss/bots';
+  if (path === base && method === 'GET') return { ok: true, bots: list_moss_bots(home) };
+  if (path === `${base}/prepare` && method === 'POST') {
+    const { machine_links } = await import('./remote_launch.mjs');
+    const [site, link] = Object.entries(machine_links(home).sites).find(([origin, saved]) =>
+      origin.startsWith('https://') && saved.id && saved.private_key) || [];
+    return prepare_moss_bot(home, input, options.connection || { site, machine_id: link?.id, ready: Boolean(link) });
+  }
+  if (path === `${base}/test` && method === 'POST')
+    return test_moss_bot(home, input, { begin_probe: id => begin_moss_bot_probe(home, id), ...options.probe });
+  if (path === base && method === 'POST') return change_moss_bot(home, 'create', input, moss_bot_rooms(home));
+  const match = /^\/launch\/moss\/bots\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (match && ['PATCH', 'DELETE'].includes(method))
+    return change_moss_bot(home, method === 'PATCH' ? 'update' : 'delete', { ...input, bot_id: match[1] }, moss_bot_rooms(home));
+  throw new Error('invalid_bot_action');
+}
+
 /** Serve window settings via the local notify operation, which already supports paired devices. */
 export async function moss_group_command(home, input, options = {}) {
   const { action, channel: channel_id, chat_id } = input;
@@ -7446,6 +7553,12 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'tts-release') result = tts_release(home);
   else if (positionals[0] === 'local-speech') result = input?.stop ? await local_service_stop(home, input.stop) : await local_services(home);
   else if (positionals[0] === 'weixin') result = await weixin_command(home, input || {});
+  else if (positionals[0] === 'moss-bots') {
+    // The relay supplies --device only after signature and authorization checks. Check it still exists before use.
+    if (!values.remote || !values.browser || !input || (values.device && !registered_device_key(home, values.device)))
+      throw new Error(t('只有本机管理员可以管理外部 Bot'));
+    result = await moss_bot_launch(home, input.method, input.path, input.body);
+  }
   else if (positionals[0] === 'notify') {
     const [, action, channel, chat_id] = positionals;
     const payload = input || (action ? { action, channel, ...(chat_id ? { chat_id } : {}) } : {});
@@ -7457,6 +7570,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'room-skills' && input) result = await room_skills(home, input);
   else if (positionals[0] === 'share-job' && input) result = await room_share_job(home, input);
   else if (positionals[0] === 'room-files' && input) result = await room_files(home, input, { remote: values.remote, local_paths: input._local_paths === true });
+  else if (positionals[0] === 'room-daemons' && input) result = await room_daemons(home, input);
   else if (positionals[0] === 'project-cloud' && input) result = await room_project_cloud(home, input);
   else if (positionals[0] === 'project-cloud-upload' && input) result = await room_cloud_upload(home, input);
   else if (positionals[0] === 'project-cloud-land' && input) result = await room_cloud_land(home, input);

@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.24 (2026-12-07 05:13)
+
+- New: MOSS sidebar supports "Add external bot" (starting with Grok Bot) via a 3-step guide, with "Waiting for approval" alerts and "End wait".
+- New: Rooms support "Background services" in the right panel to view "Log", close one or "Close all", including on paired phones and tablets.
+- Changed: Simplified "Split view"—the right pane shows one active tab, drag another unopened tab to replace it, or click "Close split view".
+
 ## 0.6.23 (2026-12-07 02:15)
 
 - New: Grok Build CLI members now support selecting reasoning effort levels per model.

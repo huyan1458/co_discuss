@@ -1113,6 +1113,11 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // Accounts follow the way external members can reach them, in the background (#5660).
     const after_change = () => { op.reconcile_external(data).catch(() => {}); };
     const hosting = hosting_enabled(data);
+    if (path === '/api/daemon' && method === 'POST') {
+      const { daemon_request } = await import('./room_daemons.mjs');
+      const { action, room_id, id, lines, revision } = body;
+      return daemon_request(data, { action, room_id, id, lines, revision }, { admin: true });
+    }
     if (path === '/api/room-links/room-links' && method === 'POST') {
       const room = body.room;
       if (typeof room !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(room)) throw panel_error('房间编号无效');
@@ -1143,6 +1148,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (path === '/api/storage/cache/clear' && method === 'POST') return manage_attachment_cache(data, true, owner_python(data));
     if (path === '/api/storage/steward' && method === 'POST') return panel_storage_steward(data);
     if (path === '/api/notify/moss-groups' && method === 'POST') return panel_moss_groups(data, body);
+    if (path === '/api/notify/moss-bots' && method === 'POST') return panel_moss_request(data, 'moss-bots', body);
     if (path === '/api/storage/clean' && method === 'POST') return panel_clean(data, site_url(data), body);
     if (path === '/api/storage/repair' && method === 'POST') return panel_repair(data, site_url(data), body);
     if (path === '/api/storage/attachments' && method === 'POST') return panel_room_attachments(site_url(data), body);
@@ -2116,13 +2122,18 @@ async function panel_storage_steward(data) {
 
 async function panel_moss_groups(data, input) {
   if (!['groups', 'group-enable', 'group-disable', 'group-clear-pending'].includes(input?.action)) throw panel_error('接口不存在');
-  const { href, port } = new URL('api/local/notify', site_url(data));
+  return panel_moss_request(data, 'notify', input);
+}
+
+/** Forward a panel-authenticated MOSS request to the owner's local service, not a URL from its payload. */
+async function panel_moss_request(data, action, input) {
+  const { href, port } = new URL(`api/local/${action}`, site_url(data));
   const key_file = owner_key_file(data);
   const response = await site_fetch(href, { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-CoDiscuss-Local': '1' }, body: JSON.stringify(input) },
   existsSync(key_file) ? { key_file, key_port: Number(port || 80) } : undefined);
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status, error_text: result.error_text });
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status, error_text: result.error_text, code: result.code });
   return result;
 }
 

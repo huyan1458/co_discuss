@@ -37,6 +37,20 @@
 | 开启 Windows 登录时自动启动 | `codiscuss service autostart on` |
 | 打开或停止本机管理面板 | `codiscuss panel` / `codiscuss panel stop` |
 
+### 房间后台服务
+
+成员在执行房间任务时，可以用 `codiscuss daemon` 让项目预览等服务跨轮运行。需要本机讨论服务在线。只有“全放开”或由本机服务接管、沿用原会话权限的成员可以启动。“只读”只可列出服务和看日志，“可写”和“自动”还能关闭自己启动的服务，但不能启动新服务。
+
+| 你想做什么 | 命令 |
+| --- | --- |
+| 启动已有的 Node 预览脚本 | `codiscuss daemon start --name preview --port 4173 -- node preview.mjs` |
+| 从文件读取启动参数 | `codiscuss daemon start --file start.json` |
+| 查看本房间服务及编号 | `codiscuss daemon list` |
+| 查看某项服务的最近日志 | `codiscuss daemon logs ID --lines 200` |
+| 关闭自己启动的服务 | `codiscuss daemon stop ID` |
+
+用 `--` 分隔共议选项与程序及参数。上面的 `--port` 只声明脚本监听的端口，不会替脚本配置端口。可用 `--ready-pattern` 等待日志出现指定文字，否则给了端口就探测本机端口。`--wait-ms` 默认 5000，最大 30000。`--replace` 可替换自己启动的同名服务。用文件时，最简内容为 `{"name":"preview","command":"node","args":["preview.mjs"],"port":4173}`。命令直接运行，不经 shell。用法见 `codiscuss daemon --help`，房主的网页入口见[查看和关闭后台服务](working.md#查看和关闭后台服务)。
+
 ### 线上站点与外部成员
 
 | 你想做什么 | 命令 |
@@ -125,6 +139,8 @@
 `codiscuss admin skill official` 列出官方随包技能。用 `skill list <目标>` 查已装来源及更新状态，用 `skill install <目标> <名> --source official` 安装或更新，用 `skill remove <目标> <名>` 移除可选技能。管理员的目标名是 `owner`。
 
 `codiscuss admin shell <账号>` 以隔离托管账号身份打开 PowerShell，用于登录站点或配置环境。管理面板须运行在交互式 Windows 桌面会话中，窗口会在该桌面打开，不会出现在 SSH 客户端。
+
+管理员可在管理面板运行时用 `codiscuss admin daemon list`、`codiscuss admin daemon logs ID` 或 `codiscuss admin daemon stop ID` 查看列表、读取日志或关闭指定服务。用 `codiscuss admin daemon stop-all --room ROOM` 只关闭指定房间的后台服务，不加 `--room` 则作用于当前讨论服务所在实例的全部房间。名单变化时命令会拒绝关闭，重新查看列表后再执行。成员任务凭据不能使用管理命令。
 
 ## 如何查询完整帮助
 

@@ -69,3 +69,4 @@ Thumbs.db
 
 # Test runs leave temporary folders here (some unreadable by git).
 .test-tmp/
+.pytest_cache/
