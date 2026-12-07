@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.25 (2026-12-07 05:35)
+
+- Fixed: Expired device pairing on the online site no longer stays stuck on stale pairing state; it now clears and prompts you to pair again.
+
 ## 0.6.24 (2026-12-07 05:13)
 
 - New: MOSS sidebar supports "Add external bot" (starting with Grok Bot) via a 3-step guide, with "Waiting for approval" alerts and "End wait".

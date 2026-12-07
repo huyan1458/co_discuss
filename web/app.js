@@ -9662,7 +9662,14 @@ async function load_relay_machine() {
       return null;
     }
     return machine;
-  } catch {
+  } catch (error) {
+    if (error?.status === 401 && state.admin.devices) {
+      const notify_needed = state.device.needs !== "pairing";
+      forget_pairing();
+      if (state.remote_rooms) show_computer_rooms(false).catch(() => {});
+      if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 账号，扫描或输入配对码'));
+      return null;
+    }
     // A failed read says nothing about the pairing, so the computer known so far stays in use.
     return state.launch.relay ?? null;
   }

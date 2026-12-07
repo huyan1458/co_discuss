@@ -6984,3 +6984,38 @@ test("inviting a runner member updates room members and triggers room_models loa
   assert.ok(room_model_calls.length >= 1, "load_room_models runs right after inviting a runner member");
   assert.equal(state.launch.room_models.participants.Antigravity.adapter, "antigravity_cli");
 });
+
+test("load_relay_machine clears expired pairing on 401 for device-authenticated sites but keeps it on transient errors", async () => {
+  const { context, storage } = theme_fixture();
+  const state = context.test_state;
+  const notices = [];
+  context.notify = (level, message) => notices.push({ level, message });
+  const record = JSON.stringify({ machine_id: "a".repeat(32), fingerprint: "b".repeat(32) });
+
+  // Transient failure keeps the stored pairing and previously known relay machine.
+  state.admin.local = false;
+  state.admin.devices = true;
+  state.admin.logged_in = true;
+  state.launch.relay = { id: "a".repeat(32), name: "PC" };
+  storage.set("codiscuss-paired", record);
+  context.request_json = async () => { throw Object.assign(new Error("offline"), { status: 503 }); };
+  assert.deepEqual(await context.load_relay_machine(), state.launch.relay);
+  assert.equal(state.admin.logged_in, true);
+  assert.equal(storage.get("codiscuss-paired"), record);
+  assert.equal(notices.length, 0);
+
+  // Self-hosted site 401 (admin session expired) does not drop device pairing.
+  state.admin.devices = false;
+  context.request_json = async () => { throw Object.assign(new Error("unauthorized"), { status: 401 }); };
+  assert.deepEqual(await context.load_relay_machine(), state.launch.relay);
+  assert.equal(storage.get("codiscuss-paired"), record);
+
+  // Device-authenticated site 401 clears stale pairing and surfaces the pairing prompt.
+  state.admin.devices = true;
+  assert.equal(await context.load_relay_machine(), null);
+  assert.equal(state.admin.logged_in, false);
+  assert.equal(state.device.needs, "pairing");
+  assert.equal(storage.has("codiscuss-paired"), false);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].level, "warning");
+});
