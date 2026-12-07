@@ -1204,6 +1204,23 @@ test('experts carry no project access and readonly roots refuse saves', t => {
     extra_directories: [{ path: cwd, access: 'read' }], project_id: expert.project_id, id: expert.id }));
 });
 
+test('global built-in expert presets display only their Chinese default names without losing custom labels', t => {
+  const home = home_fixture(t);
+  const names = () => Object.fromEntries(expert_presets(home).presets.map(item => [item.name, item.label]));
+  const architect = join(home, 'experts', 'architect.md');
+  const designer = join(home, 'experts', 'senior_designer.md');
+  assert.equal(names()['Codex-architect'], '架构师');
+  assert.equal(names()['Claude-senior_designer'], '高级设计师');
+  const architect_text = readFileSync(architect, 'utf8');
+  const designer_text = readFileSync(designer, 'utf8');
+  writeFileSync(architect, architect_text.replace('label: 架构师', 'label: 架构师 / Architect'));
+  writeFileSync(designer, designer_text.replace('label: 高级设计师', 'label: 高级设计师 / Senior Designer'));
+  assert.equal(names()['Codex-architect'], '架构师');
+  assert.equal(names()['Claude-senior_designer'], '高级设计师');
+  writeFileSync(designer, designer_text.replace('label: 高级设计师', 'label: 我的设计顾问'));
+  assert.equal(names()['Claude-senior_designer'], '我的设计顾问');
+});
+
 test('global preset migration archives the source and preserves distinct identities sharing a skill directory', t => {
   const home = home_fixture(t);
   const presets = [{ name: 'Codex-luke', label: '评审', project_access: 'read' }, { name: 'Antigravity-luke', label: '主笔' },

@@ -40,9 +40,9 @@ If an idle scheduled check-in exhausts a task chain's round limit, the room head
 
 ## Share image
 
-In "Reports", click "Share image" at the top right to preview the image, then choose "Save image" or "Copy image". Select "All time" and click the same button to download the all-time card directly. The browser draws the PNG locally and does not upload it.
+In "Reports", click "Share image" at the top right to preview the image, then choose "Save image" or "Copy image". The project ranking shows folder names by default. Turn on "Hide project names" to use Project A, Project B and so on in the preview, saved PNG and clipboard image. This resets each time the dialog opens and also works for All time. The browser draws the PNG locally and does not upload it.
 
-The image shows total AI work time, wall-clock active time, peak concurrency and its chart, tasks started, rooms worked on at once, and the share that needed no follow-up. It also counts dispatched runs, participating expert seats (each member once per room), and files delivered and sites published (posted AI attachments, files logged as delivered by runs, and sites still live). These three counts cover existing rooms, including archived rooms, but exclude deleted rooms. The image contains no member names, room titles, folder names, or message text.
+The 2160-pixel-wide image highlights total work hours and peak concurrent experts. Its bars show peak concurrency across successive portions of the period. Below are task follow-up, runs, expert seats and two rankings of up to five entries: projects by total work time and models by run count. The heatmap shows peak concurrency over time for up to 42 days. Beyond that it shows task starts by local date and groups consecutive dates for long periods. Beyond the six largest folders, the remaining folders form an Other group. The ranking takes the five largest resulting groups.
 
 ## Export data
 

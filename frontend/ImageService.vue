@@ -51,13 +51,12 @@ import { computed, inject, nextTick, onMounted, reactive, ref, watch } from "vue
 import { create_latest_guard } from "./latest-guard.js";
 import RosterAdd from "./RosterAdd.vue";
 import ModelSettings from "./ModelSettings.vue";
-import SettingToggleRow from "./SettingToggleRow.vue";
+import CapabilitySlot from "./CapabilitySlot.vue";
 import { t } from "./i18n.js";
 
 const props = defineProps({ enabled: Boolean, mode: { type: String, default: "api" }, disabled: Boolean, compact: Boolean, video: Boolean, modelService: Boolean, specialist: String, specialistOptions: { type: Array, default: () => [] } });
 const emit = defineEmits(["update:enabled", "update:mode", "update:specialist"]);
 const { bridge, view } = inject("discussion");
-const model_open = ref(false);
 const LABEL = props.modelService ? "Tripo" : props.video ? "OpenAI Videos" : "OpenAI Images";
 const service_mode = props.modelService ? "model" : props.video ? "video" : "image";
 const VIDEO_SIZES = ["720x1280", "1280x720", "1024x1792", "1792x1024"];
@@ -65,8 +64,7 @@ const VIDEO_LIMITS = { max_seconds: 12, allowed_sizes: VIDEO_SIZES };
 const IMAGE_LIMITS = { max_n: 10, max_quality: "max", max_pixels: 8294400 };
 const QUALITIES = ["low", "medium", "high", "xhigh", "max"];
 const mode_labels = computed(() => ({ api: t("API 生图"), codex: t("订阅生图"), both: t("两者都开") }));
-const subscription_only = computed(() => !props.video && props.mode === "codex");
-const service_label = computed(() => props.modelService ? t("生成模型") : props.video ? t("视频生成") : t("生图"));
+const subscription_only = computed(() => !props.modelService && !props.video && props.mode === "codex");
 const action_label = computed(() => props.modelService ? t("设置 Tripo") : props.video ? t("设置视频服务") : t("设置生图服务"));
 const scope = computed(() => view?.value?.file_cache_scope || "");
 const empty_settings = () => ({ base_url: "", model: "", api_key_ref: "", configured: false, catalog: [], limits: props.video ? VIDEO_LIMITS : IMAGE_LIMITS });
@@ -139,7 +137,6 @@ async function save() {
   }
 }
 function open_settings() {
-  if (props.modelService) { model_open.value = true; return; }
   opened_with = snapshot();
   opened_mode = props.mode;
   address.value = settings.base_url;
@@ -160,6 +157,11 @@ function close_settings() {
   if (!saving.value) api_key.value = "";
   key_visible.value = false;
   editing.value = false;
+}
+async function finish_settings() {
+  if (saving.value) return;
+  if (!subscription_only.value && api_key.value.trim() && !(await save_key())) return;
+  close_settings();
 }
 /** A key belongs to one address, so a new address asks for its key again. */
 function set_address() {
@@ -205,6 +207,7 @@ async function save_key() {
     settings.api_key_ref = api_key_ref;
     await save();
     if (api_key.value === entered && settings.api_key_ref === api_key_ref) api_key.value = "";
+    return true;
   } catch (error) { bridge.notify("error", error.message); }
   finally {
     saving.value = false;
@@ -228,15 +231,18 @@ async function check_config() {
     bridge.notify("error", failure.message);
   }
 }
-function add() { if (!props.enabled) emit("update:enabled", true); }
-/** The compact row's switch: on opens the settings when this computer has no usable service yet, off closes them. */
-function toggle(enabled) {
-  emit("update:enabled", enabled);
-  if (enabled && status.value.tone !== "ready") open_settings();
-  if (!enabled) close_settings();
+function add() {
+  if (props.enabled) return;
+  emit("update:enabled", true);
+  if (status.value.tone !== "ready") open_settings();
 }
 const active_label = computed(() => props.modelService || props.video ? LABEL : mode_labels.value[props.mode] || mode_labels.value.api);
 const card_detail = computed(() => {
+  if (props.modelService) {
+    const region = cached_media_settings(scope.value, "model")?.region;
+    const specialist = props.specialistOptions.find(item => item.value === props.specialist);
+    return [region === "cn" ? t("中国大陆") : t("国际（默认）"), specialist?.label].filter(Boolean).join(" · ");
+  }
   if (subscription_only.value) return t("由房间内的 Codex 成员使用订阅代画");
   const model_text = settings.model || t("未选择");
   const cap_text = props.video
@@ -244,9 +250,7 @@ const card_detail = computed(() => {
     : t("最多 {count} 张 · 最高画质 {quality}", { count: settings.limits.max_n ?? 10, quality: settings.limits.max_quality ?? "max" });
   return `${model_text} · ${cap_text}`;
 });
-const summary = computed(() => props.modelService ? (props.enabled ? `Tripo · ${status.value.text}` : t("未添加 Tripo")) : !props.enabled
-  ? (props.video && unavailable.value ? t("未开启 · 需连接本机服务") : t("未开启 · 可用 {value1}", { value1: props.video ? LABEL : t("API 生图") }))
-  : subscription_only.value ? active_label.value : `${active_label.value} · ${status.value.tone === "ready" ? settings.model : status.value.text}`);
+const remove_label = computed(() => props.modelService ? t("移出 Tripo") : props.video ? t("移出视频服务") : t("移出生图服务 {value1}", { value1: LABEL }));
 function remove() {
   close_settings();
   emit("update:enabled", false);
@@ -256,83 +260,35 @@ function remove() {
 
 <template>
   <div class="image-service" :class="{ 'is-compact': compact }">
-    <ModelSettings v-if="modelService" v-model:open="model_open" />
-    <!-- Room overview row: shared switch + one-line summary; editor opens cleanly underneath. -->
-    <SettingToggleRow v-if="compact" :enabled="enabled" :editing="editing" :summary="summary" :tone="status.tone" :disabled="disabled || (video && Boolean(unavailable) && !enabled)"
-      :label="modelService ? t('生成模型') : video ? t('本房间开启视频生成') : t('本房间开启生图')" :title="unavailable ? t('需连接本机服务：{value1}', { value1: unavailable }) : undefined" :settings-label="action_label"
-      @update:enabled="toggle" @update:editing="$event ? open_settings() : close_settings()" />
-    <div v-else>
-      <p class="image-title">{{ service_label }}<UBadge size="xs" variant="soft" class="image-badge">{{ modelService ? 'Tripo' : video ? t('视频模型') : t('图片模型') }}</UBadge><small>{{ t('可选') }}</small></p>
+    <div v-if="!compact && !enabled">
       <p class="image-description">{{ modelService ? t('使用 Tripo 根据描述或参考图生成三维模型。') : video ? t('通过兼容 OpenAI /v1/videos 的接口生成视频。') : t('管理 API 生图。订阅生图由主持人安排，不受此开关限制。') }}</p>
     </div>
 
-    <RosterAdd v-if="!compact" ref="add_row" :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add" />
-
-    <p v-if="!enabled && !compact" class="image-empty">{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</p>
-
-    <!-- Create Room summary card when enabled & folded -->
-    <div v-else-if="enabled && !compact && !editing" class="service-summary-slot">
-      <div class="service-summary-card">
-        <button type="button" class="service-summary-main" :aria-label="action_label" :title="t('点击设置')" :disabled="disabled" @click="open_settings">
-          <UAvatar :src="modelService ? '/icons/tripo.svg' : '/icons/openai.svg'" :text="modelService ? 'T' : 'OI'" :alt="LABEL" size="sm" class="channel-avatar service-avatar codex" />
-          <span class="service-summary-copy">
-            <span class="service-summary-top">
-              <strong>{{ active_label }}</strong>
-              <span class="service-status-pill" :class="`is-${status.tone}`"><i aria-hidden="true" />{{ status.text }}</span>
-            </span>
-            <small v-if="!modelService" :title="card_detail">{{ card_detail }}</small>
-          </span>
-          <span class="service-edit-chip" :class="{ 'model-edit-chip': modelService }"><UIcon name="i-lucide-settings-2" aria-hidden="true" /><span>{{ t('设置') }}</span></span>
-        </button>
-        <button v-if="!disabled" type="button" class="service-remove-btn" :aria-label="modelService ? t('移出 Tripo') : video ? t('移出视频服务') : t('移出生图服务 {value1}', { value1: LABEL })" :title="t('移出')" @click="remove">
-          <UIcon name="i-lucide-x" aria-hidden="true" />
-        </button>
-      </div>
-      <label v-if="modelService" class="model-specialist-row">
+    <RosterAdd v-if="!disabled && !enabled" ref="add_row" :label="modelService ? t('添加 Tripo') : video ? t('添加视频服务') : t('添加生图服务')" :items="add_items" @add="add" />
+    <p v-if="!enabled" class="image-empty">{{ modelService ? t('未添加。房间里的成员不能生成三维模型。') : video ? t('未添加。房间里的成员不能生成视频。') : t('未添加。此房间不能调用 API 生图。') }}</p>
+    <CapabilitySlot v-else-if="!editing" :name="active_label" :status="status" :detail="card_detail"
+      :icon="modelService ? '/icons/tripo.svg' : '/icons/openai.svg'" avatar-style="codex"
+      :disabled="disabled" :settings-label="action_label" removable :remove-label="remove_label"
+      @settings="open_settings" @remove="remove" />
+    <ModelSettings v-else-if="modelService" :status="status" :disabled="disabled" @close="close_settings" @remove="remove">
+      <label class="model-specialist-row">
         <span>{{ t('建模专家') }}</span>
         <select :aria-label="t('建模专家')" :disabled="disabled" :value="specialist || ''" @change="$emit('update:specialist', $event.target.value)">
           <option value="">{{ t('未指定') }}</option>
           <option v-for="item in specialistOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
         </select>
       </label>
-    </div>
+    </ModelSettings>
 
-    <!-- Shared configuration panel (used in both Create Room and Room Settings) -->
-    <div v-else-if="enabled && editing" class="service-editor-card">
-      <div class="service-editor-head">
-        <div class="service-editor-title">
-          <UAvatar src="/icons/openai.svg" text="OI" :alt="LABEL" size="2xs" class="channel-avatar service-head-avatar codex" />
-          <strong>{{ service_label }}</strong>
-          <span class="service-status-pill" :class="`is-${status.tone}`"><i aria-hidden="true" />{{ status.text }}</span>
-        </div>
-        <div class="service-editor-tools">
-          <UButton
-            v-if="!subscription_only"
-            icon="i-lucide-zap"
-            :label="t('测试连接')"
-            :aria-label="video ? t('检查视频配置') : t('检查生图配置')"
-            :title="video ? t('检查配置：读取模型列表，不生成视频、不计费。') : t('检查配置：用密钥读取模型列表并查找所选模型，不生成图片、不计费；无法确认账号能否实际出图')"
-            size="xs"
-            variant="soft"
-            :color="check.state === 'ok' ? 'success' : check.state === 'error' ? 'error' : 'neutral'"
-            :loading="check.state === 'loading'"
-            :disabled="!settings.api_key_ref || !settings.model || saving"
-            @click="check_config"
-          />
-          <button
-            v-if="!compact && !disabled"
-            type="button"
-            class="service-remove-btn is-inline"
-            :aria-label="video ? t('移出视频服务') : t('移出生图服务 {value1}', { value1: LABEL })"
-            :title="t('移出')"
-            @click="remove"
-          >
-            <UIcon name="i-lucide-trash-2" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div class="service-editor-body">
+    <CapabilitySlot v-else editing :name="active_label" :status="status" icon="/icons/openai.svg" avatar-style="codex"
+      :disabled="disabled" :saving="saving" removable :remove-label="remove_label"
+      @remove="remove" @cancel="cancel_settings" @done="finish_settings">
+      <template #tools>
+        <UButton v-if="!subscription_only" type="button" icon="i-lucide-zap" :label="t('测试连接')"
+          :aria-label="video ? t('检查视频配置') : t('检查生图配置')" size="xs" variant="soft"
+          :color="check.state === 'ok' ? 'success' : check.state === 'error' ? 'error' : 'neutral'"
+          :loading="check.state === 'loading'" :disabled="!settings.api_key_ref || !settings.model || saving" @click="check_config" />
+      </template>
         <div v-if="!video" class="service-field is-full">
           <span class="service-label">{{ t('生图方式') }}</span>
           <div class="expert-card-modes service-mode-tabs" role="radiogroup" :aria-label="t('生图方式')">
@@ -367,7 +323,7 @@ function remove() {
               class="w-full"
               :loading="saving"
               :ui="{ base: key_visible ? '' : 'image-key-masked', trailing: 'pe-0.5' }"
-              @change="save_key"
+              @keydown.enter.prevent="finish_settings"
             >
               <template #trailing>
                 <UButton :icon="key_visible ? 'i-lucide-eye' : 'i-lucide-eye-off'" :disabled="!api_key" :aria-label="key_visible ? t('隐藏密钥') : t('显示密钥')" :aria-pressed="key_visible" size="xs" color="neutral" variant="link" @click="key_visible = !key_visible" />
@@ -439,15 +395,8 @@ function remove() {
           </template>
         </div>
 
-        <div class="service-editor-foot">
-          <p v-if="!subscription_only" class="image-note">{{ video ? t('地址、密钥、模型和限额存于这台电脑，所有房间共用。兼容 OpenAI /v1/videos。') : t('地址、密钥和模型存在这台电脑，所有房间共用；每张图按所配账号计费。') }}</p>
-          <span class="service-actions">
-            <button type="button" class="service-action-btn is-cancel" @click="cancel_settings">{{ t('取消') }}</button>
-            <button type="button" class="service-action-btn is-done" @click="close_settings"><UIcon name="i-lucide-check" aria-hidden="true" />{{ t('完成') }}</button>
-          </span>
-        </div>
-      </div>
-    </div>
+      <p v-if="!subscription_only" class="image-note">{{ video ? t('地址、密钥、模型和限额存于这台电脑，所有房间共用。兼容 OpenAI /v1/videos。') : t('地址、密钥和模型存在这台电脑，所有房间共用；每张图按所配账号计费。') }}</p>
+    </CapabilitySlot>
   </div>
 </template>
 
@@ -466,26 +415,6 @@ function remove() {
   border-top: 0;
 }
 
-.image-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--ui-text-highlighted);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.image-title small {
-  color: var(--ui-text-dimmed);
-  font-size: 11px;
-  font-weight: 400;
-}
-
-.image-badge {
-  color: var(--channel-accent);
-}
-
 .image-description {
   margin: 2px 0 0;
   color: var(--ui-text-muted);
@@ -502,7 +431,6 @@ function remove() {
   font-size: 12px;
 }
 
-/* Folded horizontal summary card in Create Room */
 .model-specialist-row {
   display: flex;
   align-items: center;
@@ -518,215 +446,6 @@ function remove() {
   border: 1px solid var(--ui-border);
   border-radius: 5px;
 }
-.service-summary-slot {
-  max-width: 560px;
-  padding: 4px;
-  border: 1px dashed var(--ui-border);
-  border-radius: 10px;
-}
-
-.service-summary-card {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border: 1px solid var(--channel-edge-control, var(--ui-border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--ui-bg));
-  box-shadow: var(--channel-shadow-control);
-  transition: border-color .14s ease;
-}
-
-.service-summary-card:hover {
-  border-color: var(--ui-border-accented);
-}
-
-.service-summary-main {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-  padding: 11px 40px 11px 12px;
-  text-align: left;
-  border-radius: inherit;
-}
-
-.service-avatar {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-}
-
-.service-summary-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.service-summary-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.service-summary-top strong {
-  color: var(--ui-text-highlighted);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.service-summary-copy small {
-  overflow: hidden;
-  color: var(--ui-text-muted);
-  font-size: 11.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.service-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ui-text) 7%, transparent);
-  color: var(--ui-text-toned);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.service-status-pill > i {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  background: var(--ui-text-dimmed);
-}
-
-.service-status-pill.is-ready > i {
-  background: var(--ui-success, #3fb27f);
-}
-
-.service-status-pill.is-warn > i {
-  background: var(--ui-warning, #e0a33a);
-}
-
-.service-edit-chip {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 5px;
-  color: var(--ui-text-muted);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.service-edit-chip > [class*="icon"] {
-  width: 13px;
-  height: 13px;
-}
-
-.service-summary-main:hover .service-edit-chip {
-  color: var(--channel-accent);
-  background: var(--channel-ghost-hover);
-}
-
-.service-remove-btn {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  color: var(--ui-text-dimmed);
-}
-
-.service-remove-btn.is-inline {
-  position: static;
-  transform: none;
-}
-
-.service-remove-btn > [class*="icon"] {
-  width: 14px;
-  height: 14px;
-}
-
-.service-remove-btn:hover {
-  background: var(--ui-bg-accented);
-  color: var(--ui-text-highlighted);
-}
-
-/* Shared expanded editor card */
-.service-editor-card {
-  display: flex;
-  flex-direction: column;
-  max-width: 560px;
-  min-width: 0;
-  border: 1px solid var(--channel-edge-control, var(--ui-border));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--ui-bg));
-  box-shadow: var(--channel-shadow-control);
-}
-
-.is-compact .service-editor-card {
-  background: color-mix(in srgb, var(--ui-bg) 55%, transparent);
-  box-shadow: none;
-}
-
-.service-editor-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--ui-border-muted);
-}
-
-.service-editor-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.service-head-avatar {
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-}
-
-.service-editor-title strong {
-  color: var(--ui-text-highlighted);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.service-editor-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.service-editor-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
-}
-
 .service-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -860,60 +579,12 @@ function remove() {
   color: var(--channel-accent);
 }
 
-.service-editor-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding-top: 6px;
-  border-top: 1px solid var(--ui-border-muted);
-}
-
 .image-note {
   flex: 1 1 200px;
   margin: 0;
   color: var(--ui-text-muted);
   font-size: 11px;
   line-height: 1.5;
-}
-
-.service-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.service-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ui-text-muted);
-}
-
-.service-action-btn > [class*="icon"] {
-  width: 13px;
-  height: 13px;
-}
-
-.service-action-btn.is-cancel:hover {
-  background: var(--ui-bg-accented);
-  color: var(--ui-text-highlighted);
-}
-
-.service-action-btn.is-done {
-  color: var(--channel-accent);
-  background: color-mix(in srgb, var(--channel-accent) 12%, transparent);
-}
-
-.service-action-btn.is-done:hover {
-  background: color-mix(in srgb, var(--channel-accent) 20%, transparent);
 }
 
 .image-service :deep(.image-key-masked) {
@@ -929,16 +600,6 @@ function remove() {
   }
   .service-mode-tabs button {
     flex: 1 1 auto;
-  }
-  .service-summary-main {
-    padding-right: 36px;
-  }
-  .service-edit-chip,
-  .model-edit-chip > span:last-child {
-    display: none;
-  }
-  .service-edit-chip.model-edit-chip {
-    display: inline-flex;
   }
 }
 </style>

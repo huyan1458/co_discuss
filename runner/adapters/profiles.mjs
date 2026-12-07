@@ -87,7 +87,7 @@ export function host_model_rules(model_identity, role, overrides) {
  *   (the runner cuts the session), `fresh` (context rebuilt each time) or `kept` (cannot be cut here); `project` (works in
  *   a project directory); `images` (a usual delivery takes the woken messages' images with the prompt, as a
  *   screenshot pasted into the software does; measured on Claude Code 2.1.325 and Codex CLI 0.163, 2026-11-14;
- *   `'configured'` when the member's own `image_input` setting says its model reads images, see `takes_images`); `access_env` (its process takes the credential file by environment); `enforces_read_only`
+ *   `'configured'` for a model API, whose model may or may not read images: tried with them until its provider refuses, see `takes_images`); `access_env` (its process takes the credential file by environment); `enforces_read_only`
  *   (its sandbox enforces a read-only project); `confines_reads` (the read tier confines local reads to the allowed directories);
  *   `windows_sandbox_separate_user` (Windows sandbox commands cannot access the logged-in user's DPAPI secrets).
  *   `ripgrep` (bundles rg on Windows); `file_tools` (works on
@@ -336,7 +336,7 @@ export const ADAPTER_PROFILES = {
     // Runs as Pi itself (api_pi.mjs), like a CLI member (user 2026-11-25): Pi's own tools and skills, codiscuss in its
     // Git Bash with the credential in its environment, the last remark captured, a private chat a turn of its session.
     // Pi has no sandbox; directory limits are enforced by our extension's tool_call check. Whether a model reads images depends on the model, not
-    // the protocol: the owner says so on the card (`image_input`).
+    // the protocol: images are sent until the provider refuses them, then the model is remembered as text-only (api_pi.mjs).
     windows_command: 'codiscuss',
     capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
       chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session' },
@@ -425,12 +425,12 @@ export function platform_adapters(platform) {
 export const AI_PLATFORMS = [...new Set([...Object.keys(API_PROVIDERS), ...ADAPTER_IDS.map(id => ADAPTER_PROFILES[id].platform).filter(Boolean)])];
 
 /**
- * Whether a member's usual delivery takes images with its prompt: its software always does, or its model does by the
- * owner's own setting (`image_input: 'image'`), never guessed from a model name.
+ * Whether a member's usual delivery takes images with its prompt: its software always does; a model API does unless
+ * its provider once refused them (`image_input: 'text'`, set from api_pi.mjs's record), never guessed from a model name.
  */
 export function takes_images(profile) {
   const images = ADAPTER_PROFILES[profile?.adapter]?.capabilities.images;
-  return images === true || (images === 'configured' && profile.image_input === 'image');
+  return images === true || (images === 'configured' && profile.image_input !== 'text');
 }
 
 /**

@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.21 (2026-12-06 23:05)
+
+- New: The share image in the stats report is redesigned with a concurrency chart, a heatmap and project and model rankings; turn on "Hide project names" before sharing to show Project A, Project B and so on instead of folder names.
+- Changed: The setup area when creating a room now uses tabs for "Smart scheduling", "Image generation", "Video generation", "3D model generation", "Taste model" and "Web search"; a dot marks what is configured.
+- Changed: API members no longer need the "Vision" switch; images are sent by default and dropped automatically if the model rejects them.
+- Changed: On a preset card's back, "Platform" now sits above "Connection".
+
 ## 0.6.20 (2026-12-06 20:28)
 
 - New: The built-in "Senior Designer" preset handles visuals and layout for websites, documents and slides; with a Juice key set under "Web design", Juice can set the style first.

@@ -16,7 +16,7 @@ import { execute_tool, native_pi_permissions, participant_tools, system_prompt }
 import { BASH_MISSING, find_bash, pi_delivery, session_fits, session_tools } from '../runner/adapters/api_pi.mjs';
 import { confined_call, pi_tool_path } from '../runner/adapters/api_pi_extension.mjs';
 import { fetch_page, html_text, is_private_address, run_web_tool, web_search_key } from '../runner/adapters/api_web.mjs';
-import { deliver_task, execution_details, recover_turn } from '../runner/adapters/index.mjs';
+import { deliver_task, execution_details, recover_turn, takes_images } from '../runner/adapters/index.mjs';
 import { draw_image, launch_discussion, room_settings, validate_preset } from '../runner/discussion_launch.mjs';
 import { save_image_settings } from '../runner/image_service.mjs';
 import { t } from '../runner/i18n.mjs';
@@ -914,6 +914,77 @@ test('a Pi session whose automatic compaction fails reports why and leaves the n
   assert.deepEqual(details, { failure_class: 'compaction_failed', retryable: false });
   assert.equal(bindings.at(-1), '', 'the next execution does not reopen the session that cannot be compacted');
 });
+
+/** Run one Pi delivery whose first request fails with `error`; returns what was sent to Pi and the failures reported. */
+async function refused_run(home, profile, { images = [], error, tool_image = false }) {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  child.kill = () => child.emit('close', null);
+  child.stdin.on('finish', () => setImmediate(() => child.emit('close', 0)));
+  const sent = [], failures = [];
+  let pending = '', ended;
+  child.stdin.on('data', chunk => {
+    pending += chunk;
+    for (let at = pending.indexOf('\n'); at >= 0; at = pending.indexOf('\n')) { sent.push(JSON.parse(pending.slice(0, at))); pending = pending.slice(at + 1); }
+  });
+  const done = new Promise(resolve => { ended = resolve; });
+  pi_delivery({ cli: 'pi.js', profile, key: 'k', binding: {}, service_home: home, context_file: '', system_file: '', prompt: 'go', images,
+    spawn_process: () => child, task: { id: 'free-1', directory: home, on_failure: reason => failures.push(reason), on_exit: ended } });
+  const emit = event => child.stdout.write(`${JSON.stringify(event)}\n`);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  if (tool_image) emit({ type: 'tool_execution_end', toolCallId: 't', result: { content: [{ type: 'text', text: '{}' }, { type: 'image', data: 'AA==' }] } });
+  emit({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: error } });
+  emit({ type: 'agent_settled', aborted: false });
+  await tick();
+  if (sent.at(-1)?.type === 'set_model') {
+    emit({ type: 'response', command: 'set_model', success: true });
+    await tick();
+    emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '按文字回答' }], stopReason: 'stop' } });
+    emit({ type: 'agent_settled', aborted: false });
+  }
+  await done;
+  return { sent, failures };
+}
+
+test('a model API whose provider refuses images retries without them in the same session; only a text-only model is remembered', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'codiscuss-pi-vision-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const image = [{ type: 'image', data: 'AA==', mimeType: 'image/png' }];
+  const vision = { adapter: 'api', model: 'claude-sonnet', api_protocol: 'anthropic', base_url: 'https://api.anthropic.com/v1' };
+  const deepseek = { adapter: 'api', model: 'deepseek-chat', api_protocol: 'chat', base_url: 'https://api.deepseek.com/v1' };
+  assert.equal(takes_images(deepseek, home), true, 'a model API is sent images until its provider refuses them');
+
+  // A broken image refused by a model that reads images: this run continues without it, nothing is remembered.
+  const broken = await refused_run(home, vision, { images: image, error: '400 invalid_request_error: Could not process image' });
+  assert.deepEqual(broken.sent.find(item => item.type === 'set_model'), { type: 'set_model', provider: 'codiscuss-text', modelId: 'claude-sonnet' });
+  assert.equal(broken.sent.at(-1).images, undefined, 'the retry carries no images');
+  assert.match(broken.sent.at(-1).message, /Could not process image/);
+  assert.deepEqual(broken.failures, []);
+  assert.equal(takes_images(vision, home), true, 'one bad image does not stop the model from seeing images');
+
+  // A turn that sent no image is not retried, whatever the error says.
+  const plain = await refused_run(home, deepseek, { error: '400 invalid image_url field' });
+  assert.equal(plain.sent.some(item => item.type === 'set_model'), false);
+  assert.equal(plain.failures.length, 1);
+
+  // A model that takes no images: retried, and later executions send it none. An image read by a tool counts as sent.
+  const text_only = await refused_run(home, deepseek, { tool_image: true,
+    error: '400 Failed to deserialize the JSON body: unknown variant `image_url`, expected `text`' });
+  assert.equal(text_only.sent.some(item => item.type === 'set_model'), true);
+  assert.deepEqual(text_only.failures, []);
+  assert.equal(takes_images(deepseek, home), false, 'later executions send this model no images');
+  assert.equal(takes_images({ ...deepseek, model: 'other' }, home), true);
+
+  // Recovery after a restart reads the retried attempt, not the refused one.
+  const log_path = join(home, 'api-free-2.log');
+  const events = [{ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'refused' } },
+    { type: 'agent_settled', aborted: false }, { type: 'codiscuss.pi_image_retry' },
+    { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '最后的答案' }], stopReason: 'stop' } },
+    { type: 'agent_settled', aborted: false }];
+  writeFileSync(log_path, events.map(JSON.stringify).join('\n') + '\n');
+  assert.deepEqual(await recover_turn('api', { kind: 'pi_process', session_id: 's', log_path, offset: 0 }),
+    { status: 'completed', exact: true, text: '最后的答案' });
+});
+
 
 /** A stand-in room site for execute_tool: it records requests and answers by the handler the test gives. */
 async function room_stub(t, handle) {

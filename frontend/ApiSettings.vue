@@ -31,9 +31,6 @@ const provided = computed(() => view.value.launch.projects_restricted && (view.v
       <div class="api-inline"><UInputMenu mode="autocomplete" ignore-filter :model-value="profile.model || ''" :items="model_items" value-key="value" @input="search_models" @update:open="reset_model_search" :aria-label="t('{name} API 模型 ID', { name })" :placeholder="t('推荐模型或完整 ID')" class="w-full min-w-0" size="xs" @update:model-value="write('model', $event)" />
         <UButton icon="i-lucide-refresh-cw" :aria-label="t('读取 {name} 的模型列表', { name })" :title="t('读取模型列表')" size="xs" color="neutral" variant="ghost" :loading="models.loading" :disabled="!profile.api_key_ref" @click="bridge.load_launch_models(name, true)" /></div>
     </div>
-    <!-- Whether the model reads images is the owner's to say: the same protocol serves models with and without vision. -->
-    <label class="api-field" :title="t('打开后，点名它的消息里的图片会随任务直接发给模型；模型不支持看图时请求会出错')"><span>{{ t("看图") }}</span>
-      <span class="api-inline"><USwitch :model-value="profile.image_input === 'image'" :aria-label="t('{name} 的模型能看图', { name })" size="xs" @update:model-value="write('image_input', $event ? 'image' : '')" /><small class="api-hint">{{ t("模型能看图时打开") }}</small></span></label>
     <p v-if="models.error" role="alert">{{ models.error }}</p>
   </div>
 </template>

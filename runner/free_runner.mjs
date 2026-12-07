@@ -877,7 +877,7 @@ export function free_task_files(config, member, execution, binding, { session = 
   const prompt = [task_text.prompt, access_note, recent, from_guest ? GUEST_SOURCE_NOTE : '', task_room_note, source_note, window_note, relay_note,
     config.steward_private ? steward_note : '', memory_note, continuation_note].filter(Boolean).join('\n\n');
   // Keep member handoffs out of the user-input history. Members can open the file or read the attachment by ID.
-  const images = takes_images(profile) && !inbox
+  const images = takes_images(profile, config.api_home) && !inbox
     ? attachments.filter(item => item.external_role !== 'group_member' && (!item.actor || item.actor === '用户')
       && item.path && item.storage !== 'object' && IMAGE_TYPES.has(item.content_type))
       .map(item => ({ path: item.path, content_type: item.content_type, size: item.size }))

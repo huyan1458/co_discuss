@@ -80,11 +80,17 @@ import { codex_cli } from './codex_cli.mjs';
 import { grok_cli } from './grok_cli.mjs';
 import { deepseek_harness } from './deepseek_harness.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
-import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lockdown_support, quota_account, takes_images, uses_configured_model } from './profiles.mjs';
+import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
+import { vision_profile } from './api_pi.mjs';
 
 export { close_log_worker } from './log_worker.mjs';
 export { execution_marker, project_skill_directories };
-export { adapter_capabilities as capabilities_of, lockdown_support, takes_images };
+export { adapter_capabilities as capabilities_of, lockdown_support };
+
+/** Whether a member's delivery takes images, counting models this service directory found refusing them. */
+export function takes_images(profile, service_home = '') {
+  return profile_takes_images(vision_profile(profile, service_home));
+}
 
 export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, deepseek_harness, api]
   .map(behaviour => [behaviour.id, { ...adapter_profile(behaviour.id), ...behaviour }]));

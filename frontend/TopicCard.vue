@@ -49,8 +49,8 @@ function settings_summary(value) {
   const items = [];
   if (saved?.scheduler) items.push(t('智能调度'));
   if (saved?.image_generation && saved.image_mode !== "codex") items.push(t('API 生图'));
-  if (saved?.video_generation) items.push(t('视频生成'));
-  if (saved?.model_generation) items.push(t('生成模型'));
+  if (saved?.video_generation) items.push(t('生视频'));
+  if (saved?.model_generation) items.push(t('生模型'));
   if (saved?.host_workflows) items.push(normalize_host_permissions(saved.host_permissions, true).items.length === HOST_ITEMS.length ? t('主持人完整权限') : t('主持人部分权限'));
   if (value.free?.max_rounds != null) items.push(value.free.max_rounds ? t('连续派活 {count} 轮', { count: value.free.max_rounds }) : t('连续派活不限'));
   const has_api = Object.values(saved?.participants || {}).some((member) => member?.adapter === "api");

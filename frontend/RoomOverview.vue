@@ -979,16 +979,16 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
             :disabled="!view.access?.can_manage || room.archived"
             @update:enabled="set_room_media({ image_generation: $event })"
             @update:mode="set_room_media({ image_mode: $event })" /></dd></div>
-        <div v-if="saved?.registered" id="room-media-video"><dt>{{ t("视频生成") }}</dt><dd>
+        <div v-if="saved?.registered" id="room-media-video"><dt>{{ t("生视频") }}</dt><dd>
           <VideoService compact :enabled="Boolean(room_media.video_generation)" :disabled="!view.access?.can_manage || room.archived"
             @update:enabled="set_room_media({ video_generation: $event })" /></dd></div>
-        <div v-if="saved?.registered" id="room-media-model"><dt class="sr-only">{{ t("生成模型") }}</dt><dd class="col-span-full">
-          <ImageService model-service :enabled="Boolean(room_media.model_generation)" :disabled="!view.access?.can_manage || room.archived"
+        <div v-if="saved?.registered" id="room-media-model"><dt>{{ t("生模型") }}</dt><dd>
+          <ImageService compact model-service :enabled="Boolean(room_media.model_generation)" :disabled="!view.access?.can_manage || room.archived"
             :specialist="room_media.model_specialist"
             :specialist-options="(room.members || []).filter(item => item.status === 'active').map(item => ({ value: item.name, label: item.label || bridge.display_name(item.name) }))"
             @update:specialist="set_room_media({ model_specialist: $event })"
             @update:enabled="set_room_media({ model_generation: $event })" /></dd></div>
-        <div v-if="saved?.registered" id="room-media-design"><dt>{{ t("网页设计") }}</dt><dd>
+        <div v-if="saved?.registered" id="room-media-design"><dt>{{ t("品味模型") }}</dt><dd>
           <DesignService compact :disabled="!view.access?.can_manage || room.archived" /></dd></div>
         <div><dt>{{ t("工作流") }}</dt><dd class="overview-workflow">
           <WorkflowControl v-if="workflow" :workflow="workflow" />

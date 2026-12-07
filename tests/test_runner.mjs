@@ -1060,9 +1060,9 @@ test('woken messages bring their attachments: local copies by placeholder, image
   const { config } = task_fixture(t);
   config.site = `http://127.0.0.1:${server.address().port}`;
   config.api_home = join(config.directory, 'service');
-  // An API member's model reads images only when the owner says so on its card.
+  // An API member is sent images unless its provider once refused them (`image_input: 'text'`).
   config.participants = { Claude: { adapter: 'claude', project_access: 'read' }, Agy: { adapter: 'antigravity_cli' },
-    Vision: { adapter: 'api', model: 'm', api_protocol: 'chat', image_input: 'image' }, Text: { adapter: 'api', model: 'm', api_protocol: 'chat' } };
+    Vision: { adapter: 'api', model: 'm', api_protocol: 'chat' }, Text: { adapter: 'api', model: 'm', api_protocol: 'chat', image_input: 'text' } };
   config.members = Object.fromEntries(Object.keys(config.participants).map(name => [name, { token: name[0].repeat(32) }]));
   const execution = { id: 4, read_until: 0, requests: [{ id: 1, message_id: 9, purpose: 'ask' }] };
   const attachments = await request_attachments(config, execution);

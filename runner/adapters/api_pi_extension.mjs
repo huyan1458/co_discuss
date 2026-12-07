@@ -10,7 +10,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execute_tool, extension_context, participant_tools } from './api.mjs';
-import { PI_PROVIDER, pi_provider } from './api_pi.mjs';
+import { PI_PROVIDER, PI_TEXT_PROVIDER, pi_provider } from './api_pi.mjs';
+import { takes_images } from './profiles.mjs';
 import { web_tools } from './api_web.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
 
@@ -115,6 +116,10 @@ export default function codiscuss_room(pi) {
   const redact = text => (key ? String(text).replaceAll(key, '[已隐藏]') : String(text));
   const context = extension_context(setup, key);
   pi.registerProvider(PI_PROVIDER, pi_provider(setup.profile, setup.base_url, key));
+  // Switched to when the provider refuses images (api_pi.mjs `pi_delivery`).
+  if (takes_images(setup.profile)) pi.registerProvider(PI_TEXT_PROVIDER, pi_provider({ ...setup.profile, image_input: 'text' }, setup.base_url, key));
+  // After that switch, attachments read on demand no longer come with their images.
+  pi.on('model_select', event => { context.image_input = Boolean(event.model?.input?.includes('image')); });
   const definitions = setup.external_access ? participant_tools(context) : [
     ...web_tools(context), ...participant_tools(context).filter(tool => tool.name === 'read_proposal'),
   ];

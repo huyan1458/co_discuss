@@ -1187,6 +1187,8 @@
   "主持人操作类型无效": "Invalid host control type",
   "主持人操作留痕的成员或内容无效": "Invalid member or content in the host control record",
   "旧会话与当前运行方式不兼容，已改用新会话": "The earlier session does not fit how this member now runs; a new session was started",
+  "模型接口不接收图片，已记下并去掉图片重试": "The model's API does not accept images; noted, and retrying without them",
+  "图片被模型接口拒收，本次执行去掉图片重试": "The model's API refused the image; retrying this run without images",
   "连接 Claude 接口失败，正在第 {attempt}/{max} 次重试": "Could not reach the Claude API; retrying ({attempt}/{max})",
   "连接 Claude 接口中断后 {minutes} 分钟仍未恢复，已停止本次执行；多为网络或代理不稳定，可稍后重试": "The connection to the Claude API dropped and had not recovered after {minutes} minutes, so this execution was stopped. This is usually an unstable network or proxy; try again later.",
   "对象存储附件大小须在 1 字节至 2 GiB 之间": "An object storage attachment must be between 1 byte and 2 GiB",

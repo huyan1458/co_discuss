@@ -46,7 +46,7 @@ import { image_check, image_settings, MODEL_ID, native_image_platforms, room_ima
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
 import { active_suggestions, admission_view, change_managed_experience, experience_suggestions, experiences, has_expired_entries, legacy_text, needs_experience_maintenance, normalize_experience_expiry, set_legacy_experience } from './host_experience.mjs';
-import { access_levels, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
+import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { acquire_lock, api, check_extra_directories, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
@@ -2362,6 +2362,10 @@ const MAX_PRESET_LABEL = 32;
 export function expert_presets(home) {
   if (!home.root) ensure_global_experts_migrated(home);
   const presets = project_experts(home.service_home || home, home.root, validate_preset);
+  if (!home.root) for (const preset of presets) {
+    if (preset.name === ARCHITECT_PRESET.name && preset.label === '架构师 / Architect') preset.label = ARCHITECT_PRESET.label;
+    if (preset.builtin_role === SENIOR_DESIGNER_ROLE && preset.label === '高级设计师 / Senior Designer') preset.label = SENIOR_DESIGNER_PRESET.label;
+  }
   return { presets, description_templates: launch_settings(home.service_home || home).description_templates || {},
     hidden_builtins: [], builtin_presets: [], skilled_presets: presets.filter(item => item.skills.length).map(item => item.name) };
 }

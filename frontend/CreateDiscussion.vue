@@ -16,7 +16,7 @@ import SchedulerSettings from "./SchedulerSettings.vue";
 import ImageService from "./ImageService.vue";
 import VideoService from "./VideoService.vue";
 import DesignService from "./DesignService.vue";
-import WebSearchSettings from "./WebSearchSettings.vue";
+import WebSearchSettings, { search_key_configured } from "./WebSearchSettings.vue";
 import HostWorkflowSwitch from "./HostWorkflowSwitch.vue";
 import HostStrategySettings from "./HostStrategySettings.vue";
 import WorkflowPicker from "./WorkflowPicker.vue";
@@ -99,6 +99,41 @@ const scheduling = computed(() => view.value.launch.available);
 const scheduler_active = computed(() => scheduling.value && Boolean(view.value.launch.scheduler?.enabled));
 // Always shown; when it cannot run yet, say what is missing instead of hiding it.
 const scheduling_blocker = computed(() => !view.value.launch.available ? t("连接本机服务后可开启") : "");
+const CAPABILITY_TAB_KEY = "codiscuss:create-room-capability";
+const capability_tabs = computed(() => [
+  { id: "scheduler", label: t("智能调度"), active: scheduler_active.value },
+  { id: "image", label: t("生图"), active: view.value.create_image_generation },
+  { id: "video", label: t("生视频"), active: view.value.create_video_generation },
+  { id: "model", label: t("生模型"), active: view.value.create_model_generation },
+  { id: "design", label: t("品味模型"), active: design_configured.value },
+  { id: "search", label: t("联网搜索"), active: search_key_configured(view.value.launch.api_keys) },
+]);
+const design_configured = ref(false);
+const local_capabilities = computed(() => view.value.launch.available || view.value.launch.remote);
+const saved_capability = globalThis.localStorage?.getItem(CAPABILITY_TAB_KEY);
+const capability_tab = ref(saved_capability && capability_tabs.value.some(tab => tab.id === saved_capability) ? saved_capability : "scheduler");
+function reveal_capability(bar) {
+  if (!bar) return;
+  nextTick(() => {
+    const button = bar.querySelector('[aria-selected="true"]');
+    if (!button) return;
+    const tab = button.getBoundingClientRect(), strip = bar.getBoundingClientRect();
+    if (tab.right > strip.right) bar.scrollLeft += tab.right - strip.right + 4;
+    if (tab.left < strip.left) bar.scrollLeft += tab.left - strip.left - 4;
+  });
+}
+function select_capability(id) {
+  capability_tab.value = id;
+  globalThis.localStorage?.setItem(CAPABILITY_TAB_KEY, id);
+}
+function navigate_capabilities(event, index) {
+  const last = capability_tabs.value.length - 1;
+  const next = { Home: 0, End: last, ArrowLeft: (index + last) % (last + 1), ArrowRight: (index + 1) % (last + 1) }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  event.currentTarget.parentElement.children[next].focus();
+  select_capability(capability_tabs.value[next].id);
+}
 const scheduler_unready = computed(() => {
   const scheduler = view.value.launch.scheduler || {};
   return scheduling.value && scheduler.enabled && !(scheduler.provider && scheduler.model && scheduler.api_key_ref);
@@ -625,18 +660,33 @@ const summary = computed(() => {
           <UIcon name="i-lucide-crown" />
           <span>{{ host_options.length ? t('点卡片上的皇冠指定主持人：没 @ 任何人的消息由它分配；其他成员只在被你或主持人点名时发言。') : t('需要一位本地 AI 做主持人，没 @ 的消息才有人接。') }}</span>
         </div>
-        <SchedulerSettings :free="true" :blocker="scheduling_blocker" />
-        <ImageService v-if="view.launch.available || view.launch.remote" :enabled="view.create_image_generation"
+        <div class="create-capabilities">
+          <div :ref="reveal_capability" class="create-capability-tabs" role="tablist" :aria-label="t('可选配置')">
+            <button v-for="(tab, index) in capability_tabs" :id="'capability-tab-' + tab.id" :key="tab.id"
+              type="button" role="tab" :aria-selected="capability_tab === tab.id" :aria-controls="'capability-panel-' + tab.id"
+              :aria-description="tab.active ? t('已添加或配置') : t('未添加或配置')"
+              :tabindex="capability_tab === tab.id ? 0 : -1" @click="select_capability(tab.id)" @keydown="navigate_capabilities($event, index)">
+              <i aria-hidden="true" :class="{ 'is-configured': tab.active }" />
+              {{ tab.label }}
+            </button>
+          </div>
+          <div v-for="tab in capability_tabs" v-show="capability_tab === tab.id" :id="'capability-panel-' + tab.id"
+            :key="tab.id" class="create-capability-panel" role="tabpanel" :aria-labelledby="'capability-tab-' + tab.id">
+            <SchedulerSettings v-if="tab.id === 'scheduler'" :free="true" :blocker="scheduling_blocker" />
+            <p v-else-if="!local_capabilities" class="fine-print">{{ t('连接本机服务后可开启') }}</p>
+            <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation"
           :mode="view.create_image_mode" @update:enabled="bridge.write_create_image_generation"
           @update:mode="bridge.write_create_media({ image_mode: $event })" />
-        <VideoService v-if="view.launch.available || view.launch.remote" :enabled="view.create_video_generation"
+            <VideoService v-else-if="tab.id === 'video'" :enabled="view.create_video_generation"
           @update:enabled="bridge.write_create_media({ video_generation: $event })" />
-        <ImageService v-if="view.launch.available || view.launch.remote" model-service :enabled="view.create_model_generation"
+            <ImageService v-else-if="tab.id === 'model'" model-service :enabled="view.create_model_generation"
           :specialist="view.create_model_specialist" :specialist-options="selected_names.map(name => ({ value: name, label: bridge.display_name(name) }))"
           @update:specialist="bridge.write_create_media({ model_specialist: $event })"
           @update:enabled="bridge.write_create_media({ model_generation: $event })" />
-        <DesignService v-if="view.launch.available || view.launch.remote" />
-        <WebSearchSettings v-if="view.launch.available || view.launch.remote" />
+            <DesignService v-else-if="tab.id === 'design'" @configured="design_configured = $event" />
+            <WebSearchSettings v-else-if="tab.id === 'search'" />
+          </div>
+        </div>
       </section>
 
       <section class="create-section">
@@ -733,7 +783,7 @@ const summary = computed(() => {
 .create-project-spacer { flex-shrink: 0; width: 24px; }
 .create-drive > .expert-card-modes { width: 300px; max-width: 100%; }
 .create-drive-hint { margin: -4px 0 0; }
-.create-scroll { overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; padding: 12px 26px 24px; gap: 26px !important; }
+.create-scroll { overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; padding: 12px 26px 24px; gap: 26px !important; }
 .create-section { display: flex; flex-direction: column; gap: 14px; }
 .create-extra-directories { margin-top: 6px; }
 .create-section + .create-section { padding-top: 22px; border-top: 1px solid var(--ui-border-muted); }
@@ -776,6 +826,14 @@ const summary = computed(() => {
 .create-mode.is-selected::after { border-color: var(--channel-accent); background: radial-gradient(circle, var(--channel-accent) 3px, transparent 3.5px); }
 .create-experts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 272px)); align-items: start; gap: 8px; }
 .create-experts-empty { margin: 0; padding: 18px 12px; border: 1px dashed var(--ui-border); border-radius: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
+.create-capabilities { border: 1px solid var(--ui-border-muted); border-radius: 8px; min-width: 0; overflow-anchor: none; }
+.create-capability-tabs { display: flex; overflow-x: auto; scrollbar-width: thin; gap: 2px; padding: 4px; border-bottom: 1px solid var(--ui-border-muted); }
+.create-capability-tabs button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; padding: 7px 9px; border-radius: 5px; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
+.create-capability-tabs button[aria-selected="true"] { color: var(--channel-accent); background: var(--channel-ghost-hover); }
+.create-capability-tabs i { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-text-dimmed); opacity: .45; }
+.create-capability-tabs i.is-configured { background: var(--ui-success, #3fb27f); opacity: 1; }
+.create-capability-panel { padding: 12px; }
+.create-capability-panel > :deep(div) { padding-top: 0; border-top: 0; }
 .create-host-hint { display: flex; align-items: center; gap: 5px; }
 .create-host-hint > [class*="icon"] { flex-shrink: 0; width: 12px; height: 12px; color: light-dark(#9a6700, #e0b44a); }
 .create-host { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }

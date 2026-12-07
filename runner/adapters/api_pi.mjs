@@ -13,6 +13,7 @@
 import { soffice_env } from '../soffice.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { atomic_json } from '../files.mjs';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -26,6 +27,17 @@ import { adapter_profile, takes_images } from './profiles.mjs';
 
 // The provider our extension registers; the model ID is passed to Pi unchanged.
 export const PI_PROVIDER = 'codiscuss';
+// The same model registered as text-only, switched to when the provider refuses the images sent to it.
+export const PI_TEXT_PROVIDER = 'codiscuss-text';
+// Models whose provider refused images, kept in the service directory so later executions send none.
+const TEXT_ONLY_FILE = 'api-text-only-models.json';
+// A refused request names the image part. Any such refusal drops this execution's images; only one saying the model
+// takes no images at all is remembered, since a broken or oversized image is refused in similar words by a model that
+// reads images (DeepSeek: unknown variant `image_url`, expected `text`).
+const IMAGE_WORDS = /image|vision|multimodal|图片|图像|视觉|多模态/i;
+const REJECTION_WORDS = /\b400\b|\b422\b|invalid|unsupported|not support|unknown variant|expected `?text|不支持/i;
+const MODALITY_REFUSAL = /unknown variant \W*image|expected \W*text\W*$|expected \W*text\W*[,.;)]|(does not|doesn't|do not|not) support(s|ed)?( the)? (image|vision|multimodal)|(image|vision|multimodal) (input |content )?(is |are )?not supported|only supports? text|不支持(图片|图像|视觉|多模态)|(图片|图像)(输入)?不支持/i;
+const ERROR_CHARS = 300;
 const EXTENSION = fileURLToPath(new URL('./api_pi_extension.mjs', import.meta.url));
 // Our wire protocols and the Pi API that speaks each one.
 const PI_APIS = { responses: 'openai-responses', chat: 'openai-completions', anthropic: 'anthropic-messages', gemini: 'google-generative-ai' };
@@ -99,6 +111,37 @@ export function pi_provider(profile, base_url, key = '') {
   return { name: 'CoDiscuss', baseUrl: url, apiKey: key || '$CODISCUSS_PI_KEY', api, models: [{ id: profile.model, name: profile.model,
     reasoning: Boolean(pi_thinking(profile)), input: takes_images(profile) ? ['text', 'image'] : ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: CONTEXT_WINDOW,
     maxTokens: MAX_OUTPUT_TOKENS }] };
+}
+
+function vision_key(profile) {
+  return [profile.api_protocol, String(profile.base_url || '').replace(/\/+$/, ''), profile.model].join('|');
+}
+
+function text_only_models(service_home) {
+  try { return JSON.parse(readFileSync(join(service_home, TEXT_ONLY_FILE), 'utf8')) || {}; } catch { return {}; }
+}
+
+/** The member's profile with `image_input: 'text'` when its provider once refused images for this model. */
+export function vision_profile(profile, service_home) {
+  return service_home && profile?.adapter === 'api' && profile.image_input !== 'text' && text_only_models(service_home)[vision_key(profile)]
+    ? { ...profile, image_input: 'text' } : profile;
+}
+
+/** Remember that this Base URL and model take no images. */
+export function mark_text_only(service_home, profile) {
+  const models = text_only_models(service_home);
+  models[vision_key(profile)] = new Date().toISOString();
+  atomic_json(join(service_home, TEXT_ONLY_FILE), models);
+}
+
+/** How a failed model request was refused for the images it carried: 'model' (it takes no images), 'image' (this image), or ''. */
+export function image_rejected(message) {
+  if (!IMAGE_WORDS.test(message) || !REJECTION_WORDS.test(message)) return '';
+  return MODALITY_REFUSAL.test(message) ? 'model' : 'image';
+}
+
+function text_only_prompt(error) {
+  return `刚才请求里的图片被模型接口拒收（${error.slice(0, ERROR_CHARS)}），本次执行已去掉图片。请不看图继续完成上面的任务；需要图片内容才能判断的地方如实说明。`;
 }
 
 /** The file holding one Pi session in a sessions directory, or '' when there is none by that ID. */
@@ -240,7 +283,9 @@ function assistant_text(message) {
 /** Recover a settled Pi turn without reopening the session or repeating its tools. */
 export function recover_turn(record) {
   const unknown = { status: 'unknown', exact: false };
-  const entries = turn_log_entries(record, 'pi_process');
+  const all = turn_log_entries(record, 'pi_process');
+  // A retry without images starts the turn's lifecycle again after the refused attempt settled (`pi_delivery`).
+  const entries = all.slice(all.findLastIndex(event => event.type === 'codiscuss.pi_image_retry') + 1);
   // RPC command acknowledgements may arrive after the last agent event.
   const lifecycle = entries.filter(event => event.type !== 'response' && event.type !== 'codiscuss.pi_failure');
   const endings = lifecycle.filter(event => event.type === 'agent_settled');
@@ -267,6 +312,9 @@ export function recover_turn(record) {
  */
 export function pi_delivery({ cli, profile, key, binding, task, context_file, system_file, prompt, images = [], max_requests, project_root,
   skill_directories = [], service_home, spawn_process = spawn }) {
+  // A model sent images that its provider refuses is retried once without them, in the same session (Pi replaces the
+  // images in its history with a placeholder for a text-only model); remembered as text-only when the refusal says so.
+  let drop_images = takes_images(profile), sent_images = images.length > 0;
   const dirs = pi_home(service_home);
   for (const path of Object.values(dirs)) mkdirSync(path, { recursive: true });
   // A session created by the retired run mode may lack the shell, so it cannot run codiscuss.
@@ -365,7 +413,13 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     handle_event(event);
   });
   function handle_event(event) {
-    if (event.type === 'response' && event.success === false) {
+    if (event.type === 'response' && event.command === 'set_model' && !state.terminal) {
+      if (event.success === false) {
+        fail(`Pi 拒绝了 set_model 命令：${event.error || ''}`);
+        finish();
+      } else send({ type: 'prompt', message: text_only_prompt(redact(state.image_error)) });
+    }
+    else if (event.type === 'response' && event.success === false) {
       if (event.command === 'steer') task.on_diagnostic?.({ steer_rejected: true });
       else if (!state.terminal) fail(`Pi 拒绝了 ${event.command} 命令：${event.error || ''}`);
     }
@@ -383,6 +437,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     } else if (event.type === 'tool_execution_end') {
       const call = state.tools.get(event.toolCallId);
       state.tools.delete(event.toolCallId);
+      if (event.result?.content?.some?.(item => item?.type === 'image')) sent_images = true;
       const outcome = event.result?.details?.codiscuss || {};
       if (outcome.fatal) fail(outcome.fatal);
       if (Array.isArray(outcome.edits) && outcome.edits.length) task.on_edits?.(outcome.edits);
@@ -414,6 +469,20 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     if (event.aborted || state.terminal || state.failure) return finish();
     if (state.compaction_error) fail(room_text('会话上下文压缩失败（{reason}），下次执行将改用新会话；请缩短输入或拆分任务后重试',
       { reason: state.compaction_error }), { failure_class: 'compaction_failed', retryable: false });
+    else if (state.last_error && drop_images && sent_images && image_rejected(state.last_error)) {
+      drop_images = false;
+      const model_refused = image_rejected(state.last_error) === 'model';
+      state.image_error = state.last_error;
+      state.last_error = '';
+      if (model_refused) {
+        try { mark_text_only(service_home, profile); } catch { /* This execution still retries; the next one tries images again. */ }
+      }
+      task.on_note?.(model_refused ? room_text('模型接口不接收图片，已记下并去掉图片重试') : room_text('图片被模型接口拒收，本次执行去掉图片重试'));
+      // Recovery reads the turn from here on: the refused attempt settled once already.
+      log(`${JSON.stringify({ type: 'codiscuss.pi_image_retry' })}\n`);
+      send({ type: 'set_model', provider: PI_TEXT_PROVIDER, modelId: profile.model });
+      return;
+    }
     else if (state.last_error) fail(`模型请求失败：${state.last_error}`);
     else state.terminal = true;
     finish();

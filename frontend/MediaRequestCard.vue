@@ -70,7 +70,7 @@ const mode_badge = computed(() => {
   if (is_video.value) {
     return {
       icon: "i-lucide-clapperboard",
-      label: is_edit.value ? t("图生视频") : t("视频生成"),
+      label: is_edit.value ? t("图生视频") : t("生视频"),
     };
   }
   return {

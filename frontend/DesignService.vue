@@ -8,14 +8,17 @@
  */
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { cached_media_settings, read_media_settings, write_media_settings } from "./ImageService.vue";
+import CapabilitySlot from "./CapabilitySlot.vue";
 import { t } from "./i18n.js";
 
 defineProps({ compact: Boolean, disabled: Boolean });
+const emit = defineEmits(["configured"]);
 const { bridge, view } = inject("discussion");
 const scope = computed(() => view.value.file_cache_scope || "");
 const settings = computed(() => cached_media_settings(scope.value, "design"));
 const open = ref(false), entered = ref(""), saving = ref(false), check = ref("");
 const status = computed(() => settings.value?.configured ? { tone: "ready", text: t("已配置") } : { tone: "warn", text: t("未配置") });
+watch(() => Boolean(settings.value?.configured), configured => emit("configured", configured), { immediate: true });
 
 async function refresh() {
   try { await read_media_settings(bridge, scope.value, "design"); }
@@ -27,6 +30,10 @@ watch(open, visible => { entered.value = ""; if (visible) refresh(); });
 
 /** Seal the entered key with this computer's public key, or clear the saved one. */
 async function save(clear = false) {
+  if (saving.value) return;
+  if (clear && !window.confirm(t('清除会影响这台电脑上的所有房间。每次生成按 Juice 账号计费。'))) return;
+  if (!clear && !entered.value.trim()) { open.value = false; return; }
+  if (!clear && !settings.value?.public_key) return;
   const current = scope.value;
   const input = {};
   saving.value = true;
@@ -63,51 +70,27 @@ async function check_key() {
 
 <template>
   <div class="design-service" :class="{ 'is-compact': compact }">
-    <div v-if="!compact">
-      <p class="design-title">{{ t('网页设计') }}<UBadge size="xs" variant="soft" class="design-badge">Juice</UBadge><small>{{ t('可选') }}</small></p>
-      <p class="design-description">{{ t('“高级设计师”成员用 Juice 为网站、文档和幻灯片定风格。不需要在房间里开启。') }}</p>
-    </div>
-    <div class="design-row">
-      <UAvatar text="J" alt="Juice" size="2xs" class="channel-avatar codex" />
-      <span class="design-summary">Juice</span>
-      <span class="service-status-pill" :class="`is-${status.tone}`"><i aria-hidden="true" />{{ status.text }}</span>
-      <span class="design-tools">
+    <p v-if="!compact && !settings?.configured" class="design-description">{{ t('“高级设计师”成员用 Juice 为网站、文档和幻灯片定风格。不需要在房间里开启。') }}</p>
+    <CapabilitySlot name="Juice" initials="J" avatar-style="codex" :detail="t('本机共用')"
+      :status="status" :editing="open" :disabled="disabled" :saving="saving" :removable="Boolean(settings?.configured)"
+      :settings-label="t('设置品味模型')" :remove-label="t('清除密钥')"
+      @settings="open = true" @cancel="open = false" @done="save()" @remove="save(true)">
+      <template #tools>
         <UButton icon="i-lucide-zap" :label="t('检查')" :title="t('读取 Juice 账号，不生成设计、不计费')" size="xs" variant="soft"
           :color="check === 'ok' ? 'success' : check === 'error' ? 'error' : 'neutral'" :loading="check === 'loading'"
           :disabled="!settings?.configured || saving" @click="check_key" />
-        <UButton icon="i-lucide-settings-2" :label="t('设置')" :aria-label="t('设置 Juice')" size="xs" color="neutral" variant="ghost" :disabled="disabled" @click="open = true" />
-      </span>
-    </div>
-    <UModal v-model:open="open" :title="t('设置 Juice')" :description="t('密钥保存在本机，只交给“高级设计师”成员的房间任务。')" :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal', body: 'dialog-body' }">
-      <template #body>
-        <form class="grid gap-4" @submit.prevent="save()">
-          <label class="grid gap-1">Juice API Key · {{ settings?.configured ? t('已配置') : t('未配置') }}
-            <UInput v-model="entered" type="password" autocomplete="new-password" aria-label="Juice API Key" />
-          </label>
-          <p class="design-note">{{ t('清除会影响这台电脑上的所有房间。每次生成按 Juice 账号计费。') }}</p>
-          <div class="flex items-center justify-between gap-2">
-            <UButton type="button" variant="ghost" color="error" :disabled="saving || !settings?.configured" @click="save(true)">{{ t('清除密钥') }}</UButton>
-            <UButton type="submit" :disabled="saving || !settings?.public_key || !entered.trim()">{{ t('保存') }}</UButton>
-          </div>
-        </form>
       </template>
-    </UModal>
+      <label class="grid gap-1">Juice API Key
+        <UInput v-model="entered" type="password" autocomplete="new-password" aria-label="Juice API Key" @keydown.enter.prevent="save()" />
+      </label>
+      <p class="design-note">{{ t('密钥保存在本机，只交给“高级设计师”成员的房间任务。') }}</p>
+    </CapabilitySlot>
   </div>
 </template>
 
 <style scoped>
 .design-service { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--ui-border-muted); min-width: 0; }
 .design-service.is-compact { padding-top: 0; border-top: 0; }
-.design-title { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ui-text-highlighted); font-size: 13px; font-weight: 500; }
-.design-title small { color: var(--ui-text-dimmed); font-size: 11px; font-weight: 400; }
-.design-badge { color: var(--channel-accent); }
 .design-description { margin: 2px 0 0; color: var(--ui-text-muted); font-size: 13px; }
-.design-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
-.design-summary { color: var(--ui-text-highlighted); font-size: 12.5px; font-weight: 600; }
-.design-tools { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
 .design-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
-.service-status-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text) 7%, transparent); color: var(--ui-text-toned); font-size: 11px; font-weight: 500; white-space: nowrap; }
-.service-status-pill > i { width: 5.5px; height: 5.5px; border-radius: 50%; background: var(--ui-text-dimmed); }
-.service-status-pill.is-ready > i { background: var(--ui-success, #3fb27f); }
-.service-status-pill.is-warn > i { background: var(--ui-warning, #e0a33a); }
 </style>

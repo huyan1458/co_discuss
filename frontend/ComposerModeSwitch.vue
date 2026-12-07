@@ -72,14 +72,14 @@ const options = computed(() => {
     {
       value: "video",
       icon: "i-lucide-clapperboard",
-      menuTitle: t("视频生成"),
+      menuTitle: t("生视频"),
       desc: t("交给主持人用代码制作，或调用视频模型"),
       ready: !props.disabled,
       hint: "",
       status: props.videoStatus,
     },
     {
-      value: "model", icon: "i-lucide-box", menuTitle: t("生成模型"),
+      value: "model", icon: "i-lucide-box", menuTitle: t("生模型"),
       desc: t("选择建模方式与参考素材"), ready: !props.disabled,
     },
   ];

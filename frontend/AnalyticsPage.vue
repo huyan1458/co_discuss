@@ -22,7 +22,7 @@ import {
   today_in_zone,
   write_report_cache,
 } from "./analytics-state.js";
-import { analytics_card_blob, draw_analytics_card } from "./analytics-card.js";
+import { analytics_card_blob, draw_analytics_card, load_analytics_fonts } from "./analytics-card.js";
 import { analytics_csv_zip, analytics_export, has_analytics_data } from "./analytics-export.js";
 import { live_series, use_live_analytics, waited_text, waiting_title, WAITING_ICONS } from "./analytics-live.js";
 import { entrance, use_spring, wave } from "./analytics-motion.js";
@@ -97,6 +97,7 @@ const open_issues = ref(new Set());
 const model_sort = ref("executions");
 const hovered_slot = ref(-1);
 const share_open = ref(false);
+const hide_project_names = ref(false);
 const share_canvas = ref(null);
 const copied_image = ref(false);
 const report_guard = create_latest_guard();
@@ -1074,12 +1075,26 @@ function open_room(room_id) {
   if (room_id) emit("open-room", room_id);
 }
 
+// Reuse the page's six-folder grouping before ranking the resulting buckets by work time.
+const share_projects = computed(() => folders.value
+  .filter(row => row.execution_seconds > 0)
+  .sort((a, b) => b.execution_seconds - a.execution_seconds)
+  .slice(0, 5)
+  .map((row, index) => {
+    const alias = t("项目 {letter}", { letter: String.fromCharCode(65 + index) });
+    let name = row.display_name;
+    if (hide_project_names.value) {
+      name = row.slot === 0 ? t("{alias}（{group}）", { alias, group: row.display_name }) : alias;
+    }
+    return [name, row.execution_seconds, format_duration(row.execution_seconds)];
+  }));
+
 /** Draw the share card locally once the dialog's canvas exists. */
 async function draw_share() {
   await nextTick();
-  if (share_open.value && share_canvas.value && report.value) draw_analytics_card(share_canvas.value, report.value, report_heading.value, scope_text.value);
+  if (share_open.value && share_canvas.value && report.value) draw_analytics_card(share_canvas.value, report.value, report_heading.value, scope_text.value, share_projects.value);
 }
-watch([share_open, report], draw_share);
+watch([share_open, report, hide_project_names], draw_share);
 
 async function save_share_canvas(canvas, filename) {
   try {
@@ -1096,7 +1111,7 @@ async function save_share_canvas(canvas, filename) {
 
 function download_share_card() {
   if (!share_canvas.value || !report.value) return;
-  return save_share_canvas(share_canvas.value, `codiscuss-analytics-${report.value.range?.from || "report"}.png`);
+  return save_share_canvas(share_canvas.value, `codiscuss-analytics-${preset.value === "all" ? "all" : report.value.range?.from || "report"}.png`);
 }
 
 const export_available = computed(() => has_analytics_data(report.value));
@@ -1127,15 +1142,15 @@ function download_report(format) {
   }
 }
 
-function share_report() {
-  if (preset.value !== "all") {
-    share_open.value = true;
+async function share_report() {
+  try {
+    await load_analytics_fonts();
+  } catch (problem) {
+    bridge.notify("error", problem.message);
     return;
   }
-  if (!report.value?.share_totals) return;
-  const canvas = document.createElement("canvas");
-  draw_analytics_card(canvas, report.value, report_heading.value, scope_text.value);
-  return save_share_canvas(canvas, "codiscuss-analytics-all.png");
+  hide_project_names.value = false;
+  share_open.value = true;
 }
 
 async function copy_share_card() {
@@ -1165,10 +1180,10 @@ async function copy_share_card() {
           </div>
           <div class="analytics-actions">
             <button v-if="!is_live" type="button" class="analytics-share-button"
-                    :title="preset === 'all' ? t('下载总战绩卡') : t('生成分享图')"
-                    :aria-label="preset === 'all' ? t('下载总战绩卡') : t('生成分享图')"
+                    :title="t('生成分享图')"
+                    :aria-label="t('生成分享图')"
                     :disabled="!report || (preset === 'all' && !report.share_totals)" @click="share_report">
-              <UIcon :name="preset === 'all' ? 'i-lucide-download' : 'i-lucide-image'" /><span>{{ t("生成分享图") }}</span>
+              <UIcon name="i-lucide-image" /><span>{{ t("生成分享图") }}</span>
             </button>
             <UDropdownMenu v-if="!is_live" :items="export_formats" :content="{ align: 'end' }"
                            :ui="{ content: 'channel-menu' }" :disabled="!export_available">
@@ -1942,10 +1957,11 @@ async function copy_share_card() {
     <UModal
       v-model:open="share_open"
       :title="t('生成分享图')"
-      :description="t('在浏览器本地生成，不会上传到任何服务器；仅包含汇总数字、日期区间和统计范围，不含成员名、房间标题与文件夹名。')"
+      :description="t('图片在浏览器本地生成。项目榜默认显示文件夹名，可在保存或复制前隐藏。')"
       :ui="{ content: 'glass-panel studio-modal analytics-share-modal', body: 'dialog-body' }"
     >
       <template #body>
+        <USwitch v-model="hide_project_names" :label="t('隐藏项目名')" />
         <div class="analytics-share-preview">
           <canvas ref="share_canvas" class="analytics-share-canvas" :aria-label="t('统计分享图预览')" />
         </div>

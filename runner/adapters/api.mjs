@@ -13,7 +13,7 @@ import { access_label } from '../expert_prompts.mjs';
 import { command_tools, is_command_tool, run_command } from './api_commands.mjs';
 import { file_tools, is_file_tool, open_project, run_file_tool, WRITE_TOOLS } from './api_files.mjs';
 import { forget_sent_images, image_tools, is_image_tool, MAX_MESSAGE_ATTACHMENTS, run_image_tool, unsent_images } from './api_images.mjs';
-import { BASH_MISSING, events as pi_events, find_bash, pi_delivery, pi_home, recover_turn, session as pi_session } from './api_pi.mjs';
+import { BASH_MISSING, events as pi_events, find_bash, pi_delivery, pi_home, recover_turn, session as pi_session, vision_profile } from './api_pi.mjs';
 import { is_web_tool, run_web_tool, web_search_key, web_tools } from './api_web.mjs';
 import { mark_question_public } from '../question_weixin.mjs';
 import { ensure_pi } from '../pi_runtime.mjs';
@@ -394,7 +394,7 @@ async function read_attachment(context, args) {
   }
   if (!text_like) {
     const reason = type.startsWith('image/')
-      ? (context.image_input ? '只能看 PNG、JPEG、GIF、WebP 图片，这种格式读不到' : '你的模型未开启看图，图片内容读不到')
+      ? (context.image_input ? '只能看 PNG、JPEG、GIF、WebP 图片，这种格式读不到' : '当前模型不接收图片，图片内容读不到')
       : `${type || '该类型'} 的内容读不到（只能读 UTF-8 文本附件）`;
     return { ...view, readable: false, reason };
   }
@@ -896,6 +896,7 @@ export function native_pi_permissions(profile, task, project_root, user_home = h
  * Only web reading is added as tools.
  */
 async function native_delivery(profile, binding, task, spawn_process) {
+  profile = vision_profile(profile, task.api_context.home);
   let key, cli, project_root = '';
   try {
     key = read_api_key(task.api_context.home, profile);
