@@ -162,7 +162,17 @@ function tab_click(card) {
   if (long_pressed) { long_pressed = false; return; }
   choose(card);
 }
-watch(() => [props.tabs, view.value.room?.id, cards.value.length], () => nextTick(() => strip.value?.querySelector(".is-current")?.scrollIntoView({ inline: "nearest", block: "nearest" })), { immediate: true });
+const current_tab_key = computed(() => (props.tabs ? cards.value.find(is_current)?.key || "" : ""));
+watch(current_tab_key, (key) => {
+  if (!key) return;
+  nextTick(() => {
+    const nav = strip.value, item = nav?.querySelector(".is-current");
+    if (!nav || !item) return;
+    const nav_rect = nav.getBoundingClientRect(), item_rect = item.getBoundingClientRect();
+    if (item_rect.left < nav_rect.left) nav.scrollLeft += item_rect.left - nav_rect.left;
+    else if (item_rect.right > nav_rect.right) nav.scrollLeft += item_rect.right - nav_rect.right;
+  });
+}, { immediate: true });
 watch(scope, () => { joining.clear(); private_help.value = false; });
 async function join({ channel, group, settings, introduce }) {
   const key = `${channel}:${group.id}`;

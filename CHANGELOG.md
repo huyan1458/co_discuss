@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.27 (2026-12-07 07:39)
+
+- New: External bot windows in MOSS support "Delete external bot" to unbind and archive the window without removing platform settings.
+- Changed: Video attachments load and cache a poster thumbnail first so previews appear right away on mobile and remote relay.
+- Fixed: Switching or refreshing MOSS top tabs on mobile no longer triggers vertical page jumps.
+
 ## 0.6.26 (2026-12-07 06:52)
 
 - New: MOSS group windows sync group ID, owner, and member lists on the "Room" tab, with "Refresh group info" and custom "Group name (alias)".

@@ -5889,11 +5889,23 @@ function object_attachment_markup(file) {
  * A temporary cloud video or audio plays in place like a computer's file (user #24195); its bytes load only when asked,
  * through a short-lived signed link, so drawing a message signs nothing.
  */
+const TRANSPARENT_VIDEO_POSTER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/** Poster attributes for a video attachment: a real thumbnail when kept (direct or relayed), else a transparent placeholder. */
+function video_poster_attributes(file) {
+  const thumb = file.thumbnail_url && !SHARE ? attachment_thumbnail_route(file) : "";
+  if (!thumb) return `poster="${TRANSPARENT_VIDEO_POSTER}" `;
+  const local = relay_files.get(thumb);
+  if (typeof local === "string") return `poster="${escape_html(local)}" data-real-poster="1" `;
+  if (files_by_blob()) return `poster="${TRANSPARENT_VIDEO_POSTER}" data-relay-poster="${escape_html(thumb)}" `;
+  return `poster="${escape_html(thumb)}" data-real-poster="1" `;
+}
+
 function object_media_markup(file, link, label) {
   const name = escape_html(file.file_name);
   const tag = file.content_type.startsWith("video/") ? "video" : "audio";
   const skinned = Boolean(customElements.get(`${tag}-player`));
-  const poster = tag === "video" ? 'poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ' : "";
+  const poster = tag === "video" ? video_poster_attributes(file) : "";
   const height = !skinned && tag === "video" ? ROUND_MEDIA_HEIGHT : "";
   const media = `<${tag} ${poster}${skinned ? "" : "controls "}preload="none" playsinline aria-label="${name}"${height}></${tag}>`;
   const expiry = expiry_markup(file);
@@ -6345,8 +6357,8 @@ function attachment_markup(files = []) {
       const tag = file.content_type.startsWith("video/") ? "video" : "audio";
       // The Vue workspace registers the Video.js players (Chinese labels, speed, full screen); the classic page has none.
       const skinned = Boolean(customElements.get(`${tag}-player`));
-      // A transparent poster lets the themed surface show before the browser decodes the first frame.
-      const poster = tag === "video" ? 'poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ' : "";
+      // A real poster thumbnail shows immediately without preloading the video; otherwise a transparent poster shows the surface.
+      const poster = tag === "video" ? video_poster_attributes(file) : "";
       const manual = large_relay_attachment(file);
       const height = !skinned && tag === "video" ? ROUND_MEDIA_HEIGHT : "";
       const media = `<${tag} ${manual ? "" : source} ${poster}${skinned ? "" : "controls "}preload="${manual ? "none" : "metadata"}" playsinline aria-label="${name}"${height}></${tag}>`;
@@ -8026,8 +8038,9 @@ let thumbnail_chain = Promise.resolve();
  * when the browser cannot write WebP. Null when it saves too little.
  */
 async function encode_thumbnail(source, file) {
-  const width = source.naturalWidth || source.width, height = source.naturalHeight || source.height;
+  const width = source.naturalWidth || source.videoWidth || source.width, height = source.naturalHeight || source.videoHeight || source.height;
   if (!(width > 0 && height > 0)) return null;
+  const is_video = /^video\//.test(file.content_type || "");
   const scale = Math.min(1, THUMBNAIL_WIDTH / width, THUMBNAIL_MAX_SIDE / height);
   const canvas = Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
   const context = canvas.getContext("2d");
@@ -8040,20 +8053,21 @@ async function encode_thumbnail(source, file) {
       for (let alpha = 3; alpha < pixels.length; alpha += 4) {
         if (pixels[alpha] !== 255) return null;
       }
-    } else if (file.content_type !== "image/jpeg") return null;
+    } else if (file.content_type !== "image/jpeg" && !is_video) return null;
     blob = await encode("image/jpeg");
   }
-  return blob && blob.size < file.size / 2 ? blob : null;
+  return blob && (is_video ? blob.size <= 512 * 1024 : blob.size < file.size / 2) ? blob : null;
 }
 
 /**
- * Make and store the smaller copy of one image attachment from the image already decoded on this page, once per page.
+ * Make and store the smaller copy of one image or video attachment from what is already decoded on this page, once per page.
  * The site keeps the first copy any participant's page sends; a page without the right to send one is refused quietly.
  */
 function store_attachment_thumbnail(file, source) {
   // The sending card's local preview has no room-scoped attachment yet.
-  if (SHARE || !file.room_id || !file.id || file.thumbnail_url || thumbnail_attempts.has(file.id) || !/^image\/(png|jpeg|webp)$/.test(file.content_type || "")
-      || !(Number(file.size) > THUMBNAIL_MIN_BYTES)) return;
+  const is_video = /^video\//.test(file.content_type || "");
+  if (SHARE || !file.room_id || !file.id || file.thumbnail_url || thumbnail_attempts.has(file.id)
+      || (!is_video && (!/^image\/(png|jpeg|webp)$/.test(file.content_type || "") || !(Number(file.size) > THUMBNAIL_MIN_BYTES)))) return;
   thumbnail_attempts.add(file.id);
   thumbnail_chain = thumbnail_chain.then(async () => {
     const blob = await encode_thumbnail(source, file);
@@ -8061,6 +8075,17 @@ function store_attachment_thumbnail(file, source) {
     const path = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/thumbnail`;
     await post_room_file(path, blob, localStorage.getItem(`discuss-access:${file.room_id}`));
   }).catch(() => {});
+}
+
+/** Capture a poster thumbnail from a decoded video frame when the server did not produce one. */
+function capture_video_thumbnail(video) {
+  if (!(video instanceof HTMLVideoElement) || !video.videoWidth || !video.videoHeight) return;
+  const box = video.closest(".attachment-media");
+  const link = box?.querySelector("[data-attachment-more]") || box?.querySelector("a[data-attachment-id]");
+  if (!link) return;
+  const file = attachment_link_file(link);
+  if (!file.content_type) file.content_type = "video/unknown";
+  store_attachment_thumbnail(file, video);
 }
 
 /** An original message image that has shown on the page and has no smaller copy yet gets one from what was decoded. */
@@ -8465,14 +8490,20 @@ function release_relay_box(box, path) {
 // (2026-11-16, iPhone: a message's own screenshots kept spinning).
 const relay_media_boxes = new WeakMap();
 const relay_media_reads = new WeakMap();
+const relay_poster_reads = new WeakMap();
 const relay_media_box = (media) => media.closest(".attachment-image, .attachment-media") || media;
 const relay_media_observer = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
   const nearest = [...entries].sort((a, b) => Number(a.isIntersecting) - Number(b.isIntersecting)
     || relay_box_distance(a.target) - relay_box_distance(b.target));
   for (const entry of nearest) {
     for (const media of relay_media_boxes.get(entry.target) || []) {
-      if (entry.isIntersecting) load_relay_media(media);
-      else release_relay_media(media);
+      if (entry.isIntersecting) {
+        if (media.dataset.relayPoster && !media.dataset.realPoster && !media.dataset.relayPosterFailed) load_relay_poster(media);
+        if (media.dataset.relaySrc && !media.getAttribute("src") && !media.dataset.relayFailed) load_relay_media(media);
+      } else {
+        release_relay_media(media);
+        release_relay_poster(media);
+      }
     }
   }
 }, { rootMargin: RELAY_MEDIA_MARGIN }) : null;
@@ -8488,7 +8519,38 @@ function watch_relay_media(media) {
 
 function release_relay_media(media) {
   relay_media_reads.get(media)?.();
-  release_relay_box(relay_media_box(media), media.dataset.relaySrc);
+  if (media.dataset.relaySrc) release_relay_box(relay_media_box(media), media.dataset.relaySrc);
+}
+
+function release_relay_poster(media) {
+  relay_poster_reads.get(media)?.();
+  if (media.dataset.relayPoster) release_relay_box(relay_media_box(media), media.dataset.relayPoster);
+}
+
+function maybe_unobserve_relay_box(box) {
+  if (relay_media_boxes.get(box)?.every(item => (!item.dataset.relaySrc || item.getAttribute("src")) && !item.dataset.relayPoster)) {
+    relay_media_observer?.unobserve(box);
+    relay_media_boxes.delete(box);
+  }
+}
+
+/** Load a relayed video's poster thumbnail through the fast thumbnail pool without waiting for the video itself. */
+async function load_relay_poster(media) {
+  const path = media.dataset.relayPoster;
+  if (!path || !media.isConnected || media.dataset.realPoster || media.dataset.relayPosterFailed || relay_poster_reads.has(media)) return;
+  const box = relay_media_box(media);
+  const release = () => { if (relay_poster_reads.get(media) === release) relay_poster_reads.delete(media); };
+  relay_poster_reads.set(media, release);
+  try {
+    const url = await relay_file_url(path, { box });
+    if (!url || !media.isConnected || relay_poster_reads.get(media) !== release) return;
+    media.poster = url;
+    media.dataset.realPoster = "1";
+    delete media.dataset.relayPoster;
+    maybe_unobserve_relay_box(box);
+  } catch {
+    if (relay_poster_reads.get(media) === release) media.dataset.relayPosterFailed = "1";
+  } finally { release(); }
 }
 
 /**
@@ -8507,10 +8569,7 @@ function finish_relay_media(media, url) {
   relay_media_reads.get(media)?.();
   media.src = url;
   const box = relay_media_box(media);
-  if (relay_media_boxes.get(box)?.every(item => item.getAttribute("src"))) {
-    relay_media_observer?.unobserve(box);
-    relay_media_boxes.delete(box);
-  }
+  maybe_unobserve_relay_box(box);
   delete media.dataset.relayFailed;
   const container = media.closest(".attachment-media");
   if (container) {
@@ -8610,14 +8669,15 @@ async function load_relay_media(media) {
 /** Show images of the computer's rooms as they appear; one that cannot be read keeps its name. */
 // Only the added nodes are searched: a whole-document query on every change walks the entire transcript.
 function show_relay_images(records) {
-  const selector = ":is(img, video, audio)[data-relay-src]:not([src]):not([data-relay-failed])";
+  const selector = ":is(img, video, audio)[data-relay-src]:not([src]):not([data-relay-failed]), video[data-relay-poster]:not([data-real-poster]):not([data-relay-poster-failed])";
   for (const record of records) {
     // A node taken off the page before it neared the screen is no longer watched.
     if (relay_media_observer) for (const node of record.removedNodes) {
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      for (const image of node.matches("[data-relay-src]") ? [node] : node.querySelectorAll("[data-relay-src]")) {
+      for (const image of node.matches("[data-relay-src], [data-relay-poster]") ? [node] : node.querySelectorAll("[data-relay-src], [data-relay-poster]")) {
         const box = relay_media_box(image);
         release_relay_media(image);
+        release_relay_poster(image);
         relay_media_observer.unobserve(box);
         relay_media_boxes.delete(box);
       }
@@ -8629,7 +8689,10 @@ function show_relay_images(records) {
         // (user 2026-12-04, #26089): its preview scrolls inside its own box, which clips the observer's margin to
         // nothing, so each image only started reading once it was already on screen.
         if (relay_media_observer && !image.closest("[data-markdown-image]")) watch_relay_media(image);
-        else load_relay_media(image);
+        else {
+          if (image.dataset.relayPoster && !image.dataset.realPoster && !image.dataset.relayPosterFailed) load_relay_poster(image);
+          if (image.dataset.relaySrc && !image.getAttribute("src") && !image.dataset.relayFailed) load_relay_media(image);
+        }
       }
     }
   }
@@ -13117,10 +13180,15 @@ function watch_room_files() {
   document.addEventListener("loadeddata", event => {
     const video = event.target;
     if (!video.matches?.(".attachment-video video")) return;
+    // Keep a real thumbnail poster visible until playback starts.
+    if (video.dataset.realPoster || video.dataset.relayPoster) return;
     // Inside the Video.js skin Chrome leaves the first frame undrawn until a seek, so the cover stayed black: seek a
-    // hair in, then drop the transparent poster so the frame shows (user 2026-11-24).
-    if (video.currentTime) { video.removeAttribute("poster"); return; }
-    video.addEventListener("seeked", () => video.removeAttribute("poster"), { once: true });
+    // hair in, then drop the transparent poster so the frame shows (user 2026-11-24), and store a poster thumbnail.
+    if (video.currentTime) { video.removeAttribute("poster"); capture_video_thumbnail(video); return; }
+    video.addEventListener("seeked", () => {
+      video.removeAttribute("poster");
+      capture_video_thumbnail(video);
+    }, { once: true });
     video.currentTime = 0.001;
   }, true);
   sync_room_media_observer();

@@ -62,6 +62,8 @@ const bot_subtitle = computed(() => {
 });
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
 const bot_editing = ref(false);
+const bot_delete_open = ref(false);
+const bot_deleting = ref(false);
 const BOT_LIGHTS = { idle: "i-lucide-circle", checking: "i-lucide-loader-circle", ok: "i-lucide-circle-check", failed: "i-lucide-circle-x" };
 const bot_testing = ref(false);
 const bot_test = ref(null);
@@ -114,9 +116,32 @@ async function end_bot_wait() {
   try { await act("change_member", { member_id: member.id, name: member.name, action: "interrupt" }); }
   catch (error) { bridge.notify("error", error.message); }
 }
+async function bot_deleted() {
+  const connection = moss_scope_state.generation;
+  const fallback = view.value.rooms.find((item) => item.system_kind === "steward" && !item.archived);
+  if (fallback) emit("open-room", fallback.id);
+  else bridge.open_steward();
+  await act("refresh", { quiet_history: true }).catch(() => {});
+  if (moss_scope_state.generation === connection) load_moss_bots(bridge, { fresh: true });
+}
+async function delete_bot() {
+  const id = bot.value?.bot_id;
+  if (!id || bot_deleting.value || bot_reason.value) return;
+  const connection = moss_scope_state.generation;
+  bot_deleting.value = true;
+  try {
+    await moss_bot_request(bridge, `/${encodeURIComponent(id)}`, {}, "DELETE");
+    if (moss_scope_state.generation !== connection) return;
+    await bot_deleted();
+  } catch (error) {
+    if (moss_scope_state.generation === connection) bridge.notify("error", error.message);
+  } finally { if (moss_scope_state.generation === connection) bot_deleting.value = false; }
+}
 const bot_menu = computed(() => [[
   { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => { bot_editing.value = true; } },
   { label: t("打开 {platform} ↗", { platform: bot_platform.value }), icon: "i-lucide-external-link", disabled: !bot.value?.external_url, onSelect: open_bot_app },
+], [
+  { label: t("删除外部 Bot"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id, description: bot_reason.value || undefined, onSelect: () => { bot_delete_open.value = true; } },
 ]]);
 const bot_reason = computed(() => {
   if (!view.value.access?.can_manage || view.value.share) return t("只有房主可以修改外部 Bot 的配置。");
@@ -126,6 +151,8 @@ const bot_reason = computed(() => {
 watch(() => [scope.value, is_bot.value, view.value.room?.id], () => {
   bot_test.value = null;
   bot_testing.value = false;
+  bot_delete_open.value = false;
+  bot_deleting.value = false;
   if (is_bot.value) load_moss_bots(bridge);
 }, { immediate: true });
 
@@ -431,6 +458,10 @@ const loaded_work = computed(() => {
       :confirm-label="t('存档')" @update:open="!$event && (archive_target = null)" @confirm="archive_room" />
     <MossSoftwareDialog v-model:open="choosing" />
     <MossAddBotDialog v-if="is_bot" v-model:open="bot_editing" :bot="bot_entry || bot" />
+    <ConfirmDialog v-if="is_bot" v-model:open="bot_delete_open" danger
+      :title="t('删除「{name}」', { name: bot_display_name })"
+      :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"
+      :confirm-label="t('删除')" :busy="bot_deleting" @confirm="delete_bot" />
   </div>
 </template>
 

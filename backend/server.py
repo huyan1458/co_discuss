@@ -4005,9 +4005,12 @@ def store_attachment_thumbnail(connection, database, room_id, identifier, token,
     content_type = attachment_content_type(data)
     width, height = image_size(io.BytesIO(data))
     original_width, original_height = attachment.get("width") or 0, attachment.get("height") or 0
-    if (attachment["content_type"] not in SIZED_IMAGE_TYPES or content_type not in THUMBNAIL_TYPES or not width
-            or max(width, height) > MAX_THUMBNAIL_SIDE or len(data) >= attachment["size"] or not original_width
-            or abs(width / height - original_width / original_height) > THUMBNAIL_RATIO_TOLERANCE * original_width / original_height):
+    is_video = (attachment.get("content_type") or "").startswith("video/")
+    invalid_common = (content_type not in THUMBNAIL_TYPES or not width or not height
+                      or max(width, height) > MAX_THUMBNAIL_SIDE or len(data) > MAX_THUMBNAIL_BYTES)
+    if invalid_common or (not is_video and (
+        attachment["content_type"] not in SIZED_IMAGE_TYPES or len(data) >= attachment["size"] or not original_width
+        or abs(width / height - original_width / original_height) > THUMBNAIL_RATIO_TOLERANCE * original_width / original_height)):
         raise ValueError(Text('缩略图不符合要求'))
     path = thumbnail_path(database, attachment)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -4017,20 +4020,53 @@ def store_attachment_thumbnail(connection, database, room_id, identifier, token,
     return {"attachment": get_attachment(connection, room_id, identifier, token=token), "duplicate": False}
 
 
+def extract_video_thumbnail(path):
+    """Extract a bounded JPEG poster frame from a video attachment via ffmpeg when available."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not path.is_file():
+        return None
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    for width, height, quality in ((720, 1600, "5"), (360, 800, "8")):
+        scale = f"scale='min({width},iw)':'min({height},ih)':force_original_aspect_ratio=decrease"
+        command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
+                   "-vf", scale, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", quality, "-"]
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=8, creationflags=flags)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        data = result.stdout if result.returncode == 0 else b""
+        if not data:
+            return None
+        if len(data) <= MAX_THUMBNAIL_BYTES:
+            thumb_width, thumb_height = image_size(io.BytesIO(data))
+            if (attachment_content_type(data) in THUMBNAIL_TYPES and thumb_width and thumb_height
+                    and max(thumb_width, thumb_height) <= MAX_THUMBNAIL_SIDE):
+                return data
+            return None
+    return None
+
+
 def generate_attachment_thumbnail(connection, database, attachment):
-    """Keep a smaller PNG or JPEG attachment preview, if the codec and original are available."""
-    if (os.name != "nt" or attachment["content_type"] not in ("image/png", "image/jpeg")
-            or attachment.get("thumbnail_type")):
+    """Keep a smaller PNG/JPEG preview or a video poster frame, if the codec and original are available."""
+    content_type = attachment.get("content_type") or ""
+    is_video = content_type.startswith("video/")
+    if attachment.get("thumbnail_type") or (not is_video and (os.name != "nt" or content_type not in ("image/png", "image/jpeg"))):
         return False
     path = attachment_path(database, attachment)
     try:
-        with path.open("rb") as source:
-            width, height = image_size(source)
-        data = encode_preview(path, width, height)
-        if data and data.startswith(b"\x89PNG") and len(data) > MAX_THUMBNAIL_BYTES:
-            data = encode_preview(path, width, height, max_width=360)
-        if not data or len(data) > MAX_THUMBNAIL_BYTES or len(data) * 2 >= attachment["size"]:
-            return False
+        if is_video:
+            data = extract_video_thumbnail(path)
+            if not data:
+                return False
+        else:
+            with path.open("rb") as source:
+                width, height = image_size(source)
+            data = encode_preview(path, width, height)
+            if data and data.startswith(b"\x89PNG") and len(data) > MAX_THUMBNAIL_BYTES:
+                data = encode_preview(path, width, height, max_width=360)
+            if not data or len(data) > MAX_THUMBNAIL_BYTES or len(data) * 2 >= attachment["size"]:
+                return False
         with connection:
             begin_write(connection)
             updated = connection.execute("UPDATE attachments SET thumbnail_type=? "
@@ -4049,11 +4085,11 @@ def backfill_thumbnails(database, room_id):
     with closing(connect_db(database)) as connection:
         require_room(connection, room_id)
         rows = connection.execute("SELECT id,content_type,size,thumbnail_type FROM attachments "
-                                  "WHERE room_id=? AND content_type IN ('image/png','image/jpeg') AND thumbnail_type IS NULL "
-                                  "AND message_id IS NOT NULL",
+                                  "WHERE room_id=? AND (content_type IN ('image/png','image/jpeg') OR content_type LIKE 'video/%') "
+                                  "AND thumbnail_type IS NULL AND message_id IS NOT NULL",
                                   (room_id,)).fetchall()
         generated = sum(generate_attachment_thumbnail(connection, database, dict(row)) for row in rows)
-        logging.info("Generated %d of %d missing image previews", generated, len(rows))
+        logging.info("Generated %d of %d missing attachment previews", generated, len(rows))
 
 
 def imported_attachment_matches(path, row):

@@ -2679,6 +2679,36 @@ test('a local sending preview skips thumbnail upload until it has a room', async
   assert.deepEqual(paths, ['/api/rooms/room-a/attachments/attachment-a/thumbnail']);
 });
 
+test('video attachments use thumbnail_url as direct or relayed poster and allow client poster upload', async () => {
+  const { context } = theme_fixture(), paths = [];
+  context.customElements = { get: () => true };
+  context.encode_thumbnail = async () => new Uint8Array([1]);
+  context.post_room_file = async path => paths.push(path);
+  const video = { room_id: 'r1', id: 'vid1', file_name: 'desktop.webm', content_type: 'video/webm', size: 12000,
+    thumbnail_url: '/api/rooms/r1/attachments/vid1/thumbnail' };
+
+  context.test_state.remote_rooms = false;
+  const direct = context.attachment_markup([video]);
+  assert.match(direct, /poster="\/api\/rooms\/r1\/attachments\/vid1\/thumbnail" data-real-poster="1"/);
+
+  context.test_state.remote_rooms = true;
+  const relayed = context.attachment_markup([video]);
+  assert.match(relayed, /data-relay-poster="\/api\/rooms\/r1\/attachments\/vid1\/thumbnail"/);
+  const object_relayed = context.attachment_markup([{ ...video, storage: 'object', stored: true }]);
+  assert.match(object_relayed, /data-relay-poster="\/api\/rooms\/r1\/attachments\/vid1\/thumbnail"/);
+
+  context.relay_file_url = async (route) => `blob:${route}`;
+  const media = { isConnected: true, poster: '', dataset: { relayPoster: '/api/rooms/r1/attachments/vid1/thumbnail' }, closest: () => null };
+  await context.load_relay_poster(media);
+  assert.equal(media.poster, 'blob:/api/rooms/r1/attachments/vid1/thumbnail');
+  assert.equal(media.dataset.realPoster, '1');
+  assert.equal(media.dataset.relayPoster, undefined);
+
+  context.store_attachment_thumbnail({ room_id: 'r1', id: 'vid2', content_type: 'video/webm', size: 1024 }, {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(paths, ['/api/rooms/r1/attachments/vid2/thumbnail']);
+});
+
 test('a relayed upload resends only lost parts, and a try after a failure carries on where it stopped', async () => {
   const { context } = theme_fixture();
   Object.assign(context, { Blob, btoa, atob, setTimeout: (resolve) => { resolve(); return 0; } });

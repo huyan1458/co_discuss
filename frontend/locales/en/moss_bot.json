@@ -54,5 +54,8 @@
   "Webhook 没有受理：检查地址和密钥是否复制完整。": "The webhook was not accepted: check that the URL and key were copied in full.",
   "45 秒内没收到 Bot 回传：检查第 1 步的 MCP 服务器是否已添加并启用。": "No callback from the bot within 45 seconds: check that the MCP server from step 1 is added and enabled.",
   "这台电脑还没有接通线上入口，{platform} 连不到上面的地址。先在“设置”里绑定线上站点并保持在线。": "This computer has no online entry yet, so {platform} cannot reach the address above. Bind an online site in Settings and keep it online first.",
-  "给 {name} 发消息": "Message {name}"
+  "给 {name} 发消息": "Message {name}",
+  "删除外部 Bot": "Delete external bot",
+  "删除「{name}」": "Delete \"{name}\"",
+  "会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。": "This removes the binding on this computer and archives the window. Your settings on {platform} are kept."
 }

@@ -4182,6 +4182,43 @@ class DiscussionTests(unittest.TestCase):
         if not self.external:
             self.assertEqual(list(Path(str(self.database) + ".attachments").iterdir()), [])
 
+    def test_video_thumbnail_generated_by_ffmpeg_and_accepted_from_client(self):
+        """A video upload extracts a JPEG poster when ffmpeg is available, and client-uploaded posters are accepted."""
+        base = f"/api/rooms/{self.room['id']}"
+        # Client-uploaded poster thumbnail for a video without server-side extraction (e.g. invalid bytes or no ffmpeg).
+        fake_video = b"\x1a\x45\xdf\xa3" + bytes(4096)
+        params = urlencode({"actor": "用户", "file_name": "clip.webm", "submission_id": "video-client-thumb"})
+        status, _, body = self.attachment_request(base + "/attachments?" + params, fake_video)
+        self.assertEqual(status, 201, body)
+        file = json.loads(body)["attachment"]
+        self.assertTrue(file["content_type"].startswith("video/"))
+        self.assertNotIn("thumbnail_url", file)
+        route = base + f"/attachments/{file['id']}/thumbnail"
+        webp = b"RIFF" + struct.pack("<I", 1000) + b"WEBPVP8X" + struct.pack("<I", 10) + bytes(4) + (320 - 1).to_bytes(3, "little") + (180 - 1).to_bytes(3, "little") + bytes(1000)
+        status, _, kept_body = self.attachment_request(route, webp)
+        self.assertEqual(status, 200, kept_body)
+        kept = json.loads(kept_body)["attachment"]
+        self.assertEqual((kept["thumbnail_type"], kept["thumbnail_url"]), ("image/webp", route))
+        self.assertEqual(self.attachment_request(route)[0], 200)
+        self.assertEqual(self.request(base + f"/attachments/{file['id']}/discard", {"actor": "用户"})[0], 200)
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            generated = subprocess.run(
+                [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.2",
+                 "-c:v", "libvpx", "-f", "webm", "pipe:1"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10,
+            ).stdout
+            params = urlencode({"actor": "用户", "file_name": "desktop.webm", "submission_id": "video-ffmpeg-thumb"})
+            status, _, body = self.attachment_request(base + "/attachments?" + params, generated)
+            self.assertEqual(status, 201, body)
+            video = json.loads(body)["attachment"]
+            self.assertEqual(video["thumbnail_type"], "image/jpeg")
+            status, headers, preview = self.attachment_request(video["thumbnail_url"])
+            self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
+            self.assertEqual(image_size(io.BytesIO(preview)), (320, 180))
+            self.assertEqual(self.request(base + f"/attachments/{video['id']}/discard", {"actor": "用户"})[0], 200)
+
     def test_page_ticket_issuance_requires_a_direct_loopback_browser(self):
         """Account and proxy requests cannot get a local page URL, but ordinary media keeps its relative URL."""
         if self.external:
