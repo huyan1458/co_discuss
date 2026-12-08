@@ -10,7 +10,7 @@
  */
 import { computed, inject, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
-import { copy_bot_routine_prompt, load_moss_bots, moss_bot_request, moss_bot_test_error, moss_bots, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
+import { bot_update_prompt, copy_bot_routine_prompt, load_moss_bots, moss_bot_request, moss_bot_test_error, moss_bots, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
 import AvatarCropModal from "./AvatarCropModal.vue";
 import { t } from "./i18n.js";
 
@@ -283,15 +283,15 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
             <div class="moss-bot-routine-head">
               <strong>{{ t("{platform} 端任务指令", { platform }) }}</strong>
               <UButton icon="i-lucide-clipboard-copy" size="xs" :color="prompt_outdated ? 'warning' : 'neutral'" variant="soft" :label="t('复制指令')"
-                :disabled="busy || !live_bot_entry?.routine_prompt"
-                :title="!live_bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined"
+                :disabled="busy || !bot_update_prompt(live_bot_entry)"
+                :title="!bot_update_prompt(live_bot_entry) ? t('连接本机服务后可复制最新口令') : undefined"
                 @click="copy_bot_routine_prompt(bridge, live_bot_entry)" />
             </div>
             <p v-if="prompt_outdated" class="moss-bot-routine-outdated" role="status">
               <UIcon name="i-lucide-info" aria-hidden="true" />
               <span>{{ t("检测到外部 Bot 仍在使用旧版指令骨架，建议复制最新版并按下方步骤更新") }}</span>
             </p>
-            <p class="moss-bot-note">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。", { platform }) }}</p>
+            <p class="moss-bot-note">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 直接粘贴到输入框冒号后发送即可，无需额外补充说明。", { platform }) }}</p>
           </div>
         </template>
         <div v-if="adapters.length" class="moss-bot-actions">

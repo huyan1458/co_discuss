@@ -132,11 +132,20 @@ def initialize_instructions():
 
 
 def routine_prompt_template(mcp_name):
-    """Return the slim Routine prompt; it changes only with PROMPT_VERSION, the rules live in the guide."""
+    """Create a webhook Routine with the shared collaboration rules."""
+    return "创建一个由 Webhook 触发的 Routine。" + _routine_rules(mcp_name)
+
+
+def routine_update_prompt_template(mcp_name):
+    """Replace the instructions of an existing Routine while preserving its webhook."""
+    return "将本 Routine 的指令整体替换为以下内容（保留原 Webhook 不变）：\n" + _routine_rules(mcp_name)
+
+
+def _routine_rules(mcp_name):
     if not isinstance(mcp_name, str) or not mcp_name.strip():
         raise ValueError("mcp_name is required")
     return "\n".join((
-        "创建一个由 Webhook 触发的 Routine。读取 JSON 里的 ticket、task、message_id、execution_id、sent_at（UTC）、"
+        "收到 Webhook 时，读取 JSON 里的 ticket、task、message_id、execution_id、sent_at（UTC）、"
         "task_truncated 和 receipt_id。",
         f"协作工具都在 MCP 服务器 {mcp_name.strip()} 上。凡是需要 ticket 的工具，都原样传入本次 ticket。",
         "没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong，其他什么都不做。",

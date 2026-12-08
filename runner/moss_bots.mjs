@@ -91,8 +91,10 @@ function bot_view(home, bot) {
   const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url } = bot;
   const { last_test_at, last_test_ok, last_error } = bot_health(home, bot);
   const mcp_name = `codiscuss_${bot_id}`;
+  const prompts = bot_adapter(adapter);
   return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url,
-    mcp_name, routine_prompt: bot_adapter(adapter).routine_prompt(mcp_name),
+    mcp_name, routine_prompt: prompts.routine_prompt(mcp_name),
+    routine_update_prompt: prompts.routine_update_prompt(mcp_name),
     custom_prompt: bot.custom_prompt ?? '', prompt_version: PROMPT_VERSION, prompt_outdated: prompt_outdated(home, bot_id),
     avatar: bot.avatar || '',
     schedules: bot.schedules || [],

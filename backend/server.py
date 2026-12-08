@@ -152,6 +152,7 @@ def attachment_limit_mib(database):
 # bytes and this many pixels on its longer side, and its shape within THUMBNAIL_RATIO_TOLERANCE of the original's.
 MAX_THUMBNAIL_BYTES = 512 * 1024
 MAX_THUMBNAIL_SIDE = 1600
+VIDEO_POSTER_OFFSET_SECONDS = 0.5
 THUMBNAIL_RATIO_TOLERANCE = 0.03
 THUMBNAIL_TYPES = ("image/webp", "image/jpeg")
 THUMBNAIL_SUFFIX = ".thumbnail"
@@ -4115,18 +4116,25 @@ def extract_video_thumbnail(path):
     if not ffmpeg or not path.is_file():
         return None
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    offset = VIDEO_POSTER_OFFSET_SECONDS
     for width, height, quality in ((720, 1600, "5"), (360, 800, "8")):
         scale = f"scale='min({width},iw)':'min({height},ih)':force_original_aspect_ratio=decrease"
         command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
-                   "-vf", scale, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", quality, "-"]
-        try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, timeout=8, creationflags=flags)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        data = result.stdout if result.returncode == 0 else b""
-        if not data:
-            return None
+                   "-vf", scale, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", quality]
+        while True:
+            # Output-side seek also works for screen recordings without a seek index.
+            seek = ["-ss", str(offset)] if offset else []
+            try:
+                result = subprocess.run(command + seek + ["-"], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, creationflags=flags)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            data = result.stdout if result.returncode == 0 else b""
+            if data:
+                break
+            if not offset:
+                return None
+            offset = 0  # Short clips can end before the preferred frame.
         if len(data) <= MAX_THUMBNAIL_BYTES:
             thumb_width, thumb_height = image_size(io.BytesIO(data))
             if (attachment_content_type(data) in THUMBNAIL_TYPES and thumb_width and thumb_height

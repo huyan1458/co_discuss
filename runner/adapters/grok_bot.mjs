@@ -57,8 +57,17 @@ export function grok_turn_payload(turn) {
 
 /** Build a Routine prompt that uses only the Bot-specific MCP tools. */
 export function grok_routine_prompt(mcp_name) {
+  return '创建一个由 Webhook 触发的 Routine。' + routine_rules(mcp_name);
+}
+
+/** Update an existing Routine without replacing its webhook. */
+export function grok_routine_update_prompt(mcp_name) {
+  return '将本 Routine 的指令整体替换为以下内容（保留原 Webhook 不变）：\n' + routine_rules(mcp_name);
+}
+
+function routine_rules(mcp_name) {
   return [
-    "创建一个由 Webhook 触发的 Routine。读取 JSON 里的 ticket、task、message_id、execution_id、sent_at（UTC）、task_truncated 和 receipt_id。",
+    "收到 Webhook 时，读取 JSON 里的 ticket、task、message_id、execution_id、sent_at（UTC）、task_truncated 和 receipt_id。",
     `协作工具都在 MCP 服务器 ${mcp_name.trim()} 上。凡是需要 ticket 的工具，都原样传入本次 ticket。`,
     "没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong，其他什么都不做。",
     "正式任务的第一步，调用 codiscuss_report_progress，text 写“开始处理”，prompt_version 传 2。每次都先读完它返回的协作规则，再照规则办事。",
@@ -152,6 +161,7 @@ export const grok_bot = {
   desktop_download_url: 'https://grok.com/bot/download',
   webhook_settings: grok_webhook_settings,
   routine_prompt: grok_routine_prompt,
+  routine_update_prompt: grok_routine_update_prompt,
   webhook: post_grok_webhook,
   async deliver(_config, _binding, task) {
     let remote;

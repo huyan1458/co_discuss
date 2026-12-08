@@ -4275,6 +4275,27 @@ class DiscussionTests(unittest.TestCase):
             self.assertEqual(image_size(io.BytesIO(preview)), (320, 180))
             self.assertEqual(self.request(base + f"/attachments/{video['id']}/discard", {"actor": "用户"})[0], 200)
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "video poster extraction needs ffmpeg")
+    def test_video_poster_skips_blank_recording_start(self):
+        """The poster served for a recording with a black opening shows its later blue frame."""
+        ffmpeg = shutil.which("ffmpeg")
+        video = subprocess.check_output([
+            ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=160x90:d=0.2",
+            "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=0.8", "-filter_complex", "concat=n=2:v=1:a=0",
+            "-c:v", "libvpx", "-f", "webm", "pipe:1",
+        ], timeout=10)
+        params = urlencode({"actor": "用户", "file_name": "recording.webm", "submission_id": "blank-start"})
+        route = f"/api/rooms/{self.room['id']}/attachments?{params}"
+        status, _, body = self.attachment_request(route, video)
+        self.assertEqual(status, 201, body)
+        status, _, poster = self.attachment_request(json.loads(body)["attachment"]["thumbnail_url"])
+        self.assertEqual(status, 200)
+        rgb = subprocess.check_output([
+            ffmpeg, "-v", "error", "-i", "pipe:0", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+            "-f", "rawvideo", "pipe:1",
+        ], input=poster, timeout=10)
+        self.assertGreater(rgb[2], 200)
+
     def test_page_ticket_issuance_requires_a_direct_loopback_browser(self):
         """Account and proxy requests cannot get a local page URL, but ordinary media keeps its relative URL."""
         if self.external:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from backend import bot_guide, bot_mcp
 from backend.bot_guide import (GUIDE_TOOL, MAX_CUSTOM_PROMPT, MAX_DEFAULT_TEXT, PROMPT_VERSION, TOPICS, guide_payload,
-                               initialize_instructions, routine_prompt_template)
+                               initialize_instructions, routine_prompt_template, routine_update_prompt_template)
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTICIPANT = ROOT / "bundled" / "skills" / "discuss-participant"
@@ -26,9 +26,13 @@ class GuideContractTests(unittest.TestCase):
     def test_runner_emits_canonical_routine(self):
         import subprocess
         root = Path(__file__).resolve().parents[1]
-        script = "import { grok_routine_prompt } from './runner/adapters/grok_bot.mjs'; process.stdout.write(grok_routine_prompt('example'))"
-        actual = subprocess.check_output(["node", "--input-type=module", "-e", script], cwd=root).decode("utf-8")
-        self.assertEqual(actual, routine_prompt_template("example"))
+        for function, template in (("grok_routine_prompt", routine_prompt_template),
+                                   ("grok_routine_update_prompt", routine_update_prompt_template)):
+            with self.subTest(function=function):
+                script = (f"import {{ {function} }} from './runner/adapters/grok_bot.mjs';"
+                          f"process.stdout.write({function}('example'))")
+                actual = subprocess.check_output(["node", "--input-type=module", "-e", script], cwd=root)
+                self.assertEqual(actual.decode("utf-8"), template("example"))
 
     def test_runner_and_backend_prompt_versions_match(self):
         import subprocess

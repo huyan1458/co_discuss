@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.34 (2026-12-08 07:57)
+
+- New: When FFmpeg is available on the room computer, newly uploaded videos use the frame at about 0.5 seconds as the cover instead of a blank screen-recording start.
+- Changed: On the phone room page you can swipe the message area to scroll history; the bottom composer stays fixed and long drafts scroll inside the box.
+- Changed: An external Bot's update prompt is now a separate text that replaces an existing task's instructions without losing its Webhook.
+
 ## 0.6.33 (2026-12-08 06:44)
 
 - Changed: On its first progress report for a task, a Grok Bot now receives the latest collaboration rules and its own custom prompt; edits take effect next time.

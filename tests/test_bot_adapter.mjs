@@ -133,6 +133,16 @@ test('metadata-only edits preserve credentials and partial Webhook tests reuse t
   writeFileSync(version, '3');
   assert.equal(list_moss_bots(home)[0].prompt_outdated, false);
   const renamed = await change_moss_bot(home, 'update', { bot_id, display_name: 'Renamed' }, rooms);
+  const create_prefix = '创建一个由 Webhook 触发的 Routine。';
+  const update_prefix = '将本 Routine 的指令整体替换为以下内容（保留原 Webhook 不变）：\n';
+  const listed = list_moss_bots(home)[0];
+  assert.equal(listed.routine_update_prompt, renamed.bot.routine_update_prompt);
+  assert.ok(listed.routine_prompt.startsWith(create_prefix));
+  assert.ok(listed.routine_update_prompt.startsWith(update_prefix));
+  const rules = listed.routine_prompt.slice(create_prefix.length);
+  assert.equal(rules.split('\n').length, 7);
+  assert.equal(listed.routine_update_prompt, update_prefix + rules);
+  assert.ok(!listed.routine_update_prompt.includes(create_prefix));
   assert.equal(renamed.bot.avatar, avatar);
   assert.equal(renamed.bot.custom_prompt, preference);
   const reset = await change_moss_bot(home, 'update', { bot_id, avatar: '', webhook_url: '', webhook_token: '' }, rooms);

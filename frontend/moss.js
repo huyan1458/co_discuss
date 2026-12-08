@@ -306,9 +306,12 @@ export function moss_bot_test_error(error, status = 0) {
   return status ? t("Webhook 返回 HTTP {status}", { status }) : "";
 }
 
-/** Copy an external bot's latest Routine prompt (`bot_entry.routine_prompt`) to the clipboard and notify. */
+/** Latest update prompt for an existing external bot, falling back to `routine_prompt` on older local services. */
+export const bot_update_prompt = (bot_entry) => bot_entry?.routine_update_prompt || bot_entry?.routine_prompt || "";
+
+/** Copy an existing external bot's latest Routine update prompt to the clipboard and notify. */
 export async function copy_bot_routine_prompt(bridge, bot_entry) {
-  const prompt = bot_entry?.routine_prompt;
+  const prompt = bot_update_prompt(bot_entry);
   if (!prompt) return;
   try {
     await navigator.clipboard.writeText(prompt);

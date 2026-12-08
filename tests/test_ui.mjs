@@ -26,7 +26,7 @@ import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, pr
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
 import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
-import { excerpts_markdown, file_preview, put_visual_result } from "../frontend/file-preview.js";
+import { excerpts_markdown, file_preview, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
 import { declined, external_of, external_tag, invited_items, remaining_label, take_join_fragment } from "../frontend/external-members.js";
 
 // Sliced component code calls t() for interface text; every sandbox gets the translator (Chinese here).
@@ -35,6 +35,14 @@ vm.createContext = (sandbox = {}, ...rest) => {
   if (!("t" in sandbox)) sandbox.t = t;
   return create_context(sandbox, ...rest);
 };
+
+test("an HTML attachment warns about missing files only when it loads files by its own paths", () => {
+  assert.equal(html_loads_local_files('<style>body{background:url("data:image/png;base64,AA")}</style><img src="https://x.dev/a.png"><a href="next.html">n</a>'), false);
+  assert.equal(html_loads_local_files('<link rel="stylesheet" href="//cdn.dev/a.css"><script src="https://cdn.dev/a.js"></script><a href="#top">t</a>'), false);
+  assert.equal(html_loads_local_files('<link rel="stylesheet" href="style.css">'), true);
+  assert.equal(html_loads_local_files('<img alt="" src=./img/a.png>'), true);
+  assert.equal(html_loads_local_files('<div style="background: url(/bg.jpg)"></div>'), true);
+});
 
 test("account quota readings show the remaining share and preserve exhaustion, unlimited and balance", () => {
   for (const [used, text, level] of [[-0.1, "100%", ""], [0, "100%", ""], [0.42, "58%", ""],

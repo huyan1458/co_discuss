@@ -48,7 +48,7 @@ import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
-import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
@@ -864,8 +864,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <footer class="member-card-actions" :aria-label="t('{value1} 的更多操作', { value1: bot_display_name })">
               <div>
                 <UButton icon="i-lucide-clipboard-copy" :label="t('复制最新 Routine 口令')" size="xs" variant="ghost" color="neutral"
-                  :disabled="Boolean(bot_manage_reason) || !bot_entry?.routine_prompt"
-                  :title="bot_manage_reason || (!bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined)"
+                  :disabled="Boolean(bot_manage_reason) || !bot_update_prompt(bot_entry)"
+                  :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? t('连接本机服务后可复制最新口令') : undefined)"
                   @click="copy_bot_routine_prompt(bridge, bot_entry)" />
                 <UButton icon="i-lucide-settings-2" :label="t('编辑配置')" size="xs" variant="ghost" color="neutral"
                   :disabled="Boolean(bot_manage_reason)" :title="bot_manage_reason || undefined"
@@ -902,10 +902,10 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <dt>{{ t("最新 Routine 口令") }}</dt>
             <dd class="overview-destroy">
               <UButton icon="i-lucide-clipboard-copy" size="xs" color="neutral" variant="outline" :label="t('复制最新 Routine 口令')"
-                :disabled="Boolean(bot_manage_reason) || !bot_entry?.routine_prompt"
-                :title="bot_manage_reason || (!bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined)"
+                :disabled="Boolean(bot_manage_reason) || !bot_update_prompt(bot_entry)"
+                :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? t('连接本机服务后可复制最新口令') : undefined)"
                 @click="copy_bot_routine_prompt(bridge, bot_entry)" />
-              <span class="overview-muted">{{ t("外部 Bot 升级工具能力后，把最新口令发给它即可更新 Webhook 任务。") }}</span>
+              <span class="overview-muted">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 直接粘贴到输入框冒号后发送即可，无需额外补充说明。", { platform: bot_platform_label || t("外部 Bot") }) }}</span>
             </dd>
           </div>
           <div>

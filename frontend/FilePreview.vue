@@ -11,7 +11,7 @@ import PreviewLoading from "./loading/PreviewLoading.vue";
 import ZipViewer from "./ZipViewer.vue";
 import Papa from "papaparse";
 import { gunzip } from "fflate";
-import { ATTACHMENT_TEXT_LIMIT, HTML_SANDBOX, add_excerpt as put_excerpt, crumbs_of, document_kind_of, excerpt_range, file_preview, file_size, file_type, hold_selection, html_document, inner_scroll_follower, local_file_path, media_of, project_markdown_images, modified_time, read_attachment, read_preview_bytes, scrolled_out, subtitle_cues, text_kind_of, text_offset } from "./file-preview.js";
+import { ATTACHMENT_TEXT_LIMIT, HTML_SANDBOX, add_excerpt as put_excerpt, crumbs_of, document_kind_of, excerpt_range, file_preview, file_size, file_type, hold_selection, html_document, html_loads_local_files, inner_scroll_follower, local_file_path, media_of, project_markdown_images, modified_time, read_attachment, read_preview_bytes, scrolled_out, subtitle_cues, text_kind_of, text_offset } from "./file-preview.js";
 import { t } from './i18n.js';
 import { bind_tree_preview, multi_page_notice, open_deploy, open_tree_preview_tab, sites_state } from "./sites.js";
 import { expiry_of } from "./cloud-drive.js";
@@ -183,7 +183,8 @@ function deploy_preview() {
 const html_notice = computed(() => {
   if (!["markdown", "html"].includes(format.value) || media_kind.value || !tab.value || tab.value.loading || tab.value.visual) return "";
   if (format.value === "markdown" && tab.value.attachment) return "";
-  if (tab.value.attachment) return t('附件没有所在目录，相对路径引用的样式、脚本与图片不会载入');
+  // Only for a page that refers to such files: a self-contained one gives up no screen to it (2026-12-08 user #28530).
+  if (tab.value.attachment) return html_loads_local_files(html_text.value) ? t('附件没有所在目录，相对路径引用的样式、脚本与图片不会载入') : "";
   if (tab.value.page_error) return format.value === "markdown" ? t('引用的图片未能载入（{value1}）', { value1: tab.value.page_error })
     : t('网页预览失败（{value1}）', { value1: tab.value.page_error });
   const { missing = [], skipped = [] } = tab.value.page || {};
@@ -2047,7 +2048,7 @@ onBeforeUnmount(() => {
           </tbody></table>
         </div>
         <iframe v-else-if="preview && format === 'html' && can_render" ref="html_frame" class="project-html-preview"
-          :class="{ 'is-themed-attachment': themed_html, 'is-drawing': !frame_ready }"
+          :class="{ 'is-themed-attachment': themed_html, 'is-visual': tab.visual, 'is-drawing': !frame_ready }"
           :key="RELAY_FRAME ? html_preview : tab.id" :sandbox="tab.visual ? INLINE_VISUAL_SANDBOX : HTML_SANDBOX" referrerpolicy="no-referrer" :src="RELAY_FRAME || undefined" :srcdoc="RELAY_FRAME ? undefined : html_preview" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <div v-else-if="preview" ref="markdown_scroll" v-keep-reading class="project-markdown-scroll" tabindex="0" @scroll.passive="schedule_offer" @scroll.capture.passive="follow_inner_scroll" @click="open_mark_at"
           @wheel.passive="stop_following" @touchmove.passive="stop_following" @keydown="stop_following" @pointerdown="stop_following"><div ref="markdown_body" class="markdown-body project-markdown-preview" @click="open_markdown_image" v-html="rendered"></div>
@@ -2077,7 +2078,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <footer class="project-editor-status">
+      <footer class="project-editor-status" :class="{ 'is-html-page': format === 'html' && !source && can_render }">
         <span v-if="preview?.modified_at" class="project-editor-modified" :title="preview.modified_at">{{ t('修改于 {value1}', { value1: modified_time(preview.modified_at) }) }}</span>
         <span class="project-editor-status-spacer"></span>
         <template v-if="preview?.text != null">
@@ -2261,6 +2262,11 @@ onBeforeUnmount(() => {
   .project-editor-breadcrumbs button { height: 40px; padding: 0 8px; }
   .project-crumb-file, .project-editor-breadcrumbs > .project-crumb-separator:nth-last-child(2) { display: none !important; }
   .project-markdown-preview { padding: 18px 16px 32px; }
+  /* A phone gives a rendered page the whole width and the status row's height: the page keeps its own margins, and lines,
+     size and type matter little beside it (2026-12-08 user #28530, #28532). Source view keeps the status row. */
+  .project-html-preview.is-themed-attachment:not(.is-visual) { padding: 0; }
+  .project-html-preview.is-visual { padding: 8px 10px; }
+  .project-editor-status.is-html-page { display: none; }
   .project-code { font-size: calc(12px * var(--file-font-scale, 1)); line-height: 18px; line-height: round(calc(18px * var(--file-font-scale, 1)), 1px); }
   .project-code-gutter { min-width: 40px; padding-inline: 10px !important; }
   .project-code-number { padding: 0 10px; }

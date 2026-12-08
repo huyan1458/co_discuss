@@ -19,6 +19,21 @@ const STORAGE_STANDIN = '<script>(()=>{for(const name of ["localStorage","sessio
   + "removeItem:(k)=>{data.delete(String(k));},clear:()=>{data.clear();}};"
   + "try{Object.defineProperty(window,name,{value:store,configurable:true});}catch{}}})();</script>";
 
+// Where a page names a file it loads: a style sheet or icon, a script, image or media source, or a CSS url().
+const LOADED_REFERENCE = /<link\b[^>]*?\shref\s*=\s*["']?([^"'\s>]+)|<(?:script|img|source|video|audio|track|iframe|embed|input)\b[^>]*?\s(?:src|srcset|poster)\s*=\s*["']?([^"'\s>,]+)|url\(\s*["']?([^"')\s]+)/gi;
+
+/**
+ * Whether an HTML file loads something by a path of its own (relative, or from the site root), which a message attachment,
+ * having no folder, cannot supply. Addresses with a scheme (`https:`, `data:`, `blob:`), `//host` and `#fragment` load as they are.
+ */
+export function html_loads_local_files(text) {
+  for (const match of String(text || "").matchAll(LOADED_REFERENCE)) {
+    const address = (match[1] || match[2] || match[3] || "").trim();
+    if (address && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#|\{\{|\$\{)/i.test(address)) return true;
+  }
+  return false;
+}
+
 /** Wrap preview source without putting the UTF-8 declaration before its doctype. */
 export function html_document(text, extra = "") {
   const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(text)?.[0] || "";
