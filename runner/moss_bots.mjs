@@ -207,6 +207,8 @@ function schedule_values(input, saved = []) {
     seen.add(id);
     const previous = entries.get(id);
     return { id, title, prompt, enabled: item.enabled, schedule: { at, ...(weekdays?.length ? { weekdays: [...new Set(weekdays)].sort() } : {}) },
+      // Only the Bot's MCP tools (backend/bot_schedules.py) set the creator; the owner's edits keep it.
+      ...(previous?.created_by === 'bot' ? { created_by: 'bot', source_message_id: previous.source_message_id } : {}),
       ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, claim_at: previous.claim_at, claim_text: previous.claim_text } : {}) };
   });
 }

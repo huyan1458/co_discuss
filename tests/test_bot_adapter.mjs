@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -310,6 +310,26 @@ test('Bot schedules validate edits and claim a local minute before posting it', 
   assert.equal(list_moss_bots(home)[0].schedules[0].last_status, 'failed');
   await update([]);
   assert.deepEqual(list_moss_bots(home)[0].schedules, []);
+});
+
+test('owner edits keep the Bot as creator of its schedules and cannot claim one for it', async t => {
+  const home = temp_home(t), { bot_id } = prepare(home), now = new Date(2026, 11, 8, 9, 0, 1);
+  const rooms = { create: async () => 'room-id', update: async () => {} };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, rooms);
+  const path = join(home, 'notify', 'moss-bots.json');
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  const item = { id: 'bot-made', title: '', prompt: 'Daily report', enabled: true, schedule: { at: '09:00' } };
+  saved[bot_id].schedules = [{ ...item, created_by: 'bot', source_message_id: 42 }];
+  writeFileSync(path, JSON.stringify(saved));
+  const update = schedules => change_moss_bot(home, 'update', { bot_id, schedules }, rooms);
+  await update([{ ...item, title: 'Edited', created_by: 'user' }, { ...item, id: 'owner-made', created_by: 'bot', source_message_id: 7 }]);
+  const [bot_made, owner_made] = list_moss_bots(home)[0].schedules;
+  assert.deepEqual([bot_made.title, bot_made.created_by, bot_made.source_message_id], ['Edited', 'bot', 42]);
+  assert.equal('created_by' in owner_made || 'source_message_id' in owner_made, false);
+  // backend/bot_schedules.py refuses schedule changes in runs whose message carries this prefix.
+  const calls = [];
+  await poll_moss_bot_schedules(home, { now, dispatch: async (_, payload) => { calls.push(payload); } });
+  assert.ok(calls.length && calls.every(payload => payload.submission_id.startsWith('moss-bot-schedule-')));
 });
 
 function relay_server(t) {

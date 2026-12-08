@@ -143,6 +143,24 @@ class GuideConsistencyTests(unittest.TestCase):
         self.assertIn("每分钟 1 条", default)
         self.assertIn(f"{bot_mcp.MAX_ANSWER} 字", guide_payload("html")["text"])
 
+    def test_schedule_rules_match_tools_and_runner(self):
+        from backend import bot_schedules
+        default = guide_payload()["text"]
+        for name in bot_schedules.TOOLS:
+            self.assertIn(name, default)
+            self.assertIn(name, bot_mcp.TOOL_ARGUMENTS)
+        self.assertIn(f"最多 {bot_schedules.MAX_SCHEDULES} 个任务", default)
+        self.assertIn(f"你建的最多 {bot_schedules.MAX_BOT_SCHEDULES} 个", default)
+        self.assertIn(f"提示词最多 {bot_schedules.MAX_PROMPT} 字", default)
+        self.assertIn("enabled=false", default)
+        arguments = bot_mcp.TOOL_ARGUMENTS["codiscuss_schedule_update"][1]
+        self.assertLessEqual({"enabled", "weekdays", "at"}, set(arguments))
+        runner = source("runner", "moss_bots.mjs")
+        values = [int(re.search(rf"const {key} = (\d+);", runner)[1])
+                  for key in ("MAX_SCHEDULES", "MAX_SCHEDULE_TITLE", "MAX_SCHEDULE_PROMPT")]
+        self.assertEqual(values, [bot_schedules.MAX_SCHEDULES, bot_schedules.MAX_TITLE, bot_schedules.MAX_PROMPT])
+        self.assertIn(f"`{bot_schedules.SCHEDULE_PREFIX}${{key}}`", source("runner", "moss_bots.mjs"))
+
     def test_cross_room_limits_match_room_tools(self):
         tools = source("backend", "bot_room_tools.py")
         text = guide_payload("cross-room")["text"]

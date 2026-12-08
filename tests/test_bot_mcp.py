@@ -169,6 +169,55 @@ class BotMCPTests(unittest.TestCase):
                                            cwd=Path(__file__).resolve().parents[1])
         self.assertIs(json.loads(outdated), False)
 
+    def test_bot_manages_its_window_schedules_only_for_the_owner(self):
+        client = self._start_client()
+        room = client.create()["id"]
+        settings = self.local[1] / "notify" / "moss-bots.json"
+        config = json.loads(settings.read_bytes())
+        owner_item = {"id": "owner", "title": "", "prompt": "Owner report", "enabled": True, "schedule": {"at": "08:00"}}
+        config["moss"].update(room_id=room, enabled=True, schedules=[owner_item])
+        settings.write_text(json.dumps(config), encoding="utf-8")
+        _, ticket, message_id = client.start(room, "每天 9 点给我日报")
+        listed = client.tool("schedule_list", ticket=ticket)["structuredContent"]
+        self.assertTrue(listed["can_change"])
+        self.assertEqual(listed["schedules"][0]["created_by"], "user")
+        add = {"title": "AI 日报", "prompt": "汇总 AI 热点", "at": "09:00", "weekdays": [5, 1, 1]}
+        self.assertTrue(client.tool("schedule_add", ticket=ticket, **(add | {"at": "25:00"}))["isError"])
+        made = client.tool("schedule_add", ticket=ticket, **add)["structuredContent"]["schedule"]
+        self.assertEqual((made["created_by"], made["source_message_id"], made["schedule"]),
+                         ("bot", message_id, {"at": "09:00", "weekdays": [1, 5]}))
+        again = client.tool("schedule_add", ticket=ticket, **add)["structuredContent"]
+        self.assertEqual((again["duplicate"], again["schedule"]["id"]), (True, made["id"]))
+        changed = client.tool("schedule_update", ticket=ticket, schedule_id=made["id"], at="10:30", weekdays=[])
+        self.assertEqual(changed["structuredContent"]["schedule"]["schedule"], {"at": "10:30"})
+        for call in (lambda: client.tool("schedule_update", ticket=ticket, schedule_id="owner", prompt="Other"),
+                     lambda: client.tool("schedule_update", ticket=ticket, schedule_id="owner", enabled=True),
+                     lambda: client.tool("schedule_remove", ticket=ticket, schedule_id="owner")):
+            self.assertEqual(call()["content"][0]["text"], "owner_schedule_can_only_be_paused")
+        paused = client.tool("schedule_update", ticket=ticket, schedule_id="owner", enabled=False)["structuredContent"]
+        self.assertEqual((paused["schedule"]["enabled"], paused["schedule"]["prompt"]), (False, "Owner report"))
+        for number in range(7):
+            client.tool("schedule_add", ticket=ticket, prompt=f"task {number}", at="07:00")
+        self.assertEqual(client.tool("schedule_add", ticket=ticket, prompt="ninth", at="07:00")["content"][0]["text"],
+                         "too_many_schedules")
+        self.assertTrue(client.tool("schedule_remove", ticket=ticket, schedule_id=made["id"])["structuredContent"]["ok"])
+        saved = json.loads(settings.read_bytes())
+        self.assertEqual(saved["moss"]["mcp_token"], "mcp-moss")
+        self.assertEqual(saved["other"], config["other"])
+        self.assertEqual(len(saved["moss"]["schedules"]), 8)
+        client.tool("submit_answer", ticket=ticket, answer="已建好")
+        status, _ = client.room(f"/{room}/messages", {"author": "用户", "text": "外部 Bot 定时任务：建更多定时任务",
+                                                      "submission_id": "moss-bot-schedule-" + "a" * 64})
+        self.assertEqual(status, 201)
+        _, scheduled = client.claim_bot(room)
+        self.assertFalse(client.tool("schedule_list", ticket=scheduled)["structuredContent"]["can_change"])
+        for name, args in (("schedule_add", {"prompt": "more", "at": "06:00"}),
+                           ("schedule_update", {"schedule_id": "owner", "enabled": False}),
+                           ("schedule_remove", {"schedule_id": saved["moss"]["schedules"][1]["id"]})):
+            self.assertEqual(client.tool(name, ticket=scheduled, **args)["content"][0]["text"],
+                             "schedule_change_needs_owner_request")
+        self.assertEqual(json.loads(settings.read_bytes()), saved)
+
     def test_guide_progress_and_observed_version(self):
         from backend import bot_guide
 
@@ -177,10 +226,10 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual(client.rpc("initialize")[1]["result"]["instructions"], bot_guide.initialize_instructions())
         tools = client.rpc("tools/list")[1]["result"]["tools"]
         read = {"guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
-                "message_list", "task_view", "room_reply"}
+                "message_list", "task_view", "room_reply", "schedule_list"}
         for tool in tools:
             self.assertEqual(tool["annotations"], {"readOnlyHint": tool["name"].removeprefix("codiscuss_") in read,
-                                                   "destructiveHint": False})
+                                                   "destructiveHint": tool["name"] == "codiscuss_schedule_remove"})
         settings = self.local[1] / "notify" / "moss-bots.json"
         config = json.loads(settings.read_bytes())
         config["moss"]["custom_prompt"] = "owner preference"

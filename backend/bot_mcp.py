@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from . import bot_guide
+from . import bot_guide, bot_schedules
 from .admin import valid_avatar
 from .free_room import bump_room_revision, lease_expired
 from .runtime import begin_write, require_owner
@@ -40,7 +40,8 @@ IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url", "avatar"
 TICKET_PROPERTY = {"type": "string", "maxLength": 256}
 READ_ONLY_TOOLS = frozenset("codiscuss_" + name for name in (
     "guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
-    "message_list", "task_view", "room_reply"))
+    "message_list", "task_view", "room_reply", "schedule_list"))
+DESTRUCTIVE_TOOLS = frozenset({"codiscuss_schedule_remove"})
 TOOL_ARGUMENTS = {
     "codiscuss_guide": (("ticket",), {"topic": {"type": "string", "enum": list(bot_guide.TOPICS), "default": "default"}},
                         "Read the collaboration rules, HTML guide or cross-room instructions."),
@@ -96,6 +97,7 @@ TOOL_ARGUMENTS.update({
                             "Read the status or answer for your own cross-room receipt."),
 })
 TOOL_ARGUMENTS["codiscuss_read_attachment"][1].update(ROOM_ARGUMENT)
+TOOL_ARGUMENTS.update(bot_schedules.TOOL_ARGUMENTS)
 TOOL_ARGUMENTS["codiscuss_submit_answer"][1].update({
     "also_request_ids": REQUEST_IDS, "awaiting_user": {"type": "boolean"},
 })
@@ -263,7 +265,7 @@ def tools_list():
     """Describe the tools and their argument bounds."""
     return {"tools": [
         {"name": name, "description": description,
-         "annotations": {"readOnlyHint": name in READ_ONLY_TOOLS, "destructiveHint": False}, "inputSchema": {
+         "annotations": {"readOnlyHint": name in READ_ONLY_TOOLS, "destructiveHint": name in DESTRUCTIVE_TOOLS}, "inputSchema": {
             "type": "object", "required": required, "additionalProperties": False,
             "properties": ({"ticket": TICKET_PROPERTY} if "ticket" in required else {}) | properties,
         }} for name, (required, properties, description) in TOOL_ARGUMENTS.items()
@@ -520,7 +522,7 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
     if name == "codiscuss_submit_answer" and accept_probe(home, bot_id, digest, args):
         return tool_result({"ok": True, "probe": True})
     if name in ("codiscuss_guide", "codiscuss_read_attachment", "codiscuss_list_rooms", "codiscuss_room_view",
-                "codiscuss_message_view", "codiscuss_message_list", "codiscuss_task_view"):
+                "codiscuss_message_view", "codiscuss_message_list", "codiscuss_task_view", "codiscuss_schedule_list"):
         connection.execute("BEGIN")
     else:
         begin_write(connection)
@@ -542,6 +544,8 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
         if topic not in bot_guide.TOPICS:
             return tool_error("invalid_topic")
         return tool_result(guide(home, bot_id, topic))
+    if name in bot_schedules.TOOLS:
+        return bot_schedules.dispatch(connection, home, bot_id, name, ticket, args, link)
     if name not in ("codiscuss_read_context", "codiscuss_report_progress", "codiscuss_submit_answer",
                     "codiscuss_upload_attachment", "codiscuss_read_attachment") or (
                         name == "codiscuss_read_attachment" and "room_id" in args):

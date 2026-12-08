@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.35 (2026-12-08 09:05)
+
+- New: A Grok Bot can list, add, edit and delete scheduled tasks for you during a task; for tasks you created yourself it can only pause them.
+- Changed: Editing, pausing or deleting in a Bot window's schedule list no longer overwrites a task the Bot just added.
+
 ## 0.6.34 (2026-12-08 07:57)
 
 - New: When FFmpeg is available on the room computer, newly uploaded videos use the frame at about 0.5 seconds as the cover instead of a blank screen-recording start.

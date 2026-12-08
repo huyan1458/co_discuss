@@ -29,7 +29,7 @@ const experience_waiting = computed(() => {
   return conflict + (data.suggestions || []).filter(item => item.stage !== "intent" && !item.merge_id && !item.decided_at).length;
 });
 function open_experience_page() { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: {} })); }
-const emit = defineEmits(["open-room"]);
+const emit = defineEmits(["open-room", "open-message"]);
 const scope = use_moss_scope(view);
 const settings = computed(() => moss_steward.settings);
 
@@ -97,13 +97,17 @@ function toggle_schedule_weekday(day) {
   if (index >= 0) schedule_draft.weekdays.splice(index, 1);
   else schedule_draft.weekdays.push(day);
 }
-async function persist_schedules(next) {
+// `change` maps the list to its next value. The Bot may add or edit schedules through its MCP tools while this
+// rail shows an older list, so it is applied to a fresh read to avoid dropping those.
+async function persist_schedules(change) {
   const id = bot.value?.bot_id;
   if (!id || schedule_saving.value || bot_reason.value) return false;
   const connection = moss_scope_state.generation;
   schedule_saving.value = true;
   try {
-    await moss_bot_request(bridge, `/${encodeURIComponent(id)}`, { schedules: next }, "PATCH");
+    await load_moss_bots(bridge, { fresh: true });
+    if (moss_scope_state.generation !== connection) return false;
+    await moss_bot_request(bridge, `/${encodeURIComponent(id)}`, { schedules: change(bot_schedules.value) }, "PATCH");
     if (moss_scope_state.generation !== connection) return false;
     await load_moss_bots(bridge, { fresh: true });
     return true;
@@ -125,9 +129,9 @@ async function save_schedule() {
     enabled: Boolean(schedule_draft.enabled),
     schedule: weekdays.length && weekdays.length < 7 ? { at, weekdays } : { at },
   };
-  const current = bot_schedules.value;
-  const next = schedule_draft.id
-    ? current.map((item) => (item.id === schedule_draft.id ? { ...item, ...entry } : item))
+  const editing = schedule_draft.id;
+  const next = (current) => editing
+    ? current.map((item) => (item.id === editing ? { ...item, ...entry } : item))
     : [...current, entry];
   if (await persist_schedules(next)) {
     schedule_open.value = false;
@@ -135,12 +139,10 @@ async function save_schedule() {
   }
 }
 async function toggle_schedule_enabled(item, enabled) {
-  const next = bot_schedules.value.map((row) => (row.id === item.id ? { ...row, enabled: Boolean(enabled) } : row));
-  await persist_schedules(next);
+  await persist_schedules((rows) => rows.map((row) => (row.id === item.id ? { ...row, enabled: Boolean(enabled) } : row)));
 }
 async function remove_schedule(item) {
-  const next = bot_schedules.value.filter((row) => row.id !== item.id);
-  if (await persist_schedules(next)) bridge.notify("info", t("已删除定时任务"));
+  if (await persist_schedules((rows) => rows.filter((row) => row.id !== item.id))) bridge.notify("info", t("已删除定时任务"));
 }
 function schedule_run_tip(item) {
   if (!item?.last_run_at) return "";
@@ -253,6 +255,10 @@ watch(
 watch(() => [scope.value, is_bot.value, view.value.room?.id, bot.value?.bot_id], () => {
   if (is_bot.value) load_moss_bots(bridge);
 }, { immediate: true });
+// The Bot can change its schedules while answering, so reread them when a new message lands in the window.
+watch(() => is_bot.value && view.value.messages?.at(-1)?.id, (latest, previous) => {
+  if (latest && previous && latest !== previous) load_moss_bots(bridge);
+});
 
 async function load() {
   if (is_bot.value) return;
@@ -519,6 +525,8 @@ const loaded_work = computed(() => {
             <div class="moss-bot-schedule-info">
               <strong class="moss-bot-schedule-title">{{ item.title || item.prompt }}</strong>
               <span class="moss-bot-schedule-when">{{ duty_schedule_label(item.schedule) }}</span>
+              <!-- Created through the Bot's own schedule tools (backend/bot_schedules.py): link back to the asking message. -->
+              <span v-if="item.created_by === 'bot'" class="moss-bot-schedule-source">{{ t("由 {name} 创建", { name: bot_display_name }) }}<template v-if="item.source_message_id"> · <button type="button" class="subtle-link" :title="t('查看创建它的消息')" @click="emit('open-message', item.source_message_id)">#{{ item.source_message_id }}</button></template></span>
             </div>
             <USwitch :model-value="item.enabled !== false" size="xs" :disabled="Boolean(bot_reason) || schedule_saving" :aria-label="t('启用或停用定时任务')" @update:model-value="toggle_schedule_enabled(item, $event)" />
             <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" :disabled="Boolean(bot_reason) || schedule_saving" :aria-label="t('编辑定时任务')" @click="open_schedule_dialog(item)" />
@@ -697,6 +705,8 @@ const loaded_work = computed(() => {
 .moss-bot-schedule-info { flex: 1; display: grid; gap: 1px; min-width: 0; }
 .moss-bot-schedule-title { overflow: hidden; color: var(--ui-text-toned); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-schedule-when { color: var(--ui-text-dimmed); font-size: 11px; font-variant-numeric: tabular-nums; }
+.moss-bot-schedule-source { overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-schedule-source .subtle-link { font-size: inherit; font-variant-numeric: tabular-nums; }
 .moss-bot-schedule-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 /* Schedule editor: mirrors the 每日复盘 panel in ExperiencePage (`review-*`), kept local because that page may not be mounted. */
 .sched-settings { display: grid; gap: 8px; }
