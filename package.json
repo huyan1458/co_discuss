@@ -1,6 +1,6 @@
 {
   "name": "ai_co_discuss",
-  "version": "0.6.29",
+  "version": "0.6.30",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
@@ -116,6 +116,7 @@
     ".agents/skills/workflow-creator/**",
     ".agents/skills/prompt-design/**",
     ".agents/skills/experience-summary/**",
+    ".agents/skills/expert-distill/**",
     ".agents/skills/model-generation/**",
     ".agents/skills/video-generation/**",
     ".agents/skills/juice-design/**",
