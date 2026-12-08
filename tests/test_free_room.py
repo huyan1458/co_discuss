@@ -728,7 +728,8 @@ class SingleMemberTests(FreeRoomTests):
         self.assertEqual(self.request(chat_url, token=self.member)[0], 403)
         steered = say("补充背景", "private-steer")[1]
         report_url = f"{self.path}/chats/{steered['id']}"
-        self.assertFalse(self.request(report_url, {"action": "steered"}, self.owner)[1]["confirmed"])
+        direct = self.request(report_url, {"action": "steered"}, self.owner)[1]
+        self.assertEqual((direct["transport"], direct["confirmed"]), ("steer", False))
         self.assertEqual(self.request(report_url, {"action": "confirmed"}, self.member)[0], 403)
         room_id = self.path.rsplit("/", 1)[-1]
         revision = lambda: self.request(f"/api/revisions?rooms={room_id}")[1]["rooms"][room_id]
@@ -740,6 +741,37 @@ class SingleMemberTests(FreeRoomTests):
         self.assertEqual(revision(), confirmed, "duplicate receipts do not invalidate the room again")
         stopped = say("算了", "c-3")[1]
         self.assertEqual(self.request(f"{self.path}/chats/{stopped['id']}", {"action": "stop"}, self.owner)[1]["status"], "stopped")
+
+    def test_interjection_transport_and_confirmation_are_projected_without_guessing_legacy_channel(self):
+        self.say("开始", to=["Claude"])
+        execution = self.reserve()[1]
+        url = f"{self.path}/executions/{execution['id']}"
+        member_id = self.request(self.path)[1]["free"]["members"][0]["id"]
+        chat_url = f"{self.path}/members/{member_id}/chat"
+        status, body = self.request(url, {"action": "delivery", "steer": True, "resume": True, "stoppable": True, "progress": True}, self.owner)
+        self.assertEqual(status, 200, body)
+        for channel in (None, "steer", "resumed_turn"):
+            with self.subTest(channel=channel):
+                status, body = self.request(chat_url, {"text": "补充", "submission_id": f"chat-{channel}"}, self.owner)
+                self.assertEqual((status, body.get("interjection")), (200, "pending"), body)
+                pending = self.request(self.path + "/inbox", token=self.owner)[1]["executions"][0]["interjections"]
+                report = {"action": "interjection", "interjection_id": pending[0]["id"], "status": "delivered"}
+                if channel:
+                    report["diagnostics"] = {"transport": channel, "confirmed_at": None}
+                self.assertEqual(self.request(url, report, self.owner)[0], 200)
+                chat = self.request(chat_url, token=self.owner)[1]["chats"][-1]
+                receipt = self.request(url, token=self.owner)[1]["diagnostics"].get("interjections", {}).get(str(pending[0]["id"]), {})
+                self.assertEqual(chat["interjection"], "delivered")
+                self.assertEqual((chat.get("transport"), receipt.get("transport")), (channel, channel))
+                self.assertFalse(chat["confirmed"])
+                self.assertIsNone(receipt.get("confirmed_at"))
+                self.assertNotIn("delivery_outcome", chat)
+                if channel == "steer":
+                    self.request(url, {**report, "diagnostics": {"transport": channel, "confirmed_at": 1}}, self.owner)
+                    self.request(url, report, self.owner)
+                    self.assertTrue(self.request(chat_url, token=self.owner)[1]["chats"][-1]["confirmed"])
+                    receipts = self.request(url, token=self.owner)[1]["diagnostics"]["interjections"]
+                    self.assertEqual(receipts[str(pending[0]["id"])]["confirmed_at"], 1)
 
     def test_private_compaction_waits_instead_of_interjecting(self):
         self.say("开始", to=["Claude"])

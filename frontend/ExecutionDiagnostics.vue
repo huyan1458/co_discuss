@@ -58,8 +58,10 @@ watch(() => [props.room, props.execution], ([room, execution], _, on_cleanup) =>
       <dd>
         <ul v-if="diagnostics.interjections">
           <li v-for="(receipt, id) in diagnostics.interjections" :key="id">
-            #{{ id }} · {{ receipt.transport === 'resumed_turn' ? t('续接时送交') : t('执行中送交') }} ·
-            {{ receipt.status === 'failed' ? t('送交失败') : receipt.confirmed_at ? time(receipt.confirmed_at) : t('确认时间未知') }}
+            #{{ id }} · <template v-if="receipt.status === 'failed'">{{ t('送交失败') }}</template><template v-else>
+              {{ receipt.transport === 'resumed_turn' ? t('已随恢复提示重投') : receipt.transport === 'steer' ? t('已发给软件，可能要等当前命令结束') : t('未知') }} ·
+              {{ receipt.confirmed_at ? t('软件已收到（{time}）', { time: time(receipt.confirmed_at) }) : t('确认时间未知') }}
+            </template>
           </li>
         </ul>
         <template v-else>{{ t('未知') }}</template>

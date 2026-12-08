@@ -665,7 +665,7 @@ watch(() => room.value.id, () => { starting.value = false; });
 </script>
 
 <template>
-  <div ref="board" class="progress-board is-docked">
+  <div ref="board" class="progress-board is-docked free-board">
     <header class="pb-header"><strong>{{ discussion ? t('讨论进度') : t('房间') }}</strong><span class="pb-mode"><USkeleton v-if="!read" class="inline-block h-3 w-16 align-middle" />{{ !read ? "" : host ? t('{value1} 主持', { value1: bridge.display_name(host.name) }) : t('无主持人') }}</span></header>
     <GuestPresence variant="rail" />
     <ProgressBoard v-if="discussion" />
@@ -846,23 +846,13 @@ watch(() => room.value.id, () => { starting.value = false; });
 .pb-goal-usage { margin: 4px 0 0 16px; color: var(--ui-text-muted); font-size: 11px; line-height: 17px; }
 .pb-goal-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 16px; }
 .pb-goal-actions > * { min-width: 5.25rem; justify-content: center; }
-.pb-status-line { min-height: 26px; }
-.pb-status-trigger { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0; cursor: pointer; }
-.pb-status-trigger strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pb-status-trigger > :last-child { flex: none; width: 14px; height: 14px; color: var(--ui-text-muted); }
-.pb-status-line > .pb-primary-slot { flex: 0 0 7rem; min-width: 0; height: 26px; justify-content: center; margin-inline-start: auto; white-space: nowrap; }
 .pb-continue-chain { font-size: 12px; }
 .pb-status-popover { display: grid; gap: 10px; width: min(19rem, calc(100vw - 24px)); max-height: 60dvh; overflow: auto; padding: 12px; }
 .pb-popover-note { margin: 0; color: var(--ui-text-toned); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }
 .pb-status-popover .pb-checkin { margin: 0; }
 .pb-status-popover .pb-destroy-room { justify-self: start; }
 .pb-status-popover .pb-rounds.is-warning .pb-bar > i { background: #e5a50a; }
-@media (pointer: coarse) {
-  .pb-status-line, .pb-status-line > .pb-primary-slot { min-height: 36px; }
-}
-/* Speaking-order rows stay compact: name, then the workflow tag and setup on one line, then the status. */
-.pb-member-body { line-height: 18px; }
-.pb-member-status { line-height: 16px; }
+
 .pb-workflow-member { color: var(--ui-text-muted); font-size: 10px; }
 .pb-workflow-member:not(:last-child)::after { content: " · "; }
 /* The member card: floats left of the rail beside the row pointed at, built like the execution timeline's detail card. */

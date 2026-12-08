@@ -4130,14 +4130,28 @@ function export_workflow_files(home, id) {
 export function export_expert(home, { preset, workflow, card, dir }) {
   if (!dir) throw new Error('须用 --dir 指定导出到哪个文件夹');
   const { id, files, skills } = expert_export_files(home, { preset, workflow, card });
-  const target = resolve(dir, skills.length ? id : `${id}.md`);
+  const folder_mode = Object.keys(files).length > 1;
+  const target = resolve(dir, folder_mode ? id : `${id}.md`);
   if (existsSync(target)) throw expert_failure('expert_target_exists', '导出目标已存在：{path}', { path: target });
   for (const [path, text] of Object.entries(files)) {
-    const file = skills.length ? join(target, path) : target;
+    const file = folder_mode ? join(target, path) : target;
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
   }
   return { path: target, skills };
+}
+
+/** All valid knowledge folders below `source/skills/`: `{folder: {relative path: text}}`, with or without SKILL.md. */
+function knowledge_folders(source) {
+  const root = source ? join(source, SKILLS_DIRECTORY) : '';
+  if (!root || !existsSync(root)) return {};
+  const folders = {};
+  for (const [path, content] of Object.entries(read_text_tree(root).files)) {
+    const parts = path.split('/');
+    if (parts.length < 2 || !SKILL_NAME_PATTERN.test(parts[0]) || !parts.every(part => EXPERT_SEGMENT.test(part))) continue;
+    (folders[parts[0]] ||= {})[parts.slice(1).join('/')] = content;
+  }
+  return folders;
 }
 
 /**
@@ -4163,12 +4177,13 @@ export function expert_export_files(home, { preset: preset_name, workflow: workf
   const id = key || platform_of(preset.name);
   const source = preset_name && key ? join(experts_home(home), expert_disk_key(experts_home(home), platform_of(preset_name), key)) : folder;
   const files = { [`${id}.md`]: text };
-  const skills = source ? expert_skills(source) : [];
-  for (const skill of skills) {
-    for (const [path, content] of Object.entries(read_text_tree(join(source, SKILLS_DIRECTORY, skill)).files)) {
-      files[`${SKILLS_DIRECTORY}/${skill}/${path}`] = content;
+  const folders = knowledge_folders(source);
+  for (const [folder_name, content] of Object.entries(folders)) {
+    for (const [path, file_text] of Object.entries(content)) {
+      files[`${SKILLS_DIRECTORY}/${folder_name}/${path}`] = file_text;
     }
   }
+  const skills = source ? expert_skills(source) : [];
   return { id, files, skills };
 }
 
@@ -4290,27 +4305,27 @@ export function read_expert_source(path) {
 
 /**
  * Import an expert (`expert-import`) as a preset of this computer, from files `{relative path: text}` (the page reads a
- * zip or folder into these; the command line a .md or folder). The one top-level .md is the definition; skills/<skill>/
- * files with a SKILL.md become its knowledge; anything else is ignored and listed. Nothing is replaced silently: a preset
- * of that name needs `overwrite_preset`, and existing knowledge is kept unless `replace_knowledge`, which first moves
- * the old one into backups/.
+ * zip or folder into these; the command line a .md or folder). The one top-level .md is the definition; valid text files
+ * under skills/<folder>/ become its knowledge (those with SKILL.md are listed as skills); anything else is ignored and
+ * listed. Nothing is replaced silently: a preset of that name needs `overwrite_preset`, and existing knowledge is kept
+ * unless `replace_knowledge`, which first moves the old one into backups/.
  */
 export function import_expert(home, { files = {}, ignored: unread = [], overwrite_preset = false, replace_knowledge = false } = {}) {
-  const { preset, key, skills, ignored } = expert_package(files, unread);
+  const { preset, key, knowledge: folders, skills, ignored } = expert_package(files, unread);
   const current = expert_presets(home);
   const taken = current.presets.some(item => item.name === preset.name);
   if (taken && overwrite_preset !== true) throw expert_failure('expert_preset_exists', '面板上已有预设「{name}」；要用导入的替换它，请明确选择覆盖', { name: preset.name });
   // The preset is saved first: a full list or a bad field stops the import before any knowledge is written.
   change_project_expert(home.service_home || home, home.root, { action: 'save', preset, overwrite: overwrite_preset }, validate_preset);
-  const { knowledge, backup } = install_knowledge(home, key && expert_disk_key(experts_home(home), platform_of(preset.name), key), skills, replace_knowledge === true);
-  return { preset, ...expert_readiness(home, preset), knowledge, skills: Object.keys(skills).sort(),
+  const { knowledge, backup } = install_knowledge(home, key && expert_disk_key(experts_home(home), platform_of(preset.name), key), folders, replace_knowledge === true);
+  return { preset, ...expert_readiness(home, preset), knowledge, skills,
     ...(backup ? { backup } : {}), ignored: [...new Set(ignored)].sort() };
 }
 
 /**
- * Read an expert package `{relative path: text}`: the one top-level .md is the definition, `skills/<skill>/` files of a
- * skill with a SKILL.md its knowledge; anything else is ignored.
- * Returns the preset, its key (the definition's name), `{skill: {path: text}}` and the ignored.
+ * Read an expert package `{relative path: text}`: the one top-level .md is the definition, valid text files under
+ * `skills/<folder>/` its knowledge (folders with a SKILL.md are listed in `skills`); anything else is ignored.
+ * Returns the preset, its key (the definition's name), `knowledge` `{folder: {path: text}}`, `skills` and `ignored`.
  */
 function expert_package(files, unread = []) {
   const ignored = [...unread];
@@ -4324,20 +4339,18 @@ function expert_package(files, unread = []) {
     ...Object.fromEntries(EXPERT_FILE_FIELDS.filter(field => typeof fields[field] === 'string' && fields[field]).map(field => [field, fields[field]])),
     ...(body ? { system_prompt: body } : {}) };
   validate_preset(preset);
-  // Skills: only text files below skills/<skill>/ whose skill has a SKILL.md, and paths that stay inside it.
-  const skills = {};
+  // Knowledge: valid text files below skills/<folder>/; only folders with a SKILL.md count as skills.
+  const knowledge = {};
   for (const [path, text] of Object.entries(files)) {
     if (path === definitions[0]) continue;
     const parts = path.split('/');
     if (parts[0] !== SKILLS_DIRECTORY || parts.length < 3 || !SKILL_NAME_PATTERN.test(parts[1]) || !parts.every(part => EXPERT_SEGMENT.test(part))
       || typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_EXPERT_FILE_BYTES) { ignored.push(path); continue; }
-    (skills[parts[1]] ||= {})[parts.slice(2).join('/')] = text;
+    (knowledge[parts[1]] ||= {})[parts.slice(2).join('/')] = text;
   }
-  for (const [skill, content] of Object.entries(skills)) {
-    if (!Object.hasOwn(content, SKILL_FILE)) { ignored.push(...Object.keys(content).map(path => `${SKILLS_DIRECTORY}/${skill}/${path}`)); delete skills[skill]; }
-  }
-  if (Object.keys(skills).length && !key) throw new Error('带技能的专家须有编号（定义文件的 name）');
-  return { preset, key, skills, ignored };
+  const skills = Object.keys(knowledge).filter(name => Object.hasOwn(knowledge[name], SKILL_FILE)).sort();
+  if (Object.keys(knowledge).length && !key) throw new Error('带技能的专家须有编号（定义文件的 name）');
+  return { preset, key, knowledge, skills, ignored };
 }
 
 /**
@@ -4381,13 +4394,13 @@ function install_knowledge(home, key, skills, replace) {
  * every other card's skills as they are.
  */
 export function import_expert_to_workflow(home, { files = {}, ignored: unread = [], workflow: id, sub } = {}) {
-  const { preset, key, skills, ignored } = expert_package(files, unread);
+  const { preset, key, knowledge: folders, skills, ignored } = expert_package(files, unread);
   if (!key) throw new Error('导入到工作流的专家须有编号（定义文件的 name），它就是卡片 ID');
   const workflow = get_workflow(home, id);
   if (workflow_cards(workflow).some(agent => agent.card.toLowerCase() === key.toLowerCase())) {
     throw expert_failure('expert_card_exists', '工作流「{id}」里已有卡片 {card}；不会替换它，要换请先删掉原卡片', { id, card: key });
   }
-  const knowledge = Object.fromEntries(Object.entries(skills).flatMap(([skill, content]) => Object.entries(content).map(([path, text]) => [`${skill}/${path}`, text])));
+  const knowledge = Object.fromEntries(Object.entries(folders).flatMap(([folder, content]) => Object.entries(content).map(([path, text]) => [`${folder}/${path}`, text])));
   const card = { card: key, ...preset, ...(Object.keys(knowledge).length ? { knowledge } : {}) };
   let { agents, sub_workflows: subs } = workflow;
   if (sub) {
@@ -4396,7 +4409,7 @@ export function import_expert_to_workflow(home, { files = {}, ignored: unread = 
   } else agents = [...agents, card];
   const saved = save_workflow(home, { ...workflow, agents, sub_workflows: subs }, validate_preset, { base_revision: workflow.revision });
   return { workflow: saved.id, ...(sub ? { sub } : {}), card: key, revision: saved.revision,
-    ...expert_readiness(home, preset), skills: Object.keys(skills).sort(), ignored: [...new Set(ignored)].sort() };
+    ...expert_readiness(home, preset), skills, ignored: [...new Set(ignored)].sort() };
 }
 
 /**
@@ -4420,8 +4433,8 @@ function save_card_preset(home, { id, card, overwrite, replace_knowledge } = {},
   change_project_expert(destination.service_home || destination, destination.root, { action: 'save', preset, overwrite }, validate_preset);
   const saved = expert_presets(destination);
   const folder = card_folder(load_workflow_for_cards({ api_home: home, workflow: { id, enabled: true, members: {} } }), card);
-  const skills = Object.fromEntries((folder ? expert_skills(folder) : []).map(skill => [skill, read_text_tree(join(folder, SKILLS_DIRECTORY, skill)).files]));
-  const { knowledge, backup } = install_knowledge(destination, expert_disk_key(experts_home(destination), platform_of(preset.name), card), skills, replace_knowledge === true);
+  const folders = knowledge_folders(folder);
+  const { knowledge, backup } = install_knowledge(destination, expert_disk_key(experts_home(destination), platform_of(preset.name), card), folders, replace_knowledge === true);
   return { ...saved, preset, knowledge, ...(backup ? { backup } : {}) };
 }
 

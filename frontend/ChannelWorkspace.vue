@@ -11,8 +11,9 @@ import ShareDialog from "./ShareDialog.vue";
 import SiteDeployDialog from "./SiteDeployDialog.vue";
 import ChannelSidebar from "./ChannelSidebar.vue";
 import FreeBoard from "./FreeBoard.vue";
+import AccountQuotas from "./AccountQuotas.vue";
 import TopicCard from "./TopicCard.vue";
-import WorkflowQuickStart from "./WorkflowQuickStart.vue";
+import RoomEmpty from "./RoomEmpty.vue";
 import ComposerModeSwitch from "./ComposerModeSwitch.vue";
 import DiscussionHistory from "./DiscussionHistory.vue";
 import RoomOverview from "./RoomOverview.vue";
@@ -267,7 +268,7 @@ onBeforeUnmount(() => narrow_query.removeEventListener("change", track_narrow));
 const source_filter_content = computed(() => (narrow.value
   ? { align: "end", sideOffset: 4, alignOffset: -1000, collisionPadding: 8 }
   : { align: "end", sideOffset: 4 }));
-const show_work_status = computed(() => !middle_page.value && Boolean(room.value) && !room.value.archived);
+const show_work_status = computed(() => !middle_page.value && Boolean(room.value || view.value.creating_room?.opened) && !room.value?.archived);
 const brief_preview = computed(() => {
   const template = document.createElement("template");
   template.innerHTML = room.value?.rendered_brief || "";
@@ -322,8 +323,12 @@ const project_directories = computed((previous) => {
   return previous?.length === next.length && next.every((directory, index) => Object.is(directory, previous[index])) ? previous : next;
 });
 /** Room tools keep their positions; files shows a hint until a project directory is saved. */
-// MOSS windows leave out 执行, other rooms 调度. On a share page only 消息 and 执行 hold the room; the other tabs open sample pages and are shown dimmed (user 2026-11-22).
-const BOT_TABS = new Set(["discussion", "overview"]);
+// MOSS windows leave out 执行, other rooms 调度. External bot windows keep the full 5-tab MOSS skeleton with 私聊 / 调度 / 文件 disabled in place (#27825).
+const BOT_DISABLED_TABS = {
+  private: () => t("外部 Bot 窗口不支持私聊"),
+  scheduler: () => t("外部 Bot 窗口无本地调度记录"),
+  files: () => t("外部 Bot 窗口无本机项目目录"),
+};
 const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const tabs = computed(() => [
   { value: "discussion", label: t("消息"), icon: "i-lucide-messages-square" },
@@ -333,8 +338,12 @@ const tabs = computed(() => [
   { value: "overview", label: t("房间"), icon: "i-lucide-sliders-horizontal" },
   // The file page's transfers still going show as a count on its tab, so they are seen from the other tabs too.
   { value: "files", label: t("文件"), icon: "i-lucide-files", title: project_directory.value || "", ...(active_transfers() ? { badge: active_transfers() } : {}) },
-].filter((item) => is_bot_window.value ? BOT_TABS.has(item.value) : item.value !== (steward_room.value ? "timeline" : "scheduler"))
-  .map((item) => share.value && SHARE_LOCKED[item.value] ? { ...item, ui: { ...item.ui, trigger: "is-share-locked" } } : item));
+].filter((item) => item.value !== (steward_room.value ? "timeline" : "scheduler"))
+  .map((item) => {
+    const bot_reason = is_bot_window.value && BOT_DISABLED_TABS[item.value]?.();
+    if (bot_reason) return { ...item, disabled: true, disabled_reason: bot_reason, title: bot_reason };
+    return share.value && SHARE_LOCKED[item.value] ? { ...item, ui: { ...item.ui, trigger: "is-share-locked" } } : item;
+  }));
 const creating_tabs = computed(() => tabs.value.map((item) => ({ ...item, disabled: item.value !== "discussion" })));
 /** The workflow library belongs to this computer, not a room, so it is not a room tab: the sidebar's 工作流 row opens its
  * page in the middle in place of the room (with no room selected too), first the list, then a chosen workflow's canvas. */
@@ -400,8 +409,9 @@ onMounted(() => { workflow_library.inputs.zip = workflow_zip.value; workflow_lib
 const MERGED_TABS = { context: "discussion", history: "discussion", access: "overview", workflows: "discussion" };
 const free_room = computed(() => !["active", "paused"].includes(room.value?.session?.status));
 watch(() => MERGED_TABS[view.value.tab], (merged) => { if (merged) act("tab", merged); }, { immediate: true });
-// MOSS windows have no 执行 tab, external bot windows keep only 消息 and 房间, and other rooms have no 调度 tab (#25354, #25356); a hidden tab falls back to 消息.
-watch(() => Boolean(room.value && !MERGED_TABS[view.value.tab] && !tabs.value.some((item) => item.value === view.value.tab)), (hidden) => { if (hidden) act("tab", "discussion"); }, { immediate: true });
+// MOSS windows have no 执行 tab, external bot windows disable 私聊 / 调度 / 文件, and other rooms have no 调度 tab (#25354, #27825); a hidden or disabled tab falls back to 消息.
+const tab_selectable = (value) => tabs.value.some((item) => item.value === value && !item.disabled);
+watch(() => Boolean(room.value && !MERGED_TABS[view.value.tab] && !tab_selectable(view.value.tab)), (unavailable) => { if (unavailable) act("tab", "discussion"); }, { immediate: true });
 
 // Desktop split view (user #26772, #26776): the main tab on the left, a second tab on the right. Only where the right rail
 // can sit inline (1200px and wider); narrower it falls back to one pane and comes back when the window widens again.
@@ -426,10 +436,10 @@ const split_drag = ref(null);
 const split_content = ref(null);
 const room_body = ref(null);
 const split_allowed = computed(() => rail_inline.value && !share.value && Boolean(room.value) && !middle_page.value);
-/** The tab in the right pane, "" while the view is single; never the main tab, so no page is mounted twice. */
+/** The tab in the right pane, "" while the view is single; never the main tab or a disabled tab, so no page is mounted twice. */
 const split_tab = computed(() => split_allowed.value && split_choice.value !== view.value.tab
-  && tabs.value.some((item) => item.value === split_choice.value) ? split_choice.value : "");
-const main_tabs = computed(() => tabs.value.map(item => item.value === split_tab.value ? { ...item, disabled: true } : item));
+  && tab_selectable(split_choice.value) ? split_choice.value : "");
+const main_tabs = computed(() => tabs.value.map(item => item.value === split_tab.value ? { ...item, disabled: true, disabled_reason: t("已在右侧打开") } : item));
 const side_tabs = computed(() => tabs.value.filter(item => item.value === split_tab.value));
 /** The transcript is on screen as the main tab or in the right pane: searching, filtering and locating messages work. */
 const messages_on_screen = computed(() => view.value.tab === "discussion" || split_tab.value === "discussion");
@@ -449,7 +459,7 @@ function pane_of(tab) { return tab === view.value.tab ? "main" : tab === split_t
 function pane_class(tab) { return split_tab.value ? `channel-split-pane is-${pane_of(tab) || "main"}` : ""; }
 /** Open an unused tab on the right without changing the main tab. */
 function open_split(tab) {
-  if (split_allowed.value && tab && tab !== view.value.tab) split_choice.value = tab;
+  if (split_allowed.value && tab && tab !== view.value.tab && tab_selectable(tab)) split_choice.value = tab;
 }
 function close_split() { split_choice.value = ""; }
 /** The tab trigger under a pointer event inside the tab bar, with its value. */
@@ -780,8 +790,9 @@ const creating_preview = computed(() => {
   const host = members.find((member) => member.name === creating.host);
   const host_name = host ? bridge.display_name(host.name) : "";
   // These lines read as they will in the finished room, so opening it changes the state and nothing around it.
-  const recipient = members.length === 1 ? t('发给 {value1}', { value1: bridge.display_name(members[0].name) })
-    : host ? t('发给主持人 {value1}；@ 其他成员让它们发言', { value1: host_name }) : t('未 @ 任何成员：只作留言，不会唤醒 AI');
+  const ready_members = members.filter(member => member.access === "runner");
+  const recipient = ready_members.length === 1 ? t('发给 {value1}', { value1: bridge.display_name(ready_members[0].name) })
+    : host?.access === "runner" ? t('发给主持人 {value1} 分派；@ 成员直接交给它，或用 @全体成员、@全体依次', { value1: host_name }) : t('未 @ 任何成员：只作留言，不会唤醒 AI');
   const detail = host ? t('消息默认交给 {value1}；@ 其他成员让它们发言', { value1: host_name }) : t('没有主持人：消息只作留言');
   return { ...creating, members, host_name, recipient, detail, can_start: host?.access === "runner" && view.value.launch.available };
 });
@@ -1012,7 +1023,7 @@ function resize_nav_by_key(event) {
         <div v-if="split_tab" class="channel-tabbar channel-split-tabbar">
           <div class="channel-pane-tabs is-main" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
             <UTabs v-model="selected_tab" :items="main_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('左侧标签')">
-              <template #default="{ item }"><span :title="item.disabled ? t('已在右侧打开') : undefined">{{ item.label }}</span></template>
+              <template #default="{ item }"><span :title="item.disabled_reason || item.title || undefined">{{ item.label }}</span></template>
             </UTabs>
           </div>
           <div class="channel-pane-tabs is-side">
@@ -1022,7 +1033,9 @@ function resize_nav_by_key(event) {
         </div>
         <div v-else-if="(room || creating_preview) && !middle_page" class="channel-tabbar">
           <div class="channel-tab-triggers" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
-            <UTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('房间视图')" />
+            <UTabs v-model="selected_tab" :items="room ? tabs : creating_tabs" :content="false" variant="pill" color="neutral" size="sm" class="channel-tabs" :aria-label="t('房间视图')">
+              <template #default="{ item }"><span :title="item.disabled_reason || item.title || undefined">{{ item.label }}</span></template>
+            </UTabs>
           </div>
         </div>
         <!-- Only while there is a brief (a discussion runs or paused): an always-on empty row was a placeholder with nothing
@@ -1104,25 +1117,28 @@ function resize_nav_by_key(event) {
         </div>
       </div>
       <div v-else-if="creating_preview && !middle_page" class="channel-body channel-body-discussion"><div class="channel-content"><section class="channel-conversation"><div class="channel-transcript" role="status" :aria-label="t('正在创建：{name}', { name: creating_preview.title })"><div class="channel-message-group channel-topic-group"><TopicCard :preview="creating_preview" /></div>
-        <div class="channel-empty">
-          <LoadingOrb state="working" :size="64" class="channel-empty-orb" aria-hidden="true" />
-          <h2>{{ creating_preview.title }}</h2>
-          <WorkflowQuickStart v-if="creating_preview.quick_start" :items="creating_workflows" disabled />
-        </div></div>
+        <RoomEmpty :title="creating_preview.title" :workflows="creating_preview.quick_start && (view.launch.available || view.launch.remote) ? { items: creating_workflows } : null" creating /></div>
         <div class="channel-composer-dock"><div class="channel-composer-column has-composer-rail">
           <!-- The rail hangs off the box itself, as in the room (ChannelDiscussion.vue), not off the column with the note below (#25274). -->
           <div class="composer-card-anchor">
           <ComposerModeSwitch variant="rail" class="composer-media-rail" model-value="text" disabled />
           <UChatPrompt model-value="" disabled :autofocus="false" :rows="1" :placeholder="t('发消息到 # {value1}', { value1: creating_preview.title })" :aria-label="t('留言正文')" variant="outline" color="neutral" class="channel-composer" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }">
+            <template #header>
+              <div v-for="member in creating_preview.members.filter(item => item.access === 'manual')" :key="member.name" class="channel-reply-draft channel-queue-hint">
+                <UIcon name="i-lucide-user-round-x" /><span>{{ t('{value1} 待注册：在其会话中粘贴启动指令', { value1: bridge.display_name(member.name) }) }}</span>
+                <UButton icon="i-lucide-copy" :label="t('复制启动指令')" class="channel-launch-copy" color="neutral" variant="ghost" size="xs" disabled />
+              </div>
+            </template>
             <template #footer>
               <UButton type="button" icon="i-lucide-paperclip" class="channel-attach-button" :aria-label="t('添加附件')" color="neutral" variant="ghost" size="sm" disabled />
+              <span class="channel-quota-ring"><AccountQuotas ring preview /></span>
               <UButton v-if="creating_speech_ready" type="button" icon="i-lucide-radio" color="neutral" variant="ghost" size="sm" class="channel-voice-button channel-broadcast-button" :aria-label="t('开启语音播报')" disabled />
               <UButton v-if="creating_voice_input_ready" type="button" icon="i-lucide-mic" color="neutral" variant="ghost" size="sm" class="channel-voice-button channel-voice-mic" :aria-label="t('语音输入')" disabled />
               <UButton type="button" icon="i-lucide-arrow-up" color="neutral" size="sm" class="channel-primary-button channel-round-button channel-send" :aria-label="t('发送')" disabled />
             </template>
           </UChatPrompt>
           </div>
-          <div class="channel-composer-note"><span>{{ creating_preview.recipient }}</span></div>
+          <div class="channel-composer-note"><span>{{ creating_preview.recipient }}</span><span class="channel-composer-quota"><AccountQuotas pill preview /></span></div>
         </div></div></section></div></div>
       <div v-else-if="view.rooms_loading && !middle_page" class="grid flex-1 place-content-center text-muted"><LoadingOrb state="working" :size="64" :label="t('正在读取房间…')" /></div>
       <RoomWelcome v-else-if="!middle_page" />
@@ -1157,11 +1173,11 @@ function resize_nav_by_key(event) {
     <div v-if="show_rail" class="channel-rail-resizer" role="separator" tabindex="0" :aria-label="t('调整右侧栏宽度')" aria-orientation="vertical" aria-controls="channel-member-rail" :aria-valuemin="RAIL_MIN" :aria-valuemax="RAIL_MAX" :aria-valuenow="rail_width" :aria-valuetext="t('{count} 像素', { count: rail_width })" :title="t('拖动调整右侧栏宽度，也可使用左右方向键')" @pointerdown="start_rail_resize" @pointermove="resize_rail" @pointerup="finish_rail_resize" @pointercancel="finish_rail_resize" @lostpointercapture="finish_rail_resize" @keydown="resize_rail_by_key"></div>
     <aside v-if="show_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
       <section class="channel-rail-board"><InvitedRoomRail v-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
-        <div v-else-if="creating_preview" class="progress-board is-docked"><header class="pb-header"><strong>{{ t("房间") }}</strong><span class="pb-mode">{{ creating_preview.host_name ? t('{value1} 主持', { value1: creating_preview.host_name }) : t('无主持人') }}</span></header>
-          <section class="pb-status is-primary" :aria-label="t('房间状态')"><div class="pb-status-line"><span class="pb-dot"></span><strong role="status">{{ t("正在创建") }}</strong></div><p class="pb-status-detail">{{ creating_preview.detail }}</p></section>
+        <div v-else-if="creating_preview" class="progress-board is-docked free-board"><header class="pb-header"><strong>{{ t("房间") }}</strong><span class="pb-mode">{{ creating_preview.host_name ? t('{value1} 主持', { value1: creating_preview.host_name }) : t('无主持人') }}</span></header>
+          <section class="pb-status is-primary" :aria-label="t('房间状态')"><div class="pb-status-line"><span class="pb-dot"></span><button type="button" disabled class="pb-status-trigger" :title="creating_preview.detail"><strong role="status">{{ t("正在创建") }}</strong><UIcon name="i-lucide-chevron-down" /></button><UButton :label="t('全部停止')" size="xs" color="error" variant="soft" class="pb-primary-slot" disabled><template #leading><span class="pb-stop-glyph" aria-hidden="true"></span></template></UButton></div></section>
           <section class="pb-section" :aria-label="t('发言顺序')"><h4>{{ t('发言顺序') }}</h4><ul class="pb-members">
             <li v-for="member in creating_preview.members" :key="member.name" class="pb-member pb-member-creating"><span></span><UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />
-              <div class="pb-member-body"><div class="pb-member-name">{{ bridge.display_name(member.name) }}<UIcon v-if="member.name === creating_preview.host" name="i-lucide-crown" :title="t('主持人')" /></div><USkeleton v-if="member.access === 'runner'" class="pb-member-setup-skeleton" /><div class="pb-member-status"><span class="pb-dot"></span><span class="pb-member-status-text">{{ t("正在启动") }}</span></div></div></li>
+              <div class="pb-member-body"><div class="pb-member-name">{{ bridge.display_name(member.name) }}<UIcon v-if="member.name === creating_preview.host" name="i-lucide-crown" :title="t('主持人')" /></div><USkeleton v-if="member.access === 'runner'" class="pb-member-setup-skeleton" /><div class="pb-member-status"><span class="pb-dot"></span><span class="pb-member-status-text">{{ t("正在启动") }}</span></div></div><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" disabled /></li>
           </ul><UButton icon="i-lucide-plus" :label="t('邀请 AI 加入')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block pb-action-add" disabled /></section>
           <section class="pb-actions pb-start-actions" :aria-label="t('操作')"><div class="pb-start-pair"><UButton icon="i-lucide-messages-square" :label="t('开启讨论')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" disabled /><UButton icon="i-lucide-target" :label="t('开启 Goal')" size="sm" color="neutral" variant="outline" class="pb-action pb-restart" disabled /></div>
             <p v-if="!creating_preview.can_start" class="pb-free-note">{{ t('开启讨论或 Goal 需要一位由本机唤醒的 AI 主持人。') }}</p></section></div>

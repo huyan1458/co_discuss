@@ -8143,12 +8143,22 @@ test('a paused free execution stops its turn, waits, and resumes the same execut
   assert.equal(state.executions[0].status, 'dispatched', 'the stopped turn does not end the execution');
   assert.equal(tasks.length, 1, 'it waits for the owner words');
   state.executions[0].interjections = [{ id: 5, text: '改用第三人称' }];
+  const report_interjection = runner.report_interjection.bind(runner);
+  const transports = [];
+  runner.report_interjection = async (execution_id, id, report) => {
+    transports.push(report.transport);
+    if (transports.length === 1) throw new Error('lost resume delivery report');
+    return report_interjection(execution_id, id, report);
+  };
   await runner.tick();
   assert.equal(tasks.length, 2);
   assert.equal(tasks[1].session, 'session-1', 'the same session goes on');
   assert.match(tasks[1].task.prompt, /执行 #1[\s\S]*改用第三人称/);
+  assert.match(tasks[1].task.prompt, /在调用任何新工具之前，先输出一两句纯文字[^。]*直接回应插话并交代当前进展/);
   assert.equal(read_wakeup_text(config.directory, 'free-1'), tasks[1].task.prompt);
   assert.equal(state.executions[0].paused_at, 0);
+  await runner.deliver_interjections(state.executions);
+  assert.deepEqual(transports, ['resumed_turn', 'resumed_turn']);
   assert.ok(state.calls.includes('POST /executions/1 interjection'));
   // The stopped turn reporting late cannot fail the resumed one.
   tasks[0].task.on_failure('late');

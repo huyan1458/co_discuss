@@ -8,7 +8,7 @@ import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { begin_moss_change, copy_bot_routine_prompt, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { begin_moss_change, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
 import { calendar_day, format_clock_time, format_date } from "./timezone.js";
 import { member_usage } from "./quota.js";
 import { locale, t } from "./i18n.js";
@@ -216,7 +216,7 @@ async function delete_bot() {
 }
 const bot_menu = computed(() => [[
   { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => { bot_editing.value = true; } },
-  { label: t("复制最新 Routine 口令"), icon: "i-lucide-clipboard-copy", disabled: Boolean(bot_reason.value) || !bot_entry.value?.routine_prompt, description: bot_reason.value || (!bot_entry.value?.routine_prompt ? t("连接本机服务后可复制最新口令") : undefined), onSelect: () => copy_bot_routine_prompt(bridge, bot_entry.value) },
+  { label: t("测试连接"), icon: "i-lucide-plug-zap", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id || bot_testing.value, description: bot_reason.value || undefined, onSelect: run_bot_test },
   { label: t("打开 {platform}", { platform: bot_platform.value }), icon: "i-lucide-external-link", disabled: !bot.value?.external_url, onSelect: open_bot_app },
 ], [
   { label: t("删除外部 Bot"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id, description: bot_reason.value || undefined, onSelect: () => { bot_delete_open.value = true; } },
@@ -466,6 +466,7 @@ const loaded_work = computed(() => {
     <section v-if="is_bot" class="pb-section" :aria-label="t('外部 Bot')">
       <h4 class="moss-heading">{{ t("外部 Bot") }}</h4>
       <!-- The same three lines as the software row, so a bot window's rail lines up with MOSS's other windows. -->
+      <UContextMenu :items="bot_menu" :ui="{ content: 'channel-menu pb-member-menu' }">
       <div class="pb-member moss-member">
         <UAvatar :src="bot?.avatar || bot_entry?.avatar || undefined" :icon="bot?.avatar || bot_entry?.avatar ? undefined : 'i-lucide-bot'" size="xs" class="channel-avatar" />
         <div class="pb-member-body">
@@ -473,10 +474,11 @@ const loaded_work = computed(() => {
           <div v-if="bot_subtitle" class="moss-setup"><span>{{ bot_subtitle }}</span></div>
           <div class="pb-member-status" :class="`is-${bot_wait ? 'warning' : status.tone}`"><span class="pb-dot"></span><span class="pb-member-status-text" role="status">{{ bot_wait ? (bot_wait.approval ? t("等待批准") : t("处理较久")) : status.label }}</span></div>
         </div>
-        <UDropdownMenu :items="bot_menu" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
+        <UDropdownMenu :items="bot_menu" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }">
           <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('{value1} 的更多操作', { value1: moss_bot_name(view.room) })" />
         </UDropdownMenu>
       </div>
+      </UContextMenu>
       <!-- Connectivity status from passive traffic or the last explicit probe, plus one-click test using saved credentials. -->
       <div class="moss-bot-conn">
         <div class="moss-bot-conn-head">

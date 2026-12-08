@@ -668,6 +668,20 @@ test('a panel expert exports and imports its own knowledge; saving a folder card
   assert.deepEqual(result.ignored, ['notes.txt', 'skills/Bad_Name/SKILL.md', 'skills/cold/../../escape.md', 'skills/cold/references/picture.png']);
   assert.equal(existsSync(join(third, 'escape.md')) || existsSync(join(third, 'experts', 'escape.md')), false);
   assert.throws(() => import_expert(third, { files: { 'a.md': '---\nplatform: Claude\n---\n', 'b.md': '---\nplatform: Codex\n---\n' } }), error => error.code === 'expert_definition');
+  // Non-skill reference folders under skills/ survive import/export round-trips without being listed as skills.
+  const ref_home = home_fixture(t), ref_back = home_fixture(t);
+  const ref_files = { 'luke.md': readFileSync(join(from_preset.path, 'luke.md'), 'utf8'), 'skills/sources/sources.md': 'https://x.com/poteto\n' };
+  const ref_imported = import_expert(ref_home, { files: ref_files });
+  assert.deepEqual(ref_imported.skills, []);
+  assert.deepEqual(ref_imported.ignored, []);
+  assert.equal(readFileSync(join(ref_home, 'experts', 'luke', 'skills', 'sources', 'sources.md'), 'utf8'), 'https://x.com/poteto\n');
+  const ref_exported = export_expert(ref_home, { preset: 'Claude-luke', dir: join(ref_home, 'out') });
+  assert.deepEqual(ref_exported.skills, []);
+  assert.equal(readFileSync(join(ref_exported.path, 'skills', 'sources', 'sources.md'), 'utf8'), 'https://x.com/poteto\n');
+  const ref_roundtrip = import_expert(ref_back, read_expert_source(ref_exported.path));
+  assert.deepEqual(ref_roundtrip.skills, []);
+  assert.deepEqual(ref_roundtrip.ignored, []);
+  assert.equal(readFileSync(join(ref_back, 'experts', 'luke', 'skills', 'sources', 'sources.md'), 'utf8'), 'https://x.com/poteto\n');
 });
 
 test('the page exports an expert as the command line does, zips it so the page reads it back, and imports it with the same conflicts', async t => {

@@ -1264,5 +1264,10 @@
   "外部 Bot 不能向其他窗口派活": "External bots cannot delegate to other windows.",
   "只有主理人在处理房主当前任务时才能委托外部 Bot": "Only the Steward handling the owner’s current task can delegate to an external bot.",
   "无权执行此后台服务操作": "You do not have permission to perform this background service operation.",
-  "需要管理员登录": "Administrator sign-in is required."
+  "需要管理员登录": "Administrator sign-in is required.",
+  "外部 Bot 只能使用专窗": "External bots can only use their dedicated window.",
+  "MOSS 设置无效": "Invalid MOSS settings.",
+  "MOSS 的跨房传话已关闭": "Cross-room relay is turned off for MOSS.",
+  "外部 Bot 只能向可见的协作房间主持人传话": "External bots can only message the host of a visible collaboration room.",
+  "目标房间已存档或没有在场的主持人": "The target room is archived or has no active host."
 }

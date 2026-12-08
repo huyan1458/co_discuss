@@ -1148,8 +1148,8 @@ function api_sub_workflows(field, workflow) {
  */
 export function resume_prompt(execution_id, texts) {
   return `你正在做的这次房间任务（执行 #${execution_id}，仍在进行，没有结束）被暂停，插入了下面的话（每条开头注明是用户还是主持人说的）。`
-    + `先读插话原文并回应：是提问、质疑或要你停下时，先用一两句文字直接回应（会显示在房间的执行卡片上），再决定是否调整原任务；`
-    + `是补充要求时，按补充调整后接着完成原任务。已经做完的部分不必重做；完成后照常用 codiscuss 提交这次执行的回答，回答里也回应插话。\n\n${texts.join('\n\n')}`;
+    + `续跑后，在调用任何新工具之前，先输出一两句纯文字（会显示在房间的执行卡片上），直接回应插话并交代当前进展。`
+    + `然后按插话决定是否继续或调整原任务。已经做完的部分不必重做；完成后照常用 codiscuss 提交这次执行的回答，回答里也回应插话。\n\n${texts.join('\n\n')}`;
 }
 
 /**
@@ -3155,9 +3155,9 @@ export class FreeRoomRunner {
     const row = this.row(member.name);
     if (row?.execution_id !== id || row.status !== 'running') return;
     for (const interjection of interjections) {
-      this.interjecting.set(interjection.id, { status: 'delivered' });
-      await api(this.config, `/executions/${id}`, { action: 'interjection', interjection_id: interjection.id, status: 'delivered',
-        diagnostics: { transport: 'resumed_turn', confirmed_at: null } })
+      const report = { status: 'delivered', transport: 'resumed_turn', execution_id: id };
+      this.interjecting.set(interjection.id, report);
+      await this.report_interjection(id, interjection.id, report)
         .catch(error => this.log(`插话 #${interjection.id} 的结果未能上报：${error.message}`));
     }
   }
@@ -4050,10 +4050,10 @@ export class FreeRoomRunner {
     } catch (error) { this.log(`插话 #${id} 的结果未能上报：${error.message}`); }
   }
   /** Report transport status and the optional matching software receipt as independent facts. */
-  report_interjection(execution_id, interjection_id, { status, reason, confirmed_at = null, transport_uncertain }) {
+  report_interjection(execution_id, interjection_id, { status, reason, confirmed_at = null, transport_uncertain, transport = 'steer' }) {
     return api(this.config, `/executions/${execution_id}`, { action: 'interjection', interjection_id, status, reason,
       ...(transport_uncertain ? { transport_uncertain: true } : {}),
-      diagnostics: { transport: 'steer', confirmed_at } });
+      diagnostics: { transport, confirmed_at } });
   }
   /**
    * The owner's private chat lines (backend/private_chat.py), each run as a turn of its member's own session once the

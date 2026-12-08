@@ -54,6 +54,8 @@ def public_chat(connection, row):
         if interjection:
             receipt = stored_diagnostics(connection, row["execution_id"]).get("interjections", {}).get(str(interjection["interjection_id"]), {})
             chat["confirmed"] = bool(receipt.get("confirmed_at"))
+            if receipt.get("transport"):
+                chat["transport"] = receipt["transport"]
             ended = interjection["status"] == "pending" and interjection["execution_status"] not in ACTIVE
             chat["interjection"] = "failed" if ended else interjection["status"]
             if ended:
@@ -66,6 +68,8 @@ def public_chat(connection, row):
                     f"interjection_reason:{interjection['interjection_id']}")
                 if reason_text:
                     chat["texts"]["reason"] = reason_text
+        elif row["execution_id"] is None:
+            chat["transport"] = "steer"  # A separate private turn becomes interjected only via the steered action.
     return chat
 
 

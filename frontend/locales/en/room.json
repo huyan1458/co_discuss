@@ -759,6 +759,8 @@
   "私聊": "Private chat",
   "房间任务 #{value1}": "Room task #{value1}",
   "待送达": "Awaiting delivery",
+  "已随恢复提示重投": "Resent with the resume prompt",
+  "已发给软件，可能要等当前命令结束": "Sent to software and may wait for the current command to finish",
   "已送达": "Delivered",
   "未送达": "Not delivered",
   "输出已截断": "Output truncated",

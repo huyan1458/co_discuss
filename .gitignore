@@ -31,6 +31,7 @@ MEMORY.local.md
 !.agents/skills/workflow-creator/
 !.agents/skills/prompt-design/
 !.agents/skills/experience-summary/
+!.agents/skills/expert-distill/
 !.agents/skills/model-generation/
 !.agents/skills/video-generation/
 !.agents/skills/juice-design/

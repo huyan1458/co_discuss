@@ -91,5 +91,11 @@
   "MCP 地址": "MCP URL",
   "复制 MCP 地址": "Copy MCP URL",
   "最新 Routine 口令": "Latest Routine prompt",
-  "外部 Bot 升级工具能力后，把最新口令发给它即可更新 Webhook 任务。": "After upgrading external bot tools, send this latest prompt to the bot to update its webhook routine."
+  "外部 Bot 升级工具能力后，把最新口令发给它即可更新 Webhook 任务。": "After upgrading external bot tools, send this latest prompt to the bot to update its webhook routine.",
+  "外部 Bot 窗口不支持私聊": "Private chat is not available in an external bot window",
+  "外部 Bot 窗口无本地调度记录": "External bot windows have no local scheduler logs",
+  "外部 Bot 窗口无本机项目目录": "External bot windows have no local project directory",
+  "{platform} 端任务指令": "{platform} routine instructions",
+  "复制指令": "Copy instructions",
+  "仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。": "Use only when CoDiscuss upgrades external bot capabilities or when reconfiguring: after copying, open Routines in the {platform} right sidebar → click the routine → click \"Ask for changes\" → paste after the colon in the input box and send to update."
 }

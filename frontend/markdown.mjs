@@ -67,7 +67,7 @@ markdown.core.ruler.push("private_file_labels", (state) => {
 });
 
 // Platform skills the "/" menu inserts as `$id` (keep in step with PLATFORM_SKILL_COMMANDS in ChannelDiscussion.vue).
-const PLATFORM_SKILLS = ["workflow-creator"];
+const PLATFORM_SKILLS = ["workflow-creator", "expert-distill"];
 const SKILL_PATTERN = new RegExp(`(^|[\\s(（，,。；;：:、])(\\$(?:${PLATFORM_SKILLS.join("|")}))(?![\\w-])`, "gu");
 const SKILL_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>';
 

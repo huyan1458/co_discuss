@@ -83,7 +83,7 @@ import QuestionCard from "./QuestionCard.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
 import { active_workflow } from "./workflow-state.js";
 import { workflow_problem } from "./workflow-library.js";
-import WorkflowQuickStart from "./WorkflowQuickStart.vue";
+import RoomEmpty from "./RoomEmpty.vue";
 import { open_private_chat } from "./private-chat.js";
 import { ENTER_SENDS } from "./enter-sends.js";
 import { speech_switches, take_speech_switches, use_read_aloud } from "./read-aloud.js";
@@ -1904,8 +1904,8 @@ const SEQUENTIAL_MENTION = "全体依次";
 const SEQUENTIAL_ALIASES = [SEQUENTIAL_MENTION, "all-seq"];
 // Outside Chinese the menu shows and inserts the English aliases, which the server reads the same way.
 const GROUP_MENTIONS = {
-  [ALL_MENTION]: { label: t("全体成员"), handle: locale.startsWith("zh") ? ALL_MENTION : "all", search: "all 同时", icon: "i-lucide-users" },
-  [SEQUENTIAL_MENTION]: { label: t("全体依次"), handle: locale.startsWith("zh") ? SEQUENTIAL_MENTION : "all-seq", search: "all-seq 顺序 依次", icon: "i-lucide-list-ordered" },
+  [ALL_MENTION]: { label: t("全体成员"), handle: locale.startsWith("zh") ? ALL_MENTION : "all", search: "all 同时", icon: "i-lucide-users", tone: "is-all" },
+  [SEQUENTIAL_MENTION]: { label: t("全体依次"), handle: locale.startsWith("zh") ? SEQUENTIAL_MENTION : "all-seq", search: "all-seq 顺序 依次", icon: "i-lucide-list-ordered", tone: "is-seq" },
 };
 /** The order the server asks members in: the room's default speaking order. */
 const in_turn = (members) => {
@@ -2090,6 +2090,8 @@ const PLATFORM_SKILL_COMMANDS = [
     description: t('请主持人按 workflow-creator 技能写工作流'), prompt: "$workflow-creator " },
   { id: "experience-summary", label: t('总结经验'), search: "experience summary 总结 经验 复盘",
     description: t('请主持人把这个房间的做法总结成经验或工作流，后面可写方向'), prompt: "$experience-summary " },
+  { id: "expert-distill", label: t('取经'), search: "expert distill 取经 蒸馏 专家 顾问",
+    description: t('请主持人按 expert-distill 技能，从网上分享蒸馏专家或顾问'), prompt: "$expert-distill " },
 ];
 const can_call_skill = computed(() => free.value && !room.value?.archived && free_members.value.some((member) => member.role === "host"));
 /**
@@ -6137,7 +6139,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <div v-if="view.messages_loading && !transcript_messages.length" class="channel-message-group channel-loading-skeleton grid gap-6 py-6" role="status" :aria-label="t('正在读取消息')"><div v-for="row in 3" :key="row" class="grid gap-3"><USkeleton class="h-5 w-28" /><USkeleton class="h-4 w-full" /><USkeleton class="h-4 w-2/3" /></div></div>
       <div v-else-if="view.messages_failure && !transcript_messages.length" class="channel-empty" role="status"><p>{{ view.messages_failure }}</p><UButton :label="t('重新读取消息')" icon="i-lucide-refresh-cw" color="neutral" variant="soft" @click="act('refresh')" /></div>
       <div v-else-if="is_moss && !view_query && !view_source_filter && !view.messages_loading && !transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length" class="channel-empty is-moss"><img class="moss-avatar" :class="`is-${moss_picture.state}`" :src="moss_picture.src" :title="moss_picture.title" alt="" /><template v-if="is_private_window"><h2>{{ t("这是你给 MOSS 的私信") }}</h2><p>{{ t("你在各聊天渠道里发给 MOSS 的私信都汇到这里，它和主理人的对话、记忆互不相通；之前渠道里的私信记录留在主理人里。安装、部署和配置请到主理人。") }}</p></template><template v-else><h2>{{ t("我是 MOSS，有什么可以帮你？") }}</h2><p>{{ t("问我各房间现在怎么样、有什么等你处理；平台的安装、部署和配置也可以交给我。") }}</p></template></div>
-      <div v-else-if="!transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length && !visible_media_jobs.length" class="channel-empty"><UIcon :name="view_query || view_source_filter ? 'i-lucide-search' : 'i-lucide-hash'" /><h2>{{ view_query || view_source_filter ? t('没有找到消息') : room.title }}</h2><p v-if="view_query || view_source_filter">{{ t('试试其他关键词，或清除筛选。') }}</p><p v-else-if="bridge.empty_discussion_message(room)">{{ bridge.empty_discussion_message(room) }}</p><WorkflowQuickStart v-if="quick_start && !view_query && !view_source_filter" :items="quick_start.items" :loading="quick_start.loading" /></div>
+      <RoomEmpty v-else-if="!transcript_messages.length && !free_working.length && !view.sending_preview && !view.failed_sends.length && !visible_media_jobs.length" :searching="Boolean(view_query || view_source_filter)"
+        :title="view_query || view_source_filter ? t('没有找到消息') : room.title" :detail="view_query || view_source_filter ? t('试试其他关键词，或清除筛选。') : bridge.empty_discussion_message(room)"
+        :workflows="view_query || view_source_filter ? null : quick_start" />
       <div ref="transcript_end" aria-hidden="true" style="overflow-anchor: none" />
     </div>
     <!-- Back from the background: the opening load covers the old cards until the room is read again (state.resuming). -->
@@ -6205,7 +6209,23 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                 <UIcon v-if="option.entry.kind === 'directory' && !option.self" name="i-lucide-chevron-right" class="channel-mention-file-icon channel-mention-drill" />
               </template>
               <template v-else>
-                <UAvatar v-if="GROUP_MENTIONS[option.name]" :icon="GROUP_MENTIONS[option.name].icon" :alt="option.name" size="xs" class="channel-avatar" />
+                <span v-if="GROUP_MENTIONS[option.name]" class="channel-mention-group-icon" :class="GROUP_MENTIONS[option.name].tone" aria-hidden="true">
+                  <svg v-if="option.name === ALL_MENTION" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="16.2" cy="8.2" r="2.6" opacity="0.6" />
+                    <path d="M15.4 12.6c2.8 0 5.1 1.7 5.6 4.1.1.5-.3.9-.8.9h-3.6c-.2-1.8-1-3.4-2.3-4.5.3-.3.7-.5 1.1-.5z" opacity="0.6" />
+                    <circle cx="9.8" cy="8.2" r="3.2" />
+                    <path d="M3.2 17.6c.5-2.9 3.1-5 6.6-5s6.1 2.1 6.6 5c.1.5-.3 1-.8 1H4c-.5 0-.9-.5-.8-1z" />
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="6.1" y="6.8" width="1.4" height="10.4" rx="0.7" opacity="0.38" />
+                    <circle cx="6.8" cy="6.8" r="2.1" />
+                    <rect x="11.2" y="5.5" width="8.6" height="2.6" rx="1.3" />
+                    <circle cx="6.8" cy="12" r="2.1" opacity="0.82" />
+                    <rect x="11.2" y="10.7" width="7.2" height="2.6" rx="1.3" opacity="0.82" />
+                    <circle cx="6.8" cy="17.2" r="2.1" opacity="0.58" />
+                    <rect x="11.2" y="15.9" width="5.8" height="2.6" rx="1.3" opacity="0.58" />
+                  </svg>
+                </span>
                 <UAvatar v-else :src="bridge.identities[option.name]?.icon" :text="bridge.identities[option.name]?.initials" :alt="bridge.display_name(option.name)" size="xs" :class="['channel-avatar', bridge.identities[option.name]?.style]" />
                 <span>{{ GROUP_MENTIONS[option.name] ? GROUP_MENTIONS[option.name].label : bridge.display_name(option.name) }}</span><small>@{{ mention_handle(option.name) }}</small>
               </template>

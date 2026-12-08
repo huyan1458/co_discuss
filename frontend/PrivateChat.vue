@@ -489,8 +489,12 @@ function toggle(key) {
 function chat_note(chat) {
   if (chat.kind === "compact" && chat.status === "answered") return t('上下文已压缩');
   if (chat.status === "interjected") {
-    if (chat.execution_id == null) return chat.confirmed ? t('软件已收到') : t('已向当前私聊发送插话，软件接收情况未确认');
-    const state = { pending: t('待送达'), delivered: chat.confirmed ? t('软件已收到') : t('已发出，软件接收情况未确认'), failed: t('未送达') }[chat.interjection] || t('已发出');
+    const delivered = chat.confirmed ? t('软件已收到')
+      : chat.transport === 'resumed_turn' ? t('已随恢复提示重投')
+      : chat.transport === 'steer' ? t('已发给软件，可能要等当前命令结束')
+      : chat.execution_id == null ? t('已向当前私聊发送插话，软件接收情况未确认') : t('已发出，软件接收情况未确认');
+    if (chat.execution_id == null) return delivered;
+    const state = { pending: t('待送达'), delivered, failed: t('未送达') }[chat.interjection] || t('已发出');
     return t('作为插话进入房间任务 #{value1}：{value2}{value3}', { value1: chat.execution_id, value2: state, value3: chat.reason ? `，${chat.reason}` : "" });
   }
   if (chat.status === "sending") return t('发送中…');

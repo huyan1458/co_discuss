@@ -10,7 +10,7 @@
  */
 import { computed, inject, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
-import { load_moss_bots, moss_bot_request, moss_bot_test_error, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
+import { copy_bot_routine_prompt, load_moss_bots, moss_bot_request, moss_bot_test_error, moss_bots, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
 import AvatarCropModal from "./AvatarCropModal.vue";
 import { t } from "./i18n.js";
 
@@ -90,7 +90,12 @@ async function prepare() {
   } finally { if (moss_scope_state.generation === connection) preparing.value = false; }
 }
 
-watch(() => [open.value, scope.value], ([value]) => { if (value) { reset(); prepare(); } }, { immediate: true });
+watch(() => [open.value, scope.value], ([value]) => {
+  if (!value) return;
+  reset();
+  if (editing.value) load_moss_bots(bridge);
+  else prepare();
+}, { immediate: true });
 watch(adapter, (value, previous) => { if (open.value && previous && value !== previous) { prepared.value = null; prepare(); } });
 
 async function copy(text, label) {
@@ -117,6 +122,7 @@ const can_submit = computed(() => {
   return Boolean(has_both_webhook.value && prepared.value);
 });
 const bot_id = computed(() => props.bot?.bot_id || prepared.value?.bot_id || "");
+const live_bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot_id.value) || props.bot);
 
 /** Test the bot's saved Webhook credentials in place without saving or closing the dialog. */
 async function test_saved_connection() {
@@ -258,6 +264,16 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
             <li :data-state="test.mcp"><UIcon :name="LIGHTS[test.mcp]" /><span>{{ test.mcp === "checking" ? t("等待 Bot 回传（最长 45 秒）…") : t("收到 Bot 回传") }}</span></li>
           </ul>
           <p v-if="test.detail" class="moss-bot-note is-warn">{{ test.detail }}</p>
+          <div v-if="editing" class="moss-bot-routine">
+            <div class="moss-bot-routine-head">
+              <strong>{{ t("{platform} 端任务指令", { platform }) }}</strong>
+              <UButton icon="i-lucide-clipboard-copy" size="xs" color="neutral" variant="soft" :label="t('复制指令')"
+                :disabled="busy || !live_bot_entry?.routine_prompt"
+                :title="!live_bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined"
+                @click="copy_bot_routine_prompt(bridge, live_bot_entry)" />
+            </div>
+            <p class="moss-bot-note">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。", { platform }) }}</p>
+          </div>
         </template>
         <div v-if="adapters.length" class="moss-bot-actions">
           <UButton v-if="step < STEPS" icon="i-lucide-arrow-right" trailing :label="t('下一步')" :disabled="!prepared" :loading="preparing && !prepared" @click="step += 1" />
@@ -310,5 +326,8 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
 .moss-bot-identity-body { flex: 1; display: grid; gap: 6px; min-width: 0; }
 .moss-bot-avatar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .moss-bot-file { display: none; }
+.moss-bot-routine { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
+.moss-bot-routine-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.moss-bot-routine-head > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; }
 .moss-bot-actions { display: flex; align-items: center; gap: 8px; }
 </style>

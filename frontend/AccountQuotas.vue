@@ -16,7 +16,7 @@ import { cell_detail, cell_text, ordered_lines, pinned_lines, quota_lines, quota
 // `ring` (phones, #16430, #16432): a button in the message box's tool row, two coloured rings (outer 7d, inner 5h) for
 // each pinned line in the owner's order, as the desktop line shows them (#17091; a balance has no ring), and a dot when
 // an account not shown runs low; the same table opens on a tap.
-const props = defineProps({ pill: Boolean, ring: Boolean, account: { type: String, default: "" } });
+const props = defineProps({ pill: Boolean, ring: Boolean, preview: Boolean, account: { type: String, default: "" } });
 const { open: quota_open, content: popover_content, remember_trigger } = use_detail_popover({ align: "end" });
 // Fill the phone viewport while keeping the shared vertical clearance above the composer.
 const quota_content = computed(() => {
@@ -164,8 +164,8 @@ function move_by_key(line, step, event) {
 </script>
 
 <template>
-  <UPopover v-if="(pill || ring) && (lines.length || can_refresh)" v-model:open="quota_open" :content="quota_content">
-    <button v-if="ring" type="button" class="account-quota-ring" :aria-label="ring_label" :title="ring_label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
+  <UPopover v-if="(pill || ring) && (lines.length || can_refresh || preview)" v-model:open="quota_open" :content="quota_content">
+    <button v-if="ring" type="button" :disabled="preview" class="account-quota-ring" :aria-label="ring_label" :title="ring_label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
       <UIcon v-if="!ringed.length" name="i-lucide-gauge" aria-hidden="true" />
       <svg v-for="line in ringed" :key="line.key" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
         <template v-for="(window, place) in { outer: line.seven, inner: line.five }" :key="place">
@@ -176,7 +176,7 @@ function move_by_key(line, step, event) {
       </svg>
       <i v-if="others_low" class="context-meter-dot" :class="`is-${others_low}`" aria-hidden="true" />
     </button>
-    <button v-else type="button" class="account-quota-pill" :aria-label="label" :title="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
+    <button v-else type="button" :disabled="preview" class="account-quota-pill" :aria-label="label" :title="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
       <UIcon name="i-lucide-gauge" aria-hidden="true" />
       <!-- Both windows, fixed (user #15954); their labels once at the end (#15913, #18041). -->
       <span v-for="line in pinned" :key="line.key" class="account-quota-item">
@@ -211,21 +211,27 @@ function move_by_key(line, step, event) {
                       @pointerdown.prevent="start_drag(line, $event)" @keydown.up.prevent="move_by_key(line, -1, $event)" @keydown.down.prevent="move_by_key(line, 1, $event)"><UIcon name="i-lucide-grip-vertical" /></button>
                   </td>
                   <th scope="row">
-                    <span>{{ line_name(line) }}</span>
-                    <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+                    <div class="account-quota-values">
+                      <span>{{ line_name(line) }}</span>
+                      <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+                    </div>
                   </th>
                   <td v-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
                   <template v-else>
                     <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
-                      <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
-                      <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
+                      <div class="account-quota-values">
+                        <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
+                        <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
+                      </div>
                       <span v-if="Number.isFinite(window?.used)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
                     </td>
                   </template>
                   <td v-if="detail_column" class="account-quota-plan-cell">
                     <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
-                      <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
-                      <small>{{ window.group }}</small>
+                      <div class="account-quota-values">
+                        <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
+                        <small>{{ window.group }}</small>
+                      </div>
                       <span class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
                     </div>
                     <UDropdownMenu v-if="can_set_plan && line.plan_options.length" :items="plan_menu(line)" :modal="false" :content="{ side: 'top', align: 'end' }">
@@ -245,21 +251,27 @@ function move_by_key(line, step, event) {
     <tbody>
       <tr v-for="line in lines" :key="line.key">
         <th scope="row">
-          <span>{{ line_name(line) }}</span>
-          <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+          <div class="account-quota-values">
+            <span>{{ line_name(line) }}</span>
+            <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+          </div>
         </th>
         <td v-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
         <template v-else>
           <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
-            <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
-            <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
+            <div class="account-quota-values">
+              <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
+              <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
+            </div>
             <span v-if="Number.isFinite(window?.used)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
           </td>
         </template>
         <td v-if="child_column" class="account-quota-plan-cell">
           <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
-            <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
-            <small>{{ window.group }}</small>
+            <div class="account-quota-values">
+              <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
+              <small>{{ window.group }}</small>
+            </div>
             <span class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
           </div>
         </td>
@@ -338,7 +350,8 @@ function move_by_key(line, step, event) {
 /* A model's own weekly limit (Claude's Fable) reads as one short line, `84% Fable`, as `79% 周三06:00` does; its reset is in the hint (#23016). */
 /* Laid out as the other cells are: the cell's own padding, and the bar along the cell's foot (#23023). */
 .account-quota-table .account-quota-plan-cell:has(.account-quota-child) { padding-block: 3px 5px; }
-.account-quota-child { display: block; }
+.account-quota-values { display: flex; align-items: baseline; justify-content: space-between; }
+.account-quota-values > small { text-align: right; }
 .account-quota-child .account-quota-bar { right: 0; }
 .account-quota-table .account-quota-handle { width: 1%; padding-right: 3px; }
 .account-quota-handle button { display: inline-grid; place-items: center; width: 16px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ui-text-dimmed); cursor: grab; touch-action: none; }

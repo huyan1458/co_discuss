@@ -207,6 +207,8 @@
   "工作流": "Workflows",
   "新建 / 修改工作流": "Create / edit workflow",
   "请主持人按 workflow-creator 技能写工作流": "Ask the host to write a workflow using the workflow-creator skill",
+  "取经": "Distill expert",
+  "请主持人按 expert-distill 技能，从网上分享蒸馏专家或顾问": "Ask the host to distill an expert or advisor from online shares using the expert-distill skill",
   "暂停 Goal": "Pause Goal",
   "房间空闲时不再唤醒主持人": "Stop waking the host when the room is idle",
   "继续 Goal": "Continue Goal",

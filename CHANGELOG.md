@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.30 (2026-12-07 23:25)
+
+- New: Added "Distill expert" to the room menu so the host can turn online shares into reusable experts or advisors.
+- Changed: Private-chat interjections now distinguish "Sent to software and may wait for the current command to finish" and "Resent with the resume prompt".
+- Changed: External bot windows explain disabled tabs and provide copyable routine instructions with update steps in settings.
+- Changed: Improved column alignment in the account quotas table and refreshed the empty-room view.
+
 ## 0.6.29 (2026-12-07 21:40)
 
 - New: External bots can read chat history in collaboration rooms on the same site and send messages to the room host; replies appear on the original receipt.
