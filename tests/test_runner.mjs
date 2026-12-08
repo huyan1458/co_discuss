@@ -111,7 +111,7 @@ import { expert_presets, host_control, launch_settings, participant_profile, res
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
 import { codebuddy_rule_path } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
-import { adapter_profile, inherited_access, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
+import { adapter_profile, inherited_access, lockdown_support, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
 
 test('a user wake-up carries the unread messages before it, shortened', async t => {
   const messages = [
@@ -2921,15 +2921,15 @@ async function grok_test_turn(t, make_process, binding = {}) {
   const access_path = join(cwd, 'access.json');
   writeFileSync(access_path, '{}');
   const profile = { adapter: 'grok_cli', project_access: 'full', executable: process.execPath, cwd };
-  const notes = [], activity = [], sessions = [];
+  const notes = [], activity = [], sessions = [], denials = [];
   const { promise, resolve: settle } = Promise.withResolvers();
   let child;
   const task = { id: 'free-1', directory: cwd, access_path, prompt: '中文 - arbitrary task',
     on_note: note => notes.push(note), on_activity: (...phase) => activity.push(phase),
-    on_binding: id => sessions.push(id), on_output() {}, on_process: process => { child = process; },
+    on_binding: id => sessions.push(id), on_denials: list => denials.push(...list), on_output() {}, on_process: process => { child = process; },
     on_failure: (error, details) => settle({ error, ...details }), on_exit: () => settle({ success: true }) };
   const result = await deliver_task(profile, binding, task, make_process);
-  return { result, outcome: promise, child, notes, activity, sessions, task, profile };
+  return { result, outcome: promise, child, notes, activity, sessions, denials, task, profile };
 }
 
 test('Grok native stream binds the requested ID and assembles the final response', async t => {
@@ -3047,20 +3047,106 @@ test('DSH classifies recorded missing-key, HTTP 401 and 429 failures without tre
   }
 });
 
-test('DSH setup and capabilities expose only the tested room connection and full access', async t => {
+test('DSH exposes the tested project tiers and excludes automatic lockdown', async t => {
   const profile = adapter_profile('deepseek_harness');
-  assert.deepEqual(profile.access_levels, ['full']);
+  assert.deepEqual(profile.access_levels, ['read', 'write', 'full']);
   assert.equal(profile.platform, 'DSH');
   assert.equal(setup_clients().find(client => client.key === 'dsh').adapter, 'deepseek_harness');
   assert.deepEqual(profile.capabilities.delivery, { stoppable: true, progress: true });
   assert.equal(profile.capabilities.rewind, 'kept');
   assert.equal(capabilities_of('deepseek_harness').confines_reads, false);
+  assert.equal(capabilities_of('deepseek_harness').limits_directories, true);
+  assert.equal(lockdown_support('deepseek_harness').supported, false);
   assert.equal(adapter_of('deepseek_harness').session, undefined);
   assert.equal(profile.models, true);
   assert.deepEqual(profile.efforts, ['off', 'low', 'high', 'max']);
   assert.equal(typeof adapter_of('deepseek_harness').models?.list, 'function');
-  for (const project_access of [undefined, 'read', 'write', 'auto']) {
-    await assert.rejects(dsh_test_turn(t, [], { profile_patch: { project_access } }), /全放开/);
+  for (const project_access of [undefined, 'own', 'auto']) {
+    await assert.rejects(dsh_test_turn(t, [], { profile_patch: { project_access } }), /支持的项目权限/);
+  }
+});
+
+test('DSH restricted delivery requires the local guard and carries only the granted directory roots', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { executable } = dsh_version_fixture(root, '0.2.2-rc.3');
+  const project = join(root, 'project'), draft = join(root, 'draft');
+  const knowledge = join(root, 'workflow', 'knowledge'), writable = join(root, 'extra-write'), readonly = join(root, 'extra-read');
+  const task = { id: 'guard-test', access_path: join(root, 'access.json'), prompt: 'fixture', draft_directory: draft,
+    knowledge_directory: knowledge, skill_directories: [dirname(knowledge)], extra_commands: ['test-room'],
+    extra_directories: [{ path: writable, access: 'write' }, { path: readonly, access: 'read' }] };
+  for (const [project_access, mode] of [['read', 'read-only'], ['write', 'workspace-write']]) {
+    const { args, input } = adapter_of('deepseek_harness').invocation({ project_access, cwd: project, executable }, {}, task);
+    assert.equal(input, 'fixture');
+    assert.equal(args[args.indexOf('--permission-mode') + 1], mode);
+    assert.equal(args[args.indexOf('--approval-policy') + 1], 'never');
+    const patch = JSON.parse(readFileSync(args.find(value => value.endsWith('-lockdown.yaml')), 'utf8'));
+    for (const id of ['tool-pwsh', 'tool-bash']) assert.ok(patch.some(row => row.id === id && row.disabled === true));
+    const guard = patch.flatMap(row => row.insert || []).find(row => row.id === 'codiscuss-lockdown');
+    assert.ok(existsSync(guard.name));
+    assert.deepEqual(guard.config.writable, [draft, knowledge, writable, ...(project_access === 'write' ? [project] : [])]);
+    assert.ok(guard.config.protected_dirs.includes(readonly));
+    assert.ok(guard.config.protected_dirs.includes(join(project, '.agents', 'skills')));
+    assert.ok(guard.config.protected_dirs.includes(join(project, '.dsh', 'skills')));
+    assert.ok(guard.config.protected_dirs.includes(dirname(task.access_path)));
+    assert.deepEqual(guard.config.extra_commands, ['test-room']);
+    assert.deepEqual(patch.find(row => row.id === 'headless-runner').inject, ['headlessStartup', 'codiscussLockdown']);
+  }
+});
+
+function dsh_version_fixture(root, version) {
+  const windows = process.platform === 'win32';
+  const pkg = windows ? join(root, 'node_modules', '@deepseek-ai', 'dsh') : root;
+  const entry = join(pkg, 'lib', 'bin.js');
+  const manifest = join(pkg, 'package.json');
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, '');
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version }));
+  const executable = windows ? join(root, 'dsh.cmd') : entry;
+  if (windows) writeFileSync(executable, '@echo off');
+  return { executable, manifest };
+}
+
+test('DSH version eligibility follows the installation and refuses old restricted rooms before spawn', async t => {
+  const { restricted_access } = await import('../runner/adapters/index.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'dsh-version-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { executable, manifest } = dsh_version_fixture(root, '0.2.2-rc.3');
+  const profile = { adapter: 'deepseek_harness', executable, cwd: root, project_access: 'read' };
+  assert.deepEqual(restricted_access(profile), { supported: true, version: '0.2.2-rc.3', verified_version: '0.2.2-rc.3' });
+  assert.equal(restricted_access({ ...profile, adapter: 'grok_cli' }), null);
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.3' }));
+  const status = restricted_access(profile);
+  assert.equal(status.supported, false);
+  assert.deepEqual(status.reason_text.params, { version: '0.2.3', verified: '0.2.2-rc.3' });
+  const task = { id: 'old-room', access_path: join(root, 'access.json'), prompt: 'must not start' };
+  for (const project_access of ['read', 'write']) {
+    await assert.rejects(deliver_task({ ...profile, project_access }, {}, task, () => assert.fail('must refuse before spawn')),
+      error => /0\.2\.3.*0\.2\.2-rc\.3.*(手动切到全放开档或更新共议|Manually select Full access or update CoDiscuss)/.test(error.message));
+  }
+  assert.ok(adapter_of(profile.adapter).invocation({ ...profile, project_access: 'full' }, {}, task).args.includes('danger-full-access'));
+  rmSync(manifest);
+  assert.equal(restricted_access(profile).version, '');
+  assert.equal(restricted_access(profile).supported, false);
+});
+
+test('DSH resolves each mutation against the current grant, including stale full-access requests', async () => {
+  const { install_file_policy } = await import('../runner/adapters/deepseek_harness_lockdown.mjs');
+  const project = resolve('project'), draft = resolve('draft'), workflow = resolve('workflow');
+  const skill = join(project, '.dsh', 'skills'), knowledge = join(workflow, 'knowledge');
+  const outside = resolve('outside', 'file.txt'), link = join(project, 'link', 'file.txt');
+  const fs = { resolve: async path => ({ displayPath: path, targetKey: path === link ? outside : path }) };
+  const config = { writable: [draft, knowledge], skill_dirs: [workflow], protected_dirs: [skill], knowledge };
+  const requested_mode = { mode: 'danger-full-access' };
+  const check = async path => fs.checkedTarget(await fs.resolve(path), requested_mode);
+  await install_file_policy(fs, config);
+  assert.equal((await check(join(draft, 'answer.md'))).targetKey, join(draft, 'answer.md'));
+  assert.equal((await check(join(knowledge, 'note.md'))).targetKey, join(knowledge, 'note.md'));
+  await assert.rejects(check(join(project, 'file.txt')), /超出本次授予的目录/);
+  await install_file_policy(fs, { ...config, writable: [...config.writable, project, workflow] });
+  assert.equal((await check(join(project, 'file.txt'))).targetKey, join(project, 'file.txt'));
+  for (const denied of [link, outside, join(skill, 'SKILL.md'), join(workflow, 'SKILL.md')]) {
+    await assert.rejects(check(denied), /超出本次授予的目录/);
   }
 });
 
@@ -3209,11 +3295,19 @@ test('Grok does not capture a reply after a rejected tool even when the CLI exit
   const turn = await grok_test_turn(t, (file, args, options) => {
     const id = args[args.indexOf('--session-id') + 1];
     return fake_cli([{ type: 'text', data: 'I will do that.' },
-      { type: 'tool_call', toolCallId: 'probe', toolName: 'run_terminal_command' },
+      { type: 'tool_call', toolCallId: 'failed', toolName: 'Shell', rawInput: { command: 'missing-command' } },
+      { type: 'tool_call_update', toolCallId: 'failed', status: 'failed', rawOutput: { exitCode: 1 } },
+      { type: 'tool_call', toolCallId: 'probe', toolName: 'Shell', rawInput: { command: 'echo probe' } },
       { type: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } },
+      { type: 'tool_call_update', toolCallId: 'probe', status: 'failed', rawOutput: { rejected: true } },
+      { type: 'tool_call', toolCallId: 'write', toolName: 'write', rawInput: { file_path: 'sentinel.txt' } },
+      { type: 'tool_call_update', toolCallId: 'write', status: 'failed', rawOutput: null, content: [
+        { type: 'content', content: { type: 'text', text: 'Write permission denied: sentinel.txt: Denied by permission policy: deny rule on edit' } },
+      ] },
       { type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0 }).spawn_process(file, args, options);
   });
   assert.match((await turn.outcome).error, /cancelled/);
+  assert.deepEqual(turn.denials, [{ tool: 'Shell', detail: 'echo probe' }, { tool: 'write', detail: 'sentinel.txt' }]);
   assert.deepEqual(turn.notes, []);
 });
 
@@ -3229,11 +3323,44 @@ test('Grok treats the terminal upstream 500 event as a failed turn without redel
   assert.equal(cli.calls.length, 1);
 });
 
-test('Grok refuses lower permissions and ignores the signed-out model placeholder', async t => {
+test('Grok maps four room tiers without becoming eligible for automatic lockdown', () => {
+  const paths = Object.fromEntries(['project', 'draft', 'knowledge', 'member', 'skill', 'attachment', 'writable', 'readonly']
+    .map(name => [name, resolve(name)]));
+  const task = { draft_directory: paths.draft, knowledge_directory: paths.knowledge, member_directory: paths.member,
+    skill_directories: [paths.skill], attachment_directories: [paths.attachment], prompt: 'test', grok_session: randomUUID(),
+    extra_commands: ['config-probe'], extra_directories: [{ path: paths.readonly, access: 'read' }, { path: paths.writable, access: 'write' }] };
+  const adapter = adapter_of('grok_cli');
+  const args_for = project_access => adapter.invocation({ project_access, cwd: paths.project }, {}, task).args;
+  const values = (args, flag) => args.flatMap((value, index) => value === flag ? [args[index + 1]] : []);
+  const rule = directory => 'Edit(' + directory.replaceAll('\\', '/') + '/**)';
+  assert.deepEqual(adapter_profile('grok_cli').access_levels, ['read', 'write', 'auto', 'full']);
+  assert.equal(lockdown_support('grok_cli').supported, false);
+  assert.equal(capabilities_of('grok_cli').confines_reads, false);
+  assert.ok(!capabilities_of('grok_cli').enforces_read_only);
+  for (const tier of ['read', 'write']) {
+    const args = args_for(tier);
+    assert.deepEqual(values(args, '--permission-mode'), ['dontAsk']);
+    assert.ok(!args.includes('--always-approve'));
+    const allowed = values(args, '--allow');
+    const denied = values(args, '--deny');
+    for (const key of ['draft', 'knowledge', 'writable']) assert.ok(allowed.includes(rule(paths[key])));
+    for (const key of ['member', 'skill', 'attachment', 'readonly']) assert.ok(denied.includes(rule(paths[key])));
+    assert.ok(denied.includes(rule(join(paths.project, '.grok', 'skills'))));
+    assert.equal(allowed.includes(rule(paths.project)), tier === 'write');
+    assert.equal(denied.includes(rule(paths.project)), tier === 'read');
+    assert.ok(allowed.includes('Bash(codiscuss.cmd room *)'));
+    assert.ok(allowed.includes('Bash(codiscuss config-probe)'));
+    assert.ok(!allowed.includes('Bash(codiscuss *)'));
+  }
+  assert.deepEqual(args_for('auto').slice(2, 4), ['--permission-mode', 'auto']);
+  assert.deepEqual(args_for('full').slice(2, 5), ['--sandbox', 'disabled', '--always-approve']);
+});
+
+test('Grok refuses unmanaged permissions and ignores the signed-out model placeholder', async t => {
   const cli = fake_cli([GROK_AUTH_EVENT], { exit_code: 1 });
   const turn = await grok_test_turn(t, cli.spawn_process);
   await turn.outcome;
-  for (const project_access of ['read', 'write', 'auto']) {
+  for (const project_access of ['own', undefined]) {
     await assert.rejects(deliver_task({ ...turn.profile, project_access }, {}, turn.task,
       () => assert.fail('unsupported permission must not start a process')), error => error.delivery_status === 'not_sent');
   }
@@ -3345,14 +3472,19 @@ test('Grok delivery stops both parent and tool process on Windows', { skip: proc
 
 test('Grok context compaction requires native completion on the requested session', async () => {
   const id = randomUUID();
-  const profile = { executable: process.execPath, project_access: 'full' };
   for (const completed of [true, false]) {
+    const profile = { executable: process.execPath, project_access: completed ? 'read' : 'full' };
     const messages = [...(completed ? [{ type: 'auto_compact_completed' }] : []),
       { type: 'end', sessionId: id, stopReason: 'end_turn' }];
     const script = `let input=''; process.stdin.on('data', part => input+=part);
       process.stdin.on('end',()=>{if(input==='/compact') console.log(${JSON.stringify(messages.map(event => JSON.stringify(event)).join('\n'))})});`;
     const result = await adapter_of('grok_cli').session.compact(id, { profile,
-      spawn_process: (_file, _args, options) => spawn(process.execPath, ['-e', script], options) });
+      spawn_process: (_file, args, options) => {
+        if (completed) assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk');
+        else assert.equal(args[args.indexOf('--sandbox') + 1], 'disabled');
+        assert.ok(!args.includes('--always-approve'));
+        return spawn(process.execPath, ['-e', script], options);
+      } });
     assert.deepEqual(result, { status: completed ? 'completed' : 'failed' });
   }
 });

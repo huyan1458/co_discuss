@@ -328,6 +328,45 @@ async function request(site, path, body, headers = {}) {
   });
 }
 
+test('DSH version eligibility reaches computer settings and existing room profiles without changing saved access', async t => {
+  const f = await fixture(t);
+  const local = { 'X-CoDiscuss-Local': '1' };
+  const location = join(f.directory, 'fixture-dsh');
+  const pkg = process.platform === 'win32' ? join(location, 'node_modules', '@deepseek-ai', 'dsh') : location;
+  const entry = join(pkg, 'lib', 'bin.js'), manifest = join(pkg, 'package.json');
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, '');
+  const executable = process.platform === 'win32' ? join(location, 'dsh.cmd') : entry;
+  if (process.platform === 'win32') writeFileSync(executable, '@echo off');
+  const dsh = { adapter: 'deepseek_harness', executable };
+  const install = version => writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version }));
+  install('0.2.2-rc.3');
+  save_launch_settings(f.home, { participants: { ...f.input.participants, DSH: dsh } });
+  const launched = await launch_discussion(f.home, {
+    ...f.input, participants: { ...f.input.participants, DSH: { ...dsh, project_access: 'read' } },
+    room: { ...f.input.room, mode: 'free', members: ['Codex', 'DSH'] },
+  }, f.options);
+  const config = load_config(launched.config_path);
+  const room = { site: f.site, room_id: config.room, token: config.token, quick: true };
+  const settings = async () => {
+    const response = await request(f.site, '/api/local/settings', undefined, local);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.restricted_access.find(item => item.executable === executable)?.access;
+  };
+  const models = async () => (await room_models(f.home, room, { read_defaults: async () => ({}), read_session: () => ({}) })).participants;
+  assert.equal((await settings()).supported, true);
+  assert.equal((await models()).DSH.restricted_access.supported, true);
+  install('0.2.3');
+  const updated = await models();
+  assert.equal(updated.DSH.project_access, 'read');
+  assert.equal(updated.DSH.restricted_access.supported, false);
+  assert.equal(updated.DSH.restricted_access.version, '0.2.3');
+  assert.equal((await settings()).supported, false);
+  assert.equal(updated.Codex.restricted_access, undefined);
+  await assert.rejects(room_member_access(f.home, { ...room, name: 'DSH', project_access: 'write' }), /0\.2\.3.*0\.2\.2-rc\.3/);
+  assert.equal((await room_member_access(f.home, { ...room, name: 'DSH', project_access: 'full' })).project_access, 'full');
+});
+
 test('wakeup text uses execution details but only the room owner can read it', async t => {
   const f = await fixture(t);
   const config = load_config((await launch_discussion(f.home, f.input, f.options)).config_path);

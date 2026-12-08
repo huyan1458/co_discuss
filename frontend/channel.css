@@ -132,12 +132,12 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-avatar { border-radius: 50% !important; border: 0; overflow: hidden; font-size: 11px; font-weight: 600; flex-shrink: 0; background: #fff; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
 /* Full-bleed avatars (uploaded photos and the solid-fill default user.svg) render like the left MOSS rail: no white plate,
    no inset ring and no double circular clip, so dark-theme anti-aliased edges never bleed white. */
-.channel-avatar:has(> img:is(:not([src^="/icons/"]), [src$="/icons/user.svg"])) { overflow: visible; background: transparent; box-shadow: none; }
+.channel-avatar:has(> img:is(:not([src^="/icons/"]), [src$="/icons/user.svg"], [src$="/icons/typesafe.png"])) { overflow: visible; background: transparent; box-shadow: none; }
 .channel-avatar img { object-fit: contain; padding: 18%; border-radius: 0; }
 .channel-avatar.external > img { width: 100%; height: 100%; }
 /* Custom uploaded photos and the full-bleed default user mark fill the circular frame edge-to-edge with a single circular clip. */
 
-.channel-avatar > img:is(:not([src^="/icons/"]), [src$="/icons/user.svg"]) { display: block; width: 100%; height: 100%; padding: 0; object-fit: cover; border-radius: 50%; filter: none; }
+.channel-avatar > img:is(:not([src^="/icons/"]), [src$="/icons/user.svg"], [src$="/icons/typesafe.png"]) { display: block; width: 100%; height: 100%; padding: 0; object-fit: cover; border-radius: 50%; filter: none; }
 .channel-sidebar-footer { display: flex; align-items: center; gap: 9px; min-height: 68px; padding: 12px; background: #1b1c21; }
 .channel-sidebar-footer > .channel-avatar { width: 34px; height: 34px; }
 .channel-sidebar-footer > button { margin-left: auto; }
@@ -2327,10 +2327,10 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 /* Segmented choice shared by the expert card and the room overview (one control, one look). */
 .expert-card-modes { display: flex; gap: 3px; padding: 3px; border-radius: 5px; background: var(--ui-bg-muted); }
 .expert-card-modes button { flex: 1; min-height: 22px; border-radius: 4px; color: var(--ui-text-muted); font-size: 11px; }
-.expert-card-modes button:disabled { cursor: not-allowed; opacity: 0.4; }
+.expert-card-modes button:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; opacity: 0.4; }
 .expert-card-modes button[aria-checked="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); box-shadow: var(--channel-shadow-control); }
-.speed-tier-switch { width: max-content; max-width: 100%; }
-.speed-tier-switch button { flex: 1 0 auto; padding: 0 7px; white-space: nowrap; }
+.speed-tier-switch { width: max-content; max-width: 100%; min-width: 0; }
+.speed-tier-switch button { flex: 1 1 auto; min-width: 0; padding: 0 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Merged tool pages stack their sections; a rule separates one from the next. */
 .merged-section + .merged-section { margin-top: 36px; padding-top: 30px; border-top: 1px solid var(--ui-border-muted); }

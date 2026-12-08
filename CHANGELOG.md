@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.31 (2026-12-08 01:16)
+
+- New: Grok Build CLI now supports four project access levels ("Read-only", "Writable", "Auto", "Full access"), and DSH supports three ("Read-only", "Writable", "Full access").
+- Changed: The back of member cards stays square and scrolls smoothly with a bottom fade and an overlay scrollbar.
+- Changed: Preview assets and office skills moved to a companion dependency package, cutting the main package nearly in half with offline use unchanged.
+
 ## 0.6.30 (2026-12-07 23:25)
 
 - New: Added "Distill expert" to the room menu so the host can turn online shares into reusable experts or advisors.

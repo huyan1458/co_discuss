@@ -8,6 +8,7 @@ import { t } from './i18n.js';
 /** Show one participant instance and its actual software configuration boundary. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { motion, useSpring } from "motion-v";
+import CardBackScroll from "./CardBackScroll.vue";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import ApiSettings from "./ApiSettings.vue";
@@ -179,6 +180,7 @@ const effort_label = computed(() => profile.value.effort ? EFFORT_LABELS[profile
 const sets_access = computed(() => Boolean(preset.value) || automatic.value && bridge.launch_can_set_access(props.name, view.value.launch));
 const local_connection = computed(() => !preset.value && automatic.value && profile.value.adapter !== "api");
 const full_only = computed(() => bridge.full_only_hint(profile.value.adapter));
+const restricted_hint = computed(() => bridge.restricted_access_hint(profile.value));
 const access = computed(() => full_only.value ? "full" : bridge.supported_access(profile.value.adapter, profile.value.project_access || view.value.launch.workspace?.project_access || "read"));
 // Who starts the member and whether it can host: the two things the delivery choice changes and a user must see before inviting.
 const launch_fact = computed(() => props.mode === "manual" ? t('你来启动 · 自主发言')
@@ -626,9 +628,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         <span v-else-if="$slots['settings-actions']" class="expert-card-tools"><slot name="settings-actions" /></span>
       </div>
       <div v-if="can_flip" class="expert-card-face expert-card-back" :inert="!visible_back" :aria-hidden="!visible_back">
-        <!-- nowheel / nopan / nodrag: inside the workflow canvas the wheel and a finger scroll these settings instead of zooming, panning or dragging the card (Vue Flow skips such elements); no effect elsewhere. -->
-        <div class="expert-card-back-body nowheel nopan nodrag">
-        <div class="expert-card-heading"><strong>{{ member_label }}<span v-if="member_label !== name">{{ name }}</span><span>{{ t('设置') }}</span></strong>
+        <CardBackScroll>
+        <div class="expert-card-heading"><strong><span class="expert-card-heading-name" :title="member_label">{{ member_label }}</span><span v-if="member_label !== name" class="expert-card-heading-id" :title="name">{{ name }}</span><span class="expert-card-heading-caption">{{ t('设置') }}</span></strong>
           <span v-if="!settingsOnly" class="expert-card-heading-tools">
           <button v-if="!joining" type="button" class="expert-card-back-tool" :class="{ 'is-set': description }" :aria-label="t('编辑 {value1} 的名称与描述', { value1: name })" :title="describe_title" @click="describing = true"><UIcon name="i-lucide-user-pen" /></button>
           <button v-if="(preset || profile.adapter) && !joining" type="button" class="expert-card-back-tool" :class="{ 'is-set': prompt_text, 'is-own': prompt_own && prompt_text }" :title="prompt_title" :aria-label="t('编辑 {value1} 的专属提示词', { value1: name })" @click="open_prompt"><UIcon name="i-lucide-scroll-text" /></button>
@@ -668,8 +669,9 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         <div v-if="sets_access && !joining" class="expert-card-field">
           <span>{{ t('项目') }}</span>
           <div class="expert-card-modes expert-card-project-modes" role="radiogroup" :aria-label="t('{value1} 的项目文件权限', { value1: name })">
-            <button v-for="option in access_options(profile.adapter, full_only)" :key="option.value" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
-              :disabled="access_locked || option.disabled" :aria-checked="access === option.value" @click="write_setting('project_access', option.value)">{{ t(option.label) }}</button>
+            <button v-for="option in access_options(profile.adapter, full_only, restricted_hint)" :key="option.value" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
+              :disabled="access_locked || option.disabled && !option.explain_on_click" :aria-disabled="option.disabled || access_locked"
+              :aria-checked="access === option.value" @click="option.explain_on_click ? bridge.notify('info', option.hint) : write_setting('project_access', option.value)">{{ t(option.label) }}</button>
           </div>
         </div>
         <ApiSettings v-if="api_mode" :name="name" effort />
@@ -677,7 +679,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
           <ModelEffortPicker :name="name" :profile="profile" :portable="Boolean(preset)" @model="write_model" @effort="write_setting('effort', $event)" @service-tier="write_setting('service_tier', $event)" @reset="reset_model" />
         </template>
         <p v-else class="expert-card-note"><UIcon name="i-lucide-monitor" />{{ configuration_note }}</p>
-        </div>
+        </CardBackScroll>
         <span class="expert-card-flip-actions">
           <template v-if="view.launch.available && !workflow && !preset && !joining">
             <button type="button" class="expert-card-flip is-cancel" :disabled="saving_preset" :aria-label="t('{value1}预设「{value2}」', { value1: own_preset ? t('更新') : t('存为'), value2: own_preset ? bridge.preset_origin(name) || name : name })" :title="t('存下描述、提示词、项目权限、模型与强度，之后在“预设”行一键加入')" @click="save_preset">{{ saving_preset ? t('保存中…') : own_preset ? t('更新预设') : t('存为预设') }}</button>
@@ -733,7 +735,6 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card.is-turning .expert-card-back { transform: rotateY(180deg); }
 /* At rest the card lies flat: both rotations cancel out, and dropping them keeps text out of a 3D layer. */
 .expert-card:not(.is-turning) .expert-card-turn { transform: none !important; }
-.expert-card-back-body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: 2px; overflow-y: auto; scrollbar-width: thin; }
 .expert-card:hover .expert-card-face { border-color: var(--ui-border-accented); }
 .expert-card-open { display: flex; flex: 1; flex-direction: column; gap: 10px; width: 100%; min-width: 0; padding: 12px 12px 48px; text-align: left; border-radius: inherit; outline: none; }
 .expert-card-open.is-static { cursor: default; padding-bottom: 12px; }
@@ -791,9 +792,16 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card-tools > .is-set { color: var(--ui-text-muted); }
 .expert-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
 .expert-card-heading strong { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; }
-.expert-card-heading strong > span { font-size: 10px; font-weight: 400; line-height: 14px; color: var(--ui-text-muted); }
+.expert-card-heading-name, .expert-card-heading-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.expert-card-heading-name:has(+ .expert-card-heading-id) { flex-shrink: 0; max-width: 55%; }
+.expert-card-heading-id, .expert-card-heading-caption { font-size: 10px; font-weight: 400; line-height: 14px; color: var(--ui-text-muted); }
+.expert-card-heading-caption { flex: none; }
 .expert-card :deep(.expert-card-field) { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
+.expert-card-back:lang(en) :deep(.expert-card-field) { grid-template-columns: 3.5em minmax(0, 1fr); }
 .expert-card :deep(.expert-card-modes button) { line-height: 16px; }
+@container (min-width: 248px) {
+  .expert-card-project-modes > button { white-space: nowrap; }
+}
 .expert-card :deep(.expert-card-catalog) { display: flex; align-items: center; gap: 8px; margin: -6px 0 0 34px; color: var(--ui-text-dimmed); font-size: 10px; line-height: 16px; overflow-wrap: anywhere; }
 .expert-card :deep(.expert-card-catalog > span) { flex: 1; }
 .expert-card :deep(.expert-card-catalog > button) { flex-shrink: 0; color: var(--channel-accent); }
@@ -825,10 +833,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 /* The icon centers on the note's first line (11px × 1.7) and stays there when the text wraps. */
 .expert-card :deep(.expert-card-note > .iconify) { flex-shrink: 0; width: 13px; height: 13px; margin-top: 3px; }
 /* A member with a nickname also shows its ID, which AI messages, @ and records use. */
-/* Narrow card (two per row on a phone): the name moves under the avatar so the corner tools leave it the full
-   width, the card grows by that line, and 恢复默认 joins the settings flow instead of sitting under the actions. */
+/* If the available viewport itself is narrow, keep the compact name layout without changing the square. */
 @container (max-width: 220px) {
-  .expert-card-turn { height: 272px; }
   .expert-card-identity { flex-wrap: wrap; row-gap: 6px; padding-right: 0; }
   .expert-card-names { flex-basis: 100%; }
   .expert-card :deep(.expert-card-defaults) { position: static; align-self: flex-start; margin-left: -4px; }

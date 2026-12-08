@@ -430,7 +430,7 @@ function apply_host_access() {
   if (!name || !level || level === "read" || !bridge.launch_can_set_access(name, view.value.launch)) return;
   const profile = view.value.launch.profiles[name] || {};
   if ((profile.project_access || "read") !== "read") return;
-  if (access_options(profile.adapter, bridge.full_only_hint(profile.adapter)).find((option) => option.value === level)?.disabled) return;
+  if (access_options(profile.adapter, bridge.full_only_hint(profile.adapter), bridge.restricted_access_hint(profile)).find((option) => option.value === level)?.disabled) return;
   bridge.write_launch(name, "project_access", level);
 }
 

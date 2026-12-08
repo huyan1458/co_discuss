@@ -494,7 +494,7 @@ export function install_runtime(data, adapters, { sources = cli_sources(), insta
   return result;
 }
 
-const ACCOUNT_SKILL_RUNTIME = ['account_env.mjs', 'discussion_skills.mjs', 'files.mjs', 'i18n.mjs', 'i18n_en.mjs', 'workflows.mjs', 'workflow_flow.mjs'];
+const ACCOUNT_SKILL_RUNTIME = ['account_env.mjs', 'discussion_skills.mjs', 'asset_package.mjs', 'files.mjs', 'i18n.mjs', 'i18n_en.mjs', 'workflows.mjs', 'workflow_flow.mjs'];
 
 /** Stage just the read/write skill runtime if the tenant's shared program has not yet been synced. */
 export function account_skill_runtime(env_script) {

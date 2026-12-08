@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { cli_installations } from './adapters/index.mjs';
 import { NO_DESKTOP_VARIABLE } from './adapters/profiles.mjs';
 import { t } from './i18n.mjs';
+import { ASSET_PACKAGE, asset_package_directory, has_packed_assets } from './asset_package.mjs';
 
 const USERS_FILE = 'os-users.json';
 const USER_PREFIX = 'cd-';
@@ -697,7 +698,7 @@ function copy_over(source, target, filter) {
   catch (error) { return error.code === 'EBUSY' || error.code === 'EPERM' ? '部分文件正被运行中的实例使用，停止实例后再更新一次' : error.message; }
 }
 
-/** Replace the packaged skills tree, including removals, while keeping the old copy if the swap fails. */
+/** Replace a packaged tree, including removals, while keeping the old copy if the swap fails. */
 export function sync_shared_skills(source, target) {
   const stage = mkdtempSync(join(dirname(target), '.shipped-skills-'));
   const next = join(stage, 'next'), old = join(stage, 'previous');
@@ -768,6 +769,16 @@ export function install_shared_runtime(python_source = '', { run = run_powershel
   if (!app_failed) {
     try { sync_shared_skills(join(PACKAGE_ROOT, 'skills'), join(APP_ROOT, 'skills')); }
     catch (error) { app_failed = error.message; }
+  }
+  if (!app_failed) {
+    const assets = asset_package_directory();
+    if (has_packed_assets(assets)) {
+      try {
+        const modules = join(APP_ROOT, 'node_modules');
+        mkdirSync(modules, { recursive: true });
+        sync_shared_skills(assets, join(modules, ASSET_PACKAGE));
+      } catch (error) { app_failed = error.message; }
+    }
   }
   if (app_failed) warnings.push(`共议程序：${app_failed}`); else installed.push('共议程序');
   // The owner's npm command is inside the owner's profile, out of reach of an account's Windows user.

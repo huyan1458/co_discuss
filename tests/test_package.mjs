@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { FORUM_BROWSING_FILES, validate_skill_tree } from '../scripts/sync_optional_skills.mjs';
+import { optional_tree_hash } from '../runner/discussion_skills.mjs';
 
 // Setup installs Pi from npm unless one is given; tests never download it.
 process.env.CODISCUSS_PI_CLI ??= 'pi-not-needed-in-this-test';
@@ -18,7 +19,7 @@ const NPM = process.env.npm_execpath || join(dirname(process.execPath), process.
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
 /** Start the installed package, including Python backend and built assets, outside the checkout. */
-async function verify_installed_website(package_path, execute, env) {
+async function verify_installed_website(package_path, execute, env, assets) {
   const cli = join(package_path, 'runner/codiscuss.mjs');
   const { version } = JSON.parse(readFileSync(join(package_path, 'package.json'), 'utf8'));
   const settings = JSON.parse(readFileSync(join(env.DISCUSS_SERVICE_HOME, 'local-settings.json'), 'utf8'));
@@ -38,6 +39,7 @@ async function verify_installed_website(package_path, execute, env) {
       'import json,sys,urllib.request; base,version=sys.argv[1:]; assert json.load(urllib.request.urlopen(base+"/api/health"))=={"ok": True, "version": version}; assert urllib.request.urlopen(base).status==200; assert len(urllib.request.urlopen(base+"/modern.js").read())>100',
       result.local.url, version], { encoding: 'utf8' });
     assert.equal(website.status, 0, website.stderr);
+    await verify_preview_assets(result.local.url, assets);
     const linked = installed_command(execute, cli, ['local', 'connect', 'https://discussion.example', '--no-open']);
     const connection = JSON.parse(new URLSearchParams(new URL(linked.url).hash.slice(1)).get('codiscuss-connect'));
     const connected_settings = await fetch(`${connection.endpoint}/api/local/settings`, { headers: {
@@ -51,6 +53,16 @@ async function verify_installed_website(package_path, execute, env) {
   } finally {
     const stopped = execute(cli, ['local', 'stop']);
     assert.equal(stopped.status, 0, stopped.stderr);
+  }
+}
+
+/** Every migrated file must load unmodified from the installed Python service. */
+async function verify_preview_assets(url, files) {
+  for (const { path } of files.filter(file => file.path.startsWith('web/'))) {
+    const response = await fetch(new URL(path.slice(3), url));
+    assert.equal(response.status, 200, path);
+    const expected = readFileSync(join(ROOT, path));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected, path);
   }
 }
 
@@ -100,7 +112,11 @@ function write_cli_stub(home) {
       if (request.method === 'config/read') return send({ id: request.id, result: { config: { default_permissions: name, permissions: { [name]: {} } } } });
       if (request.method === 'thread/start' || request.method === 'thread/resume') {
         session = 'package-test-' + JSON.parse(fs.readFileSync(access_path(), 'utf8')).room;
-        return send({ id: request.id, result: { thread: { id: session } } });
+        const { approvalPolicy, approvalsReviewer, permissions, sandbox } = request.params;
+        return send({ id: request.id, result: { thread: { id: session },
+          activePermissionProfile: permissions ? { id: permissions } : null,
+          sandbox: { type: sandbox === 'danger-full-access' ? 'dangerFullAccess' : 'workspaceWrite' },
+          approvalPolicy, approvalsReviewer } });
       }
       if (request.method === 'turn/start') {
         send({ id: request.id, result: { turn: { id: 'turn-1' } } });
@@ -174,15 +190,32 @@ test('npm tarball installs outside the checkout and launches both entries with p
     const packed = execute(NPM, ['pack', ROOT, '--ignore-scripts', '--json', '--pack-destination', temporary]);
     assert.equal(packed.status, 0, packed.stderr);
     const tarball = JSON.parse(packed.stdout)[0];
+    const assets = execute(NPM, ['pack', join(ROOT, 'packages/assets'), '--json', '--pack-destination', temporary]);
+    assert.equal(assets.status, 0, assets.stderr);
+    const companion = JSON.parse(assets.stdout)[0];
+    const asset_files = companion.files.map(item => item.path);
     const files = tarball.files.map(item => item.path);
     for (const required of ['server.py', 'backend/server.py', 'backend/runtime.py', 'backend/schema.sql', 'backend/migrations/drop_legacy_discussion.sql', 'web/modern.js',
       'package.json', 'deploy/Dockerfile', 'deploy/Dockerfile.dockerignore', 'backend/attachment_policy.json', 'LICENSE', 'docs/THIRD_PARTY_NOTICES.md',
       'runner/discuss.py', 'runner/discussion_setup.mjs', 'runner/i18n.mjs', 'runner/i18n_en.mjs', '.agents/skills/discuss-host/references/manual.md',
       '.agents/skills/discuss-host/references/launch.md', '.agents/steward-skills/codiscuss-draft-cleanup/scan.py']) assert(files.includes(required), required);
     assert.deepEqual(
-      files.filter(path => path.startsWith('skills/')).sort(),
+      files.filter(path => path.startsWith('skills/forum-browsing/')).sort(),
       FORUM_BROWSING_FILES.map(path => `skills/forum-browsing/${path}`),
     );
+    for (const name of ['docx', 'xlsx', 'pptx', 'pdf']) {
+      assert(!files.some(path => path.startsWith(`skills/${name}/`)), name);
+    }
+    for (const path of ['web/join.html', 'web/pdfjs/wasm/quickjs-eval.js', 'web/pdfjs/wasm/quickjs-eval.wasm',
+      'docs/images/channel-preview.jpg']) assert(!files.includes(path), path);
+    for (const path of ['web/guest/index.html', 'web/guest.js', 'web/guest.css']) assert(files.includes(path), path);
+    for (const path of ['web/office/pptx.js', 'web/office/model.js', 'web/video-compress.js', 'web/katex/katex.min.css',
+      'web/pdfjs/pdf.min.mjs', 'web/pdfjs/pdf.worker.min.mjs', 'web/pdfjs/wasm/openjpeg.wasm',
+      'web/pdfjs/wasm/openjpeg_nowasm_fallback.js', 'web/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
+      'web/pdfjs/standard_fonts/LiberationSans-Regular.ttf', 'web/pdfjs/iccs/CGATS001Compat-v2-micro.icc']) {
+      assert(asset_files.includes(path), path);
+      assert(!files.includes(path), path);
+    }
     validate_skill_tree(join(ROOT, 'skills/forum-browsing'));
     assert(!files.some(path => /^\.agents\/steward-skills\/(discuss-report|moss-core)\//.test(path)));
     for (const name of ['local-tts-setup', 'local-stt-setup', 'notify-setup', 'share-card', 'codiscuss-draft-cleanup', 'dispatch-analysis', 'cloudflare-deploy', 'rooms-overview', 'codiscuss-help']) {
@@ -190,8 +223,10 @@ test('npm tarball installs outside the checkout and launches both entries with p
       assert(!files.some(path => path.startsWith(`.agents/skills/${name}/`)), name);
     }
     assert(!files.filter(path => !/^frontend\/locales\/en\/[^/]+\.json$/.test(path)).some(path => /(^|\/)(data|node_modules|__pycache__|\.wrangler|\.dev|tests|frontend)(\/|$)|\.sqlite3$|\.pyc$/.test(path)));
-    const installed = execute(NPM, ['exec', '--offline', '--cache', join(temporary, 'npm-cache'), '--yes',
-      '--package', join(temporary, tarball.filename), '--', 'codiscuss', 'install', '--prefix', prefix,
+    env.npm_config_offline = 'true';
+    env.npm_config_cache = join(temporary, 'npm-cache');
+    const installed = execute(NPM, ['exec', '--offline', '--yes',
+      '--package', join(temporary, tarball.filename), '--package', join(temporary, companion.filename), '--', 'codiscuss', 'install', '--prefix', prefix,
       '--yes', '--clients', 'none', '--no-start', '--skills-home', temporary]);
     assert.equal(installed.status, 2, installed.stderr);
     const receipt = JSON.parse(installed.stdout);
@@ -206,7 +241,18 @@ test('npm tarball installs outside the checkout and launches both entries with p
       new URL('runner/admin_panel.mjs', pathToFileURL(package_path + '/')).href]);
     assert.equal(panel_import.status, 0, panel_import.stderr);
     const manifest = JSON.parse(readFileSync(join(package_path, 'package.json'), 'utf8'));
-    assert(!manifest.dependencies || Object.keys(manifest.dependencies).length === 0);
+    assert.deepEqual(manifest.dependencies, { ai_co_discuss_assets: companion.version });
+    const restored = join(temporary, 'installed-office-skills');
+    const skill_code = `const { install_optional_skills } = await import(process.argv[1]);
+      const [target, record] = process.argv.slice(2);
+      console.log(JSON.stringify(install_optional_skills(target, record, ['docx', 'pdf', 'pptx', 'xlsx'])));`;
+    const skills = execute('--input-type=module', ['-e', skill_code,
+      pathToFileURL(join(package_path, 'runner/discussion_skills.mjs')).href, restored, join(temporary, 'skills-manifest.json')]);
+    assert.equal(skills.status, 0, skills.stderr);
+    assert.equal(JSON.parse(skills.stdout).length, 4);
+    for (const name of ['docx', 'pdf', 'pptx', 'xlsx']) {
+      assert.equal(optional_tree_hash(join(restored, name)), optional_tree_hash(join(ROOT, 'skills', name)), name);
+    }
     assert(!existsSync(join(package_path, 'node_modules/vue')));
     const help = execute(join(package_path, 'runner/codiscuss.mjs'), ['--help']);
     assert.equal(help.status, 0, help.stderr);
@@ -220,6 +266,6 @@ test('npm tarball installs outside the checkout and launches both entries with p
       : spawnSync(bin, ['--help'], { cwd: temporary, env, encoding: 'utf8' });
     assert.equal(shell.status, 0, shell.stderr);
     assert.match(shell.stdout, /AI CoDiscuss CLI/);
-    await verify_installed_website(package_path, execute, env);
+    await verify_installed_website(package_path, execute, env, companion.files);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });

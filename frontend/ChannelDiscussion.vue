@@ -2261,9 +2261,11 @@ onBeforeUnmount(() => window.removeEventListener("codiscuss:member-drag", member
 function member_drag_over(event) {
   const editor = prompt.value?.textareaRef;
   if (!member_dragged.value || !editor || editor.disabled) return;
+  // Let the textarea keep its native drop: preventing dragover cancels Chromium's built-in text insertion while member_drop_here skips editor.
+  if (event.target === editor) { member_drop.value = false; return; }
   event.preventDefault();
   event.dataTransfer.dropEffect = "copy";
-  member_drop.value = event.target !== editor;
+  member_drop.value = true;
 }
 function member_drag_leave(event) {
   if (!conversation.value?.contains(event.relatedTarget)) member_drop.value = false;

@@ -42,7 +42,7 @@ export const SpeedTierSwitch = defineComponent({
       return h("div", { class: ["expert-card-modes", "speed-tier-switch", { "is-locked": props.locked }],
         role: "radiogroup", "aria-label": props.label, onKeydown: on_key }, props.items.map(item =>
         h("button", { key: item.value, type: "button", role: "radio", "aria-checked": selected(item),
-          tabindex: item === tabbable ? 0 : -1, disabled: disabled(item), title: item.hint,
+          tabindex: item === tabbable ? 0 : -1, disabled: disabled(item), title: item.hint || item.label,
           onClick: () => { if (!selected(item)) select(item); } }, item.label)));
     };
   },

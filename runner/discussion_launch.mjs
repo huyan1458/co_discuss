@@ -31,7 +31,7 @@ import { guard_remote_directories, guard_remote_request, list_remote_directories
 import { inspect_room_patch, patch_error, patch_root, run_room_patch } from './patch_apply.mjs';
 import { pairing_origins, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
-import { account_quota, adapter_of, adoption_adapter, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
+import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
@@ -667,8 +667,10 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     // A changed model or effort not yet started with; while the member works in its own open window, that window's model runs.
     const model_pending = card_model && Number(profile.model_changed_at) > (applied[name] || 0);
     const in_window = model_pending && Boolean(adapter_of(profile.adapter)?.into_window?.(profile, { session_id: sessions[name] || profile.session_id }));
+    const access = restricted_access(profile);
     return [name, { ...(pending ? { defaults_pending: true } : {}), ...(model_pending ? { model_pending: in_window ? 'window' : 'next' } : {}),
       adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
+      ...(access ? { restricted_access: access } : {}),
       effort: facts?.efforts ? profile.effort || '' : '', default_model: defaults.model, default_effort: defaults.effort,
       ...(facts?.service_tiers ? { service_tier: profile.service_tier || '', default_service_tier: defaults.service_tier || '',
         ...(typeof actual.service_tier === 'string' ? { actual_service_tier: actual.service_tier } : {}),
@@ -2425,8 +2427,22 @@ export function expert_presets(home) {
   if (!home.root) ensure_global_experts_migrated(home);
   const presets = project_experts(home.service_home || home, home.root, validate_preset);
   if (!home.root) for (const preset of presets) {
-    if (preset.name === ARCHITECT_PRESET.name && preset.label === '架构师 / Architect') preset.label = ARCHITECT_PRESET.label;
-    if (preset.builtin_role === SENIOR_DESIGNER_ROLE && preset.label === '高级设计师 / Senior Designer') preset.label = SENIOR_DESIGNER_PRESET.label;
+    if (preset.name === CODEX_IMAGE_PRESET.name
+      && preset.description === '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。 / Generates or edits images with Codex image_gen and delivers them as room attachments.') {
+      preset.description = CODEX_IMAGE_PRESET.description;
+    }
+    if (preset.name === ARCHITECT_PRESET.name) {
+      if (preset.label === '架构师 / Architect') preset.label = ARCHITECT_PRESET.label;
+      if (preset.description === '旁观方案与代码改动，只报告有证据的架构风险。 / Observes plans and code changes, reporting only substantiated architecture risks.') {
+        preset.description = ARCHITECT_PRESET.description;
+      }
+    }
+    if (preset.builtin_role === SENIOR_DESIGNER_ROLE) {
+      if (preset.label === '高级设计师 / Senior Designer') preset.label = SENIOR_DESIGNER_PRESET.label;
+      if (preset.description === '负责网站、文档和幻灯片的视觉与版式。 / Designs visuals and layouts for websites, documents, and slides.') {
+        preset.description = SENIOR_DESIGNER_PRESET.description;
+      }
+    }
   }
   return { presets, description_templates: launch_settings(home.service_home || home).description_templates || {},
     hidden_builtins: [], builtin_presets: [], skilled_presets: presets.filter(item => item.skills.length).map(item => item.name) };
@@ -2673,6 +2689,7 @@ export function participant_profile(name, defaults, input, current_host) {
   }
   if (facts?.location === 'executable' && !valid_software_executable(profile.adapter, profile.executable))
     throw new Error(t('{name}：请指定此接入方式支持的可执行文件', { name }));
+  assert_restricted_access(profile, profile.project_access || input.project_access || 'read');
   const cwd = profile.cwd || input.cwd;
   if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
   if (input.entry === 'conversation' && current_host) profile.session_id = input.current_session_id;
@@ -3087,6 +3104,7 @@ function assert_member_project_access(config, profile, name, access) {
     const hint = facts.unsupported_hints?.[access];
     throw new Error(hint ? t(hint) : t('{software} 不支持此档位', { software: facts.label }));
   }
+  assert_restricted_access(profile, access);
   if (facts.own_project_when_bound && profile.session_id) throw new Error(`${name} 续接的是它自己的 ${facts.label} 对话，项目权限沿用该对话所在项目，请在原软件中设置`);
   if (access === 'write' && !(profile.cwd || config.cwd)) throw new Error('本房间没有指定项目目录，可写没有作用；请在新建房间时选择项目目录');
 }
@@ -7536,6 +7554,10 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     scheduler_providers: SCHEDULER_PROVIDERS, api_keys: saved_api_keys(home), managed_api_keys: restricted ? managed_api_keys(home) : [], projects: launch_projects(home).projects, projects_restricted: restricted, full_access_only: ADAPTER_IDS.filter(id => adapter_capabilities(id).no_sandbox), os_platform: process.platform, workspace: space.workspace, user_home: restricted ? homedir() : '', ...expert_presets(home), ...workflow_library(home) };
   // The online site an invitation would use, so an external expert's card says before the room exists whether a link can be made.
   if (positionals[0] === 'settings') {
+    result.restricted_access = Object.values(result.participants || {}).flatMap(profile => {
+      const access = restricted_access(profile);
+      return access ? [{ adapter: profile.adapter, executable: profile.executable, access }] : [];
+    });
     // A broken template library must not prevent the account from configuring its software.
     try {
       const { default_id, templates } = read_room_templates(home);

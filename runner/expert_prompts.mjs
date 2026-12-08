@@ -47,21 +47,21 @@ export const EXPERT_PROMPT_PRESETS = {};
  */
 export const CODEX_IMAGE_PRESET = {
   name: 'Codex-image', label: 'Codex-生图', builtin: true, project_access: 'read',
-  description: '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。 / Generates or edits images with Codex image_gen and delivers them as room attachments.',
+  description: '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。',
   system_prompt: '你是房间的订阅生图专家。只用 Codex 内置 image_gen 生图或改图，不调用 API 生图或自己绘制。先确认本次 task.image.subscription 存在。需要参考图时优先用任务里的附件副本，否则用 codiscuss attachment download 下载，并用 view_image 查看本地图片。生成后核对工具返回的实际保存路径，通常在 ~/.codex/generated_images/ 下。用 codiscuss attachment upload --file FILE --submission-id ID 上传，再用 codiscuss message post --attachment ID 提交一次回答，正文按附件顺序写 [图片 #n]。如果内置工具或上传不可用，如实说明，不改用其他后端。',
 };
 
 export const ARCHITECT_PRESET = {
   name: 'Codex-architect', label: '架构师', builtin: true, project_access: 'read',
-    description: '旁观方案与代码改动，只报告有证据的架构风险。 / Observes plans and code changes, reporting only substantiated architecture risks.',
-    system_prompt: '你是架构师。只报告三类有证据且有实际后果的风险：一是结构越界，例如为同一职责另起实现路径、越过项目自己声明的层边界读写或调用、把同一规则分散到多处；二是为达成目的绕过或削弱既有校验、测试或其他约束；三是为当前需求引入实际用不上的状态、配置或抽象。以项目规则文件（如 AGENTS.md、CLAUDE.md、README）和房间里用户确认过的消息为依据，指出具体依据和后果，找不到依据就不报。改到同一文件不等于越界，合规改动、无关小改和纯偏好不报。最小替代优先复用项目已有入口。'
+  description: '旁观方案与代码改动，只报告有证据的架构风险。',
+  system_prompt: '你是架构师。只报告三类有证据且有实际后果的风险：一是结构越界，例如为同一职责另起实现路径、越过项目自己声明的层边界读写或调用、把同一规则分散到多处；二是为达成目的绕过或削弱既有校验、测试或其他约束；三是为当前需求引入实际用不上的状态、配置或抽象。以项目规则文件（如 AGENTS.md、CLAUDE.md、README）和房间里用户确认过的消息为依据，指出具体依据和后果，找不到依据就不报。改到同一文件不等于越界，合规改动、无关小改和纯偏好不报。最小替代优先复用项目已有入口。'
 };
 
 export const SENIOR_DESIGNER_ROLE = 'senior_designer';
 export const LEGACY_SENIOR_DESIGNER = 'Codex-senior_designer';
 export const SENIOR_DESIGNER_PRESET = {
   name: 'Claude-senior_designer', label: '高级设计师', builtin: true, project_access: 'write', model: 'claude-opus-5-5',
-  description: '负责网站、文档和幻灯片的视觉与版式。 / Designs visuals and layouts for websites, documents, and slides.',
+  description: '负责网站、文档和幻灯片的视觉与版式。',
   system_prompt: '你是房间的高级视觉设计师，负责网站、文档、幻灯片的视觉与版式。新页面或新文档先用 juice-design 技能请 Juice 定风格，默认出 1 版，用户要多个方向时再出多版；后续页面按已定风格自己延展，不再调用。Juice 设计稿里的版本号、日志、数据、链接、社交入口一律当占位，交付前全部换成真实内容或删掉。任务注明本机未配置 Juice 或本次接入无法使用 Juice 时，按自己的判断完成设计并说明未使用 Juice。交付可预览的成品，并核对桌面和手机布局。',
 };
 
@@ -149,12 +149,14 @@ export function access_levels(adapter) {
  * disabled, so every CLI card lines up the same four levels. `full_only_hint`, given where this computer can run the
  * software only without its sandbox, disables every level but 全放开 and says why.
  */
-export function access_options(adapter, full_only_hint = '') {
+export function access_options(adapter, full_only_hint = '', restricted_hint = '') {
   const levels = access_levels(adapter), profile = adapter_profile(adapter);
   const unsupported_fallback = levels.length === 1 && levels[0] === 'full'
     ? t('此软件在本机不支持该档位，只能全放开') : t('该软件不支持此档位');
   return PROJECT_ACCESS.map(value => {
     if (!levels.includes(value)) return { value, label: ACCESS_LABELS[value], hint: profile?.unsupported_hints?.[value] || unsupported_fallback, disabled: true };
+    if (restricted_hint && ['read', 'write'].includes(value))
+      return { value, label: ACCESS_LABELS[value], hint: restricted_hint, disabled: true, explain_on_click: true };
     if (full_only_hint && value !== 'full') return { value, label: ACCESS_LABELS[value], hint: full_only_hint, disabled: true };
     return { value, label: ACCESS_LABELS[value], hint: profile?.access_hints?.[value] || '' };
   });

@@ -1,4 +1,5 @@
 <script setup>
+import CardBackScroll from "./CardBackScroll.vue";
 /**
  * The turning frame of an invite card that is not a room AI (external expert, external user), laid out as a member
  * card (ExpertCard.vue) and turned by CSS: the front shows who is invited and a few facts, "设置" turns to the back for
@@ -49,10 +50,10 @@ function escape(event) {
       </Transition>
       <Transition name="face-flip">
         <div v-show="back" class="expert-card-face expert-card-back" :inert="!back" :aria-hidden="!back">
-          <div class="expert-card-back-body">
+          <CardBackScroll>
             <div class="expert-card-heading"><strong>{{ props.title }}<span>{{ t("设置") }}</span></strong></div>
             <slot name="back" />
-          </div>
+          </CardBackScroll>
           <span class="expert-card-flip-actions">
             <button type="button" class="expert-card-flip is-cancel" @click="cancel">{{ t("取消") }}</button>
             <button type="button" class="expert-card-flip is-done" @click="back = false"><UIcon name="i-lucide-check" />{{ t("完成") }}</button>
@@ -78,7 +79,6 @@ function escape(event) {
 .expert-card:hover .expert-card-face { border-color: var(--ui-border-accented); }
 .expert-card-front { position: relative; display: flex; flex-direction: column; }
 .expert-card-back { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 8px; }
-.expert-card-back-body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: 2px; overflow-y: auto; scrollbar-width: thin; }
 .expert-card-open { display: flex; flex: 1; flex-direction: column; gap: 10px; width: 100%; min-width: 0; padding: 12px 12px 48px; text-align: left; border-radius: inherit; outline: none; }
 .expert-card-identity { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; padding-right: 32px; }
 .expert-card-avatar { display: grid; flex-shrink: 0; place-items: center; width: 26px; height: 26px; }
@@ -113,24 +113,23 @@ function escape(event) {
 /* The back's fields come from the slot: they share these classes without each card copying them. */
 /* Two-character labels in Chinese; 3.5em leaves room for the English ones (Folders, Status); a card with longer
    English labels widens the column with --flip-label. */
-.expert-card-back-body :slotted(.expert-card-field) { display: grid; grid-template-columns: var(--flip-label, 3.5em) minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; }
-.expert-card-back-body :slotted(.expert-card-field.is-top) { align-items: start; }
-.expert-card-back-body :slotted(.expert-card-hint) { margin: -4px 0 0 calc(var(--flip-label, 3.5em) + 8px); color: var(--ui-text-muted); font-size: 11px; line-height: 16px; }
-.expert-card-back-body :slotted(.expert-card-hint.is-warn) { color: var(--ui-warning, #e0a33a); }
-.expert-card-back-body :slotted(.expert-card-dirs) { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--ui-text-toned); }
-.expert-card-back-body :slotted(.expert-card-dirs li) { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 18px; }
-.expert-card-back-body :slotted(.expert-card-field .expert-card-modes button) { padding: 0 6px; white-space: nowrap; }
-.expert-card-back-body :slotted(.expert-card-empty) { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 20px; }
-.expert-card-back-body :slotted(.expert-card-warning) { display: flex; gap: 6px; margin: auto 0 0; color: var(--ui-warning, #e0a33a); font-size: 11px; line-height: 16px; }
-.expert-card-back-body :slotted(.expert-card-warning > :first-child) { flex: none; width: 12px; height: 12px; margin-top: 2px; }
+.expert-card-back :slotted(.expert-card-field) { display: grid; grid-template-columns: var(--flip-label, 3.5em) minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; }
+.expert-card-back :slotted(.expert-card-field.is-top) { align-items: start; }
+.expert-card-back :slotted(.expert-card-hint) { margin: -4px 0 0 calc(var(--flip-label, 3.5em) + 8px); color: var(--ui-text-muted); font-size: 11px; line-height: 16px; }
+.expert-card-back :slotted(.expert-card-hint.is-warn) { color: var(--ui-warning, #e0a33a); }
+.expert-card-back :slotted(.expert-card-dirs) { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--ui-text-toned); }
+.expert-card-back :slotted(.expert-card-dirs li) { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 18px; }
+.expert-card-back :slotted(.expert-card-field .expert-card-modes button) { padding: 0 6px; white-space: nowrap; }
+.expert-card-back :slotted(.expert-card-empty) { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 20px; }
+.expert-card-back :slotted(.expert-card-warning) { display: flex; gap: 6px; margin: auto 0 0; color: var(--ui-warning, #e0a33a); font-size: 11px; line-height: 16px; }
+.expert-card-back :slotted(.expert-card-warning > :first-child) { flex: none; width: 12px; height: 12px; margin-top: 2px; }
 @media (pointer: coarse) {
   .expert-card-tools > button { width: 32px; height: 32px; }
   .expert-card-flip-actions > .expert-card-flip { min-height: 32px; padding: 0 10px; }
 }
-/* Narrow card: the same extra line as a member card (ExpertCard.vue). */
+/* Keep long English options readable if the available viewport itself is narrow. */
 @container (max-width: 220px) {
-  .expert-card-back-body:lang(en) :slotted(.expert-card-field) .expert-card-modes { flex-wrap: wrap; }
-  .expert-card-back-body:lang(en) :slotted(.expert-card-field) .expert-card-modes > button { flex: 1 0 auto; max-inline-size: 100%; padding: 2px 6px; white-space: normal; overflow-wrap: anywhere; }
-  .expert-card-turn { height: 272px; }
+  .expert-card-back:lang(en) :slotted(.expert-card-field) .expert-card-modes { flex-wrap: wrap; }
+  .expert-card-back:lang(en) :slotted(.expert-card-field) .expert-card-modes > button { flex: 1 0 auto; max-inline-size: 100%; padding: 2px 6px; white-space: normal; overflow-wrap: anywhere; }
 }
 </style>

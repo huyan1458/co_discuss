@@ -1507,7 +1507,7 @@ test("smart routing binds history received before the send receipt and holds thr
     stable_computed: callback => callback,
     room: { value: { scheduler_routing: [], free: { requests: [] } } }, view: { value: {} }, all_decisions: { value: [] }
   });
-  vm.runInContext(source.slice(source.indexOf("const send_queue = [];"), source.indexOf("/** A receipt starts a new generation.")), context);
+  vm.runInContext(source.slice(source.indexOf("const send_queue = [];"), source.indexOf("/** Whether a read belongs")), context);
   vm.runInContext(discussion_source.slice(discussion_source.indexOf("const routing_messages ="), discussion_source.indexOf("/** The host's own plans")), context);
   vm.runInContext(`send_queue.push({ id: "submit-1", room_id: "test", preview: { routing: true } });
     bind_send_history([{ id: 42, submission_id: "submit-1" }], "another-room");
@@ -1742,7 +1742,7 @@ test("saving host permissions keeps the settings rows, member model and expanded
   verify();
 });
 
-test("a concurrent push lets the receipt read replace the member card before reading again", async () => {
+test("the sending receipt covers its own push but a newer change refreshes the room", async () => {
   const { context, state, element } = attachment_fixture();
   const member = { id: 3, name: "Codex", access: "runner", status: "active" };
   state.room.free = { members: [member], requests: [] };
@@ -1753,7 +1753,7 @@ test("a concurrent push lets the receipt read replace the member card before rea
     message_history_key: room_id => room_id, member_protection, guest_state: { value: null },
     patch_directory_room() {}, cache_room_entry() {}, merge_room_folder: room => room, render_room() {}, load_room_models() {},
     request_json: async (_url, payload) => {
-      if (payload) return { message };
+      if (payload) return { message, update: ["epoch", 1] };
       started.resolve();
       return room_read.promise;
     },
@@ -1763,16 +1763,19 @@ test("a concurrent push lets the receipt read replace the member card before rea
   });
   vm.runInContext(source.slice(source.indexOf("async function refresh_room_content("), source.indexOf("/** Refresh a room with version")), context);
   let reads = 0;
-  context.refresh_room = ({ room }) => {
+  context.refresh_room = async ({ room }) => {
     assert.equal(room, true);
     reads++;
-    return context.refresh_room_content("one", ++state.refresh_version, {});
+    const version = ++state.refresh_version;
+    await context.refresh_room_content("one", version, {});
+    context.live_updates.snapshot = { version };
   };
   let scheduled;
   context.UPDATE_BATCH_MS = 1;
   context.setTimeout = callback => { scheduled = callback; return 1; };
   vm.runInContext(source.slice(source.indexOf("function queue_live_refresh("), source.indexOf("/** Keep a low-frequency safety read")), context);
-  Object.assign(context, { live_updates: { enabled: true, full: true }, document: { hidden: false }, end_resuming() {} });
+  Object.assign(context, { live_updates: { enabled: true, full: true, update: ["epoch", 1] }, document: { hidden: false },
+    end_resuming() {}, set_connection() {}, console });
   vm.runInContext(discussion_source.slice(discussion_source.indexOf("const QUEUED_PURPOSES"), discussion_source.indexOf("const free_now")), context);
   const cards = () => vm.runInContext("free_queued.value", context);
   element("message-input").value = "@Codex 请处理";
@@ -1793,6 +1796,10 @@ test("a concurrent push lets the receipt read replace the member card before rea
   assert.deepEqual(Array.from(cards(), card => [card.author, card.id, card.layout_after]), [["Codex", "queued-12", message.id]]);
   assert.equal(context.view.value.recipient_previews.length, 0);
   assert.equal(reads, 1);
+  context.queue_live_refresh(true, false, ["epoch", 1]);
+  await scheduled();
+  assert.equal(reads, 1, "the delayed push for the same write is already covered");
+  context.queue_live_refresh(true, false, ["epoch", 2]);
   await scheduled();
   assert.equal(reads, 2);
 });
@@ -5426,7 +5433,7 @@ test("the join page reads the invitation from the fragment and hands the whole l
   const href = `https://b.pages.dev/join#${encoded}`;
   const context = vm.createContext({ location: { hash: `#${encoded}`, href }, navigator: { languages: ["zh-CN"], language: "zh-CN" },
     localStorage: { getItem: () => "" }, atob: (text) => Buffer.from(text, "base64").toString("binary"), TextDecoder,
-    document: { documentElement: {}, title: "", getElementById: () => root, createElement: make }, window: { addEventListener() {} } });
+    document: { documentElement: {}, title: "", getElementById: () => root, createElement: make, addEventListener() {} }, window: { addEventListener() {} } });
   vm.runInContext(script, context);
   const texts = nodes.map((node) => node.textContent).join("\n");
   assert.match(texts, /B-PC/);

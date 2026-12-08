@@ -420,10 +420,11 @@ function access_menu(member) {
   // Overridden by the conservative mode: the entry stays, greyed, saying why, so nothing here seems to change it.
   if (held) return [{ label: t("项目权限：{state}", { state: files.text }), icon: "i-lucide-folder-lock", disabled: true }];
   if (!files.value) return [];
-  const adapter = saved.participants[member.name].adapter;
+  const profile = saved.participants[member.name];
+  const adapter = profile.adapter;
   return [{ label: t("项目权限"), icon: "i-lucide-folder-lock", disabled: !files.editable,
     ...(!files.editable && files.hint ? { description: files.hint } : {}),
-    children: access_options(adapter, bridge.full_only_hint?.(adapter)).map((option) => {
+    children: access_options(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile)).map((option) => {
       // The observer seat holds only a read-only member; the website refuses raising it.
       const observer_locked = Boolean(member.observer && option.value !== "read");
       const disabled = Boolean(option.disabled || observer_locked);

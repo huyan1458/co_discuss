@@ -3,11 +3,13 @@
  * when asked, the workflows this package ships.
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { atomic_json } from './files.mjs';
+import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
 import { t } from './i18n.mjs';
 import { WORKFLOW_ID_PATTERN, install_workflow_folder, parse_markdown, workflow_directory } from './workflows.mjs';
 
@@ -159,6 +161,42 @@ export function remove_legacy_skills(directory, record) {
 }
 
 const OPTIONAL_SKILL_SOURCE = fileURLToPath(new URL('../skills/', import.meta.url));
+let expanded_skills;
+
+/** Restore the packaged trees in a private temporary folder for the existing setup and panel installers. */
+function packed_skill_source() {
+  if (expanded_skills) return expanded_skills;
+  if (existsSync(join(OPTIONAL_SKILL_SOURCE, 'docx', 'SKILL.md'))) return '';
+  const assets = asset_package_directory();
+  if (!has_packed_assets(assets)) return '';
+  const manifest = JSON.parse(readFileSync(join(assets, 'skills.json'), 'utf8'));
+  const stage = mkdtempSync(join(tmpdir(), 'codiscuss-office-skills-'));
+  try {
+    for (const [name, files] of Object.entries(manifest)) {
+      if (!['docx', 'pdf', 'pptx', 'xlsx'].includes(name)) throw new Error(t('技能名无效'), { cause: name });
+      for (const [path, [object, mode]] of Object.entries(files)) {
+        const parts = path.split('/');
+        if (parts.some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part))
+          || !/^[a-f0-9]{64}(?:\.[a-zA-Z0-9]+)?$/.test(object)) {
+          throw new Error(t('技能暂存内容不一致'), { cause: path });
+        }
+        const destination = join(stage, name, ...parts);
+        mkdirSync(dirname(destination), { recursive: true });
+        const content = readFileSync(join(assets, 'objects', object));
+        if (createHash('sha256').update(content).digest('hex') !== object.slice(0, 64)) {
+          throw new Error(t('技能暂存内容不一致'), { cause: `${name}/${path}` });
+        }
+        writeFileSync(destination, content, { mode });
+      }
+    }
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
+  process.once('exit', () => rmSync(stage, { recursive: true, force: true }));
+  expanded_skills = stage;
+  return stage;
+}
 const WORKFLOW_SOURCE = fileURLToPath(new URL('../workflows/', import.meta.url));
 const OPTIONAL_SKILL_CATALOG = {
   docx: locale => ({
@@ -225,7 +263,7 @@ export function optional_tree_hash(directory) {
  * An existing folder with no manifest entry (`!previous`) is kept as `'conflict'` even when its bytes match the package.
  */
 function install_optional_skill(root, name, previous) {
-  const source = join(OPTIONAL_SKILL_SOURCE, name);
+  const source = optional_skill_directory(name);
   const destination = resolve(root, name);
   const hash = optional_tree_hash(source);
   if (existsSync(destination)) {
@@ -243,12 +281,12 @@ function install_optional_skill(root, name, previous) {
 
 /** Optional skills shipped under `skills/`, offered unchecked in setup with localized short label and purpose text. */
 export function shipped_optional_skills(locale) {
-  if (!existsSync(OPTIONAL_SKILL_SOURCE)) return [];
-  return readdirSync(OPTIONAL_SKILL_SOURCE)
-    .filter(name => WORKFLOW_ID_PATTERN.test(name) && existsSync(join(OPTIONAL_SKILL_SOURCE, name, 'SKILL.md')))
+  const roots = [OPTIONAL_SKILL_SOURCE, packed_skill_source()].filter(root => root && existsSync(root));
+  return [...new Set(roots.flatMap(root => readdirSync(root)))]
+    .filter(name => WORKFLOW_ID_PATTERN.test(name) && existsSync(join(optional_skill_directory(name), 'SKILL.md')))
     .sort()
     .map(name => {
-      const { fields, body } = parse_markdown(readFileSync(join(OPTIONAL_SKILL_SOURCE, name, 'SKILL.md'), 'utf8'), `${name}/SKILL.md`);
+      const { fields, body } = parse_markdown(readFileSync(join(optional_skill_directory(name), 'SKILL.md'), 'utf8'), `${name}/SKILL.md`);
       const heading = body.match(/^#\s+(.+)$/m)?.[1]?.trim() || '';
       const raw_label = (fields.metadata && typeof fields.metadata === 'object' ? fields.metadata.label : '')
         || (typeof fields.label === 'string' ? fields.label : '') || heading || name;
@@ -265,7 +303,10 @@ export function shipped_optional_skills(locale) {
 
 /** Resolve one validated name from the optional skill catalog. */
 export function optional_skill_directory(name) {
-  return join(OPTIONAL_SKILL_SOURCE, name);
+  const source = join(OPTIONAL_SKILL_SOURCE, name);
+  if (existsSync(join(source, 'SKILL.md'))) return source;
+  const expanded = packed_skill_source();
+  return expanded ? join(expanded, name) : source;
 }
 
 /**

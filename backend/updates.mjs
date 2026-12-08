@@ -298,7 +298,12 @@ export class MachineRelay {
       this.settle(frame.id, { id: frame.id, status: "done", response: frame.envelope,
         frame_bytes: message.length, roundtrip_ms: Math.round(performance.now() - waiting.started), machine_colo: socket.deserializeAttachment()?.colo || null });
     }
-    else if (frame.type === "event") this.broadcast({ type: "change", rooms: Array.isArray(frame.rooms) ? frame.rooms.slice(0, 100) : null });
+    else if (frame.type === "event") {
+      const rooms = Array.isArray(frame.rooms) ? frame.rooms.slice(0, 100) : null;
+      const update = frame.update;
+      const numbered = rooms?.length === 1 && Array.isArray(update) && /^[a-f0-9]{16}$/.test(update[0]) && Number.isSafeInteger(update[1]);
+      this.broadcast({ type: "change", rooms, ...(numbered ? { update: [update[0], update[1]] } : {}) });
+    }
   }
 
   /** A computer that leaves fails its waiting requests at once, rather than after the timeout. */

@@ -1220,19 +1220,41 @@ test('experts carry no project access and readonly roots refuse saves', t => {
 
 test('global built-in expert presets display only their Chinese default names without losing custom labels', t => {
   const home = home_fixture(t);
-  const names = () => Object.fromEntries(expert_presets(home).presets.map(item => [item.name, item.label]));
+  const by_name = () => Object.fromEntries(expert_presets(home).presets.map(item => [item.name, item]));
+  const image = join(home, 'experts', 'image.md');
   const architect = join(home, 'experts', 'architect.md');
   const designer = join(home, 'experts', 'senior_designer.md');
-  assert.equal(names()['Codex-architect'], '架构师');
-  assert.equal(names()['Claude-senior_designer'], '高级设计师');
+  assert.equal(by_name()['Codex-image'].description, '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。');
+  assert.equal(by_name()['Codex-architect'].label, '架构师');
+  assert.equal(by_name()['Codex-architect'].description, '旁观方案与代码改动，只报告有证据的架构风险。');
+  assert.equal(by_name()['Claude-senior_designer'].label, '高级设计师');
+  assert.equal(by_name()['Claude-senior_designer'].description, '负责网站、文档和幻灯片的视觉与版式。');
+  const image_text = readFileSync(image, 'utf8');
   const architect_text = readFileSync(architect, 'utf8');
   const designer_text = readFileSync(designer, 'utf8');
-  writeFileSync(architect, architect_text.replace('label: 架构师', 'label: 架构师 / Architect'));
-  writeFileSync(designer, designer_text.replace('label: 高级设计师', 'label: 高级设计师 / Senior Designer'));
-  assert.equal(names()['Codex-architect'], '架构师');
-  assert.equal(names()['Claude-senior_designer'], '高级设计师');
-  writeFileSync(designer, designer_text.replace('label: 高级设计师', 'label: 我的设计顾问'));
-  assert.equal(names()['Claude-senior_designer'], '我的设计顾问');
+  writeFileSync(image, image_text.replace(
+    'description: 使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。',
+    'description: 使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。 / Generates or edits images with Codex image_gen and delivers them as room attachments.'));
+  writeFileSync(architect, architect_text
+    .replace('label: 架构师', 'label: 架构师 / Architect')
+    .replace('description: 旁观方案与代码改动，只报告有证据的架构风险。', 'description: 旁观方案与代码改动，只报告有证据的架构风险。 / Observes plans and code changes, reporting only substantiated architecture risks.'));
+  writeFileSync(designer, designer_text
+    .replace('label: 高级设计师', 'label: 高级设计师 / Senior Designer')
+    .replace('description: 负责网站、文档和幻灯片的视觉与版式。', 'description: 负责网站、文档和幻灯片的视觉与版式。 / Designs visuals and layouts for websites, documents, and slides.'));
+  assert.equal(by_name()['Codex-image'].description, '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。');
+  assert.equal(by_name()['Codex-architect'].label, '架构师');
+  assert.equal(by_name()['Codex-architect'].description, '旁观方案与代码改动，只报告有证据的架构风险。');
+  assert.equal(by_name()['Claude-senior_designer'].label, '高级设计师');
+  assert.equal(by_name()['Claude-senior_designer'].description, '负责网站、文档和幻灯片的视觉与版式。');
+  writeFileSync(image, image_text.replace('description: 使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。', 'description: 只出插画。'));
+  writeFileSync(architect, architect_text.replace('description: 旁观方案与代码改动，只报告有证据的架构风险。', 'description: 只盯接口边界。'));
+  writeFileSync(designer, designer_text
+    .replace('label: 高级设计师', 'label: 我的设计顾问')
+    .replace('description: 负责网站、文档和幻灯片的视觉与版式。', 'description: 只做官网排版。'));
+  assert.equal(by_name()['Codex-image'].description, '只出插画。');
+  assert.equal(by_name()['Codex-architect'].description, '只盯接口边界。');
+  assert.equal(by_name()['Claude-senior_designer'].label, '我的设计顾问');
+  assert.equal(by_name()['Claude-senior_designer'].description, '只做官网排版。');
 });
 
 test('global preset migration archives the source and preserves distinct identities sharing a skill directory', t => {

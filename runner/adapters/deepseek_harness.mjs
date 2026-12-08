@@ -3,12 +3,15 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
 import { cli_delivery } from './cli.mjs';
-import { json_line, MODEL_PATTERN, model_entry, program_on_path, query_catalog, tree_killable } from './common.mjs';
+import { json_line, launch_directory, MODEL_PATTERN, model_entry, program_on_path, project_directory,
+  project_skill_directories, query_catalog, task_extra_commands, tree_killable } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
+import { dsh_restricted_access } from './deepseek_harness_lockdown.mjs';
 
 const SESSION_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const AUTH_ERRORS = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH']);
@@ -20,11 +23,21 @@ const PROBE_MODEL = '__codiscuss_probe__';
 const CATALOG_TIMEOUT_MS = 15_000;
 // @deepseek-ai/dsh 0.2.2-rc.3 package.json engines.node.
 const MIN_NPM_NODE = [24, 9, 0];
+const LOCKDOWN_PLUGIN = fileURLToPath(new URL('./deepseek_harness_lockdown.mjs', import.meta.url));
+
+function npm_entry(executable) {
+  return join(dirname(executable), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+}
+
+/** Evaluate the configured program, without launching it. */
+function restricted_access({ executable = '' }) {
+  return dsh_restricted_access(process.platform === 'win32' && /\.cmd$/i.test(executable) ? npm_entry(executable) : executable);
+}
 
 /** Run the official npm entry on Windows without interpreting the shim or task through cmd.exe. */
 function launch_command(executable, args) {
   if (process.platform !== 'win32' || !/\.cmd$/i.test(executable)) return { args };
-  const entry = join(dirname(executable), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+  const entry = npm_entry(executable);
   if (!existsSync(entry)) throw new Error(t('找不到 dsh.cmd 对应的官方 npm 入口，请重新安装 @deepseek-ai/dsh'));
   const version = process.versions.node;
   const [major, minor] = version.split('.').map(Number);
@@ -59,22 +72,55 @@ function model_override_config(config) {
   return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
 }
 
-/** Grant only the tested permission preset. Carry prompt text verbatim over stdin. */
+/** Replace the agent's shell tool and require the guard before the headless runner can start. */
+function lockdown_patch(config, task) {
+  const extras = task.extra_directories || [];
+  const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
+  const project = project_directory(config);
+  const project_roots = [project, ...writable_extras].filter(Boolean);
+  const protected_dirs = [dirname(task.access_path), task.member_directory, ...(task.attachment_directories || []),
+    ...extras.filter(item => item.access === 'read').map(item => item.path),
+    ...project_skill_directories(project_roots, config.project_access),
+    ...project_roots.map(root => join(root, '.dsh', 'skills'))].filter(Boolean);
+  const writable = [task.draft_directory, task.knowledge_directory, ...writable_extras,
+    config.project_access === 'write' && project].filter(Boolean);
+  return [
+    { id: 'tool-pwsh', disabled: true }, { id: 'tool-bash', disabled: true },
+    { insert: [{ id: 'codiscuss-lockdown', name: LOCKDOWN_PLUGIN, config: {
+      cwd: launch_directory(config, task), writable, protected_dirs, knowledge: task.knowledge_directory,
+      skill_dirs: (task.skill_directories || []).filter(Boolean), extra_commands: task_extra_commands(task),
+    } }] },
+    { id: 'headless-runner', inject: ['headlessStartup', 'codiscussLockdown'] },
+  ];
+}
+
+/** Carry prompt text verbatim over stdin with the selected permission tier. */
 function invocation(config, binding, task) {
-  if (config.project_access !== 'full') throw new Error(t('DeepSeek Harness 需要显式选择全放开权限'));
-  const args = ['--profile', 'headless', '--json', '--permission-mode', 'danger-full-access', '--approval-policy', 'never'];
+  if (!adapter_profile('deepseek_harness').access_levels.includes(config.project_access))
+    throw new Error(t('DeepSeek Harness 需要显式选择受支持的项目权限'));
+  if (config.project_access !== 'full') {
+    const access = restricted_access(config);
+    if (!access.supported) throw new Error(access.reason);
+  }
+  const mode = { read: 'read-only', write: 'workspace-write', full: 'danger-full-access' }[config.project_access];
+  const args = ['--profile', 'headless', '--json', '--permission-mode', mode, '--approval-policy', 'never'];
   if (binding.session_id) {
     if (!SESSION_ID.test(binding.session_id)) throw new Error(t('DeepSeek Harness 会话 ID 无效'));
     args.push('--session-id', binding.session_id);
   }
   const credentials_path = join(dirname(task.access_path), 'deepseek-harness-credentials.yaml');
   const patches = ['--patch', credentials_path];
+  const tag = String(task.id || 'turn').replace(/[^a-z0-9_-]/gi, '_');
   const model_config = model_override_config(config);
   let model_patch_path = '';
   if (model_config) {
-    const tag = String(task.id || 'turn').replace(/[^a-z0-9_-]/gi, '_');
     model_patch_path = join(dirname(task.access_path), `${tag}-deepseek-harness-model.yaml`);
     patches.push('--patch', model_patch_path);
+  }
+  if (config.project_access !== 'full') {
+    const guard_path = join(dirname(task.access_path), `${tag}-deepseek-harness-lockdown.yaml`);
+    atomic_json(guard_path, lockdown_patch(config, task));
+    patches.push('--patch', guard_path);
   }
   args.splice(2, 0, ...patches);
   const command = launch_command(config.executable, [...args, '-']);
@@ -246,6 +292,7 @@ async function models(profile, options = {}) {
 
 export const deepseek_harness = {
   installation,
+  restricted_access,
   login: { key: 'deepseek_harness', methods: [] }, id: 'deepseek_harness', deliver, invocation, lifecycle, events, failure_class,
   models: { list: models },
 };

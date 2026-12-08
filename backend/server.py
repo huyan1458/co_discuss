@@ -98,6 +98,22 @@ from .session_room import (cancel_plan, complete_session_requests, current_sessi
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_ROOT = ROOT / "web"
+
+
+def preview_asset_root():
+    """Locate installed npm assets, including a hoisted dependency, or use the source/Docker web tree."""
+    if (ROOT / "packages" / "assets" / "package.json").is_file():
+        return WEB_ROOT
+    for directory in (ROOT, *ROOT.parents):
+        if directory.name == "node_modules":
+            continue
+        package = directory / "node_modules" / "ai_co_discuss_assets"
+        if (package / "skills.json").is_file():
+            return package / "web"
+    return WEB_ROOT
+
+
+PREVIEW_ROOT = preview_asset_root()
 DEFAULT_PORT = 8765
 UPDATE_HEARTBEAT_SECONDS = 15
 # Changes remembered for streams that fall behind; one further back is reported as a change to the whole site.
@@ -246,7 +262,7 @@ ASSETS = {"/": ("index.html", "text/html"),
           "/markdown.js": ("markdown.js", "text/javascript"),
           "/backup.js": ("backup.js", "text/javascript"),
           "/i18n.js": ("i18n.js", "text/javascript"),
-          "/video-compress.js": ("video-compress.js", "text/javascript"),
+          "/video-compress.js": (PREVIEW_ROOT / "video-compress.js", "text/javascript"),
           "/markdown.css": ("markdown.css", "text/css"),
           "/icons/LICENSE.txt": ("icons/LICENSE.txt", "text/plain")}
 # Serve bundled images without maintaining a second list of brand names.
@@ -254,21 +270,21 @@ for icon in (WEB_ROOT / "icons").iterdir():
     icon_type = mimetypes.guess_type(icon.name)[0] or ""
     if icon.is_file() and not icon.name.startswith(".") and icon_type.startswith("image/"):
         ASSETS[f"/icons/{icon.name}"] = (f"icons/{icon.name}", icon_type)
-ASSETS.update({"/pdfjs/" + file.relative_to(WEB_ROOT / "pdfjs").as_posix():
-               (file.relative_to(WEB_ROOT).as_posix(),
+ASSETS.update({"/pdfjs/" + file.relative_to(PREVIEW_ROOT / "pdfjs").as_posix():
+               (file,
                 {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm"}.get(file.suffix, "application/octet-stream"))
-               for file in (WEB_ROOT / "pdfjs").rglob("*") if file.is_file()})
+               for file in (PREVIEW_ROOT / "pdfjs").rglob("*") if file.is_file()})
 # Office previews the page imports only when such a file is opened, with their WebAssembly and workers.
-if (WEB_ROOT / "office").is_dir():
-    ASSETS.update({"/office/" + file.relative_to(WEB_ROOT / "office").as_posix():
-                   (file.relative_to(WEB_ROOT).as_posix(),
+if (PREVIEW_ROOT / "office").is_dir():
+    ASSETS.update({"/office/" + file.relative_to(PREVIEW_ROOT / "office").as_posix():
+                   (file,
                     {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".css": "text/css"}.get(file.suffix, "application/octet-stream"))
-                   for file in (WEB_ROOT / "office").rglob("*") if file.is_file()})
+                   for file in (PREVIEW_ROOT / "office").rglob("*") if file.is_file()})
 # KaTeX's stylesheet and the fonts it loads only when a formula is shown.
-ASSETS.update({"/katex/" + file.relative_to(WEB_ROOT / "katex").as_posix():
-               (file.relative_to(WEB_ROOT).as_posix(),
+ASSETS.update({"/katex/" + file.relative_to(PREVIEW_ROOT / "katex").as_posix():
+               (file,
                 {".css": "text/css", ".woff2": "font/woff2"}.get(file.suffix, "text/plain"))
-               for file in (WEB_ROOT / "katex").rglob("*") if file.is_file()})
+               for file in (PREVIEW_ROOT / "katex").rglob("*") if file.is_file()})
 SCHEMA = (Path(__file__).resolve().parent / "schema.sql").read_text(encoding="utf-8")
 LEGACY_DISCUSSION_SQL = (Path(__file__).resolve().parent / "migrations" / "drop_legacy_discussion.sql").read_text(encoding="utf-8")
 # Room event log of write requests: each string field keeps this many characters and the whole payload this many,
@@ -7728,6 +7744,7 @@ class DiscussionServer(ThreadingHTTPServer):
         self.destruction_wake = hub.destruction_wake if hub else threading.Event()
         self.updates = threading.Condition()
         self.update_version = 0
+        self.update_epoch = secrets.token_hex(8)
         # Recent (version, scope) pairs: room ID, directory marker, or None for a site-wide change.
         self.update_log = collections.deque(maxlen=UPDATE_LOG_SIZE)
         self.updates_closed = False
@@ -7761,6 +7778,7 @@ class DiscussionServer(ThreadingHTTPServer):
             self.update_version += 1
             self.update_log.append((self.update_version, room_id, owner_read_only))
             self.updates.notify_all()
+            return [self.update_epoch, self.update_version]
 
     def changes_since(self, version):
         """Describe changes, preserving full invalidation if the history is missing or mixed."""
@@ -7843,7 +7861,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 if isinstance(body, dict) and body.get("id"):
                     self.server.hub.notify_update(body["id"])
             elif parts[:2] == ["api", "rooms"] and len(parts) > 3 and parts[3:] != ["owner-read"]:
-                self.server.hub.notify_update(parts[2])
+                update = self.server.hub.notify_update(parts[2])
+                if parts[3:] == ["messages"] and isinstance(body, dict):
+                    body = {**body, "update": update}
         # Every room write, accepted or rejected, goes to the room's event log once the request's connection is closed.
         created = parts == ["api", "rooms"] and status == 201 and isinstance(body, dict) and body.get("id")
         if self.command in ("POST", "DELETE") and parts[:2] == ["api", "rooms"] and (len(parts) > 3 or created) and not quiet_renewal:
@@ -8472,6 +8492,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                     changed = hub.update_version != version
                     change = hub.changes_since(version) if changed else None
                     version = hub.update_version
+                    if change and len(change.get("rooms", ())) == 1 and not (change.get("directory") or change.get("owner_read_rooms")):
+                        change["update"] = [hub.update_epoch, version]
                 if policy.enabled and policy.key() != opened_key:
                     return
                 self.wfile.write(update_frame(change) if changed else b": keepalive\n\n")

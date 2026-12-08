@@ -13,6 +13,7 @@ import { setup_clients } from './adapters/profiles.mjs';
 import { launch_settings, save_launch_settings } from './discussion_launch.mjs';
 import { assert_shared_home, service_home } from './discussion_service.mjs';
 import { SKILLS, install_optional_skills, install_skills, install_workflows, remove_legacy_skills, retire_steward_skills, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
+import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
 import { ask, checkbox_prompt, intro, outro, pad, short_path, spinner, step, styled, text_width, tone, tree_prompt } from './discussion_tui.mjs';
 import { launcher_installed } from './launcher.mjs';
 import { ask_hosting, configure_hosting, finish_hosting, hosting_requested } from './hosting_setup.mjs';
@@ -664,7 +665,14 @@ async function install(args, options) {
   const progress = spinner(t('安装 codiscuss 命令'));
   try {
     const packed = JSON.parse(await npm_run(entry, ['pack', ROOT, '--ignore-scripts', '--json', '--pack-destination', temporary]));
-    await npm_run(entry, ['install', '--global', ...prefix, '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', join(temporary, packed[0].filename)]);
+    const tarballs = [join(temporary, packed[0].filename)];
+    const assets = asset_package_directory();
+    if (assets) {
+      const [companion] = JSON.parse(await npm_run(entry, ['pack', assets, '--json', '--pack-destination', temporary,
+        ...(has_packed_assets(assets) ? ['--ignore-scripts'] : [])]));
+      tarballs.push(join(temporary, companion.filename));
+    }
+    await npm_run(entry, ['install', '--global', ...prefix, '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', ...tarballs]);
     // npm masks UUID-like path segments as *** in its output, so an explicit prefix is resolved locally.
     const install_prefix = options.prefix ? resolve(options.prefix) : await npm_run(entry, ['prefix', '--global']);
     const global_root = process.platform === 'win32' ? join(install_prefix, 'node_modules') : join(install_prefix, 'lib', 'node_modules');

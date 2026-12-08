@@ -275,9 +275,16 @@ export const ADAPTER_PROFILES = {
       windows_paths: [['USERPROFILE', '.grok', 'bin', 'grok.exe']], posix_paths: [['HOME', '.grok', 'bin', 'grok']] },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
     platform: 'Grok', label: 'Grok Build CLI', kind: 'cli', location: 'executable', fields: [],
-    client: 'grok', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], models: true, access_levels: ['full'], host_existing: false, copy_bound: true,
+    client: 'grok', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], models: true,
+    access_levels: ['read', 'write', 'auto', 'full'], host_existing: false, copy_bound: true,
     browse_sessions: true,
-    access_hints: { full: t('全放开：禁用 Grok 沙箱并自动批准工具调用') },
+    lockdown_reason: t('Grok 的工具规则无法强制文件只读'),
+    access_hints: {
+      read: t('只读：Grok 工具规则保护项目，只允许运行房间命令。可读取项目外文件，Windows 没有有效的沙箱保护，已有目录联接可能越界。'),
+      write: t('可写：用 Grok 文件工具修改项目，只允许运行房间命令。可读取项目外文件，Windows 没有有效的沙箱保护，已有目录联接可能越界。'),
+      auto: t('自动：由 Grok 自动审核器审批命令，只读额外目录可能被修改。'),
+      full: t('全放开：禁用 Grok 沙箱并自动批准工具调用'),
+    },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
       live_details: true, capture: FINAL_REMARK, close_grace_ms: 1500, chat: true, compact_context: true, system_prompt: 'session' },
     rules: [PROGRESS_RULE],
@@ -286,10 +293,16 @@ export const ADAPTER_PROFILES = {
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
     platform: 'DSH', platform_label: 'DSH', label: 'DeepSeek Harness', kind: 'cli', location: 'executable', fields: [],
-    client: 'dsh', efforts: ['off', 'low', 'high', 'max'], models: true, access_levels: ['full'], host_existing: false,
-    access_hints: { full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批') },
+    client: 'dsh', efforts: ['off', 'low', 'high', 'max'], models: true,
+    access_levels: ['read', 'write', 'full'], host_existing: false,
+    lockdown_reason: t('DeepSeek Harness 的工具规则无法隔离本机文件读取'),
+    access_hints: {
+      read: t('只读：仅运行共议房间命令，文件工具保护主项目。仍可读取项目外文件。'),
+      write: t('可写：用文件工具修改主项目，仅运行共议房间命令。仍可读取项目外文件。'),
+      full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批'),
+    },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
-      live_details: true, capture: FINAL_REMARK },
+      live_details: true, capture: FINAL_REMARK, limits_directories: true },
     rules: [PROGRESS_RULE],
   },
   antigravity_cli: {
@@ -440,12 +453,13 @@ export function takes_images(profile) {
 }
 
 /**
- * Whether the runner can deliver this task under the adapter's read-only tier: `{supported, reason}`.
+ * Whether the adapter can use its read-only tier for an automatically restricted task: `{supported, reason}`.
  */
 export function lockdown_support(id, config = {}) {
   const profile = ADAPTER_PROFILES[id];
   if (!profile) return { supported: false, reason: t('不支持的软件适配器') };
   if (!profile.access_levels?.includes('read')) return { supported: false, reason: t('权限由 App 决定，接入程序无法逐次收窄') };
+  if (profile.lockdown_reason) return { supported: false, reason: profile.lockdown_reason };
   if (profile.sandbox_needs_desktop && (config.no_desktop || no_desktop())) return { supported: false, reason: t('当前运行环境未启用文件沙箱') };
   if (config.project_access === 'own' || (profile.own_project_when_bound && config.session_id)) {
     return { supported: false, reason: t('托管的已有会话沿用它自己的权限，无法收窄') };

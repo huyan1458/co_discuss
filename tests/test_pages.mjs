@@ -204,7 +204,7 @@ test('a page pairs at the computer with a passkey, then runs operations on it en
 
   // The page's own relay and pairing code, with its requests going to the Worker as the page sends them.
   const source = await readFile(join(PROJECT_ROOT, 'web', 'app.js'), 'utf8');
-  const constants = source.slice(source.indexOf('const RELAY_COMMAND_POLL_MS'), source.indexOf('let local_connection'));
+  const constants = source.slice(source.indexOf('const MODEL_CATALOG_TIMEOUT_MS'), source.indexOf('let local_connection'));
   const start = source.indexOf('function bytes_to_base64(');
   const end = source.indexOf("\n/** Read this browser's submitted requests");
   assert.ok(start >= 0 && end > start, 'relay functions are present');
@@ -218,7 +218,7 @@ test('a page pairs at the computer with a passkey, then runs operations on it en
     if (status >= 400) throw Object.assign(new Error(body.error), { status });
     return body;
   };
-  page_code = vm.runInNewContext([`const MODEL_CATALOG_TIMEOUT_MS = 35000;`, constants, source.slice(source.indexOf("const offline_notices"), source.indexOf("/** Show a transient notice")), source.slice(start, end), '({ relay_command, pair_this_device, device_credential })'].join('\n'),
+  page_code = vm.runInNewContext([constants, source.slice(source.indexOf("const offline_notices"), source.indexOf("/** Show a transient notice")), source.slice(start, end), '({ relay_command, pair_this_device, device_credential })'].join('\n'),
     { relay_files: new Map(), relay_file_queue: [], relay_cache_checks: new Map(), performance, crypto, TextEncoder, TextDecoder, btoa, atob, setTimeout, Uint8Array, JSON, Date, Object, Error, Promise, Math, request_json, relay_machine: machine,
       t: translate, server_text: (payload, fallback) => payload?.template ? translate(payload.template, payload.params) : fallback,
       fetch: (url, options) => worker.fetch(new Request(new URL(url, 'https://discussion.test'), options), f.env), URL,
@@ -312,6 +312,9 @@ test('the machine relay hands requests to the computer, answers once, and never 
 
   relay.webSocketMessage(machine, JSON.stringify({ type: 'event', rooms: ['room-a'] }));
   assert.deepEqual(device.sent.pop(), { type: 'change', rooms: ['room-a'] });
+  const update = ['0123456789abcdef', 42];
+  relay.webSocketMessage(machine, JSON.stringify({ type: 'event', rooms: ['room-a'], update }));
+  assert.deepEqual(device.sent.pop(), { type: 'change', rooms: ['room-a'], update });
 
   const left = relay.relay({ id: 'request-3', envelope: {} });
   machine.close();

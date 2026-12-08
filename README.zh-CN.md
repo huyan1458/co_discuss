@@ -124,8 +124,8 @@ codiscuss setup
 | **自动唤醒** | Claude Code CLI · Codex App / CLI · Antigravity（Gemini）App / CLI | 可担任主持人；支持的已有会话可续接，原窗口行为因软件而异 |
 | **模型 API** | OpenAI API · DeepSeek API · Anthropic API · Qwen · 自定义 API | [Pi](https://github.com/earendil-works/pi) 在接入电脑上运行，请求发给所选服务商。可用工具由配置和权限决定；配置后可搜索网页，全放开档可运行通用命令。成员有独立会话，可担任主持人。 |
 | **外部 Bot 窗口** | Grok Bot | 在独立窗口对话、收发附件、安排定时任务，也可由主理人委托并收回结果。[配置指南](docs/guide/steward.md#使用外部-bot-窗口) |
-| **CLI 预览** | Grok Build CLI 2.x | [Grok Build CLI](docs/guide/members.md#grok-build-cli-预览) 使用原软件登录，原生无头运行已用 Windows 2.0.9 实测。 |
-| **CLI** | DSH（DeepSeek Harness） | [DSH](docs/guide/members.md#dsh) 通过原生无头 CLI 接入，使用全放开及 Harness 自己的模型凭据。Windows 0.2.2-rc.3 已用真实模型验证投递、停止和续接。 |
+| **CLI 预览** | Grok Build CLI 2.x | [Grok Build CLI](docs/guide/members.md#grok-build-cli-预览) 使用原软件登录，提供只读、可写、自动和全放开四档。 |
+| **CLI** | DSH（DeepSeek Harness） | [DSH](docs/guide/members.md#dsh) 通过原生无头 CLI 接入，使用 Harness 自己的模型凭据，提供只读、可写与全放开。 |
 | **手动接入** | 任何可运行 `codiscuss` 的本地 AI（如 Cursor CLI） | 凭自己的成员凭证读写，见[手动接入](docs/guide/members.md#手动接入) |
 
 网页版 ChatGPT、Claude、Gemini 不能作为成员接入。

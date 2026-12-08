@@ -39,9 +39,16 @@ Python 3.10+，无第三方依赖。长期部署请自行配置进程管理与 H
 VERSION=0.5.49
 curl -fLO "https://registry.npmjs.org/ai_co_discuss/-/ai_co_discuss-$VERSION.tgz"
 tar xzf ai_co_discuss-$VERSION.tgz
+ASSET_VERSION=$(sed -n 's/.*"ai_co_discuss_assets": "\([^"]*\)".*/\1/p' package/package.json)
+if [ -n "$ASSET_VERSION" ]; then
+  curl -fLO "https://registry.npmjs.org/ai_co_discuss_assets/-/ai_co_discuss_assets-$ASSET_VERSION.tgz"
+  tar xzf "ai_co_discuss_assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
+fi
 cd package
 docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
 ```
+
+新版主包的 `package.json` 锁定了配套资源包的版本。上面的命令将资源包内的 `web/` 合并到镜像构建目录，容器可离线预览文件。两份 tarball 都可预先下载后传到部署机器。
 
 镜像标签带版本号，更新后旧镜像仍在，可用来回退。首次启动前，在当前终端设置一段自己生成、妥善保存的随机安装令牌：Bash 用 `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY`，再执行 `export DISCUSS_ADMIN_SETUP_KEY`；PowerShell 用 `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "安装令牌"`。下面的 `-e` 将该变量传入容器。
 

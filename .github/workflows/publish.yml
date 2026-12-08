@@ -21,5 +21,9 @@ jobs:
       - run: npm install --global npm@latest
       - name: Check tag matches package version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: Check the pinned asset version is available
+        run: |
+          version=$(node -p "require('./package.json').dependencies.ai_co_discuss_assets")
+          test "$(npm view "ai_co_discuss_assets@$version" version)" = "$version"
       # web/ build output is committed by the release skill, so publish the tagged tree as is
       - run: npm publish

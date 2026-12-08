@@ -45,8 +45,10 @@ function open_moss() {
 // 工作流 opens its own page like MOSS and 统计 (#15672); the list, new, import and each workflow's menu live there.
 const library = use_workflow_library();
 const { workflows, page_open } = library;
-// A dot on the row when a workflow needs looking at: it cannot be read, is stopped or misses software.
-const workflows_need_care = computed(() => workflows.value.some((item) => item.disabled || workflow_problem(item)));
+// A dot on the row only when an enabled workflow has an error or missing software; paused workflows do not light it.
+const workflows_need_care = computed(() => workflows.value.some((item) => !item.disabled && workflow_problem(item)));
+// Match ExperiencePage.vue: intent records are never marked seen there, and already-decided/merged suggestions need no badge.
+const experience_unseen = computed(() => (view.value.launch.host_experience?.suggestions || []).some((item) => item.stage !== "intent" && !item.merge_id && !item.decided_at && !item.seen));
 function open_workflows() {
   library.open_overview();
   emit("workflows");
@@ -87,7 +89,7 @@ const account_status = computed(() => {
     <nav class="channel-fixed-tools" :aria-label="t('常用入口')">
       <button type="button" class="channel-nav-item channel-nav-create" :disabled="view.directory_pending.includes('create-room')" @click="emit('create', null)"><span class="channel-nav-create-icon" aria-hidden="true"><UIcon name="i-lucide-plus" /></span><span>{{ t("新建房间") }}</span></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: moss_current }" :disabled="!can_view_analytics" :title="can_view_analytics ? moss_avatar.title : unavailable_tools" :aria-label="moss_avatar.title" :aria-current="moss_current ? 'page' : undefined" @click="open_moss"><img class="channel-moss-avatar moss-avatar" :class="`is-${moss_avatar.state}`" :src="moss_avatar.src" alt="" /><span>{{ t("MOSS") }}</span><small v-if="moss_attention && !moss_current" class="channel-room-time channel-room-attention" :data-attention="moss_attention.kind" :data-running="moss_attention.running || undefined" :title="moss_attention.label"><span class="sr-only">{{ moss_attention.label }}</span><span class="channel-room-dot" aria-hidden="true" /></small></button>
-      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><i v-if="view.launch.host_experience?.suggestions?.some(item => !item.seen)" class="channel-nav-dot experience-dot" /></button>
+      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><i v-if="experience_unseen" class="channel-nav-dot experience-dot" /></button>
       <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: analytics_open }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="analytics_open ? 'page' : undefined" @click="emit('analytics')"><UIcon name="i-lucide-bar-chart-3" /><span>{{ t("统计") }}</span></button>
     </nav>

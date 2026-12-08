@@ -100,6 +100,17 @@ const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 /** The descriptor of a configured adapter, or null for a value this version does not support. */
 export function adapter_of(id) { return ADAPTERS[id] || null; }
 
+/** Runtime eligibility for restricted access, or null for adapters without a version requirement. */
+export function restricted_access(profile) {
+  return adapter_of(profile?.adapter)?.restricted_access?.(profile) ?? null;
+}
+
+/** Validate a new restricted tier selection without changing the saved tier. */
+export function assert_restricted_access(profile, level) {
+  const access = ['read', 'write'].includes(level) ? restricted_access(profile) : null;
+  if (access && !access.supported) throw new Error(access.reason);
+}
+
 /** Installed CLI distributions and their declared copy layout; no software-specific logic escapes this module. */
 export function cli_installations(shared, { home = homedir(), env = process.env } = {}) {
   return Object.fromEntries(Object.values(ADAPTERS).filter(adapter => adapter.installation).map(adapter =>

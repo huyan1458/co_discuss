@@ -4,12 +4,13 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { t } from '../i18n.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
-import { DENIAL_FIELD, json_line, MAX_DENIALS, MODEL_PATTERN, model_entry, page_sessions, query_catalog, same_path, tree_killable, trim_preview } from './common.mjs';
+import { DENIAL_FIELD, json_line, MAX_DENIALS, MODEL_PATTERN, model_entry, page_sessions, project_directory,
+  project_skill_directories, query_catalog, same_path, TASK_SUBCOMMANDS, task_extra_commands, tree_killable, trim_preview } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -20,11 +21,44 @@ const NATIVE_TIMEOUT_MS = 45_000;
 const EXPORT_LIMIT = 2 * 1024 * 1024;
 const RECOVERY_KIND = 'grok_process';
 const CATALOG_TIMEOUT_MS = 8000;
+const RESTRICTED_TOOLS = 'Shell,Read,Grep,Write,StrReplace,WebSearch';
+
+function edit_rules(directories, flag) {
+  return [...new Set(directories.filter(Boolean).map(directory => resolve(directory).replaceAll('\\', '/').replace(/\/$/, '')))]
+    .flatMap(directory => [flag, 'Edit(' + directory + '/**)']);
+}
+
+/** Map a room tier to Grok's tool rules. The rules do not provide an OS filesystem boundary. */
+function permission_args(config, task) {
+  const { project_access } = config;
+  if (project_access === 'full') return ['--sandbox', 'disabled', '--always-approve'];
+  if (project_access === 'auto') return ['--permission-mode', 'auto'];
+  if (!['read', 'write'].includes(project_access)) throw new Error(t('Grok Build CLI 需要显式选择项目权限'));
+
+  const project = project_directory(config);
+  const extras = task.extra_directories || [];
+  const writable = extras.filter(item => item.access === 'write').map(item => item.path);
+  const project_roots = [project, ...writable].filter(Boolean);
+  const protected_dirs = [
+    task.member_directory, ...(task.skill_directories || []), ...(task.attachment_directories || []),
+    ...extras.filter(item => item.access === 'read').map(item => item.path),
+    ...project_skill_directories(project_roots, project_access),
+    ...project_roots.map(root => join(root, '.grok', 'skills')),
+    project_access === 'read' && project,
+  ];
+  const commands = [...new Set([...TASK_SUBCOMMANDS, ...task_extra_commands(task)])]
+    .flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program => {
+      const prefix = program + ' ' + command;
+      return ['--allow', 'Bash(' + prefix + ')', '--allow', 'Bash(' + prefix + ' *)'];
+    }));
+  return ['--permission-mode', 'dontAsk', '--tools', RESTRICTED_TOOLS, '--no-subagents', '--deny', 'MCPTool',
+    ...commands, ...edit_rules([task.draft_directory, task.knowledge_directory, ...writable,
+      project_access === 'write' && project], '--allow'), ...edit_rules(protected_dirs, '--deny')];
+}
 
 /** Use an exact UUID and stdin so Grok never treats task text as flags or exposes it in argv. */
 function invocation(config, binding, task) {
-  if (config.project_access !== 'full') throw new Error(t('Grok Build CLI 需要显式选择全放开权限'));
-  const args = [...START_FLAGS, '--sandbox', 'disabled', '--always-approve', '-p', '--output-format', 'streaming-json'];
+  const args = [...START_FLAGS, ...permission_args(config, task), '-p', '--output-format', 'streaming-json'];
   const source = binding.fork?.from || binding.session_id;
   if ((source || binding.fork) && !UUID.test(source)) throw new Error(t('Grok 会话 ID 必须是 UUID'));
   if (config.model) args.push('--model', config.model);
@@ -74,7 +108,7 @@ function lifecycle(state, event, task, bind) {
   }
 }
 
-/** Only Grok's explicit rejected marker is a permission denial. Match it to the original tool call. */
+/** Match native permission denials to their original tool calls. */
 function track_refusal(state, event) {
   if (event.type === 'tool_call' && event.toolCallId) {
     (state.grok_tools ??= new Map()).set(event.toolCallId, event);
@@ -82,11 +116,18 @@ function track_refusal(state, event) {
   if (!is_refusal(event) || state.denials.length >= MAX_DENIALS) return;
   const call = state.grok_tools?.get(event.toolCallId);
   const tool = String(call?.toolName || call?.title || 'tool').slice(0, DENIAL_FIELD);
-  const detail = String(call?.rawInput?.command || call?.rawInput?.path || tool).slice(0, DENIAL_FIELD);
+  const detail = String(call?.rawInput?.command || call?.rawInput?.file_path || call?.rawInput?.path || tool).slice(0, DENIAL_FIELD);
   if (!state.denials.some(item => item.detail === detail)) state.denials.push({ tool, detail });
 }
 
-const is_refusal = event => event.type === 'tool_call_update' && event.rawOutput?.rejected === true;
+function is_refusal(event) {
+  if (event.type !== 'tool_call_update') return false;
+  if (event.rawOutput?.rejected === true) return true;
+  // Grok 2.0.13 emits Edit rule denials as failed ACP text blocks with no rawOutput.
+  return event.status === 'failed' && Array.isArray(event.content) && event.content.some(block =>
+    block.type === 'content' && block.content?.type === 'text'
+    && /^[\w ]+ permission denied: .+: Denied by permission policy: /.test(block.content.text));
+}
 
 /** Save the byte range and native ID of this invocation for read-only restart recovery. */
 function bind_recoverable(state, id, task, bind) {
@@ -194,11 +235,13 @@ function preview_session(id, options = {}) {
 
 /** Run the native slash command and accept only its completion event and a successful exit. */
 async function compact_session(id, { profile, signal, spawn_process = spawn } = {}) {
-  if (!UUID.test(id) || !profile?.executable || profile.project_access !== 'full') return { status: 'unsupported' };
+  if (!UUID.test(id) || !profile?.executable || !adapter_profile('grok_cli').access_levels.includes(profile.project_access))
+    return { status: 'unsupported' };
   if (signal?.aborted) return { status: 'failed' };
+  const permissions = profile.project_access === 'full' ? ['--sandbox', 'disabled'] : permission_args(profile, {});
   return new Promise(resolve => {
     const child = tree_killable(spawn_process(profile.executable,
-      [...START_FLAGS, '--sandbox', 'disabled', '--resume', id, '-p', '--output-format', 'streaming-json'],
+      [...START_FLAGS, ...permissions, '--resume', id, '-p', '--output-format', 'streaming-json'],
       { cwd: profile.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
     let compacted = false, ended = false, failed = false;
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });

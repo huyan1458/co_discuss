@@ -815,7 +815,8 @@ class DiscussionTests(unittest.TestCase):
                                  {"author": "用户", "text": "立即出现", "submission_id": "stream-write"})[1]
             for stream in (first, second):
                 self.assertEqual(stream.readline(), b"event: change\n")
-                self.assertEqual(stream.readline(), f'data: {{"rooms": ["{self.room["id"]}"]}}\n'.encode())
+                self.assertEqual(json.loads(stream.readline().removeprefix(b"data: ")),
+                                 {"rooms": [self.room["id"]], "update": saved["update"]})
                 self.assertEqual(stream.readline(), b"\n")
             room_id = self.room["id"]
             mark = {"message_id": saved["message"]["id"]}
@@ -833,7 +834,9 @@ class DiscussionTests(unittest.TestCase):
             self.assertEqual(status, 201)
             for stream in (first, second):
                 self.assertEqual(stream.readline(), b"event: change\n")
-                self.assertEqual(stream.readline(), f'data: {{"rooms": ["{created["id"]}"]}}\n'.encode())
+                event = json.loads(stream.readline().removeprefix(b"data: "))
+                self.assertEqual(event["rooms"], [created["id"]])
+                self.assertGreater(event["update"][1], saved["update"][1])
                 self.assertEqual(stream.readline(), b"\n")
             self.assertEqual(self.request("/api/folders", {"name": "目录新增"})[0], 201)
             for stream in (first, second):
@@ -845,7 +848,7 @@ class DiscussionTests(unittest.TestCase):
             self.assertEqual(self.request("/api/rooms/import", backup)[0], 201)
             for stream in (first, second):
                 self.assertEqual(stream.readline(), b"event: change\n")
-                self.assertEqual(stream.readline(), b'data: {"rooms": ["streamimport"]}\n')
+                self.assertEqual(json.loads(stream.readline().removeprefix(b"data: "))["rooms"], ["streamimport"])
                 self.assertEqual(stream.readline(), b"\n")
             self.assertEqual(self.request(f"/api/rooms/{self.room['id']}/messages/{saved['message']['id']}")[1]["text"],
                              "立即出现")

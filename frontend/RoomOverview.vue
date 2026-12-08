@@ -112,8 +112,9 @@ const moss = computed(() => MOSS_LOCAL_KINDS.includes(room.value?.system_kind));
 const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const moss_window = computed(() => room.value.system_kind === "steward_private" ? "private" : room.value.system_kind === "steward_group" ? moss_window_key(room.value) : "");
 function access_choices(member) {
-  const adapter = saved.value?.participants?.[member.name]?.adapter;
-  const options = access_options(adapter, bridge.full_only_hint?.(adapter));
+  const profile = saved.value?.participants?.[member.name];
+  const adapter = profile?.adapter;
+  const options = access_options(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile));
   // The observer seat holds only a read-only member; the website refuses raising it, so the other levels stay greyed.
   if (live(member).observer) return options.map((option) => option.value === "read" ? option : { ...option, disabled: true, hint: t("旁观席成员只能只读，撤下旁观席后再调高") });
   return options;
@@ -1093,7 +1094,9 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <div class="overview-files"><dt>{{ t("项目文件") }}</dt><dd>
               <div v-if="files(member).value" class="expert-card-modes overview-switch" :class="{ 'is-locked': !files(member).editable }" role="radiogroup" :aria-label="t('{name} 的项目文件权限', { name: member.name })" :title="files(member).hint || undefined">
                 <button v-for="option in access_choices(member)" :key="option.value" type="button" role="radio" :aria-checked="files(member).value === option.value" :title="option.hint ? t(option.hint) : undefined"
-                  :disabled="option.disabled || !files(member).editable" @click="switch_access(member, option.value)">{{ t(option.label) }}</button>
+                  :disabled="!files(member).editable || option.disabled && !option.explain_on_click"
+                  :aria-disabled="option.disabled || !files(member).editable"
+                  @click="option.explain_on_click ? bridge.notify('info', option.hint) : switch_access(member, option.value)">{{ t(option.label) }}</button>
               </div>
               <span v-else class="overview-muted" :title="files(member).hint">{{ files(member).text }}</span>
             </dd></div>

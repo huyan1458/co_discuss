@@ -455,9 +455,10 @@ async function forward_changes(home, socket, signal) {
           const frame = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           if (!/^event: change$/m.test(frame) || socket.readyState !== WebSocket.OPEN) continue;
-          let rooms = null;
-          try { rooms = JSON.parse(frame.match(/^data: (.*)$/m)?.[1] ?? '{}').rooms ?? null; } catch { /* Every room may have changed. */ }
-          socket.send(JSON.stringify({ type: 'event', rooms }));
+          let change = {};
+          try { change = JSON.parse(frame.match(/^data: (.*)$/m)?.[1] ?? '{}') ?? {}; } catch { /* Every room may have changed. */ }
+          const rooms = change.rooms ?? null;
+          socket.send(JSON.stringify({ type: 'event', rooms, update: change.update }));
           if (await refresh_guest_entries(home, { rooms: Array.isArray(rooms) ? rooms : null })) await sync_remote_launches(home);
         }
       }

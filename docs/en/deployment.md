@@ -39,9 +39,16 @@ Build the image from the npm package without GitHub. Run `npm list --global ai_c
 VERSION=0.5.49
 curl -fLO "https://registry.npmjs.org/ai_co_discuss/-/ai_co_discuss-$VERSION.tgz"
 tar xzf ai_co_discuss-$VERSION.tgz
+ASSET_VERSION=$(sed -n 's/.*"ai_co_discuss_assets": "\([^"]*\)".*/\1/p' package/package.json)
+if [ -n "$ASSET_VERSION" ]; then
+  curl -fLO "https://registry.npmjs.org/ai_co_discuss_assets/-/ai_co_discuss_assets-$ASSET_VERSION.tgz"
+  tar xzf "ai_co_discuss_assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
+fi
 cd package
 docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
 ```
+
+Newer releases pin the companion asset version in the main package's `package.json`. The commands merge the companion's `web/` into the build directory so file previews work offline in the container. You can download both tarballs in advance and transfer them to the deployment machine.
 
 The image tag carries the version, so the old image stays available for rolling back after an update. Before the first start, set a random setup token in your shell and keep it private. In Bash, use `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY` followed by `export DISCUSS_ADMIN_SETUP_KEY`. In PowerShell, use `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "Setup token"`. The `-e` option below passes that variable into the container.
 

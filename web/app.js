@@ -4724,11 +4724,11 @@ async function finish_message(result, job) {
   sent_message.inline_images = [...inlined];
   sent_message.rendered_summary = render_room_markdown(sent_message.summary || "");
   const members = predicted_recipients(job.payload, state.room, state.launch?.room_models);
-  if (members.length || job.preview.routing) job.saved_message = sent_message;
+  job.saved_message = sent_message;
   if (members.length) recipient_previews.set(saved_id, { room_id, message: sent_message, members,
     ordered: job.payload.to?.length > 1 && !job.payload.sequential && job.payload.order !== "auto" });
   publish_view();
-  await shared_room_refresh(true, true).promise.catch(() => {});
+  await shared_room_refresh(true, true, false, result.update).promise.catch(() => {});
   if (state.room?.id === room_id && !state.messages.some(message => message.id === saved_id)) {
     const messages = [...state.messages, sent_message].sort((a, b) => a.id - b.id);
     render_messages({ messages, total: state.message_total + 1, page: 1, pages: 1 });
@@ -4738,8 +4738,11 @@ async function finish_message(result, job) {
 /** Move the local sending card to the room's queue once the site confirms it. */
 async function finish_queued(result, room_id) {
   if (state.room?.id !== room_id) return;
-  if (state.room.free) state.room = { ...state.room, free: { ...state.room.free, queued_messages: result.queue } };
-  run_action(refresh_room);
+  if (state.room.free && !room_read_covers(live_updates.confirmed, result.update)) {
+    state.room = { ...state.room, free: { ...state.room.free, queued_messages: result.queue } };
+  }
+  publish_view();
+  await run_action(() => shared_room_refresh(true, true, false, result.update).promise);
 }
 
 /** Act on the room's queued owner messages; the site posts what may go and returns the queue. */
@@ -4983,15 +4986,36 @@ function bind_send_history(messages, room_id) {
   }
 }
 
-/** A receipt starts a new generation. Pushes can join it while the view and its refresh version still match. */
-function shared_room_refresh(full, saved = false, check_revision = false) {
-  const room_id = state.room?.id;
-  if (!saved && shared_read && shared_read.room_id === room_id && shared_read.version === state.refresh_version
-    && shared_read.query === message_history_key(room_id, state.query) && shared_read.tab === state.tab && (shared_read.full || !full)) return { promise: shared_read.promise, joined: true };
-  const promise = refresh_room({ room: full, check_revision });
-  const read = { room_id, full, query: message_history_key(room_id, state.query), tab: state.tab, version: state.refresh_version, promise };
+/** Whether a read belongs to the current generation, room, channel and filter. */
+function current_room_read(read) {
+  return read && read.room_id === state.room?.id && read.version === state.refresh_version
+    && read.tab === state.tab && read.query === message_history_key(read.room_id, state.query);
+}
+
+/** Only a known commit in the same server epoch can be covered by a read already started. */
+function room_read_covers(read, update) {
+  return Number.isSafeInteger(update?.[1]) && current_room_read(read) && read.update && read.update[0] === update[0]
+    && read.update[1] >= update[1];
+}
+
+/** Reuse a read only for updates it was known to cover when it began. */
+function shared_room_refresh(full, saved = false, check_revision = false, update = null) {
+  for (const read of update ? [shared_read, live_updates.confirmed] : []) {
+    if (room_read_covers(read, update)) return { promise: read.promise, joined: false };
+  }
+  if (!saved && current_room_read(shared_read) && (shared_read.full || !full)) {
+    return { promise: shared_read.promise, joined: true };
+  }
+  const room_id = state.room?.id, previous_version = state.refresh_version;
+  const pending = refresh_room({ room: full, check_revision });
+  const version = state.refresh_version;
+  const read = { room_id, full, query: message_history_key(room_id, state.query), tab: state.tab, version,
+    update: full && !check_revision && version > previous_version ? update : null };
+  read.promise = pending.then(() => {
+    if (read.update && current_room_read(read) && live_updates.snapshot?.version === version) live_updates.confirmed = read;
+  });
   shared_read = read;
-  return { promise: promise.finally(() => { if (shared_read === read) shared_read = null; }), joined: false };
+  return { promise: read.promise.finally(() => { if (shared_read === read) shared_read = null; }), joined: false };
 }
 
 /** Mirror owner dispatch, leaving uncertain routing to the room read. */
@@ -9636,7 +9660,7 @@ function listen_relay_socket(socket, target, emit, set_ping) {
   socket.addEventListener("message", event => {
     let frame;
     try { frame = JSON.parse(event.data); } catch { return; }
-    if (frame.type === "change") emit("change", JSON.stringify({ rooms: frame.rooms }));
+    if (frame.type === "change") emit("change", JSON.stringify({ rooms: frame.rooms, update: frame.update }));
     if (frame.type === "presence") {
       // The computer coming back (after a restart, say) is read at once rather than at the next poll.
       const back = frame.online && state.remote_online === false;
@@ -9808,6 +9832,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     // Software this computer can run only without its sandbox starts every new card at the one level it offers.
     receive_experience(settings.host_experience, experience_scope, experience_order);
     state.launch.full_access_only = settings.full_access_only || [];
+    state.launch.restricted_access = settings.restricted_access || [];
     state.launch.os_platform = settings.os_platform || "";
     // The user's own 主持策略, offered as chips after the built-in ones; a save on its way keeps the list it showed.
     if (!state.host_strategy_presets_pending) state.launch.host_strategies = Array.isArray(settings.host_strategies) ? settings.host_strategies : [];
@@ -11602,16 +11627,27 @@ function full_only_hint(adapter) {
   return state.launch.full_access_only?.includes(adapter) ? t('托管账号的后台环境无法启用这个软件的沙箱，只能使用全放开') : "";
 }
 
+/** Explain the installed version of the effective connection, without raising its selected access. */
+function restricted_access_hint(profile) {
+  const access = profile?.restricted_access ?? state.launch.restricted_access?.find(item =>
+    item.adapter === profile?.adapter && item.executable === profile?.executable)?.access;
+  return access?.supported === false ? server_text(access.reason_text, access.reason) : "";
+}
+
 /** Classic select options; an empty value inherits the launch-wide setting. */
 const ACCESS_LABELS = { read: t('只读'), write: t('可写'), auto: t('自动'), full: t('全放开') };
 
 // Mirrors access_options in runner/expert_prompts.mjs; levels not declared by the adapter profile stay disabled, and the shared setting stays 只读 / 可写.
-function access_options(value = "", inherit = "", adapter = "") {
+function access_options(value = "", inherit = "", profile = {}) {
   const levels = !inherit ? [["read", t('只读')], ["write", t('可写')]] : [["read", t('只读')], ["write", t('可写')], ["auto", t('自动')], ["full", t('全放开')]];
   const options = [...(inherit ? [["", inherit]] : []), ...levels];
-  const offered = adapter ? window.discuss_backup?.adapter_profile(adapter)?.access_levels : null;
-  const disabled = key => Boolean(key && offered && !offered.includes(key));
-  return options.map(([key, label]) => `<option value="${key}" ${(value || (inherit ? "" : "read")) === key ? "selected" : ""}${disabled(key) ? " disabled" : ""}>${label}</option>`).join("");
+  const offered = profile.adapter ? window.discuss_backup?.adapter_profile(profile.adapter)?.access_levels : null;
+  const restricted = restricted_access_hint(profile);
+  return options.map(([key, label]) => {
+    const hint = ["read", "write"].includes(key) ? restricted : "";
+    const disabled = Boolean(hint || key && offered && !offered.includes(key));
+    return `<option value="${key}" ${(value || (inherit ? "" : "read")) === key ? "selected" : ""}${disabled ? " disabled" : ""}${hint ? ` title="${escape_html(hint)}"` : ""}>${label}</option>`;
+  }).join("");
 }
 
 /** Refresh classic readbacks without replacing the input currently being edited. */
@@ -11783,7 +11819,7 @@ function render_launch_settings() {
       fields.push(["session_id", t('复用会话 ID（仅本次，可选）')], ["cwd", t('此 AI 的工作目录（可选）')], ["project_name", t('此 AI 的项目（可选）')]);
       if (["codex", "antigravity", "antigravity_cli"].includes(profile.adapter)) fields.push(["project_id", t('软件中的项目 ID（可选）')]);
       const summary = launch_summary(name);
-      const permission = launch_can_set_access(name) ? `<label>${escape_html(t("此 AI 的项目文件"))}<select data-launch-name="${name}" data-launch-field="project_access">${access_options(profile.project_access, t('沿用本次设置'), profile.adapter)}</select></label>` : "";
+      const permission = launch_can_set_access(name) ? `<label>${escape_html(t("此 AI 的项目文件"))}<select data-launch-name="${name}" data-launch-field="project_access">${access_options(profile.project_access, t('沿用本次设置'), profile)}</select></label>` : "";
       return `<fieldset><legend>${name}</legend><p class="local-note" data-launch-summary="${name}">${escape_html(t("{session} · 工作目录：{cwd}（{access}） · 项目：{project}", { session: summary.session, cwd: summary.cwd, access: summary.access, project: summary.project }))}</p><label>${escape_html(t("执行客户端"))}<select data-launch-name="${name}" data-launch-field="adapter"><option value="">${escape_html(t("选择 CLI / App"))}</option>${clients.map(client => `<option value="${client.value}" ${profile.adapter === client.value ? "selected" : ""}>${client.label}</option>`).join("")}</select></label>${render_launch_model_fields(name)}${fields.map(([field, label]) => `<label>${label}<textarea rows="1" data-launch-name="${name}" data-launch-field="${field}">${escape_html(Array.isArray(profile[field]) ? profile[field].join("\n") : profile[field] || "")}</textarea></label>`).join("")}${permission}</fieldset>`;
     }).join("") + (Object.keys(state.launch.profiles).some(name => launch_can_set_access(name)) ? `<label>${escape_html(t("本次 CLI 项目文件"))}<select data-launch-name="workspace" data-launch-field="project_access">${access_options(state.launch.workspace.project_access)}</select></label>` : "")
       + `<label>${escape_html(t("本次工作目录（可选）"))}<input data-launch-name="workspace" data-launch-field="cwd" value="${escape_html(state.launch.workspace.cwd || "")}"></label><label>${escape_html(t("本次 AI 项目（可选）"))}<input data-launch-name="workspace" data-launch-field="discussion_project" value="${escape_html(state.launch.workspace.discussion_project || "")}"></label>`;
@@ -12842,10 +12878,18 @@ function bind_controls() {
 }
 
 /** Coalesce bursts and retain changes that arrive during a previous refresh. */
-function queue_live_refresh(full = true, check_revision = false) {
+function queue_live_refresh(full = true, check_revision = false, update = null) {
+  if (!live_updates.dirty) live_updates.update = update;
+  else if (!update || update[0] !== live_updates.update?.[0]) live_updates.update = null;
+  else if (update[1] > live_updates.update[1]) live_updates.update = update;
   live_updates.dirty = true;
   live_updates.full ||= full;
   live_updates.force ||= full && !check_revision;
+  schedule_live_refresh();
+}
+
+/** Schedule the pending batch without widening or replacing its coverage. */
+function schedule_live_refresh() {
   if (!live_updates.enabled || document.hidden || live_updates.running || live_updates.timer !== null) return;
   live_updates.timer = setTimeout(flush_live_refresh, UPDATE_BATCH_MS);
 }
@@ -12859,22 +12903,18 @@ async function flush_live_refresh() {
     return;
   }
   live_updates.dirty = false;
-  const { full, force } = live_updates;
+  const { full, force, update } = live_updates;
   live_updates.full = false;
   live_updates.force = false;
   live_updates.running = true;
   try {
     // A refresh started meanwhile would discard the opening read, flashing an empty room before reading it all again.
     while (state.opening) await state.opening.catch(() => {});
-    const read = shared_room_refresh(full, false, full && !force);
+    const read = shared_room_refresh(full, false, full && !force, update);
     room_timing_mark("refresh", { full, joined: read.joined });
     try { await read.promise; }
     finally {
-      if (read.joined) {
-        live_updates.dirty = true;
-        live_updates.full ||= full;
-        live_updates.force ||= force;
-      }
+      if (read.joined) queue_live_refresh(full, !force, update);
     }
     if (full && state.observed_until !== null) { state.observed_until = null; publish_view(); }
     if (full) end_resuming();
@@ -12886,7 +12926,7 @@ async function flush_live_refresh() {
   }
   finally {
     live_updates.running = false;
-    if (live_updates.dirty) queue_live_refresh(false);
+    if (live_updates.dirty) schedule_live_refresh();
   }
 }
 
@@ -12986,7 +13026,9 @@ function start_live_updates({ refresh = true } = {}) {
         && read_rooms.includes(state.room.id) && read_rooms.every(id => rooms.includes(id));
       room_timing_mark("push", { current, running: live_updates.running, queued: live_updates.timer !== null });
       // A named room's details can change without advancing its directory revision.
-      queue_live_refresh(current && !cursor_only);
+      const update = current && named && rooms.length === 1 && !cursor_only && !change.directory
+        && typeof change.update?.[0] === "string" && Number.isSafeInteger(change.update[1]) ? change.update : null;
+      queue_live_refresh(current && !cursor_only, false, update);
     });
     source.addEventListener("error", () => {
       if (live_updates.source !== source) return;
@@ -14365,7 +14407,7 @@ function change_view_theme(theme) {
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
   write_launch: write_launch_field, default_launch_entry, launch_ready, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
-  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
+  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
   upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,

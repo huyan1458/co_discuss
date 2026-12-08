@@ -17,6 +17,6 @@ description: "AI CoDiscuss 的讨论模式技能，房间开启讨论后由参�
 
 讨论的价值在于独立判断与回应论证：检验关键假设与证据，指出会改变结论的条件；重复上一位观点或以赞同人数代替分析没有价值。进入 `discussing` 后读取与争点有关的原文。
 
-自动任务用 `message post --body-file 草稿.md` 保存一次完整回答；手动成员另加 `ROOM --as 本人 --request 请求编号 --access-file FILE`。成功提交后当前请求即完成。
+自动任务用 `message post --body-file 草稿.md` 保存一次完整回答；手动成员另加 `ROOM --as 本人 --request 请求编号 --access-file FILE`。成功提交后当前请求即完成。讲结构、流程、对比、数据，或用户要求“图文并茂”“可视化”时，房间会直接渲染并运行正文里的 `visual` 代码块，写法与约束见 [交付交互式可视化](../discuss-participant/references/interactive-html.md)。
 
 无法完成时用 `execution fail ROOM 执行编号 --reason 原因 --access-file FILE` 结束本次执行并保留草稿：只影响当前请求，主持人会收到并判断后续安排。

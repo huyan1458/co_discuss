@@ -132,7 +132,7 @@ function state_label(item) {
   if (item.readonly) return t("只读");
   return "";
 }
-const state_tone = (item) => item.error || item.unavailable?.length ? "warn" : "";
+const state_tone = (item) => item.error || (!item.disabled && item.unavailable?.length) ? "warn" : "";
 // Experts across the main flow and its sub-workflows (`total_cards`); an older list only counts the main flow (`cards`).
 const expert_count = (item) => item.total_cards ?? item.cards ?? 0;
 const sub_count = (item) => item.sub_workflow_count || 0;
