@@ -97,5 +97,10 @@
   "外部 Bot 窗口无本机项目目录": "External bot windows have no local project directory",
   "{platform} 端任务指令": "{platform} routine instructions",
   "复制指令": "Copy instructions",
-  "仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。": "Use only when CoDiscuss upgrades external bot capabilities or when reconfiguring: after copying, open Routines in the {platform} right sidebar → click the routine → click \"Ask for changes\" → paste after the colon in the input box and send to update."
+  "仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。": "Use only when CoDiscuss upgrades external bot capabilities or when reconfiguring: after copying, open Routines in the {platform} right sidebar → click the routine → click \"Ask for changes\" → paste after the colon in the input box and send to update.",
+  "专属提示词": "Custom prompt",
+  "每次唤醒外部 Bot 时自动附在默认协作规则末尾，改完直接生效，无需更新 {platform} Routine": "Automatically appended to the default collaboration rules whenever the external bot is woken. Takes effect immediately without updating the {platform} Routine.",
+  "检测到外部 Bot 仍在使用旧版指令骨架，建议复制最新版并按下方步骤更新": "This external bot is still using an older instruction template. Copy the latest instructions and follow the steps below to update it.",
+  "任务指令有新版，去更新": "New routine instructions available — update",
+  "打开编辑配置复制最新指令": "Open settings to copy the latest instructions"
 }

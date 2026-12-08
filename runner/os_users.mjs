@@ -24,6 +24,7 @@ import { cli_installations } from './adapters/index.mjs';
 import { NO_DESKTOP_VARIABLE } from './adapters/profiles.mjs';
 import { t } from './i18n.mjs';
 import { ASSET_PACKAGE, asset_package_directory, has_packed_assets } from './asset_package.mjs';
+import { BUNDLED_ROOT } from './bundled_catalog.mjs';
 
 const USERS_FILE = 'os-users.json';
 const USER_PREFIX = 'cd-';
@@ -37,7 +38,7 @@ const PYTHON_ROOT = join(SHARED_ROOT, 'python');
 const COMMAND_ROOT = join(SHARED_ROOT, 'bin');
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // What an account's instance runs from the shared copy of this program.
-const APP_PARTS = ['package.json', 'server.py', 'runner', 'gateway', 'backend', 'web', 'frontend/locales/en', '.agents', 'workflows', 'skills'];
+const APP_PARTS = ['package.json', 'server.py', 'runner', 'gateway', 'backend', 'web', 'frontend/locales/en'];
 // Parts of a Python installation the website does not need; site-packages is most of its size.
 const PYTHON_SKIP = new Set(['site-packages', 'Doc', 'include', 'libs', 'tcl', 'share', 'Scripts', 'test', 'idlelib', 'tkinter', 'turtledemo', '__pycache__']);
 const JOB_ROOT = join(SHARED_ROOT, 'jobs');
@@ -456,7 +457,11 @@ export function execute_account_job(folder, record, script, { files = {}, folder
   const output = wait ? join(folder, 'output.txt') : join(folder, 'out', 'output.txt');
   let handed_off = false, fd;
   try {
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text, 'utf8');
+    for (const [name, text] of Object.entries(files)) {
+      const path = join(folder, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, 'utf8');
+    }
     for (const [name, source] of Object.entries(folders)) cpSync(source, join(folder, name), { recursive: true });
     writeFileSync(job, `\ufeff[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$Job = ${quote(folder)}\n$Out = ${quote(join(folder, 'out'))}\n${script}\n`, 'utf8');
     if (wait && !visible) {
@@ -764,10 +769,10 @@ export function install_shared_runtime(python_source = '', { run = run_powershel
   }
   if (!runtime) return { installed, missing, warnings };
   mkdirSync(APP_ROOT, { recursive: true });
-  let app_failed = APP_PARTS.filter(part => part !== 'skills' && existsSync(join(PACKAGE_ROOT, part)))
+  let app_failed = APP_PARTS.filter(part => existsSync(join(PACKAGE_ROOT, part)))
     .map(part => copy_over(join(PACKAGE_ROOT, part), join(APP_ROOT, part))).find(Boolean);
   if (!app_failed) {
-    try { sync_shared_skills(join(PACKAGE_ROOT, 'skills'), join(APP_ROOT, 'skills')); }
+    try { sync_shared_skills(join(PACKAGE_ROOT, BUNDLED_ROOT), join(APP_ROOT, BUNDLED_ROOT)); }
     catch (error) { app_failed = error.message; }
   }
   if (!app_failed) {

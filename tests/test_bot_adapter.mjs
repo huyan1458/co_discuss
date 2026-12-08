@@ -60,7 +60,7 @@ test('dedicated Bot follow-up carries the receipt identifier without history', (
   assert.equal(payload.receipt_id, 12);
   assert.equal(payload.history, undefined);
   const prompt = grok_routine_prompt('test');
-  assert.match(prompt, /codiscuss_room_ask/);
+  assert.match(prompt, /codiscuss_guide/);
   assert.match(prompt, /codiscuss_room_reply/);
 });
 
@@ -97,6 +97,15 @@ test('draft callback must match its own ticket, and room creation never receives
   assert.deepEqual(list_moss_bots(home), []);
 });
 
+test('webhook task truncates only after 6000 Unicode characters', () => {
+  const turn = { ticket: 'ticket', execution_id: 1, message_id: 2, task: '😀'.repeat(6000) };
+  assert.equal(grok_turn_payload(turn).task, turn.task);
+  assert.equal(grok_turn_payload(turn).task_truncated, undefined);
+  const shortened = grok_turn_payload({ ...turn, task: turn.task + 'X' });
+  assert.equal(shortened.task_truncated, true);
+  assert.equal(shortened.task, turn.task);
+});
+
 test('metadata-only edits preserve credentials and partial Webhook tests reuse the other value', async t => {
   const home = temp_home(t), { bot_id } = prepare(home), adapter = 'grok_bot';
   const avatar = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -107,8 +116,25 @@ test('metadata-only edits preserve credentials and partial Webhook tests reuse t
       assert.equal(Object.hasOwn(metadata, 'webhook_url'), false);
     } };
   await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter, avatar }, rooms);
+  assert.equal(list_moss_bots(home)[0].prompt_outdated, false);
+  assert.equal(list_moss_bots(home)[0].prompt_version, 2);
+  assert.equal(list_moss_bots(home)[0].custom_prompt, '');
+  const preference = '😀'.repeat(4000);
+  await change_moss_bot(home, 'update', { bot_id, custom_prompt: preference }, rooms);
+  for (const invalid of [preference + 'X', null, 5]) {
+    await assert.rejects(change_moss_bot(home, 'update', { bot_id, custom_prompt: invalid }, rooms), /invalid_custom_prompt/);
+  }
+  const health = join(home, 'notify', 'moss-bot-health');
+  mkdirSync(health, { recursive: true });
+  const version = join(health, bot_id + '.version.json');
+  writeFileSync(version, '1');
+  record_moss_bot_health(home, bot_id);
+  assert.equal(list_moss_bots(home)[0].prompt_outdated, true);
+  writeFileSync(version, '3');
+  assert.equal(list_moss_bots(home)[0].prompt_outdated, false);
   const renamed = await change_moss_bot(home, 'update', { bot_id, display_name: 'Renamed' }, rooms);
   assert.equal(renamed.bot.avatar, avatar);
+  assert.equal(renamed.bot.custom_prompt, preference);
   const reset = await change_moss_bot(home, 'update', { bot_id, avatar: '', webhook_url: '', webhook_token: '' }, rooms);
   assert.equal(reset.bot.avatar, '');
   assert.equal(list_moss_bots(home)[0].display_name, 'Renamed');
@@ -142,11 +168,7 @@ test('Webhook acceptance alone does not pass the two-step test', async t => {
 test('connection check by Bot ID reuses both credentials and refreshes the last result', async t => {
   const home = temp_home(t), { bot_id, routine_prompt } = prepare(home);
   assert.match(routine_prompt, /没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong/);
-  assert.match(routine_prompt, /正式任务第一步先调用 codiscuss_report_progress/);
-  assert.match(routine_prompt, /切换阶段时，先调用 codiscuss_report_progress/);
-  assert.match(routine_prompt, /只有 Grok 系统弹出工具审批并挂起.*waiting_approval=true/);
-  assert.match(routine_prompt, /运行结束前必须调用 codiscuss_submit_answer.*文字确认/);
-  assert.match(routine_prompt, /运行总结记录 execution_id 和 sent_at/);
+  assert.equal(routine_prompt.split('\n').length, 7);
   await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, { create: async () => 'room-id' });
   assert.equal(list_moss_bots(home)[0].last_test_at, null);
   let status = 403;
@@ -258,7 +280,7 @@ test('Bot schedules validate edits and claim a local minute before posting it', 
   assert.match(calls[0].payload.text, /Daily report$/);
   const view = list_moss_bots(home)[0];
   assert.equal(view.mcp_name, `codiscuss_${bot_id}`);
-  assert.match(view.routine_prompt, /codiscuss_upload_attachment/);
+  assert.match(view.routine_prompt, /codiscuss_guide/);
   const [last] = view.schedules;
   assert.equal(last.last_status, 'queued');
   assert.equal(last.last_run_at, now.toISOString());
@@ -324,14 +346,14 @@ test('public Bot route reaches only the fixed local MCP endpoint using the Bot b
   assert.equal(relay.pending.size, 0);
 });
 
-test('public MCP accepts a 120 KiB envelope and rejects more than 128 KiB', async t => {
+test('public MCP relays a full 3 MiB base64 upload and bounds the JSON envelope', async t => {
   const { env, request, connect } = relay_server(t);
   connect(async () => Response.json({ ok: true }));
   const send = size => worker.fetch(new Request(request(`/api/bot-mcp/${machine}/bot_1`), {
     body: JSON.stringify({ data: 'a'.repeat(size) }),
   }), env);
-  assert.equal((await send(120 * 1024)).status, 200);
-  assert.equal((await send(128 * 1024)).status, 413);
+  assert.equal((await send(4 * 1024 * 1024)).status, 200);
+  assert.equal((await send(4 * 1024 * 1024 + 16 * 1024)).status, 413);
 });
 
 test('offline and malformed Bot requests never queue work or use a device credential', async t => {

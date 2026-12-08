@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BUNDLED_SKILLS_DIR, PACKED_OFFICE_SKILLS } from '../runner/bundled_catalog.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const staging = join(root, 'packages', 'assets');
 const generated = ['web', 'skills.json', 'objects', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'WEB_NOTICES.md', 'ANTHROPIC.md'];
-const optional_skills = ['docx', 'pdf', 'pptx', 'xlsx'];
 
 function clean() {
   if (realpathSync(staging).toLowerCase() !== staging.toLowerCase()) throw new Error('Unexpected asset staging path');
@@ -38,9 +38,9 @@ clean();
 if (!process.argv.includes('--clean')) {
   mkdirSync(join(staging, 'objects'));
   const skills = {};
-  for (const name of optional_skills) {
-    skills[name] = {};
-    collect_skill(join(root, 'skills', name), skills[name]);
+  for (const { id, source } of PACKED_OFFICE_SKILLS) {
+    skills[id] = {};
+    collect_skill(join(root, source), skills[id]);
   }
   writeFileSync(join(staging, 'skills.json'), JSON.stringify(skills));
   for (const name of ['office', 'pdfjs', 'katex', 'video-compress.js']) {
@@ -50,6 +50,6 @@ if (!process.argv.includes('--clean')) {
   }
   cpSync(join(root, 'LICENSE'), join(staging, 'LICENSE'));
   cpSync(join(root, 'docs', 'THIRD_PARTY_NOTICES.md'), join(staging, 'WEB_NOTICES.md'));
-  cpSync(join(root, 'skills', 'THIRD_PARTY_NOTICES.md'), join(staging, 'THIRD_PARTY_NOTICES.md'));
-  cpSync(join(root, 'skills', 'ANTHROPIC.md'), join(staging, 'ANTHROPIC.md'));
+  cpSync(join(root, BUNDLED_SKILLS_DIR, 'THIRD_PARTY_NOTICES.md'), join(staging, 'THIRD_PARTY_NOTICES.md'));
+  cpSync(join(root, BUNDLED_SKILLS_DIR, 'ANTHROPIC.md'), join(staging, 'ANTHROPIC.md'));
 }

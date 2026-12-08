@@ -8,6 +8,7 @@ import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BUNDLED_SKILLS_DIR, REQUIRED_BUNDLED_SKILLS } from '../bundled_catalog.mjs';
 import { api_base_url, read_api_key } from '../discussion_api.mjs';
 import { access_label } from '../expert_prompts.mjs';
 import { command_tools, is_command_tool, run_command } from './api_commands.mjs';
@@ -25,7 +26,7 @@ import { site_fetch as entry_fetch } from '../entry_client.mjs';
 import { mirror_file } from '../patch_mirror.mjs';
 
 // API participants follow the same skills that local software loads, read fresh for every execution.
-const SKILLS = fileURLToPath(new URL('../../.agents/skills/', import.meta.url));
+const SKILLS = fileURLToPath(new URL(`../../${BUNDLED_SKILLS_DIR}/`, import.meta.url));
 const SITE_TIMEOUT_MS = 10_000;
 const TEXT = { type: 'string' };
 const NUMBER = { type: 'integer', minimum: 1 };
@@ -867,7 +868,10 @@ export function native_pi_permissions(profile, task, project_root, user_home = h
   const owned = [task.draft_directory, task.knowledge_directory].filter(Boolean);
   const task_skills = task.skill_directories || [];
   const local_skills = existing_skill_directories([project_root, ...extra_paths].filter(Boolean).map(path => join(path, '.agents', 'skills')));
-  const skill_directories = existing_skill_directories([...task_skills, ...local_skills]);
+  // The flat bundle also contains optional skills; Pi should still load only the required ones from it.
+  const bundled_or_task_skills = task_skills.flatMap(path => resolve(path) === resolve(SKILLS)
+    ? REQUIRED_BUNDLED_SKILLS.map(skill => join(path, skill.id)) : [path]);
+  const skill_directories = existing_skill_directories([...bundled_or_task_skills, ...local_skills]);
   const global_skills = existing_skill_directories(['.agents', '.claude', '.codex'].map(path => join(user_home, path, 'skills')));
   const read_only_resources = [...local_skills, ...global_skills, ...(task.attachment_directories || [])];
   const resources = [...task_skills, ...read_only_resources];

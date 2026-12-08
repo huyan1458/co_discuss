@@ -56,6 +56,7 @@ import { format_datetime, format_date, format_clock_time, calendar_day, short_cl
 import AccountQuotas from "./AccountQuotas.vue";
 import ComposerModeSwitch from "./ComposerModeSwitch.vue";
 import { adapter_capabilities } from "../runner/adapters/profiles.mjs";
+import catalog from "../bundled/catalog.json";
 import ComposerMediaBar from "./ComposerMediaBar.vue";
 import MediaRequestCard from "./MediaRequestCard.vue";
 import QuestionAnswerCard from "./QuestionAnswerCard.vue";
@@ -81,7 +82,6 @@ import AttachmentUploadRing from "./loading/AttachmentUploadRing.vue";
 import QueuedMessages from "./QueuedMessages.vue";
 import QuestionCard from "./QuestionCard.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
-import { active_workflow } from "./workflow-state.js";
 import { workflow_problem } from "./workflow-library.js";
 import RoomEmpty from "./RoomEmpty.vue";
 import { open_private_chat } from "./private-chat.js";
@@ -2022,7 +2022,7 @@ const mention_folder_self = computed(() => {
  * enables it and brings its members; that needs the owner's per-room "主持人完整权限".
  */
 const room_models = computed(() => view.value.launch?.room_models?.room_id === room.value?.id ? view.value.launch.room_models : null);
-const room_workflow = computed(() => room_models.value ? active_workflow(room_models.value.workflow, room.value?.free?.members) : null);
+const room_workflow = computed(() => room_models.value?.workflow?.enabled ? room_models.value.workflow : null);
 const can_pick_workflow = computed(() => !is_group_window.value && free.value && !room.value?.archived && view.value.access?.can_manage && (view.value.launch.available || view.value.launch.remote));
 const workflow_blocked = computed(() => !free_members.value.some((member) => member.role === "host" && member.access === "runner")
   ? t('需要一位由本机唤醒的 AI 主持人')
@@ -2049,51 +2049,29 @@ function workflow_insertion(workflow) {
   return slash_insertion(workflow.id, matching.length > 1 ? workflow : undefined);
 }
 const workflow_options = computed(() => {
+  if (!can_pick_workflow.value || room_workflow.value) return [];
   const query = mention_context.value?.query.toLocaleLowerCase() || "";
   const project_list = project_workflows.value.map((item) => ({ scope: "project", ...item }));
   const global_list = global_workflows.value.map((item) => ({ scope: "global", ...item }));
   const multi_roots = (room_models.value?.project_roots?.length || view.value.launch.project_roots?.length || 0) > 1;
-  const is_enabled = (item) => {
-    const active = room_workflow.value;
-    if (!active || active.id !== item.id) return false;
-    const active_scope = active.scope || "global";
-    const item_scope = item.scope || "global";
-    if (active_scope !== item_scope) return false;
-    return item_scope !== "project" || active.project_id === item.project_id;
-  };
   const matches = (item) => !item.disabled && `${item.id} ${item.label} ${item.description || ""} ${item.project_name || ""}`.toLocaleLowerCase().includes(query);
   // A workflow that cannot run here stays listed with its reason, but cannot be picked.
-  const to_option = (item, group) => {
+  return [...project_list, ...global_list].filter(matches).map((item) => {
     const problem = workflow_problem(item);
     const key = item.scope === "project" ? `workflow:project:${item.project_id || ""}:${item.id}` : `workflow:global:${item.id}`;
     return {
       key,
       workflow: item,
-      group,
-      project_badge: item.scope === "project" && multi_roots && item.project_name ? item.project_name : "",
-      enabled: is_enabled(item),
+      group: t('工作流'),
+      project_badge: item.scope === "global" ? t('全局') : (multi_roots && item.project_name || t('本项目')),
       broken: Boolean(problem),
       disabled: problem || workflow_blocked.value,
     };
-  };
-  return [
-    ...project_list.filter(matches).map((item) => to_option(item, t("本项目工作流"))),
-    ...global_list.filter(matches).map((item) => to_option(item, t("全局工作流"))),
-  ];
+  });
 });
-/**
- * Platform skills a user may call with an unaddressed "/". Picking one only inserts `$id` (rendered as a skill tag, see markdown.mjs) and adds no
- * wording of its own: what to do is the user's to write. It brings no member.
- */
-const PLATFORM_SKILL_COMMANDS = [
-  { id: "workflow-creator", label: t('新建 / 修改工作流'), search: "workflow creator 新建 创建 修改 工作流",
-    description: t('请主持人按 workflow-creator 技能写工作流'), prompt: "$workflow-creator " },
-  { id: "experience-summary", label: t('总结经验'), search: "experience summary 总结 经验 复盘",
-    description: t('请主持人把这个房间的做法总结成经验或工作流，后面可写方向'), prompt: "$experience-summary " },
-  { id: "expert-distill", label: t('取经'), search: "expert distill 取经 蒸馏 专家 顾问",
-    description: t('请主持人按 expert-distill 技能，从网上分享蒸馏专家或顾问'), prompt: "$expert-distill " },
-];
-const can_call_skill = computed(() => free.value && !room.value?.archived && free_members.value.some((member) => member.role === "host"));
+const host_commands = catalog.skills.filter(({ kind }) => kind === "command");
+const host_command_ids = new Set(host_commands.map(({ id }) => id.toLowerCase()));
+const can_call_skill = computed(() => free.value && !room.value?.archived && Boolean(free_host.value));
 /**
  * Built-in modes come first in "/": they change how the room moves forward, unlike workflows and skills. Picking one
  * only writes its command into the draft; sending it is the owner's decision, and the website checks it again.
@@ -2123,13 +2101,14 @@ const mode_options = computed(() => {
   return items.filter((item) => `${item.command} ${item.label} goal discuss 目标 讨论`.toLocaleLowerCase().includes(query))
     .map((item) => ({ key: `mode:${item.command}`, mode: item, group: t('模式') }));
 });
-const skill_options = computed(() => {
+const host_command_options = computed(() => {
   if (!can_call_skill.value) return [];
   const query = mention_context.value?.query.toLocaleLowerCase() || "";
-  return PLATFORM_SKILL_COMMANDS.filter((item) => `${item.id} ${item.label} ${item.search}`.toLocaleLowerCase().includes(query))
-    .map((item) => ({ key: `skill:${item.id}`, skill: item, group: t('平台技能') }));
+  return host_commands.map(({ id, menu }) => ({ id, ...menu, label: t(menu.label), description: t(menu.description) }))
+    .filter((item) => `${item.id} ${item.label} ${item.search}`.toLocaleLowerCase().includes(query))
+    .map((item) => ({ key: `host-command:${item.id}`, skill: item, group: t('主持人命令') }));
 });
-/** The sub-workflows of the workflow in use; like a platform skill, picking one only inserts its `/id` for the host. */
+/** Picking a sub-workflow of the enabled workflow only inserts its `/id` for the host. */
 const sub_workflow_options = computed(() => {
   const workflow = room_workflow.value;
   if (!can_call_skill.value || !workflow?.sub_workflows?.length) return [];
@@ -2139,35 +2118,55 @@ const sub_workflow_options = computed(() => {
       skill: { ...item, prompt: slash_insertion(item.id) } }));
 });
 const member_skill_catalog = ref({});
-const skill_member = computed(() => mention_context.value?.member || "");
+const addressed_skill_member = computed(() => mention_context.value?.member || "");
+const skill_member = computed(() => addressed_skill_member.value || (mention_context.value?.command && can_call_skill.value ? free_host.value.name : ""));
+const skill_adapter = computed(() => {
+  const member = free_members.value.find(({ name }) => name === skill_member.value);
+  if (!member || member.access === "external") return "";
+  return room_models.value?.participants?.[member.name]?.adapter || member.adapter || "";
+});
+const supports_member_skills = computed(() => adapter_capabilities(skill_adapter.value).local_skills);
+const can_read_member_skills = computed(() => supports_member_skills.value && Boolean(view.value.access?.can_manage && (view.value.launch?.available || view.value.launch?.remote)));
+const member_skill_key = computed(() => `${skill_member.value}:${skill_adapter.value}`);
+const selected_skill_catalog = computed(() => member_skill_catalog.value[member_skill_key.value]);
+const member_skill_group = computed(() => addressed_skill_member.value
+  ? t('{value1} 的本机技能', { value1: bridge.display_name(addressed_skill_member.value) }) : t('主持人的本机技能'));
 let skill_read_version = 0;
-watch([() => room.value?.id, skill_member], async ([room_id, name], [previous_room]) => {
+watch([() => room.value?.id, member_skill_key, can_read_member_skills], async ([room_id, key, can_read], [previous_room]) => {
   const version = ++skill_read_version;
   if (room_id !== previous_room) member_skill_catalog.value = {};
-  if (!name || member_skill_catalog.value[name]?.available) return;
-  if (!view.value.access?.can_manage || !(view.value.launch.available || view.value.launch.remote)) {
-    member_skill_catalog.value = { ...member_skill_catalog.value, [name]: { available: false, reason: t('连接成员所在电脑后可读取技能') } };
-    return;
-  }
-  member_skill_catalog.value = { ...member_skill_catalog.value, [name]: null };
+  if (!can_read || selected_skill_catalog.value?.available) return;
+  member_skill_catalog.value = { ...member_skill_catalog.value, [key]: null };
   try {
-    const catalog = await bridge.read_member_skills(room_id, name);
-    if (version === skill_read_version) member_skill_catalog.value = { ...member_skill_catalog.value, [name]: catalog };
+    const catalog = await bridge.read_member_skills(room_id, skill_member.value);
+    if (version === skill_read_version) member_skill_catalog.value = { ...member_skill_catalog.value, [key]: catalog };
   } catch (error) {
     if (version !== skill_read_version) return;
-    member_skill_catalog.value = { ...member_skill_catalog.value, [name]: { available: false, reason: t('技能列表未载入，重新输入 / 可重试') } };
+    member_skill_catalog.value = { ...member_skill_catalog.value, [key]: { available: false, reason: t('技能列表未载入，重新输入 / 可重试') } };
     bridge.notify("error", error.message);
   }
 });
-const member_skills_loading = computed(() => !!skill_member.value && !member_skill_catalog.value[skill_member.value]);
+const MEMBER_SKILL_PREVIEW_LIMIT = 5;
+const member_skills_loading = computed(() => can_read_member_skills.value && !selected_skill_catalog.value);
+const member_skill_query = computed(() => mention_context.value?.query.toLocaleLowerCase() || "");
 const member_skill_options = computed(() => {
-  const query = mention_context.value?.query.toLocaleLowerCase() || "";
-  return (member_skill_catalog.value[skill_member.value]?.skills || [])
-    .filter(skill => `${skill.id} ${skill.label} ${skill.description}`.toLocaleLowerCase().includes(query))
-    .map(skill => ({ key: `member-skill:${skill.id}`, skill, group: t('{value1} 的技能', { value1: bridge.display_name(skill_member.value) }) }));
+  const result = selected_skill_catalog.value;
+  if (!supports_member_skills.value || !result?.available) return [];
+  const matches = result.skills.filter(skill => !host_command_ids.has(skill.id.toLowerCase())
+    && `${skill.id} ${skill.label} ${skill.description}`.toLocaleLowerCase().includes(member_skill_query.value));
+  return (member_skill_query.value ? matches : matches.slice(0, MEMBER_SKILL_PREVIEW_LIMIT))
+    .map(skill => ({ key: `member-skill:${skill.id}`, skill, group: member_skill_group.value }));
 });
-const member_skills_empty = computed(() => member_skill_catalog.value[skill_member.value]?.reason || t('没有匹配的本机技能'));
-const mention_options = computed(() => skill_member.value ? member_skill_options.value : mention_context.value?.command ? [...mode_options.value, ...(can_pick_workflow.value ? workflow_options.value : []), ...sub_workflow_options.value, ...skill_options.value] : [
+const member_skill_search_hint = computed(() => !member_skill_query.value && (member_skills_loading.value || member_skill_options.value.length > 0));
+const member_skills_empty = computed(() => {
+  if (!supports_member_skills.value) return t('此接入方式暂不支持读取本机技能');
+  if (!can_read_member_skills.value) return t('连接成员所在电脑后可读取技能');
+  const reason = selected_skill_catalog.value?.reason;
+  return reason ? t(reason) : t('没有匹配的本机技能');
+});
+const mention_options = computed(() => addressed_skill_member.value ? member_skill_options.value : mention_context.value?.command ? [
+  ...mode_options.value, ...workflow_options.value, ...sub_workflow_options.value, ...host_command_options.value, ...member_skill_options.value,
+] : [
   ...mention_members.value.map((name) => ({ key: `member:${name}`, name, group: t('成员') })),
   ...mention_folder_self.value.map((option) => ({ ...option, group: mention_files_group.value })),
   ...mention_files.value.map((entry) => ({ key: `file:${entry.path}`, entry, group: mention_files_group.value })),
@@ -2175,7 +2174,7 @@ const mention_options = computed(() => skill_member.value ? member_skill_options
 /** A "/" whose typed text matches nothing is ordinary prose (e.g. "/task-ledger，后续…"), so the menu steps aside. */
 const mention_open = computed(() => !!mention_context.value && !(mention_context.value.command && mention_context.value.query
   && !mention_options.value.length && !member_skills_loading.value));
-const mention_heading = computed(() => skill_member.value ? t('{value1} 的本机技能', { value1: bridge.display_name(skill_member.value) }) : mention_context.value?.command ? t('选择模式、工作流或技能') : project_directory.value ? t('选择成员或文件') : t('选择成员'));
+const mention_heading = computed(() => addressed_skill_member.value ? member_skill_group.value : mention_context.value?.command ? t('选择模式、工作流或技能') : project_directory.value ? t('选择成员或文件') : t('选择成员'));
 /** Until the user moves the selection, a bare @ selects the host, who takes unaddressed messages; otherwise the first. */
 const mention_default = computed(() => {
   const host = !mention_context.value?.query && !mention_context.value?.command && free_members.value.find((member) => member.role === "host");
@@ -2209,7 +2208,7 @@ function find_mention(value, start, end = start) {
  * so paths such as a/b or @src/ never trigger it. `glued` marks the last case: picking an option first adds the space.
  */
 function find_command(value, start, end = start) {
-  if (start !== end || !(can_use_modes.value || can_pick_workflow.value || can_call_skill.value)) return null;
+  if (start !== end) return null;
   const match = value.slice(0, start).match(/(?:^|\s|(@[^\s@/]+))\/([^\s/]*)$/u);
   if (!match) return null;
   const command_start = start - match[2].length - 1;
@@ -2218,6 +2217,7 @@ function find_command(value, start, end = start) {
   const mentioned = bridge.mentioned_members(before, names);
   const member = names.find(name => mentioned.has(name) && bridge.mention_handles(name, names).some(handle => before.endsWith(`@${handle}`)));
   if (match[1] && !member) return null;
+  if (!member && !(can_use_modes.value || can_pick_workflow.value || can_call_skill.value)) return null;
   return { start: command_start, end: start, query: match[2], command: true, member, glued: Boolean(match[1]) };
 }
 
@@ -2327,11 +2327,10 @@ async function select_mention(option) {
 
 /**
  * Replace the typed "/…" with the workflow's `/id`, which asks the host to enable it, leaving the caret after it for
- * the task. Enabling another workflow replaces the current one; the members the old one brought stay as ordinary members.
+ * the task.
  */
 async function pick_workflow(option, start, end) {
   mention_context.value = null;
-  if (option.enabled) return bridge.notify("info", t('本房间已启用工作流「{value1}」', { value1: option.workflow.label }));
   if (option.disabled) return bridge.notify("warning", option.disabled);
   await replace_draft(start, replace_end(end, " "), workflow_insertion(option.workflow));
   mention_context.value = null;
@@ -6183,9 +6182,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UPopover :open="mention_open" :reference="mention_anchor" :content="{ side: 'top', align: 'start', sideOffset: 8, onOpenAutoFocus: keep_mention_focus, onCloseAutoFocus: keep_mention_focus }" :ui="{ content: 'channel-select-menu channel-mention-menu' }" @update:open="!$event && (mention_context = null)">
         <template #content>
           <div class="channel-mention-heading"><span>{{ mention_heading }}</span><small>{{ t('↑↓ 选择 · Enter 确认') }}</small></div>
-          <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list">
+          <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list" :class="{ 'has-skill-search-hint': member_skill_search_hint }">
             <template v-for="(option, index) in mention_options" :key="option.key">
-            <p v-if="index === 0 || option.group !== mention_options[index - 1].group" role="presentation" class="channel-mention-group">{{ option.group }}</p>
+            <p v-if="!addressed_skill_member && (index === 0 || option.group !== mention_options[index - 1].group)" role="presentation" class="channel-mention-group">{{ option.group }}</p>
             <button :id="`channel-mention-${index}`" type="button" role="option" :aria-selected="option === mention_active" tabindex="-1" class="channel-mention-option" @pointerdown.prevent @click="select_mention(option)" @pointermove="mention_index = index">
               <template v-if="option.mode">
                 <UIcon :name="option.mode.command.startsWith('/goal') ? 'i-lucide-target' : 'i-lucide-messages-square'" class="channel-mention-file-icon" />
@@ -6194,10 +6193,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </template>
               <template v-else-if="option.workflow">
                 <UIcon :name="option.broken ? 'i-lucide-triangle-alert' : 'i-lucide-network'" class="channel-mention-file-icon" :class="{ 'channel-mention-broken': option.broken }" />
-                <span :class="{ 'channel-mention-disabled': option.disabled && !option.enabled }">{{ option.workflow.label }}</span>
+                <span :class="{ 'channel-mention-disabled': option.disabled }">{{ option.workflow.label }}</span>
                 <b v-if="option.project_badge" class="channel-mention-tag is-project">{{ option.project_badge }}</b>
-                <small class="channel-mention-brief" :class="{ 'channel-mention-broken': option.broken }" :title="!option.enabled && option.disabled || option.workflow.description">{{ !option.enabled && option.disabled || option.workflow.description }}</small>
-                <b v-if="option.enabled" class="channel-mention-tag">{{ t('已启用') }}</b>
+                <small class="channel-mention-brief" :class="{ 'channel-mention-broken': option.broken }" :title="option.disabled || option.workflow.description">{{ option.disabled || option.workflow.description }}</small>
               </template>
               <template v-else-if="option.skill">
                 <UIcon name="i-lucide-sparkles" class="channel-mention-file-icon" />
@@ -6233,11 +6231,18 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </template>
             </button>
             </template>
-            <p v-if="member_skills_loading" class="channel-mention-empty flex items-center gap-2" role="status"><UIcon name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin" aria-hidden="true" />{{ t('正在读取本机技能…') }}</p>
-            <p v-else-if="skill_member && !mention_options.length" class="channel-mention-empty">{{ member_skills_empty }}</p>
+            <template v-if="member_skills_loading">
+              <p v-if="!addressed_skill_member" role="presentation" class="channel-mention-group">{{ member_skill_group }}</p>
+              <div class="channel-mention-option" role="status"><UIcon name="i-lucide-loader-circle" class="channel-mention-file-icon animate-spin" aria-hidden="true" /><span>{{ t('正在读取本机技能…') }}</span></div>
+              <div v-for="index in member_skill_query ? 0 : MEMBER_SKILL_PREVIEW_LIMIT - 1" :key="index" class="channel-mention-option" aria-hidden="true">
+                <span class="channel-mention-file-icon"></span><USkeleton class="h-2 w-24" />
+              </div>
+            </template>
+            <p v-else-if="addressed_skill_member && !mention_options.length" class="channel-mention-empty">{{ member_skills_empty }}</p>
             <p v-else-if="mention_files_loading" class="channel-mention-empty flex items-center gap-2" role="status"><UIcon name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin" aria-hidden="true" />{{ t('正在读取项目目录…') }}</p>
             <p v-else-if="!mention_options.length" class="channel-mention-empty">{{ mention_context?.command ? t('没有匹配的工作流或技能') : project_directory ? t('没有匹配的成员或文件') : t('没有匹配的成员') }}</p>
           </div>
+          <p v-if="member_skill_search_hint" class="channel-mention-option channel-mention-skill-search-hint">{{ t('输入名称搜索全部') }}</p>
         </template>
       </UPopover>
       <WeixinFailureNotice :room="room" />
@@ -6349,6 +6354,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 </template>
 
 <style scoped>
+.channel-mention-list.has-skill-search-hint { max-height: min(352px, calc(var(--reka-popover-content-available-height, 320px) - 72px)); }
+.channel-mention-skill-search-hint { height: 28px; border-top: 1px solid var(--ui-border); border-radius: 0; color: var(--ui-text-muted); font-size: 11px; }
 .channel-intervention-note { color: var(--ui-text-muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .channel-conversation .channel-latest-dock { z-index: 4; flex-wrap: wrap; justify-content: center; margin-inline: 48px; }
 /* Back to latest stays near the reading column rather than the window's edge (2026-11-28: at the far right it looked

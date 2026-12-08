@@ -10,10 +10,15 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
 import { member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
-import { adapter_profile } from "../runner/adapters/profiles.mjs";
+import { adapter_capabilities, adapter_profile } from "../runner/adapters/profiles.mjs";
+import { is_platform_skill } from "../frontend/moss-skills.js";
 import { slash_insertion } from "../runner/slash_names.mjs";
 import { format_duration, replay_follow_window, snapshot_at, step_follow_window, timeline_axis, timeline_rows, timeline_segments, timeline_summary } from "../frontend/timeline-model.js";
-import { t } from "../frontend/i18n.js";
+import { locale, t } from "../frontend/i18n.js";
+import catalog from "../bundled/catalog.json" with { type: "json" };
+import { host_allowed } from "../runner/host_permissions.mjs";
+import { PINYIN_QUERY, pinyin_match } from "../runner/pinyin.mjs";
+import { workflow_problem } from "../frontend/workflow-library.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
 import { member_protection } from "../frontend/external-guests.js";
@@ -968,18 +973,21 @@ function mention_fixture() {
   const free_members = ref([{ name: "Codex" }, { name: "Claude-review" }]);
   const controller = theme_fixture();
   controller.context.test_state.room = room.value;
+  const view = ref({ tab: "messages", launch: {} });
   const editor = { value: "", selectionStart: 0, selectionEnd: 0, focus() {}, setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
   const context = vm.createContext({ computed, ref, watch, nextTick, text, room, free, free_members, is_group_window: ref(false), ENTER_SENDS: true, slash_insertion,
-    view: ref({ tab: "messages" }), prompt: ref({ textareaRef: editor }), bridge: controller.context.window.discuss_view,
+    view, locale, t, catalog, workflow_problem, host_allowed, PINYIN_QUERY, pinyin_match, adapter_capabilities,
+    free_host: computed(() => free_members.value.find(member => member.role === "host")),
+    prompt: ref({ textareaRef: editor }), bridge: controller.context.window.discuss_view,
     // Drag listeners in the same stretch of the component register on mount; there is no mount here.
     onMounted() {}, onBeforeUnmount() {},
     // No browser editing command here: replacing a draft falls back to writing the text directly.
     document: { execCommand: () => false } });
   const start = discussion_source.indexOf("const mention_context =");
   const end = discussion_source.indexOf("function clip_text(", start);
-  vm.runInContext(discussion_source.slice(start, end) + "\nglobalThis.mention_state = { context: mention_context, members: mention_members, active: mention_active };", context);
+  vm.runInContext(discussion_source.slice(start, end) + "\nglobalThis.mention_state = { context: mention_context, members: mention_members, active: mention_active, options: mention_options, loading: member_skills_loading };", context);
   const target = context.prompt.value.textareaRef;
-  return { context, room, free, free_members, text, editor: target, state: context.mention_state,
+  return { context, room, free, free_members, text, view, editor: target, state: context.mention_state,
     type(value, caret = value.length, end = caret) {
       text.value = value; target.value = value; target.selectionStart = caret; target.selectionEnd = end;
       context.update_mention({ type: "input", target });
@@ -1012,7 +1020,7 @@ test("mention autocomplete excludes email, selected text, code and quotes, and f
   assert.deepEqual([...fixture.state.members.value], ["Codex"], "discussion suggestions still come from the current room roster");
 });
 
-test("a slash offers only whitelisted platform skills, and picking one prefills a request to the host", async () => {
+test("a slash offers host commands, and picking one inserts its skill tag in the draft", async () => {
   const fixture = mention_fixture();
   fixture.type("/");
   assert.equal(fixture.state.context.value, null, "without a host there is no one to ask");
@@ -1024,6 +1032,66 @@ test("a slash offers only whitelisted platform skills, and picking one prefills 
   assert.equal(fixture.text.value, "$workflow-creator ");
   fixture.type("/discuss-host");
   assert.equal(fixture.state.active.value, undefined, "operating notes the AIs load by themselves are not offered");
+});
+
+test("a slash groups host work, searches beyond five skills, and a mention reads only that member", async () => {
+  const fixture = mention_fixture();
+  fixture.free_members.value[0] = { name: "Codex", role: "host", access: "runner", adapter: "codex_cli" };
+  fixture.free_members.value[1].adapter = "claude";
+  const room_models = { room_id: "test", project_workflows: [{ id: "draft", label: "Draft" }] };
+  fixture.view.value = { tab: "messages", access: { can_manage: true }, launch: { available: true, room_models, workflows: [{ id: "review", label: "Review" }] } };
+  const calls = [];
+  const skill = (id) => ({ id, label: id, description: "", prompt: `$${id} ` });
+  fixture.context.bridge.read_member_skills = async (room_id, name) => {
+    calls.push([room_id, name]);
+    return { available: true, skills: (name === "Codex" ? ["experience-summary", "tool-a", "tool-b", "tool-c", "tool-d", "tool-e", "forum-browsing"] : ["experience-summary", "member-tool"]).map(skill) };
+  };
+  fixture.type("/");
+  assert.equal(fixture.state.loading.value, true);
+  await new Promise(setImmediate);
+  const options = () => Array.from(fixture.state.options.value);
+  assert.deepEqual([...new Set(options().map(option => option.group))], ["模式", "工作流", "主持人命令", "主持人的本机技能"]);
+  assert.deepEqual(options().filter(option => option.workflow).map(option => option.workflow.id), ["draft", "review"]);
+  assert.deepEqual(options().filter(option => option.group === "主持人的本机技能").map(option => option.skill.id), ["tool-a", "tool-b", "tool-c", "tool-d", "tool-e"]);
+  fixture.type("/forum");
+  assert.deepEqual(options().map(option => option.skill.id), ["forum-browsing"]);
+  fixture.view.value.launch.room_models.workflow = { enabled: true, label: "Draft", sub_workflows: [{ id: "outline", label: "Outline" }] };
+  fixture.type("/");
+  assert.deepEqual(options().filter(option => option.key.startsWith("workflow:") || option.key.startsWith("sub-workflow:")).map(option => option.key), ["sub-workflow:outline"]);
+  fixture.type("@Claude-review /");
+  await new Promise(setImmediate);
+  assert.deepEqual(options().map(option => option.skill.id), ["member-tool"]);
+  fixture.key("Tab");
+  await nextTick();
+  assert.equal(fixture.text.value, "@Claude-review $member-tool ");
+  fixture.type("/tool");
+  assert.deepEqual(calls, [["test", "Codex"], ["test", "Claude-review"]]);
+});
+
+test("a slash skips loading and requests when a member cannot read local skills", async () => {
+  const fixture = mention_fixture();
+  fixture.free_members.value[0] = { name: "Codex", role: "host", access: "runner", adapter: "api" };
+  fixture.view.value = { tab: "messages", access: { can_manage: true }, launch: { available: true } };
+  const calls = [];
+  fixture.context.bridge.read_member_skills = async (...args) => { calls.push(args); return { available: false }; };
+  fixture.type("/");
+  const groups = () => Array.from(new Set(fixture.state.options.value.map(option => option.group)));
+  assert.equal(fixture.state.loading.value, false);
+  assert.deepEqual(groups(), ["模式", "主持人命令"]);
+  await nextTick();
+  assert.deepEqual(groups(), ["模式", "主持人命令"]);
+  fixture.type("@Codex /");
+  assert.equal(fixture.state.loading.value, false);
+  assert.deepEqual(groups(), []);
+  await nextTick();
+  assert.deepEqual(calls, []);
+});
+
+test("MOSS skill confirmation falls back to the bundled catalog for older responses", () => {
+  for (const { id, requires_confirmation } of catalog.steward_skills) {
+    assert.equal(is_platform_skill({ id }), requires_confirmation, id);
+    assert.equal(is_platform_skill({ id, platform: !requires_confirmation }), !requires_confirmation, id);
+  }
 });
 
 test("a session fork keeps system provenance but truncates future plans, answers and state", () => {

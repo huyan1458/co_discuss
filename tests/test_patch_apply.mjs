@@ -82,6 +82,22 @@ test('creates, modifies and deletes without Git and reverses exact BOM, CRLF and
   assert.deepEqual(events, ['begin_apply', 'complete_apply', 'begin_revert', 'complete_revert']);
 });
 
+test('bundled files are marked high sensitivity before a patch is applied', async t => {
+  const { root, config } = fixture(t);
+  const sensitive = ['bundled/skills/discuss-host/SKILL.md', 'bundled/steward-skills/x/SKILL.md',
+    'bundled/workflows/x/SKILL.md', 'BUNDLED/catalog.json', '.agents/skills/dev/SKILL.md'];
+  const ordinary = ['docs/bundled/example.md', 'bundled-extra/example.md', 'skills/x/SKILL.md', 'workflows/x/SKILL.md'];
+  const files = [...sensitive, ...ordinary].map(path => hunk(path, null, 'new\n'));
+  const { run } = operations(config, proposal(root, files));
+  const checked = await run('check');
+  assert.equal(checked.can_apply, true);
+  assert.equal(checked.requires_confirm, true);
+  assert.deepEqual(checked.confirm_reasons, ['high_sensitivity']);
+  assert.deepEqual(checked.high_sensitivity_files, sensitive);
+  assert.deepEqual(checked.files.map(file => [file.path, file.high_sensitivity]),
+    [...sensitive.map(path => [path, true]), ...ordinary.map(path => [path, false])]);
+});
+
 test('checks byte state and status revisions before applying or reverting, and skips manual edits on revert', async t => {
   const { root, config, file } = fixture(t);
   const record = proposal(root, [hunk('package.json', null, '{}\n'), hunk('manual.txt', null, 'new\n')]);

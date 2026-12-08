@@ -26,7 +26,7 @@ def read_cutoff(connection, ticket, target):
     return min(cutoff, target_cutoff) if target_cutoff is not None else cutoff
 
 
-def transcript(connection, name, ticket, target, args, hooks):
+def transcript(connection, name, ticket, target, args, hooks, task_message_id=None):
     """Use normal message projections with the checked Bot cutoff and a bounded result."""
     cutoff = read_cutoff(connection, ticket, target)
     if name == "codiscuss_read_attachment":
@@ -38,7 +38,10 @@ def transcript(connection, name, ticket, target, args, hooks):
         if message_id > cutoff:
             return bot_mcp.tool_error("reading_boundary")
         row = hooks["message"](connection, target, message_id, bot_cutoff=cutoff)
-        return bot_mcp.tool_result({"message": compact_message(row)})
+        message = compact_message(row)
+        if target == ticket["room_id"] and message_id == task_message_id:
+            message["text"] = row["text"]
+        return bot_mcp.tool_result({"message": message})
     limit = args.get("limit", 6)
     if type(limit) is not int or not 1 <= limit <= 10:
         return bot_mcp.tool_error("invalid_context_range")
@@ -176,7 +179,7 @@ def dispatch(connection, name, ticket, link, args, hooks):
             view = member_room_view(connection, target, own_member)
             return bot_mcp.tool_result({key: view[key] for key in ("room", "members", "me")})
         if name in READ_TOOLS:
-            return transcript(connection, name, ticket, target, args, hooks)
+            return transcript(connection, name, ticket, target, args, hooks, link["message_id"])
         if name == "codiscuss_room_ask":
             if read_cutoff(connection, ticket, source) < MAX_ID - 1:
                 return bot_mcp.tool_error("reading_boundary")

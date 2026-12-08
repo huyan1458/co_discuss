@@ -1,0 +1,65 @@
+{
+  "skills": [
+    { "id": "discuss-host", "source": "bundled/skills/discuss-host", "kind": "protocol", "install": "required", "host_digest": true },
+    { "id": "discuss-participant", "source": "bundled/skills/discuss-participant", "kind": "protocol", "install": "required", "host_digest": true },
+    { "id": "discuss-goal", "source": "bundled/skills/discuss-goal", "kind": "protocol", "install": "required", "host_digest": true },
+    { "id": "discuss-session", "source": "bundled/skills/discuss-session", "kind": "protocol", "install": "required", "host_digest": true },
+    { "id": "discuss-observer", "source": "bundled/skills/discuss-observer", "kind": "protocol", "install": "required", "host_digest": false },
+    {
+      "id": "workflow-creator", "source": "bundled/skills/workflow-creator", "kind": "command", "install": "required", "host_digest": false,
+      "menu": { "label": "新建 / 修改工作流", "search": "workflow creator 新建 创建 修改 工作流", "description": "请主持人按 workflow-creator 技能写工作流", "prompt": "$workflow-creator " }
+    },
+    { "id": "prompt-design", "source": "bundled/skills/prompt-design", "kind": "capability", "install": "required", "host_digest": false },
+    {
+      "id": "experience-summary", "source": "bundled/skills/experience-summary", "kind": "command", "install": "required", "host_digest": false,
+      "menu": { "label": "总结经验", "search": "experience summary 总结 经验 复盘", "description": "请主持人把这个房间的做法总结成经验或工作流，后面可写方向", "prompt": "$experience-summary " }
+    },
+    {
+      "id": "expert-distill", "source": "bundled/skills/expert-distill", "kind": "command", "install": "required", "host_digest": false,
+      "menu": { "label": "取经", "search": "expert distill 取经 蒸馏 专家 顾问", "description": "请主持人按 expert-distill 技能，从网上分享蒸馏专家或顾问", "prompt": "$expert-distill " }
+    },
+    { "id": "model-generation", "source": "bundled/skills/model-generation", "kind": "capability", "install": "required", "host_digest": false },
+    { "id": "video-generation", "source": "bundled/skills/video-generation", "kind": "capability", "install": "required", "host_digest": false },
+    { "id": "screen-acceptance", "source": "bundled/skills/screen-acceptance", "kind": "capability", "install": "required", "host_digest": false },
+    { "id": "juice-design", "source": "bundled/skills/juice-design", "kind": "capability", "install": "required", "host_digest": false },
+    {
+      "id": "docx", "source": "bundled/skills/docx", "kind": "optional", "install": "optional", "host_digest": false,
+      "label": "Word 文档", "group": "office", "description": "创建和编辑 Word 文档，处理表格、修订和批注。"
+    },
+    {
+      "id": "forum-browsing", "source": "bundled/skills/forum-browsing", "kind": "optional", "install": "optional", "host_digest": false,
+      "label": "社区与视频站查逛", "group": "research", "description": "检索 Linux.do、V2EX、HN、Reddit、X、小红书、B 站、YouTube、知乎等 12 个站点的讨论、字幕与评论（按需配置登录态）"
+    },
+    {
+      "id": "pdf", "source": "bundled/skills/pdf", "kind": "optional", "install": "optional", "host_digest": false,
+      "label": "PDF 文档", "group": "office", "description": "提取 PDF 文字和表格，合并、拆分文件或填写表单。"
+    },
+    {
+      "id": "pptx", "source": "bundled/skills/pptx", "kind": "optional", "install": "optional", "host_digest": false,
+      "label": "PowerPoint 演示文稿", "group": "office", "description": "创建和编辑 PowerPoint 幻灯片，复用模板并调整版式。"
+    },
+    {
+      "id": "xlsx", "source": "bundled/skills/xlsx", "kind": "optional", "install": "optional", "host_digest": false,
+      "label": "Excel 电子表格", "group": "office", "description": "创建和编辑 Excel 工作簿，处理公式、图表和表格数据。"
+    }
+  ],
+  "steward_skills": [
+    { "id": "rooms-overview", "source": "bundled/steward-skills/rooms-overview", "requires_confirmation": false },
+    { "id": "codiscuss-help", "source": "bundled/steward-skills/codiscuss-help", "requires_confirmation": false },
+    { "id": "dispatch-analysis", "source": "bundled/steward-skills/dispatch-analysis", "requires_confirmation": false },
+    { "id": "share-card", "source": "bundled/steward-skills/share-card", "requires_confirmation": false },
+    { "id": "codiscuss-draft-cleanup", "source": "bundled/steward-skills/codiscuss-draft-cleanup", "requires_confirmation": false },
+    { "id": "local-stt-setup", "source": "bundled/steward-skills/local-stt-setup", "requires_confirmation": true },
+    { "id": "local-tts-setup", "source": "bundled/steward-skills/local-tts-setup", "requires_confirmation": true },
+    { "id": "notify-setup", "source": "bundled/steward-skills/notify-setup", "requires_confirmation": true },
+    { "id": "cloudflare-deploy", "source": "bundled/steward-skills/cloudflare-deploy", "requires_confirmation": true }
+  ],
+  "workflows": [
+    { "id": "decision-council", "source": "bundled/workflows/decision-council" },
+    { "id": "human-writing", "source": "bundled/workflows/human-writing" },
+    { "id": "story-serial", "source": "bundled/workflows/story-serial" },
+    { "id": "task-dispatch", "source": "bundled/workflows/task-dispatch" },
+    { "id": "tri-model-dev", "source": "bundled/workflows/tri-model-dev" },
+    { "id": "trpg-classic", "source": "bundled/workflows/trpg-classic" }
+  ]
+}

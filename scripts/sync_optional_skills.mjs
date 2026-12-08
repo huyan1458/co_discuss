@@ -1,5 +1,5 @@
 /**
- * Synchronize optional shipped skills between the maintainer's local skill directory and `skills/<name>/` in this repo,
+ * Synchronize optional shipped skills between the maintainer's local skill directory and `bundled/skills/<name>/` in this repo,
  * enforcing a strict runtime file manifest, pre-write symlink/path guards, atomic target swaps, and residue checks.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,6 +7,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { BUNDLED_SKILLS_DIR } from '../runner/bundled_catalog.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SKILL_NAME = 'forum-browsing';
@@ -306,7 +307,7 @@ function main() {
     },
   });
   const source = resolve(values.source || process.env.FORUM_BROWSING_SOURCE || join(homedir(), '.agents', 'skills', SKILL_NAME));
-  const target = resolve(values.target || join(ROOT, 'skills', SKILL_NAME));
+  const target = resolve(values.target || join(ROOT, BUNDLED_SKILLS_DIR, SKILL_NAME));
   const cli_options = { skill_name: SKILL_NAME, manifest: FORUM_BROWSING_FILES };
   if (values.check) {
     validate_skill_tree(target, cli_options);

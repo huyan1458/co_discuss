@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
 import { adapter_capabilities, adapter_profile, API_PROVIDERS, lockdown_support } from './adapters/profiles.mjs';
+import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { correctable_refusals, external_task_text, MAX_REFUSAL_RETRIES, refusal_retry_prompt, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings } from './launch_settings.mjs';
@@ -887,7 +888,7 @@ async function start_run(home, record, execution, { confined, software, end, res
   const messages = requests.map(item => `#${item.message_id}`).join('、');
   const directories = record.open_level === 'read' ? record.directories || [] : [];
   const { instructions, prompt } = external_task_text({ name: record.member, messages, requests, cli, access_file: bound_access ? '' : access_path, task_path, confined, draft_directory: drafts, directories });
-  const skills_directory = join(PACKAGE_ROOT, '.agents', 'skills');
+  const skills_directory = join(PACKAGE_ROOT, BUNDLED_SKILLS_DIR);
   atomic_json(task_path, { site: record.site, room: record.room, mode: 'free', member: record.member, external: true,
     execution_id: execution.id, requests, request_messages: requests.map(item => item.message_id), read_after: execution.read_until ?? null,
     role: 'member', cwd: null, project_access: 'read', draft_directory: drafts, open_level: record.open_level, directories,

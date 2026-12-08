@@ -57,7 +57,7 @@ codiscuss setup
 - 新增或升级依赖时同步 `docs/THIRD_PARTY_NOTICES.md` 中实际使用的包、版本和上游许可；发布产物自动附带根许可证和第三方声明。
 - npm 主包保留本机网页、管理面板及直连访客页。`/join` 邀请说明页由 Cloudflare Pages 的源码构建交付。npm 依赖 `ai_co_discuss_assets` 随安装提供 PDF、Office、GLB、KaTeX、视频压缩资源及四项办公技能。源码和 Pages 继续从构建后的 `web/` 取文件。
 - 预览资源或办公技能内容变化时，从完整构建运行 `npm pack ./packages/assets`，同步递增伴生包版本、主包精确依赖和锁文件。先确认伴生版本在 npm 可下载，再发布依赖它的主包版本。日常只改主包时沿用既有伴生版本。
-- Skill 的维护源在 `.agents/skills/`，只有 `.gitignore` 白名单内的技能入库；主持与参与共享参与规则。保持路径可迁移，安装不自动启动真实任务。
+- 随包技能在 `bundled/skills/` 与 `bundled/steward-skills/` 维护，安装范围由 `bundled/catalog.json` 登记。`.agents/skills/` 与 `.claude/skills/` 仅供本机开发，技能安装仍不自动启动真实任务。
 - 公共函数写 docstring / JSDoc，使用语义化英文命名，函数保持单一职责；新测试只覆盖关键行为缺口。
 - `docs/` 只放面向使用者的精简文档，不写协议字段、实测流水或待验证事项；不将个人操作日志堆入 README。
 

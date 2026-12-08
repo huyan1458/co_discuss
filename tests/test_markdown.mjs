@@ -21,6 +21,13 @@ test("code preserves literal Markdown, mentions, math, and HTML", () => {
   assert.doesNotMatch(html, /<script|class="mention"|class="katex"|<strong>/);
 });
 
+test("experience-summary renders as a host command tag outside code", () => {
+  const html = render_markdown("$experience-summary `\u0024experience-summary` $experience-summary-extra");
+  assert.match(html, /<span class="skill-ref">.*\$experience-summary<\/span>/);
+  assert.match(html, /<code>\$experience-summary<\/code>/);
+  assert.equal((html.match(/class="skill-ref"/g) || []).length, 1);
+});
+
 test("untrusted HTML and unsafe links never become executable markup", () => {
   const html = render_markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n\n[危险](javascript:alert(1))\n\n[编码](jav&#x61;script:alert(1))\n\n[文件](file:///test)\n\n<svg onload=alert(1)>');
   assert.doesNotMatch(html, /<(script|img|svg)\b|href="(?:javascript:|file:)/i);

@@ -10,14 +10,18 @@ import { fileURLToPath } from 'node:url';
 
 import { atomic_json } from './files.mjs';
 import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
+import { BUNDLED_CATALOG, PACKED_OFFICE_SKILLS, REQUIRED_BUNDLED_SKILLS } from './bundled_catalog.mjs';
 import { t } from './i18n.mjs';
-import { WORKFLOW_ID_PATTERN, install_workflow_folder, parse_markdown, workflow_directory } from './workflows.mjs';
+import { install_workflow_folder, parse_markdown, workflow_directory } from './workflows.mjs';
 
-const SOURCE = fileURLToPath(new URL('../.agents/skills/', import.meta.url));
-export const SKILLS = [
-  'discuss-host', 'discuss-participant', 'discuss-goal', 'discuss-session', 'discuss-observer',
-  'workflow-creator', 'prompt-design', 'experience-summary', 'expert-distill', 'model-generation', 'video-generation', 'screen-acceptance', 'juice-design',
-];
+const PROJECT = fileURLToPath(new URL('../', import.meta.url));
+const REQUIRED_SKILL_SOURCES = new Map(REQUIRED_BUNDLED_SKILLS.map(({ id, source }) => [id, join(PROJECT, source)]));
+export const SKILLS = [...REQUIRED_SKILL_SOURCES.keys()];
+const HOST_DIGEST_SKILLS = BUNDLED_CATALOG.skills.filter(skill => skill.host_digest).map(skill => skill.id);
+const OPTIONAL_SKILL_CATALOG = new Map(BUNDLED_CATALOG.skills.filter(skill => skill.install === 'optional').map(skill => [skill.id, skill]));
+const PACKED_SKILLS = new Set(PACKED_OFFICE_SKILLS.map(skill => skill.id));
+const OPTIONAL_GROUP_LABELS = { office: '办公', research: '调研' };
+const WORKFLOW_SOURCES = new Map(BUNDLED_CATALOG.workflows.map(({ id, source }) => [id, join(PROJECT, source)]));
 const FORMER_STEWARD_SKILLS = ['discuss-report', 'share-card', 'local-tts-setup', 'local-stt-setup', 'notify-setup', 'codiscuss-draft-cleanup'];
 const LEGACY_MANIFEST = '.codiscuss-skills.json';
 const SKILL_DIGEST_LENGTH = 16;
@@ -30,8 +34,7 @@ export function skill_digest(bytes) {
 /** Fingerprint the complete fixed set of room skills that can steer the host. */
 export function host_skill_digest(root) {
   try {
-    const directories = ['discuss-goal', 'discuss-host', 'discuss-participant', 'discuss-session'];
-    const paths = directories.flatMap(name => skill_file_paths(root, name)).sort();
+    const paths = HOST_DIGEST_SKILLS.flatMap(name => skill_file_paths(root, name)).sort();
     const files = paths.map(path => [path, skill_digest(readFileSync(join(root, path)))]);
     return skill_digest(JSON.stringify(files));
   } catch {
@@ -64,7 +67,7 @@ function tree_hash(directory) {
 
 /** Copy a missing skill or update a previous unmodified installation. */
 function install_skill(root, name, previous) {
-  const source = join(SOURCE, name);
+  const source = REQUIRED_SKILL_SOURCES.get(name);
   const destination = resolve(root, name);
   const hash = tree_hash(source);
   if (existsSync(destination)) {
@@ -160,20 +163,18 @@ export function remove_legacy_skills(directory, record) {
   return results;
 }
 
-const OPTIONAL_SKILL_SOURCE = fileURLToPath(new URL('../skills/', import.meta.url));
 let expanded_skills;
 
 /** Restore the packaged trees in a private temporary folder for the existing setup and panel installers. */
 function packed_skill_source() {
   if (expanded_skills) return expanded_skills;
-  if (existsSync(join(OPTIONAL_SKILL_SOURCE, 'docx', 'SKILL.md'))) return '';
   const assets = asset_package_directory();
   if (!has_packed_assets(assets)) return '';
   const manifest = JSON.parse(readFileSync(join(assets, 'skills.json'), 'utf8'));
   const stage = mkdtempSync(join(tmpdir(), 'codiscuss-office-skills-'));
   try {
     for (const [name, files] of Object.entries(manifest)) {
-      if (!['docx', 'pdf', 'pptx', 'xlsx'].includes(name)) throw new Error(t('技能名无效'), { cause: name });
+      if (!PACKED_SKILLS.has(name)) throw new Error(t('技能名无效'), { cause: name });
       for (const [path, [object, mode]] of Object.entries(files)) {
         const parts = path.split('/');
         if (parts.some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part))
@@ -197,40 +198,6 @@ function packed_skill_source() {
   expanded_skills = stage;
   return stage;
 }
-const WORKFLOW_SOURCE = fileURLToPath(new URL('../workflows/', import.meta.url));
-const OPTIONAL_SKILL_CATALOG = {
-  docx: locale => ({
-    group: 'office',
-    group_label: t('办公', undefined, locale),
-    label: t('Word 文档', undefined, locale),
-    description: t('创建和编辑 Word 文档，处理表格、修订和批注。', undefined, locale),
-  }),
-  xlsx: locale => ({
-    group: 'office',
-    group_label: t('办公', undefined, locale),
-    label: t('Excel 电子表格', undefined, locale),
-    description: t('创建和编辑 Excel 工作簿，处理公式、图表和表格数据。', undefined, locale),
-  }),
-  pptx: locale => ({
-    group: 'office',
-    group_label: t('办公', undefined, locale),
-    label: t('PowerPoint 演示文稿', undefined, locale),
-    description: t('创建和编辑 PowerPoint 幻灯片，复用模板并调整版式。', undefined, locale),
-  }),
-  pdf: locale => ({
-    group: 'office',
-    group_label: t('办公', undefined, locale),
-    label: t('PDF 文档', undefined, locale),
-    description: t('提取 PDF 文字和表格，合并、拆分文件或填写表单。', undefined, locale),
-  }),
-  'forum-browsing': locale => ({
-    group: 'research',
-    group_label: t('调研', undefined, locale),
-    label: t('社区与视频站查逛', undefined, locale),
-    description: t('检索 Linux.do、V2EX、HN、Reddit、X、小红书、B 站、YouTube、知乎等 12 个站点的讨论、字幕与评论（按需配置登录态）', undefined, locale),
-  }),
-};
-
 /** Reject symbolic links inside skipped cache folders before ignoring them in optional skill hashes. */
 function assert_no_symlinks(directory) {
   if (lstatSync(directory).isSymbolicLink()) throw new Error('技能目录包含符号链接');
@@ -279,32 +246,21 @@ function install_optional_skill(root, name, previous) {
   return { name, status: previous ? 'updated' : 'installed', path: destination, hash };
 }
 
-/** Optional skills shipped under `skills/`, offered unchecked in setup with localized short label and purpose text. */
+/** Optional bundled skills, offered unchecked in setup with localized short label and purpose text. */
 export function shipped_optional_skills(locale) {
-  const roots = [OPTIONAL_SKILL_SOURCE, packed_skill_source()].filter(root => root && existsSync(root));
-  return [...new Set(roots.flatMap(root => readdirSync(root)))]
-    .filter(name => WORKFLOW_ID_PATTERN.test(name) && existsSync(join(optional_skill_directory(name), 'SKILL.md')))
-    .sort()
+  return [...OPTIONAL_SKILL_CATALOG.keys()].sort()
+    .filter(name => existsSync(join(optional_skill_directory(name), 'SKILL.md')))
     .map(name => {
-      const { fields, body } = parse_markdown(readFileSync(join(optional_skill_directory(name), 'SKILL.md'), 'utf8'), `${name}/SKILL.md`);
-      const heading = body.match(/^#\s+(.+)$/m)?.[1]?.trim() || '';
-      const raw_label = (fields.metadata && typeof fields.metadata === 'object' ? fields.metadata.label : '')
-        || (typeof fields.label === 'string' ? fields.label : '') || heading || name;
-      const localized = OPTIONAL_SKILL_CATALOG[name]?.(locale);
-      return {
-        name,
-        group: localized?.group || 'other',
-        group_label: localized?.group_label || t('其他', undefined, locale),
-        label: localized?.label || raw_label,
-        description: localized?.description || (typeof fields.description === 'string' ? fields.description : ''),
-      };
+      const { group, label, description } = OPTIONAL_SKILL_CATALOG.get(name);
+      return { name, group, group_label: t(OPTIONAL_GROUP_LABELS[group], undefined, locale),
+        label: t(label, undefined, locale), description: t(description, undefined, locale) };
     });
 }
 
 /** Resolve one validated name from the optional skill catalog. */
 export function optional_skill_directory(name) {
-  const source = join(OPTIONAL_SKILL_SOURCE, name);
-  if (existsSync(join(source, 'SKILL.md'))) return source;
+  const source = join(PROJECT, OPTIONAL_SKILL_CATALOG.get(name).source);
+  if (!PACKED_SKILLS.has(name) || existsSync(join(source, 'SKILL.md'))) return source;
   const expanded = packed_skill_source();
   return expanded ? join(expanded, name) : source;
 }
@@ -329,9 +285,8 @@ export function install_optional_skills(directory, record, names = shipped_optio
 
 /** The workflows this package ships, with the name and description their SKILL.md gives, for setup to offer. */
 export function shipped_workflows() {
-  if (!existsSync(WORKFLOW_SOURCE)) return [];
-  return readdirSync(WORKFLOW_SOURCE).filter(name => WORKFLOW_ID_PATTERN.test(name)).sort().map(name => {
-    const { fields } = parse_markdown(readFileSync(join(WORKFLOW_SOURCE, name, 'SKILL.md'), 'utf8'), `${name}/SKILL.md`);
+  return [...WORKFLOW_SOURCES.keys()].sort().filter(name => existsSync(WORKFLOW_SOURCES.get(name))).map(name => {
+    const { fields } = parse_markdown(readFileSync(join(WORKFLOW_SOURCES.get(name), 'SKILL.md'), 'utf8'), `${name}/SKILL.md`);
     return { name, label: fields.label || name, description: fields.description || '' };
   });
 }
@@ -340,7 +295,7 @@ export function shipped_workflows() {
 export function outdated_workflows(home) {
   return shipped_workflows().map(item => item.name).filter(name => {
     const destination = workflow_directory(home, name);
-    return existsSync(destination) && tree_hash(destination) !== tree_hash(join(WORKFLOW_SOURCE, name));
+    return existsSync(destination) && tree_hash(destination) !== tree_hash(WORKFLOW_SOURCES.get(name));
   });
 }
 
@@ -354,7 +309,7 @@ export function outdated_workflows(home) {
 export function install_workflows(home, names = shipped_workflows().map(item => item.name)) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   return shipped_workflows().map(item => item.name).filter(name => names.includes(name)).map(name => {
-    const source = join(WORKFLOW_SOURCE, name), destination = workflow_directory(home, name);
+    const source = WORKFLOW_SOURCES.get(name), destination = workflow_directory(home, name);
     if (!existsSync(destination)) {
       install_workflow_folder(home, name, source);
       return { name, status: 'installed', path: destination };

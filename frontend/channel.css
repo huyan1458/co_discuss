@@ -194,8 +194,9 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 /* A room at work shows the dot in its time's place: the name keeps its width and the actions stay lined up across rows,
    and "just now" says nothing a working room's dot does not. */
 /* Breathing (with its glow) lays over any lamp colour: each dot draws in its `--lamp`, so the glow follows it. */
-@keyframes channel-room-breathe { 50% { opacity: .35; } }
-@keyframes channel-room-halo { 50% { opacity: 0; } }
+/* Explicit endpoints keep Chromium from recalculating the underlying opacity on every frame. */
+@keyframes channel-room-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes channel-room-halo { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 /* A room's state is a dot after its time, in a slot every row keeps (empty when nothing to show), so times line up
    and the dot never pushes the time aside (user #16181). Only what asks for the user is coloured. */
 .channel-room-attention { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

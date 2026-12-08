@@ -100,6 +100,7 @@ export function host_model_rules(model_identity, role, overrides) {
  *   software, absent means it is stopped at once). `schedule_reports`: where a schedule the member set in its own
  *   software can be followed when it fires, so the host's comes into the room (`'window'`: only a delivery into its open
  *   window; absent: none).
+ * - `capabilities.local_skills`: whether the behaviour implements `skills()` to list locally installed skills.
  * - `capabilities.system_prompt`: where the member's own prompt can go into the software's system prompt: `session`
  *   (set when the runner starts a new session and kept by it after: Claude Code's snapshot, a Codex thread's developer
  *   instructions, the first system message of a Pi session, which a changed prompt only follows as an addendum the model
@@ -200,7 +201,7 @@ export const ADAPTER_PROFILES = {
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true, copy_bound: true,
     sandbox_needs_desktop: true,
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
-      windows_sandbox_separate_user: true, system_prompt: 'session', native_image_gen: true,
+      windows_sandbox_separate_user: true, system_prompt: 'session', native_image_gen: true, local_skills: true,
       // Codex CLI 0.163 records a command's output in its session about 0.1 s after reporting it done (2026-11-15).
       close_grace_ms: 1500 },
   },
@@ -210,7 +211,7 @@ export const ADAPTER_PROFILES = {
     platform: 'Codex', label: 'Codex App', kind: 'app', location: 'executable', fields: ['source_thread_id', 'project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true,
-    capabilities: { delivery: IN_APP, rewind: 'cut', project: true, chat: true, capture: false },
+    capabilities: { delivery: IN_APP, rewind: 'cut', project: true, chat: true, capture: false, local_skills: true },
   },
   claude: {
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
@@ -233,7 +234,7 @@ export const ADAPTER_PROFILES = {
     windows_command: 'codiscuss',
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
-      limits_directories: true, confines_reads: true, system_prompt: 'session',
+      limits_directories: true, confines_reads: true, system_prompt: 'session', local_skills: true,
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
       schedule_reports: 'window' },
     // The card shows only Claude's text between tool calls, not its thinking; without this rule it wrote one line per
@@ -326,7 +327,7 @@ export const ADAPTER_PROFILES = {
     unsupported_hints: { auto: t('agy 只在交互窗口提供自动模式，后台运行（-p）不支持') },
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
-    capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true },
+    capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
     // thinking text, so without a word at each turning point the page cannot show how far it got.
     // A denied command ends headless agy's turn at once (1.5.16, 2026-11-25), so it must not list or read through the shell.
@@ -339,7 +340,7 @@ export const ADAPTER_PROFILES = {
     platform: 'Antigravity', label: 'Antigravity App', kind: 'app', location: 'ipc_directory', fields: ['project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'antigravity', adopt: 'session', host_existing: true,
-    capabilities: { delivery: IN_APP, rewind: 'kept', project: true, chat: true, capture: false },
+    capabilities: { delivery: IN_APP, rewind: 'kept', project: true, chat: true, capture: false, local_skills: true },
   },
   api: {
     platform: '', label: '模型 API', kind: 'api', location: '', fields: ['base_url', 'api_protocol', 'api_key_ref', 'image_input'],
@@ -475,8 +476,9 @@ export function lockdown_support(id, config = {}) {
 export function adapter_capabilities(id) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false };
-  if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...group_defaults };
-  const capabilities = { ...group_defaults, ...profile.capabilities };
+  const defaults = { ...group_defaults, local_skills: false };
+  if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
+  const capabilities = { ...defaults, ...profile.capabilities };
   return profile.sandbox_needs_desktop && no_desktop()
     ? { ...capabilities, no_sandbox: true, enforces_read_only: false, limits_directories: false, sandbox_commands: false, ...group_defaults } : capabilities;
 }

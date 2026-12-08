@@ -4474,37 +4474,26 @@ def store_attachment(connection, database, room_id, metadata, body, *, token, wr
                                       (temporary, info, properties["width"], properties["height"]))
 
 
-BOT_UPLOAD_EXTENSIONS = {
-    "image/png": (".png",), "image/jpeg": (".jpeg", ".jpg"), "image/webp": (".webp",),
-    "image/gif": (".gif",), "application/pdf": (".pdf",), "text/plain": (".txt", ".md", ".log", ".csv"),
-}
-
-
 def store_bot_upload(connection, database, ticket, link, args):
     """Stage a bounded Bot result and reserve a placeholder scoped to its live ticket."""
     name, mime, encoded = (args[key] for key in ("file_name", "content_type", "data_base64"))
-    if (not isinstance(name, str) or not isinstance(mime, str) or Path(name).suffix.lower() not in BOT_UPLOAD_EXTENSIONS.get(mime, ())
-            or not isinstance(encoded, str) or not 0 < len(encoded) <= bot_mcp.MAX_UPLOAD_BYTES // 3 * 4):
+    if not isinstance(mime, str) or not isinstance(encoded, str) or not 0 < len(encoded) <= bot_mcp.MAX_BASE64_LENGTH:
         return bot_mcp.tool_error("invalid_upload")
     actor = connection.execute("SELECT name FROM room_members WHERE id=?", (link["member_id"],)).fetchone()[0]
     try:
         metadata = attachment_metadata({"actor": actor, "file_name": name, "submission_id": uuid.uuid4().hex})
         data = base64.b64decode(encoded, validate=True)
-        if mime == "text/plain":
-            data.decode("utf-8")
-            if b"\x00" in data or attachment_content_type(data) != "application/octet-stream":
-                return bot_mcp.tool_error("invalid_upload_type")
-        elif attachment_content_type(data) != mime:
-            return bot_mcp.tool_error("invalid_upload_type")
+        if not data or len(data) > min(bot_mcp.MAX_UPLOAD_BYTES, attachment_limit_mib(database) * BYTES_PER_MIB):
+            return bot_mcp.tool_error("invalid_upload")
     except (ValueError, UnicodeError):
         return bot_mcp.tool_error("invalid_upload")
     room, digest = ticket["room_id"], hashlib.sha256(data).hexdigest()
-    rows = connection.execute("""SELECT u.number,a.id,a.file_name,a.sha256 FROM bot_turn_uploads u
+    rows = connection.execute("""SELECT u.number,a.id,a.file_name,a.sha256,a.content_type FROM bot_turn_uploads u
         JOIN attachments a ON a.id=u.attachment_id WHERE u.ticket_hash=? ORDER BY u.number""",
         (ticket["ticket_hash"],)).fetchall()
     for row in rows:
         if row["file_name"] == name and row["sha256"] == digest:
-            identifier, number = row["id"], row["number"]
+            identifier, number, stored_type = row["id"], row["number"], row["content_type"]
             break
     else:
         number = rows[-1]["number"] + 1 if rows else 1
@@ -4516,11 +4505,12 @@ def store_bot_upload(connection, database, ticket, link, args):
             path = Path(staging) / "content"
             path.write_bytes(data)
             props = staged_attachment_properties(path)
-            info = {"size": len(data), "sha256": digest, "content_type": mime}
+            stored_type = props["content_type"]
+            info = {"size": len(data), "sha256": digest, "content_type": stored_type}
             saved = save_staged_attachment(connection, database, room, metadata,
                 (path, info, props["width"], props["height"]), bot_slot=(ticket["ticket_hash"], number))
             identifier = saved["attachment"]["id"]
-    kind = "图片" if mime.startswith("image/") else "文件"
+    kind = "图片" if stored_type.startswith("image/") else "文件"
     return bot_mcp.tool_result({"attachment_id": identifier, "number": number, "placeholder": f"[{kind} #{number}]"})
 
 
@@ -9722,7 +9712,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
 
             response = bot_mcp.rpc(connection, bot_id, body, append, home, load, upload, room_tools)
             updates.update(connection.moss_updates)
-        bot_mcp.observe_callback(home, bot_id, body, response)
+        bot_mcp.observe_callback(home, bot_id, body, response, getattr(connection, "bot_prompt_version", None))
         for room_id in updates:
             self.server.hub.notify_update(room_id)
         if response is None:

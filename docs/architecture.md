@@ -35,7 +35,8 @@ flowchart LR
 | `runner/adapters/` | 适配层：各软件（Claude Code、Codex CLI / App、Antigravity CLI / App、模型 API）的静态事实与投递、停止、会话、模型读取，对上提供统一接口；新接一家软件只改这里 |
 | `frontend/` | Vue 界面、Markdown 渲染与备份源码 |
 | `web/` | 可直接运行的静态网页与构建产物 |
-| `.agents/skills/` | 主持、参与与报告技能 |
+| `bundled/catalog.json` | 随包技能和工作流的目录，记录源路径、安装方式和菜单命令 |
+| `bundled/skills/`、`bundled/steward-skills/`、`bundled/workflows/` | 必装与选装技能、主理人技能、随包工作流的源目录 |
 | `tests/` | Python 与 JavaScript 测试 |
 
 ## 参与者身份

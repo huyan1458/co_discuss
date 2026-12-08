@@ -48,6 +48,7 @@ import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import MossJoinGroup from "./MossJoinGroup.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import { load_moss_steward, moss_avatar, moss_bot_name, moss_steward, moss_window_key, moss_window_state, use_moss_scope } from "./moss.js";
+import { is_unread, mark_read } from "./room-seen.js";
 import { t } from "./i18n.js";
 
 // `tabs`: a narrow screen's top bar (Fable #16822, #16829): the same windows in the same order as one row of tabs, name
@@ -91,6 +92,24 @@ const STATES = { running: () => t("工作中"), awaiting: () => t("等你回答"
 function state_of(room) {
   const attention = room ? moss_window_state(room, view.value.room, now.value) : null;
   return { kind: attention?.kind || "idle", label: STATES[attention?.kind]?.() || t("空闲") };
+}
+function card_can_mark_read(card) {
+  const room = card?.room;
+  if (!room) return false;
+  const state = state_of(room).kind;
+  return is_unread(room) || ["new", "failed", "quota", "waiting_user", "awaiting"].includes(state);
+}
+function card_menu(card) {
+  const room = card?.room;
+  const state = room ? state_of(room).kind : "";
+  return [[
+    {
+      label: t("标为已读"),
+      icon: "i-lucide-check-check",
+      disabled: !card_can_mark_read(card),
+      onSelect: () => { if (room) mark_read(bridge, room, true, ["waiting_user", "awaiting"].includes(state)); },
+    },
+  ]];
 }
 function time_of(room) {
   if (!room) return "";
@@ -220,21 +239,23 @@ async function join({ channel, group, settings, introduce }) {
           <span v-if="!rail || drawer">{{ t("外部 Bot") }}</span>
         </li>
         <li>
-          <button type="button" class="moss-window-card" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
-            :aria-current="is_current(card) ? 'page' : undefined" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
-            :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })" @click="choose(card)">
-            <!-- A group shows the first character of its name, so folded pictures can be told apart. -->
-            <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><img v-else-if="card.avatar" :src="card.avatar" class="is-avatar" alt="" /><span v-else-if="card.kind === 'group'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
-            <span v-if="!rail || drawer" class="moss-window-card-body">
-              <span class="moss-window-card-top"><strong>{{ card.name }}</strong><time>{{ time_of(card.room) }}</time></span>
-              <span class="moss-window-card-foot">
-                <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
-                <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
-                <span v-else-if="card.kind === 'bot' && ['waiting_approval', 'slow'].includes(state_of(card.room).kind)" class="moss-window-card-waiting">{{ state_of(card.room).label }}</span>
-                <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
+          <UContextMenu :items="card_menu(card)" :ui="{ content: 'channel-menu channel-topic-menu' }">
+            <button type="button" class="moss-window-card" :class="{ 'is-current': is_current(card), 'is-muted': card.muted }"
+              :aria-current="is_current(card) ? 'page' : undefined" :data-state="card.waiting ? 'owner' : state_of(card.room).kind"
+              :title="card.waiting ? t('{name} · 在等你答复', { name: card.name }) : t('{name} · {state}', { name: card.name, state: state_of(card.room).label })" @click="choose(card)">
+              <!-- A group shows the first character of its name, so folded pictures can be told apart. -->
+              <span class="moss-window-card-icon"><img v-if="card.kind === 'main'" :src="card.icon" alt="" /><img v-else-if="card.avatar" :src="card.avatar" class="is-avatar" alt="" /><span v-else-if="card.kind === 'group'" class="moss-window-card-initial" aria-hidden="true">{{ [...card.name][0] }}</span><UIcon v-else :name="card.icon" /><i class="moss-window-card-lamp" aria-hidden="true"></i></span>
+              <span v-if="!rail || drawer" class="moss-window-card-body">
+                <span class="moss-window-card-top"><strong>{{ card.name }}</strong><time>{{ time_of(card.room) }}</time></span>
+                <span class="moss-window-card-foot">
+                  <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
+                  <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
+                  <span v-else-if="card.kind === 'bot' && ['waiting_approval', 'slow'].includes(state_of(card.room).kind)" class="moss-window-card-waiting">{{ state_of(card.room).label }}</span>
+                  <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+          </UContextMenu>
         </li>
       </template>
       <li>

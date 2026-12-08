@@ -52,6 +52,7 @@ import { acquire_lock, api, check_extra_directories, detect_python, DiscussionSt
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
 import { account_prompt_sections, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
+import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { skill_digest } from './discussion_skills.mjs';
 import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_member_list, WORKFLOW_ID_PATTERN,
   card_folder, expert_disk_key, CARD_ID_PATTERN, expert_skills, experts_home, load_room_workflow as load_workflow_for_cards, parse_markdown, serialize_markdown, SKILL_FILE,
@@ -721,13 +722,15 @@ export function browse_sessions(raw, { accept = null, list = software_sessions, 
   return { adapter: input.adapter, ...list(input.adapter, { cwd: input.cwd || '', query: input.query || '', offset: input.offset || 0, ...(accept ? { accept } : {}) }) };
 }
 
-/** Read one member's installed skills for the room owner, using only this computer's saved software and directory. */
+const PROTOCOL_SKILL_IDS = new Set(BUNDLED_CATALOG.skills.filter(skill => skill.kind === 'protocol').map(skill => skill.id));
+
+/** Read one member's installed skills except room protocol skills, using only this computer's saved software and directory. */
 export async function room_skills(home, raw, { read_skills = software_skills } = {}) {
   const { input, config } = await member_room_context(home, raw);
   const profile = config.participants?.[input.name];
   if (!profile) return { room_id: input.room_id, member: input.name, available: false, skills: [], reason: '本机没有此成员的软件配置，无法读取技能' };
   const result = await read_skills({ ...profile, cwd: profile.cwd || config.cwd || '' });
-  return { room_id: input.room_id, member: input.name, ...result };
+  return { room_id: input.room_id, member: input.name, ...result, skills: result.skills.filter(skill => !PROTOCOL_SKILL_IDS.has(skill.id.toLowerCase())) };
 }
 
 /**

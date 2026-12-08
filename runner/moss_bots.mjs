@@ -72,12 +72,28 @@ export function record_moss_bot_health(home, bot_id, error = '') {
   atomic_json(path, { last_test_at: new Date().toISOString(), last_test_ok: !error, last_error: error });
 }
 
+export const PROMPT_VERSION = 2;
+
+function prompt_outdated(home, bot_id) {
+  try {
+    const path = join(home, 'notify', 'moss-bot-health', bot_id + '.version.json');
+    return JSON.parse(readFileSync(path, 'utf8')) < PROMPT_VERSION;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return false;
+}
+
+function custom_prompt(value) {
+  if (typeof value !== 'string' || Array.from(value).length > 4000) throw new Error('invalid_custom_prompt');
+  return value;
+}
+
 function bot_view(home, bot) {
   const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url } = bot;
   const { last_test_at, last_test_ok, last_error } = bot_health(home, bot);
   const mcp_name = `codiscuss_${bot_id}`;
   return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url,
     mcp_name, routine_prompt: bot_adapter(adapter).routine_prompt(mcp_name),
+    custom_prompt: bot.custom_prompt ?? '', prompt_version: PROMPT_VERSION, prompt_outdated: prompt_outdated(home, bot_id),
     avatar: bot.avatar || '',
     schedules: bot.schedules || [],
     mcp_token_masked: `••••${bot.mcp_token.slice(-4)}`, has_webhook: Boolean(bot.webhook_token),
@@ -112,7 +128,7 @@ export function prepare_moss_bot(home, input, connection) {
   const bot_id = `bot_${randomBytes(12).toString('hex')}`, mcp_name = `codiscuss_${bot_id}`;
   const mcp_token = randomBytes(32).toString('base64url');
   const mcp_url = origin ? `${origin}/api/bot-mcp/${machine_id ? `${machine_id}/` : ''}${bot_id}` : '';
-  save_bot(home, bot_id, { bot_id, adapter: adapter.id, room_id: '', display_name: display_name(input, adapter.label),
+  save_bot(home, bot_id, { bot_id, adapter: adapter.id, room_id: '', custom_prompt: custom_prompt(input.custom_prompt === undefined ? '' : input.custom_prompt), display_name: display_name(input, adapter.label),
     // The draft can complete the MCP handshake, but has no room or execution access.
     external_url: adapter.external_url, enabled: true, mcp_url, mcp_token, last_test_at: null, last_test_ok: false });
   return { ok: true, bot_id, mcp_name, mcp_url, mcp_header_key: 'Authorization',
@@ -252,11 +268,13 @@ export async function change_moss_bot(home, action, input, rooms) {
     if (bot.room_id) await rooms.archive(bot.room_id);
     save_bot(home, bot.bot_id, null);
     rmSync(bot_health_path(home, bot.bot_id), { force: true });
+    rmSync(join(home, 'notify', 'moss-bot-health', bot.bot_id + '.version.json'), { force: true });
     return { ok: true };
   }
   if (action === 'create' && input.adapter !== bot.adapter) throw new Error('invalid_remote_bot_adapter');
   if ((action === 'create') === Boolean(bot.room_id)) throw new Error('invalid_bot_room_state');
   const schedules = input.schedules === undefined ? undefined : schedule_values(input.schedules);
+  const prompt = custom_prompt(input.custom_prompt === undefined ? bot.custom_prompt ?? '' : input.custom_prompt);
   const credentials = adapter.webhook_settings(webhook_values(bot, input));
   const update = { bot_id: bot.bot_id, adapter: bot.adapter, display_name: display_name(input, bot.display_name),
     avatar: input.avatar === undefined ? bot.avatar || '' : input.avatar,
@@ -264,7 +282,7 @@ export async function change_moss_bot(home, action, input, rooms) {
   const room_id = bot.room_id || await rooms.create(update);
   if (bot.room_id) await rooms.update(room_id, update);
   if (typeof room_id !== 'string' || !room_id) throw new Error('missing_bot_room');
-  const saved = save_bot(home, bot.bot_id, current => ({ ...current, ...update, ...credentials, room_id, enabled: true,
+  const saved = save_bot(home, bot.bot_id, current => ({ ...current, ...update, ...credentials, room_id, custom_prompt: prompt, enabled: true,
     schedules: schedule_values(schedules, current?.schedules) }));
   return { ok: true, bot: bot_view(home, saved), room_id };
 }

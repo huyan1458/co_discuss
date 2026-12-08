@@ -9,7 +9,7 @@ description: "用随包手册回答 AI CoDiscuss 使用问题，按房间事件�
 
 ## 使用帮助
 
-从本次任务文件的 `skills`，或 `steward_skill_catalog` 中 `codiscuss-help` 的 `path`，找到本技能的绝对路径。取 `.agents/steward-skills/codiscuss-help/SKILL.md` 之前的目录作为包根，直接读取该处 `package.json`，核对 `name` 为 `ai_co_discuss`。中文从 `docs/guide/README.md` 查对应手册，英文从 `docs/en/guide/README.md` 查，源码运行时同理。定位不运行命令。无法核实路径或手册缺失时说明限制，可看本次任务允许的 `codiscuss` 帮助，不把其他版本当成本机现状。
+从本次任务文件的 `skills`，或 `steward_skill_catalog` 中 `codiscuss-help` 的 `path`，找到本技能的绝对路径。取 `bundled/steward-skills/codiscuss-help/SKILL.md` 之前的目录作为包根，直接读取该处 `package.json`，核对 `name` 为 `ai_co_discuss`。中文从 `docs/guide/README.md` 查对应手册，英文从 `docs/en/guide/README.md` 查，源码运行时同理。定位不运行命令。无法核实路径或手册缺失时说明限制，可看本次任务允许的 `codiscuss` 帮助，不把其他版本当成本机现状。
 
 ## 排障
 

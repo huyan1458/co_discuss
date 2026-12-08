@@ -81,16 +81,20 @@ function test_account_env(home, action, request, copies = {}, stale = '') {
   mkdirSync(request.home, { recursive: true });
   writeFileSync(join(job, 'request.json'), JSON.stringify(request));
   for (const [target, source] of Object.entries(copies)) cpSync(source, join(job, target), { recursive: true });
-  const shared = join(job, 'shared');
+  const shared = join(job, 'shared', 'runner');
   const old_script = join(shared, 'account_env.mjs');
   if (stale) {
-    mkdirSync(shared);
+    mkdirSync(shared, { recursive: true });
     cpSync(ENV_SCRIPT, old_script);
     if (stale === 'old') writeFileSync(join(shared, 'discussion_skills.mjs'), 'export {};');
   }
   const runtime = stale ? account_skill_runtime(old_script) : {};
-  for (const [file, contents] of Object.entries(runtime)) writeFileSync(join(job, file), contents);
-  const script = stale ? join(job, 'account_env.mjs') : ENV_SCRIPT;
+  for (const [file, contents] of Object.entries(runtime)) {
+    const path = join(job, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  }
+  const script = stale ? join(job, 'runner', 'account_env.mjs') : ENV_SCRIPT;
   const result = spawnSync(process.execPath, [script, action, job], {
     encoding: 'utf8', env: { ...process.env, USERPROFILE: home, HOME: home },
   });

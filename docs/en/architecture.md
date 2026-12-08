@@ -33,7 +33,8 @@ flowchart LR
 | `runner/` | The `codiscuss` command, the local service, tool and API adapters, and Smart Scheduling; Node.js built-ins only |
 | `frontend/` | Vue UI, Markdown rendering and backup sources |
 | `web/` | Static site and build output that runs as-is |
-| `.agents/skills/` | Host, participant and report skills |
+| `bundled/catalog.json` | Catalog of bundled skills and workflows, with source paths, installation options, and menu commands |
+| `bundled/skills/`, `bundled/steward-skills/`, `bundled/workflows/` | Source directories for required and optional skills, steward skills, and bundled workflows |
 | `tests/` | Python and JavaScript tests |
 
 ## Participant Identity

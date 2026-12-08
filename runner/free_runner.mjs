@@ -24,6 +24,7 @@ import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard
 import { cleanup_room_checkpoints, inspect_checkpoint_root, observe_checkpoint_write, restore_rewound_checkpoints } from './file_checkpoint.mjs';
 import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { host_skill_digest } from './discussion_skills.mjs';
+import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { entry_access, owner_key_file, site_fetch } from './entry_client.mjs';
 import { ATTACHMENT_MAX_BYTES, CACHE_HEARTBEAT_MS, create_cache_lease, download_cached_attachment, drop_cache_lease, touch_cache_lease } from './attachment_cache.mjs';
 import { atomic_json } from './files.mjs';
@@ -911,7 +912,7 @@ export function free_task_files(config, member, execution, binding, { session = 
     phase: goal.phase ?? 'doing', ...(goal.phase_note ? { phase_note: goal.phase_note } : {}),
     // Handed over with the host seat: a goal its former host's spent quota paused waits for a resume, not a new start.
     ...(goal.status === 'paused' && goal.quota_paused_by ? { pause_note: `Goal #${goal.id} 因前任主持人 ${goal.quota_paused_by} 额度用尽而暂停；有主持人完整权限时可用 host-control goal --do resume 恢复，否则请用户恢复` } : {}) } : null;
-  const skills_directory = join(config.project, '.agents', 'skills');
+  const skills_directory = join(config.project, BUNDLED_SKILLS_DIR);
   if (observer) skills.push('discuss-observer/SKILL.md');
   if (designer) skills.push('juice-design/SKILL.md');
   const workflow_field = host_workflow ? workflow_task_field(host_workflow, room_members, config.participants) : null;
@@ -1116,16 +1117,17 @@ function file_scope(config, profile, { member_directory, draft_directory, knowle
   if (!['read', 'write'].includes(profile.project_access) || (!config.moss_window && runs_commands(profile, extra_directories))) return {};
   const directory = profile.cwd || config.cwd || '';
   const global_skills = join(homedir(), '.agents', 'skills');
+  const bundled_skills = join(config.project, BUNDLED_SKILLS_DIR);
   const writable_extras = extra_directories.filter(item => item.access === 'write').map(item => item.path);
   const artifacts = image_artifacts ? readonly_artifact_directories(profile) : [];
   const protected_skills = project_skill_directories([directory, ...writable_extras], profile.project_access);
   return { file_scope: {
-    read: [directory, member_directory, draft_directory, knowledge_directory, readonly_knowledge, workflow_directory, join(config.project, '.agents', 'skills'),
+    read: [directory, member_directory, draft_directory, knowledge_directory, readonly_knowledge, workflow_directory, bundled_skills,
       existsSync(global_skills) && global_skills, ...artifacts, ...extra_directories.map(item => item.path)].filter(Boolean),
     write: [profile.project_access === 'write' && directory, draft_directory, knowledge_directory, ...writable_extras].filter(Boolean),
     allow_write: [knowledge_directory].filter(Boolean),
     deny_read: [access_path].filter(Boolean),
-    deny_write: [...protected_skills, workflow_directory, readonly_knowledge, ...extra_directories.filter(item => item.access === 'read').map(item => item.path)].filter(Boolean),
+    deny_write: [bundled_skills, ...protected_skills, workflow_directory, readonly_knowledge, ...extra_directories.filter(item => item.access === 'read').map(item => item.path)].filter(Boolean),
   } };
 }
 
@@ -1216,7 +1218,7 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   } : {}) };
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
-    skill_directories: group ? [] : [join(config.project, '.agents', 'skills'), ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow_dir ? [workflow_dir] : [])], access_path,
+    skill_directories: group ? [] : [join(config.project, BUNDLED_SKILLS_DIR), ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow_dir ? [workflow_dir] : [])], access_path,
     ...delivery, inbox: false, profile, role };
 }
 

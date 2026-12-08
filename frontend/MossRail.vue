@@ -3,6 +3,7 @@ import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { access_label, access_levels, access_options } from "../runner/expert_prompts.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import LimitPicker from "./LimitPicker.vue";
 import ContextMeter from "./ContextMeter.vue";
 import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
@@ -61,6 +62,7 @@ const bot_subtitle = computed(() => {
   return label && label !== bot_display_name.value ? label : "";
 });
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
+const bot_prompt_outdated = computed(() => Boolean(bot_entry.value?.prompt_outdated));
 const bot_editing = ref(false);
 const bot_delete_open = ref(false);
 const bot_deleting = ref(false);
@@ -81,7 +83,14 @@ function open_schedule_dialog(item = null) {
   schedule_draft.at = item?.schedule?.at || "09:00";
   schedule_draft.weekdays = Array.isArray(item?.schedule?.weekdays) ? [...item.schedule.weekdays] : [];
   schedule_draft.enabled = item ? item.enabled !== false : true;
+  schedule_time_open.value = false;
   schedule_open.value = true;
+}
+// The time row is a big clock that opens the hour and minute wheels in place, the same control as 每日复盘's time.
+const schedule_time_open = ref(false), schedule_time_picker = ref(null);
+function toggle_schedule_time() {
+  if (schedule_time_open.value) schedule_time_picker.value?.settle();
+  schedule_time_open.value = !schedule_time_open.value;
 }
 function toggle_schedule_weekday(day) {
   const index = schedule_draft.weekdays.indexOf(day);
@@ -104,6 +113,7 @@ async function persist_schedules(next) {
   } finally { if (moss_scope_state.generation === connection) schedule_saving.value = false; }
 }
 async function save_schedule() {
+  if (schedule_time_open.value) schedule_time_picker.value?.settle();
   const prompt = schedule_draft.prompt.trim();
   const at = schedule_draft.at.trim();
   if (!prompt || !/^\d{2}:\d{2}$/.test(at)) return;
@@ -186,13 +196,10 @@ const now = ref(Date.now() / 1000);
 const tick = setInterval(() => { now.value = Date.now() / 1000; }, WAIT_TICK_MS);
 onUnmounted(() => clearInterval(tick));
 const bot_wait = computed(() => is_bot.value ? moss_bot_wait(moss_member.value, bot_profile.value, now.value) : null);
+const bot_wait_tip = computed(() => !bot_wait.value ? "" : bot_wait.value.approval
+  ? t("{platform} 在等你批准一个操作，去它的 App 里确认后会自动继续。", { platform: bot_platform.value })
+  : t("{platform} 处理时间较长，可打开它的 App 查看进展。", { platform: bot_platform.value }));
 function open_bot_app() { if (bot.value?.external_url) window.open(bot.value.external_url, "_blank", "noopener,noreferrer"); }
-async function end_bot_wait() {
-  const member = moss_member.value;
-  if (!member) return;
-  try { await act("change_member", { member_id: member.id, name: member.name, action: "interrupt" }); }
-  catch (error) { bridge.notify("error", error.message); }
-}
 async function bot_deleted() {
   const connection = moss_scope_state.generation;
   const fallback = view.value.rooms.find((item) => item.system_kind === "steward" && !item.archived);
@@ -472,7 +479,8 @@ const loaded_work = computed(() => {
         <div class="pb-member-body">
           <div class="pb-member-name"><span class="moss-member-label">{{ bot_display_name }}</span></div>
           <div v-if="bot_subtitle" class="moss-setup"><span>{{ bot_subtitle }}</span></div>
-          <div class="pb-member-status" :class="`is-${bot_wait ? 'warning' : status.tone}`"><span class="pb-dot"></span><span class="pb-member-status-text" role="status">{{ bot_wait ? (bot_wait.approval ? t("等待批准") : t("处理较久")) : status.label }}</span></div>
+          <!-- A slow or approval-waiting run is one quiet line here (#28404): stopping lives on the run's card, the app link also in ⋯. -->
+          <div class="pb-member-status moss-bot-wait-status" :class="`is-${bot_wait ? 'warning' : status.tone}`"><span class="pb-dot"></span><span class="pb-member-status-text" role="status" :title="bot_wait_tip || undefined">{{ bot_wait ? (bot_wait.approval ? t("等待批准") : t("处理较久")) : status.label }}</span><template v-if="bot_wait && bot?.external_url"><span class="moss-bot-wait-sep" aria-hidden="true">·</span><button type="button" class="moss-bot-wait-link" :title="bot_wait_tip" @click="open_bot_app">{{ t("打开 {platform}", { platform: bot_platform }) }}</button></template></div>
         </div>
         <UDropdownMenu :items="bot_menu" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }">
           <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('{value1} 的更多操作', { value1: moss_bot_name(view.room) })" />
@@ -493,6 +501,12 @@ const loaded_work = computed(() => {
           </ul>
           <p v-if="bot_test.detail" class="moss-bot-conn-error">{{ bot_test.detail }}</p>
         </template>
+        <button v-if="bot_prompt_outdated" type="button" class="moss-bot-outdated" :disabled="Boolean(bot_reason)"
+          :title="bot_reason || t('打开编辑配置复制最新指令')" @click="bot_editing = true">
+          <UIcon name="i-lucide-arrow-up-circle" aria-hidden="true" />
+          <span>{{ t("任务指令有新版，去更新") }}</span>
+          <UIcon name="i-lucide-chevron-right" class="moss-bot-outdated-arrow" aria-hidden="true" />
+        </button>
       </div>
       <!-- Scheduled triggers for this external bot: compact list + add button, no empty reserved block. -->
       <div class="moss-bot-schedules">
@@ -512,14 +526,6 @@ const loaded_work = computed(() => {
           </li>
         </ul>
         <p v-else class="moss-bot-schedule-empty">{{ t("还没有定时任务") }}</p>
-      </div>
-      <!-- Only while a run waits (#16043): a floating-free note under the row, gone when the bot speaks again. -->
-      <div v-if="bot_wait" class="moss-bot-wait" role="alert">
-        <p>{{ bot_wait.approval ? t("{platform} 在等你批准一个操作，去它的 App 里确认后会自动继续。", { platform: bot_platform }) : t("{platform} 处理时间较长，可打开它的 App 查看进展。", { platform: bot_platform }) }}</p>
-        <div class="moss-bot-wait-actions">
-          <UButton v-if="bot?.external_url" size="xs" color="neutral" variant="outline" icon="i-lucide-external-link" :label="t('打开 {platform}', { platform: bot_platform })" @click="open_bot_app" />
-          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-circle-stop" :label="t('结束等待')" :disabled="Boolean(bot_reason)" :title="bot_reason || undefined" @click="end_bot_wait" />
-        </div>
       </div>
     </section>
     <section v-else class="pb-section" :aria-label="t('软件')">
@@ -575,33 +581,54 @@ const loaded_work = computed(() => {
       :title="t('删除「{name}」', { name: bot_display_name })"
       :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"
       :confirm-label="t('删除')" :busy="bot_deleting" @confirm="delete_bot" />
-    <UModal v-if="is_bot" v-model:open="schedule_open" :title="schedule_draft.id ? t('编辑定时任务') : t('添加定时任务')" :ui="{ content: 'glass-panel studio-modal moss-settings-modal', body: 'dialog-body' }">
+    <!-- Same grouped look as 经验 → 每日复盘: a master switch, then labelled groups of rows, the big clock opening the wheels. -->
+    <USlideover v-if="is_bot" v-model:open="schedule_open" :title="schedule_draft.id ? t('编辑定时任务') : t('添加定时任务')">
       <template #body>
-        <div class="moss-bot-schedule-form">
-          <UFormField :label="t('任务标题（可选）')">
-            <UInput v-model="schedule_draft.title" :placeholder="t('例如：每日 AI 热点')" size="sm" class="w-full" maxlength="80" />
-          </UFormField>
-          <UFormField :label="t('任务提示词')">
-            <UTextarea v-model="schedule_draft.prompt" :placeholder="t('到点后发给外部 Bot 的消息内容')" :rows="3" autoresize :maxrows="6" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('触发时间')">
-            <UInput v-model="schedule_draft.at" type="time" size="sm" class="w-36" />
-          </UFormField>
-          <UFormField :label="t('重复星期')" :description="t('不选则每天触发')">
-            <div class="moss-bot-weekdays">
-              <button v-for="item in weekday_options" :key="item.day" type="button" class="moss-bot-weekday"
-                :class="{ 'is-active': schedule_draft.weekdays.includes(item.day) }" :aria-pressed="schedule_draft.weekdays.includes(item.day)"
-                @click="toggle_schedule_weekday(item.day)">{{ item.label }}</button>
+        <div class="sched-settings" :class="{ 'is-off': !schedule_draft.enabled }">
+          <div class="sched-group">
+            <div class="sched-row">
+              <span>{{ t("启用此定时任务") }}</span>
+              <USwitch v-model="schedule_draft.enabled" :aria-label="t('启用此定时任务')" />
             </div>
-          </UFormField>
-          <USwitch v-model="schedule_draft.enabled" size="sm" :label="t('启用此定时任务')" />
-          <div class="moss-bot-schedule-actions">
-            <UButton icon="i-lucide-check" :label="t('保存')" :loading="schedule_saving" :disabled="!schedule_draft.prompt.trim() || !/^\d{2}:\d{2}$/.test(schedule_draft.at)" @click="save_schedule" />
-            <UButton color="neutral" variant="ghost" :label="t('取消')" :disabled="schedule_saving" @click="schedule_open = false" />
+          </div>
+          <h3 class="sched-group-title">{{ t("何时") }}</h3>
+          <div class="sched-group sched-dim">
+            <div class="sched-row">
+              <span>{{ t("触发时间") }}</span>
+              <button type="button" class="sched-time" :class="{ 'is-open': schedule_time_open }" :aria-expanded="schedule_time_open" @click="toggle_schedule_time">{{ schedule_draft.at }}</button>
+            </div>
+            <div v-if="schedule_time_open" class="sched-wheel">
+              <LimitPicker ref="schedule_time_picker" inline :clock="schedule_draft.at || '09:00'" :clock-label="t('触发时间')" @update:clock="schedule_draft.at = $event" />
+            </div>
+            <div class="sched-row sched-row-stack">
+              <span>{{ t("重复星期") }}</span>
+              <div class="sched-weekdays" role="group" :aria-label="t('重复星期')">
+                <button v-for="item in weekday_options" :key="item.day" type="button" class="sched-weekday"
+                  :class="{ 'is-active': schedule_draft.weekdays.includes(item.day) }" :aria-pressed="schedule_draft.weekdays.includes(item.day)"
+                  @click="toggle_schedule_weekday(item.day)">{{ item.label }}</button>
+              </div>
+            </div>
+          </div>
+          <p class="sched-foot">{{ t("不选则每天触发") }}</p>
+          <h3 class="sched-group-title">{{ t("内容") }}</h3>
+          <div class="sched-group sched-dim">
+            <label class="sched-field">
+              <span>{{ t("任务标题（可选）") }}</span>
+              <UInput v-model="schedule_draft.title" variant="none" :placeholder="t('例如：每日 AI 热点')" class="w-full" maxlength="80" :ui="{ base: 'px-0' }" />
+            </label>
+            <label class="sched-field">
+              <span>{{ t("任务提示词") }}</span>
+              <UTextarea v-model="schedule_draft.prompt" variant="none" :placeholder="t('到点后发给外部 Bot 的消息内容')" :rows="3" autoresize :maxrows="8" class="w-full" :ui="{ base: 'px-0' }" />
+            </label>
+          </div>
+          <div class="sched-group">
+            <button type="button" class="sched-row sched-save" :disabled="schedule_saving || !schedule_draft.prompt.trim() || !/^\d{2}:\d{2}$/.test(schedule_draft.at)" @click="save_schedule">
+              <UIcon v-if="schedule_saving" name="i-lucide-loader-circle" class="animate-spin" />{{ t("保存") }}
+            </button>
           </div>
         </div>
       </template>
-    </UModal>
+    </USlideover>
   </div>
 </template>
 
@@ -637,9 +664,10 @@ const loaded_work = computed(() => {
 .moss-work:lang(en) .channel-relay-report { max-width: 55%; height: auto; min-height: 18px; padding-block: 2px; line-height: 12px; white-space: normal; }
 .moss-work-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; line-height: 1.7; }
 .moss-work-archived { margin-top: 8px; }
-.moss-bot-wait { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-warning) 12%, transparent); color: var(--ui-text-highlighted); font-size: 12px; line-height: 1.6; }
-.moss-bot-wait > p { margin: 0; }
-.moss-bot-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.moss-bot-wait-status { min-width: 0; }
+.moss-bot-wait-sep { flex-shrink: 0; color: var(--ui-text-dimmed); }
+.moss-bot-wait-link { flex-shrink: 0; color: var(--ui-text-muted); font-size: 12px; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+.moss-bot-wait-link:hover { color: var(--ui-text-highlighted); }
 .moss-bot-conn { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
 .moss-bot-conn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .moss-bot-conn-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-muted); font-size: 12px; }
@@ -654,6 +682,12 @@ const loaded_work = computed(() => {
 .moss-bot-lights > li[data-state="ok"] { color: var(--ui-text-highlighted); }
 .moss-bot-lights > li[data-state="ok"] > :deep(svg) { color: var(--ui-success); }
 .moss-bot-lights > li[data-state="failed"] > :deep(svg) { color: var(--ui-error); }
+.moss-bot-outdated { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--ui-warning) 35%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--ui-warning) 9%, transparent); color: var(--ui-warning); font-size: 12px; line-height: 1.4; text-align: left; transition: background .12s, border-color .12s; }
+@media (hover: hover) { .moss-bot-outdated:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ui-warning) 55%, transparent); background: color-mix(in srgb, var(--ui-warning) 14%, transparent); } }
+.moss-bot-outdated:disabled { opacity: .6; cursor: not-allowed; }
+.moss-bot-outdated > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-outdated > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; }
+.moss-bot-outdated-arrow { opacity: .75; }
 .moss-bot-schedules { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
 .moss-bot-schedules-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .moss-bot-schedules-head > .moss-heading { margin: 0; }
@@ -664,9 +698,25 @@ const loaded_work = computed(() => {
 .moss-bot-schedule-title { overflow: hidden; color: var(--ui-text-toned); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-schedule-when { color: var(--ui-text-dimmed); font-size: 11px; font-variant-numeric: tabular-nums; }
 .moss-bot-schedule-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; }
-.moss-bot-schedule-form { display: grid; gap: 12px; }
-.moss-bot-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
-.moss-bot-weekday { min-width: 36px; height: 28px; padding: 0 8px; border: 1px solid var(--ui-border-accented); border-radius: 6px; color: var(--ui-text-muted); font-size: 12px; transition: background .12s, color .12s, border-color .12s; }
-.moss-bot-weekday.is-active { border-color: var(--ui-primary); background: color-mix(in srgb, var(--ui-primary) 16%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
-.moss-bot-schedule-actions { display: flex; align-items: center; gap: 8px; }
+/* Schedule editor: mirrors the 每日复盘 panel in ExperiencePage (`review-*`), kept local because that page may not be mounted. */
+.sched-settings { display: grid; gap: 8px; }
+.sched-group { overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
+.sched-group + .sched-group-title, .sched-foot + .sched-group-title { margin-top: 8px; }
+.sched-group-title { margin: 8px 14px 0; color: var(--ui-text-dimmed); font-size: 12px; font-weight: 400; }
+.sched-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 0 14px; font-size: 14px; }
+.sched-group > * + * { border-top: 1px solid var(--ui-border-muted); }
+.sched-row-stack { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 12px; }
+.sched-time { padding: 2px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 8%, transparent); color: var(--ui-text-highlighted); font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.sched-time.is-open { color: var(--channel-accent, var(--ui-primary)); }
+.sched-wheel { padding: 0 14px 10px; }
+.sched-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.sched-weekday { height: 32px; padding: 0; border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-muted); font-size: 13px; transition: background .12s, color .12s; }
+.sched-weekday:hover { color: var(--ui-text-highlighted); }
+.sched-weekday.is-active { background: color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 22%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
+.sched-foot { margin: 0 14px; color: var(--ui-text-dimmed); font-size: 12px; }
+.sched-field { display: grid; gap: 2px; padding: 10px 14px; font-size: 14px; }
+.sched-field > span { color: var(--ui-text-dimmed); font-size: 12px; }
+.sched-save { justify-content: center; gap: 6px; width: 100%; color: var(--channel-accent, var(--ui-primary)); font-weight: 600; }
+.sched-save:disabled { color: var(--ui-text-muted); cursor: not-allowed; }
+.sched-settings.is-off .sched-dim { opacity: .55; }
 </style>

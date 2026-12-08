@@ -16,7 +16,7 @@ const DIFF_SEARCH_BUDGET = 1_000_000;
 const ROOT_ID = /^[0-9a-f]{16}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const NO_NEWLINE = '\\ No newline at end of file';
-const HIGH_SENSITIVITY = /^(?:\.(?:agents|claude|github|codex)\/|scripts\/|(?:\.gitmodules|package\.json)$)|(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i;
+const HIGH_SENSITIVITY = /^(?:\.(?:agents|claude|github|codex)\/|(?:bundled|scripts)\/|(?:\.gitmodules|package\.json)$)|(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i;
 
 function error(message, params) { throw new Error(t(message, params)); }
 function info(path) {

@@ -46,8 +46,10 @@ export async function post_grok_webhook(settings, body, { fetcher = fetch, signa
 export function grok_turn_payload(turn) {
   if (!turn?.ticket || !Number.isSafeInteger(turn.execution_id) || !Number.isSafeInteger(turn.message_id) || typeof turn.task !== 'string')
     throw not_sent(new Error('missing_bot_turn'));
+  const characters = Array.from(turn.task);
   return { ticket: turn.ticket, execution_id: turn.execution_id, sent_at: new Date().toISOString(),
-    message_id: turn.message_id, task: turn.task,
+    message_id: turn.message_id, task: characters.length > 6000 ? characters.slice(0, 6000).join('') : turn.task,
+    ...(characters.length > 6000 ? { task_truncated: true } : {}),
     ...(Number.isSafeInteger(turn.reply_to_id) ? { reply_to_id: turn.reply_to_id } : {}),
     ...(Number.isSafeInteger(turn.receipt_id) ? { receipt_id: turn.receipt_id } : {}),
     read_context_hint: true };
@@ -56,21 +58,13 @@ export function grok_turn_payload(turn) {
 /** Build a Routine prompt that uses only the Bot-specific MCP tools. */
 export function grok_routine_prompt(mcp_name) {
   return [
-    '创建一个由 Webhook 触发的 Routine。读取 JSON 里的 ticket、task、execution_id 和 sent_at（UTC）。',
-    `共议回传使用 MCP 服务器 ${mcp_name}；凡需要 ticket 的工具都必须原样传递本次 ticket。`,
-    '没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong，不读房间、不报进度。',
-    '正式任务第一步先调用 codiscuss_report_progress 简短汇报已开始处理，再按需调用 codiscuss_read_context。',
-    '按消息编号查原文用 codiscuss_message_view；按作者、关键词和类型查用 codiscuss_message_list；点名前用 codiscuss_room_view 查显示名。',
-    '用 codiscuss_task_view 查看讨论题目、阅读截止点和排队请求。可用 codiscuss_decline_requests 拒接自己的未开始请求。交卷可用 also_request_ids 一并关闭已回答的请求；等用户时传 awaiting_user=true。',
-    '从专窗跨房时，用 codiscuss_list_rooms 列出可访问的协作房间。用 codiscuss_room_ask 向目标主持人提问，重试沿用相同 submission_id。收到带 receipt_id 的回信任务后，用 codiscuss_room_reply 读取回执和答复。可沿用目标房间编号继续提问。',
-    '需要读取消息附件时，用本次 ticket、附件所在 room_id 和查询返回的 attachment_id 调用 codiscuss_read_attachment；有 next_offset 时按它继续读。',
-    '需要回传文件时，调用 codiscuss_upload_attachment(ticket, file_name, content_type, data_base64)，单个文件最多 90 KiB。将返回的 attachment_id 按引用顺序放进 codiscuss_submit_answer 的 attachment_ids，正文可引用返回的 placeholder。',
-    '只有独立主动推送才调用 codiscuss_post_proactive，无需 ticket；不能用它代替任务交卷。',
-    '执行耗时操作（如拉代码、读网页或长分析）或切换阶段时，先调用 codiscuss_report_progress 简短汇报当前进度。',
-    '只有 Grok 系统弹出工具审批并挂起，必须等用户点击时，才在 codiscuss_report_progress 传 waiting_approval=true。',
-    '运行结束前必须调用 codiscuss_submit_answer，交回最终答案或需要用户用文字确认、批准的具体问题。绝不能只调用 codiscuss_report_progress 就结束。',
-    '交卷失败时只重交同一 ticket 和同一答案，不另建会话或发消息。',
-    '在 Grok 的运行总结记录 execution_id 和 sent_at，方便核对本次触发。',
+    "创建一个由 Webhook 触发的 Routine。读取 JSON 里的 ticket、task、message_id、execution_id、sent_at（UTC）、task_truncated 和 receipt_id。",
+    `协作工具都在 MCP 服务器 ${mcp_name.trim()} 上。凡是需要 ticket 的工具，都原样传入本次 ticket。`,
+    "没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong，其他什么都不做。",
+    "正式任务的第一步，调用 codiscuss_report_progress，text 写“开始处理”，prompt_version 传 2。每次都先读完它返回的协作规则，再照规则办事。",
+    "task_truncated 为 true 时，先用 codiscuss_message_view 读取 message_id 对应的原文。有 receipt_id 时，用 codiscuss_room_reply 读取回信。需要专项规范时，调用 codiscuss_guide(ticket, topic)。",
+    "运行结束前，必须调用 codiscuss_submit_answer，交回最终答案，或者需要用户确认的具体问题。不能只汇报进度就结束。交卷失败时，只用同一 ticket 和同一答案重试。",
+    "在 Grok 的运行总结里记录 execution_id 和 sent_at。",
   ].join('\n');
 }
 

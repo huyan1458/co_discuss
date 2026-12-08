@@ -1,11 +1,12 @@
+import catalog from "../bundled/catalog.json" with { type: "json" };
 import { t } from "./i18n.js";
 
 /**
  * MOSS's skills as the settings show them. Platform skills (install, deploy, configure) work only in the owner's own
  * window (`.dev/plans/MOSS对外窗口/` §12.3); the computer marks them with `platform: true`, and until it does the page
- * falls back to this list, the same as `CONFIRMATION_SKILLS` in `runner/steward.mjs`.
+ * falls back to the same bundled catalog used by `runner/steward.mjs`.
  */
-export const PLATFORM_SKILLS = new Set(["local-stt-setup", "local-tts-setup", "notify-setup", "cloudflare-deploy"]);
+export const PLATFORM_SKILLS = new Set(catalog.steward_skills.filter(skill => skill.requires_confirmation).map(skill => skill.id));
 
 const SKILL_LABELS = {
   "dispatch-analysis": () => t("派活分析"),

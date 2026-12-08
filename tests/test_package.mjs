@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { FORUM_BROWSING_FILES, validate_skill_tree } from '../scripts/sync_optional_skills.mjs';
+import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR } from '../runner/bundled_catalog.mjs';
 import { optional_tree_hash } from '../runner/discussion_skills.mjs';
 
 // Setup installs Pi from npm unless one is given; tests never download it.
@@ -17,6 +18,29 @@ process.env.CODISCUSS_LANG = 'zh-CN';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const NPM = process.env.npm_execpath || join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+
+test('bundled catalog matches the skill sources, packaging and the fixed host digest scope', () => {
+  const { skills, steward_skills, workflows } = BUNDLED_CATALOG;
+  const required = skills.filter(skill => skill.install === 'required');
+  for (const [root, records] of [[BUNDLED_SKILLS_DIR, skills], ['bundled/steward-skills', steward_skills], ['bundled/workflows', workflows]]) {
+    const dirs = readdirSync(join(ROOT, root), { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort();
+    assert.deepEqual(records.map(skill => skill.id).sort(), dirs, root);
+    for (const { id, source } of records) {
+      assert.equal(source, `${root}/${id}`);
+      assert(existsSync(join(ROOT, source, 'SKILL.md')), source);
+    }
+  }
+  const packed = spawnSync(process.execPath, [NPM, 'pack', ROOT, '--dry-run', '--ignore-scripts', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(packed.status, 0, packed.stderr || packed.error?.message);
+  const files = new Set(JSON.parse(packed.stdout)[0].files.map(file => file.path));
+  assert(files.has('bundled/catalog.json'));
+  assert(![...files].some(path => /^(?:\.agents|skills|workflows)\//.test(path)));
+  for (const { source } of [...required, ...steward_skills, ...workflows]) {
+    assert(files.has(`${source}/SKILL.md`), source);
+  }
+  assert.deepEqual(skills.filter(skill => skill.host_digest).map(skill => skill.id).sort(),
+    ['discuss-goal', 'discuss-host', 'discuss-participant', 'discuss-session']);
+});
 
 /** Start the installed package, including Python backend and built assets, outside the checkout. */
 async function verify_installed_website(package_path, execute, env, assets) {
@@ -45,7 +69,7 @@ async function verify_installed_website(package_path, execute, env, assets) {
     const connected_settings = await fetch(`${connection.endpoint}/api/local/settings`, { headers: {
       Origin: connection.site, 'X-CoDiscuss-Local': '1', 'X-CoDiscuss-Connection': connection.token,
     } });
-    assert.equal(connected_settings.status, 200);
+    if (connected_settings.status !== 200) assert.fail(`GET /api/local/settings: ${connected_settings.status} ${await connected_settings.text()}`);
     assert.equal(connected_settings.headers.get('Access-Control-Allow-Origin'), connection.site);
     assert.equal((await connected_settings.json()).version, version);
     installed_command(execute, cli, ['local', 'disconnect', connection.site]);
@@ -185,6 +209,11 @@ test('npm tarball installs outside the checkout and launches both entries with p
   const temporary = mkdtempSync(join(tmpdir(), 'codiscuss-package-'));
   const prefix = join(temporary, 'prefix with space');
   const env = { ...process.env, DISCUSS_SERVICE_HOME: join(temporary, 'service'), PYTHONDONTWRITEBYTECODE: '1' };
+  // The installed owner service must not inherit credentials or policy from the invoking room.
+  for (const key of Object.keys(env)) {
+    if (['DISCUSS_ACCESS_FILE', 'DISCUSS_ACCESS', 'DISCUSS_ENTRY_KEY_FILE', 'DISCUSS_ENTRY_PORT',
+      'DISCUSS_ATTACHMENT_POLICY_FILE', 'CODISCUSS_GATEWAY_HOME'].includes(key.toUpperCase())) delete env[key];
+  }
   const execute = (entry, args) => spawnSync(process.execPath, [entry, ...args], { cwd: temporary, env, encoding: 'utf8', timeout: 90000 });
   try {
     const packed = execute(NPM, ['pack', ROOT, '--ignore-scripts', '--json', '--pack-destination', temporary]);
@@ -197,14 +226,14 @@ test('npm tarball installs outside the checkout and launches both entries with p
     const files = tarball.files.map(item => item.path);
     for (const required of ['server.py', 'backend/server.py', 'backend/runtime.py', 'backend/schema.sql', 'backend/migrations/drop_legacy_discussion.sql', 'web/modern.js',
       'package.json', 'deploy/Dockerfile', 'deploy/Dockerfile.dockerignore', 'backend/attachment_policy.json', 'LICENSE', 'docs/THIRD_PARTY_NOTICES.md',
-      'runner/discuss.py', 'runner/discussion_setup.mjs', 'runner/i18n.mjs', 'runner/i18n_en.mjs', '.agents/skills/discuss-host/references/manual.md',
-      '.agents/skills/discuss-host/references/launch.md', '.agents/steward-skills/codiscuss-draft-cleanup/scan.py']) assert(files.includes(required), required);
+      'runner/discuss.py', 'runner/discussion_setup.mjs', 'runner/i18n.mjs', 'runner/i18n_en.mjs', `${BUNDLED_SKILLS_DIR}/discuss-host/references/manual.md`,
+      `${BUNDLED_SKILLS_DIR}/discuss-host/references/launch.md`, 'bundled/steward-skills/codiscuss-draft-cleanup/scan.py']) assert(files.includes(required), required);
     assert.deepEqual(
-      files.filter(path => path.startsWith('skills/forum-browsing/')).sort(),
-      FORUM_BROWSING_FILES.map(path => `skills/forum-browsing/${path}`),
+      files.filter(path => path.startsWith(`${BUNDLED_SKILLS_DIR}/forum-browsing/`)).sort(),
+      FORUM_BROWSING_FILES.map(path => `${BUNDLED_SKILLS_DIR}/forum-browsing/${path}`),
     );
     for (const name of ['docx', 'xlsx', 'pptx', 'pdf']) {
-      assert(!files.some(path => path.startsWith(`skills/${name}/`)), name);
+      assert(!files.some(path => path.startsWith(`${BUNDLED_SKILLS_DIR}/${name}/`)), name);
     }
     for (const path of ['web/join.html', 'web/pdfjs/wasm/quickjs-eval.js', 'web/pdfjs/wasm/quickjs-eval.wasm',
       'docs/images/channel-preview.jpg']) assert(!files.includes(path), path);
@@ -216,11 +245,11 @@ test('npm tarball installs outside the checkout and launches both entries with p
       assert(asset_files.includes(path), path);
       assert(!files.includes(path), path);
     }
-    validate_skill_tree(join(ROOT, 'skills/forum-browsing'));
-    assert(!files.some(path => /^\.agents\/steward-skills\/(discuss-report|moss-core)\//.test(path)));
-    for (const name of ['local-tts-setup', 'local-stt-setup', 'notify-setup', 'share-card', 'codiscuss-draft-cleanup', 'dispatch-analysis', 'cloudflare-deploy', 'rooms-overview', 'codiscuss-help']) {
-      assert(files.includes(`.agents/steward-skills/${name}/SKILL.md`), name);
-      assert(!files.some(path => path.startsWith(`.agents/skills/${name}/`)), name);
+    validate_skill_tree(join(ROOT, BUNDLED_SKILLS_DIR, 'forum-browsing'));
+    assert(!files.some(path => /^bundled\/steward-skills\/(discuss-report|moss-core)\//.test(path)));
+    for (const { id, source } of BUNDLED_CATALOG.steward_skills) {
+      assert(files.includes(`${source}/SKILL.md`), id);
+      assert(!files.some(path => path.startsWith(`${BUNDLED_SKILLS_DIR}/${id}/`)), id);
     }
     assert(!files.filter(path => !/^frontend\/locales\/en\/[^/]+\.json$/.test(path)).some(path => /(^|\/)(data|node_modules|__pycache__|\.wrangler|\.dev|tests|frontend)(\/|$)|\.sqlite3$|\.pyc$/.test(path)));
     env.npm_config_offline = 'true';
@@ -251,7 +280,7 @@ test('npm tarball installs outside the checkout and launches both entries with p
     assert.equal(skills.status, 0, skills.stderr);
     assert.equal(JSON.parse(skills.stdout).length, 4);
     for (const name of ['docx', 'pdf', 'pptx', 'xlsx']) {
-      assert.equal(optional_tree_hash(join(restored, name)), optional_tree_hash(join(ROOT, 'skills', name)), name);
+      assert.equal(optional_tree_hash(join(restored, name)), optional_tree_hash(join(ROOT, BUNDLED_SKILLS_DIR, name)), name);
     }
     assert(!existsSync(join(package_path, 'node_modules/vue')));
     const help = execute(join(package_path, 'runner/codiscuss.mjs'), ['--help']);

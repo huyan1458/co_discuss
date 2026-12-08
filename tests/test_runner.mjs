@@ -96,7 +96,7 @@ import { listen_local } from './local_port.mjs';
 import { detect_python, DiscussionStore, load_config, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
 import { slash_insertion } from '../runner/slash_names.mjs';
 import { recent_excerpt, chat_task_files, cwd_key, edited_changes, expert_prompt_delivery, free_task_files, FreeRoomRunner, interjection_text, process_started, named_workflows, request_attachments, member_drafts, member_extra_directories, member_folders, review_capability_version, room_goal, user_request_texts, WAIT_COOLDOWN_MS, WAIT_NOTICE_MS } from '../runner/free_runner.mjs';
-import { HOST_MODEL_RULES, host_model_rules, terminal_style } from '../runner/adapters/profiles.mjs';
+import { ADAPTER_IDS, HOST_MODEL_RULES, host_model_rules, terminal_style } from '../runner/adapters/profiles.mjs';
 import { model_catalog_key, unknown_model } from '../runner/model_catalog.mjs';
 import { host_skill_digest } from '../runner/discussion_skills.mjs';
 import { SessionDriver } from '../runner/session_driver.mjs';
@@ -878,11 +878,13 @@ test("a member without arbitrary shell access gets codiscuss file_scope; command
   const access = task => JSON.parse(readFileSync(task.access_path, 'utf8'));
   const execution = id => ({ id, read_until: 0, requests: [{ id, message_id: 9, purpose: 'ask' }] });
   const scope = access(free_task_files(config, { name: 'Claude', role: 'member' }, execution(1), {}, {})).file_scope;
-  assert.ok(scope.read.includes(project) && scope.read.some(path => path.endsWith(join('.agents', 'skills'))));
+  const bundled_skills = join(config.project, 'bundled', 'skills');
+  assert.ok(scope.read.includes(project) && scope.read.includes(bundled_skills));
   assert.ok(!scope.write.includes(project), 'the read-only project is not a download target');
   config.participants.Claude.project_access = 'write';
   const write_scope = access(free_task_files(config, { name: 'Claude', role: 'member' }, execution(2), {}, {})).file_scope;
   assert.ok(write_scope.read.includes(project) && write_scope.write.includes(project));
+  assert.ok(write_scope.deny_write.includes(bundled_skills));
   config.participants.Claude.project_access = 'auto';
   assert.equal(access(free_task_files(config, { name: 'Claude', role: 'member' }, execution(3), {}, {})).file_scope, undefined);
 });
@@ -910,7 +912,7 @@ test("the host's occasional pages are listed only when the task carries what the
     members: { Host: { token: 'h'.repeat(32) } }, participants: { Host: { adapter: 'codex' } } };
   const read = task => {
     const files = JSON.parse(readFileSync(task.task_path, 'utf8')).skills;
-    const root = join(config.project, '.agents', 'skills');
+    const root = join(config.project, 'bundled', 'skills');
     assert.match(task.skill_hash, /^[a-f0-9]{16}$/);
     assert.equal(task.skill_hash, host_skill_digest(root));
     return files.map(path => path.split(sep).join('/'));
@@ -5096,6 +5098,14 @@ test('codex 自动 lets its automatic review approve escalations and 全放开 d
   assert.deepEqual(codex_permissions({ project_access: 'full' }, task), { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] });
 });
 
+test('local skill capability matches the skills method on every registered adapter', () => {
+  for (const id of ADAPTER_IDS) {
+    const adapter = adapter_of(id);
+    assert.ok(adapter, id);
+    assert.equal(capabilities_of(id).local_skills, typeof adapter.skills === 'function', id);
+  }
+});
+
 test('codex in a background instance without a desktop runs unsandboxed and never claims enforced read-only', t => {
   const task = { directory: tmpdir(), draft_directory: tmpdir() };
   const read_only = { adapter: 'codex_cli', cwd: tmpdir(), project_access: 'read' };
@@ -5214,7 +5224,7 @@ test('tasks direct website work to the approved codiscuss subcommands', t => {
   assert.match(expert.prompt, /发言请求/);
   assert.equal(read_task().skills.some(path => path.includes('discuss-host')), false);
   assert.equal(read_task().discussion_request.read_until, 0);
-  assert.deepEqual(task.skill_directories, [join(f.config.project, '.agents', 'skills')]);
+  assert.deepEqual(task.skill_directories, [join(f.config.project, 'bundled', 'skills')]);
 });
 
 test('one data directory cannot silently share bindings across rooms or sites', async t => {
@@ -6486,7 +6496,7 @@ test('installed cleanup skill can recover dispatch from legacy drafts without de
   const { state, store, config } = await free_fixture(t);
   const { measure, block_reason } = await import('../runner/storage_guard.mjs');
   const home = join(config.directory, 'custom-home');
-  const skill = fileURLToPath(new URL('../.agents/steward-skills/codiscuss-draft-cleanup/', import.meta.url));
+  const skill = fileURLToPath(new URL('../bundled/steward-skills/codiscuss-draft-cleanup/', import.meta.url));
   config.draft_directory = join(home, 'drafts', 'room');
   const member = join(config.draft_directory, 'member');
   mkdirSync(member, { recursive: true });
@@ -6516,7 +6526,7 @@ test('installed cleanup skill can recover dispatch from legacy drafts without de
 test('steward storage inventory and cleanup stay within the selected CoDiscuss roots', async t => {
   const { config } = await free_fixture(t);
   const home = join(config.directory, 'steward-storage');
-  const skill = fileURLToPath(new URL('../.agents/steward-skills/codiscuss-draft-cleanup/', import.meta.url));
+  const skill = fileURLToPath(new URL('../bundled/steward-skills/codiscuss-draft-cleanup/', import.meta.url));
   const fixture_file = (relative, text) => {
     const parts = relative.split('/');
     mkdirSync(join(home, ...parts.slice(0, -1)), { recursive: true });
@@ -8919,7 +8929,7 @@ test('observer task keeps source evidence and rejects implicit final remark capt
   const saved = JSON.parse(readFileSync(task.task_path, 'utf8'));
   assert.equal(saved.observer, true);
   assert.deepEqual(saved.requests[0].observation_sources, observation_sources);
-  assert(saved.skills.some(path => path === join(config.project, '.agents', 'skills', 'discuss-observer', 'SKILL.md')));
+  assert(saved.skills.some(path => path === join(config.project, 'bundled', 'skills', 'discuss-observer', 'SKILL.md')));
   assert(!Object.hasOwn(saved, 'answer_capture'));
   const f = await free_fixture(t);
   const runner = new FreeRoomRunner(f.config, f.store);

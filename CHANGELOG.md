@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.33 (2026-12-08 06:44)
+
+- Changed: On its first progress report for a task, a Grok Bot now receives the latest collaboration rules and its own custom prompt; edits take effect next time.
+- Changed: The "/" menu in the composer is grouped into Modes, Workflows, Host commands and the host's local skills.
+- Changed: Bundled skills and workflows are reorganized in one place; installation and updates work as before.
+
 ## 0.6.32 (2026-12-08 02:14)
 
 - New: The room list and MOSS window list menus (also on right-click) offer "Mark all as read" to clear every unread and pending marker at once.

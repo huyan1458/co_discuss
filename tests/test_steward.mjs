@@ -154,8 +154,8 @@ test('a lost proactive receipt retries the same submission after a new polling c
 
 test('steward defaults are read-only until launch and settings may only change editable fields', t => {
   const home = temp(t);
-  add_skill(home, '.agents/steward-skills', 'share-card');
-  add_skill(home, '.agents/steward-skills', 'dispatch-analysis');
+  add_skill(home, 'bundled/steward-skills', 'share-card');
+  add_skill(home, 'bundled/steward-skills', 'dispatch-analysis');
   const settings = { participants: { Claude: { adapter: 'claude', model: 'opus', effort: 'high' } } };
   const defaults = steward_defaults(home, settings, home);
   assert.deepEqual(defaults, { adapter: '', preset: '', model: '', effort: '', service_tier: '', project_access: 'full',
@@ -194,8 +194,8 @@ test('skills require permission and are resolved only in the package steward dir
   add_skill(home, '.agents/skills', 'share-card');
   add_skill(home, '.claude/skills', 'share-card');
   assert.equal(steward_skill('share-card', home), '');
-  const skill = add_skill(home, '.agents/steward-skills', 'share-card');
-  add_skill(home, '.agents/steward-skills', 'dispatch-review');
+  const skill = add_skill(home, 'bundled/steward-skills', 'share-card');
+  add_skill(home, 'bundled/steward-skills', 'dispatch-review');
   assert.equal(steward_skill('share-card', home), skill);
   assert.doesNotThrow(() => require_steward_skill({}, 'share-card', home));
   assert.throws(() => require_steward_skill({ steward: { skills: [] } }, 'share-card', home));
@@ -228,9 +228,9 @@ test('saving proactive controls preserves duties and mutes until removed by ID',
 
 test('the delivered steward task brings the participant pages and only allowed first-line skills', t => {
   const home = temp(t);
-  const share = add_skill(home, '.agents/steward-skills', 'share-card');
-  add_skill(home, '.agents/steward-skills', 'local-tts-setup');
-  const analysis = add_skill(home, '.agents/steward-skills', 'dispatch-analysis');
+  const share = add_skill(home, 'bundled/steward-skills', 'share-card');
+  add_skill(home, 'bundled/steward-skills', 'local-tts-setup');
+  const analysis = add_skill(home, 'bundled/steward-skills', 'dispatch-analysis');
   const config = { site: 'http://127.0.0.1:1', room: 'steward', directory: home, project: home, api_home: home,
     steward: true, steward_skills: ['local-tts-setup'],
     members: { Codex: { token: 'x'.repeat(32) } }, participants: { Codex: { adapter: 'codex_cli' } } };
@@ -250,8 +250,8 @@ test('the delivered steward task brings the participant pages and only allowed f
     { id: 'share-card', description: 'Test description for share-card', path: share },
   ]);
   assert.deepEqual(delivered.skills.map(path => path.slice(home.length + 1).split(sep).join('/')), [
-    '.agents/skills/discuss-participant/SKILL.md', '.agents/skills/discuss-participant/references/room.md',
-    '.agents/steward-skills/share-card/SKILL.md', '.agents/steward-skills/dispatch-analysis/SKILL.md',
+    'bundled/skills/discuss-participant/SKILL.md', 'bundled/skills/discuss-participant/references/room.md',
+    'bundled/steward-skills/share-card/SKILL.md', 'bundled/steward-skills/dispatch-analysis/SKILL.md',
   ]);
   writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({ steward: {
     skills: ['share-card', 'dispatch-analysis', 'notify-setup'], create_rooms: false,

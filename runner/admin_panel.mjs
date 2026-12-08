@@ -45,6 +45,7 @@ import { account_clis, cli_sources, pin_legacy_account_clis, save_account_clis, 
   start_instance_as_user } from './os_users.mjs';
 import { admin_storage_granted, create_object_storage_signer, grant_admin_storage } from './object_storage_signer.mjs';
 import { SKILLS, install_workflows, optional_skill_directory, optional_tree_hash, outdated_workflows, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
+import { BUNDLED_CATALOG_PATH } from './bundled_catalog.mjs';
 import { list_workflows, workflows_home } from './workflows.mjs';
 import { launch_settings, save_managed_prompt } from './discussion_launch.mjs';
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
@@ -494,14 +495,18 @@ export function install_runtime(data, adapters, { sources = cli_sources(), insta
   return result;
 }
 
-const ACCOUNT_SKILL_RUNTIME = ['account_env.mjs', 'discussion_skills.mjs', 'asset_package.mjs', 'files.mjs', 'i18n.mjs', 'i18n_en.mjs', 'workflows.mjs', 'workflow_flow.mjs'];
+const ACCOUNT_SKILL_ENTRY = 'runner/account_env.mjs';
+const ACCOUNT_SKILL_RUNTIME = [ACCOUNT_SKILL_ENTRY, BUNDLED_CATALOG_PATH,
+  ...['discussion_skills.mjs', 'bundled_catalog.mjs', 'asset_package.mjs', 'files.mjs', 'i18n.mjs', 'i18n_en.mjs', 'workflows.mjs', 'workflow_flow.mjs']
+    .map(name => `runner/${name}`)];
 
 /** Stage just the read/write skill runtime if the tenant's shared program has not yet been synced. */
 export function account_skill_runtime(env_script) {
-  const files = ACCOUNT_SKILL_RUNTIME.map(name => [name, readFileSync(join(ROOT, 'runner', name), 'utf8')]);
+  const shared_root = dirname(dirname(env_script));
+  const files = ACCOUNT_SKILL_RUNTIME.map(name => [name, readFileSync(join(ROOT, name), 'utf8')]);
   const hash = source => createHash('sha256').update(source).digest('hex');
   const synced = files.every(([name, source]) => {
-    try { return hash(readFileSync(join(dirname(env_script), name))) === hash(source); }
+    try { return hash(readFileSync(join(shared_root, name))) === hash(source); }
     catch { return false; }
   });
   return synced ? {} : Object.fromEntries(files);
@@ -538,8 +543,8 @@ function account_job_result(text, action) {
 function account_env(data, name, action, request = {}, folders = {}) {
   const { env_script } = shared_paths();
   const runtime = ['status', 'managed-skills'].includes(action) ? account_skill_runtime(env_script) : {};
-  if (!runtime['account_env.mjs'] && !existsSync(env_script)) throw panel_error('还没有安装隔离账号的程序副本，请先在“概览 → 本机 → 程序副本”中安装');
-  const script = runtime['account_env.mjs'] ? '(Join-Path $Job account_env.mjs)' : ps_quote(env_script);
+  if (!runtime[ACCOUNT_SKILL_ENTRY] && !existsSync(env_script)) throw panel_error('还没有安装隔离账号的程序副本，请先在“概览 → 本机 → 程序副本”中安装');
+  const script = runtime[ACCOUNT_SKILL_ENTRY] ? `(Join-Path $Job ${ps_quote(ACCOUNT_SKILL_ENTRY)})` : ps_quote(env_script);
   const text = run_as_user(data, name, `& ${ps_quote(process.execPath)} ${script} ${action} $Job`,
     { files: { 'request.json': JSON.stringify(request), ...runtime }, folders, timeout: 120_000 });
   return account_job_result(text, action);

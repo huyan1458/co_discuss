@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 
 import { account_space } from './account_space.mjs';
 import { adapter_capabilities, adapter_profile, lockdown_support } from './adapters/profiles.mjs';
+import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { CHANNELS, default_group_rules, group_rules, moss_queue_receipts, platform_format_items } from './channels.mjs';
 import { legacy_group_note, moss_habits_patch, moss_window_key, moss_windows_patch, RETIRED_STEWARD_SKILL } from './moss_windows.mjs';
 import { acquire_lock, api, check_extra_directories } from './discussion_runner.mjs';
@@ -21,9 +22,10 @@ const PROJECT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PARTICIPANT_SKILL = 'discuss-participant';
 const MEMORY_MAX_BYTES = 20 * 1024;
 const MEMORY_NAME = 'MEMORY.md';
-const CONFIRMATION_SKILLS = ['local-stt-setup', 'local-tts-setup', 'notify-setup', 'cloudflare-deploy'];
+const CONFIRMATION_SKILLS = BUNDLED_CATALOG.steward_skills.filter(skill => skill.requires_confirmation).map(skill => skill.id);
 export { EXPERIENCE_REVIEW_DUTY } from './steward_proactive.mjs';
-const SKILLS = ['rooms-overview', 'codiscuss-help', 'dispatch-analysis', 'share-card', 'codiscuss-draft-cleanup', ...CONFIRMATION_SKILLS];
+const STEWARD_SKILL_SOURCES = new Map(BUNDLED_CATALOG.steward_skills.map(({ id, source }) => [id, source]));
+const SKILLS = [...STEWARD_SKILL_SOURCES.keys()];
 const platform_skill = id => CONFIRMATION_SKILLS.includes(id.toLowerCase());
 const FIELDS = ['adapter', 'preset', 'model', 'effort', 'service_tier', 'cwd', 'skills', 'create_rooms'];
 const GROUP_RULES_LIMIT = 2000;
@@ -103,8 +105,9 @@ export function steward_task_proactive(config) {
 
 /** Resolve only shipped steward skills in the package's dedicated directory. */
 export function steward_skill(skill, project = PROJECT) {
-  if (!SKILLS.includes(skill)) return '';
-  const path = join(project, '.agents', 'steward-skills', skill, 'SKILL.md');
+  const source = STEWARD_SKILL_SOURCES.get(skill);
+  if (!source) return '';
+  const path = join(project, source, 'SKILL.md');
   return existsSync(path) && statSync(path).isFile() ? path : '';
 }
 
@@ -361,7 +364,7 @@ export function steward_task_catalog(config, window = 'main', key = '', daily_re
 
 /** Preload only the allowed, locally available skill named on each request's first line. */
 export function steward_task_skills(config, request_texts, catalog = steward_task_catalog(config)) {
-  const root = join(config.project, '.agents', 'skills', PARTICIPANT_SKILL);
+  const root = join(config.project, BUNDLED_SKILLS_DIR, PARTICIPANT_SKILL);
   const paths = new Map(catalog.map(({ id, path }) => [id, path]));
   const selected = request_texts.map(text => /^\/([a-z0-9-]+)[ \t]*(?:\r?\n|$)/.exec(text)?.[1])
     .map(skill => paths.get(skill)).filter(Boolean);

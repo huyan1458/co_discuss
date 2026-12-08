@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from . import bot_guide
 from .admin import valid_avatar
 from .free_room import bump_room_revision, lease_expired
 from .runtime import begin_write, require_owner
@@ -22,11 +23,12 @@ from .texts import Text
 KIND = "steward_bot"
 BOT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TICKET_HASH = re.compile(r"[0-9a-f]{64}")
-MAX_BODY = 128 * 1024
+MAX_UPLOAD_BYTES = 3 * 1024 * 1024
+MAX_BASE64_LENGTH = 4 * ((MAX_UPLOAD_BYTES + 2) // 3)
+MAX_BODY = MAX_BASE64_LENGTH + 16 * 1024  # JSON-RPC metadata; also bounded by the public Worker.
 MAX_CONTEXT = 8000
 MAX_PROGRESS = 1000
 MAX_IMAGE_BYTES = 512 * 1024
-MAX_UPLOAD_BYTES = 90 * 1024
 MAX_ANSWER = 32000
 MAX_FILES = 10
 MAX_TEXT_PAGE = 32 * 1024
@@ -36,24 +38,30 @@ PROACTIVE_INTERVAL_SECONDS = 60
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url", "avatar")
 TICKET_PROPERTY = {"type": "string", "maxLength": 256}
+READ_ONLY_TOOLS = frozenset("codiscuss_" + name for name in (
+    "guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
+    "message_list", "task_view", "room_reply"))
 TOOL_ARGUMENTS = {
+    "codiscuss_guide": (("ticket",), {"topic": {"type": "string", "enum": list(bot_guide.TOPICS), "default": "default"}},
+                        "Read the collaboration rules, HTML guide or cross-room instructions."),
     "codiscuss_read_context": (("ticket",), {
         "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 6},
         "before_id": {"type": "integer", "minimum": 1},
     }, "Read recent visible messages for this task. Use before_id to page back."),
     "codiscuss_report_progress": (("ticket", "text"), {
         "text": {"type": "string", "maxLength": MAX_PROGRESS},
+        "prompt_version": {"type": "integer", "minimum": 1},
         "waiting_approval": {"type": "boolean", "default": False},
-    }, "Report progress or an explicit wait for approval in Grok."),
+    }, "Report progress or a wait for approval. Include your Routine prompt_version on each report. The first successful report returns the default guide."),
     "codiscuss_submit_answer": (("ticket", "answer"), {
         "answer": {"type": "string", "maxLength": MAX_ANSWER},
         "attachment_ids": {"type": "array", "maxItems": MAX_FILES, "uniqueItems": True, "items": {"type": "string"}},
     }, "Submit this task's final answer. Retry with the same ticket and answer."),
     "codiscuss_upload_attachment": (("ticket", "file_name", "content_type", "data_base64"), {
         "file_name": {"type": "string", "maxLength": 255},
-        "content_type": {"enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "text/plain", "application/pdf"]},
-        "data_base64": {"type": "string", "maxLength": MAX_UPLOAD_BYTES // 3 * 4},
-    }, "Upload up to 90 KiB. Use the returned attachment_id when submitting this task's answer."),
+        "content_type": {"type": "string"},
+        "data_base64": {"type": "string", "maxLength": MAX_BASE64_LENGTH},
+    }, "Upload any file type, including standalone interactive .html/.htm pages (sandboxed webpage preview in the room), source code, documents, images, PDF and ZIP. Maximum 3 MiB or the room attachment limit, whichever is smaller. Use the returned attachment_id when submitting this task's answer."),
     "codiscuss_read_attachment": (("ticket", "attachment_id"), {
         "attachment_id": {"type": "string"},
         "offset": {"type": "integer", "minimum": 0},
@@ -152,16 +160,22 @@ def update_metadata(connection, room_id, payload):
     return updated
 
 
-def authorized(home, bot_id, authorization):
-    """Validate the distinct Bot credential using the runner's private settings."""
-    if not home or not BOT_ID.fullmatch(bot_id) or not authorization.startswith("Bearer "):
-        return False
+def bot_settings(home, bot_id):
+    """Load only this Bot's private runner settings."""
     try:
         data = json.loads((home / "notify" / "moss-bots.json").read_text(encoding="utf-8-sig"))
         bots = data.get("bots", data) if isinstance(data, dict) else {}
         entry = bots.get(bot_id) if isinstance(bots, dict) else None
     except (OSError, ValueError):
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def authorized(home, bot_id, authorization):
+    """Validate the distinct Bot credential using the runner's private settings."""
+    if not home or not BOT_ID.fullmatch(bot_id) or not authorization.startswith("Bearer "):
         return False
+    entry = bot_settings(home, bot_id)
     token = entry.get("mcp_token") if isinstance(entry, dict) else None
     supplied = authorization.removeprefix("Bearer ")
     return (isinstance(token, str) and bool(token) and entry.get("enabled", True) is True
@@ -248,7 +262,8 @@ def tool_result(data):
 def tools_list():
     """Describe the tools and their argument bounds."""
     return {"tools": [
-        {"name": name, "description": description, "inputSchema": {
+        {"name": name, "description": description,
+         "annotations": {"readOnlyHint": name in READ_ONLY_TOOLS, "destructiveHint": False}, "inputSchema": {
             "type": "object", "required": required, "additionalProperties": False,
             "properties": ({"ticket": TICKET_PROPERTY} if "ticket" in required else {}) | properties,
         }} for name, (required, properties, description) in TOOL_ARGUMENTS.items()
@@ -317,8 +332,19 @@ def read_attachment(connection, ticket, args, load, *, room_id=None, before=None
         if offset:
             return tool_error("invalid_attachment_range")
         return image_attachment(row, content_type, load)
-    if not (content_type.startswith("text/") or content_type in ("application/json", "application/xml", "application/x-ndjson")):
-        return tool_error("unsupported_attachment_type")
+    if not content_type.startswith("text/") and content_type not in ("application/json", "application/xml", "application/x-ndjson"):
+        if content_type == "application/pdf" or content_type.startswith(("audio/", "video/")):
+            return tool_error("unsupported_attachment_type")
+        # Ordinary uploads store unrecognized formats as downloads, including HTML and source code.
+        sample = load(row, 0, min(row["size"], 4096)) if row["size"] else b""
+        if sample is None:
+            return tool_error("attachment_unavailable")
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(sample) == row["size"])
+        except UnicodeDecodeError:
+            return tool_error("unsupported_attachment_type")
+        if any(byte < 32 and byte not in (9, 10, 12, 13) for byte in sample):
+            return tool_error("unsupported_attachment_type")
     if offset > row["size"]:
         return tool_error("invalid_attachment_range")
     return text_attachment(row, offset, limit, load)
@@ -388,11 +414,29 @@ def post_proactive(connection, bot_id, args):
     return tool_result({"ok": True, "message_id": message_id})
 
 
-def progress(connection, ticket, args):
+def has_progress(connection, ticket):
+    """Check the execution rather than an individual ticket for the first successful report."""
+    return connection.execute("SELECT 1 FROM bot_execution_progress WHERE execution_id=?",
+                              (ticket["execution_id"],)).fetchone() is not None
+
+
+def guide(home, bot_id, topic):
+    """Build rules using the same private settings the owner edits through the runner."""
+    custom = bot_settings(home, bot_id).get("custom_prompt", "") if topic == "default" else ""
+    return bot_guide.guide_payload(topic, custom)
+
+
+def progress(connection, ticket, args, home):
     """Save the current remote progress for the original execution."""
     text, waiting = args.get("text"), args.get("waiting_approval", False)
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROGRESS or type(waiting) is not bool:
         return tool_error("invalid_progress")
+    version = args.get("prompt_version", 1)
+    if type(version) is not int or version < 1:
+        return tool_error("invalid_prompt_version")
+    first = not has_progress(connection, ticket)
+    if first or "prompt_version" in args:
+        connection.bot_prompt_version = version
     connection.execute("""INSERT INTO bot_execution_progress(execution_id,text,waiting_approval,updated_at)
         VALUES(?,?,?,?) ON CONFLICT(execution_id) DO UPDATE SET text=excluded.text,
         waiting_approval=excluded.waiting_approval,updated_at=excluded.updated_at""",
@@ -401,7 +445,7 @@ def progress(connection, ticket, args):
                        ("waiting_approval" if waiting else "thinking", int(time.time()), ticket["execution_id"]))
     bump_room_revision(connection, ticket["room_id"])
     connection.moss_updates.add(ticket["room_id"])
-    return tool_result({"ok": True, "waiting_approval": waiting})
+    return tool_result({"ok": True, "waiting_approval": waiting, **(guide(home, ticket["bot_id"], "default") if first else {})})
 
 
 def answer_files(connection, ticket, identifiers, answer):
@@ -475,7 +519,7 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
     digest = hashlib.sha256(secret.encode()).hexdigest()
     if name == "codiscuss_submit_answer" and accept_probe(home, bot_id, digest, args):
         return tool_result({"ok": True, "probe": True})
-    if name in ("codiscuss_read_attachment", "codiscuss_list_rooms", "codiscuss_room_view",
+    if name in ("codiscuss_guide", "codiscuss_read_attachment", "codiscuss_list_rooms", "codiscuss_room_view",
                 "codiscuss_message_view", "codiscuss_message_list", "codiscuss_task_view"):
         connection.execute("BEGIN")
     else:
@@ -493,6 +537,11 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
     if (ticket["status"] != "active" or not (live_request(link) or late_answer)
             or link["execution_id"] != ticket["execution_id"] or link["bot_id"] != bot_id):
         return tool_error("execution_closed")
+    if name == "codiscuss_guide":
+        topic = args.get("topic", "default")
+        if topic not in bot_guide.TOPICS:
+            return tool_error("invalid_topic")
+        return tool_result(guide(home, bot_id, topic))
     if name not in ("codiscuss_read_context", "codiscuss_report_progress", "codiscuss_submit_answer",
                     "codiscuss_upload_attachment", "codiscuss_read_attachment") or (
                         name == "codiscuss_read_attachment" and "room_id" in args):
@@ -512,8 +561,11 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
             connection.moss_updates.add(ticket["room_id"])
         return result
     if name == "codiscuss_report_progress":
-        return progress(connection, ticket, args)
-    return submit_answer(connection, ticket, link, args, append)
+        return progress(connection, ticket, args, home)
+    result = submit_answer(connection, ticket, link, args, append)
+    if result.get("structuredContent", {}).get("ok") and not has_progress(connection, ticket):
+        connection.bot_prompt_version = 1
+    return result
 
 
 def rpc_error(identifier, code, message):
@@ -537,7 +589,7 @@ def rpc(connection, bot_id, payload, append, home, load, upload, room_tools):
     if method == "initialize":
         version = params.get("protocolVersion")
         result = {"protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "CoDiscuss Bot", "version": "1.0.0"}}
+                  "instructions": bot_guide.initialize_instructions(), "capabilities": {"tools": {}}, "serverInfo": {"name": "CoDiscuss Bot", "version": "1.0.0"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -549,7 +601,7 @@ def rpc(connection, bot_id, payload, append, home, load, upload, room_tools):
     return {"jsonrpc": "2.0", "id": identifier, "result": result}
 
 
-def observe_callback(home, bot_id, payload, response):
+def observe_callback(home, bot_id, payload, response, reported_version=None):
     """Record a committed real callback without touching the Bot's credential file."""
     if payload.get("method") != "tools/call" or not response:
         return
@@ -560,13 +612,20 @@ def observe_callback(home, bot_id, payload, response):
         return
     directory = home / "notify" / "moss-bot-health"
     path = directory / f"{bot_id}.json"
+    observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    if reported_version is not None:
+        write_observation(directory / f"{bot_id}.version.json", reported_version)
+    write_observation(path, {"last_test_at": observed_at, "last_test_ok": True, "last_error": ""})
+
+
+def write_observation(path, value):
+    """Publish a complete observation atomically for the runner's management view."""
     temporary = None
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
             temporary = Path(output.name)
-            observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            json.dump({"last_test_at": observed_at, "last_test_ok": True, "last_error": ""}, output)
+            json.dump(value, output)
         os.replace(temporary, path)
     except OSError:
         # The callback and its database commit have already succeeded.

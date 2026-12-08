@@ -20,6 +20,7 @@ const emit = defineEmits(["created", "saved"]);
 const { view, bridge, act } = inject("discussion");
 const scope = use_moss_scope(view);
 const STEPS = 3;
+const MAX_CUSTOM_PROMPT = 4000;
 
 const step = ref(1);
 const adapters = computed(() => remote_bot_adapters());
@@ -35,6 +36,8 @@ const avatar_input = ref(null);
 const avatar_loading = ref(false);
 const crop_open = ref(false);
 const crop_file = ref(null);
+const custom_prompt = ref("");
+const custom_prompt_dirty = ref(false);
 const webhook_url = ref("");
 const webhook_token = ref("");
 // The two lights of 测试: idle, checking, ok or failed; `detail` says why one failed.
@@ -51,6 +54,9 @@ function reset() {
   avatar_loading.value = false;
   crop_open.value = false;
   crop_file.value = null;
+  const current = (moss_bots.items || []).find((item) => item.bot_id === props.bot?.bot_id) || props.bot;
+  custom_prompt.value = typeof current?.custom_prompt === "string" ? current.custom_prompt : "";
+  custom_prompt_dirty.value = false;
   webhook_url.value = "";
   webhook_token.value = "";
   test.value = { webhook: "idle", mcp: "idle", detail: "" };
@@ -123,6 +129,10 @@ const can_submit = computed(() => {
 });
 const bot_id = computed(() => props.bot?.bot_id || prepared.value?.bot_id || "");
 const live_bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot_id.value) || props.bot);
+const prompt_outdated = computed(() => Boolean(live_bot_entry.value?.prompt_outdated));
+watch(() => live_bot_entry.value?.custom_prompt, (value) => {
+  if (open.value && editing.value && !custom_prompt_dirty.value && typeof value === "string") custom_prompt.value = value;
+});
 
 /** Test the bot's saved Webhook credentials in place without saving or closing the dialog. */
 async function test_saved_connection() {
@@ -151,7 +161,7 @@ async function submit() {
   busy.value = true;
   try {
     if (editing.value && !has_webhook_input.value) {
-      await moss_bot_request(bridge, `/${encodeURIComponent(bot_id.value)}`, { display_name: name, avatar: avatar.value }, "PATCH");
+      await moss_bot_request(bridge, `/${encodeURIComponent(bot_id.value)}`, { display_name: name, avatar: avatar.value, custom_prompt: custom_prompt.value }, "PATCH");
       if (moss_scope_state.generation !== connection) return;
       load_moss_bots(bridge, { fresh: true });
       await act("refresh", { quiet_history: true });
@@ -168,7 +178,7 @@ async function submit() {
       detail: moss_bot_test_error(result.error, !result.webhook_accepted ? result.webhook_status : 0) };
     if (!result.webhook_accepted || !result.mcp_received) return;
     if (editing.value) {
-      await moss_bot_request(bridge, `/${encodeURIComponent(bot_id.value)}`, { display_name: name, avatar: avatar.value, ...fields }, "PATCH");
+      await moss_bot_request(bridge, `/${encodeURIComponent(bot_id.value)}`, { display_name: name, avatar: avatar.value, custom_prompt: custom_prompt.value, ...fields }, "PATCH");
       if (moss_scope_state.generation !== connection) return;
       load_moss_bots(bridge, { fresh: true });
       await act("refresh", { quiet_history: true });
@@ -251,6 +261,11 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
               </div>
             </div>
           </div>
+          <UFormField v-if="editing" :label="t('专属提示词')" :hint="`${custom_prompt.length} / ${MAX_CUSTOM_PROMPT}`"
+            :description="t('每次唤醒外部 Bot 时自动附在默认协作规则末尾，改完直接生效，无需更新 {platform} Routine', { platform })"
+            :ui="{ hint: 'tabular-nums' }">
+            <UTextarea v-model="custom_prompt" :maxlength="MAX_CUSTOM_PROMPT" :rows="3" autoresize :maxrows="7" size="sm" class="w-full" @update:model-value="custom_prompt_dirty = true" />
+          </UFormField>
           <UFormField :label="t('Webhook 地址')" :description="editing ? t('留空则保持当前配置不变。') : undefined">
             <UInput v-model="webhook_url" placeholder="https://" size="sm" class="w-full" autocomplete="off" />
           </UFormField>
@@ -264,14 +279,18 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
             <li :data-state="test.mcp"><UIcon :name="LIGHTS[test.mcp]" /><span>{{ test.mcp === "checking" ? t("等待 Bot 回传（最长 45 秒）…") : t("收到 Bot 回传") }}</span></li>
           </ul>
           <p v-if="test.detail" class="moss-bot-note is-warn">{{ test.detail }}</p>
-          <div v-if="editing" class="moss-bot-routine">
+          <div v-if="editing" class="moss-bot-routine" :class="{ 'is-outdated': prompt_outdated }">
             <div class="moss-bot-routine-head">
               <strong>{{ t("{platform} 端任务指令", { platform }) }}</strong>
-              <UButton icon="i-lucide-clipboard-copy" size="xs" color="neutral" variant="soft" :label="t('复制指令')"
+              <UButton icon="i-lucide-clipboard-copy" size="xs" :color="prompt_outdated ? 'warning' : 'neutral'" variant="soft" :label="t('复制指令')"
                 :disabled="busy || !live_bot_entry?.routine_prompt"
                 :title="!live_bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined"
                 @click="copy_bot_routine_prompt(bridge, live_bot_entry)" />
             </div>
+            <p v-if="prompt_outdated" class="moss-bot-routine-outdated" role="status">
+              <UIcon name="i-lucide-info" aria-hidden="true" />
+              <span>{{ t("检测到外部 Bot 仍在使用旧版指令骨架，建议复制最新版并按下方步骤更新") }}</span>
+            </p>
             <p class="moss-bot-note">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 粘贴到输入框冒号后发送即可更新。", { platform }) }}</p>
           </div>
         </template>
@@ -327,7 +346,10 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
 .moss-bot-avatar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .moss-bot-file { display: none; }
 .moss-bot-routine { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
+.moss-bot-routine.is-outdated { border-color: color-mix(in srgb, var(--ui-warning) 40%, transparent); background: color-mix(in srgb, var(--ui-warning) 6%, transparent); }
 .moss-bot-routine-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .moss-bot-routine-head > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; }
+.moss-bot-routine-outdated { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--ui-warning); font-size: 12px; line-height: 1.5; }
+.moss-bot-routine-outdated > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; }
 .moss-bot-actions { display: flex; align-items: center; gap: 8px; }
 </style>

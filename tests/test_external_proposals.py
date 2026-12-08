@@ -224,6 +224,15 @@ class ProposalTests(fixture.ExternalMemberTests):
 
 
 class ProposalStaticTests(unittest.TestCase):
+    def test_bundled_proposals_are_high_sensitivity(self):
+        sensitive = ("bundled/skills/discuss-host/SKILL.md", "bundled/steward-skills/x/SKILL.md",
+                     "bundled/workflows/x/SKILL.md", "BUNDLED/catalog.json", ".agents/skills/dev/SKILL.md")
+        ordinary = ("docs/bundled/example.md", "bundled-extra/example.md", "skills/x/SKILL.md", "workflows/x/SKILL.md")
+        for path in sensitive + ordinary:
+            with self.subTest(path=path):
+                proposal = external_members.checked_proposal(patch_proposal("1" * 16, path))
+                self.assertEqual(proposal["files"][0]["high_sensitivity"], path in sensitive)
+
     def test_rejects_excluded_paths_and_unsupported_patch_headers(self):
         root_id = "1" * 16
         for path in (".env", ".git/config", ".codiscuss/file", "../file", "D:/x", "a:ads", "COM1.py", "dir./x"):

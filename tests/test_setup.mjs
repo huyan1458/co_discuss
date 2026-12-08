@@ -188,7 +188,7 @@ test('shipped workflows install only when asked, replacing a different copy afte
     // What ships passes the same check as any import, so the library can read it.
     const shipped_ids = ['decision-council', 'human-writing', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'];
     for (const id of shipped_ids) {
-      const shipped = fileURLToPath(new URL(`../workflows/${id}`, import.meta.url));
+      const shipped = fileURLToPath(new URL(`../bundled/workflows/${id}`, import.meta.url));
       assert.equal(preview_workflow({ folder: shipped }, validate_preset, () => true).id, id);
     }
     assert.deepEqual(install_workflows(home).map(item => [item.name, item.status]), shipped_ids.map(id => [id, 'installed']));
@@ -518,7 +518,7 @@ test('optional shipped skills stay out by default, install across clients on --o
   mkdirSync(join(directory, 'unmanaged-skills'), { recursive: true });
   const unmanaged_root = realpathSync.native(join(directory, 'unmanaged-skills'));
   const unmanaged_record = join(directory, 'unmanaged-manifest.json');
-  cpSync(fileURLToPath(new URL('../skills/forum-browsing', import.meta.url)), join(unmanaged_root, 'forum-browsing'), { recursive: true });
+  cpSync(fileURLToPath(new URL('../bundled/skills/forum-browsing', import.meta.url)), join(unmanaged_root, 'forum-browsing'), { recursive: true });
   const unmanaged_result = install_optional_skills(unmanaged_root, unmanaged_record, ['forum-browsing']);
   assert.deepEqual(unmanaged_result.map(item => [item.name, item.status]), [['forum-browsing', 'conflict']]);
   assert.deepEqual(JSON.parse(readFileSync(unmanaged_record, 'utf8'))[unmanaged_root], {});
@@ -618,7 +618,7 @@ test('sync_optional_skills strips local maintenance/test files and rejects maint
   assert.equal(readFileSync(join(other_skill, 'keep.md'), 'utf8'), 'keep other skill\n');
 
   const sync_cli = fileURLToPath(new URL('../scripts/sync_optional_skills.mjs', import.meta.url));
-  const real_pkg_skill = fileURLToPath(new URL('../skills/forum-browsing', import.meta.url));
+  const real_pkg_skill = fileURLToPath(new URL('../bundled/skills/forum-browsing', import.meta.url));
   const wrong_target_cli = spawnSync(process.execPath, [sync_cli, '--source', real_pkg_skill, '--target', other_skill], { encoding: 'utf8' });
   assert.notEqual(wrong_target_cli.status, 0);
   assert.match(wrong_target_cli.stderr, /属于其他技能/);
@@ -644,7 +644,7 @@ test('sync_optional_skills strips local maintenance/test files and rejects maint
   const state_dir = join(work, 'forum-state');
   mkdirSync(state_dir, { recursive: true });
   writeFileSync(join(state_dir, 'config.json'), JSON.stringify({ proxy: 'http://alice:s3cretPass@127.0.0.1:1' }));
-  const check_py = fileURLToPath(new URL('../skills/forum-browsing/scripts/check.py', import.meta.url));
+  const check_py = fileURLToPath(new URL('../bundled/skills/forum-browsing/scripts/check.py', import.meta.url));
   const env_no_uv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', FORUM_STATE_DIR: state_dir, FORUM_PROXY: '' };
   const probe = spawnSync(detect_python(), [check_py, '--site', 'v2ex'], { env: env_no_uv, encoding: 'utf8', timeout: 20000 });
   assert.equal(probe.status, 0, probe.stderr);

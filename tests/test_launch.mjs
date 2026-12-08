@@ -2504,17 +2504,22 @@ test('the file page reaches an account\'s projects and drafts by id, and a folde
   assert.ok(!existsSync(join(projects, '年度方案', '笔记.txt')));
 });
 
-test('room skills require owner authentication and ignore caller supplied software and directories, locally and over relay', async t => {
+test('room skills require owner authentication and hide protocol skills, locally and over relay', async t => {
   const f = await fixture(t);
   const launched = await launch_discussion(f.home, { ...f.input, cwd: f.directory }, f.options);
   const config = load_config(launched.config_path);
   const input = { site: f.site, room_id: config.room, token: config.token, name: 'Codex' };
-  const calls = [], read_skills = async profile => { calls.push(profile); return { available: true, skills: [{ id: 'review' }] }; };
+  const calls = [];
+  const read_skills = async profile => {
+    calls.push(profile);
+    const ids = ['discuss-host', 'discuss-participant', 'discuss-goal', 'discuss-session', 'discuss-observer', 'review', 'discuss-custom', 'expert-distill'];
+    return { available: true, skills: ids.map(id => ({ id })) };
+  };
   await assert.rejects(room_skills(f.home, { ...input, token: '' }, { read_skills }), /控制凭据/);
   await assert.rejects(room_skills(f.home, { ...input, token: 'invalid-owner' }, { read_skills }), /403/);
   assert.equal(calls.length, 0);
   const result = await room_skills(f.home, { ...input, cwd: join(f.directory, 'untrusted'), executable: 'untrusted', adapter: 'api' }, { read_skills });
-  assert.deepEqual(result.skills, [{ id: 'review' }]);
+  assert.deepEqual(result.skills, [{ id: 'review' }, { id: 'discuss-custom' }, { id: 'expert-distill' }]);
   assert.equal(calls[0].cwd, f.directory);
   assert.equal(calls[0].adapter, 'codex_cli');
   assert.equal(calls[0].executable, process.execPath);

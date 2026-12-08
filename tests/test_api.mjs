@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listen_local } from './local_port.mjs';
 import { API_PROVIDERS, api_base_url, api_check, api_generate, api_history, api_models, api_request, api_response, api_tool_results, read_api_key, save_api_key } from '../runner/discussion_api.mjs';
 import { execute_tool, native_pi_permissions, participant_tools, system_prompt } from '../runner/adapters/api.mjs';
+import { BUNDLED_SKILLS_DIR, REQUIRED_BUNDLED_SKILLS } from '../runner/bundled_catalog.mjs';
 import { BASH_MISSING, find_bash, pi_delivery, session_fits, session_tools } from '../runner/adapters/api_pi.mjs';
 import { confined_call, pi_tool_path } from '../runner/adapters/api_pi_extension.mjs';
 import { fetch_page, html_text, is_private_address, run_web_tool, web_search_key } from '../runner/adapters/api_web.mjs';
@@ -417,6 +418,15 @@ test('provider errors fail the session request after bounded retries without lea
   assert.ok(!JSON.stringify({ inbox, messages, log: r.log }).includes(SECRET));
   // Pi retries a 5xx a bounded number of times (3 on Pi 1.5.2), then the request fails.
   assert.ok(mock.calls.length > 1 && mock.calls.length <= 5, `${mock.calls.length} model requests`);
+});
+
+test('Pi loads only required skills from the flat bundle', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const source = join(root, BUNDLED_SKILLS_DIR);
+  const task = { id: 'fixture', directory: root, api_context: { home: root }, skill_directories: [source] };
+  const { skill_directories, confine } = native_pi_permissions({ project_access: 'read' }, task, '');
+  assert.deepEqual(skill_directories, REQUIRED_BUNDLED_SKILLS.map(skill => realpathSync.native(join(root, skill.source))));
+  assert.deepEqual(confine.task_skills, [source]);
 });
 
 test('API participants load the shared skills and map CLI commands onto their room tools', () => {

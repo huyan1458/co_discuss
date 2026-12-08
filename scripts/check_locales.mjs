@@ -5,6 +5,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUNDLED_CATALOG } from "../runner/bundled_catalog.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SOURCE_DIRS = ["frontend"];
@@ -39,6 +40,9 @@ function load_dictionary(language) {
 }
 
 const used = new Map();
+for (const { menu } of BUNDLED_CATALOG.skills.filter(skill => skill.kind === "command")) {
+  for (const key of [menu.label, menu.description]) used.set(key, "bundled/catalog.json");
+}
 const files = [...SOURCE_DIRS.flatMap((dir) => source_files(join(ROOT, dir))), ...SOURCE_FILES.map((file) => join(ROOT, file))];
 for (const file of files) {
   for (const match of readFileSync(file, "utf8").matchAll(CALL_PATTERN)) {

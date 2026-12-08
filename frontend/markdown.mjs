@@ -1,6 +1,7 @@
 import MarkdownIt from "markdown-it";
 import { katex } from "@mdit/plugin-katex";
 import markdown_it_cjk_friendly from "markdown-it-cjk-friendly";
+import catalog from "../bundled/catalog.json" with { type: "json" };
 import { FILE_MENTION_PATTERN } from "./file-mention.mjs";
 
 // CJK-friendly emphasis lets `**结论。**后文` close after Chinese punctuation.
@@ -66,9 +67,9 @@ markdown.core.ruler.push("private_file_labels", (state) => {
   }
 });
 
-// Platform skills the "/" menu inserts as `$id` (keep in step with PLATFORM_SKILL_COMMANDS in ChannelDiscussion.vue).
-const PLATFORM_SKILLS = ["workflow-creator", "expert-distill"];
-const SKILL_PATTERN = new RegExp(`(^|[\\s(（，,。；;：:、])(\\$(?:${PLATFORM_SKILLS.join("|")}))(?![\\w-])`, "gu");
+// The "/" menu inserts the host commands as `$id`.
+const host_command_ids = catalog.skills.filter(({ kind }) => kind === "command").map(({ id }) => id);
+const SKILL_PATTERN = new RegExp(`(^|[\\s(（，,。；;：:、])(\\$(?:${host_command_ids.join("|")}))(?![\\w-])`, "gu");
 const SKILL_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>';
 
 // `#123` in room text names message 123; the page opens it on a delegated click on [data-message-ref].

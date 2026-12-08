@@ -3,6 +3,8 @@
  * computer, and every device reads and writes that computer's rooms through the end-to-end encrypted relay.
  * Rooms live only in the computer's local website (backend/server.py).
  */
+// One base64-encoded 3 MiB Bot upload plus JSON-RPC metadata (backend/bot_mcp.py).
+const BOT_MCP_BODY_BYTES = 4 * 1024 * 1024 + 16 * 1024;
 const MAX_BODY_BYTES = 512 * 1024;
 
 class HttpError extends Error {
@@ -694,7 +696,7 @@ async function handle_bot_mcp(request, env, path) {
   if (!env.RELAY) return respond({ error: "computer_offline" }, 503);
   const authorization = request.headers.get("Authorization") || "";
   if (!/^Bearer [A-Za-z0-9_-]{1,256}$/.test(authorization)) return respond({ error: "invalid_bot_credential" }, 401);
-  const payload = await read_payload(request, 128 * 1024);
+  const payload = await read_payload(request, BOT_MCP_BODY_BYTES);
   const target = await machine_relay(env, match[1]);
   return target.fetch("https://relay.internal/", { method: "POST",
     headers: { "X-Relay-Role": "bot_mcp", "Content-Type": "application/json" },

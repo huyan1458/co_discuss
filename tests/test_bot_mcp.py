@@ -146,6 +146,71 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual(tools["codiscuss_post_proactive"]["inputSchema"]["required"], ["text"])
         self.assertEqual(client.rpc("ping")[1]["result"], {})
 
+    def test_later_unversioned_progress_preserves_current_routine(self):
+        import subprocess
+        from backend.bot_guide import PROMPT_VERSION
+
+        client = self._start_client()
+        room = client.create()["id"]
+        home = self.local[1]
+        settings = home / "notify" / "moss-bots.json"
+        bots = json.loads(settings.read_bytes())
+        bots["moss"].update(bot_id="moss", room_id=room, adapter="grok_bot")
+        settings.write_text(json.dumps(bots), encoding="utf-8")
+        _, ticket, _ = client.start(room)
+        for fields in ({"prompt_version": PROMPT_VERSION}, {}):
+            result = client.tool("report_progress", ticket=ticket, text="working", **fields)
+            self.assertTrue(result["structuredContent"]["ok"])
+        version = home / "notify" / "moss-bot-health" / "moss.version.json"
+        self.assertEqual(json.loads(version.read_bytes()), PROMPT_VERSION)
+        script = ("import { list_moss_bots } from './runner/moss_bots.mjs';"
+                  "console.log(JSON.stringify(list_moss_bots(process.argv[1])[0].prompt_outdated))")
+        outdated = subprocess.check_output(["node", "--input-type=module", "-e", script, str(home)],
+                                           cwd=Path(__file__).resolve().parents[1])
+        self.assertIs(json.loads(outdated), False)
+
+    def test_guide_progress_and_observed_version(self):
+        from backend import bot_guide
+
+        client = self._start_client()
+        room = client.create()["id"]
+        self.assertEqual(client.rpc("initialize")[1]["result"]["instructions"], bot_guide.initialize_instructions())
+        tools = client.rpc("tools/list")[1]["result"]["tools"]
+        read = {"guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
+                "message_list", "task_view", "room_reply"}
+        for tool in tools:
+            self.assertEqual(tool["annotations"], {"readOnlyHint": tool["name"].removeprefix("codiscuss_") in read,
+                                                   "destructiveHint": False})
+        settings = self.local[1] / "notify" / "moss-bots.json"
+        config = json.loads(settings.read_bytes())
+        config["moss"]["custom_prompt"] = "owner preference"
+        settings.write_text(json.dumps(config), encoding="utf-8")
+        version = settings.parent / "moss-bot-health" / "moss.version.json"
+        full_task = "x" * 9000 + " final requirement"
+        _, ticket, message_id = client.start(room, full_task)
+        message = client.tool("message_view", ticket=ticket, message_id=message_id)["structuredContent"]["message"]
+        self.assertEqual(message["text"], full_task)
+        self.assertFalse(version.exists())
+        self.assertTrue(client.tool("guide", ticket="wrong")["isError"])
+        self.assertTrue(client.tool("guide", ticket=ticket, topic="unknown")["isError"])
+        for topic in bot_guide.TOPICS:
+            self.assertEqual(client.tool("guide", ticket=ticket, topic=topic)["structuredContent"],
+                             bot_guide.guide_payload(topic, "owner preference"))
+        self.assertTrue(client.tool("report_progress", ticket=ticket, text="work", prompt_version=True)["isError"])
+        first = client.tool("report_progress", ticket=ticket, text="work")["structuredContent"]
+        self.assertEqual(first["text"], bot_guide.guide_payload(custom_prompt="owner preference")["text"])
+        self.assertEqual(first["prompt_version"], bot_guide.PROMPT_VERSION)
+        self.assertEqual(json.loads(version.read_bytes()), 1)
+        next_update = client.tool("report_progress", ticket=ticket, text="next", prompt_version=2)["structuredContent"]
+        self.assertNotIn("text", next_update)
+        self.assertEqual(json.loads(version.read_bytes()), 2)
+        client.tool("submit_answer", ticket=ticket, answer="done")
+        self.assertEqual(json.loads(version.read_bytes()), 2)
+        self.assertTrue(client.tool("guide", ticket=ticket)["isError"])
+        _, other, _ = client.start(room)
+        client.tool("submit_answer", ticket=other, answer="legacy")
+        self.assertEqual(json.loads(version.read_bytes()), 1)
+
     def test_bot_window_replies_and_continues_across_two_project_rooms_without_membership(self):
         client = self._start_client()
         source = client.create()["id"]
@@ -346,9 +411,8 @@ class BotMCPTests(unittest.TestCase):
         _, ticket, msg = client.start(room)
         fields = dict(ticket=ticket, file_name="report.txt", content_type="text/plain", data_base64="b2s=")
         upload = lambda **patch: client.tool("upload_attachment", **{**fields, **patch})
-        for patch in ({"ticket": "wrong"}, {"data_base64": "!@#"}, {"data_base64": "A" * 123000},
-                      {"content_type": "image/svg+xml"}, {"content_type": "image/png", "file_name": "f.png"},
-                      {"file_name": "../bad.txt"}, {"data_base64": "AA=="}):
+        for patch in ({"ticket": "wrong"}, {"data_base64": "!@#"}, {"data_base64": ""},
+                      {"file_name": "../bad.txt"}):
             self.assertTrue(upload(**patch)["isError"])
         first = upload()["structuredContent"]
         self.assertEqual(first, upload()["structuredContent"])
@@ -365,6 +429,41 @@ class BotMCPTests(unittest.TestCase):
         self.assertTrue(client.tool("submit_answer", **args)["structuredContent"]["duplicate"])
         self.assertTrue(client.tool("submit_answer", **{**args, "attachment_ids": []})["isError"])
         self.assertTrue(upload()["isError"])
+
+    def test_upload_download_and_read_general_files(self):
+        client = self._start_client()
+        room = client.create()["id"]
+        _, ticket, _ = client.start(room)
+        html = b'<!doctype html><button onclick="this.textContent=2">1</button>' + b" " * (200 * 1024)
+        files = [("demo.htm", "text/html", html), ("notes.md", "text/markdown", b"# Note"),
+                 ("result.json", "application/json", b'{"ok":true}'), ("plot.py", "application/octet-stream", b"print(42)"),
+                 ("data.csv", "text/csv", b"a,b"), ("bundle.zip", "application/zip", b"PK\x03\x04\x00"),
+                 ("one.svg", "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+                 ("doc.pdf", "application/pdf", b"%PDF-1.7"), ("raw.bin", "text/html", b"\x00\xff")]
+        def upload(name, mime, data):
+            return client.tool("upload_attachment", ticket=ticket, file_name=name, content_type=mime,
+                               data_base64=base64.b64encode(data).decode())
+        ids = [upload(*file)["structuredContent"]["attachment_id"] for file in files]
+        self.assertIn("attachment_id", upload("full.bin", "application/octet-stream",
+                                              b"x" * (3 * 1024 ** 2))["structuredContent"])
+        with patch("backend.server.attachment_limit_mib", return_value=1):
+            self.assertTrue(upload("large.html", "text/html", b"x" * (1024 ** 2 + 1))["isError"])
+        self.assertTrue(upload("over.bin", "application/octet-stream", b"x" * (3 * 1024 ** 2 + 1))["isError"])
+        receipt = client.tool("submit_answer", ticket=ticket, answer="Files", attachment_ids=ids)["structuredContent"]
+        message = client.room(f"/{room}/messages/{receipt['message_id']}")[1]
+        for item, (_, _, data) in zip(message["attachments"], files):
+            request = Request(client.base + item["url"], headers={"X-Discussion-Token": client.owner})
+            with urlopen(request) as response:
+                self.assertEqual(response.read(), data)
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+                if item["file_name"] in ("demo.htm", "raw.bin"):
+                    self.assertEqual(response.headers.get_content_type(), "application/octet-stream")
+                    self.assertEqual(response.headers.get_content_disposition(), "attachment")
+        _, next_ticket, _ = client.start(room)
+        for identifier, (_, _, data) in zip(ids[:5], files[:5]):
+            read = client.tool("read_attachment", ticket=next_ticket, attachment_id=identifier, limit=256)
+            self.assertEqual(read["structuredContent"]["text"].encode(), data[:256])
 
     def test_missing_registered_thumbnail_uses_original(self):
         local = self.local

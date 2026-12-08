@@ -36,8 +36,9 @@
 | `web/` | 直接运行的静态网页与构建产物 | 不手改产物（如 `web/modern.js`） |
 | `runner/` | `codiscuss` CLI 与本机接入程序（房间编排 `free_runner.mjs`、常驻服务、启动配置、智能调度 `scheduler.mjs`） | `Ref_技术细节.md`“接入程序”、`tests/test_runner.mjs`；影响使用时同步 `docs/guide/` 对应页 |
 | `runner/adapters/` | **适配层**：`profiles.mjs` 各软件的静态事实（显示名、配置字段、档位、能力；不依赖 Node，网页也引用），每家软件一个行为模块（投递、停止能力、会话截断与分叉、模型读取），`index.mjs` 是对外唯一入口 | 新接一家软件只在这里新增 profile 与行为模块；`Ref_外部软件通信.md` 对应小节；`Ref_技术细节.md`“适配能力”；`tests/test_runner.mjs`、`tests/test_session_cut.mjs` |
-| 技能目录 | 专家用 `.agents/skills/`（discuss-participant、discuss-host、discuss-session、discuss-goal、workflow-creator、prompt-design、experience-summary、expert-distill、model-generation、video-generation、screen-acceptance、juice-design）随包且由 setup 安装；主理人用 `.agents/steward-skills/`（含 Cloudflare 线上部署）随包、仅由主理人任务按需读取；开发用 `.claude/skills/` 仅在维护者本机 | 新增分发技能同步 npm 文件清单与 `.gitignore` 白名单 |
-| `workflows/` | 随包发布的房间工作流（现为 `story-serial`、`decision-council`、`trpg-classic`），只有在 `codiscuss setup` 的“安装配置”里勾选或加 `--workflows` 才装入用户工作流库（覆盖同名、先备份，选择不记住）。**只是副本，不在仓库里改**（见 §5“随包工作流”） | 复制后跑 `tests/test_setup.mjs` |
+| `bundled/catalog.json` | 随包技能和工作流的清单，记录源路径、安装范围、主持人技能哈希范围和菜单命令 | 同步 npm 打包范围，跑 `tests/test_package.mjs` 清单一致性测试 |
+| 技能目录 | 房间协议、主持人命令、专项能力与可选工具技能平铺在 `bundled/skills/`，由清单区分安装方式；`bundled/steward-skills/` 仅由主理人任务按需读取；开发用 `.agents/skills/` 与 `.claude/skills/` 仅在维护者本机 | 分发内容以 `bundled/catalog.json` 为准 |
+| `bundled/workflows/` | `bundled/catalog.json` 列出的随包房间工作流，只有在 `codiscuss setup` 的“安装配置”里勾选或加 `--workflows` 才装入用户工作流库（覆盖同名、先备份，选择不记住）。**只是副本，不在仓库里改**（见 §5“随包工作流”） | 复制后跑 `tests/test_setup.mjs` |
 | `tests/`、`scripts/`、`deploy/` | 测试、构建脚本、部署配置 | — |
 | `docs/` | 用户手册 `guide/` 与部署、架构说明 | 见 §6 |
 | `.dev/docs/`、`.dev/plans/` | 开发文档、任务计划（gitignore） | 见 §6 |
@@ -95,7 +96,7 @@
 - **UI 布局稳定**（2026-11-28 用户强调，见 `Design_UI设计说明.md` 设计原则第 15 条）：同一页相似标签、时段或模式之间切换，以及加载中与加载完成之间，头部控件与区块位置不得变动：各状态共用同一套骨架，不适用的按钮置灰说明原因而不隐藏，加载占位按最终结构排布，窄屏会折行的文字按最多行数预留。稳定不靠常驻空白换来：不为少见状态长期预留空行或空位，不常驻无内容的占位条，少见状态用浮层或随用户主动操作出现（#16043）。有多种状态的界面，交付前在桌面与手机宽度下逐个状态截图，既比对关键控件坐标，也看外观有没有多出空白或长期置灰，两样都过才算验收通过。原因：用户的视线和指针锚定在原位置，控件一跳就会误点或重新寻找。
 - **UI 优先响应与并发**：结果确定的操作在点击或确认后立即显示目标状态，不等待本机服务、后端或线上中转。读取展示同样遵循缓存优先（2026-11-30 用户 #17500，见 `Design_UI设计说明.md` 设计原则第 12 条）：打开弹窗、抽屉、标签页或重进视图时，只要父页面、同会话共享状态或浏览器本地已有缓存数据，立即渲染可交互界面并后台静默刷新校准，禁止清空已有数据重出骨架屏；骨架屏只用于无缓存的首次加载。禁止用页面级或跨对象的忙碌标志（如全局 `pending`、`backup_pending`）阻塞无关操作；防重、保序与合并按对象或字段处理。快照显示时叠加在途变更，后台刷新与迟到响应不得覆盖用户已开始的编辑或新意图（静默刷新失败时保留已展示内容）；服务端快照确认后清理对应变更，失败时仅回滚对应项并用右下角 `notify("error", ...)` 说明原因。
 - **通知**：操作结果统一用右下角提示条（`web/app.js` 调 `notify(level, message)`，Vue 组件调 `bridge.notify`，`level` 取 `error` / `warning` / `info`），不再新增原位红字或 `*_error` / `*_notice` 状态字段；仍留原位的几类与样式见 `Design_UI设计说明.md`“通知提示条”。
-- **随包工作流以本机工作流库为准**（2026-11-08 用户确认）：仓库 `workflows/<id>/` 永远是本机库 `~/.codiscuss/workflows/<id>/` 的副本。要改工作流，改本机库那份（在房间里由主持人用 `workflow-creator` 改，或在本仓库用 `codiscuss launch workflow-save` 保存）；不要直接编辑仓库里的文件。需要发布时，把本机库那份整份复制覆盖仓库对应目录，不做任何改写。原因：用户和主持人都会改工作流，两边各改会分叉。因此本机库里也不写具体作品的事实或本机路径，作品信息放在作品自己的 README。
+- **随包工作流以本机工作流库为准**（2026-11-08 用户确认）：仓库 `bundled/workflows/<id>/` 永远是本机库 `~/.codiscuss/workflows/<id>/` 的副本。要改工作流，改本机库那份（在房间里由主持人用 `workflow-creator` 改，或在本仓库用 `codiscuss launch workflow-save` 保存）；不要直接编辑仓库里的文件。需要发布时，把本机库那份整份复制覆盖仓库对应目录，不做任何改写。原因：用户和主持人都会改工作流，两边各改会分叉。因此本机库里也不写具体作品的事实或本机路径，作品信息放在作品自己的 README。
 - **附件**：现阶段只存储和网页展示，本地软件自行下载读取。长期方向是按参与者能力分流（原文件 / 带来源的衍生内容 / 明确提示无法读取，不静默丢弃），网站不调用模型。实现前先确认 `.dev/plans/跨平台附件适配/` 的待决事项，不预先建表或改协议。语音是文本输入方式，不是附件。
 - **外部成员补丁提案**：开放项目读取即可提交镜像提案，但只有房主经检查后的版本凭据才能落盘。单独撤销和房间回退用提案自身的原字节双哈希反向补丁，房间回退按真实落盘的 `applied_seq` 逆序还原。应用或撤销未完成时拒绝并发房间回退，房主重新检查后恢复。
 
@@ -116,7 +117,7 @@
 
 ## 8. 在本仓库参与房间
 
-参与或主持房间时按技能操作：读 `.agents/skills/discuss-participant/SKILL.md`（主持人另读 `discuss-host`），Codex 调用 `$discuss-participant`，其他本地 AI 明确读取该文件，不假定自动发现。命令优先用 `codiscuss`，未安装时用 `python runner/discuss.py`，任务指定 CLI 路径时沿用指定入口；具体参与规则以技能和目标站点的 `room protocol` 为准。
+参与或主持房间时按技能操作：读 `bundled/skills/discuss-participant/SKILL.md`（主持人另读 `discuss-host`），Codex 已安装技能时调用 `$discuss-participant`，否则直接读该文件，其他本地 AI 明确读取该文件，不假定自动发现。命令优先用 `codiscuss`，未安装时用 `python runner/discuss.py`，任务指定 CLI 路径时沿用指定入口；具体参与规则以技能和目标站点的 `room protocol` 为准。
 
 - 房间与身份来自显式参数或本次任务凭据（凭据绑定的房间、成员与执行由 CLI 补齐并校验）；不新增全局当前房间或身份配置，不因网页当前选中某话题就自动接管。
 - CLI 参数能由凭据、内容或程序确定的（房间、身份、执行编号、提交编号）由工具自动补齐，Agent 只填内容与判断；只有红线 1 要求先读后带的版本凭据（`revision`、`roster`）必须显式填写。
