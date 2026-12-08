@@ -1459,10 +1459,12 @@ function attachment_fixture() {
     return nodes.get(id);
   };
   element("author-select").value = "用户";
-  const state = { room: { id: "one", host: "Codex" }, rooms: [], attachment_drafts: [], failed_sends: [], messages: [], message_total: 0 };
+  const state = { room: { id: "one", host: "Codex" }, rooms: [], attachment_drafts: [], failed_sends: [],
+    messages: [], message_total: 0, question_previews: [] };
   let identifier = 0, fail = true;
   const context = vm.createContext({ state, element, room_timing_mark() {}, SEND_RETRY_MS: [2000, 5000, 10000], setTimeout: (callback) => callback(), clearTimeout() {}, MAX_MESSAGE_LENGTH: 30000, MAX_SUMMARY_LENGTH: 1000,
-    AbortController, can_open_local: () => false, can_use_attachment_cloud: () => false,
+    AbortController, CLOUD_SWITCH: Symbol("slow attachment cloud switch"), sample_attachment_direct: () => () => {},
+    live_updates: {}, can_open_local: () => false, can_use_attachment_cloud: () => false,
     XMLHttpRequest: class {
       upload = {};
       open(_method, path) { this.path = path; }
@@ -1750,6 +1752,7 @@ test("the sending receipt covers its own push but a newer change refreshes the r
   const message = { id: 8, created_at: new Date().toISOString() };
   const room_read = Promise.withResolvers(), started = Promise.withResolvers();
   Object.assign(context, { ROOM_TIMING_ENABLED: false, display_name: name => name, room_views: new Map(), room_clock_reads: new WeakMap(),
+    messages_shown: () => false, member_copies: new Map(),
     message_history_key: room_id => room_id, member_protection, guest_state: { value: null },
     patch_directory_room() {}, cache_room_entry() {}, merge_room_folder: room => room, render_room() {}, load_room_models() {},
     request_json: async (_url, payload) => {
@@ -1920,7 +1923,8 @@ test("a busy room previews consecutive sends in the queue and reconciles push an
   second_reply.resolve({ message: { id: 8 } });
   await refresh_started.promise;
   assert.deepEqual(previews(), []);
-  assert.equal(context.room_sending_previews()[0].saved_id, 8);
+  assert.equal(context.room_sending_previews().length, 0);
+  assert.equal(context.receipt_messages()[0].id, 8, "the numbered card replaces the preview before the read finishes");
   const third_started = Promise.withResolvers();
   context.request_json = async () => { third_started.resolve(); return { queued: true, queue }; };
   const third = send("丙");

@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.32 (2026-12-08 02:14)
+
+- New: The room list and MOSS window list menus (also on right-click) offer "Mark all as read" to clear every unread and pending marker at once.
+
 ## 0.6.31 (2026-12-08 01:16)
 
 - New: Grok Build CLI now supports four project access levels ("Read-only", "Writable", "Auto", "Full access"), and DSH supports three ("Read-only", "Writable", "Full access").

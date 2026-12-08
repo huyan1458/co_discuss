@@ -3,9 +3,10 @@ import { computed, inject, ref, watch } from "vue";
 import ChangelogDialog from "./ChangelogDialog.vue";
 import ChannelDirectory from "./ChannelDirectory.vue";
 import InvitedRooms from "./InvitedRooms.vue";
-import { use_workflow_library, workflow_problem } from "./workflow-library.js";
+import { use_workflow_library, workflow_key, workflow_problem } from "./workflow-library.js";
 import { use_analytics_page } from "./analytics-state.js";
 import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
+import { is_unread, mark_read } from "./room-seen.js";
 import { t } from "./i18n.js";
 
 /** The room sidebar, shared by the docked desktop column and the tablet and phone drawer. */
@@ -27,12 +28,26 @@ const props = defineProps({ stewardSetup: Boolean, experienceOpen: Boolean });
 const moss_room = computed(() => view.value.rooms.find(room => room.system_kind === "steward" && !room.archived));
 // MOSS's lamp speaks for all its windows (主理人, 私信, groups), so a run in 私信 lights the entry too (#23958).
 const MOSS_RANK = { awaiting: 4, waiting_user: 3, failed: 2, new: 1.8, running: 1 };
+const moss_windows = computed(() => view.value.rooms.filter(room => is_moss_room(room) && !room.archived));
 // The same lamp as a room row's end (#15888): the most pressing window wins, and it breathes while any window runs.
 const moss_attention = computed(() => {
-  const states = view.value.rooms.filter(room => is_moss_room(room) && !room.archived).map(room => moss_window_state(room, view.value.room)).filter(Boolean);
+  const states = moss_windows.value.map(room => moss_window_state(room, view.value.room)).filter(Boolean);
   const best = states.reduce((top, item) => (MOSS_RANK[item.kind] || 0) > (MOSS_RANK[top?.kind] || 0) ? item : top, null);
   return best && { ...best, running: states.some(item => item.running) };
 });
+const moss_unread_windows = computed(() => moss_windows.value.filter(room => {
+  const state = moss_window_state(room, view.value.room)?.kind;
+  return is_unread(room) || ["new", "failed", "quota", "waiting_user", "awaiting"].includes(state);
+}));
+function mark_moss_read() {
+  for (const room of moss_unread_windows.value) {
+    const state = moss_window_state(room, view.value.room)?.kind;
+    mark_read(bridge, room, true, ["waiting_user", "awaiting"].includes(state));
+  }
+}
+const moss_menu = computed(() => [[
+  { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !moss_unread_windows.value.length, onSelect: mark_moss_read },
+]]);
 const moss_avatar = computed(() => moss_picture({ attention: ["waiting_user", "awaiting"].includes(moss_attention.value?.kind) ? "waiting_user" : "" }, Boolean(moss_attention.value?.running)));
 const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.experienceOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
 // The MOSS window last open is tracked in moss.js / ChannelWorkspace.vue so mobile tab switches are remembered too.
@@ -46,9 +61,36 @@ function open_moss() {
 const library = use_workflow_library();
 const { workflows, page_open } = library;
 // A dot on the row only when an enabled workflow has an error or missing software; paused workflows do not light it.
-const workflows_need_care = computed(() => workflows.value.some((item) => !item.disabled && workflow_problem(item)));
+// Dismissing via context menu remembers the current problem signature locally until the problems change.
+const WORKFLOWS_SEEN_KEY = "ai-codiscuss-workflows-care-seen";
+const workflows_care_seen = ref((() => { try { return localStorage.getItem(WORKFLOWS_SEEN_KEY) || ""; } catch { return ""; } })());
+const workflows_problem_signature = computed(() => workflows.value
+  .filter((item) => !item.disabled && workflow_problem(item))
+  .map((item) => `${workflow_key(item)}:${workflow_problem(item)}`)
+  .sort()
+  .join("\n"));
+const workflows_need_care = computed(() => Boolean(workflows_problem_signature.value) && workflows_problem_signature.value !== workflows_care_seen.value);
+function mark_workflows_read() {
+  if (!workflows_problem_signature.value) return;
+  workflows_care_seen.value = workflows_problem_signature.value;
+  try { localStorage.setItem(WORKFLOWS_SEEN_KEY, workflows_problem_signature.value); } catch { /* storage blocked */ }
+}
+const workflows_menu = computed(() => [[
+  { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !workflows_need_care.value, onSelect: mark_workflows_read },
+]]);
 // Match ExperiencePage.vue: intent records are never marked seen there, and already-decided/merged suggestions need no badge.
-const experience_unseen = computed(() => (view.value.launch.host_experience?.suggestions || []).some((item) => item.stage !== "intent" && !item.merge_id && !item.decided_at && !item.seen));
+const experience_unseen_ids = computed(() => (view.value.launch.host_experience?.suggestions || [])
+  .filter((item) => item.stage !== "intent" && !item.merge_id && !item.decided_at && !item.seen)
+  .map((item) => item.id));
+const experience_unseen = computed(() => experience_unseen_ids.value.length > 0);
+async function mark_experience_read() {
+  if (!experience_unseen_ids.value.length) return;
+  try { await bridge.manage_experience({ action: "seen", ids: experience_unseen_ids.value }); }
+  catch (error) { bridge.notify("error", error.message); }
+}
+const experience_menu = computed(() => [[
+  { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !experience_unseen.value, onSelect: mark_experience_read },
+]]);
 function open_workflows() {
   library.open_overview();
   emit("workflows");
@@ -88,9 +130,15 @@ const account_status = computed(() => {
     <!-- One column of equal rows, icon then label, as Claude's sidebar (user #15318): no row is a button-shaped block. -->
     <nav class="channel-fixed-tools" :aria-label="t('常用入口')">
       <button type="button" class="channel-nav-item channel-nav-create" :disabled="view.directory_pending.includes('create-room')" @click="emit('create', null)"><span class="channel-nav-create-icon" aria-hidden="true"><UIcon name="i-lucide-plus" /></span><span>{{ t("新建房间") }}</span></button>
-      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: moss_current }" :disabled="!can_view_analytics" :title="can_view_analytics ? moss_avatar.title : unavailable_tools" :aria-label="moss_avatar.title" :aria-current="moss_current ? 'page' : undefined" @click="open_moss"><img class="channel-moss-avatar moss-avatar" :class="`is-${moss_avatar.state}`" :src="moss_avatar.src" alt="" /><span>{{ t("MOSS") }}</span><small v-if="moss_attention && !moss_current" class="channel-room-time channel-room-attention" :data-attention="moss_attention.kind" :data-running="moss_attention.running || undefined" :title="moss_attention.label"><span class="sr-only">{{ moss_attention.label }}</span><span class="channel-room-dot" aria-hidden="true" /></small></button>
-      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><i v-if="experience_unseen" class="channel-nav-dot experience-dot" /></button>
-      <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
+      <UContextMenu v-if="show_admin_tools" :items="moss_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
+        <button type="button" class="channel-nav-item" :class="{ active: moss_current }" :disabled="!can_view_analytics" :title="can_view_analytics ? moss_avatar.title : unavailable_tools" :aria-label="moss_avatar.title" :aria-current="moss_current ? 'page' : undefined" @click="open_moss"><img class="channel-moss-avatar moss-avatar" :class="`is-${moss_avatar.state}`" :src="moss_avatar.src" alt="" /><span>{{ t("MOSS") }}</span><small v-if="moss_attention && !moss_current" class="channel-room-time channel-room-attention" :data-attention="moss_attention.kind" :data-running="moss_attention.running || undefined" :title="moss_attention.label"><span class="sr-only">{{ moss_attention.label }}</span><span class="channel-room-dot" aria-hidden="true" /></small></button>
+      </UContextMenu>
+      <UContextMenu v-if="show_admin_tools" :items="experience_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
+        <button type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><i v-if="experience_unseen" class="channel-nav-dot experience-dot" /></button>
+      </UContextMenu>
+      <UContextMenu :items="workflows_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
+        <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
+      </UContextMenu>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: analytics_open }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="analytics_open ? 'page' : undefined" @click="emit('analytics')"><UIcon name="i-lucide-bar-chart-3" /><span>{{ t("统计") }}</span></button>
     </nav>
     <div v-keep-reading class="channel-sidebar-content">

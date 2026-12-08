@@ -250,7 +250,19 @@ const touch_layout = ref(touch_query.matches);
 const sync_touch_layout = () => { touch_layout.value = touch_query.matches; };
 touch_query.addEventListener("change", sync_touch_layout);
 onBeforeUnmount(() => touch_query.removeEventListener("change", sync_touch_layout));
+const unread_rooms = computed(() => rooms.value.filter((room) => {
+  const state = row_attention(room)?.kind;
+  return is_unread(room) || ["new", "failed", "quota", "waiting_user", "awaiting"].includes(state);
+}));
+function mark_all_rooms_read() {
+  for (const room of unread_rooms.value) {
+    const state = row_attention(room)?.kind;
+    mark_read(bridge, current_room(room), true, ["waiting_user", "awaiting"].includes(state));
+  }
+}
 const directory_actions = computed(() => [
+  { label: t("全部标为已读"), icon: "i-lucide-check-check", disabled: !unread_rooms.value.length, onSelect: mark_all_rooms_read },
+  { type: "separator" },
   ...(touch_layout.value ? [
     { label: t("新建文件夹"), icon: "i-lucide-folder-plus", disabled: view.value.directory_pending.includes("create-folder"), onSelect: () => emit("create-folder") },
     { type: "separator" },
@@ -803,22 +815,24 @@ function unread_descendants(room) {
     @pointerdown.capture="pointer_focus = true; directory_focused = false"
     @keydown.capture="pointer_focus = false; directory_focused = true"
     @focusin="directory_focused = !pointer_focus && $event.target.matches(':focus-visible')" @focusout="directory_focus_out">
-    <div class="channel-directory-heading" :class="{ 'is-searching': search_open }">
-      <button type="button" class="channel-section-toggle" :aria-expanded="rooms_open" @click="rooms_open = !rooms_open">
-        <UIcon :name="rooms_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ directory_title }}
-        <small v-if="!rooms_open && waiting_count" class="channel-waiting-count" :title="t('{count} 个房间在等你', { count: waiting_count })">
-          <span class="sr-only">{{ t("{count} 个房间在等你", { count: waiting_count }) }}</span>
-          <span aria-hidden="true">{{ waiting_count }}</span>
-        </small>
-      </button>
-      <div class="channel-directory-actions">
-        <UButton icon="i-lucide-search" color="neutral" :variant="search_open ? 'soft' : 'ghost'" size="xs" :aria-label="t('搜索房间')" :title="t('搜索房间')" :aria-expanded="search_open" @click="toggle_search()" />
-        <UTooltip v-if="!touch_layout" :text="t('新建文件夹')"><UButton icon="i-lucide-folder-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('新建文件夹')" :disabled="view.directory_pending.includes('create-folder')" @click="emit('create-folder')" /></UTooltip>
-        <UTooltip :text="t('新建房间')"><UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('新建房间')" :disabled="view.directory_pending.includes('create-room')" @click="emit('create', null)" /></UTooltip>
-        <UDropdownMenu :items="directory_actions" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu channel-directory-menu' }"><UButton icon="i-lucide-ellipsis" :aria-label="t('房间目录选项')" :title="t('排列、导入与导出')" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
-        <input ref="import_input" type="file" accept=".zip,.json" multiple hidden :aria-label="t('选择房间备份')" @change="choose_imports">
+    <UContextMenu :items="directory_actions" :ui="{ content: 'channel-menu channel-directory-menu' }">
+      <div class="channel-directory-heading" :class="{ 'is-searching': search_open }">
+        <button type="button" class="channel-section-toggle" :aria-expanded="rooms_open" @click="rooms_open = !rooms_open">
+          <UIcon :name="rooms_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ directory_title }}
+          <small v-if="!rooms_open && waiting_count" class="channel-waiting-count" :title="t('{count} 个房间在等你', { count: waiting_count })">
+            <span class="sr-only">{{ t("{count} 个房间在等你", { count: waiting_count }) }}</span>
+            <span aria-hidden="true">{{ waiting_count }}</span>
+          </small>
+        </button>
+        <div class="channel-directory-actions">
+          <UButton icon="i-lucide-search" color="neutral" :variant="search_open ? 'soft' : 'ghost'" size="xs" :aria-label="t('搜索房间')" :title="t('搜索房间')" :aria-expanded="search_open" @click="toggle_search()" />
+          <UTooltip v-if="!touch_layout" :text="t('新建文件夹')"><UButton icon="i-lucide-folder-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('新建文件夹')" :disabled="view.directory_pending.includes('create-folder')" @click="emit('create-folder')" /></UTooltip>
+          <UTooltip :text="t('新建房间')"><UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('新建房间')" :disabled="view.directory_pending.includes('create-room')" @click="emit('create', null)" /></UTooltip>
+          <UDropdownMenu :items="directory_actions" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu channel-directory-menu' }"><UButton icon="i-lucide-ellipsis" :aria-label="t('房间目录选项')" :title="t('排列、导入与导出')" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
+          <input ref="import_input" type="file" accept=".zip,.json" multiple hidden :aria-label="t('选择房间备份')" @change="choose_imports">
+        </div>
       </div>
-    </div>
+    </UContextMenu>
     <div v-if="search_open && rooms_open" class="channel-room-search" role="search">
       <UInput ref="search_input" v-model="search_text" variant="none" size="sm" autocomplete="off" class="channel-search-input channel-room-search-input"
         :aria-label="t('输入房间名或拼音')" :placeholder="t('输入房间名或拼音')" @keydown="search_keydown">

@@ -1266,6 +1266,7 @@
   "发送 Enter · 换行 Shift + Enter": "Send Enter · New line Shift + Enter",
   "有新结果": "New results",
   "标为已读": "Mark as read",
+  "全部标为已读": "Mark all as read",
   "标为已读（含子房间）": "Mark as read (including sub-rooms)",
   "标为未读": "Mark as unread",
   "不用等我": "Don't wait for me",

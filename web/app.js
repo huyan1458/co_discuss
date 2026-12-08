@@ -4742,7 +4742,7 @@ async function finish_queued(result, room_id) {
     state.room = { ...state.room, free: { ...state.room.free, queued_messages: result.queue } };
   }
   publish_view();
-  await run_action(() => shared_room_refresh(true, true, false, result.update).promise);
+  void run_action(() => shared_room_refresh(true, true, false, result.update).promise);
 }
 
 /** Act on the room's queued owner messages; the site posts what may go and returns the queue. */
@@ -5007,6 +5007,14 @@ function shared_room_refresh(full, saved = false, check_revision = false, update
     return { promise: shared_read.promise, joined: true };
   }
   const room_id = state.room?.id, previous_version = state.refresh_version;
+  // A prefetched response can predate the commit this read is meant to cover.
+  if (update) {
+    for (const path of prefetched.keys()) {
+      if (path === "/api/rooms" || path === `/api/rooms/${room_id}` || path.startsWith(`/api/rooms/${room_id}/messages?`)) {
+        prefetched.delete(path);
+      }
+    }
+  }
   const pending = refresh_room({ room: full, check_revision });
   const version = state.refresh_version;
   const read = { room_id, full, query: message_history_key(room_id, state.query), tab: state.tab, version,
