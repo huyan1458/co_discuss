@@ -1,6 +1,6 @@
 {
   "name": "ai_co_discuss",
-  "version": "0.6.30",
+  "version": "0.6.31",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
@@ -22,6 +22,12 @@
     "test:python": "node scripts/test_env.mjs --python -m unittest discover -s tests -p test_*.py",
     "test:js": "node scripts/test_env.mjs node --test tests/test_*.mjs",
     "test:install": "node --test tests/test_setup.mjs tests/test_local.mjs tests/test_package.mjs"
+  },
+  "workspaces": [
+    "packages/assets"
+  ],
+  "dependencies": {
+    "ai_co_discuss_assets": "1.0.0"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
@@ -107,6 +113,11 @@
     "deploy/Dockerfile",
     "deploy/Dockerfile.dockerignore",
     "web/**",
+    "!web/join.html",
+    "!web/pdfjs/**",
+    "!web/office/**",
+    "!web/katex/**",
+    "!web/video-compress.js",
     ".agents/skills/discuss-host/**",
     ".agents/skills/discuss-participant/**",
     ".agents/skills/discuss-goal/**",
@@ -129,12 +140,6 @@
     ".agents/steward-skills/rooms-overview/**",
     ".agents/steward-skills/codiscuss-help/**",
     "workflows/**",
-    "skills/docx/**",
-    "skills/xlsx/**",
-    "skills/pptx/**",
-    "skills/pdf/**",
-    "skills/ANTHROPIC.md",
-    "skills/THIRD_PARTY_NOTICES.md",
     "skills/forum-browsing/SKILL.md",
     "skills/forum-browsing/references/*.md",
     "skills/forum-browsing/scripts/*.py",
@@ -144,6 +149,7 @@
     "!**/*.pyc",
     ".github/SECURITY.md",
     "docs/**",
+    "!docs/images/channel-preview.jpg",
     "!**/*.log",
     "LICENSE"
   ]
