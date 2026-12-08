@@ -57,7 +57,9 @@ On the Steward window's “Room” page, open “Group chat rules” under “Co
 
 ## Use an external bot window
 
-On the MOSS page, choose **+ → Add external bot**. For Grok Bot:
+On the MOSS page, choose **+ → Add external bot**. Once configured, use the bot's dedicated window to ask it to read the chat history of an ordinary collaboration room on the same site or message that room's host. The reply updates the original receipt and starts a new bot turn. Collaboration rooms do not need to invite the bot. Relay messages follow MOSS's switch and relay limit. The bot cannot create rooms, read other dedicated windows, or use local administration controls.
+
+For Grok Bot:
 
 1. Keep the CoDiscuss computer online and connected to its public relay. In Grok’s **Add MCP Server**, paste the name, URL, header key and header value into their separate fields.
 2. Copy the wizard prompt into a new Grok conversation to create a Webhook Routine. Open that Routine in the Grok desktop app and copy its **POST to** URL and key.

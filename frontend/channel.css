@@ -129,12 +129,8 @@ html[data-theme^="channel"] .channel-menu.channel-directory-menu { min-width: 15
 html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon"] { width: 14px; height: 14px; color: var(--ui-text-toned); }
 .channel-directory { width: 100%; }
 .channel-count { min-width: 18px; height: 18px; justify-content: center; padding: 0 3px !important; font-size: var(--channel-nav-meta) !important; font-weight: 400 !important; color: #9ca3b1 !important; background: transparent !important; box-shadow: none !important; }
-.channel-avatar { border-radius: 50% !important; border: 0; overflow: hidden; font-size: 11px; font-weight: 600; flex-shrink: 0; background: #2b2d34; color: #e6e9ef; box-shadow: inset 0 0 0 1px #ffffff14; }
-.channel-avatar.user { background: #0f8f83; color: #fff5df; box-shadow: none; }
-/* Brand and external marks sit on a dark plate in dark mode (and a light plate in channel-light); monochrome dark SVGs invert so they stay crisp. */
-.channel-avatar:is(.codex, .claude, .codebuddy, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #2b2d34; color: #e6e9ef; box-shadow: inset 0 0 0 1px #ffffff14; }
+.channel-avatar { border-radius: 50% !important; border: 0; overflow: hidden; font-size: 11px; font-weight: 600; flex-shrink: 0; background: #fff; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
 .channel-avatar img { object-fit: contain; padding: 18%; border-radius: 0; }
-.channel-avatar img:is([src$="/openai.svg"], [src$="/grok.svg"], [src$="/cursor.svg"], [src$="/githubcopilot.svg"], [src$="/groq.svg"], [src$="/moonshot.svg"], [src$="/ollama.svg"], [src$="/siliconcloud.svg"], [src$="/tripo.svg"], [src$="/windsurf.svg"]) { filter: invert(1) brightness(1.08); }
 .channel-avatar.external > img { width: 100%; height: 100%; }
 .channel-avatar.user img { padding: 0; }
 /* Custom uploaded photos fill the circular frame edge-to-edge (inscribed circle) rather than sitting inside padding. */
@@ -1877,10 +1873,6 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-person { padding-block: 9px; }
   .channel-person-label strong { font-weight: 600; }
   .channel-person-label small { color: #666666; }
-  .channel-avatar { background: #fafafa; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
-  .channel-avatar.user { background: #0f8f83; color: #fff5df; box-shadow: none; }
-  .channel-avatar:is(.codex, .claude, .codebuddy, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #fafafa; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
-  .channel-avatar img:is([src$="/openai.svg"], [src$="/grok.svg"], [src$="/cursor.svg"], [src$="/githubcopilot.svg"], [src$="/groq.svg"], [src$="/moonshot.svg"], [src$="/ollama.svg"], [src$="/siliconcloud.svg"], [src$="/tripo.svg"], [src$="/windsurf.svg"]) { filter: none; }
   .channel-message-byline { gap: 12px; margin-bottom: 14px; }
   /* The working strip keeps its tight head: the card spacing above would push the status line away from the name. */
   .channel-working-head > .channel-message-byline { margin-bottom: 0; column-gap: 8px; }

@@ -66,6 +66,33 @@ TOOL_ARGUMENTS = {
 }
 
 
+IDENTIFIER = {"type": "integer", "minimum": 1}
+ROOM_ARGUMENT = {"room_id": {"type": "string", "maxLength": 100}}
+REQUEST_IDS = {"type": "array", "items": IDENTIFIER, "maxItems": 50, "uniqueItems": True}
+TOOL_ARGUMENTS.update({
+    "codiscuss_list_rooms": (("ticket",), {}, "List same-site collaboration rooms visible from this Bot window."),
+    "codiscuss_room_view": (("ticket",), ROOM_ARGUMENT, "Read the room and member display names; defaults to the task room."),
+    "codiscuss_message_view": (("ticket", "message_id"), {**ROOM_ARGUMENT, "message_id": IDENTIFIER},
+                              "Read the exact numbered message within the discussion boundary."),
+    "codiscuss_message_list": (("ticket",), {**ROOM_ARGUMENT, "after": IDENTIFIER, "before": IDENTIFIER,
+        "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+        **{key: {"type": "string", "maxLength": 256} for key in ("author", "query", "kind")}},
+        "List visible messages by cursor, author, keyword or kind. Cursor bounds are exclusive."),
+    "codiscuss_task_view": (("ticket",), {}, "Read the current task, discussion question and queued requests."),
+    "codiscuss_decline_requests": (("ticket", "request_ids"), {"request_ids": REQUEST_IDS},
+                                  "Decline only your own pending requests by number from task_view."),
+    "codiscuss_room_ask": (("ticket", "room_id", "text", "submission_id"), {**ROOM_ARGUMENT,
+        "text": {"type": "string", "maxLength": MAX_ANSWER}, "submission_id": {"type": "string", "minLength": 8, "maxLength": 64}},
+        "Ask the host of another permitted room. Reuse submission_id on retries and save receipt_id."),
+    "codiscuss_room_reply": (("ticket", "receipt_id"), {"receipt_id": IDENTIFIER},
+                            "Read the status or answer for your own cross-room receipt."),
+})
+TOOL_ARGUMENTS["codiscuss_read_attachment"][1].update(ROOM_ARGUMENT)
+TOOL_ARGUMENTS["codiscuss_submit_answer"][1].update({
+    "also_request_ids": REQUEST_IDS, "awaiting_user": {"type": "boolean"},
+})
+
+
 def metadata(value):
     """Validate the public metadata before creating or updating a Bot window."""
     if not isinstance(value, dict) or set(value) - set(IDENTITY_FIELDS):
@@ -137,7 +164,8 @@ def authorized(home, bot_id, authorization):
         return False
     token = entry.get("mcp_token") if isinstance(entry, dict) else None
     supplied = authorization.removeprefix("Bearer ")
-    return isinstance(token, str) and bool(token) and hmac.compare_digest(token.encode(), supplied.encode())
+    return (isinstance(token, str) and bool(token) and entry.get("enabled", True) is True
+            and hmac.compare_digest(token.encode(), supplied.encode()))
 
 
 def accept_probe(home, bot_id, digest, args):
@@ -161,9 +189,10 @@ def linked_request(connection, room_id, execution_id, request_id):
         e.status AS execution_status,e.lease_until,m.status AS member_status,e.member_id,b.bot_id,d.archived
         FROM member_requests r JOIN member_executions e ON e.id=? AND e.room_id=r.room_id AND e.member_id=r.member_id
         JOIN room_members m ON m.id=e.member_id
-        JOIN moss_external_bots b ON b.room_id=r.room_id AND b.adapter=m.adapter
         JOIN room_directory d ON d.room_id=r.room_id AND d.system_kind=?
-        WHERE r.room_id=? AND r.id=?""", (execution_id, KIND, room_id, request_id)).fetchone()
+        JOIN moss_external_bots b ON b.room_id=r.room_id AND b.adapter=m.adapter
+        WHERE r.room_id=? AND r.id=? AND m.access='runner' AND m.role='host'""",
+        (execution_id, KIND, room_id, request_id)).fetchone()
 
 
 def live_request(link):
@@ -227,10 +256,12 @@ def tools_list():
 
 
 def context_cutoff(connection, ticket, before=2**63 - 1):
+    from .session_room import session_message_access
     boundary = connection.execute("""SELECT MIN(s.read_until) FROM session_requests s
         JOIN member_requests r ON r.id=s.member_request_id
         WHERE r.execution_id=? AND s.purpose='discuss'""", (ticket["execution_id"],)).fetchone()[0]
-    return min(before, boundary + 1) if boundary is not None else before
+    current = session_message_access(connection, ticket["room_id"], {})
+    return min([before, *(value + 1 for value in (boundary, current) if value is not None)])
 
 
 def context_attachments(connection, room_id, message_id):
@@ -266,7 +297,7 @@ def context(connection, ticket, args):
     return tool_result({"messages": list(reversed(messages))})
 
 
-def read_attachment(connection, ticket, args, load):
+def read_attachment(connection, ticket, args, load, *, room_id=None, before=None):
     """Resolve only visible published attachments before making any byte read."""
     identifier, offset, limit = args["attachment_id"], args.get("offset", 0), args.get("limit", MAX_TEXT_PAGE)
     if (not isinstance(identifier, str) or not BOT_ID.fullmatch(identifier)
@@ -276,8 +307,9 @@ def read_attachment(connection, ticket, args, load):
     row = connection.execute("""SELECT a.* FROM attachments a JOIN messages m ON m.id=a.message_id AND m.room_id=a.room_id
         JOIN message_details d ON d.message_id=m.id AND d.kind='chat'
         WHERE a.id=? AND a.room_id=? AND m.id<? AND a.private_scope=0 AND a.private_chat_id IS NULL
-        AND m.source<>'system' AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)""",
-                             (identifier, ticket["room_id"], context_cutoff(connection, ticket))).fetchone()
+        AND m.source<>'system' AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)
+        AND NOT EXISTS (SELECT 1 FROM internal_task_messages t WHERE t.message_id=m.id)""",
+                             (identifier, room_id or ticket["room_id"], before if before is not None else context_cutoff(connection, ticket))).fetchone()
     if not row or row["cleared_at"] is not None:
         return tool_error("attachment_unavailable")
     content_type = row["content_type"].lower().split(";", 1)[0].strip()
@@ -398,10 +430,17 @@ def submit_answer(connection, ticket, link, args, append):
         return tool_error("invalid_attachment_ids")
     if not isinstance(answer, str) or len(answer) > MAX_ANSWER or (not answer.strip() and not ids):
         return tool_error("invalid_answer")
+    also = args.get("also_request_ids", [])
+    waiting = args.get("awaiting_user", False)
+    if (type(waiting) is not bool or not isinstance(also, list) or len(also) > 50
+            or any(type(item) is not int or not 0 < item < 2**63 for item in also) or len(set(also)) != len(also)):
+        return tool_error("invalid_answer_options")
+    options = {"also_request_ids": also, "awaiting_user": waiting}
     digest = hashlib.sha256(answer.encode()).hexdigest()
     if ticket["status"] == "completed":
         receipt = json.loads(ticket["receipt_json"])
-        if digest != receipt.pop("answer_hash") or ids != receipt.pop("attachment_ids", []):
+        if (digest != receipt.pop("answer_hash") or ids != receipt.pop("attachment_ids", [])
+                or options != receipt.pop("options", {"also_request_ids": [], "awaiting_user": False})):
             return tool_error("answer_conflict")
         return tool_result({**receipt, "duplicate": True})
     if ids:
@@ -412,14 +451,15 @@ def submit_answer(connection, ticket, link, args, append):
             return tool_error("invalid_answer")
     member = connection.execute("SELECT * FROM room_members WHERE id=?", (link["member_id"],)).fetchone()
     message = append(ticket["room_id"], member, {"author": member["name"], "text": answer, "source": "api", "attachment_ids": ids,
-        "execution_id": ticket["execution_id"], "submission_id": f"bot-turn-{ticket['execution_id']}"})
+        "execution_id": ticket["execution_id"], "submission_id": f"bot-turn-{ticket['execution_id']}",
+        **{key: value for key, value in options.items() if value}})
     receipt = {"ok": True, "message_id": message["id"], "execution_id": ticket["execution_id"], "duplicate": False}
     connection.execute("""UPDATE bot_turn_tickets SET status='completed',receipt_json=?,updated_at=? WHERE ticket_hash=?""",
-                       (json.dumps({**receipt, "answer_hash": digest, "attachment_ids": ids}), int(time.time()), ticket["ticket_hash"]))
+                       (json.dumps({**receipt, "answer_hash": digest, "attachment_ids": ids, "options": options}), int(time.time()), ticket["ticket_hash"]))
     return tool_result(receipt)
 
 
-def call_tool(connection, bot_id, params, append, home, load, upload):
+def call_tool(connection, bot_id, params, append, home, load, upload, room_tools):
     """Dispatch one allowlisted tool with execution authorization under the writer lock."""
     name, args = params.get("name"), params.get("arguments")
     if not isinstance(name, str) or name not in TOOL_ARGUMENTS or not isinstance(args, dict):
@@ -435,7 +475,8 @@ def call_tool(connection, bot_id, params, append, home, load, upload):
     digest = hashlib.sha256(secret.encode()).hexdigest()
     if name == "codiscuss_submit_answer" and accept_probe(home, bot_id, digest, args):
         return tool_result({"ok": True, "probe": True})
-    if name == "codiscuss_read_attachment":
+    if name in ("codiscuss_read_attachment", "codiscuss_list_rooms", "codiscuss_room_view",
+                "codiscuss_message_view", "codiscuss_message_list", "codiscuss_task_view"):
         connection.execute("BEGIN")
     else:
         begin_write(connection)
@@ -444,14 +485,18 @@ def call_tool(connection, bot_id, params, append, home, load, upload):
     if not ticket or ticket["status"] == "cancelled":
         return tool_error("invalid_ticket")
     link = linked_request(connection, ticket["room_id"], ticket["execution_id"], ticket["request_id"])
-    if ticket["status"] == "completed" and name == "codiscuss_submit_answer" and link and not link["archived"]:
+    if ticket["status"] == "completed" and name == "codiscuss_submit_answer" and link and not link["archived"] and link["bot_id"] == bot_id:
         return submit_answer(connection, ticket, link, args, append)
     late_answer = (name == "codiscuss_submit_answer" and link and not link["archived"]
                    and link["member_status"] == "active" and link["execution_status"] == "failed"
                    and link["request_status"] == "failed")
     if (ticket["status"] != "active" or not (live_request(link) or late_answer)
-            or link["execution_id"] != ticket["execution_id"]):
+            or link["execution_id"] != ticket["execution_id"] or link["bot_id"] != bot_id):
         return tool_error("execution_closed")
+    if name not in ("codiscuss_read_context", "codiscuss_report_progress", "codiscuss_submit_answer",
+                    "codiscuss_upload_attachment", "codiscuss_read_attachment") or (
+                        name == "codiscuss_read_attachment" and "room_id" in args):
+        return room_tools(name, ticket, link, args)
     if name == "codiscuss_upload_attachment":
         return upload(ticket, link, args)
     if name == "codiscuss_read_attachment":
@@ -476,7 +521,7 @@ def rpc_error(identifier, code, message):
     return {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
 
 
-def rpc(connection, bot_id, payload, append, home, load, upload):
+def rpc(connection, bot_id, payload, append, home, load, upload, room_tools):
     """Handle one stateless, JSON-response MCP request or notification."""
     identifier = payload.get("id")
     if identifier is not None and type(identifier) not in (str, int):
@@ -498,7 +543,7 @@ def rpc(connection, bot_id, payload, append, home, load, upload):
     elif method == "tools/list":
         result = tools_list()
     elif method == "tools/call":
-        result = call_tool(connection, bot_id, params, append, home, load, upload)
+        result = call_tool(connection, bot_id, params, append, home, load, upload, room_tools)
     else:
         return rpc_error(identifier, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": identifier, "result": result}

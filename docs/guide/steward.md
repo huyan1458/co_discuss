@@ -55,7 +55,9 @@ MOSS 忙时，新消息通常排队。软件支持实时插话时，私信窗口
 
 ## 使用外部 Bot 窗口
 
-在 MOSS 页的窗口列表点 **＋ → 添加外部 Bot**。以 Grok Bot 为例：
+在 MOSS 页的窗口列表点 **＋ → 添加外部 Bot**。配置后，在 Bot 自己的窗口里就能请它查同站点普通协作房间的聊天记录，或向该房间的主持人发消息。回信显示在专窗的原回执上，Bot 会接着处理。协作房间无需邀请 Bot。传话沿用 MOSS 的开关和互传上限，Bot 无法创建房间、读取其他专窗或使用本机管理权限。
+
+以 Grok Bot 为例：
 
 1. 保持共议电脑在线并接通线上入口。在 Grok 的 **Add MCP Server** 中分别粘贴向导给出的名称、地址、Header Key 和 Header Value。
 2. 复制向导口令，在 Grok 的新对话里创建 Webhook Routine。打开 Grok 桌面端的这条 Routine，复制 Webhook 区域的 **POST to** 地址和密钥。

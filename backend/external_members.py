@@ -569,8 +569,9 @@ def member_room_view(connection, room_id, member):
                                              (room_id,))]
     latest = connection.execute("""SELECT COALESCE(MAX(id),0) FROM messages m WHERE room_id=?
         AND NOT EXISTS (SELECT 1 FROM internal_task_messages t WHERE t.message_id=m.id)""", (room_id,)).fetchone()[0]
-    me = {"member_id": member["id"], "name": member["name"], "label": labels.get(member["name"], member["name"]), "scope": member["scope"],
-          "expires_at": member["expires_at"], "directories": directory_names(json.loads(member["directories"]))}
+    me = ({"member_id": member["id"], "name": member["name"], "label": labels.get(member["name"], member["name"]),
+           "scope": member["scope"], "expires_at": member["expires_at"],
+           "directories": directory_names(json.loads(member["directories"]))} if member is not None else None)
     return {"room": {"id": room["id"], "title": room["title"], "goal": room["goal"], "archived": bool(room["archived"])},
             "me": me, "members": members, "latest_message_id": latest}
 

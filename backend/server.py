@@ -50,7 +50,8 @@ from .remote_launch import (COMMAND_WAIT_MAX, claim_machine_commands, finish_mac
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
                         room_failure_wakes, room_quiet_checkins, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
-from . import bot_mcp, moss_channel_sends
+from . import bot_mcp, bot_room_tools, moss_channel_sends
+from .free_room import execution_detail
 from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
                         relay_execution_roots, relay_provenance, wake_host, MAX_INTERJECTION_LENGTH)
 from .free_room import ROOM_FAILURE_RESET_SQL, ROOM_WAITING_SINCE_SQL, STEWARD_SESSION_TEMPLATE, convert_suggestion, message_suggestions, replace_steward_member, save_suggestions, sync_participants
@@ -1593,7 +1594,7 @@ def room_list_attention(row, archived):
     return {"attention": "running" if row["running"] else "", "quota_resets_at": None}
 
 
-def list_rooms(connection, params=None, *, include_group_windows=False, exclude_steward=False):
+def list_rooms(connection, params=None, *, include_group_windows=False, exclude_steward=False, project_only=False):
     """Return rooms, optionally locating a single persisted creation request."""
     params = params or {}
     identifier = submission_value(params["submission_id"]) if "submission_id" in params else None
@@ -1661,7 +1662,8 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
     rows = [row for row in rows
             if (include_group_windows or directory[row["id"]]["system_kind"] not in
                 (moss_window_messages.GROUP_KIND, "steward_private", bot_mcp.KIND))
-            and (not exclude_steward or directory[row["id"]]["system_kind"] != "steward")]
+            and (not exclude_steward or directory[row["id"]]["system_kind"] != "steward")
+            and (not project_only or directory[row["id"]]["system_kind"] == "")]
     templates = directory_room_templates(connection, [row["id"] for row in rows])
     idle = directory_idle_fields(connection, rows, directory)
     rooms = [{**{key: row[key] for key in row.keys() if key != "failure_reset_at"},
@@ -1682,7 +1684,7 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
 
 
 def mark_owner_read(connection, room_id, token, payload):
-    """Write the owner's shared read cursor and optional failure dismissal at a specific message.
+    """Write the owner's read state and classify the committed change for subscribers.
 
     `end_wait` also ends the room's open waits for the owner, recorded as ended by the user with no reply message (`end_message_id` 0): a host can mark a
     finished hand-over as waiting, and the owner clears it without writing in the room (Fable #16215, #16224).
@@ -1712,14 +1714,18 @@ def mark_owner_read(connection, room_id, token, payload):
     result = {"owner_read_until": position, "failure_dismissed_at": dismissed}
     ended = end_wait and connection.execute("""UPDATE room_waits SET ended_at=MAX(created_at,CAST(strftime('%s','now') AS INTEGER)),
         end_reason='user' WHERE room_id=? AND ended_at=0""", (room_id,)).rowcount > 0
-    if ended or current is None or dict(current) != result:
-        connection.execute("""INSERT INTO room_owner_reads(room_id,owner_read_until,failure_dismissed_at) VALUES(?,?,?)
-            ON CONFLICT(room_id) DO UPDATE SET owner_read_until=excluded.owner_read_until,
-                failure_dismissed_at=excluded.failure_dismissed_at""", (room_id, position, dismissed))
-        connection.execute("""INSERT INTO room_revisions(room_id,revision)
-            SELECT ?, COALESCE(MAX(revision),0)+1 FROM room_revisions WHERE 1
-            ON CONFLICT(room_id) DO UPDATE SET revision=excluded.revision""", (room_id,))
-    return result
+    if not ended and current is not None and dict(current) == result:
+        return result, None
+    connection.execute("""INSERT INTO room_owner_reads(room_id,owner_read_until,failure_dismissed_at) VALUES(?,?,?)
+        ON CONFLICT(room_id) DO UPDATE SET owner_read_until=excluded.owner_read_until,
+            failure_dismissed_at=excluded.failure_dismissed_at""", (room_id, position, dismissed))
+    connection.execute("""INSERT INTO room_revisions(room_id,revision)
+        SELECT ?, COALESCE(MAX(revision),0)+1 FROM room_revisions WHERE 1
+        ON CONFLICT(room_id) DO UPDATE SET revision=excluded.revision""", (room_id,))
+    # Only a plain forward cursor move is safe to apply without refreshing room details.
+    cursor_only = (not (unread or dismiss or end_wait) and current is not None
+                   and position > current["owner_read_until"] and dismissed == current["failure_dismissed_at"])
+    return result, "owner_read" if cursor_only else "room"
 
 
 SHARE_ID = re.compile(r"[A-Za-z0-9_-]{22}")
@@ -3297,6 +3303,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     elif "window" in payload:
         raise ValueError(Text("window 仅用于 steward_group 房间"))
     members = member_values(payload.get("members"))
+    if system_kind != bot_mcp.KIND and any(member["adapter"] == "grok_bot" for member in members):
+        raise ValueError(Text("外部 Bot 只能使用专窗"))
     if system_kind and len(members) != 1:
         raise ValueError(STEWARD_MEMBER_LIMIT)
     preset = payload.get("preset", "")
@@ -5950,7 +5958,28 @@ def append_steward_trigger(connection, room, payload, actor):
     return {"message": get_message(connection, room_id, message_id), "duplicate": False}
 
 
-def post_host_relay(connection, host, target, payload, execution_id):
+def moss_bot_room_visible(connection, room_id):
+    """Limit Bot cross-room reads to the ordinary rooms in the MOSS directory."""
+    return connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind=''", (room_id,)).fetchone() is not None
+
+
+def moss_relay_setting(home):
+    """Use the MOSS room-post switch and relay limit from the runner's persisted settings."""
+    try:
+        settings = json.loads((home / "launch-settings.json").read_text(encoding="utf-8-sig")) if home else {}
+    except FileNotFoundError:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise ValueError(Text("MOSS 设置无效"))
+    steward = settings.get("steward")
+    if isinstance(steward, dict) and steward.get("create_rooms") is False:
+        raise PermissionError(Text("MOSS 的跨房传话已关闭"))
+    preferences = settings.get("create_preferences")
+    limit = preferences.get("relay_rounds", 0) if isinstance(preferences, dict) else 0
+    return limit if type(limit) is int and 0 <= limit <= 100 else 0
+
+
+def post_host_relay(connection, host, target, payload, execution_id, *, bot_window=False):
     """Send a cross-room message and bind its local receipt when it answers this host's request."""
     incoming = payload["relay"]
     room_id = incoming["room_id"]
@@ -5961,10 +5990,24 @@ def post_host_relay(connection, host, target, payload, execution_id):
     source = connection.execute("SELECT system_kind FROM room_directory WHERE room_id=?", (room_id,)).fetchone()
     roots = relay_execution_roots(connection, room_id, host["id"], execution_id)
     chain, origin = relay_provenance(connection, room_id, host["id"], execution_id, roots)
+    if bot_window:
+        if (source["system_kind"] != bot_mcp.KIND or not moss_bot_room_visible(connection, target)
+                or target in chain or guest_mode_active(connection, room_id)):
+            raise PermissionError(Text("外部 Bot 只能向可见的协作房间主持人传话"))
+        incoming.update(chain=[*chain, target], origin="report", limit=moss_relay_setting(connection.service_home))
+        room = require_room(connection, target, enforce_limits=False)
+        if room["archived"] or not moss_results.current_host(connection, target):
+            raise PermissionError(Text("目标房间已存档或没有在场的主持人"))
+        return send_moss_delegation(connection, host, room, payload, execution_id)
     room = require_room(connection, target)
     if source["system_kind"] == bot_mcp.KIND:
         raise PermissionError(Text("外部 Bot 不能向其他窗口派活"))
     if room["system_kind"] == bot_mcp.KIND:
+        delegation = moss_results.delegation_for_reply(connection, target, room_id, incoming.get("reply_to"))
+        recipient = moss_results.bot_relay_recipient(connection, delegation["message_id"], target) if delegation else None
+        if (source["system_kind"] == "" and recipient and recipient["id"] is not None
+                and not incoming.get("speak") and not payload.get("interrupt")):
+            return post_moss_report(connection, host, payload, execution_id, delegation)
         execution = connection.execute("""SELECT e.lease_until FROM member_executions e
             WHERE e.room_id=? AND e.member_id=? AND e.id=? AND e.status IN ('dispatched','started')
             AND EXISTS (SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND r.status='delivering')""",
@@ -7075,7 +7118,7 @@ def latest_messages(connection, room_id, params, where, values, size, bounded=Fa
     return result
 
 
-def query_messages(connection, room_id, params, token="", *, search_database=None):
+def query_messages(connection, room_id, params, token="", *, search_database=None, bot_cutoff=None):
     """Read one bounded page; incremental cursors advance only through returned rows."""
     room = connection.execute("""SELECT EXISTS(
         SELECT 1 FROM discussion_sessions WHERE room_id=rooms.id AND status='active'
@@ -7083,14 +7126,14 @@ def query_messages(connection, room_id, params, token="", *, search_database=Non
     if room is None:
         raise LookupError(Text('房间不存在'))
     # Expiring a discussion can invalidate the execution or request used to read its context.
-    if room["active_session"] and enforce_session_limits(connection, room_id):
+    if bot_cutoff is None and room["active_session"] and enforce_session_limits(connection, room_id):
         connection.commit()
     use_search = search_database is not None and has_search_options(params)
     if use_search and not connection.in_transaction:
         connection.execute("BEGIN")
     page = max(1, int(params.get("page", 1)))
     size = min(MAX_PAGE_SIZE, max(1, int(params.get("limit", PAGE_SIZE))))
-    cutoff = session_message_access(connection, room_id, params, token)
+    cutoff = bot_cutoff if bot_cutoff is not None else session_message_access(connection, room_id, params, token)
     anchors = None
     if use_search:
         scope = search_scope(connection, room_id, token, cutoff)
@@ -7239,7 +7282,7 @@ def read_message_part(message, params):
     return slice_message_text(message, offset, limit)
 
 
-def get_message(connection, room_id, message_id, params=None, token=""):
+def get_message(connection, room_id, message_id, params=None, token="", *, bot_cutoff=None):
     """Read an exact message, constrained to the specified room.
 
     A message the caller cannot read says why only where the caller may know it (spec #3187 sections 5 and 6): past
@@ -7247,7 +7290,7 @@ def get_message(connection, room_id, message_id, params=None, token=""):
     anchor of one of its own requests (`internal_task_anchor`, pointing at where the task's text is). Anything else
     stays the generic `not_available`, so no error can be used to probe hidden messages."""
     params = params or {}
-    cutoff = session_message_access(connection, room_id, params, token)
+    cutoff = bot_cutoff if bot_cutoff is not None else session_message_access(connection, room_id, params, token)
     # The caller's own task anchor is named first: it lies past an initial boundary by construction.
     anchor = own_task_anchor(connection, room_id, message_id, params)
     if anchor:
@@ -7712,22 +7755,27 @@ class DiscussionServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def notify_update(self, room_id=None):
-        """Wake subscribers after a committed business write to one room, or to the site when no room is given."""
+    def notify_update(self, room_id=None, *, owner_read_only=False):
+        """Wake subscribers after a commit, marking plain owner-cursor changes when known."""
         with self.updates:
             self.update_version += 1
-            self.update_log.append((self.update_version, room_id))
+            self.update_log.append((self.update_version, room_id, owner_read_only))
             self.updates.notify_all()
 
     def changes_since(self, version):
-        """Describe changes after a version, or invalidate everything if the log no longer reaches it."""
-        entries = [room for number, room in self.update_log if number > version]
-        if len(entries) < self.update_version - version or None in entries:
+        """Describe changes, preserving full invalidation if the history is missing or mixed."""
+        entries = [(room, cursor_only) for number, room, cursor_only in self.update_log if number > version]
+        scopes = {room for room, _ in entries}
+        if len(entries) < self.update_version - version or None in scopes:
             return {}
-        change = {"directory": True} if DIRECTORY_UPDATE in entries else {}
-        rooms = sorted(set(entries) - {DIRECTORY_UPDATE})
+        change = {"directory": True} if DIRECTORY_UPDATE in scopes else {}
+        rooms = scopes - {DIRECTORY_UPDATE}
         if rooms:
-            change["rooms"] = rooms
+            # Keep rooms for older clients and the relay. No cursor or credentials travel on the event stream.
+            change["rooms"] = sorted(rooms)
+            cursor_rooms = rooms - {room for room, cursor_only in entries if not cursor_only}
+            if cursor_rooms and DIRECTORY_UPDATE not in scopes:
+                change["owner_read_rooms"] = sorted(cursor_rooms)
         return change
 
     def changed_rooms(self, version):
@@ -7794,7 +7842,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             elif parts in (["api", "rooms"], ["api", "rooms", "import"]):
                 if isinstance(body, dict) and body.get("id"):
                     self.server.hub.notify_update(body["id"])
-            elif parts[:2] == ["api", "rooms"] and len(parts) > 3:
+            elif parts[:2] == ["api", "rooms"] and len(parts) > 3 and parts[3:] != ["owner-read"]:
                 self.server.hub.notify_update(parts[2])
         # Every room write, accepted or rejected, goes to the room's event log once the request's connection is closed.
         created = parts == ["api", "rooms"] and status == 201 and isinstance(body, dict) and body.get("id")
@@ -7814,9 +7862,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if content_type == "application/json":
                 body = json.dumps(body, ensure_ascii=False)
             data = body.encode("utf-8") if isinstance(body, str) else body
-        room_read = (parts[:2] == ["api", "rooms"] and len(parts) in (2, 3)
-                     or is_external_path(parts) and parts[4:] in (["view"], ["guest", "room"]))
-        if self.command == "GET" and status == 200 and room_read:
+        # Older pages are validated only after authorization, projection and attachment decoration.
+        if self.command == "GET" and status == 200 and (
+                parts[:2] == ["api", "rooms"] and (len(parts) in (2, 3) or (
+                    parts[3:] == ["messages"] and int(self.request_params.get("before", 0)) > 0))
+                or is_external_path(parts) and parts[4:] in (["view"], ["guest", "room"])):
             self.etag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
             if remember_etag:
                 remember_etag(self.etag)
@@ -9625,6 +9675,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(bot_mcp.rpc_error(None, -32700, "Invalid JSON request"), 400)
         updates = set()
         with closing(connect_db(self.server.database)) as connection, connection:
+            connection.service_home = home
             def append(room_id, member, payload):
                 result = append_message(connection, room_id, payload, member)
                 drain_room_queue(connection, room_id)
@@ -9637,7 +9688,17 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             def upload(ticket, link, args):
                 return store_bot_upload(connection, self.server.database, ticket, link, args)
 
-            response = bot_mcp.rpc(connection, bot_id, body, append, home, load, upload)
+            def room_tools(name, ticket, link, args):
+                def rooms(db):
+                    return [{key: row[key] for key in ("id", "title", "archived")}
+                            for row in list_rooms(db, project_only=True)["rooms"]]
+
+                hooks = {"list": query_messages, "message": get_message, "execution": execution_detail,
+                         "rooms": rooms, "visible": moss_bot_room_visible, "send": post_host_relay,
+                         "relay_key": relay_submission_key, "load": load}
+                return bot_room_tools.dispatch(connection, name, ticket, link, args, hooks)
+
+            response = bot_mcp.rpc(connection, bot_id, body, append, home, load, upload, room_tools)
             updates.update(connection.moss_updates)
         bot_mcp.observe_callback(home, bot_id, body, response)
         for room_id in updates:
@@ -9873,8 +9934,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return self.respond({"message_id": connection.execute(
                     "SELECT COALESCE(MAX(latest_id),0) FROM room_message_stats WHERE room_id=?", (room_id,)
                 ).fetchone()[0]})
-            result = mark_owner_read(connection, room_id, token, self.read_payload())
+            result, change = mark_owner_read(connection, room_id, token, self.read_payload())
             connection.commit()
+            if change:
+                self.server.hub.notify_update(room_id, owner_read_only=change == "owner_read")
             return self.respond(result)
         if parts[3:] == ["room-links"] and method == "GET":
             require_owner_or_host(connection, room_id, token)
@@ -11356,7 +11419,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                     result = execution_action(connection, room_id, execution_id, token,
                                               {**payload, "by_host": self.acting_host(connection, room_id)})
         elif parts[3:] == ["members"] and method == "POST":
-            result = add_member(connection, room_id, token, self.read_payload(), utc_now(),
+            payload = self.read_payload()
+            if "bot_id" in payload or payload.get("adapter") == "grok_bot":
+                raise ValueError(Text("外部 Bot 只能使用专窗"))
+            result = add_member(connection, room_id, token, payload, utc_now(),
                                 acting_token=self.headers.get(ACTING_MEMBER_HEADER, ""))
         elif parts[3:] == ["members", "presence"] and method == "POST":
             result = batch_member_presence(connection, room_id, token, {**self.read_payload(), "by_host": self.acting_host(connection, room_id)})

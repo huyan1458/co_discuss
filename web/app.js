@@ -853,8 +853,12 @@ state.remote_site = "";
 // The last room view and loaded transcript: reopening shows them at once while the site is read again,
 // and only messages after the cached ones are fetched. A later retract or rewind reaches them through the room's withdrawal list.
 const ROOM_CACHE_LIMIT = 12;
+const EARLIER_PAGE_CACHE_LIMIT = 8;
+const EARLIER_PAGE_CACHE_BYTES = 2 * 1024 * 1024;
 const RECENT_REQUEST_LIMIT = 100; // backend/free_room.py: RECENT_REQUESTS
 const room_views = new Map();
+// Clock-only reads share a displayed snapshot without changing the HTTP cache entry behind its ETag.
+const room_clock_reads = new WeakMap();
 // Member settings read for a new room before it opens, used once by its first load_room_models.
 const preloaded_room_models = new Map();
 const recent_room_models = new Map();
@@ -868,6 +872,8 @@ const message_histories = new Map();
 let earlier_read = null;
 let earlier_prefetch = null;
 let earlier_prefetch_timer = 0;
+let earlier_read_generation = 0;
+const earlier_pages = new Map();
 let view_publish_pending = false;
 // A room ID or configuration cached for one directory source must not survive switching to another.
 let directory_source_generation = 0;
@@ -1204,7 +1210,7 @@ function take_prefetch(path) {
 }
 
 /** Request JSON from the local or remotely hosted discussion service. */
-async function request_json(path, payload, access_token, trace, recording = null, { source_token, signal } = {}) {
+async function request_json(path, payload, access_token, trace, recording = null, { source_token, signal, earlier_page } = {}) {
   // Only backend-owned fields with explicit templates are localized; original objects and user content stay intact.
   function localize(value) {
     if (Array.isArray(value)) return value.map(localize);
@@ -1231,6 +1237,7 @@ async function request_json(path, payload, access_token, trace, recording = null
   // The room list and a room are read conditionally: unchanged, the copy already held is reused, the same object.
   const conditional = payload === undefined && ROOM_READ_PATH.test(path);
   const cached = conditional && !recording ? room_reads.get(path) : undefined;
+  const etag = earlier_page?.entry?.etag || cached?.etag;
   // The cache keeps the localized copy, so a 304 shows the page language and still reuses the same object.
   const remember = (status, body, etag) => {
     if (status === 304 && cached) return cached.body;
@@ -1240,16 +1247,17 @@ async function request_json(path, payload, access_token, trace, recording = null
   };
   if (computer_rooms_only() && ROOM_RELAY_PATH.test(path)) {
     if (!state.remote_rooms) throw Object.assign(new Error(COMPUTER_UNREACHABLE), { preflight: true });
-    const early = payload === undefined && !recording && !access_token && take_prefetch(path);
-    const answer = await (early || relay_room_request(path, payload, cached?.etag, trace, access_token));
+    const early = payload === undefined && !recording && !earlier_page && !access_token && take_prefetch(path);
+    const answer = await (early || relay_room_request(path, payload, etag, trace, access_token));
     if (early && trace && answer.timing) {
       Object.assign(trace, answer.timing);
       trace.log("started", 0);
     }
+    if (earlier_page) return finish_earlier_page(earlier_page, answer.status, answer.body, answer.etag, localize);
     if (answer.status >= 200 && answer.status < 300) record(answer.body);
     return remember(answer.status, answer.body, answer.etag);
   }
-  const early = payload === undefined && !recording && take_prefetch(path);
+  const early = payload === undefined && !recording && !earlier_page && take_prefetch(path);
   // An early read is this function's own answer, already localized.
   if (early) return early;
   trace?.log("started");
@@ -1261,7 +1269,7 @@ async function request_json(path, payload, access_token, trace, recording = null
   const token = access_token === false || local_file_read ? null : access_token || (target_room ? localStorage.getItem(`discuss-access:${target_room}`) : null);
   options.headers = token ? { "X-Discussion-Token": token } : {};
   if (source_token) options.headers["X-Source-Discussion-Token"] = source_token;
-  if (cached) options.headers["If-None-Match"] = cached.etag;
+  if (etag) options.headers["If-None-Match"] = etag;
   // The online website has no accounts: a paired device signs its requests with its own non-exportable key.
   if ((state.admin.devices || paired_record()) && /^\/api\/(machines|admin\/profile|admin$)/.test(path)) {
     const credential = await device_credential(payload === undefined ? "GET" : "POST", path.split("?")[0]);
@@ -1278,12 +1286,14 @@ async function request_json(path, payload, access_token, trace, recording = null
   }
   const response = await fetch(path, options);
   if (trace) trace.bytes = response.headers.has("Content-Length") ? Number(response.headers.get("Content-Length")) : null;
+  if (earlier_page && response.status === 304) return finish_earlier_page(earlier_page, 304, null, response.headers.get("ETag"), localize);
   if (response.status === 304 && cached) return cached.body;
   const result = await response.json();
   // The hosted account's session ended (signed out elsewhere, expired, password reset): back to the sign-in (#5688).
   if (response.status === 401 && result?.code === "entry_login") { keep_draft_for_login(); window.location.assign("/_entry/login"); throw Object.assign(new Error(t('请先登录')), { status: 401 }); }
   if (!response.ok) throw Object.assign(new Error(server_text(result.error_text, result.error) || t('请求失败，请重试')), { preflight: response.status >= 400 && response.status < 500, status: response.status, code: result.code,
     ...(result.code === "object_reserved" ? { attachment_id: result.attachment_id } : {}) });
+  if (earlier_page) return finish_earlier_page(earlier_page, response.status, result, response.headers.get("ETag"), localize);
   record(result);
   return conditional ? remember(response.status, result, response.headers.get("ETag")) : localize(result);
 }
@@ -2530,12 +2540,66 @@ async function read_message_history(room_id, query, wanted, start_trace) {
 
 /** Drop any in-flight or prefetched older-page read when switching rooms, filters or sites. */
 function reset_earlier_reads() {
+  earlier_read_generation++;
   earlier_read = null;
   earlier_prefetch = null;
   if (earlier_prefetch_timer && typeof clearTimeout === "function") {
     clearTimeout(earlier_prefetch_timer);
     earlier_prefetch_timer = 0;
   }
+}
+
+/** Keep conditional pages in this tab, scoped to the site's current reader and the exact request path. */
+function earlier_page_scope(room_id) {
+  if (SHARE) return "";
+  const relay = computer_rooms_only();
+  const reader = relay ? localStorage.getItem(PAIRED_KEY) : can_open_local() ? "" : localStorage.getItem(`discuss-access:${room_id}`);
+  return JSON.stringify([file_cache_scope(), room_site(), directory_source_generation, relay, reader, relay && state.device.id,
+    state.admin.logged_in, state.admin.profile?.username,
+    state.query, state.query_options, state.mention_only, state.host_only, state.authors, state.card_kinds]);
+}
+
+/** Save only bounded, tagged page representations. Null or oversized responses leave the slot empty. */
+function remember_earlier_page(key, entry) {
+  earlier_pages.delete(key);
+  if (!entry || entry.bytes > EARLIER_PAGE_CACHE_BYTES) return;
+  earlier_pages.set(key, entry);
+  let bytes = [...earlier_pages.values()].reduce((total, page) => total + page.bytes, 0);
+  while (earlier_pages.size > EARLIER_PAGE_CACHE_LIMIT || bytes > EARLIER_PAGE_CACHE_BYTES) {
+    const oldest = earlier_pages.keys().next().value;
+    bytes -= earlier_pages.get(oldest).bytes;
+    earlier_pages.delete(oldest);
+  }
+}
+
+/** Only an authorized 304 for this still-active read can revive cached bytes. */
+function finish_earlier_page(read, status, body, etag, localize) {
+  if (!read.current()) return null;
+  if (status === 304) {
+    if (!read.entry || read.entry.etag !== etag) throw new Error(t('请求失败，请重试'));
+    remember_earlier_page(read.key, read.entry);
+    return localize(JSON.parse(new TextDecoder().decode(read.entry.data)));
+  }
+  let entry;
+  if (status === 200 && etag && Array.isArray(body?.messages)) {
+    const data = new TextEncoder().encode(JSON.stringify(body));
+    entry = { etag, data, bytes: data.byteLength };
+  }
+  remember_earlier_page(read.key, entry);
+  return localize(body);
+}
+
+/** Request through the existing local/relay authorization path; never fall back to a saved body on error. */
+function request_earlier_page(room_id, before, limit, scope) {
+  const generation = earlier_read_generation, path = latest_batch_path(room_id, before, limit);
+  if (SHARE) return request_json(path);
+  const key = JSON.stringify([scope, path]), entry = earlier_pages.get(key);
+  const current = () => generation === earlier_read_generation && state.room?.id === room_id && !state.query
+    && scope === earlier_page_scope(room_id);
+  return request_json(path, undefined, undefined, undefined, null, { earlier_page: { key, entry, current } }).catch(error => {
+    if (current() && earlier_pages.get(key) === entry) earlier_pages.delete(key);
+    throw error;
+  });
 }
 
 /** Merge a fetched older batch into the active unfiltered transcript cache and view. */
@@ -2568,7 +2632,7 @@ function schedule_earlier_prefetch(room_id = state.room?.id) {
   const base = message_history_for(key);
   if (state.message_history?.key !== key || !base?.has_earlier || !base.messages.length) return;
   const before = base.messages[0].id;
-  if (earlier_prefetch?.key === key && earlier_prefetch.before === before) return;
+  if (earlier_prefetch?.key === key && earlier_prefetch.before === before && earlier_prefetch.scope === earlier_page_scope(room_id)) return;
   earlier_prefetch_timer = setTimeout(() => {
     earlier_prefetch_timer = 0;
     prefetch_earlier_messages(room_id);
@@ -2578,14 +2642,14 @@ function schedule_earlier_prefetch(room_id = state.room?.id) {
 /** Fetch the next older page ahead of scroll-up; quiet failures clear the slot so explicit reads still report errors. */
 function prefetch_earlier_messages(room_id = state.room?.id) {
   if (!room_id || SHARE || state.query || !messages_shown() || state.room?.id !== room_id) return null;
-  const key = message_history_key(room_id);
-  if (earlier_read?.key === key) return null;
+  const key = message_history_key(room_id), scope = earlier_page_scope(room_id);
+  if (earlier_read?.key === key && earlier_read.scope === scope) return null;
   const base = message_history_for(key);
   if (state.message_history?.key !== key || !base?.has_earlier || !base.messages.length) return null;
   const before = base.messages[0].id;
-  if (earlier_prefetch?.key === key && earlier_prefetch.before === before) return earlier_prefetch.raw;
-  const raw = request_json(latest_batch_path(room_id, before, MESSAGE_EARLIER_BATCH));
-  const job = { key, before, batch: null, raw };
+  if (earlier_prefetch?.key === key && earlier_prefetch.before === before && earlier_prefetch.scope === scope) return earlier_prefetch.raw;
+  const raw = request_earlier_page(room_id, before, MESSAGE_EARLIER_BATCH, scope);
+  const job = { key, before, scope, batch: null, raw };
   earlier_prefetch = job;
   raw.then(batch => {
     if (earlier_prefetch === job) job.batch = batch;
@@ -2599,12 +2663,12 @@ function prefetch_earlier_messages(room_id = state.room?.id) {
 function load_earlier_messages(options = {}) {
   const room_id = state.room?.id;
   if (!room_id || state.query) return Promise.resolve(false);
-  const key = message_history_key(room_id);
-  if (earlier_read?.key === key) return earlier_read.promise;
+  const key = message_history_key(room_id), scope = earlier_page_scope(room_id);
+  if (earlier_read?.key === key && earlier_read.scope === scope) return earlier_read.promise;
   const base = message_history_for(key);
   if (state.message_history?.key !== key || !base?.has_earlier) return Promise.resolve(false);
   const before = base.messages[0].id;
-  const prefetched = earlier_prefetch?.key === key && earlier_prefetch.before === before ? earlier_prefetch : null;
+  const prefetched = earlier_prefetch?.key === key && earlier_prefetch.before === before && earlier_prefetch.scope === scope ? earlier_prefetch : null;
   if (prefetched?.batch) {
     earlier_prefetch = null;
     const applied = apply_earlier_batch(room_id, key, prefetched.batch);
@@ -2613,16 +2677,16 @@ function load_earlier_messages(options = {}) {
     return Promise.resolve(applied);
   }
   const batch_size = options?.bulk ? MESSAGE_HISTORY_BATCH : MESSAGE_EARLIER_BATCH;
-  const request = prefetched ? (earlier_prefetch = null, prefetched.raw) : request_json(latest_batch_path(room_id, before, batch_size));
-  const job = { key };
+  const request = prefetched ? (earlier_prefetch = null, prefetched.raw) : request_earlier_page(room_id, before, batch_size, scope);
+  const job = { key, scope };
   earlier_read = job;
   job.promise = request.then(batch => {
-    if (earlier_read !== job || state.room?.id !== room_id || state.query) return false;
+    if (!batch || earlier_read !== job || state.room?.id !== room_id || state.query || scope !== earlier_page_scope(room_id)) return false;
     const applied = apply_earlier_batch(room_id, key, batch);
     if (applied) schedule_earlier_prefetch(room_id);
     return applied;
   }, error => {
-    if (earlier_read !== job || state.room?.id !== room_id || state.query) return false;
+    if (earlier_read !== job || state.room?.id !== room_id || state.query || scope !== earlier_page_scope(room_id)) return false;
     throw error;
   }).finally(() => {
     if (earlier_read === job) { earlier_read = null; publish_view(); }
@@ -2724,15 +2788,27 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     if (!current()) { finish_traces(state.room?.id === room_id ? "discarded:superseded" : "discarded:room-changed"); return; }
     // A 304 hands back the very object already shown; with no overlay to settle there is nothing to rebuild or publish.
     const room_unchanged = details.status === "fulfilled" && room_read_unchanged(details.value, versions, confirmed_members, receipts);
+    let clock_only = false, room_changed = !room_unchanged;
     if (details.status === "fulfilled" && !room_unchanged) {
-      apply_room_read(details.value, versions, confirmed_members, receipts);
-      load_room_models();
+      const room = details.value, previous = room_views.get(room_id);
+      clock_only = previous === state.room && previous?.busy_seconds !== room.busy_seconds
+        && can_reuse_room_read(room, versions, confirmed_members, receipts)
+        && typeof room.busy_seconds === "number" && typeof previous?.busy_seconds === "number"
+        && same_room_except_clock(room, previous);
+      if (clock_only) {
+        room_changed = apply_room_clock_read(room, previous);
+      } else {
+        apply_room_read(room, versions, confirmed_members, receipts);
+        load_room_models();
+      }
     } else if (details.status === "rejected" && !state.room?.experts) throw details.reason;
-    if (transcript.value) render_messages(message_history_for(history_key) || transcript.value);
+    const history = transcript.value && (message_history_for(history_key) || transcript.value);
+    const rebuild = history && (!clock_only || !history_already_shown(history));
+    if (rebuild) render_messages(history);
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    if (!room_unchanged || transcript.value) publish_view();
-    if (transcript.value) schedule_earlier_prefetch(room_id);
+    if (room_changed || rebuild) publish_view();
+    if (history) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
     finish_traces("discarded:read-failed");
@@ -2753,9 +2829,47 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
 
 /** Whether a room read is the object already on screen, unchanged by local overlays and with no pending confirmations. */
 function room_read_unchanged(room, versions, confirmed_members, receipts) {
-  if (confirmed_members.length || receipts.length || room_views.get(room.id) !== room) return false;
+  const shown = room_views.get(room.id);
+  return shown === state.room && (shown === room || room_clock_reads.get(shown) === room)
+    && can_reuse_room_read(room, versions, confirmed_members, receipts);
+}
+
+/** Once projected, keep the room identity until its minute label changes. */
+function apply_room_clock_read(room, previous) {
+  const same_minute = Math.ceil(room.busy_seconds / 60) === Math.ceil(previous.busy_seconds / 60);
+  const shown = same_minute && room_clock_reads.has(previous) ? previous : { ...previous };
+  shown.busy_seconds = room.busy_seconds;
+  room_clock_reads.set(shown, room);
+  cache_room_entry(room_views, room.id, shown);
+  state.room = shown;
+  return shown !== previous;
+}
+
+/** Only reuse a read when the ordinary reconciliation would not have a local overlay to settle. */
+function can_reuse_room_read(room, versions, confirmed_members, receipts) {
+  if (confirmed_members.length || receipts.length) return false;
   for (const copy of member_copies.values()) if (copy.room_id === room.id && copy.done) return false;
-  return merge_room_folder(room, versions.folder, versions.archive, versions.directory) === state.room;
+  return merge_room_folder(room, versions.folder, versions.archive, versions.directory) === room;
+}
+
+/** A ticking clock is not a substitute for comparing the entire non-clock snapshot. */
+function same_room_except_clock(room, previous) {
+  // render_host_brief adds derived HTML to the shown object, not to the server snapshot.
+  const { rendered_brief, ...previous_read } = previous;
+  return Object.keys(room).length === Object.keys(previous_read).length && Object.keys(room).every(key =>
+    key === "busy_seconds" || Object.hasOwn(previous_read, key) &&
+      (room[key] === previous_read[key] || JSON.stringify(room[key]) === JSON.stringify(previous_read[key])));
+}
+
+/** A forward transcript read with no new rows or changed cards keeps the current rendered history. */
+function history_already_shown(history) {
+  const shown = state.message_history;
+  return shown?.key === history.key && !state.messages_loading && !state.messages_failure
+    && !state.sending_preview && !state.question_previews.length
+    && shown.has_earlier === history.has_earlier && state.messages.length === history.messages.length
+    && shown.messages.length === history.messages.length
+    && shown.messages.every((message, index) => message === history.messages[index])
+    && (shown.cards === history.cards || JSON.stringify(shown.cards) === JSON.stringify(history.cards));
 }
 
 /** Apply room details, retaining optimistic member changes until the site confirms them. */
@@ -2766,7 +2880,7 @@ function apply_room_read(room, versions, confirmed_members, receipts) {
     item.debug?.(still_present ? "overlay-retained" : "snapshot-confirmed");
     if (!still_present) member_changes.delete(item);
   }
-  state.room = merge_room_folder(room, versions.folder, versions.archive, versions.directory);
+  state.room = with_directory_owner_cursor(merge_room_folder(room, versions.folder, versions.archive, versions.directory));
   for (const [key, copy] of member_copies) {
     if (copy.room_id === room.id && copy.done && room.members?.some(member => member.id === copy.member.id)) {
       const models = state.launch.room_models;
@@ -2779,6 +2893,12 @@ function apply_room_read(room, versions, confirmed_members, receipts) {
   }
   for (const item of receipts) recipient_previews.delete(item.message.id);
   render_room();
+}
+
+/** Keep the open room on the accepted directory's cursor, even when a concurrent room read finishes later. */
+function with_directory_owner_cursor(room) {
+  const cursor = state.rooms.find(item => item.id === room.id)?.owner_read_until;
+  return Number.isSafeInteger(cursor) && cursor !== room.owner_read_until ? { ...room, owner_read_until: cursor } : room;
 }
 
 /** Read only the open room. A directory revision must be known before a content read to certify that revision. */
@@ -2835,6 +2955,7 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     if (!state.directory_pending.size && directory_version === state.directory_version) {
       const previous = state.rooms;
       state.rooms = with_destroying(directory.rooms.map((room) => ({ ...merge_room_folder(room, folder_version, archive_version, directory_version), _read_seq: rooms_read_seq })));
+      if (state.room) state.room = with_directory_owner_cursor(state.room);
       confirm_share_directory(directory.rooms, links_at_read);
       if (directory.destructions) announce_auto_destroyed(previous, state.rooms, directory.destructions);
       set_folder_directory(directory);
@@ -9442,6 +9563,7 @@ async function show_computer_rooms(remote) {
   preloaded_room_models.clear();
   state.launch.room_models = null;
   message_histories.clear();
+  earlier_pages.clear();
   reset_earlier_reads();
   directory_source_generation++;
   state.remote_online = null;
@@ -12857,9 +12979,14 @@ function start_live_updates({ refresh = true } = {}) {
       const rooms = change?.rooms;
       const named = Array.isArray(rooms) && rooms.length > 0;
       const current = named ? rooms.includes(state.room?.id) : !change?.directory;
+      const read_rooms = change?.owner_read_rooms;
+      // Only an explicit server classification can skip the transcript read. The directory still
+      // reads the committed cursor, including on other devices; old relay frames carry only rooms.
+      const cursor_only = named && current && !change.directory && Array.isArray(read_rooms)
+        && read_rooms.includes(state.room.id) && read_rooms.every(id => rooms.includes(id));
       room_timing_mark("push", { current, running: live_updates.running, queued: live_updates.timer !== null });
       // A named room's details can change without advancing its directory revision.
-      queue_live_refresh(current);
+      queue_live_refresh(current && !cursor_only);
     });
     source.addEventListener("error", () => {
       if (live_updates.source !== source) return;
@@ -13006,7 +13133,10 @@ async function initialize() {
     if (document.hidden) stop_live_updates();
     else { begin_resuming(); start_live_updates(); load_admin_state(); share_job_refresh(); }
   });
-  window.addEventListener("storage", event => { if (event.key === PAIRED_KEY || event.key === null) clear_relay_memory(); });
+  window.addEventListener("storage", event => {
+    if (event.key === PAIRED_KEY || event.key === null) { clear_relay_memory(); earlier_pages.clear(); }
+    if (event.key === PAIRED_KEY || event.key === null || event.key === `discuss-access:${state.room?.id}`) reset_earlier_reads();
+  });
   window.addEventListener("pagehide", stop_live_updates);
   // The network coming back (a phone leaving a lift, a laptop waking) reconnects at once.
   window.addEventListener("online", () => { if (!state.connected) reconnect_live_updates({ automatic: true }); });

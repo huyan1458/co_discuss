@@ -817,6 +817,18 @@ class DiscussionTests(unittest.TestCase):
                 self.assertEqual(stream.readline(), b"event: change\n")
                 self.assertEqual(stream.readline(), f'data: {{"rooms": ["{self.room["id"]}"]}}\n'.encode())
                 self.assertEqual(stream.readline(), b"\n")
+            room_id = self.room["id"]
+            mark = {"message_id": saved["message"]["id"]}
+            self.assertEqual(self.request(f"/api/rooms/{room_id}/owner-read", mark)[0], 200)
+            for stream in (first, second):
+                self.assertEqual(stream.readline(), b"event: change\n")
+                event = json.loads(stream.readline().removeprefix(b"data: "))
+                self.assertEqual(event, {"rooms": [room_id], "owner_read_rooms": [room_id]})
+                self.assertEqual(stream.readline(), b"\n")
+                self.assertEqual(self.request(f"/api/rooms/{room_id}")[1]["owner_read_until"], mark["message_id"])
+            version = self.server.update_version
+            self.assertEqual(self.request(f"/api/rooms/{room_id}/owner-read", mark)[0], 200)
+            self.assertEqual(self.server.update_version, version)
             status, created = self.request("/api/rooms", {"title": "另一议题"})
             self.assertEqual(status, 201)
             for stream in (first, second):
@@ -840,6 +852,47 @@ class DiscussionTests(unittest.TestCase):
         with urlopen(self.base + "/api/updates", timeout=3) as reconnected:
             self.assertEqual(reconnected.readline(), b"retry: 3000\n")
             self.assertEqual(reconnected.readline(), b"event: ready\n")
+
+    def test_owner_read_updates_keep_full_invalidation_for_other_side_effects(self):
+        if self.external:
+            self.skipTest("This exercises Python push batching")
+        self.configure_host(start=False)
+        room_id = self.room["id"]
+        base = f"/api/rooms/{room_id}"
+        path = base + "/owner-read"
+        message = self.post("Waiting source", "owner-read-wait")[1]["message"]["id"]
+        member = next(row["id"] for row in self.room["members"] if row["name"] == "Codex")
+        with closing(connect_db(self.database)) as connection, connection:
+            connection.execute("INSERT INTO room_waits(room_id,message_id,member_id,created_at) VALUES (?,?,?,?)",
+                               (room_id, message, member, int(time.time())))
+        full = {"rooms": [room_id]}
+        version = self.server.update_version
+        self.assertEqual(self.request(path, {"message_id": message}, token=self.member_tokens["Codex"])[0], 403)
+        self.assertEqual(self.server.update_version, version)
+        self.assertEqual(self.request(path, {"message_id": message})[0], 200)
+        self.assertEqual(self.server.changes_since(version), {**full, "owner_read_rooms": [room_id]})
+        self.assertEqual(len(self.request(base)[1]["free"]["waits"]), 1)
+
+        waiting_version = self.server.update_version
+        self.assertEqual(self.request(path, {"message_id": message, "end_wait": True})[0], 200)
+        self.assertEqual(self.request(base)[1]["free"]["waits"], [])
+        self.assertEqual(self.server.changes_since(waiting_version), full)
+        self.assertEqual(self.server.changes_since(version), full, "the wait change dominates the prior cursor change")
+
+        version = self.server.update_version
+        self.assertEqual(self.request(path, {"message_id": message, "dismiss_failure": True})[0], 200)
+        self.assertEqual(self.request(base)[1]["failure_dismissed_at"], message)
+        self.assertEqual(self.server.changes_since(version), full)
+        version = self.server.update_version
+        self.assertEqual(self.request(path, {"message_id": message, "unread": True})[0], 200)
+        self.assertEqual(self.request(base)[1]["owner_read_until"], 0)
+        self.assertEqual(self.server.changes_since(version), full)
+
+        version = self.server.update_version
+        self.assertEqual(self.request(path, {"message_id": message})[0], 200)
+        self.assertEqual(self.post("New message", "owner-read-mixed")[0], 201)
+        self.assertEqual(self.server.changes_since(version), full, "a later message dominates a cursor change")
+        self.assertEqual(self.server.changed_rooms(version), [room_id])
 
     def test_locked_session_update_blocks_a_concurrent_resume(self):
         """A queued resume cannot pass a locked update or reuse the pre-update control revision."""
@@ -6795,6 +6848,100 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(self.request(f"/r/{other['id']}/messages/{message_id}")[0], 404)
         self.room = other
         self.assertEqual(self.post("错误引用", "room-two-001", message_id)[0], 400)
+
+    def test_older_history_etag_tracks_visible_thumbnail_and_withdrawal(self):
+        if self.external:
+            self.skipTest("Conditional history pages are served by the Python site")
+        base = f"/api/rooms/{self.room['id']}"
+        upload = urlencode({"actor": "用户", "file_name": "shot.png", "submission_id": "history-original"})
+        png = png_header(1000, 2000) + bytes(300 * 1024)
+        status, _, raw = self.attachment_request(f"{base}/attachments?{upload}", png)
+        self.assertEqual(status, 201, raw)
+        attachment = json.loads(raw)["attachment"]["id"]
+        status, result = self.request(base + "/messages", {"author": "用户", "text": "[图片 #1]",
+            "attachment_ids": [attachment], "submission_id": "history-with-image"})
+        self.assertEqual(status, 201, result)
+        original = result["message"]["id"]
+        cursor = self.post("Newer page", "history-cursor")[1]["message"]["id"]
+        path = f"{base}/messages?before={cursor}&limit=1&withdrawn=include&cards=1"
+        status, headers, raw = self.read_room_with_etag(path)
+        self.assertEqual(status, 200, raw)
+        tag = headers["ETag"]
+        self.assertEqual(tag, '"' + hashlib.sha256(raw).hexdigest()[:32] + '"')
+        self.assertNotIn("thumbnail_url", json.loads(raw)["messages"][0]["attachments"][0])
+        self.assertEqual(self.post("Outside the old page", "history-unrelated")[0], 201)
+        status, headers, body = self.read_room_with_etag(path, tag)
+        self.assertEqual((status, headers["ETag"], body), (304, tag, b""))
+        self.assertNotIn("Content-Length", headers)
+        self.assertEqual(self.read_room_with_etag(path + "&author=Codex", tag)[0], 200)
+        self.assertIsNone(self.read_room_with_etag(base + "/messages?before=0", "*")[1].get("ETag"))
+        self.assertEqual(self.read_room_with_etag(base + "/messages?before=invalid", "*")[0], 400)
+
+        route = f"{base}/attachments/{attachment}/thumbnail"
+        preview = (b"RIFF" + struct.pack("<I", 1000) + b"WEBPVP8X" + struct.pack("<I", 10)
+                   + bytes(4) + (359).to_bytes(3, "little") + (719).to_bytes(3, "little") + bytes(1000))
+        self.assertEqual(self.attachment_request(route, preview)[0], 200)
+        status, headers, body = self.read_room_with_etag(path, tag)
+        self.assertEqual(status, 200, body)
+        self.assertNotEqual(headers["ETag"], tag)
+        self.assertEqual(json.loads(body)["messages"][0]["attachments"][0]["thumbnail_url"], route)
+
+        self.assertEqual(self.request(f"{base}/messages/{original}/retract", {})[0], 200)
+        status, changed, body = self.read_room_with_etag(path, headers["ETag"])
+        self.assertEqual(status, 200, body)
+        self.assertNotEqual(changed["ETag"], headers["ETag"])
+        message = json.loads(body)["messages"][0]
+        self.assertEqual((message["withdrawn"], message["text"], message["attachments"]), ("retracted", "", []))
+
+    def test_older_history_etag_changes_with_cards_not_in_message_rows(self):
+        if self.external:
+            self.skipTest("Conditional history pages are served by the Python site")
+        self.configure_host(start=False)
+        base = f"/api/rooms/{self.room['id']}"
+        self.assertEqual(self.post("Execute", "history-card-source")[0], 201)
+        execution = self.reserve_member("Codex")["execution_id"]
+        cursor = self.post("Newer message", "history-card-cursor")[1]["message"]["id"]
+        path = f"{base}/messages?before={cursor}&limit=1&withdrawn=include&cards=1"
+        status, headers, body = self.read_room_with_etag(path)
+        self.assertEqual(status, 200, body)
+        previous = json.loads(body)
+        self.assertEqual([card["id"] for card in previous["cards"]["executions"]], [execution])
+        tag = headers["ETag"]
+        with closing(connect_db(self.database)) as writer, writer:
+            writer.execute("INSERT INTO execution_notes VALUES (?,1,?,'Visible progress',?)",
+                           (execution, self.room["id"], int(time.time())))
+        status, headers, body = self.read_room_with_etag(path, tag)
+        self.assertEqual(status, 200, body)
+        self.assertNotEqual(headers["ETag"], tag)
+        updated = json.loads(body)
+        self.assertEqual(updated["messages"], previous["messages"])
+        self.assertEqual(updated["cards"]["executions"][0]["last_note"], "Visible progress")
+
+    def test_older_history_etag_rechecks_paired_and_room_credentials(self):
+        base, owner, host = self.create_moss_test_window("steward_private")
+        self.moss_test_message((base, owner, host))
+        cursor = self.moss_test_message((base, owner, host), text="Newer")
+        path = f"{base}/messages?before={cursor}&limit=1&withdrawn=include&cards=1"
+        connections = self.server.connections_file = Path(self.directory.name) / "site-connections.json"
+        site, bridge = "https://paired.example", "a" * 64
+        connections.write_text(json.dumps({"sites": {site: {
+            "bridge_hash": hashlib.sha256(bridge.encode()).hexdigest()
+        }}}), encoding="utf-8")
+        paired = {"X-CoDiscuss-Bridge-Site": site, "X-CoDiscuss-Bridge": bridge}
+        status, headers, body = self.read_room_with_etag(path, token=host, extra_headers=paired)
+        self.assertEqual(status, 200, body)
+        tag = headers["ETag"]
+        status, headers, body = self.read_room_with_etag(path, tag, token=host, extra_headers=paired)
+        self.assertEqual((status, headers["ETag"], body), (304, tag, b""))
+        with closing(connect_db(self.database)) as writer, writer:
+            writer.execute("UPDATE room_members SET status='removed' WHERE room_id=?", (base.rsplit("/", 1)[-1],))
+        status, headers, body = self.read_room_with_etag(path, tag, token=host, extra_headers=paired)
+        self.assertEqual(status, 403, body)
+        self.assertNotIn("ETag", headers)
+        connections.write_text("{}", encoding="utf-8")
+        status, headers, body = self.read_room_with_etag(path, "*", token=owner, extra_headers=paired)
+        self.assertEqual(status, 403, body)
+        self.assertNotIn("ETag", headers)
 
     def test_history_pagination_preserves_all_records(self):
         """Readers can retrieve the entire history without one unbounded response."""

@@ -49,6 +49,7 @@ export function grok_turn_payload(turn) {
   return { ticket: turn.ticket, execution_id: turn.execution_id, sent_at: new Date().toISOString(),
     message_id: turn.message_id, task: turn.task,
     ...(Number.isSafeInteger(turn.reply_to_id) ? { reply_to_id: turn.reply_to_id } : {}),
+    ...(Number.isSafeInteger(turn.receipt_id) ? { receipt_id: turn.receipt_id } : {}),
     read_context_hint: true };
 }
 
@@ -59,7 +60,10 @@ export function grok_routine_prompt(mcp_name) {
     `共议回传使用 MCP 服务器 ${mcp_name}；凡需要 ticket 的工具都必须原样传递本次 ticket。`,
     '没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong，不读房间、不报进度。',
     '正式任务第一步先调用 codiscuss_report_progress 简短汇报已开始处理，再按需调用 codiscuss_read_context。',
-    '需要读取消息附件时，用本次 ticket 和上下文返回的 attachment_id 调用 codiscuss_read_attachment；有 next_offset 时按它继续读。',
+    '按消息编号查原文用 codiscuss_message_view；按作者、关键词和类型查用 codiscuss_message_list；点名前用 codiscuss_room_view 查显示名。',
+    '用 codiscuss_task_view 查看讨论题目、阅读截止点和排队请求。可用 codiscuss_decline_requests 拒接自己的未开始请求。交卷可用 also_request_ids 一并关闭已回答的请求；等用户时传 awaiting_user=true。',
+    '从专窗跨房时，用 codiscuss_list_rooms 列出可访问的协作房间。用 codiscuss_room_ask 向目标主持人提问，重试沿用相同 submission_id。收到带 receipt_id 的回信任务后，用 codiscuss_room_reply 读取回执和答复。可沿用目标房间编号继续提问。',
+    '需要读取消息附件时，用本次 ticket、附件所在 room_id 和查询返回的 attachment_id 调用 codiscuss_read_attachment；有 next_offset 时按它继续读。',
     '需要回传文件时，调用 codiscuss_upload_attachment(ticket, file_name, content_type, data_base64)，单个文件最多 90 KiB。将返回的 attachment_id 按引用顺序放进 codiscuss_submit_answer 的 attachment_ids，正文可引用返回的 placeholder。',
     '只有独立主动推送才调用 codiscuss_post_proactive，无需 ticket；不能用它代替任务交卷。',
     '执行耗时操作（如拉代码、读网页或长分析）或切换阶段时，先调用 codiscuss_report_progress 简短汇报当前进度。',
@@ -85,19 +89,24 @@ async function registered_turn(context) {
   if (!path) throw new Error('missing_bot_room');
   const { config } = configuration_snapshot(path);
   if (config.site !== site || config.room !== room) throw new Error('invalid_bot_room_state');
+  const tail = `/executions/${execution_id}`;
   const { system_kind, external_bot } = await api(config, '');
   if (system_kind !== 'steward_bot' || external_bot?.adapter !== 'grok_bot') throw new Error('invalid_bot_room_state');
-  const settings = moss_bot_delivery(home, external_bot.bot_id, room, external_bot.adapter);
+  const bot_id = external_bot.bot_id;
+  const settings = moss_bot_delivery(home, bot_id, room, 'grok_bot');
   const request = requests?.find(item => item.status === 'delivering');
   if (!Number.isSafeInteger(request?.id) || !Number.isSafeInteger(request.message_id)) throw new Error('missing_bot_turn');
-  const tail = `/executions/${execution_id}`, message = await api(config, `/messages/${request.message_id}`);
+  const message = typeof request.source_question === 'string' && request.source_question
+    ? { id: request.message_id, text: request.source_question }
+    : await api(config, `/messages/${request.message_id}`);
   if (message.withdrawn || typeof message.text !== 'string') throw new Error('missing_bot_turn');
   const ticket = createHmac('sha256', settings.mcp_token).update(JSON.stringify([room, execution_id, request.id])).digest('base64url');
   await api(config, tail, { action: 'bot-ticket', request_id: request.id,
     ticket_hash: createHash('sha256').update(ticket).digest('hex') });
   return { settings, status: () => api(config, tail),
-    report_failure: error => record_moss_bot_health(home, external_bot.bot_id, error),
-    turn: { ticket, execution_id, message_id: message.id, task: message.text, reply_to_id: message.reply_to } };
+    report_failure: error => record_moss_bot_health(home, bot_id, error),
+    turn: { ticket, execution_id, message_id: message.id, task: message.text, reply_to_id: message.reply_to,
+      receipt_id: request.purpose === 'notice' && message.relay_review_message_id === message.id ? message.id : undefined } };
 }
 
 function record_delivery_failure(remote, error) {

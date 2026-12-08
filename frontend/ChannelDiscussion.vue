@@ -3545,20 +3545,32 @@ function note_scroll() {
   else unmarked_scroll_at = now;
 }
 /** Split continuous history at local calendar boundaries; a working card stays in the day of the card above it. */
-const transcript_rows = stable_computed(() => {
+let grouped_room, grouped_zone;
+const transcript_rows = computed((previous) => {
+  const room_id = current_room_id.value, zone = display_timezone();
+  // Reuse date keys from the previous projection only. The lookup is discarded after this pass
+  // and does not keep timestamps for another room or another timezone.
+  const days = new Map();
+  if (previous && grouped_room === room_id && grouped_zone === zone) {
+    for (const row of previous) if (Object.hasOwn(row, "date_stamp")) days.set(row.date_stamp, row.day);
+  }
+  grouped_room = room_id;
+  grouped_zone = zone;
   const rows = [];
   let last_day = "";
   for (const message of transcript_messages.value) {
-    let divider = "";
+    const row = { message, divider: "", day: last_day };
     if (!message.slot_card || !rows.length || view_source_filter.value) {
-      const date = new Date(message.slot_card ? (message.created_at ?? 0) * 1000 : message.created_at);
-      const day = calendar_day(date);
-      if (last_day !== day) divider = format_date(date, { month: "long", day: "numeric", weekday: "long" });
-      last_day = day;
+      const stamp = message.slot_card ? (message.created_at ?? 0) * 1000 : message.created_at;
+      if (!days.has(stamp)) days.set(stamp, calendar_day(stamp, zone));
+      row.date_stamp = stamp;
+      row.day = days.get(stamp);
+      if (last_day !== row.day) row.divider = format_date(stamp, { month: "long", day: "numeric", weekday: "long" });
+      last_day = row.day;
     }
-    rows.push({ message, divider, day: last_day });
+    rows.push(row);
   }
-  return rows;
+  return previous && same_value(previous, rows) ? previous : rows;
 });
 /** Reuse the working row when it takes over a queued request. */
 function transcript_key(message) {

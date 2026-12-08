@@ -1,7 +1,7 @@
 <script setup>
 /**
  * Account usage limits and balances, each account (and model group) once (rule one of #15754). The panel is one compact
- * table, one line per account: name (a model group by its short name alone, `Gemini`, #17189), then 5h and 7d as `48%  09:10` over a 2px
+ * table, one line per account: name (a model group by its short name alone, `Gemini`, #17189), then 5h and 7d as `48%  2h 10m` over a 2px
  * bar; ∞ where there is no such limit, — where nothing was read (#16200). Accounts above the movable display divider
  * appear under the message box (`pill`). One selection and order for the whole site. The pinned line shows both
  * windows, the labels once at the end: `Claude 65% / 33%　5h / 7d` (#15913, #15954, #18041). Without `pill` the table stands alone (the
@@ -25,9 +25,16 @@ const quota_content = computed(() => {
   return { ...content, collisionPadding: { ...content.collisionPadding, left: 0, right: 0 } };
 });
 const { view, bridge } = inject("discussion");
-const opened_at = ref(0);
+const now_seconds = ref(Date.now() / 1000);
+watch(() => quota_open.value || (!props.pill && !props.ring), (visible, _, on_cleanup) => {
+  if (!visible) return;
+  const tick = () => { now_seconds.value = Date.now() / 1000; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  on_cleanup(() => clearInterval(timer));
+}, { immediate: true });
 const lines = computed(() => {
-  const now = Math.max(opened_at.value, Date.now() / 1000);
+  const now = Math.max(now_seconds.value, Date.now() / 1000);
   return quota_lines(view.value, now).filter((line) => !props.account || line.account === props.account);
 });
 const ordered = computed(() => props.account ? lines.value : ordered_lines(view.value, lines.value));
@@ -64,7 +71,16 @@ const reading_detail = (window) => window?.resets_at && !window.reset
   ? t("{reading}，{time} 重置", { reading: cell_detail(window), time: reset_time(window.resets_at) })
   : cell_detail(window);
 const reading_title = (window, line) => [reading_detail(window), quota_read_at(window?.read_at || line.updated_at)].filter(Boolean).join("\n");
-const reset_short = (window) => window?.reset ? t("已重置") : window?.resets_at ? reset_time(window.resets_at) : "";
+/** Compact time remaining until the account window resets. */
+function reset_short(window) {
+  if (!window?.resets_at) return "";
+  const seconds = window.resets_at - now_seconds.value;
+  if (window.reset || seconds <= 0) return t("已重置");
+  const hours = Math.floor(seconds / 3600);
+  if (window.kind === "seven_day" && hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+}
 function child_title(window, line) {
   return [
     t("{model} 本周已用 {percent}%", { model: window.group, percent: Math.round(window.used * 100) }),
@@ -82,7 +98,6 @@ async function refresh() {
 }
 watch(quota_open, opened => {
   if (!opened) return;
-  opened_at.value = Date.now() / 1000;
   void refresh();
 });
 

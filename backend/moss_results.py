@@ -215,11 +215,27 @@ def remind_child(connection, row, host):
     connection.moss_updates.add(child)
 
 
+def bot_relay_recipient(connection, receipt_id, source):
+    """Resolve the live dedicated Bot tied to this relay, if the destination remains a project room."""
+    return connection.execute("""SELECT active.id FROM bot_relay_seats relay
+        JOIN room_relay_sends sent ON sent.message_id=relay.message_id
+        LEFT JOIN room_directory source ON source.room_id=sent.room_id AND source.archived=0 AND source.system_kind='steward_bot'
+        LEFT JOIN moss_external_bots window ON window.room_id=source.room_id
+        LEFT JOIN room_directory target ON target.room_id=sent.target_room_id AND target.system_kind=''
+        LEFT JOIN room_members active ON active.id=relay.member_id AND active.status='active'
+        AND active.role='host' AND active.access='runner' AND active.room_id=window.room_id
+        AND active.adapter=window.adapter AND target.room_id IS NOT NULL
+        WHERE sent.room_id=? AND relay.message_id=?""", (source, receipt_id)).fetchone()
+
+
 def report(connection, row, outcome, message_id=None, summary=""):
     """Update the existing sender card and attach at most one parent notice to it."""
     review = row["review_message_id"]
+    bot = bot_relay_recipient(connection, row["message_id"], row["parent"])
+    if bot is not None and bot["id"] is None:
+        outcome, message_id, summary = "cancelled", None, ""
     if outcome in TERMINAL_STATES and not review:
-        host = current_host(connection, row["parent"])
+        host = bot["id"] if bot is not None else current_host(connection, row["parent"])
         if host:
             review = row["message_id"]
             task = connection.execute("SELECT source_message_id FROM moss_task_rooms WHERE room_id=? AND source_window_id=?",

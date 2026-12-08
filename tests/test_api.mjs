@@ -17,7 +17,7 @@ import { BASH_MISSING, find_bash, pi_delivery, session_fits, session_tools } fro
 import { confined_call, pi_tool_path } from '../runner/adapters/api_pi_extension.mjs';
 import { fetch_page, html_text, is_private_address, run_web_tool, web_search_key } from '../runner/adapters/api_web.mjs';
 import { deliver_task, execution_details, recover_turn, takes_images } from '../runner/adapters/index.mjs';
-import { draw_image, launch_discussion, room_settings, validate_preset } from '../runner/discussion_launch.mjs';
+import { draw_image, execution_details_command, launch_discussion, room_settings, validate_preset } from '../runner/discussion_launch.mjs';
 import { save_image_settings } from '../runner/image_service.mjs';
 import { t } from '../runner/i18n.mjs';
 import { save_workflow } from '../runner/workflows.mjs';
@@ -1165,6 +1165,57 @@ test('a full-access API member works with Pi\'s own bash, and the file its comma
   assert.ok(!readFileSync(join(project, 'out', 'env.txt'), 'utf8').includes(SECRET), 'the key is not in the shell environment');
   // Changes are recorded when the process ends, after the answer was saved.
   assert.deepEqual(changes.changes.sort(), ['out/env.txt', 'out/note.txt']);
+});
+
+test('Pi separates member progress from commands and file tools during and after a room execution', async t => {
+  const f = await site_fixture(t);
+  const project = mkdtempSync(join(f.root, 'codiscuss-pi-progress-'));
+  writeFileSync(join(project, 'input.txt'), 'source text');
+  const note = '先检查文件，再写入结果。', command = "printf '%s\\n' command-output";
+  const final = Promise.withResolvers();
+  const mock = await model_fixture(t, async (call, calls) => {
+    if (calls.length > 1) { await final.promise; return text_reply(call, '处理完成。'); }
+    const reply = tool_reply(call, 'bash', { command });
+    const message = reply.choices[0].message;
+    message.content = note;
+    for (const [tool, args] of [['bash', { command: 'echo failed-output; exit 3' }],
+      ['write', { path: 'note.txt', content: 'saved note' }], ['read', { path: 'input.txt' }]]) {
+      message.tool_calls.push(...tool_reply(call, tool, args).choices[0].message.tool_calls);
+    }
+    return reply;
+  });
+  const participants = { DeepSeek: { ...profiles(f.home, mock.base_url).DeepSeek, project_access: 'full', cwd: project } };
+  const started = await launch_discussion(f.home, { site: f.site, entry: 'web', participants,
+    room: { title: 'Pi 进展', mode: 'free', host: '用户', members: ['DeepSeek'], submission_id: randomUUID() } }, { start_service: async () => ({ running: true }) });
+  const config = load_config(started.config_path), store = new DiscussionStore(config.directory), runner = new FreeRoomRunner(config, store);
+  f.cleanup.push(() => { final.resolve(); runner.stop_children(); store.close(); });
+  await api(config, '/messages', { author: '用户', text: '检查进展。', source: 'user', kind: 'chat', to: ['DeepSeek'], submission_id: randomUUID() });
+  const latest = async () => (await api(config, '')).free.executions.find(item => item.member === 'DeepSeek');
+  await until(async () => mock.calls.length === 2 && (await latest())?.notes > 0, () => runner.tick());
+  const live = await latest();
+  assert.deepEqual((await api(config, '')).free.members.find(item => item.name === 'DeepSeek').execution.tools, [
+    { tool: 'bash', phase: 'command', count: 2 }, { tool: 'write', phase: 'editing', count: 1 }, { tool: 'read', phase: 'tool', count: 1 },
+  ]);
+  const read = () => execution_details_command(f.home, { site: f.site, room_id: config.room, token: config.token, execution_id: live.id });
+  const notes = async () => (await api(config, `/executions/${live.id}/notes`)).notes.map(item => item.text);
+  const tools = entries => entries.filter(entry => ['command', 'edit', 'tool'].includes(entry.kind));
+  const { entries: live_details } = await read();
+  assert.deepEqual(await notes(), [note]);
+  assert.ok(live_details.some(entry => entry.kind === 'message' && entry.body === note));
+  const entries = tools(live_details);
+  assert.deepEqual(entries.map(({ kind, title, state }) => [kind, title, state]), [
+    ['command', command, 'done'], ['command', 'echo failed-output; exit 3', 'failed'],
+    ['edit', 'note.txt', 'done'], ['tool', 'input.txt', 'done'],
+  ]);
+  assert.match(entries[0].body, /command-output/);
+  assert.match(entries[1].body, /failed-output/);
+  final.resolve();
+  await until(async () => !['started', 'dispatched'].includes((await latest())?.status), () => runner.tick());
+  const finished = await latest();
+  assert.equal(finished.status, 'completed', JSON.stringify(finished));
+  assert.equal(finished.commands, 2);
+  assert.deepEqual((await notes()).filter(text => text !== '处理完成。'), [note]);
+  assert.deepEqual(tools((await read()).entries), entries);
 });
 
 test('a read-only API member may read but its writes and non-codiscuss commands are refused by the extension, and the reason goes back to the model', async t => {

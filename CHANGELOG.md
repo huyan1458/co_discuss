@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.29 (2026-12-07 21:40)
+
+- New: External bots can read chat history in collaboration rooms on the same site and send messages to the room host; replies appear on the original receipt.
+- New: Model API members' private-chat run details now show Bash commands and results, while the progress notes show only written updates.
+- Changed: Account quota display and related UI details refined.
+
 ## 0.6.28 (2026-12-07 19:47)
 
 - New: External bot windows can send and receive attachments and run "Schedules" set in the right pane; MOSS can also hand tasks to a bot and bring back the result.

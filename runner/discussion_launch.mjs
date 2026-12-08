@@ -2798,6 +2798,8 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
     const config = configuration_snapshot(path).config;
     config.api_home = home;
     const roster = room.free.members;
+    if (input.bot_id !== undefined)
+      throw new Error(t('请从 MOSS 的外部 Bot 设置创建窗口'));
     if (action === 'copy') {
       const copied = plan_member_copy(config, room, input, headers);
       return await room_member(home, { ...input, ...copied, action: 'add' }, true, headers, required_capability);

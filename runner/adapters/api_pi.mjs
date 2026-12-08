@@ -56,16 +56,6 @@ const IDLE_MINUTES = 15;
 const PROGRESS_EVENTS = new Set(['turn_start', 'message_update', 'message_end', 'tool_execution_start',
   'tool_execution_update', 'tool_execution_end', 'compaction_start', 'compaction_end']);
 const DIAGNOSTIC_CHARS = 1200;
-// What a tool call's progress note shows of its arguments: what it targets, never content it writes.
-const NOTE_ARGS = ['id', 'file_path', 'path', 'pattern', 'query', 'url', 'after', 'page', 'batch_id', 'request_id', 'command'];
-const NOTE_VALUE_CHARS = 80;
-
-/** One tool call as a progress note, e.g. `read_message id=3123`; names and values stay as they are, untranslated. */
-export function tool_note(name, args = {}) {
-  const shown = NOTE_ARGS.filter(key => ['string', 'number'].includes(typeof args?.[key]))
-    .map(key => `${key}=${String(args[key]).slice(0, NOTE_VALUE_CHARS)}`);
-  return [name, ...shown].join(' ');
-}
 
 const API_CALL = { stoppable: true, progress: true };
 
@@ -243,6 +233,11 @@ function result_text(result) {
   return (result?.content || []).filter(part => part?.type === 'text').map(part => part.text || '').join('\n');
 }
 
+/** Map Pi tool names to the shared execution phases. */
+function tool_phase(name) {
+  return name === 'bash' ? 'command' : WRITE_TOOLS.includes(name) ? 'editing' : 'tool';
+}
+
 /** One logged Pi event as execution-detail entries; a tool call keeps its id so its end fills in its start. */
 function pi_detail(event) {
   if (event.type === 'message_end' && event.message?.role === 'assistant') {
@@ -253,10 +248,12 @@ function pi_detail(event) {
     return entries;
   }
   const id = `tool-${event.toolCallId}`;
-  const kind = WRITE_TOOLS.includes(event.toolName) ? 'edit' : 'tool';
+  const phase = tool_phase(event.toolName);
+  const kind = phase === 'editing' ? 'edit' : phase;
   if (event.type === 'tool_execution_start') {
-    const path = event.args?.file_path ?? (kind === 'edit' ? event.args?.path : undefined);
-    return [{ id, kind, tool: event.toolName, title: typeof path === 'string' ? path : JSON.stringify(event.args ?? {}), state: 'running' }];
+    const subject = kind === 'command' ? event.args?.command : event.args?.file_path ?? event.args?.path;
+    return [{ id, kind, tool: event.toolName,
+      title: typeof subject === 'string' ? subject : JSON.stringify(event.args ?? {}), state: 'running' }];
   }
   if (event.type === 'tool_execution_end') return [{ id, kind, state: event.isError ? 'failed' : 'done', body: result_text(event.result) }];
   if (event.type === 'auto_retry_start') return [{ kind: 'error', body: `模型请求失败，自动重试（第 ${event.attempt}/${event.maxAttempts} 次）：${event.errorMessage || ''}` }];
@@ -396,8 +393,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
       setTimeout(() => child.kill(), STOP_GRACE_MS).unref();
       return;
     }
-    const running = [...state.tools.values()].at(-1);
-    if (running) task.on_activity?.(WRITE_TOOLS.includes(running.name) ? 'editing' : 'tool', running.name, undefined, { synthetic: true });
+    if (state.tools.size) task.on_activity?.(undefined, undefined, undefined, { synthetic: true });
   }, TOOL_HEARTBEAT_MS);
   heartbeat.unref();
   on_records(child.stdout, line => {
@@ -435,9 +431,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
       } else task.on_activity?.('thinking');
     } else if (event.type === 'tool_execution_start') {
       state.tools.set(event.toolCallId, { name: String(event.toolName || ''), args: event.args || {} });
-      task.on_activity?.(WRITE_TOOLS.includes(event.toolName) ? 'editing' : 'tool', String(event.toolName || ''));
-      // The model rarely writes between tool calls, so each call is its progress note: the tool and what it targets.
-      task.on_note?.(tool_note(String(event.toolName || ''), event.args));
+      task.on_activity?.(tool_phase(event.toolName), String(event.toolName || ''), event.toolCallId);
     } else if (event.type === 'tool_execution_end') {
       const call = state.tools.get(event.toolCallId);
       state.tools.delete(event.toolCallId);

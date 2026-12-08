@@ -8400,9 +8400,10 @@ test('private transcript keeps tool names separate from arguments in Claude and 
   const { entries: pi_entries } = execution_details('api', lines(
     { type: 'tool_execution_start', toolCallId: 'edit', toolName: 'edit', args: { file_path: path, new_string: 'new' } },
     { type: 'tool_execution_end', toolCallId: 'edit', toolName: 'edit', result: { content: [{ type: 'text', text: 'updated' }] } },
-    { type: 'tool_execution_start', toolCallId: 'find', toolName: 'glob', args: { pattern: '*.mjs' } }));
+    { type: 'tool_execution_start', toolCallId: 'find', toolName: 'glob', args: { pattern: '*.mjs' } },
+    { type: 'tool_execution_start', toolCallId: 'shell', toolName: 'bash', args: { command: 'printf status' } }));
   assert.deepEqual(pi_entries.map(({ kind, tool, title, state }) => [kind, tool, title, state]),
-    [['edit', 'edit', path, 'done'], ['tool', 'glob', '{"pattern":"*.mjs"}', 'running']]);
+    [['edit', 'edit', path, 'done'], ['tool', 'glob', '{"pattern":"*.mjs"}', 'running'], ['command', 'bash', 'printf status', 'running']]);
 });
 
 test('private transcript uses the matching CLI terminal style for both desktop apps', () => {

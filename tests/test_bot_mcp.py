@@ -71,22 +71,28 @@ class BotClient:
         assert status == 201, room
         return room
 
-    def prompt(self, room_id, text):
+    def prompt(self, room_id, text, to=None):
         status, result = self.room(f"/{room_id}/messages", {
-            "author": "用户", "text": text, "submission_id": uuid.uuid4().hex})
+            "author": "用户", "text": text, "submission_id": uuid.uuid4().hex, **({"to": to} if to else {})})
         assert status == 201, result
         return result["message"]["id"]
 
     def start(self, room_id, text="问 Moss"):
         message_id = self.prompt(room_id, text)
-        member = self.room(f"/{room_id}")[1]["free"]["members"][0]["id"]
+        execution, ticket = self.claim_bot(room_id)
+        return execution["id"], ticket, message_id
+
+    def claim_bot(self, room_id):
+        """Claim a pending Bot request and issue a fresh ticket for it."""
+        members = self.room(f"/{room_id}")[1]["free"]["members"]
+        member = members[0]["id"]
         status, execution = self.room(f"/{room_id}/executions", {"member_id": member, "client_id": uuid.uuid4().hex})
         assert status in (200, 201), execution
         ticket = uuid.uuid4().hex
         status, result = self.room(f"/{room_id}/executions/{execution['id']}", {"action": "bot-ticket",
             "request_id": execution["requests"][0]["id"], "ticket_hash": hashlib.sha256(ticket.encode()).hexdigest()})
         assert status == 200, result
-        return execution["id"], ticket, message_id
+        return execution, ticket
 
 
 def write_attachment(database, room_id, message_id, name, mime, data, *, private=False, position=0):
@@ -115,6 +121,7 @@ class BotMCPTests(unittest.TestCase):
         settings.write_text(json.dumps({bot: {"mcp_token": f"mcp-{bot}"} for bot in ("moss", "other")}))
         init_database(database, seed=False)
         self.local = database, home
+        self.host_token = uuid.uuid4().hex
 
     def _start_client(self):
         return BotClient(self.resources.enter_context(serve(*self.local)))
@@ -131,10 +138,96 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual(client.request(path, headers=headers)[0], 405)
         self.assertEqual(client.request(path, method="DELETE", headers=headers), (204, None))
         tools = {item["name"]: item for item in client.rpc("tools/list")[1]["result"]["tools"]}
-        self.assertEqual(set(tools), {"codiscuss_read_context", "codiscuss_report_progress", "codiscuss_submit_answer",
-                              "codiscuss_read_attachment", "codiscuss_post_proactive", "codiscuss_upload_attachment"})
+        self.assertTrue({"codiscuss_read_context", "codiscuss_report_progress", "codiscuss_submit_answer",
+                         "codiscuss_read_attachment", "codiscuss_post_proactive", "codiscuss_upload_attachment",
+                         "codiscuss_list_rooms", "codiscuss_room_view", "codiscuss_room_ask", "codiscuss_room_reply",
+                         "codiscuss_message_view", "codiscuss_message_list", "codiscuss_task_view",
+                         "codiscuss_decline_requests"}.issubset(tools))
         self.assertEqual(tools["codiscuss_post_proactive"]["inputSchema"]["required"], ["text"])
         self.assertEqual(client.rpc("ping")[1]["result"], {})
+
+    def test_bot_window_replies_and_continues_across_two_project_rooms_without_membership(self):
+        client = self._start_client()
+        source = client.create()["id"]
+        target, next_room = [self._project_room(client, title) for title in ("Target", "Next")]
+        hidden = client.create(bot="other")["id"]
+        target_message = client.prompt(target, "readable target message")
+        hidden_message = client.prompt(hidden, "ungranted message")
+        host = next(row for row in client.room(f"/{target}")[1]["free"]["members"] if row["role"] == "host")
+        self._answer_host(client, target, host, "finished earlier task")
+        _, ticket, _ = client.start(source, "Look up Target and ask the host")
+        rooms = client.tool("list_rooms", ticket=ticket)["structuredContent"]["rooms"]
+        self.assertEqual({room["id"] for room in rooms}, {target, next_room})
+        message = client.tool("message_view", ticket=ticket, room_id=target, message_id=target_message)
+        self.assertEqual(message["structuredContent"]["message"]["text"], "readable target message")
+        denied = client.tool("message_view", ticket=ticket, room_id=hidden, message_id=hidden_message)
+        self.assertTrue(denied["isError"])
+        denied = client.tool("room_ask", ticket=ticket, room_id=hidden, text="Blocked", submission_id="window-ask-hidden")
+        self.assertTrue(denied["isError"])
+        ask = client.tool("room_ask", ticket=ticket, room_id=target, text="Confirm Target status", submission_id="window-ask-1")
+        receipt_id = ask["structuredContent"]["receipt_id"]
+        again = client.tool("room_ask", ticket=ticket, room_id=target, text="Confirm Target status", submission_id="window-ask-1")
+        self.assertEqual((again["structuredContent"]["receipt_id"], again["structuredContent"]["duplicate"]), (receipt_id, True))
+        pending = client.tool("room_reply", ticket=ticket, receipt_id=receipt_id)["structuredContent"]
+        self.assertEqual(pending["state"], "delivered")
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="Asked Target")["structuredContent"]["ok"])
+        self._answer_host(client, target, host, "Target status confirmed")
+        card = client.room(f"/{source}/messages/{receipt_id}")[1]
+        self.assertEqual((card["relay_report_state"], card["relay_report_summary"]), ("completed", "Target status confirmed"))
+        followup, followup_ticket = client.claim_bot(source)
+        self.assertEqual([(row["purpose"], row["message_id"]) for row in followup["requests"]], [("notice", receipt_id)])
+        reply = client.tool("room_reply", ticket=followup_ticket, receipt_id=receipt_id)["structuredContent"]
+        self.assertEqual((reply["state"], reply["message"]["text"]), ("completed", "Target status confirmed"))
+        second = client.tool("room_ask", ticket=followup_ticket, room_id=next_room,
+                             text="Target confirmed. What is next?", submission_id="window-ask-2")["structuredContent"]["receipt_id"]
+        result = client.tool("submit_answer", ticket=followup_ticket, answer=reply["message"]["text"])
+        self.assertEqual(result["structuredContent"]["execution_id"], followup["id"])
+        next_host = client.room(f"/{next_room}")[1]["free"]["members"][0]
+        self._reply_host_relay(client, next_room, next_host, source, "Next status confirmed")
+        _, next_ticket = client.claim_bot(source)
+        reply = client.tool("room_reply", ticket=next_ticket, receipt_id=second)["structuredContent"]
+        self.assertEqual(reply["message"]["text"], "Next status confirmed")
+        history = client.tool("message_list", ticket=next_ticket, room_id=next_room, author="Claude",
+                              query="Next status confirmed")["structuredContent"]["messages"]
+        self.assertEqual([row["id"] for row in history], [reply["message"]["id"]])
+
+    def test_bot_window_cannot_create_rooms_or_bypass_moss_send_setting(self):
+        client = self._start_client()
+        source, target = client.create()["id"], self._project_room(client, "Project")
+        _, ticket, _ = client.start(source)
+        self.assertTrue(client.tool("create_room", ticket=ticket, title="Not permitted")["isError"])
+        settings = self.local[1] / "launch-settings.json"
+        settings.write_text(json.dumps({"steward": {"create_rooms": False}}), encoding="utf-8")
+        self.assertEqual(client.tool("list_rooms", ticket=ticket)["structuredContent"]["rooms"][0]["id"], target)
+        denied = client.tool("room_ask", ticket=ticket, room_id=target, text="Blocked", submission_id="disabled")
+        self.assertTrue(denied["isError"])
+        self.assertEqual(client.room(f"/{target}/messages")[1]["messages"], [])
+        status, _ = client.room(f"/{target}/members", {
+            "name": "Grok-Test", "adapter": "grok_bot", "token": uuid.uuid4().hex, "bot_id": "moss"})
+        self.assertEqual(status, 400)
+
+    def _project_room(self, client, title):
+        status, room = client.room("", {"title": title, "host": "Claude",
+            "members": [{"name": "Claude", "token": self.host_token, "adapter": "claude"}]})
+        self.assertEqual(status, 201, room)
+        return room["id"]
+
+    def _answer_host(self, client, room, host, answer):
+        status, execution = client.room(f"/{room}/executions", {"member_id": host["id"], "client_id": uuid.uuid4().hex})
+        self.assertIn(status, (200, 201), execution)
+        response = client.request(f"/api/rooms/{room}/messages", {"author": "Claude", "text": answer,
+            "execution_id": execution["id"], "submission_id": uuid.uuid4().hex},
+            headers={"X-Discussion-Token": self.host_token})
+        self.assertEqual(response[0], 201, response)
+
+    def _reply_host_relay(self, client, room, host, target, answer):
+        status, execution = client.room(f"/{room}/executions", {"member_id": host["id"], "client_id": uuid.uuid4().hex})
+        self.assertIn(status, (200, 201), execution)
+        response = client.request(f"/api/rooms/{room}/host-room-post", {
+            "target_room_id": target, "text": answer, "execution_id": execution["id"],
+            "reply_to": execution["requests"][0]["message_id"], "submission_id": uuid.uuid4().hex,
+        }, headers={"X-Discussion-Token": client.owner, "X-Acting-Member-Token": self.host_token})
+        self.assertEqual(response[0], 200, response)
 
     def test_requires_separate_bot_credentials(self):
         client = self._start_client()
@@ -441,6 +534,9 @@ class BotMCPTests(unittest.TestCase):
         messages = client.tool("read_context", ticket=ticket, limit=10)["structuredContent"]["messages"]
         self.assertEqual([(item["id"], item["text"]) for item in messages], [(cutoff, "before the cutoff")])
         self.assertTrue(client.tool("read_attachment", ticket=ticket, attachment_id=hidden)["isError"])
+        self.assertTrue(client.tool("message_view", ticket=ticket, message_id=later)["isError"])
+        self.assertEqual([row["id"] for row in client.tool("message_list", ticket=ticket)["structuredContent"]["messages"]], [cutoff])
+        self.assertTrue(client.tool("read_attachment", ticket=ticket, room_id=room_id, attachment_id=hidden)["isError"])
 
     def test_setup_probe_is_scoped_and_does_not_write_messages(self):
         local = self.local

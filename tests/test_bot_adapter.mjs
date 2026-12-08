@@ -11,7 +11,7 @@ import { MachineRelay } from '../backend/updates.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { create_panel } from '../runner/admin_panel.mjs';
 import { adapter_of } from '../runner/adapters/index.mjs';
-import { clean_webhook_token, grok_turn_payload, post_grok_webhook } from '../runner/adapters/grok_bot.mjs';
+import { clean_webhook_token, grok_routine_prompt, grok_turn_payload, post_grok_webhook } from '../runner/adapters/grok_bot.mjs';
 import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, moss_bot_delivery, poll_moss_bot_schedules, prepare_moss_bot, record_moss_bot_health, test_moss_bot } from '../runner/moss_bots.mjs';
 import { device_id_of } from '../runner/device_auth.mjs';
 import { answer_bot_mcp, answer_request } from '../runner/relay_channel.mjs';
@@ -52,6 +52,16 @@ test('remote Bot sends a traceable turn and never follows a redirect', async t =
     return new Response(null, { status: 302 });
   } });
   assert.deepEqual(result, { accepted: false, status: 302 });
+});
+
+test('dedicated Bot follow-up carries the receipt identifier without history', () => {
+  const payload = grok_turn_payload({ ticket: 'ticket', execution_id: 42, message_id: 23, task: 'question',
+    receipt_id: 12, history: ['private'] });
+  assert.equal(payload.receipt_id, 12);
+  assert.equal(payload.history, undefined);
+  const prompt = grok_routine_prompt('test');
+  assert.match(prompt, /codiscuss_room_ask/);
+  assert.match(prompt, /codiscuss_room_reply/);
 });
 
 test('draft callback must match its own ticket, and room creation never receives private keys', async t => {

@@ -2576,6 +2576,12 @@ CREATE TABLE IF NOT EXISTS moss_external_bots (
     avatar TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bot_relay_seats (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    member_id INTEGER REFERENCES room_members(id) ON DELETE SET NULL,
+    submission_id TEXT NOT NULL,
+    UNIQUE(member_id,submission_id)
+);
 CREATE TABLE IF NOT EXISTS bot_turn_tickets (
     ticket_hash TEXT PRIMARY KEY,
     bot_id TEXT NOT NULL,

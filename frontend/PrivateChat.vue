@@ -189,6 +189,12 @@ const snapshot = () => items.value.map((item) => {
   return { ...item, prompt: prompt_of(item), reply, tail: tail_of(item, reply) };
 });
 watch(() => [items.value, view.value.messages], () => when_still(() => { shown_items.value = snapshot(); }), { immediate: true });
+// Cold opens receive the history and its steps after the initial position has been set.
+// Place each rendered batch before paint while the reader is still following it.
+watch([shown_items, details], () => {
+  const element = screen.value;
+  if (element && stick && !jump_id.value && scroll_idle_remaining() <= 0 && distance_to_bottom(element) > BOTTOM_ROUNDING_PX) follow_bottom(element);
+}, { flush: "post" });
 const running = (item) => item.chat ? item.chat.status === "running" : ACTIVE.includes(item.execution.status);
 const running_item = computed(() => [...items.value].reverse().find((item) => running(item) || item.chat?.status === "pending") || null);
 // A room task the owner paused here: its software stopped, the task itself goes on with the owner's next line.

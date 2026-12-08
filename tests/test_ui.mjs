@@ -1161,6 +1161,71 @@ test("unavailable or broken push retains polling and reconnect fetches missed ch
   }
 });
 
+test("paired room notices without the cursor classification retain the full open-room read", async () => {
+  const f = update_fixture(), { context } = f;
+  const reads = [], handlers = new Map();
+  context.test_state.remote_rooms = true;
+  context.test_state.room = { id: "open" };
+  context.refresh_room = async options => { reads.push(options.room); };
+  context.relay_event_source = () => new context.EventSource("relay");
+  context.start_live_updates({ refresh: false });
+  const source = f.sources[0];
+  context.listen_relay_socket({ addEventListener: (name, callback) => handlers.set(name, callback) }, source,
+    (name, data) => source.emit(name, JSON.parse(data)), () => {});
+  handlers.get("message")({ data: JSON.stringify({ type: "change", rooms: ["open"] }) });
+  await f.run(100);
+  assert.deepEqual(reads, [true]);
+});
+
+test("transcript append and prepend reuse date keys without carrying dates across rooms or zones", async () => {
+  const { calendar_day, format_datetime } = await import("../frontend/timezone-runtime.js");
+  const source = readFileSync(new URL("../frontend/ChannelDiscussion.vue", import.meta.url), "utf8");
+  const start = source.indexOf("/** Split continuous history at local calendar boundaries");
+  const end = source.indexOf("/** Reuse the working row", start);
+  const messages = ref(Array.from({ length: 840 }, (_, i) => ({
+    id: i + 1, created_at: new Date(Date.parse("2026-12-07T23:46:00Z") + i * 1000).toISOString(),
+  })));
+  const zone = ref("UTC"), room_id = ref("room-a"), source_filter = ref(false);
+  let calls = 0, language = "en";
+  const context = vm.createContext({ computed, transcript_messages: messages, current_room_id: room_id,
+    display_timezone: () => zone.value, view_source_filter: source_filter,
+    calendar_day: (stamp, tz) => { calls++; return calendar_day(stamp, tz); },
+    format_date: (stamp, options) => format_datetime(stamp, language, { timeZone: zone.value, ...options }, "date"),
+    same_value: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const rendered = () => vm.runInContext(source.slice(start, end) + "\ntranscript_rows", vm.createContext({ ...context })).value;
+  const rows = vm.runInContext(source.slice(start, end) + "\ntranscript_rows", context);
+  assert.equal(rows.value.length, 840);
+  assert.equal(calls, 840);
+  const appended = { id: 841, created_at: "2026-12-08T00:00:00Z" };
+  messages.value = [...messages.value, appended];
+  assert.equal(rows.value.at(-1).day, "2026-12-08");
+  assert.match(rows.value.at(-1).divider, /December 8/);
+  assert.equal(calls, 841);
+  const earlier = { id: -1, created_at: "2026-12-07T23:45:59Z" };
+  messages.value = [earlier, ...messages.value];
+  assert.ok(rows.value[0].divider);
+  assert.equal(rows.value[1].divider, "");
+  assert.equal(calls, 842);
+
+  zone.value = "America/New_York";
+  assert.equal(rows.value.at(-1).day, "2026-12-07");
+  assert.equal(rows.value.at(-1).divider, "");
+  assert.equal(calls, 1684);
+  const work = { id: "work", slot_card: true, created_at: Date.parse("2026-12-08T05:00:01Z") / 1000 };
+  messages.value = [...messages.value, work];
+  assert.equal(rows.value.at(-1).day, "2026-12-07", "work continues its anchor's day in the full transcript");
+  assert.equal(calls, 1684);
+  source_filter.value = true;
+  assert.equal(rows.value.at(-1).day, "2026-12-08", "filtered work has its own timestamp");
+  assert.equal(calls, 1685);
+  room_id.value = "room-b";
+  messages.value = [appended];
+  assert.equal(rows.value.length, 1);
+  assert.equal(calls, 1686, "another room does not reuse the projection");
+  language = "zh-CN"; // A real language change reloads and creates a new component.
+  assert.match(rendered()[0].divider, /12月7日/);
+});
+
 test("room viewport measurements use observer sizes and ignore hidden transcript entries", () => {
   const nav = {}, transcript = {}, updates = [];
   for (const element of [nav, transcript]) {
@@ -1394,7 +1459,7 @@ function attachment_fixture() {
     return nodes.get(id);
   };
   element("author-select").value = "用户";
-  const state = { room: { id: "one", host: "Codex" }, attachment_drafts: [], failed_sends: [], messages: [], message_total: 0 };
+  const state = { room: { id: "one", host: "Codex" }, rooms: [], attachment_drafts: [], failed_sends: [], messages: [], message_total: 0 };
   let identifier = 0, fail = true;
   const context = vm.createContext({ state, element, room_timing_mark() {}, SEND_RETRY_MS: [2000, 5000, 10000], setTimeout: (callback) => callback(), clearTimeout() {}, MAX_MESSAGE_LENGTH: 30000, MAX_SUMMARY_LENGTH: 1000,
     AbortController, can_open_local: () => false, can_use_attachment_cloud: () => false,
@@ -1684,7 +1749,7 @@ test("a concurrent push lets the receipt read replace the member card before rea
   state.refresh_version = 1;
   const message = { id: 8, created_at: new Date().toISOString() };
   const room_read = Promise.withResolvers(), started = Promise.withResolvers();
-  Object.assign(context, { ROOM_TIMING_ENABLED: false, display_name: name => name, room_views: new Map(),
+  Object.assign(context, { ROOM_TIMING_ENABLED: false, display_name: name => name, room_views: new Map(), room_clock_reads: new WeakMap(),
     message_history_key: room_id => room_id, member_protection, guest_state: { value: null },
     patch_directory_room() {}, cache_room_entry() {}, merge_room_folder: room => room, render_room() {}, load_room_models() {},
     request_json: async (_url, payload) => {
@@ -1737,7 +1802,7 @@ test("an unchanged room read (304 reuses the shown object) skips rebuilding and 
   state.refresh_version = 1;
   const shown = state.room;
   let answer = shown, renders = 0, models = 0, publishes = 0;
-  Object.assign(context, { ROOM_TIMING_ENABLED: false, room_views: new Map([[shown.id, shown]]), member_copies: new Map(),
+  Object.assign(context, { ROOM_TIMING_ENABLED: false, room_views: new Map([[shown.id, shown]]), room_clock_reads: new WeakMap(), member_copies: new Map(),
     cache_room_entry: (cache, key, value) => cache.set(key, value), merge_room_folder: room => room, messages_shown: () => false,
     render_room() { renders++; }, load_room_models() { models++; }, publish_view() { publishes++; }, request_json: async () => answer });
   vm.runInContext(source.slice(source.indexOf("async function refresh_room_content("), source.indexOf("/** Refresh a room with version")), context);
@@ -1753,6 +1818,68 @@ test("an unchanged room read (304 reuses the shown object) skips rebuilding and 
   await context.refresh_room_content(shown.id, state.refresh_version, {});
   assert.deepEqual([renders, models, publishes], [2, 2, 2]);
   assert.equal(state.room.title, "renamed");
+});
+
+test("a room clock tick keeps the work and transcript data but still settles a real update or local confirmation", async () => {
+  const { context, state } = attachment_fixture();
+  state.refresh_version = 1;
+  const member = { id: 7, execution: { stale: false, notes: ["working"] } };
+  const shown = Object.assign(state.room, { busy_seconds: 59, running: true, rendered_brief: "<p>Brief</p>", members: [member], free: { members: [member] } });
+  const history = state.message_history = { key: shown.id, messages: [{ id: 1 }], cards: { executions: [] } };
+  let returned_history = history;
+  let answer, renders = 0, messages = 0, publishes = 0;
+  Object.assign(context, { ROOM_TIMING_ENABLED: false, room_views: new Map([[shown.id, shown]]), room_clock_reads: new WeakMap(), member_copies: new Map(),
+    cache_room_entry: (cache, key, value) => cache.set(key, value), merge_room_folder: room => room,
+    messages_shown: () => true, message_history_key: room_id => room_id, message_history_for: () => returned_history,
+    read_message_history: async () => returned_history, schedule_earlier_prefetch() {},
+    render_room() { renders++; }, load_room_models() {}, publish_view() { publishes++; }, request_json: async () => answer,
+    render_messages(result) { state.message_history = result; state.messages = result.messages; messages++; } });
+  state.messages = history.messages;
+  state.question_previews = [];
+  vm.runInContext(source.slice(source.indexOf("async function refresh_room_content("), source.indexOf("/** Refresh a room with version")), context);
+  const refresh = () => context.refresh_room_content(shown.id, state.refresh_version, {});
+  const read = (busy_seconds, fields = {}) => {
+    const wire = structuredClone({ ...state.room, ...fields, busy_seconds });
+    delete wire.rendered_brief;
+    return wire;
+  };
+  for (const seconds of [60, 61]) {
+    answer = read(seconds);
+    await refresh();
+    assert.equal(state.room.busy_seconds, seconds);
+    assert.equal(state.room.rendered_brief, "<p>Brief</p>");
+    assert.equal(state.room.members, shown.members);
+    assert.equal(state.room.free, shown.free);
+    assert.equal(state.message_history, history);
+  }
+  const minute_view = state.room, minute_read = answer;
+  answer = read(62);
+  await refresh();
+  assert.equal(state.room.busy_seconds, 62);
+  assert.equal(state.room, minute_view);
+  assert.equal(minute_read.busy_seconds, 61, "the previous ETag's response is not mutated");
+  assert.deepEqual([renders, messages, publishes], [0, 0, 2]);
+  await refresh(); // Same object returned by a 304 after the last tick.
+  assert.deepEqual([renders, messages, publishes], [0, 1, 3]);
+  returned_history = { ...history, messages: [...history.messages, { id: 2 }] };
+  answer = read(63);
+  await refresh();
+  assert.equal(state.message_history, returned_history);
+  assert.deepEqual([renders, messages], [0, 2]);
+
+  answer = read(64, { running: false, withdrawals: [{ message_id: 1, kind: "retracted" }] });
+  answer.free.members[0].execution = { stale: true, notes: ["new progress"] };
+  await refresh();
+  assert.deepEqual([renders, messages], [1, 3]);
+  assert.equal(state.room.free.members[0].execution.stale, true);
+  assert.equal(state.room.free.members[0].execution.notes[0], "new progress");
+  assert.equal(state.room.withdrawals[0].kind, "retracted");
+
+  vm.runInContext("member_changes.add({room_id: state.room.id, done: true})", context);
+  answer = read(65);
+  await refresh();
+  assert.deepEqual([renders, messages], [2, 4], "a read still settles successful optimistic changes");
+  assert.equal(vm.runInContext("member_changes.size", context), 0);
 });
 
 test("a busy room previews consecutive sends in the queue and reconciles push and POST receipts", async () => {
@@ -4227,12 +4354,14 @@ test("launch readback shows project access, per-AI overrides and never saves wri
 
 /** Run the actual history controller with an isolated cursor API and no browser. */
 function history_fixture(records) {
-  const requests = [];
-  const context = vm.createContext({ URLSearchParams, location: new URL("https://discussion.example/"), window: {}, document: { getElementById: () => ({ value: "Codex" }) } });
+  const requests = [], storage = new Map();
+  const context = vm.createContext({ URLSearchParams, TextEncoder, TextDecoder, location: new URL("https://discussion.example/"), window: {},
+    document: { getElementById: () => ({ value: "Codex" }) }, localStorage: { getItem: key => storage.get(key) ?? null } });
   vm.runInContext(`${source}\nglobalThis.test_state = state;`, context);
   const state = context.test_state;
   state.room = { id: "scale50" };
   context.publish_view = () => {};
+  const request_json = context.request_json;
   context.request_json = async (path) => {
     requests.push(path);
     const url = new URL(path, "http://test.local");
@@ -4257,24 +4386,32 @@ function history_fixture(records) {
     if (history) context.render_messages(history);
     return history;
   };
-  return { context, state, requests, load };
+  return { context, state, requests, load, request_json, storage };
 }
 
 test("room pushes refresh only the directory or the named open room, and reopening shows cached history", async () => {
   const fixture = update_fixture({ mock_refresh: false }), { context } = fixture;
   const state = context.test_state, requests = [];
   const open = { id: "open", revision: 7, latest_id: 1 }, other = { id: "other", revision: 1, latest_id: 2 };
-  let host_checkin = null, release_history, wait_history;
+  let host_checkin = null, release_history, wait_history, delayed_directory, delayed_detail;
   context.document.getElementById = () => ({ value: "", setAttribute() {} });
   Object.assign(context, { history: { replaceState() {} }, render_room() {}, render_rooms() {}, select_tab() {},
     schedule_earlier_prefetch() {}, render_messages: history => { state.messages = history.messages; } });
   context.request_json = async path => {
     const url = new URL(path, "http://test.local");
     requests.push(url.pathname);
-    if (url.pathname === "/api/rooms") return { rooms: [{ ...open }, { ...other }] };
+    if (url.pathname === "/api/rooms") {
+      const waiting = delayed_directory;
+      delayed_directory = null;
+      return waiting?.promise || { rooms: [{ ...open }, { ...other }] };
+    }
     if (url.pathname === "/api/rooms/last") return {};
     const room = url.pathname.startsWith("/api/rooms/open") ? open : other;
-    if (!url.pathname.endsWith("/messages")) return { ...room, experts: {}, free: { host_checkin: room === open ? host_checkin : null } };
+    if (!url.pathname.endsWith("/messages")) {
+      const waiting = room === open ? delayed_detail : null;
+      if (waiting) delayed_detail = null;
+      return waiting?.promise || { ...room, experts: {}, free: { host_checkin: room === open ? host_checkin : null } };
+    }
     if (room === open && wait_history) await wait_history;
     const latest = room.latest_id, after = Number(url.searchParams.get("after"));
     return { messages: latest > after ? [{ id: latest, text: String(latest) }] : [], has_earlier: false };
@@ -4297,6 +4434,17 @@ test("room pushes refresh only the directory or the named open room, and reopeni
   await push({ rooms: ["open"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
   assert.equal(state.room.free.host_checkin, host_checkin);
 
+  open.owner_read_until = 1;
+  await push({ rooms: ["open"], owner_read_rooms: ["open"] }, ["/api/rooms"]);
+  assert.equal(state.rooms[0].owner_read_until, 1);
+  assert.equal(state.room.owner_read_until, 1);
+  assert.equal(state.room.free.host_checkin, host_checkin, "cursor reconciliation leaves room details intact");
+  await push({ rooms: ["open", "other"], owner_read_rooms: ["open"] }, ["/api/rooms"]);
+  await push({ rooms: ["open", "other"], owner_read_rooms: ["other"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
+  await push({ rooms: ["open"], owner_read_rooms: ["open", "missing"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
+  fixture.sources[0].emit("change", { rooms: ["open"], owner_read_rooms: ["open"] });
+  await push({ rooms: ["open"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
+
   await context.select_room("other");
   requests.length = 0;
   open.latest_id = 4;
@@ -4308,6 +4456,26 @@ test("room pushes refresh only the directory or the named open room, and reopeni
   await reopened;
   assert.deepEqual(requests, ["/api/rooms/last", "/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
   assert.equal(state.messages.at(-1)?.id, 4);
+
+  const old_detail = delayed_detail = Promise.withResolvers();
+  const refreshing = context.refresh_room();
+  open.owner_read_until = 4;
+  await context.refresh_room({ room: false });
+  assert.equal(state.room.owner_read_until, 4);
+  old_detail.resolve({ ...open, owner_read_until: 1, experts: {}, free: { host_checkin } });
+  await refreshing;
+  assert.equal(state.room.owner_read_until, 4, "a late room response does not roll back the directory cursor");
+  assert.equal(state.rooms[0].owner_read_until, 4);
+
+  const old_directory = delayed_directory = Promise.withResolvers();
+  const reading = context.refresh_room({ room: false });
+  other.owner_read_until = 1; // Mark unread may move backwards, but only on an accepted directory snapshot.
+  await context.select_room("other");
+  old_directory.resolve({ rooms: [{ ...open }, { ...other, owner_read_until: 3 }] });
+  await reading;
+  assert.equal(state.room.id, "other");
+  assert.equal(state.room.owner_read_until, 1);
+  assert.equal(state.rooms.find(room => room.id === "other").owner_read_until, 1);
 });
 
 /** Hold real controller requests so UI state can be inspected before server replies. */
@@ -4559,6 +4727,103 @@ test("prefetched older history applies without a second request and stays quiet 
   context.request_json = base_request;
   assert.equal(await context.load_earlier_messages(), true);
   assert.equal(state.messages[0].id, 1);
+});
+
+test("reopening prefetches an authorized older page, replaces changed data and never falls back on denial", async () => {
+  const records = Array.from({ length: 140 }, (_, index) => ({ id: index + 1, room: "scale50", text: "发言" }));
+  const { context, state, load, request_json } = history_fixture(records);
+  const after = records.slice(20, 100);
+  const response = (status, etag, body = { messages: after, has_earlier: true }) =>
+    new Response(status === 304 ? null : JSON.stringify(body), { status, headers: etag ? { ETag: etag } : {} });
+  const headers = [], replies = [
+    response(200, '"one"'), response(304, '"one"'),
+    response(200, '"two"', { messages: [{ ...after[0], withdrawn: "retracted", attachments: [{ id: "image", thumbnail_url: "/preview" }] }, ...after.slice(1)],
+      cards: { executions: [{ id: 55 }] }, has_earlier: true }),
+    response(403, null, { error: "access denied" }), response(403, null, { error: "access denied" }),
+    response(200, null), response(200, null),
+  ];
+  context.fetch = async (_path, options) => { headers.push(options.headers["If-None-Match"]); return replies.shift(); };
+  const mock = context.request_json;
+  const reopen = async () => {
+    context.reset_earlier_reads();
+    context.request_json = mock;
+    await load();
+    context.request_json = request_json;
+    return context.prefetch_earlier_messages("scale50");
+  };
+  await reopen();
+  const hit = await reopen();
+  assert.deepEqual(Array.from(hit.messages, m => m.id), after.map(m => m.id));
+  assert.equal(await context.load_earlier_messages(), true);
+  assert.deepEqual(headers, [undefined, '"one"'], "the 304 was requested in the background, not on scroll");
+  vm.runInContext("message_histories.clear()", context); // Reload the original boundary for the changed response.
+  state.message_history = null;
+  const changed = await reopen();
+  assert.equal(changed.messages[0].withdrawn, "retracted");
+  assert.equal(changed.messages[0].attachments[0].thumbnail_url, "/preview");
+  assert.equal(changed.cards.executions[0].id, 55);
+  await assert.rejects(reopen(), /access denied/);
+  await assert.rejects(context.load_earlier_messages(), /access denied/);
+  assert.equal(state.messages[0].id, 101);
+  await reopen();
+  await reopen();
+  assert.deepEqual(headers, [undefined, '"one"', '"one"', '"two"', undefined, undefined, undefined]);
+});
+
+test("older page validation does not cross a reader, relay source, view generation, or pagination parameters", async () => {
+  const { context, state, request_json, storage } = history_fixture([]);
+  const writes = [];
+  let pending, answer = { status: 200, etag: '"snapshot"', body: { messages: [{ id: 9 }] } };
+  context.request_json = request_json;
+  const request = (before = 40, size = 80) => context.request_earlier_page("scale50", before, size, context.earlier_page_scope("scale50"));
+  context.relay_room_request = async (path, _body, etag) => {
+    writes.push([path, etag]);
+    return pending ? pending.promise : answer;
+  };
+  state.admin.computer_rooms = state.remote_rooms = true;
+  state.remote_site = "http://localhost:1000";
+  storage.set("codiscuss-paired", '{"machine_id":"one","fingerprint":"one"}');
+  await request();
+  await request(41);
+  await request(40, 500);
+  answer = { status: 304, etag: '"snapshot"' };
+  assert.equal((await request()).messages[0].id, 9);
+  assert.deepEqual(writes.map(entry => entry[1]), [undefined, undefined, undefined, '"snapshot"']);
+  pending = Promise.withResolvers();
+  const obsolete = request();
+  context.set_message_query("new filter");
+  context.set_message_query("");
+  pending.resolve(answer);
+  assert.equal(await obsolete, null);
+  pending = null;
+  storage.set("codiscuss-paired", '{"machine_id":"one","fingerprint":"changed"}');
+  await assert.rejects(request(), /请求失败/);
+  assert.equal(writes.at(-1)[1], undefined);
+  answer = { status: 200, etag: '"snapshot"', body: { messages: [{ id: 10 }] } };
+  await request();
+  state.remote_site = "http://localhost:1001";
+  await request();
+  assert.equal(writes.at(-1)[1], undefined);
+  state.mention_only = true;
+  await request();
+  assert.equal(writes.at(-1)[1], undefined);
+  state.device.id = "changed-device";
+  await request();
+  assert.equal(writes.at(-1)[1], undefined);
+});
+
+test("the older page cache bounds retained entries and UTF-8 payload bytes", () => {
+  const { context } = history_fixture([]);
+  const info = () => vm.runInContext("[earlier_pages.size, [...earlier_pages.values()].reduce((bytes, page) => bytes + page.bytes, 0)]", context);
+  const save = (key, text) => context.finish_earlier_page({ key, current: () => true }, 200, { messages: [{ text }] }, '"tag"', body => body);
+  for (let key = 0; key < 10; key++) save(key, "预取");
+  assert.equal(info()[0], 8);
+  assert.equal(vm.runInContext("earlier_pages.has(0)", context), false);
+  for (let key = 10; key < 13; key++) save(key, "预".repeat(300_000));
+  assert.equal(info()[0], 2);
+  assert.ok(info()[1] < 2 * 1024 * 1024);
+  save(13, "预".repeat(750_000));
+  assert.equal(vm.runInContext("earlier_pages.has(13)", context), false);
 });
 
 test("an obsolete request cannot replace history after a room or filter change", async () => {
