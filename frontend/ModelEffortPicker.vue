@@ -116,10 +116,10 @@ defineExpose({ load_models, models });
 
 <style scoped>
 .model-effort-picker { display: contents; }
-.model-catalog-slot { display: flex; align-items: center; gap: 8px; min-block-size: 1.5em; }
+.model-catalog-slot { display: flex; align-items: center; gap: 8px; min-block-size: 16px; line-height: 16px; }
 .model-catalog-slot > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-effort-slot { display: grid; align-items: center; min-width: 0; block-size: 46px; }
-.model-effort-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.6; }
+.model-effort-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 18px; }
 </style>
 
 <style>

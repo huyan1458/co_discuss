@@ -50,7 +50,6 @@ export function project_files(member, saved, view, held = null) {
   // CLIs and API members get project access per run from their adapter's levels; App members keep their own settings.
   if (!adapter_profile(profile.adapter)?.access_levels) return { text: t("App 内设置"), hint: t("App 成员的权限在 App 里设置") };
   if (profile.own_project) return { text: t("agy 内设置"), hint: t("续接它自己的 agy 对话，权限沿用该对话所在项目") };
-  if (profile.defaults_pending) return { value: profile.project_access || "read", hint: t("正在读取 agy 的配置") };
   return { value: profile.project_access || "read", editable: view.access?.can_manage && view.launch.available };
 }
 

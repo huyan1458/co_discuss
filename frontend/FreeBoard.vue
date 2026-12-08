@@ -123,7 +123,9 @@ function hide_workflow() {
 // Rows follow the room's speaking order; members who left are listed after it.
 const member_named = (name) => (free.value.members || []).find((member) => member.name === name);
 const away_names = computed(() => (free.value.members || []).filter((member) => member.status === "away").map((member) => member.name));
+const speaking_order = ref(null);
 const selection = ref(null);
+const selection_anchor = ref("");
 const confirming_removal = ref(false);
 // The member whose 移除 from its menu waits for confirmation.
 const removing_member = ref(null);
@@ -167,14 +169,39 @@ function toggle_selected_member(name) {
   if (!member || selection_blocked(member)) return;
   if (selection.value.has(name)) selection.value.delete(name);
   else selection.value.add(name);
+  selection_anchor.value = name;
+}
+function select_member_range(name) {
+  if (!selection.value || presence_pending.value === selection.value) return;
+  const member = member_named(name);
+  if (!member || selection_blocked(member)) return;
+  const order = speaking_order.value?.visible_names || [];
+  const anchor = selection_anchor.value;
+  const from = anchor ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(name);
+  if (from < 0 || to < 0) return toggle_selected_member(name);
+  const should_select = selection.value.has(anchor);
+  const [start, end] = from < to ? [from, to] : [to, from];
+  for (let i = start; i <= end; i += 1) {
+    const current = member_named(order[i]);
+    if (!current || selection_blocked(current)) continue;
+    if (should_select) selection.value.add(current.name);
+    else selection.value.delete(current.name);
+  }
+}
+function select_member_checkbox(name, event) {
+  if (event.shiftKey && selection_anchor.value) return select_member_range(name);
+  toggle_selected_member(name);
 }
 /** A modified row click starts selection without changing the ordinary row or menu actions. */
 function select_order_member(name, event) {
-  if ((event.ctrlKey || event.metaKey) && can_select.value) {
+  if ((event.ctrlKey || event.metaKey || event.shiftKey) && can_select.value) {
     event.preventDefault();
     const reason = selection_blocked(member_named(name));
     if (reason) return bridge.notify("warning", reason);
-    start_selection();
+    const already_selecting = Boolean(selection.value);
+    if (!already_selecting) start_selection();
+    if (event.shiftKey && already_selecting && selection_anchor.value) return select_member_range(name);
     return toggle_selected_member(name);
   }
   if (selection.value) toggle_selected_member(name);
@@ -185,6 +212,7 @@ function enter_order_member(name, event) {
 }
 function stop_selection() {
   selection.value = null;
+  selection_anchor.value = "";
   confirming_removal.value = false;
 }
 function selection_escape(event) {
@@ -394,6 +422,7 @@ function access_menu(member) {
   if (!files.value) return [];
   const adapter = saved.participants[member.name].adapter;
   return [{ label: t("项目权限"), icon: "i-lucide-folder-lock", disabled: !files.editable,
+    ...(!files.editable && files.hint ? { description: files.hint } : {}),
     children: access_options(adapter, bridge.full_only_hint?.(adapter)).map((option) => {
       // The observer seat holds only a read-only member; the website refuses raising it.
       const observer_locked = Boolean(member.observer && option.value !== "read");
@@ -435,8 +464,8 @@ function model_menu(member) {
   const model_reason = reason || (!has_models && (unavailable || (typed
     ? t("在房间页输入模型 ID。") : t("尚未读取此软件的模型列表"))));
   const efforts = state ? member_efforts(draft, state) : [];
-  const effort_reason = reason || (!efforts.length && ((state?.effort_supported === false ? state.effort_note : unavailable)
-    || state?.effort_note || t("所选模型不提供单独思考强度。")));
+  const effort_reason = reason || (!efforts.length && (state?.effort_supported === false ? t("此软件不支持")
+    : (unavailable || t("所选模型不支持"))));
   const save = next => save_member_model(bridge, member.name, next, view);
   return [
     choice_submenu(t("模型"), "i-lucide-cpu", model_reason, items, draft?.model || "__default__",
@@ -700,24 +729,24 @@ watch(() => room.value.id, () => { starting.value = false; });
     </section>
     <section class="pb-section" :aria-label="t('发言顺序')">
       <h4>{{ t('发言顺序') }}</h4>
-      <SpeakingOrder :away="away_names" :round="current_round" :selecting="Boolean(selection)" @enter="enter_order_member" @leave="card_leave" @press="card_close" @select="select_order_member">
+      <SpeakingOrder ref="speaking_order" :away="away_names" :round="current_round" :selecting="Boolean(selection)" @enter="enter_order_member" @leave="card_leave" @press="card_close" @select="select_order_member">
         <template #selection="{ memberName }">
           <span class="pb-member-check" :title="selection_blocked(member_named(memberName)) || undefined">
             <input type="checkbox" :checked="selection.has(memberName)" :disabled="presence_pending === selection || Boolean(selection_blocked(member_named(memberName)))"
-              :aria-label="selection_blocked(member_named(memberName)) || bridge.display_name(memberName)" @click.stop @change="toggle_selected_member(memberName)" />
+              :aria-label="selection_blocked(member_named(memberName)) || bridge.display_name(memberName)" @click.stop.prevent="select_member_checkbox(memberName, $event)" />
           </span>
         </template>
         <template #default="{ item }">
           <MemoBlock v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name]">
             <!-- Right-click opens the same menu as "…" (user 2026-11-25, #10549). -->
-            <UContextMenu :items="member_menu(member)" :ui="{ content: 'channel-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context">
+            <UContextMenu :items="member_menu(member)" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context">
             <UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />
             <div class="pb-member-body" :data-member="member.name">
               <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
               <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" mode="row" class="pb-member-usage" /></div>
             </div>
-            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
+            <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
             </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>
           </MemoBlock>
         </template>

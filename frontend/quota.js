@@ -35,13 +35,11 @@ export function display_quota(quota, now = Date.now() / 1000) {
 }
 
 export const quota_read_at = updated_at => updated_at ? t('读取于 {time}', { time: clock(updated_at) }) : '';
-// A reset within a day reads as a time of day, a later one with its weekday (#15754).
-const DAY_SECONDS = 86400;
+// Reset times always include the weekday in the selected display zone (#15754, #27470).
 // 24-hour clock in the page's language, never the browser's “04:10 AM” (#15866).
 /** The time zone reset times are shown in: the selected display zone, as its short offset (`GMT+8`), named once in the panel (#16805). */
 export const time_zone = () => timezone_offset();
-export const reset_time = (seconds) => format_datetime(seconds * 1000, seconds - Date.now() / 1000 < DAY_SECONDS
-  ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export const reset_time = (seconds) => format_datetime(seconds * 1000, { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 /** One room member's latest usage report `{account, context_used, context_window, updated_at}`, or null. */
 export function member_usage(view, name) {

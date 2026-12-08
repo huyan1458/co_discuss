@@ -85,6 +85,8 @@ test("quota reset uses the chosen offset, including fractional hours and DST", (
   assert.match(reset_time(Date.parse("2020-01-01T00:00:00Z") / 1000), /05:45/);
   runtime.set_timezone("Asia/Shanghai");
   assert.equal(marker.value, "GMT+8");
+  assert.match(reset_time(Date.parse("2026-12-08T05:54:00Z") / 1000), /(周二|Tue).*13:54/);
+  assert.match(reset_time(Date.parse("2026-12-08T21:59:00Z") / 1000), /(周三|Wed).*05:59/);
   assert.equal(runtime.timezone_offset(Date.parse("2026-07-01"), "America/Los_Angeles"), "GMT-7");
   assert.equal(runtime.timezone_offset(Date.parse("2026-01-01"), "America/Los_Angeles"), "GMT-8");
 });

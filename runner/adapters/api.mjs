@@ -131,7 +131,7 @@ function role_tools(context) {
     ...repo_tools(context), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
   if (context.moss_experience_access) tools.push(tool('moss_experience', t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
     t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。'),
-    { action: TEXT, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
+    { action: TEXT, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
       attempt: TEXT, entries_revision: TEXT, outcome: TEXT, merge_into: TEXT, reason: TEXT,
       choices: { type: 'array', items: { type: 'object', properties: { left_id: TEXT, right_id: TEXT, keep_id: TEXT } } },
       edits: { type: 'array', items: { type: 'object', properties: { id: TEXT, text: TEXT } } },
@@ -140,9 +140,9 @@ function role_tools(context) {
       conflicts: { type: 'array', items: { type: 'object', properties: { id: TEXT, left_id: TEXT, right_id: TEXT, scenario: TEXT } } },
       kind: TEXT, workflow: TEXT, update: TEXT, extra_sources: { type: 'array', items: { type: 'object', properties: { room_id: TEXT, message_id: NUMBER } } } }, ['action']));
   if (context.experience_access) tools.push(tool('propose_experience', t('建议须引用本房间的用户消息或派活记录。房主主动总结时，先核实来源，再提交发起消息编号与建议列表。'),
-    { message_id: NUMBER, text: TEXT, scope: TEXT, id: TEXT, action: TEXT, stage: TEXT, intent: TEXT, complete: { type: 'boolean' }, kind: TEXT, workflow: TEXT,
+    { message_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, action: TEXT, stage: TEXT, intent: TEXT, complete: { type: 'boolean' }, kind: TEXT, workflow: TEXT,
       summary_message_id: NUMBER, suggestions: { type: 'array', items: { type: 'object', properties: {
-        message_id: NUMBER, text: TEXT, kind: TEXT, id: TEXT, remove: { type: 'boolean' },
+        message_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, kind: TEXT, id: TEXT, remove: { type: 'boolean' },
         expires_at: { type: ['string', 'null'] }, room_id: TEXT, workflow: TEXT, workflow_action: TEXT,
         extra_sources: { type: 'array', items: { type: 'object', properties: { message_id: NUMBER } } },
       } } } }, []));

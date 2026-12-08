@@ -198,7 +198,8 @@ export async function send_notice(home, { key = '', room = null, paragraphs, que
   const ready = channels.filter(channel => channel.ready(home));
   if (!ready.length) return { status: channels.some(channel => channel.bound(home)) ? 'no_context' : 'unbound' };
   if (key && read_store(home).notices.some(item => item.key === key && (only ? item.deliveries?.[only] : Object.keys(item.deliveries || {}).length))) return { status: 'duplicate' };
-  const text = verbatim ? paragraphs.filter(Boolean).join('\n\n') : format_notice(room?.title, paragraphs);
+  const text = verbatim ? paragraphs.filter(Boolean).join('\n\n')
+    : format_notice(room?.title, paragraphs, { inline_header: Boolean(question) });
   const deliveries = {};
   let failure = null;
   for (const channel of ready) {

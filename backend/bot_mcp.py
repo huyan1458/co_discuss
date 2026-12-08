@@ -1,11 +1,14 @@
 """Authenticate external Bot connectors and bind MCP tool calls to a room execution."""
 
+import base64
+import codecs
 import hashlib
 import hmac
 import json
 import os
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -22,6 +25,14 @@ TICKET_HASH = re.compile(r"[0-9a-f]{64}")
 MAX_BODY = 128 * 1024
 MAX_CONTEXT = 8000
 MAX_PROGRESS = 1000
+MAX_IMAGE_BYTES = 512 * 1024
+MAX_UPLOAD_BYTES = 90 * 1024
+MAX_ANSWER = 32000
+MAX_FILES = 10
+MAX_TEXT_PAGE = 32 * 1024
+MAX_PROACTIVE_TEXT = 8000
+PROACTIVE_PER_HOUR = 12
+PROACTIVE_INTERVAL_SECONDS = 60
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url", "avatar")
 TICKET_PROPERTY = {"type": "string", "maxLength": 256}
@@ -35,8 +46,23 @@ TOOL_ARGUMENTS = {
         "waiting_approval": {"type": "boolean", "default": False},
     }, "Report progress or an explicit wait for approval in Grok."),
     "codiscuss_submit_answer": (("ticket", "answer"), {
-        "answer": {"type": "string"},
+        "answer": {"type": "string", "maxLength": MAX_ANSWER},
+        "attachment_ids": {"type": "array", "maxItems": MAX_FILES, "uniqueItems": True, "items": {"type": "string"}},
     }, "Submit this task's final answer. Retry with the same ticket and answer."),
+    "codiscuss_upload_attachment": (("ticket", "file_name", "content_type", "data_base64"), {
+        "file_name": {"type": "string", "maxLength": 255},
+        "content_type": {"enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "text/plain", "application/pdf"]},
+        "data_base64": {"type": "string", "maxLength": MAX_UPLOAD_BYTES // 3 * 4},
+    }, "Upload up to 90 KiB. Use the returned attachment_id when submitting this task's answer."),
+    "codiscuss_read_attachment": (("ticket", "attachment_id"), {
+        "attachment_id": {"type": "string"},
+        "offset": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 4, "maximum": MAX_TEXT_PAGE},
+    }, "Read a visible room image or one page of a UTF-8 text attachment. Continue using next_offset."),
+    "codiscuss_post_proactive": (("text",), {
+        "text": {"type": "string", "maxLength": MAX_PROACTIVE_TEXT},
+        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
+    }, "Post an independent update to this Bot's bound room. Never use this instead of submitting a task's answer."),
 }
 
 
@@ -191,13 +217,31 @@ def tool_result(data):
 
 
 def tools_list():
-    """Describe the three allowed tools and their argument bounds."""
+    """Describe the tools and their argument bounds."""
     return {"tools": [
         {"name": name, "description": description, "inputSchema": {
             "type": "object", "required": required, "additionalProperties": False,
-            "properties": {"ticket": TICKET_PROPERTY, **properties},
+            "properties": ({"ticket": TICKET_PROPERTY} if "ticket" in required else {}) | properties,
         }} for name, (required, properties, description) in TOOL_ARGUMENTS.items()
     ]}
+
+
+def context_cutoff(connection, ticket, before=2**63 - 1):
+    boundary = connection.execute("""SELECT MIN(s.read_until) FROM session_requests s
+        JOIN member_requests r ON r.id=s.member_request_id
+        WHERE r.execution_id=? AND s.purpose='discuss'""", (ticket["execution_id"],)).fetchone()[0]
+    return min(before, boundary + 1) if boundary is not None else before
+
+
+def context_attachments(connection, room_id, message_id):
+    """Return only published attachment metadata, with the room's numbering."""
+    first = connection.execute("SELECT COUNT(*) FROM attachments WHERE room_id=? AND message_id<?",
+                               (room_id, message_id)).fetchone()[0] + 1
+    rows = connection.execute("""SELECT id,file_name,content_type,size,position FROM attachments
+        WHERE room_id=? AND message_id=? AND private_scope=0 AND private_chat_id IS NULL
+        ORDER BY position,id""", (room_id, message_id))
+    return [{**{key: row[key] for key in ("id", "file_name", "content_type", "size")},
+             "number": first + row["position"]} for row in rows]
 
 
 def context(connection, ticket, args):
@@ -205,11 +249,7 @@ def context(connection, ticket, args):
     limit, before = args.get("limit", 6), args.get("before_id", 2**63 - 1)
     if type(limit) is not int or not 1 <= limit <= 10 or type(before) is not int or not 1 <= before < 2**63:
         return tool_error("invalid_context_range")
-    boundary = connection.execute("""SELECT MIN(s.read_until) FROM session_requests s
-        JOIN member_requests r ON r.id=s.member_request_id
-        WHERE r.execution_id=? AND s.purpose='discuss'""", (ticket["execution_id"],)).fetchone()[0]
-    if boundary is not None:
-        before = min(before, boundary + 1)
+    before = context_cutoff(connection, ticket, before)
     rows = connection.execute("""SELECT m.id,m.author,substr(m.text,1,?) AS text FROM messages m JOIN message_details d ON d.message_id=m.id
         WHERE m.room_id=? AND m.id<? AND d.kind='chat' AND m.source<>'system'
         AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)
@@ -218,11 +258,102 @@ def context(connection, ticket, args):
     messages = []
     for row in rows:
         text = row["text"][:remaining]
-        messages.append({"id": row["id"], "author": row["author"], "text": text})
+        messages.append({"id": row["id"], "author": row["author"], "text": text,
+                         "attachments": context_attachments(connection, ticket["room_id"], row["id"])})
         remaining -= len(text)
         if not remaining:
             break
     return tool_result({"messages": list(reversed(messages))})
+
+
+def read_attachment(connection, ticket, args, load):
+    """Resolve only visible published attachments before making any byte read."""
+    identifier, offset, limit = args["attachment_id"], args.get("offset", 0), args.get("limit", MAX_TEXT_PAGE)
+    if (not isinstance(identifier, str) or not BOT_ID.fullmatch(identifier)
+            or type(offset) is not int or not 0 <= offset < 2**63
+            or type(limit) is not int or not 4 <= limit <= MAX_TEXT_PAGE):
+        return tool_error("invalid_attachment_range")
+    row = connection.execute("""SELECT a.* FROM attachments a JOIN messages m ON m.id=a.message_id AND m.room_id=a.room_id
+        JOIN message_details d ON d.message_id=m.id AND d.kind='chat'
+        WHERE a.id=? AND a.room_id=? AND m.id<? AND a.private_scope=0 AND a.private_chat_id IS NULL
+        AND m.source<>'system' AND NOT EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)""",
+                             (identifier, ticket["room_id"], context_cutoff(connection, ticket))).fetchone()
+    if not row or row["cleared_at"] is not None:
+        return tool_error("attachment_unavailable")
+    content_type = row["content_type"].lower().split(";", 1)[0].strip()
+    if content_type.startswith("image/"):
+        if offset:
+            return tool_error("invalid_attachment_range")
+        return image_attachment(row, content_type, load)
+    if not (content_type.startswith("text/") or content_type in ("application/json", "application/xml", "application/x-ndjson")):
+        return tool_error("unsupported_attachment_type")
+    if offset > row["size"]:
+        return tool_error("invalid_attachment_range")
+    return text_attachment(row, offset, limit, load)
+
+
+def image_attachment(row, content_type, load):
+    """Return one image block, never a base64 duplicate or an outsize frame."""
+    thumbnail = row["size"] > MAX_IMAGE_BYTES
+    data = load(row, 0, MAX_IMAGE_BYTES + 1, thumbnail=thumbnail)
+    if not data:
+        return tool_error("attachment_image_too_large" if thumbnail else "attachment_unavailable")
+    if len(data) > MAX_IMAGE_BYTES:
+        return tool_error("attachment_image_too_large")
+    return {"content": [{"type": "image", "mimeType": ("image/jpeg" if data.startswith(b"\xff\xd8\xff") else row["thumbnail_type"] or "image/jpeg") if thumbnail else content_type,
+                         "data": base64.b64encode(data).decode("ascii")}]}
+
+
+def text_attachment(row, offset, limit, load):
+    """Page in source bytes, never split a UTF-8 character between returned pages."""
+    count = min(limit, row["size"] - offset)
+    data = load(row, offset, count) if count else b""
+    if data is None or len(data) < count:
+        return tool_error("attachment_unavailable")
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    text = decoder.decode(data, final=offset + len(data) >= row["size"])
+    end = offset + len(data) - len(decoder.getstate()[0])
+    return tool_result({"text": text, "offset": offset, "next_offset": end if end < row["size"] else None})
+
+
+def post_proactive(connection, bot_id, args):
+    """Post without executing, closing, or starting a request chain."""
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text.strip()) > MAX_PROACTIVE_TEXT:
+        return tool_error("invalid_proactive_text")
+    begin_write(connection)
+    member = connection.execute("""SELECT b.room_id,m.name FROM moss_external_bots b
+        JOIN room_directory d ON d.room_id=b.room_id AND d.system_kind=? AND NOT d.archived
+        JOIN room_members m ON m.room_id=b.room_id AND m.adapter=b.adapter AND m.status='active' AND m.access='runner'
+        WHERE b.bot_id=?""", (KIND, bot_id)).fetchone()
+    if not member:
+        return tool_error("bot_room_unavailable")
+    room, name = member["room_id"], member["name"]
+    key = args.get("idempotency_key")
+    if "idempotency_key" in args and (not isinstance(key, str) or not 1 <= len(key) <= 128):
+        return tool_error("invalid_idempotency_key")
+    submission = "bot-proactive-" + (hashlib.sha256(json.dumps([bot_id, key]).encode()).hexdigest() if key else uuid.uuid4().hex)
+    if key:
+        previous = connection.execute("""SELECT m.id,m.text FROM messages m JOIN proactive_messages p ON p.message_id=m.id
+            WHERE m.room_id=? AND m.submission_id=? AND m.author=?""", (room, submission, name)).fetchone()
+        if previous:
+            if previous["text"] != text.strip():
+                return tool_error("proactive_conflict")
+            return tool_result({"ok": True, "message_id": previous["id"], "duplicate": True})
+    now = datetime.now(timezone.utc)
+    cutoff = datetime.fromtimestamp(now.timestamp() - 3600, timezone.utc).isoformat(timespec="seconds")
+    count, latest = connection.execute("""SELECT COUNT(*),MAX(m.created_at) FROM messages m
+        JOIN proactive_messages p ON p.message_id=m.id WHERE m.room_id=? AND m.author=? AND m.created_at>?""",
+                                        (room, name, cutoff)).fetchone()
+    if count >= PROACTIVE_PER_HOUR or (latest and now.timestamp() - datetime.fromisoformat(latest).timestamp() < PROACTIVE_INTERVAL_SECONDS):
+        return tool_error("proactive_rate_limited")
+    message_id = connection.execute("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
+        VALUES(?,?,?,'api',?,?)""", (room, name, text.strip(), submission,
+                                  now.isoformat(timespec="seconds"))).lastrowid
+    connection.execute("INSERT INTO message_details(message_id,kind,submitted_by) VALUES(?,'chat',?)", (message_id, name))
+    connection.execute("INSERT INTO proactive_messages(message_id) VALUES(?)", (message_id,))
+    connection.moss_updates.add(room)
+    return tool_result({"ok": True, "message_id": message_id})
 
 
 def progress(connection, ticket, args):
@@ -241,41 +372,73 @@ def progress(connection, ticket, args):
     return tool_result({"ok": True, "waiting_approval": waiting})
 
 
+def answer_files(connection, ticket, identifiers, answer):
+    """Map upload placeholders to the submitted order before native room numbering."""
+    placeholders = {}
+    for position, identifier in enumerate(identifiers, 1):
+        row = connection.execute("""SELECT u.number,a.content_type FROM bot_turn_uploads u JOIN attachments a
+            ON a.id=u.attachment_id WHERE u.ticket_hash=? AND a.id=? AND a.room_id=? AND a.message_id IS NULL
+            AND a.private_chat_id IS NULL AND a.private_scope=0 AND a.cleared_at IS NULL""",
+            (ticket["ticket_hash"], identifier, ticket["room_id"])).fetchone()
+        if not row:
+            return None
+        kind = "图片" if row["content_type"].startswith("image/") else "文件"
+        placeholders[f"[{kind} #{row['number']}]"] = f"[{kind} #{position}]"
+    missing = [value for key, value in placeholders.items() if key not in answer]
+    answer = re.sub(r"\[(?:图片|文件) #\d+\]", lambda m: placeholders.get(m[0], m[0]), answer)
+    return "\n".join([answer, *missing]).strip()
+
+
 def submit_answer(connection, ticket, link, args, append):
     """Persist one canonical room answer and a matching replay receipt."""
     answer = args.get("answer")
-    if not isinstance(answer, str) or not answer.strip():
+    ids = args.get("attachment_ids", [])
+    if (not isinstance(ids, list) or len(ids) > MAX_FILES or any(not isinstance(i, str) for i in ids)
+            or len(set(ids)) != len(ids)):
+        return tool_error("invalid_attachment_ids")
+    if not isinstance(answer, str) or len(answer) > MAX_ANSWER or (not answer.strip() and not ids):
         return tool_error("invalid_answer")
     digest = hashlib.sha256(answer.encode()).hexdigest()
     if ticket["status"] == "completed":
         receipt = json.loads(ticket["receipt_json"])
-        if digest != receipt.pop("answer_hash"):
+        if digest != receipt.pop("answer_hash") or ids != receipt.pop("attachment_ids", []):
             return tool_error("answer_conflict")
         return tool_result({**receipt, "duplicate": True})
+    if ids:
+        answer = answer_files(connection, ticket, ids, answer)
+        if answer is None:
+            return tool_error("attachment_unavailable")
+        if len(answer) > MAX_ANSWER:
+            return tool_error("invalid_answer")
     member = connection.execute("SELECT * FROM room_members WHERE id=?", (link["member_id"],)).fetchone()
-    message = append(ticket["room_id"], member, {"author": member["name"], "text": answer, "source": "api",
+    message = append(ticket["room_id"], member, {"author": member["name"], "text": answer, "source": "api", "attachment_ids": ids,
         "execution_id": ticket["execution_id"], "submission_id": f"bot-turn-{ticket['execution_id']}"})
     receipt = {"ok": True, "message_id": message["id"], "execution_id": ticket["execution_id"], "duplicate": False}
     connection.execute("""UPDATE bot_turn_tickets SET status='completed',receipt_json=?,updated_at=? WHERE ticket_hash=?""",
-                       (json.dumps({**receipt, "answer_hash": digest}), int(time.time()), ticket["ticket_hash"]))
+                       (json.dumps({**receipt, "answer_hash": digest, "attachment_ids": ids}), int(time.time()), ticket["ticket_hash"]))
     return tool_result(receipt)
 
 
-def call_tool(connection, bot_id, params, append, home):
+def call_tool(connection, bot_id, params, append, home, load, upload):
     """Dispatch one allowlisted tool with execution authorization under the writer lock."""
     name, args = params.get("name"), params.get("arguments")
     if not isinstance(name, str) or name not in TOOL_ARGUMENTS or not isinstance(args, dict):
         return tool_error("invalid_tool")
     required, properties, _ = TOOL_ARGUMENTS[name]
-    if set(required) - args.keys() or args.keys() - (properties.keys() | {"ticket"}):
+    if set(required) - args.keys() or args.keys() - (properties.keys() | set(required)):
         return tool_error("invalid_arguments")
+    if name == "codiscuss_post_proactive":
+        return post_proactive(connection, bot_id, args)
     secret = args["ticket"]
     if not isinstance(secret, str) or not 1 <= len(secret) <= 256:
         return tool_error("invalid_ticket")
     digest = hashlib.sha256(secret.encode()).hexdigest()
     if name == "codiscuss_submit_answer" and accept_probe(home, bot_id, digest, args):
         return tool_result({"ok": True, "probe": True})
-    begin_write(connection)
+    if name == "codiscuss_read_attachment":
+        connection.execute("BEGIN")
+    else:
+        begin_write(connection)
     ticket = connection.execute("SELECT * FROM bot_turn_tickets WHERE bot_id=? AND ticket_hash=?",
                                 (bot_id, digest)).fetchone()
     if not ticket or ticket["status"] == "cancelled":
@@ -289,6 +452,10 @@ def call_tool(connection, bot_id, params, append, home):
     if (ticket["status"] != "active" or not (live_request(link) or late_answer)
             or link["execution_id"] != ticket["execution_id"]):
         return tool_error("execution_closed")
+    if name == "codiscuss_upload_attachment":
+        return upload(ticket, link, args)
+    if name == "codiscuss_read_attachment":
+        return read_attachment(connection, ticket, args, load)
     if name == "codiscuss_read_context":
         result = context(connection, ticket, args)
         if not result.get("isError"):
@@ -309,7 +476,7 @@ def rpc_error(identifier, code, message):
     return {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
 
 
-def rpc(connection, bot_id, payload, append, home):
+def rpc(connection, bot_id, payload, append, home, load, upload):
     """Handle one stateless, JSON-response MCP request or notification."""
     identifier = payload.get("id")
     if identifier is not None and type(identifier) not in (str, int):
@@ -331,7 +498,7 @@ def rpc(connection, bot_id, payload, append, home):
     elif method == "tools/list":
         result = tools_list()
     elif method == "tools/call":
-        result = call_tool(connection, bot_id, params, append, home)
+        result = call_tool(connection, bot_id, params, append, home, load, upload)
     else:
         return rpc_error(identifier, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": identifier, "result": result}

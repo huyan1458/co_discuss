@@ -105,8 +105,10 @@ class GroupWindowTests(unittest.TestCase):
         self.assertEqual(duplicate["message"]["id"], message["id"])
         self.assertTrue(duplicate["duplicate"])
         self.assertEqual(duplicate["message"]["text"], "查一下")
-        self.assertEqual(self.request(base, {"author": "用户", "text": "无来源",
-            "submission_id": uuid.uuid4().hex}, owner_token)[0], 400)
+        status, denied = self.request(base, {"author": "用户", "text": "窗口内指令",
+            "submission_id": uuid.uuid4().hex}, owner_token)
+        self.assertEqual(status, 409, denied)
+        self.assertEqual(denied["error_text"]["template"], "MOSS 群窗口已关闭。")
         self.assertEqual(self.request(base, payload, member_token)[0], 403)
         self.assertEqual(self.request(base, payload)[0], 403)
         ordinary_id = self.create()[1]["id"]

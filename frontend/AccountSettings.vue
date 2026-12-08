@@ -2,6 +2,7 @@
 import { format_datetime } from "./timezone.js";
 import { computed, inject, reactive, ref, watch } from "vue";
 import { cache_scope, create_latest_guard } from "./latest-guard.js";
+import AvatarCropModal from "./AvatarCropModal.vue";
 import DeviceSettings from "./DeviceSettings.vue";
 import SecretKeyInput from "./SecretKeyInput.vue";
 import { connection_test_notice, setting_change_warning, object_storage_fields, object_storage_key_saved, object_storage_provider, object_storage_providers, object_storage_values,
@@ -20,6 +21,8 @@ const busy = ref("");
 const auth_form = reactive({ username: "", password: "", confirm: "", setup_key: "" });
 const display_name = ref("");
 const avatar_input = ref(null);
+const crop_open = ref(false);
+const crop_file = ref(null);
 const name_changed = computed(() => display_name.value.trim() !== (profile.value?.username || ""));
 const register_blocked = computed(() => state_key.value === "register" && !account.value.setup_available);
 // A hosted account's page opened through the account entry signs out there; opened at the instance itself (the computer
@@ -184,12 +187,22 @@ async function save_name() {
   finally { submitted_name = undefined; }
 }
 
-/** Upload a picked image after it is resized to a small square. */
-async function choose_avatar(event) {
+/** Open the circular cropper for a picked image before uploading it. */
+function choose_avatar(event) {
   const file = event.target.files?.[0];
   event.target.value = "";
   if (!file) return;
-  await run("avatar", async () => bridge.admin.update_profile({ avatar: await bridge.admin.avatar_from_file(file) }), t('头像已更新。'));
+  crop_file.value = file;
+  crop_open.value = true;
+}
+
+/** Upload the cropped avatar after the user confirms scale and position. */
+async function confirm_avatar({ file, crop }) {
+  const ok = await run("avatar", async () => bridge.admin.update_profile({ avatar: await bridge.admin.avatar_from_file(file, crop) }), t('头像已更新。'));
+  if (ok) {
+    crop_open.value = false;
+    crop_file.value = null;
+  }
 }
 
 /** Return to the default fingerprint avatar. */
@@ -359,6 +372,7 @@ async function save_password() {
       <p v-if="storage.configured" class="account-storage-note">{{ t("在文件页的“云空间”里管理文件。") }}</p>
     </section>
     </div>
+    <AvatarCropModal v-model:open="crop_open" :file="crop_file" :busy="busy === 'avatar'" @confirm="confirm_avatar" />
   </section>
 </template>
 

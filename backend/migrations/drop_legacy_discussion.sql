@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS session_state (
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    private_scope INTEGER NOT NULL DEFAULT 0,
+    private_chat_id INTEGER REFERENCES private_chats(id) ON DELETE CASCADE,
     position INTEGER NOT NULL DEFAULT 0,
     file_name TEXT NOT NULL, content_type TEXT NOT NULL,
     size INTEGER NOT NULL, sha256 TEXT NOT NULL,
@@ -62,7 +64,7 @@ CREATE TABLE IF NOT EXISTS attachments (
     thumbnail_type TEXT,
     -- When the owner cleared the original bytes to free space (the record and thumbnail stay); NULL while kept.
     cleared_at TEXT,
-    storage TEXT, object_name TEXT, stored_at TEXT,
+    storage TEXT, object_name TEXT, stored_at TEXT, object_scope TEXT,
     UNIQUE(room_id, submission_id)
 );
 CREATE TABLE IF NOT EXISTS execution_segments (

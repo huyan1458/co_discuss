@@ -1304,6 +1304,8 @@
   "只有房主可以修改 MOSS 的配置。": "Only the room owner can change MOSS settings.",
   "请在“软件与模型”中设置模型。": "Set the model in “Software and model”.",
   "此软件不支持设置速度档位。": "This app does not support speed tiers.",
+  "此软件不支持": "Not supported by this app",
+  "所选模型不支持": "Not supported by this model",
   "MOSS 的操作": "MOSS actions",
   "MOSS 在这个窗口用的软件、模型与项目权限；下面是 MOSS 在这个窗口的其他设置。": "The software, model and project access MOSS uses in this window; its other settings for this window are below.",
   "保留房间（{count} 小时后存档）": "Keep room (archives in {count} h)",

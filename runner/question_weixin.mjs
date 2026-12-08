@@ -31,19 +31,32 @@ export function question_is_public(home, room, id, version) {
 }
 
 // The longest option description a notice repeats; the full text is in the room.
-const DESCRIPTION_CHARS = 80;
+const DESCRIPTION_CHARS = 180;
 // Separators between option numbers in a reply: spaces and commas (half or full width) and the enumeration comma.
 const SEPARATORS = /[\s,，、;；]+/u;
 
-/** One option as a notice line: its number, label, a recommended mark, then a short dash and its description. */
-function option_line(option, index) {
-  const description = option.description
-    ? ` — ${option.description.length > DESCRIPTION_CHARS ? `${option.description.slice(0, DESCRIPTION_CHARS)}…` : option.description}` : '';
-  return `${index + 1}. ${option.label}${option.recommended ? t('（推荐）') : ''}${description}`;
+/** One option as one or two lines: numbered label (with recommended tag), then an indented description line. */
+function option_lines(option, index) {
+  const head = `${index + 1}. ${option.label}${option.recommended ? t(' [推荐]') : ''}`;
+  const raw = String(option.description || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return head;
+  const description = raw.length > DESCRIPTION_CHARS ? `${raw.slice(0, DESCRIPTION_CHARS)}…` : raw;
+  return `${head}\n   ${description}`;
+}
+
+/** One question and its options grouped into a single paragraph separated by single line breaks. */
+function question_block(item, index, total) {
+  const title = total > 1 ? t('【第 {number} 题】{question}', { number: index + 1, question: item.question }) : item.question;
+  const heading = item.multiSelect && item.options.length ? `${title}${t('（可多选）')}` : title;
+  const lines = [heading];
+  if (item.detail) lines.push(item.detail);
+  lines.push(...item.options.map(option_lines));
+  return lines.join('\n');
 }
 
 /**
- * The paragraphs of a question's Weixin notice. Weixin folds single line breaks, so every line is its own paragraph.
+ * The paragraphs of a question's notice: header, one compact block per question (single line breaks inside), and a
+ * reply hint. Channels join paragraphs with blank lines; Weixin expands single line breaks at delivery time.
  * Options are numbered in the order the question stores them, which is the order replies are read in.
  *
  * @param {object} question - The question as `GET /questions/ID` returns it.
@@ -52,17 +65,14 @@ function option_line(option, index) {
  */
 export function question_notice(question, asker) {
   const items = question.questions || [];
-  const paragraphs = [t('问题 #{id}：{asker} 在等你回答', { id: question.id, asker })];
-  items.forEach((item, index) => {
-    paragraphs.push(items.length > 1 ? t('第 {number} 题：{question}', { number: index + 1, question: item.question }) : item.question);
-    if (item.detail) paragraphs.push(item.detail);
-    if (item.multiSelect && item.options.length) paragraphs.push(t('（可多选）'));
-    paragraphs.push(...item.options.map(option_line));
-  });
+  const paragraphs = [
+    t('问题 #{id}（{asker}）', { id: question.id, asker }),
+    ...items.map((item, index) => question_block(item, index, items.length)),
+  ];
   const numbered = items.every(item => item.options.length);
-  paragraphs.push(!numbered ? t('直接回复你的回答，会交给主持人理解后代为作答。')
-    : items.length > 1 ? t('按题目顺序逐题回复编号即可，用空格分隔（如“1 2”）；其他文字会交给主持人理解后代为选择。')
-      : t('回复编号即可；其他文字会交给主持人理解后代为选择。'));
+  paragraphs.push(!numbered ? t('回复：直接发你的回答，由主持人理解后代为作答')
+    : items.length > 1 ? t('回复：按题序发编号（如 1 2），发其他文字则由主持人代选')
+      : t('回复：发编号即可，发其他文字则由主持人代选'));
   return paragraphs;
 }
 

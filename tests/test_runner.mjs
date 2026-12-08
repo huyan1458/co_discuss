@@ -13,7 +13,7 @@ test('room-owned reasons carry source templates while replies and truncated text
 });
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, existsSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, realpathSync, rmdirSync, rmSync, unlinkSync, existsSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { model_settings, model_specialist_patch, seal_admin_model_settings } from '../runner/model_service.mjs';
@@ -93,7 +93,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { listen_local } from './local_port.mjs';
-import { DiscussionStore, load_config, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
+import { detect_python, DiscussionStore, load_config, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
 import { slash_insertion } from '../runner/slash_names.mjs';
 import { recent_excerpt, chat_task_files, cwd_key, edited_changes, expert_prompt_delivery, free_task_files, FreeRoomRunner, interjection_text, process_started, named_workflows, request_attachments, member_drafts, member_extra_directories, member_folders, review_capability_version, room_goal, user_request_texts, WAIT_COOLDOWN_MS, WAIT_NOTICE_MS } from '../runner/free_runner.mjs';
 import { HOST_MODEL_RULES, host_model_rules, terminal_style } from '../runner/adapters/profiles.mjs';
@@ -107,7 +107,7 @@ import { execute_tool, participant_tools, system_prompt } from '../runner/adapte
 import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
-import { host_control, participant_profile, restore_room, room_profiles, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
 import { codebuddy_rule_path } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
@@ -311,7 +311,7 @@ writeFileSync(join(codex_test_home, 'config.toml'), '[windows]\nsandbox = "eleva
 process.env.CODEX_HOME = codex_test_home;
 process.on('exit', () => rmSync(codex_test_home, { recursive: true, force: true }));
 const activity_phase = (adapter, event) => adapter_of(adapter).events.phase(event);
-import { save_api_key, saved_api_keys } from '../runner/discussion_api.mjs';
+import { API_PROVIDERS, save_api_key, saved_api_keys } from '../runner/discussion_api.mjs';
 import { certainty, decide, decide_interjection, decide_next_speaker, decide_round, ROUTE_CONFIDENCE, ROUTE_WIDE_CONFIDENCE, route_free_message, scheduler_answers, scheduler_check, scheduler_request, SCHEDULER_PROVIDERS, scheduler_state, validate_scheduler } from '../runner/scheduler.mjs';
 import { site_fetch } from '../runner/entry_client.mjs';
 
@@ -1443,6 +1443,53 @@ test('API profiles need a bound key and no software, and take only the access th
   assert.throws(() => validate_config({ ...input, participants: { Grok: { ...input.participants.Grok, project_access: 'auto' } } }, home), /不支持自动审批档位/);
   assert.throws(() => validate_config({ ...input, participants: { Grok: { ...input.participants.Grok, base_url: 'https://api.x.ai/v1' } } }, home), /重新填写/);
   assert.deepEqual(saved_api_keys(home), { [base_url]: key.api_key_ref });
+});
+
+test('official API card preferences persist from a saved key and clear without losing the connection', t => {
+  const home = mkdtempSync(join(tmpdir(), 'api-card-choices-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  assert.throws(() => save_launch_settings(home, { participant_choices: { Anthropic: { effort: 'high' } } }), /API Key/);
+  assert.deepEqual(launch_settings(home).participants, {});
+  for (const [name, { base_url, api_protocol, models }] of Object.entries(API_PROVIDERS)) {
+    if (!base_url) continue;
+    const key = save_api_key(home, { base_url, api_key: 'test-only-key' });
+    const connection = { adapter: 'api', base_url, api_protocol, ...key };
+    const save = choice => save_launch_settings(home, { participant_choices: { [name]: choice } });
+    const defaults = () => launch_settings(home).participants;
+    assert.equal(defaults()[name], undefined);
+    if (name === 'OpenAI') {
+      save({ model: models[1] });
+      assert.deepEqual(defaults()[name], { ...connection, model: models[1] });
+    }
+    save({ effort: 'high' });
+    assert.deepEqual(defaults()[name], { ...connection, model: name === 'OpenAI' ? models[1] : models[0], effort: 'high' });
+    save({ model: models[1] });
+    assert.deepEqual(participant_profile(name, defaults(), {}, true), { ...connection, model: models[1], effort: 'high' });
+    save({ model: '' });
+    assert.deepEqual(participant_profile(`${name}-2`, defaults(), {}, false), { ...connection, model: models[0], effort: 'high' });
+    save({ effort: '' });
+    assert.deepEqual(defaults()[name], { ...connection, model: models[0] });
+  }
+});
+
+test('official API presets retain effort when saved and used for a new member', t => {
+  const home = mkdtempSync(join(tmpdir(), 'api-card-preset-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { base_url, models } = API_PROVIDERS.Anthropic;
+  save_api_key(home, { base_url, api_key: 'test-only-key' });
+  save_launch_settings(home, { participant_choices: { Anthropic: { effort: 'low' } } });
+  const preset = { name: 'Anthropic-review', model: models[1], effort: 'high' };
+  save_expert_presets(home, { presets: [preset] });
+  const saved = expert_presets(home).presets.find(item => item.name === preset.name);
+  assert.ok(saved);
+  const { model, effort } = saved;
+  assert.deepEqual({ model, effort }, { model: preset.model, effort: preset.effort });
+  const member = participant_profile(preset.name, launch_settings(home).participants,
+    { participants: { [preset.name]: { model, effort } } }, false);
+  const config = validate_config(with_members({ site: 'https://discussion.test', room: 'api-preset', token: 'owner'.repeat(8),
+    api_home: home, participants: { [preset.name]: member } }), home);
+  assert.equal(config.participants[preset.name].model, preset.model);
+  assert.equal(config.participants[preset.name].effort, preset.effort);
 });
 
 test('API file tools stay inside the project, refuse secrets and private files, and modify only what they read', t => {
@@ -5201,7 +5248,7 @@ test('remove_room_files clears read-only draft files and still removes sibling d
 
 test('the service ticks every registered room and pauses a room once it is unregistered', async t => {
   const f = await fixture(t);
-  const home = mkdtempSync(join(tmpdir(), 'discussion-service-'));
+  const home = fixture_service_home('discussion-service-');
   const first = room_config(home, f.config.site, 'room1');
   const second = room_config(home, f.config.site, 'room2');
   register_room(home, first); register_room(home, second);
@@ -5743,7 +5790,7 @@ for (const [name, prefix] of [['discussion_service', []], ['codiscuss', []], ['c
 test(`${[name, ...prefix].join(' ')}: the detached service starts once, reports status and stops on request`, async t => {
   const home = mkdtempSync(join(tmpdir(), 'discussion-service-'));
   const script = fileURLToPath(new URL(`../runner/${name}.mjs`, import.meta.url));
-  const env = { ...process.env, DISCUSS_SERVICE_HOME: home };
+  const env = { ...process.env, DISCUSS_SERVICE_HOME: home, CODISCUSS_PI_CLI: process.execPath };
   const run = async (...args) => {
     const child = spawn(process.execPath, [script, ...prefix, ...args, ...(name === 'codiscuss' ? ['--json'] : [])], { env, cwd: tmpdir() });
     let output = ''; child.stdout.on('data', chunk => { output += chunk; });
@@ -5751,14 +5798,170 @@ test(`${[name, ...prefix].join(' ')}: the detached service starts once, reports 
     assert.equal(code, 0);
     return JSON.parse(output);
   };
-  t.after(async () => { if (service_pid(home)) await run('stop'); rmSync(home, { recursive: true, force: true }); });
+  let identity;
+  t.after(async () => {
+    identity ??= fixture_service_identity(service_pid(home));
+    if (service_pid(home)) await run('stop');
+    await wait_for_fixture_exit(identity);
+    rmSync(home, { recursive: true, force: true });
+  });
   const started = await run('start');
+  identity = fixture_service_identity(started.pid);
   assert.equal(started.started, true);
   assert.equal((await run('start')).started, false, 'a second start reuses the running service');
   assert.equal((await run('status')).pid, started.pid);
   assert.equal((await run('stop')).running, false);
   assert.equal(service_pid(home), 0);
 });
+}
+
+function fixture_service_home(prefix) {
+  // Keep a failed service teardown out of the test wrapper's unconditional directory cleanup.
+  const root = join(realpathSync.native(fileURLToPath(new URL('..', import.meta.url))), '.test-tmp');
+  mkdirSync(root, { recursive: true });
+  assert.equal(realpathSync.native(root), root);
+  return mkdtempSync(join(root, prefix));
+}
+
+function fixture_service_identity(pid) {
+  if (!pid) return null;
+  const created = process_started(pid);
+  assert.ok(created, `could not identify test service PID ${pid}`);
+  return { pid, created };
+}
+
+async function wait_for_fixture_exit(identity) {
+  if (!identity) return;
+  const { pid, created } = identity;
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    try { process.kill(pid, 0); }
+    catch (error) { if (error.code === 'ESRCH') return; throw error; }
+    const current = process_started(pid);
+    if (current && current !== created) return;
+    assert.ok(Date.now() < deadline, `test service PID ${pid} has not exited`);
+    await delay(100);
+  }
+}
+
+function track_fixture_child(t, child, home) {
+  queueMicrotask(() => child.ref());
+  const exited = once(child, 'exit', { signal: AbortSignal.timeout(20000) });
+  exited.catch(() => {});
+  const identity = fixture_service_identity(child.pid);
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+    await wait_for_fixture_exit(identity);
+    rmSync(home, { recursive: true, force: true });
+  });
+  return exited;
+}
+
+test('Windows Python discovery ignores aliases and rediscovers a replaced interpreter', { skip: process.platform !== 'win32' }, t => {
+  const home = mkdtempSync(join(tmpdir(), 'python-discovery-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const directories = [join(home, 'WindowsApps'), join(home, 'direct'), join(home, 'Python', 'pythoncore-3.14-64')];
+  const [alias, direct, fallback] = directories.map(directory => {
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, 'python.exe');
+    writeFileSync(path, '');
+    return path;
+  });
+  const seen = [];
+  const probe = command => {
+    seen.push(command);
+    return { status: 0, stdout: `3.${readFileSync(command, 'utf8') ? 9 : 14}\n${command}` };
+  };
+  const options = { env: { PATH: directories.slice(0, 2).join(';'), LOCALAPPDATA: home }, probe };
+  assert.equal(detect_python(alias, options), direct);
+  assert.equal(detect_python(alias, options), direct);
+  writeFileSync(direct, 'incompatible replacement');
+  assert.equal(detect_python(alias, options), fallback);
+  unlinkSync(fallback);
+  writeFileSync(direct, '');
+  assert.equal(detect_python(alias, options), direct);
+  assert.deepEqual(seen, [direct, direct, fallback, direct]);
+});
+
+test('ordinary CLI Python discovery ignores project and PYTHONPATH modules', t => {
+  const home = mkdtempSync(join(tmpdir(), 'python-probe-isolation-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const marker = join(home, 'loaded.txt');
+  writeFileSync(join(home, 'json.py'), 'import os\nopen(os.environ["PROBE_MARKER"], "w").close()\n');
+  writeFileSync(join(home, 'sitecustomize.py'), 'import os\nopen(os.environ["PROBE_MARKER"], "w").close()\n');
+  const runner = new URL('../runner/discussion_runner.mjs', import.meta.url).href;
+  const env = { ...process.env, PYTHONPATH: home, PROBE_MARKER: marker };
+  const probe = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { detect_python } from ${JSON.stringify(runner)}; console.log(detect_python());`], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.equal(existsSync(probe.stdout.trim()), true);
+  assert.equal(existsSync(marker), false);
+  delete env.PYTHONPATH;
+  const cli = fileURLToPath(new URL('../runner/codiscuss.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'room', '--help'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /usage:/);
+  assert.equal(existsSync(marker), false);
+});
+
+async function foreground_fixture(t) {
+  const home = fixture_service_home('discussion-lock-loss-');
+  const script = fileURLToPath(new URL('../runner/discussion_service.mjs', import.meta.url));
+  const env = { ...process.env, DISCUSS_SERVICE_HOME: home, CODISCUSS_PI_CLI: process.execPath };
+  const child = spawn(process.execPath, [script, 'run'], { env, stdio: 'ignore' });
+  const exited = track_fixture_child(t, child, home);
+  const deadline = Date.now() + 7000;
+  while (!service_ready(home, child.pid) && Date.now() < deadline) await delay(50);
+  assert.equal(service_ready(home, child.pid), true);
+  return { home, child, exited };
+}
+
+for (const replacement of [false, true]) {
+  test(`service exits after ${replacement ? 'another live PID takes' : 'deletion of'} its lock`, async t => {
+    const { home, exited } = await foreground_fixture(t);
+    const peer = replacement ? await foreground_fixture(t) : null;
+    const lock = join(home, 'runner.lock');
+    const lost_at = performance.now();
+    if (replacement) writeFileSync(lock, String(process.pid));
+    else unlinkSync(lock);
+    const stop = join(home, 'stop.request');
+    writeFileSync(stop, 'new owner request');
+    assert.deepEqual(await exited, [0, null]);
+    assert.ok(performance.now() - lost_at >= 2950, 'loss must remain observable for the grace period');
+    if (replacement) assert.equal(readFileSync(lock, 'utf8'), String(process.pid));
+    else assert.equal(existsSync(lock), false);
+    assert.equal(readFileSync(stop, 'utf8'), 'new owner request');
+    if (peer) {
+      assert.equal(service_pid(peer.home), peer.child.pid);
+      assert.equal(service_ready(peer.home, peer.child.pid), true);
+      writeFileSync(join(peer.home, 'stop.request'), '');
+      assert.deepEqual(await peer.exited, [0, null]);
+    }
+  });
+}
+
+for (const claimed of [false, true]) {
+  test(`startup timeout ${claimed ? 'preserves a child that owns the lock' : 'ends its own unclaimed child'}`, async t => {
+    const home = fixture_service_home('discussion-start-timeout-');
+    const lock = join(home, 'runner.lock');
+    let child, exited;
+    const spawn_process = (command, args, options) => {
+      const claim = claimed ? "require('node:fs').writeFileSync(process.argv[1], String(process.pid), { flag: 'wx' });" : '';
+      child = spawn(command, ['-e', `${claim} setInterval(() => {}, 1000);`, lock], options);
+      exited = track_fixture_child(t, child, home);
+      return child;
+    };
+    await assert.rejects(start_service(home, { spawn_process, wait_ms: 1200 }), /尚未确认就绪/);
+    if (claimed) {
+      assert.equal(child.exitCode, null);
+      assert.equal(child.signalCode, null);
+      assert.equal(service_pid(home), child.pid);
+    } else {
+      await exited;
+      assert.equal(existsSync(lock), false);
+    }
+  });
 }
 
 /** Invoke the public CLI from outside the repository, capturing readable output. */
@@ -5774,10 +5977,17 @@ async function run_service_cli(env, ...args) {
 }
 
 test('simultaneous service starts share one process and only its creator reports ownership', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'discussion-start-'));
+  const home = fixture_service_home('discussion-start-');
   const env = { ...process.env, DISCUSS_SERVICE_HOME: home };
-  t.after(async () => { await run_service_cli(env, 'service', 'stop', '--json'); rmSync(home, { recursive: true, force: true }); });
+  let identity;
+  t.after(async () => {
+    identity ??= fixture_service_identity(service_pid(home));
+    await run_service_cli(env, 'service', 'stop', '--json');
+    await wait_for_fixture_exit(identity);
+    rmSync(home, { recursive: true, force: true });
+  });
   const results = await Promise.allSettled([start_service(home), start_service(home)]);
+  identity = fixture_service_identity(service_pid(home));
   assert(results.every(result => result.status === 'fulfilled'), JSON.stringify(results));
   assert.equal(new Set(results.map(result => result.value.pid)).size, 1);
   assert.equal(results.filter(result => result.value.started).length, 1);
@@ -8854,18 +9064,23 @@ test('room intents and daily-review suggestions move through their states only b
   change_experience(state, { action: 'fail', id: intent.id, unconfirmed: true });
   change_experience(state, { action: 'go', id: intent.id });
   assert.deepEqual([state.suggestions[0].status, state.suggestions[0].attempts], ['working', 1]);
-  change_experience(state, { action: 'propose', intent: intent.id, text: 'Rule', scope: 'global' }, { ...host, message_id: 6 });
+  const finish = { action: 'propose', intent: intent.id, text: 'Rule', scope: 'global' };
+  for (const fields of [{}, { stage: 'intent' }, { why: 'x'.repeat(201) }]) {
+    assert.throws(() => change_experience(state, { ...finish, ...fields }, host), /修改原因|The reason/);
+  }
+  change_experience(state, { ...finish, why: 'See #6' }, { ...host, message_id: 6 });
   assert.deepEqual([state.suggestions[0].id, state.suggestions[0].stage, state.suggestions[0].execution_id], [intent.id, 'product', 7]);
   change_experience(state, { action: 'accept', id: intent.id });
   assert.deepEqual(state.history.map(item => [item.status, item.origin, item.execution_id]), [['accepted', 'intent', 7]]);
-  change_experience(state, { action: 'propose', text: 'A' }, moss);
+  change_experience(state, { action: 'propose', text: 'A', why: 'See #9', situation: '  Before a review  ' }, moss);
   const daily = state.suggestions.at(-1);
   assert.throws(() => change_experience(state, { action: 'propose', update: daily.id, text: 'A2' }, moss), /正在深化/);
   change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-1' });
   assert.equal(state.suggestions.at(-1).refine_submission, 'send-back-1');
   assert.throws(() => change_experience(state, { action: 'accept', id: daily.id }), /正在由 MOSS 深化/);
   assert.throws(() => change_experience(state, { action: 'propose', update: daily.id, text: 'A2' }, host), /正在深化/);
-  change_experience(state, { action: 'propose', update: daily.id, text: 'A2' }, { ...moss, room_id: 'steward', message_id: 11 });
+  change_experience(state, { action: 'propose', update: daily.id, text: 'A2', why: '  See #11  ' }, { ...moss, room_id: 'steward', message_id: 11 });
+  assert.deepEqual(experience_suggestions(state).map(row => [row.situation, row.why]).at(-1), ['Before a review', 'See #11']);
   assert.deepEqual([daily.id, 'A2', 'pending'], [state.suggestions.at(-1).id, state.suggestions.at(-1).text, state.suggestions.at(-1).status]);
   change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-1' });
   assert.equal(state.suggestions.at(-1).status, 'pending');
@@ -8876,20 +9091,22 @@ test('room intents and daily-review suggestions move through their states only b
   assert.equal(state.suggestions.at(-1).refine_submission, 'send-back-3');
   assert.equal(state.suggestions.at(-1).review_id, 100);
   assert.equal(state.suggestions.at(-1).sources.length, 2);
-  change_experience(state, { action: 'propose', kind: 'workflow', text: 'Steps', workflow: 'wf' }, moss);
+  change_experience(state, { action: 'propose', kind: 'workflow', text: 'Steps', workflow: 'wf', why: 'See #9' }, moss);
   assert.throws(() => change_experience(state, { action: 'accept', id: state.suggestions.at(-1).id }), /工作流页/);
   const draft = state.suggestions.at(-1);
   change_experience(state, { action: 'refine', id: draft.id });
-  change_experience(state, { action: 'propose', update: draft.id, text: 'Steps 2' }, { ...moss, room_id: 'steward', message_id: 12 });
+  change_experience(state, { action: 'propose', update: draft.id, text: 'Steps 2', why: 'See #12', situation: 'New situation' }, { ...moss, room_id: 'steward', message_id: 12 });
   assert.deepEqual([state.suggestions.at(-1).kind, state.suggestions.at(-1).workflow], ['workflow', 'wf']);
+  assert.equal(state.suggestions.at(-1).situation, 'New situation');
   change_experience(state, { action: 'dismiss', ids: [daily.id] });
   assert.deepEqual(state.history.at(-1), { ...state.history.at(-1), status: 'dismissed', review_id: 100, scene: 'daily' });
+  assert.deepEqual([state.history.at(-1).situation, state.history.at(-1).why], ['Before a review', 'See #11']);
 });
 
 test('host experience bounds and expires suggestions and preserves reviewed provenance', () => {
   const state = experiences({}), project = resolve('project'), sub = resolve(project, 'module');
   const source = { kind: 'host', room_id: 'demo', message_id: 3, project: sub };
-  const submit = text => change_experience(state, { action: 'propose', scope: project, text }, source);
+  const submit = text => change_experience(state, { action: 'propose', scope: project, text, why: 'See #3' }, source);
   assert.throws(() => submit('x'.repeat(301)));
   for (let i = 0; i < 10; i++) {
     submit('x'.repeat(300));
@@ -8908,6 +9125,41 @@ test('host experience bounds and expires suggestions and preserves reviewed prov
   assert.equal(state.entries[0].user_modified, true);
   assert.match(applicable_text(state), /edited/);
   assert.equal(state.entries[0].scope, 'global');
+});
+
+test('experience details trim Unicode limits, exempt owner drafts and preserve legacy deletion reasons', () => {
+  const state = experiences({});
+  const source = { kind: 'host', room_id: 'r', message_id: 7, excerpt: 'Original words' };
+  const intent = { action: 'propose', stage: 'intent', text: 'Keep the wording' };
+  assert.throws(() => change_managed_experience(state, { ...intent, why: '字'.repeat(201) }, source), /修改原因|The reason/);
+  change_managed_experience(state, intent, source);
+  const [draft] = state.suggestions;
+  change_managed_experience(state, { action: 'go', id: draft.id });
+  assert.deepEqual([draft.stage, draft.text], ['product', 'Original words']);
+  assert.match(draft.why, /#7/);
+
+  change_managed_experience(state, { ...intent, kind: 'workflow' }, source);
+  const workflow = state.suggestions.at(-1);
+  change_managed_experience(state, { action: 'go', id: workflow.id });
+  const completion = { action: 'propose', intent: workflow.id, kind: 'workflow', workflow: 'draft', text: 'Workflow outline' };
+  for (const why of [undefined, '字'.repeat(201)]) {
+    assert.throws(() => change_managed_experience(state, { ...completion, why }, source), /修改原因|The reason/);
+  }
+  change_managed_experience(state, { ...completion, why: 'See #7' }, source);
+  assert.deepEqual([state.suggestions.at(-1).stage, state.suggestions.at(-1).why], ['product', 'See #7']);
+
+  const owner = { action: 'suggest', text: 'Owner wording' };
+  assert.throws(() => change_managed_experience(state, { ...owner, why: '字'.repeat(201) }), /修改原因|The reason/);
+  assert.throws(() => change_managed_experience(state, { ...owner, situation: '𠮷'.repeat(31) }), /适用场景|The situation/);
+  change_managed_experience(state, { ...owner, situation: '  ' + '𠮷'.repeat(30) + '  ' });
+  assert.equal(state.suggestions.at(-1).situation, '𠮷'.repeat(30));
+  assert.equal(state.suggestions.at(-1).why, undefined);
+
+  state.suggestions.push({ id: 'legacy', text: 'Old reason', remove: true, created_at: new Date().toISOString(), source });
+  const legacy = experience_suggestions(state).at(-1);
+  assert.deepEqual([legacy.after, legacy.text, legacy.why], [null, 'Old reason', undefined]);
+  change_managed_experience(state, { action: 'dismiss', id: legacy.id });
+  assert.deepEqual([state.history.at(-1).text, state.history.at(-1).why], ['Old reason', undefined]);
 });
 
 test('host experience applies legacy project rules and counts all enabled rules toward one cap', () => {
@@ -8929,7 +9181,8 @@ test('host experience removal suggestions require owner acceptance', () => {
   const state = experiences({}), source = { kind: 'moss', room_id: 'demo', message_id: 10 };
   change_experience(state, { action: 'add', text: 'Old rule' });
   const id = state.entries[0].id;
-  change_experience(state, { action: 'propose', id, text: 'Superseded', remove: true }, source);
+  change_experience(state, { action: 'propose', id, why: 'Superseded #10', remove: true }, source);
+  assert.equal(state.suggestions[0].text, '');
   assert.equal(state.entries.length, 1);
   change_experience(state, { action: 'accept', id: state.suggestions[0].id });
   assert.deepEqual(state.entries, []);
@@ -8938,7 +9191,7 @@ test('host experience removal suggestions require owner acceptance', () => {
 
 test('host experience rejects missing provenance and injects an accepted rule globally', () => {
   const state = experiences({});
-  const scope = resolve('project'), input = { action: 'propose', text: 'Prefer a reviewer', scope };
+  const scope = resolve('project'), input = { action: 'propose', text: 'Prefer a reviewer', why: 'See #123', scope };
   assert.throws(() => change_experience(state, input));
   change_experience(state, input, { kind: 'host', room_id: 'demo', message_id: 123, project: scope });
   assert.equal(applicable_text(state), '');
@@ -8968,7 +9221,7 @@ test('experience batch holds candidates, merges the full ledger once and restore
   const disabled = change_managed_experience(state, { action: 'add', text: 'Disabled note' });
   change_managed_experience(state, { action: 'disable', id: disabled.id });
   const source = { kind: 'host', room_id: 'r', message_id: 1 };
-  change_managed_experience(state, { action: 'propose', text: 'Review migrations' }, source);
+  change_managed_experience(state, { action: 'propose', text: 'Review migrations', why: 'See #1' }, source);
   const [host_draft] = state.suggestions;
   const owner_draft = add_candidate(state, { text: 'Publish after review' });
   assert.deepEqual(experience_suggestions(state).map(row => row.selected), [false, true]);
@@ -9084,9 +9337,9 @@ test('room summary candidates preserve workflow draft flow, room strategy scope 
   const cutoff = new Date(Date.now() + 3600_000).toISOString();
   const summary = { action: 'room-summary', counts: { rule: 1, workflow: 1, room_strategy: 1 },
     suggestions: [
-      { source, input: { kind: 'rule', text: 'Temporary rule', expires_at: cutoff } },
-      { source, input: { kind: 'workflow', workflow: 'sample', workflow_action: 'remove', text: 'Retire sample' } },
-      { source, input: { kind: 'room_strategy', text: 'Room-only rule' } },
+      { source, input: { kind: 'rule', text: 'Temporary rule', why: 'See #1', situation: 'Temporary', expires_at: cutoff } },
+      { source, input: { kind: 'workflow', workflow: 'sample', workflow_action: 'remove', text: 'Retire sample', why: 'See #1' } },
+      { source, input: { kind: 'room_strategy', text: 'Room-only rule', why: 'See #1' } },
     ] };
   change_managed_experience(state, summary, source);
   change_managed_experience(state, summary, source);
@@ -9096,6 +9349,8 @@ test('room summary candidates preserve workflow draft flow, room strategy scope 
   assert.throws(() => merge_candidates(state, [workflow.id, room.id]));
   merge_candidates(state, [rule.id], false);
   assert.equal(state.entries[0].expires_at, cutoff);
+  assert.ok(!Object.hasOwn(state.entries[0], 'situation') && !Object.hasOwn(state.entries[0], 'why'));
+  assert.deepEqual([state.history.at(-1).situation, state.history.at(-1).why], ['Temporary', 'See #1']);
   const confirmation = change_managed_experience(state, { action: 'accept', id: room.id });
   assert.equal(confirmation.application_pending, true);
   change_managed_experience(state, { action: 'strategy-applied', id: room.id }, null, true);
@@ -9106,7 +9361,7 @@ test('room summary candidates preserve workflow draft flow, room strategy scope 
   change_managed_experience(state, { action: 'list' });
   assert.equal(state.entries[0].enabled, false);
   assert.equal(state.history.filter(row => row.status === 'expired').length, 1);
-  change_managed_experience(state, { action: 'propose', id: rule.id, text: 'Retire temporary rule', remove: true }, source);
+  change_managed_experience(state, { action: 'propose', id: rule.id, why: 'Retire temporary rule #1', remove: true }, source);
   merge_candidates(state, [state.suggestions.at(-1).id], false);
   assert.equal(state.entries.length, 0);
 });

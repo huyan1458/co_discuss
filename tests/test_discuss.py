@@ -29,6 +29,15 @@ SERVER_POLL_SECONDS = 0.02
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def sha256_file(path):
+    """Hash a large test fixture without loading it all into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(io.DEFAULT_BUFFER_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class CliTests(unittest.TestCase):
     """Use real CLI processes and a private database, or a loopback test Worker."""
 
@@ -121,8 +130,7 @@ class CliTests(unittest.TestCase):
         with source.open("wb") as file:
             file.write(b"local only")
             file.truncate(size)
-        with source.open("rb") as file:
-            expected = hashlib.file_digest(file, "sha256").hexdigest()
+        expected = sha256_file(source)
         service_home = folder / "service-home"
         service_home.mkdir()
         with patch.object(self.server, "local_launch", True), patch.object(self.server, "service_home", service_home), \
@@ -143,8 +151,7 @@ class CliTests(unittest.TestCase):
         self.assertFalse((service_home / "attachment-downloads").exists())
         for result in (cached, explicit):
             self.assertEqual((result["size"], result["sha256"]), (size, expected))
-            with Path(result["path"]).open("rb") as file:
-                self.assertEqual(hashlib.file_digest(file, "sha256").hexdigest(), expected)
+            self.assertEqual(sha256_file(Path(result["path"])), expected)
 
     def test_attachment_upload_recovery_files_only_message_and_verified_download(self):
         """Round-trip binary files with receipt recovery and no local overwrite."""

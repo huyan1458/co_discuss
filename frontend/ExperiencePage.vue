@@ -96,6 +96,7 @@ const waiting_workflows = computed(() => open_candidates.value.filter(item => it
 const nav_count = name => name === "overview" ? open_candidates.value.length + merge_conflict.value : name === "workflows" ? waiting_workflows.value : 0;
 // 记录 → 改动: merges that took effect or were undone, candidates tucked away after 7 days (grouped by moment), the
 // owner's direct edits, and candidates a conflict left out. Newest first.
+const why_line = item => item.why ? t("为什么：{text}", { text: item.why }) : "";
 const change_log = computed(() => {
   const rows = [];
   for (const job of admissions.value.filter(item => item.operation === "merge" && ["effective"].includes(item.status)))
@@ -106,11 +107,11 @@ const change_log = computed(() => {
     if (item.status === "merge_undone") rows.push({ key: "undo:" + (item.id || item.decided_at), kind: "undo", at: item.decided_at, title: t("MOSS 合并 · {count} 条 · 已撤销", { count: item.candidate_ids?.length || 0 }), lines: [] });
     else if (item.status === "direct_edit") rows.push({ key: "edit:" + (item.id || item.decided_at), kind: "edit", at: item.decided_at, title: t("你改了“{text}”", { text: first_line(item.after || item.text || item.before || "").slice(0, 40) }),
       lines: [item.before != null ? t("改前：{text}", { text: item.before }) : "", item.after != null ? t("改后：{text}", { text: item.after }) : ""].filter(Boolean) });
-    else if (item.status === "not_adopted") rows.push({ key: "na:" + item.id, kind: "na", at: item.decided_at, title: t("{text} · 没采纳", { text: first_line(item.text).slice(0, 40) }), lines: [item.text] });
+    else if (item.status === "not_adopted") rows.push({ key: "na:" + item.id, kind: "na", at: item.decided_at, title: t("{text} · 没采纳", { text: first_line(item.text || item.before || "").slice(0, 40) }), lines: [item.text || item.before, why_line(item)].filter(Boolean) });
     else if (item.status === "expired" && !item.entry_id) {
       const at = String(item.decided_at || "").slice(0, 16);
       if (!expired.has(at)) expired.set(at, { key: "exp:" + at, kind: "expired", at: item.decided_at, items: [], lines: [] });
-      expired.get(at).items.push(item); expired.get(at).lines.push(item.text);
+      expired.get(at).items.push(item); expired.get(at).lines.push(...[item.text || item.before, why_line(item)].filter(Boolean));
     }
   }
   for (const row of expired.values()) rows.push({ ...row, title: t("7 天没处理，收起 {count} 条", { count: row.items.length }) });
@@ -805,7 +806,7 @@ function save() {
                 <li v-for="entry in report_items(item.row)" :key="entry.id">
                   <button type="button" class="experience-history-item" @click="open_item(entry)">
                     <UIcon :name="entry.kind === 'workflow' ? 'i-lucide-workflow' : 'i-lucide-lightbulb'" :class="entry.kind === 'workflow' ? 'is-workflow' : 'is-rule'" />
-                    <span class="experience-history-text">{{ entry.text }}</span>
+                    <span class="experience-history-text">{{ entry.situation || entry.text || entry.before }}</span>
                     <span class="experience-tag" :class="`is-${entry.status || 'pending'}`">{{ experience_status(entry.status) }}</span>
                   </button>
                 </li>
@@ -1164,6 +1165,19 @@ function save() {
 .experience-pending-detail { display: grid; gap: 4px; padding-top: 4px; }
 .experience-pending-detail > small { color: var(--ui-text-dimmed); font-size: 11px; }
 .experience-pending-detail > p { margin: 0 0 6px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+.experience-detail-grid { grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 6px 10px; }
+.experience-detail-grid > .experience-detail-title { color: var(--ui-text-toned); font-size: 12px; font-weight: 600; line-height: 21px; white-space: nowrap; }
+.experience-detail-body { display: grid; gap: 2px; min-width: 0; }
+.experience-detail-body > p { margin: 0; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.experience-detail-body > p > small { margin-right: 6px; color: var(--ui-text-dimmed); font-size: 11px; }
+.experience-detail-grid > .experience-sources { padding: 0; gap: 2px; }
+.experience-candidate-source { display: grid; min-width: 0; }
+.experience-candidate-source > .experience-link { justify-self: start; line-height: 21px; }
+@media (max-width: 640px) {
+  .experience-detail-grid { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .experience-detail-grid > .experience-detail-title:not(:first-child) { margin-top: 6px; }
+}
+.experience-candidate-excerpt { overflow: hidden; color: var(--ui-text-dimmed); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .experience-pending-tools { display: flex; align-items: center; gap: 2px; }
 .experience-admission-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
 .experience-admission-foot > .experience-tags { min-width: 0; }

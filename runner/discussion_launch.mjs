@@ -2,7 +2,7 @@ import { model_configured, model_settings, model_specialist_patch } from './mode
 import { bind_design_member, design_check, design_settings, is_design_member } from './design_service.mjs';
 import { generate_design } from './design_generate.mjs';
 import { ensure_global_experts_migrated, replace_global_experts, change_designer_platform, change_project_expert, project_experts } from './experts.mjs';
-import { detect_python, local_settings } from './discussion_setup.mjs';
+import { local_settings } from './discussion_setup.mjs';
 /** Shared launch configuration for an existing AI conversation and the local website. */
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -41,14 +41,14 @@ import { save_tts_settings, tts_release, tts_settings, tts_speak } from './tts.m
 import { local_service_stop, local_services } from './tts_providers.mjs';
 import { CHANNELS, can_notify, moss_send_requirements, channel_command, weixin_command } from './channels.mjs';
 import { ask_group_task_limit, change_moss_window, clear_moss_group_pending, moss_group_access, moss_group_enabled, moss_group_failure, moss_group_task_usage, moss_window_key, moss_window_habits, moss_window_preferences, moss_window_usage, moss_windows, moss_windows_patch, note_text, sync_moss_group_meta } from './moss_windows.mjs';
-import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, prepare_moss_bot, test_moss_bot } from './moss_bots.mjs';
+import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, poll_moss_bot_schedules, prepare_moss_bot, test_moss_bot } from './moss_bots.mjs';
 import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
 import { active_suggestions, admission_view, change_managed_experience, experience_suggestions, experiences, has_expired_entries, legacy_text, needs_experience_maintenance, normalize_experience_expiry, set_legacy_experience } from './host_experience.mjs';
 import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
-import { acquire_lock, api, check_extra_directories, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
+import { acquire_lock, api, check_extra_directories, detect_python, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
 import { account_prompt_sections, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
@@ -1564,15 +1564,18 @@ function validate_participant_choices(input) {
   return input;
 }
 
-/** Merge only model and effort into each platform's saved software settings; empty text goes back to the software default. */
-function merge_participant_choices(participants, choices) {
+/** Merge card preferences into a saved profile or the official API profile backed by a local key. */
+function merge_participant_choices(home, participants, choices) {
   const merged = { ...participants };
   for (const [name, choice] of Object.entries(choices)) {
-    const profile = { ...merged[name] };
+    const saved = merged[name];
+    const provider = API_PROVIDERS[name];
+    const profile = { ...(!saved?.adapter && provider?.base_url ? official_api_profile(home, provider) : {}), ...saved };
     for (const [field, value] of Object.entries(choice)) {
       if (value) profile[field] = value;
       else delete profile[field];
     }
+    if (profile.adapter === 'api' && provider?.base_url && !profile.model) profile.model = provider.models[0];
     validate_profile(name, profile);
     merged[name] = profile;
   }
@@ -2122,7 +2125,7 @@ async function room_summary_draft(config, token, draft, context) {
   if (!extra_sources.length && primary.cited !== 'user')
     throw new Error(t('只有一处依据时，必须引用房主原话。'));
   return { source: { ...primary, site: config.site, execution_id, summary_message_id },
-    input: { kind, text: draft.text, extra_sources,
+    input: { kind, text: draft.text, situation: draft.situation, why: draft.why, extra_sources,
       ...(kind === 'rule' ? { id: draft.id, remove: draft.remove === true } : {}),
       ...(kind === 'workflow' ? { workflow: draft.workflow, workflow_action: draft.workflow_action } : {}),
       ...expiry } };
@@ -2225,7 +2228,7 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
         clear_following_group_speeds(settings);
     }
     if (patch.create_preferences) settings.create_preferences = { ...previous.create_preferences, ...patch.create_preferences };
-    if (choices) settings.participants = merge_participant_choices(settings.participants, choices);
+    if (choices) settings.participants = merge_participant_choices(home, settings.participants, choices);
     if (Object.hasOwn(prompts || {}, 'host') || input.experience) {
       settings.host_experience = experiences(previous);
       const expired = has_expired_experience(settings.host_experience);
@@ -4946,8 +4949,14 @@ export async function media_command(home, command, input) {
 function card_api_profile(home, platform) {
   if (launch_settings(home).participants[platform]) return null;
   const provider = API_PROVIDERS[platform];
-  const api_key_ref = provider && saved_api_keys(home)[provider.base_url];
-  return api_key_ref ? { adapter: 'api', base_url: provider.base_url, api_protocol: provider.api_protocol, model: provider.models[0], api_key_ref } : null;
+  const profile = provider?.base_url && official_api_profile(home, provider);
+  return profile?.api_key_ref ? profile : null;
+}
+
+/** Resolve the official card's base settings and its local key reference, if one has been saved. */
+function official_api_profile(home, { base_url, api_protocol, models }) {
+  const api_key_ref = saved_api_keys(home)[base_url];
+  return { adapter: 'api', base_url, api_protocol, model: models[0], ...(api_key_ref ? { api_key_ref } : {}) };
 }
 
 /** The platforms a card may name on this computer: saved software settings, or an API with a saved key. */
@@ -6203,7 +6212,13 @@ async function moss_window_directory(ctx) {
       about: moss_window_habits(settings, key).note, enabled: window.enabled === true,
       actions: ['read', ...(window.enabled && can_send ? ['send', 'speak', 'interrupt'] : [])] });
   }
-  return { windows: await Promise.all(windows.map(item => moss_directory_entry(ctx, item))) };
+  const directory = await Promise.all(windows.map(item => moss_directory_entry(ctx, item)));
+  if (config.steward && can_send) {
+    for (const bot of list_moss_bots(home).filter(item => item.enabled && registered_room_path(home, config.site, item.room_id))) {
+      directory.push({ kind: 'steward_bot', room_id: bot.room_id, title: bot.display_name, enabled: true, actions: ['send'] });
+    }
+  }
+  return { windows: directory };
 }
 
 const STEWARD_HOST_CONTROLS = new Set(['channel-send', 'rooms', 'windows', 'folders', 'create-room', 'room-post', 'archive-room', 'duty']);
@@ -6704,7 +6719,9 @@ async function create_moss_group(home, channel, chat, preferences, options) {
 function moss_bot_rooms(home) {
   const room_api = async (room_id, path, input) => {
     const config = room_config_by_id(home, room_id);
-    if (!config || config.site !== steward_site(home) || (await api(config, '')).system_kind !== 'steward_bot')
+    if (!config || config.site !== steward_site(home)) throw new Error('invalid_bot_room_state');
+    const room = await api(config, '');
+    if (room.system_kind !== 'steward_bot' || (path === '/messages' && room.archived))
       throw new Error('invalid_bot_room_state');
     return api(config, path, input);
   };
@@ -6720,7 +6737,13 @@ function moss_bot_rooms(home) {
     },
     update: (room_id, metadata) => room_api(room_id, '/external-bot', metadata),
     archive: room_id => room_api(room_id, '/archive', { actor: '用户' }),
+    dispatch: (room_id, message) => room_api(room_id, '/messages', message),
   };
+}
+
+/** Post due Bot schedules with the existing registered room owner credential. */
+export function poll_moss_bot_tasks(home, { now, log } = {}) {
+  return poll_moss_bot_schedules(home, { now, log, dispatch: moss_bot_rooms(home).dispatch });
 }
 
 /** Dispatch the owner-only /launch/moss/bots API. The HTTP entrypoint must authenticate the owner first. */

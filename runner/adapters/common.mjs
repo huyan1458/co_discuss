@@ -1,7 +1,7 @@
 /** Parts every software adapter shares: running programs, ending process trees, reading session logs and model catalogs. */
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { TASK_SUBCOMMANDS } from '../expert_prompts.mjs';
@@ -558,11 +558,294 @@ export function kill_process_tree(child, plain_kill, platform = process.platform
 
 /** Make a delivered process's kill end its whole tree on Windows, so a stopped turn leaves no tool commands running. */
 export function tree_killable(child) {
+  if (windows_codex_trees.has(child)) return child;
   if (typeof child.kill === 'function') {
     const plain_kill = child.kill.bind(child);
     child.kill = () => kill_process_tree(child, plain_kill);
   }
   return child;
+}
+
+// One Windows sampler per runner, started only while private Codex trees need it. Toolhelp works without WMI access.
+// Termination uses the same Windows handle as GetProcessTimes, so a reused PID cannot be killed between check and use.
+const WINDOWS_PROCESS_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CodiscussProcesses {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct Entry {
+    public uint size, usage, pid;
+    public IntPtr heap;
+    public uint module, threads, parent;
+    public int priority;
+    public uint flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string name;
+  }
+  public class Record {
+    public uint pid, parent_pid;
+    public string created, name, image;
+  }
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern bool Process32FirstW(IntPtr handle, ref Entry entry);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern bool Process32NextW(IntPtr handle, ref Entry entry);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr handle, out long created, out long exited, out long kernel, out long user);
+  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr handle, uint code);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint timeout);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr handle, uint flags, StringBuilder path, ref uint size);
+
+  static string Created(IntPtr handle) {
+    long created, exited, kernel, user;
+    return GetProcessTimes(handle, out created, out exited, out kernel, out user) ? created.ToString() : null;
+  }
+  static string Image(IntPtr handle) {
+    uint size = 1024;
+    var path = new StringBuilder((int)size);
+    return QueryFullProcessImageName(handle, 0, path, ref size) ? path.ToString() : null;
+  }
+  public static List<Record> Snapshot(uint[] roots) {
+    var records = new List<Record>();
+    var reached = new HashSet<uint>(roots);
+    var entries = new List<Entry>();
+    long captured = DateTime.UtcNow.ToFileTimeUtc();
+    var handle = CreateToolhelp32Snapshot(2, 0);
+    if (handle == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception();
+    try {
+      var entry = new Entry { size = (uint)Marshal.SizeOf(typeof(Entry)) };
+      if (!Process32FirstW(handle, ref entry)) throw new System.ComponentModel.Win32Exception();
+      do { entries.Add(entry); } while (Process32NextW(handle, ref entry));
+    } finally { CloseHandle(handle); }
+    for (int previous = -1; previous != reached.Count;) {
+      previous = reached.Count;
+      foreach (var entry in entries) if (reached.Contains(entry.parent)) reached.Add(entry.pid);
+    }
+    foreach (var entry in entries) {
+      if (!reached.Contains(entry.pid)) continue;
+      var process = OpenProcess(0x1000, false, entry.pid);
+      string created = null, image = null;
+      if (process != IntPtr.Zero) {
+        try { created = Created(process); image = Image(process); } finally { CloseHandle(process); }
+      }
+      long birth;
+      if (Int64.TryParse(created, out birth) && birth > captured) continue;
+      records.Add(new Record { pid = entry.pid, parent_pid = entry.parent, name = entry.name, created = created, image = image });
+    }
+    return records;
+  }
+  public static string Stop(uint pid, string created) {
+    var handle = OpenProcess(0x101001, false, pid);
+    if (handle == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? "gone" : "unverified";
+    try {
+      if (WaitForSingleObject(handle, 0) == 0) return "gone";
+      var actual = Created(handle);
+      if (actual == null) return "unverified";
+      if (actual != created) return "reused";
+      if (!TerminateProcess(handle, 1)) return WaitForSingleObject(handle, 0) == 0 ? "gone" : "denied";
+      return WaitForSingleObject(handle, 100) == 0 ? "terminated" : "pending";
+    } finally { CloseHandle(handle); }
+  }
+}
+'@
+while ($null -ne ($line = [Console]::ReadLine())) {
+  try {
+    $request = ConvertFrom-Json -InputObject $line
+    $results = @(foreach ($entry in $request.kills) {
+      @{pid=$entry.pid; created=$entry.created; status=[CodiscussProcesses]::Stop($entry.pid, $entry.created)}
+    })
+    $records = @([CodiscussProcesses]::Snapshot([uint32[]]@($request.roots)))
+    $response = @{records=$records; results=$results}
+  } catch { $response = @{error=$_.Exception.Message} }
+  [Console]::WriteLine((ConvertTo-Json -InputObject $response -Compress -Depth 4))
+}
+`;
+const WINDOWS_TREE_POLL_MS = 2_000;
+const WINDOWS_TREE_RPC_TIMEOUT_MS = 8_000;
+const WINDOWS_TREE_IDLE_MS = 10_000;
+const WINDOWS_TREE_EXIT_DRAIN_MS = 350;
+const windows_codex_trees = new WeakMap();
+let windows_process_worker;
+
+/** Send ordered NDJSON requests to the private Windows helper, reusing its compiled snapshot code. */
+function windows_process_rpc(roots, kills = []) {
+  if (!windows_process_worker) windows_process_worker = start_windows_process_worker();
+  const worker = windows_process_worker;
+  clearTimeout(worker.idle);
+  worker.child.stdout.ref?.();
+  worker.child.stdin.ref?.();
+  return new Promise((resolve_request, reject) => {
+    const timer = setTimeout(() => worker.close(new Error('process snapshot timed out')), WINDOWS_TREE_RPC_TIMEOUT_MS);
+    worker.pending.push({ timer, resolve_request, reject });
+    worker.child.stdin.write(JSON.stringify({ roots, kills }) + '\n');
+  });
+}
+
+function start_windows_process_worker() {
+  const executable = join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const encoded = Buffer.from(WINDOWS_PROCESS_SCRIPT, 'utf16le').toString('base64');
+  const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const worker = { child, pending: [], idle: null, close: error => {
+    if (windows_process_worker !== worker) return;
+    windows_process_worker = null;
+    clearTimeout(worker.idle);
+    for (const request of worker.pending.splice(0)) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    child.kill();
+  } };
+  createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
+    const request = worker.pending.shift();
+    if (!request) return;
+    clearTimeout(request.timer);
+    const response = json_line(line);
+    if (!response || response.error) request.reject(new Error(response?.error || 'invalid process snapshot'));
+    else request.resolve_request(response);
+    if (!worker.pending.length) {
+      child.stdout.unref?.();
+      child.stdin.unref?.();
+      worker.idle = setTimeout(() => worker.close(), WINDOWS_TREE_IDLE_MS);
+      worker.idle.unref();
+    }
+  });
+  child.stdin.on('error', error => worker.close(error));
+  child.once('error', error => worker.close(error));
+  child.once('exit', () => worker.close(new Error('process snapshot helper exited')));
+  child.unref();
+  return worker;
+}
+
+const CODEX_SANDBOX_HELPERS = new Set(['codex-windows-sandbox-setup.exe', 'codex-command-runner.exe']);
+const process_identity = ({ pid, created }) => [pid, created];
+
+/** Both the legacy bin layout and the standalone npm codex-resources layout ship the two helpers. */
+function codex_helper(row, parent) {
+  if (!parent.codex_image || !row.image || !CODEX_SANDBOX_HELPERS.has(row.name.toLowerCase())) return false;
+  const dir = win32.dirname(parent.codex_image);
+  const image = row.image.toLowerCase();
+  return image === win32.join(dir, row.name).toLowerCase() || image === win32.join(dir, '..', 'codex-resources', row.name).toLowerCase();
+}
+
+/** Learn descendants only through a currently verified parent, never through a recycled parent PID. */
+function codex_tree_records(records, known, child, role, server_pid) {
+  const current = new Map(records.map(row => [row.pid, row]));
+  const root = current.get(child.pid);
+  if (!known.has(child.pid) && root?.created && child.exitCode == null && child.signalCode == null) {
+    known.set(child.pid, { ...root, role, ...(role === 'app-server' ? { codex_image: root.image } : {}) });
+  }
+  const live = new Map([...known].filter(([pid, row]) => current.get(pid)?.created === row.created));
+  const server = live.get(server_pid);
+  if (server && server.parent_pid === child.pid && role === 'bridge') Object.assign(server, { role: 'app-server', codex_image: server.image });
+  for (let size = -1; size !== live.size;) {
+    size = live.size;
+    for (const row of records) {
+      if (row.pid === child.pid) continue;
+      const parent = live.get(row.parent_pid);
+      if (!parent || !row.created || BigInt(row.created) < BigInt(parent.created)) continue;
+      const app_server = parent.role === 'bridge' && row.pid === server_pid;
+      const kind = app_server ? 'app-server' : codex_helper(row, parent) ? 'sandbox-helper' : '';
+      if (live.has(row.pid) && (!kind || live.get(row.pid).role)) continue;
+      const entry = { ...row, role: kind, codex_image: app_server ? row.image : kind ? parent.codex_image : undefined };
+      known.set(row.pid, entry);
+      live.set(row.pid, entry);
+    }
+  }
+  return [...live.values()];
+}
+
+/** Record exact Windows process identities for one private Codex invocation; never own arbitrary shell/service children. */
+export function track_windows_codex_tree(child, { id, log, role = 'bridge', sample = windows_process_rpc }) {
+  const known = new Map();
+  let server_pid, protected_work = false, busy, cleanup, stopped = false, exit_timer;
+  const report = fields => { try { log?.({ type: 'codiscuss.process_cleanup', execution: id, pid: child.pid, ...fields }); } catch { /* Logging must not prevent exit. */ } };
+  const snapshot = async (kills = []) => {
+    const result = await sample([child.pid, ...[...known.keys()].filter(pid => pid !== child.pid)], kills);
+    const seen = new Set([...known.values()].map(row => row.created + '/' + row.pid));
+    const live = codex_tree_records(result.records, known, child, role, server_pid);
+    const added = live.filter(row => !seen.has(row.created + '/' + row.pid)).map(process_identity);
+    if (added.length) report({ stage: 'snapshot', added });
+    const live_pids = new Set(live.map(row => row.pid));
+    const unverified = result.records.filter(row => !live_pids.has(row.pid) && (!row.created || !known.has(row.pid))).map(row => row.pid);
+    const present = new Set(result.records.map(row => row.pid));
+    for (const pid of known.keys()) if (pid !== child.pid && !present.has(pid)) known.delete(pid);
+    return { ...result, root: known.get(child.pid)?.created, live, unverified };
+  };
+  const poll = () => {
+    if (!busy && !stopped) busy = snapshot().catch(error => report({ stage: 'snapshot', error: error.message })).finally(() => { busy = null; });
+    return busy;
+  };
+  const timer = setInterval(poll, WINDOWS_TREE_POLL_MS);
+  timer.unref();
+  const controller = {
+    app_server(pid) {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return;
+      server_pid = pid;
+      if (busy) void busy.then(poll);
+      else poll();
+    },
+    protect(active) { protected_work = active; },
+    protected() { return protected_work; },
+    cleanup(reason) {
+      if (cleanup) return cleanup;
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(exit_timer);
+      cleanup = Promise.resolve(busy).then(() => finish_codex_tree(snapshot, () => protected_work, child, reason, report))
+        .catch(error => report({ stage: 'cleanup', reason, error: error.message, verified: false }));
+      return cleanup;
+    },
+  };
+  windows_codex_trees.set(child, controller);
+  child.once('exit', () => {
+    // Drain background notifications first, but do not depend on inherited pipe handles closing.
+    exit_timer = setTimeout(() => controller.cleanup('exit'), WINDOWS_TREE_EXIT_DRAIN_MS);
+  });
+  child.once('close', () => controller.cleanup('close'));
+  if (child.pid) poll();
+  else child.once('spawn', poll);
+  return controller;
+}
+
+/** A sandbox helper may own a still-running service; do not force-close a helper under uncertain ownership. */
+function reclaimable_codex_processes(live, root_pid) {
+  const by_pid = new Map(live.map(row => [row.pid, row]));
+  const retained = new Set();
+  for (const row of live) {
+    if (row.role) continue;
+    let parent = by_pid.get(row.parent_pid);
+    while (parent?.role === 'sandbox-helper' && !retained.has(parent.pid)) {
+      retained.add(parent.pid);
+      parent = by_pid.get(parent.parent_pid);
+    }
+  }
+  return live.filter(row => row.pid !== root_pid && row.role && !retained.has(row.pid));
+}
+
+async function finish_codex_tree(snapshot, protected_work, child, reason, report) {
+  const before = await snapshot();
+  const descendants = before.live.filter(row => row.pid !== child.pid);
+  // Stop producers before checking the remaining leaves. A second pass handles a child that raced the first snapshot.
+  const results = [];
+  let current = before;
+  let targets = reclaimable_codex_processes(current.live, child.pid);
+  for (let attempt = 0; targets.length && !protected_work() && attempt < 2; attempt++) {
+    current = await snapshot(targets.map(row => ({ pid: row.pid, created: row.created })));
+    results.push(...current.results);
+    targets = reclaimable_codex_processes(current.live, child.pid);
+  }
+  const remaining = current.live.filter(row => row.pid !== child.pid).map(process_identity);
+  report({ stage: 'cleanup', reason, root: before.root,
+    code: child.exitCode, signal: child.signalCode, tracked: descendants.map(process_identity), results,
+    verified: Boolean(before.root) && !protected_work() && !targets.length && !current.unverified.length,
+    all_descendants_gone: Boolean(before.root) && !remaining.length && !current.unverified.length,
+    remaining, unverified: current.unverified,
+    ...(protected_work() ? { protected_work: true } : {}) });
 }
 
 /**

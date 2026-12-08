@@ -5,7 +5,7 @@ import ChannelDirectory from "./ChannelDirectory.vue";
 import InvitedRooms from "./InvitedRooms.vue";
 import { use_workflow_library, workflow_problem } from "./workflow-library.js";
 import { use_analytics_page } from "./analytics-state.js";
-import { is_moss_room, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
+import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
 import { t } from "./i18n.js";
 
 /** The room sidebar, shared by the docked desktop column and the tablet and phone drawer. */
@@ -35,14 +35,7 @@ const moss_attention = computed(() => {
 });
 const moss_avatar = computed(() => moss_picture({ attention: ["waiting_user", "awaiting"].includes(moss_attention.value?.kind) ? "waiting_user" : "" }, Boolean(moss_attention.value?.running)));
 const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.experienceOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
-// The MOSS window last open (主理人, 私信 or a group), so coming back from another room returns to it (#24115).
-const MOSS_WINDOW_KEY = "codiscuss.moss-window";
-const last_moss_window = ref((() => { try { return localStorage.getItem(MOSS_WINDOW_KEY) || ""; } catch { return ""; } })());
-watch(() => is_moss_room(view.value.room) ? view.value.room.id : "", (id) => {
-  if (!id || id === last_moss_window.value) return;
-  last_moss_window.value = id;
-  try { localStorage.setItem(MOSS_WINDOW_KEY, id); } catch { /* storage blocked */ }
-});
+// The MOSS window last open is tracked in moss.js / ChannelWorkspace.vue so mobile tab switches are remembered too.
 /** An existing MOSS room opens at once like any room; only a first visit waits for this computer to set one up. */
 function open_moss() {
   const last = view.value.rooms.find(room => room.id === last_moss_window.value && is_moss_room(room) && !room.archived);

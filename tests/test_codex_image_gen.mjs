@@ -9,6 +9,7 @@ import test from 'node:test';
 import { execution_details } from '../runner/adapters/index.mjs';
 import { codex_cli } from '../runner/adapters/codex_cli.mjs';
 import { SegmentLog } from '../runner/execution_progress.mjs';
+import { detect_python } from '../runner/discussion_runner.mjs';
 import { BUILTIN_EXPERT_PRESETS } from '../runner/expert_prompts.mjs';
 import { free_task_files } from '../runner/free_runner.mjs';
 
@@ -133,7 +134,7 @@ test('a read-only specialist may upload generated images, but cannot write there
   assert.ok(scope.read.includes(output_dir));
   assert.ok(!scope.write.includes(output_dir));
 
-  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const python = detect_python();
   const check_paths = `
 import sys
 from runner import discuss

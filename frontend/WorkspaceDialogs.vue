@@ -8,7 +8,6 @@ import ExtraDirectoriesField from "./ExtraDirectoriesField.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
 import AccountSettings from "./AccountSettings.vue";
 import SpeechSettings from "./SpeechSettings.vue";
-import SystemPrompts from "./SystemPrompts.vue";
 import WeixinSettings from "./WeixinSettings.vue";
 import TimezonePicker from "./TimezonePicker.vue";
 import LanguagePicker from "./LanguagePicker.vue";
@@ -412,7 +411,6 @@ const keep_open = (event) => event.preventDefault();
             <div class="channel-reading-options" role="group" aria-labelledby="channel-fold-keep-label"><UButton v-for="option in foldKeepOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: fold_keep === option.value }" :aria-pressed="fold_keep === option.value" @click="fold_keep = option.value" /></div>
           </section>
         </div>
-        <SystemPrompts />
         <SpeechSettings />
         <WeixinSettings />
       </div>

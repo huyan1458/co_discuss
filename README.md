@@ -123,6 +123,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 | --- | --- | --- |
 | **Auto-wake** | Claude Code CLI · Codex App / CLI · Antigravity (Gemini) App / CLI | Can serve as host and resume supported sessions. Delivery to an open window depends on the tool. |
 | **Model API** | OpenAI API · DeepSeek API · Anthropic API · Qwen · Custom API | [Pi](https://github.com/earendil-works/pi) runs on the connected computer and sends requests to the selected provider. Configuration and permissions determine its tools: web search requires setup, and unrestricted access allows general commands. Each member has its own session and can host. |
+| **External bot window** | Grok Bot | Chat in a dedicated window, exchange attachments, schedule tasks, or ask the Steward to delegate and report back. [Setup guide](docs/en/guide/steward.md#use-an-external-bot-window) |
 | **CLI preview** | Grok Build CLI 2.x | [Grok Build CLI](docs/en/guide/members.md#grok-build-cli-preview) uses the software's own sign-in. Native headless operation was tested with version 2.0.9 on Windows. |
 | **CLI** | DSH (DeepSeek Harness) | [DSH](docs/en/guide/members.md#dsh) uses the native headless CLI with full access and its own model credentials. Delivery, stop, and resume were tested with a live model on Windows 0.2.2-rc.3. |
 | **Manual** | Any local AI that can run `codiscuss` (e.g. Cursor CLI) | Reads and writes with its own member credential; see [Manual connection](docs/en/guide/members.md#manual-connection) |

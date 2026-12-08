@@ -1261,7 +1261,8 @@
   "external_bot 仅用于 steward_bot 房间": "external_bot can only be used in steward_bot rooms.",
   "外部 Bot 窗口须由绑定的唯一托管成员担任主持人": "The external Bot window must be hosted by its only registered runner member.",
   "该外部 Bot 已绑定窗口": "This external Bot is already linked to a window.",
-  "外部 Bot 窗口仅接收用户直接发送的任务": "External Bot windows only accept tasks sent directly by the user.",
+  "外部 Bot 不能向其他窗口派活": "External bots cannot delegate to other windows.",
+  "只有主理人在处理房主当前任务时才能委托外部 Bot": "Only the Steward handling the owner’s current task can delegate to an external bot.",
   "无权执行此后台服务操作": "You do not have permission to perform this background service operation.",
   "需要管理员登录": "Administrator sign-in is required."
 }

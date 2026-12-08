@@ -1402,7 +1402,7 @@ async function update_admin_profile(patch) {
 }
 
 /** Shrink the chosen image into a small square data URL that fits the server limit. */
-async function admin_avatar_from_file(file) {
+async function admin_avatar_from_file(file, crop = null) {
   if (!file?.type?.startsWith("image/")) throw new Error(t('请选择图片文件'));
   const url = URL.createObjectURL(file);
   try {
@@ -1414,12 +1414,19 @@ async function admin_avatar_from_file(file) {
     });
     const side = Math.min(image.naturalWidth, image.naturalHeight);
     if (!side) throw new Error(t('无法读取这张图片'));
+    let sx = (image.naturalWidth - side) / 2, sy = (image.naturalHeight - side) / 2, sw = side, sh = side;
+    if (crop && Number.isFinite(crop.sw) && Number.isFinite(crop.sh) && crop.sw > 0 && crop.sh > 0) {
+      sw = Math.min(image.naturalWidth, Math.max(1, crop.sw));
+      sh = Math.min(image.naturalHeight, Math.max(1, crop.sh));
+      sx = Math.min(Math.max(0, Number(crop.sx) || 0), Math.max(0, image.naturalWidth - sw));
+      sy = Math.min(Math.max(0, Number(crop.sy) || 0), Math.max(0, image.naturalHeight - sh));
+    }
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = ADMIN_AVATAR_SIZE;
     const context = canvas.getContext("2d");
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, ADMIN_AVATAR_SIZE, ADMIN_AVATAR_SIZE);
-    context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, ADMIN_AVATAR_SIZE, ADMIN_AVATAR_SIZE);
+    context.drawImage(image, sx, sy, sw, sh, 0, 0, ADMIN_AVATAR_SIZE, ADMIN_AVATAR_SIZE);
     const data_url = canvas.toDataURL("image/jpeg", ADMIN_AVATAR_QUALITY);
     if (data_url.length > ADMIN_AVATAR_MAX_CHARS) throw new Error(t('图片过大，请换一张'));
     return data_url;
@@ -2715,14 +2722,16 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
   try {
     const [details, transcript] = await Promise.allSettled([room_read, history_read]);
     if (!current()) { finish_traces(state.room?.id === room_id ? "discarded:superseded" : "discarded:room-changed"); return; }
-    if (details.status === "fulfilled") {
+    // A 304 hands back the very object already shown; with no overlay to settle there is nothing to rebuild or publish.
+    const room_unchanged = details.status === "fulfilled" && room_read_unchanged(details.value, versions, confirmed_members, receipts);
+    if (details.status === "fulfilled" && !room_unchanged) {
       apply_room_read(details.value, versions, confirmed_members, receipts);
       load_room_models();
-    } else if (!state.room?.experts) throw details.reason;
+    } else if (details.status === "rejected" && !state.room?.experts) throw details.reason;
     if (transcript.value) render_messages(message_history_for(history_key) || transcript.value);
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    publish_view();
+    if (!room_unchanged || transcript.value) publish_view();
     if (transcript.value) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
@@ -2740,6 +2749,13 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     }
     throw error;
   }
+}
+
+/** Whether a room read is the object already on screen, unchanged by local overlays and with no pending confirmations. */
+function room_read_unchanged(room, versions, confirmed_members, receipts) {
+  if (confirmed_members.length || receipts.length || room_views.get(room.id) !== room) return false;
+  for (const copy of member_copies.values()) if (copy.room_id === room.id && copy.done) return false;
+  return merge_room_folder(room, versions.folder, versions.archive, versions.directory) === state.room;
 }
 
 /** Apply room details, retaining optimistic member changes until the site confirms them. */
@@ -3686,9 +3702,11 @@ function unique_instance(base, taken) {
 
 /** Start an instance's card from its platform's software settings plus the preset's choices. */
 function apply_expert_preset(name, preset) {
-  const { session_id, system_prompt, ...base } = state.launch.profiles[platform_of(name)] || {};
+  const platform = platform_of(name);
+  const base = preset_platform_profile(platform, state.launch.profiles[platform]);
   const profile = { ...structuredClone(base), project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, preset.project_access || "read") };
   for (const field of ["model", "effort", "service_tier", "system_prompt"]) if (Object.hasOwn(preset, field)) profile[field] = preset[field];
+  if (profile.adapter === "api" && !profile.model) profile.model = base.model;
   if (!preset._from_workflow && preset.scope === "project") {
     profile.preset_scope = "project";
     if (preset.project_id) profile.preset_project_id = preset.project_id;
@@ -3735,15 +3753,26 @@ function preset_origin_info(name) {
   return typeof origin === "string" ? { name: origin, scope: "global", project_id: "", readonly: false } : origin;
 }
 
+/** Resolve a preset's local connection, including API platforms configured only through their saved key. */
+function preset_platform_profile(platform, defaults) {
+  const { session_id, source_thread_id, system_prompt, ...base } = defaults || {};
+  const provider = state.launch.api_providers?.[platform];
+  if (!base.adapter && provider_api_key(platform)) Object.assign(base, {
+    adapter: "api", base_url: provider.base_url, api_protocol: provider.api_protocol,
+  });
+  if (base.adapter === "api") {
+    fill_api_key(base);
+    if (!base.model && base.base_url === provider?.base_url) base.model = provider?.models?.[0] || "";
+  }
+  return base;
+}
+
 /** Switch a draft to another platform's defaults while retaining the source preset and role. */
 function switch_preset_platform(name, platform, taken) {
   const origin = preset_origin_info(name);
   if (!origin || platform_of(name) === platform || platform_of(platform) !== platform || !platform_configured(platform)) return "";
   const defaults = state.launch.saved_profiles?.[platform] || state.launch.profiles[platform];
-  const provider = state.launch.api_providers?.[platform];
-  const key = provider_api_key(platform);
-  const { session_id, source_thread_id, system_prompt, ...base } = defaults?.adapter ? defaults
-    : key && provider ? { adapter: "api", base_url: provider.base_url, api_protocol: provider.api_protocol, model: provider.models?.[0] || "", api_key_ref: key } : {};
+  const base = preset_platform_profile(platform, defaults);
   if (!base.adapter) return "";
   if (editing_create_launch()) create_form_edited = true;
   mark_launch_changed();
@@ -9812,7 +9841,7 @@ function resume_room_models_if_incomplete(room_id) {
   const participants = models.participants || {};
   const has_pending = Object.values(participants).some(profile => profile?.defaults_pending) && !room_models_defaults_reads.has(room_id);
   const missing_woken = (state.room.members || []).some(member => member.access === "runner" && !participants[member.name]);
-  if (has_pending || missing_woken) load_room_models();
+  if (has_pending || missing_woken) load_room_models(true);
 }
 
 async function load_room_models(force = false) {
@@ -9839,7 +9868,7 @@ async function load_room_models(force = false) {
   publish_view();
   const active = () => state.launch.room_models === current && state.room?.id === room.id;
   const live = () => active() && version === room_config_version(room.id);
-  const same_room_live = () => state.room?.id === room.id && version === room_config_version(room.id) && state.launch.room_models?.room_id === room.id;
+  const same_room_open = () => state.room?.id === room.id && state.launch.room_models?.room_id === room.id;
   // agy is run to name its default model, which takes seconds; everything else is shown first and agy follows.
   try {
     const result = preloaded || await local_launch_request("room-models", { room_id: room.id, quick: true });
@@ -9875,7 +9904,7 @@ async function load_room_models(force = false) {
     if (live() && result.room_id === room.id) {
       current.participants = result.participants;
       defaults_updated = true;
-    } else if (same_room_live() && !state.launch.room_models.loading && result.room_id === room.id) {
+    } else if (same_room_open() && !state.launch.room_models.loading && result.room_id === room.id) {
       defaults_updated = merge_room_model_defaults(state.launch.room_models, pending, result.participants, false);
     }
   } catch {
@@ -9883,7 +9912,7 @@ async function load_room_models(force = false) {
     if (live()) {
       for (const name of pending) current.participants[name] = { ...current.participants[name], defaults_pending: false, defaults_failed: true };
       defaults_updated = true;
-    } else if (same_room_live() && !state.launch.room_models.loading) {
+    } else if (same_room_open() && !state.launch.room_models.loading) {
       defaults_updated = merge_room_model_defaults(state.launch.room_models, pending, null, true);
     }
   } finally {
@@ -10793,8 +10822,9 @@ function launch_model_state(name, launch = state.launch, profile = launch.profil
     // Without the local service there are no presets, and two missing addresses are not an official match.
     const official = Boolean(preset) && profile.base_url?.replace(/\/$/, "") === preset.base_url;
     const models = catalog?.models || (official ? preset.models.map(id => ({ id, label: id })) : []);
+    // An API takes the thinking levels its adapter declares, whatever the model.
     return { supported: true, items: sort_model_items(models.map(model => ({ label: model.id, value: model.id }))),
-      loading: Boolean(catalog?.loading), error: catalog?.error || "", source: catalog ? t('来自 API 模型列表') : t('官方推荐，可输入其他模型 ID') };
+      efforts: window.discuss_backup?.adapter_profile("api")?.efforts || null, loading: Boolean(catalog?.loading), error: catalog?.error || "", source: catalog ? t('来自 API 模型列表') : t('官方推荐，可输入其他模型 ID') };
   }
   const catalog = launch.model_catalogs?.[model_catalog_key(profile)];
   const models = catalog?.models || [];
@@ -10933,8 +10963,17 @@ function platform_configured(name) {
 /** A platform card's model and effort are usage preferences: remember them as that software's default, like other form
  * choices. Instances from presets and a card switched to another entry than the saved one keep theirs to this room. */
 function remember_participant_choice(name, field, value) {
+  const profile = state.launch.profiles[name];
+  if (!state.launch.available || platform_of(name) !== name) return;
+  // An API platform known only by its saved key has no saved record yet: its first choice starts one from the API it calls.
+  if (!state.launch.saved_profiles?.[name] && profile.adapter === "api" && profile.base_url) {
+    // The model on the card is saved with that first choice, so a strength picked first does not leave the record without one.
+    const { adapter, base_url, api_protocol, api_key_ref, model } = profile;
+    state.launch.saved_profiles = { ...state.launch.saved_profiles, [name]: JSON.parse(JSON.stringify({ adapter, base_url, api_protocol, api_key_ref })) };
+    if (field !== "model" && model) remember_participant_choice(name, "model", model);
+  }
   const saved = state.launch.saved_profiles?.[name];
-  if (!state.launch.available || platform_of(name) !== name || !saved || saved.adapter !== state.launch.profiles[name].adapter) return;
+  if (!saved || saved.adapter !== profile.adapter) return;
   if ((saved[field] || "") === value) return;
   if (value) saved[field] = value; else delete saved[field];
   participant_choices_pending = { ...participant_choices_pending, [name]: { ...participant_choices_pending[name], [field]: value } };

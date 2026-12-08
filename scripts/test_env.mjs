@@ -31,7 +31,9 @@ try {
   if (Object.keys(process.env).some(key => key.toUpperCase() === 'NODE_COMPILE_CACHE' && process.env[key])) {
     env.NODE_COMPILE_CACHE = join(directory, 'compile-cache');
   }
-  const result = spawnSync(command, args, { stdio: 'inherit', env });
+  const executable = ['--python', 'python', 'python3'].includes(command)
+    ? (await import('../runner/discussion_runner.mjs')).detect_python('', { env }) : command;
+  const result = spawnSync(executable, args, { stdio: 'inherit', env });
   if (result.error) console.error(result.error.message);
   process.exitCode = result.status ?? 1;
 } finally {

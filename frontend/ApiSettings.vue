@@ -4,8 +4,10 @@ import { use_model_search } from "./ModelEffortPicker.vue";
 import { computed, inject } from "vue";
 import { t } from "./i18n.js";
 import SecretKeyInput from "./SecretKeyInput.vue";
+import EffortSlider from "./EffortSlider.vue";
 
-const props = defineProps({ name: { type: String, required: true } });
+// `effort`: also offer the thinking strength, as an expert card's back does; key setup alone leaves it out.
+const props = defineProps({ name: { type: String, required: true }, effort: Boolean });
 const { view, bridge } = inject("discussion");
 const profile = computed(() => view.value.launch.profiles[props.name] || {});
 const models = computed(() => bridge.launch_model_state(props.name, view.value.launch));
@@ -13,6 +15,9 @@ const { items: model_items, on_input: search_models, on_open: reset_model_search
 const protocols = [{ value: "responses", label: "OpenAI Responses" }, { value: "chat", label: "OpenAI Chat Completions" },
   { value: "anthropic", label: "Anthropic Messages" }, { value: "gemini", label: "Gemini generateContent" }];
 const write = (field, value) => bridge.write_launch(props.name, field, value);
+const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High" };
+const effort_items = computed(() => props.effort && models.value.efforts?.length
+  ? [{ label: t("默认强度"), value: "" }, ...models.value.efforts.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))] : null);
 // A key the computer owner provided to this hosted account is used as is; the account neither sees nor replaces it here.
 const provided = computed(() => view.value.launch.projects_restricted && (view.value.launch.managed_api_keys || []).includes(profile.value.api_key_ref));
 </script>
@@ -30,6 +35,10 @@ const provided = computed(() => view.value.launch.projects_restricted && (view.v
     <div class="api-field"><span>{{ t("模型") }}</span>
       <div class="api-inline"><UInputMenu mode="autocomplete" ignore-filter :model-value="profile.model || ''" :items="model_items" value-key="value" @input="search_models" @update:open="reset_model_search" :aria-label="t('{name} API 模型 ID', { name })" :placeholder="t('推荐模型或完整 ID')" class="w-full min-w-0" size="xs" @update:model-value="write('model', $event)" />
         <UButton icon="i-lucide-refresh-cw" :aria-label="t('读取 {name} 的模型列表', { name })" :title="t('读取模型列表')" size="xs" color="neutral" variant="ghost" :loading="models.loading" :disabled="!profile.api_key_ref" @click="bridge.load_launch_models(name, true)" /></div>
+    </div>
+    <!-- A label-beside row like the fields above, without the slider's own caption line, so the back fits without scrolling. -->
+    <div v-if="effort_items" class="api-field" :title="effort_items.find((item) => item.value === (profile.effort || ''))?.label"><span>{{ t("强度") }}</span>
+      <EffortSlider :items="effort_items" :model-value="profile.effort || ''" :label="t('{value1} 的思考强度', { value1: name })" @update:model-value="write('effort', $event)" />
     </div>
     <p v-if="models.error" role="alert">{{ models.error }}</p>
   </div>

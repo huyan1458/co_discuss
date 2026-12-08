@@ -245,9 +245,17 @@ class ShareManager {
     this.inbox = join(this.dir, 'inbox');
     mkdirSync(this.inbox, { recursive: true, mode: 0o700 });
     this.restore();
-    const read = () => { try { this.drain(); } catch (error) { report(error); } };
-    this.watcher = watch(this.inbox, (_, name) => { if (!name || String(name).startsWith('req-')) read(); });
-    this.watcher.on('error', report);
+    const read = () => {
+      try { this.drain(); } catch (error) { report(error); }
+    };
+    try {
+      this.watcher = watch(this.inbox, (_, name) => { if (!name || String(name).startsWith('req-')) read(); });
+      this.watcher.on('error', error => {
+        this.close_watcher();
+        read();
+        if (!this.closed) report(error);
+      });
+    } catch (error) { report(error); }
     this.poll = setInterval(read, INBOX_POLL_MS);
     this.cleanup = setInterval(() => { try { this.sweep(); } catch (error) { report(error); } }, SWEEP_MS);
     atomic_json(join(this.dir, 'service.json'), { pid: process.pid });
@@ -358,7 +366,10 @@ class ShareManager {
     return { enabled: true, job: brief(job) };
   }
   drain() {
-    for (const name of readdirSync(this.inbox)) {
+    let names;
+    try { names = readdirSync(this.inbox); }
+    catch (error) { if (error.code === 'ENOENT') this.close(); throw error; }
+    for (const name of names) {
       if (!name.startsWith('req-') || !name.endsWith('.json') || !UUID.test(name.slice(4,-5))) continue;
       const path = join(this.inbox,name), ack = join(this.inbox,'ack-' + name.slice(4));
       let answer;
@@ -368,14 +379,24 @@ class ShareManager {
     }
   }
 
-  close() {
-    this.watcher.close();
+  close_watcher() {
+    this.watcher?.close();
+    this.watcher = null;
+  }
+
+  close({ remove_receipt = true } = {}) {
+    if (this.closed) return;
+    this.closed = true;
+    this.close_watcher();
     clearInterval(this.poll);
     clearInterval(this.cleanup);
     for (const controller of this.running.values()) controller.abort();
     this.running.clear();
     instances.delete(this.home);
-    rmSync(join(this.dir, 'service.json'), { force: true });
+    if (!remove_receipt) return;
+    const receipt = join(this.dir, 'service.json');
+    try { if (json(receipt).pid === process.pid) rmSync(receipt, { force: true }); }
+    catch (error) { if (error.code !== 'ENOENT') this.report(error); }
   }
 }
 

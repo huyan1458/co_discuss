@@ -68,6 +68,12 @@ const rows = computed(() => {
     place: in_order(item) && ranked > 1 ? (item.step && item.step === shown[index - 1]?.step ? place : ++place) : 0,
     outside: !in_order(item) && index > 0 && in_order(shown[index - 1]) }));
 });
+const visible_names = computed(() => {
+  const names = [...rows.value.map((item) => item.name), ...(away_open.value ? props.away : [])];
+  return [...new Set(names)];
+});
+defineExpose({ visible_names });
+
 const movable_index = (index) => index - rows.value.findIndex((item) => item.state === movable_state.value);
 
 /** Send the new order with the revision this board showed; the server refuses it if the order changed meanwhile. */
@@ -161,6 +167,9 @@ function row_press(event) {
   drag_blocked = Boolean(event.target.closest?.("button, input, textarea, select, a, [contenteditable='true']"));
   emit("press");
 }
+function row_mousedown(event) {
+  if (event.shiftKey && !event.target.closest?.("input, textarea, select, [contenteditable='true']")) event.preventDefault();
+}
 
 /** A click on a member row, minus clicks on controls or a double-click rename; the board decides what it does. */
 function select_row(name, event) {
@@ -172,7 +181,7 @@ function select_row(name, event) {
 </script>
 
 <template>
-  <div class="speaking-order">
+  <div class="speaking-order" :class="{ 'is-selecting': selecting }">
     <ul ref="list" class="pb-members" :class="{ 'is-dragging': drag }">
       <!-- A host's one-after-another relay shows as a queue; a loop also says which pass it is on. -->
       <li v-if="order.sequence" class="speaking-order-divider speaking-order-relay"><span>{{ relay_label }}</span></li>
@@ -180,7 +189,7 @@ function select_row(name, event) {
         <li v-if="item.outside" class="speaking-order-divider" aria-hidden="true"><span>{{ OUTSIDE_LABELS[order.kind] }}</span></li>
         <li class="pb-member speaking-order-row" :class="[`is-${item.state}`, drop_class(index), { 'is-movable': item.state === movable_state && can_reorder }]"
           :data-key="item.key" :data-movable="item.state === movable_state ? '' : undefined" :draggable="!selecting" @dragstart="row_drag($event, item.name)" @dragend="row_drag_end"
-          @mouseenter="emit('enter', item.name, $event)" @mouseleave="emit('leave')" @pointerdown="row_press" @click="select_row(item.name, $event)">
+          @mouseenter="emit('enter', item.name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press" @click="select_row(item.name, $event)">
           <slot v-if="selecting" name="selection" :memberName="item.name" />
           <button v-else-if="item.state === movable_state && can_reorder" type="button" class="speaking-order-grip" :aria-disabled="saving"
             :aria-label="t('{value1}，第 {value2} 位；拖动或用上下方向键调整发言顺序', { value1: item.name, value2: item.place })" :title="grip_title"
@@ -211,7 +220,7 @@ function select_row(name, event) {
         </button>
       </li>
       <li v-for="name in away_open ? props.away : []" :key="`away-${name}`" class="pb-member speaking-order-row is-away" :draggable="!selecting" @dragstart="row_drag($event, name)" @dragend="row_drag_end"
-        @mouseenter="emit('enter', name, $event)" @mouseleave="emit('leave')" @pointerdown="row_press" @click="select_row(name, $event)">
+        @mouseenter="emit('enter', name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press" @click="select_row(name, $event)">
         <slot v-if="selecting" name="selection" :memberName="name" />
         <span v-else class="speaking-order-place"></span>
         <slot :item="{ name, state: 'away' }" :place="0" />
@@ -261,5 +270,6 @@ function select_row(name, event) {
 .speaking-order-later li > span { margin-right: 6px; color: var(--ui-text-dimmed); }
 /* Anchors the hidden live region inside the panel's scroller; anchored to the page it sits below a long member list and lets the whole page scroll. */
 .speaking-order { position: relative; }
+.speaking-order.is-selecting { user-select: none; }
 .speaking-order-live { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

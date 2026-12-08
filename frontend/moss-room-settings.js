@@ -1,5 +1,5 @@
 import { computed, inject, reactive, ref, watch } from "vue";
-import { GROUP_ALIAS_LIMIT, MOSS_KINDS, WINDOW_DEFAULTS, begin_moss_change, load_moss_local, load_moss_steward, moss_group_window, moss_local, moss_scope_state, moss_steward, moss_window_key, moss_window_meta, patch_moss_window, patch_moss_window_meta, read_directories_of, use_moss_scope } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, MOSS_LOCAL_KINDS, WINDOW_DEFAULTS, begin_moss_change, load_moss_local, load_moss_steward, moss_group_window, moss_local, moss_scope_state, moss_steward, moss_window_key, moss_window_meta, patch_moss_window, patch_moss_window_meta, read_directories_of, use_moss_scope } from "./moss.js";
 import { locale, t } from "./i18n.js";
 import { create_latest_guard } from "./latest-guard.js";
 
@@ -7,7 +7,7 @@ import { create_latest_guard } from "./latest-guard.js";
 export const memory_editor_room = ref("");
 
 export function can_clear_window(view) {
-  return MOSS_KINDS.includes(view.room?.system_kind) && !view.room.archived && view.access?.can_manage && view.launch?.available;
+  return MOSS_LOCAL_KINDS.includes(view.room?.system_kind) && !view.room.archived && view.access?.can_manage && view.launch?.available;
 }
 
 /** Archive this specific window and open its replacement through the existing local operation. */
@@ -93,7 +93,7 @@ export function use_moss_room_settings(bridge, room_of) {
     auto_synced.clear();
   }, { flush: "sync" });
   watch(key, (target) => {
-    if (!MOSS_KINDS.includes(kind.value)) return;
+    if (!MOSS_LOCAL_KINDS.includes(kind.value)) return;
     if (!windows.has(target)) windows.set(target, { memory: null, history: null, saving_memory: false, deleting: new Set() });
     const entry = windows.get(target), params = window_params(), connection = moss_scope_state.generation;
     load_moss_steward(bridge).catch((error) => {

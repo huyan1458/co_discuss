@@ -20,7 +20,7 @@ import StewardSettings from "./StewardSettings.vue";
 import MossRail from "./MossRail.vue";
 import MossWindowList, { preload_moss_windows } from "./MossWindowList.vue";
 import WorkflowOverview from "./WorkflowOverview.vue";
-import { is_moss_room, moss_avatar, moss_bot_name, moss_group_title, moss_group_window, room_attention, use_moss_scope } from "./moss.js";
+import { is_moss_room, moss_avatar, moss_bot_name, moss_group_title, moss_group_window, remember_moss_window, room_attention, use_moss_scope } from "./moss.js";
 import { failure_dismissed, wait_ended } from "./room-seen.js";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
 import EventLog from "./EventLog.vue";
@@ -76,8 +76,10 @@ const modal = ref("");
 const steward_setup = ref(false);
 // Which MOSS window the first page sets up: "" for 主理人, "private" for 私聊 (#17292).
 const steward_setup_window = ref("");
-// MOSS's three windows (§12.1) are all MOSS pages: 主理人, the private chat every channel comes into, and one per group.
+// MOSS's windows (§12.1) are all MOSS pages: 主理人, the private chat, groups and external bots.
 const steward_room = computed(() => is_moss_room(room.value) && !room.value.archived);
+// Always remember the active MOSS window from the mounted workspace, even when the mobile sidebar drawer is closed.
+watch(() => steward_room.value ? room.value.id : "", (id) => { if (id) remember_moss_window(id); }, { immediate: true });
 // Register MOSS's connection scope before preloading so opening MOSS does not wipe its own preloaded snapshots.
 use_moss_scope(view);
 // The window list's cards are read before MOSS is first opened, so it does not open on placeholders (#17304).
@@ -321,6 +323,8 @@ const project_directories = computed((previous) => {
 });
 /** Room tools keep their positions; files shows a hint until a project directory is saved. */
 // MOSS windows leave out 执行, other rooms 调度. On a share page only 消息 and 执行 hold the room; the other tabs open sample pages and are shown dimmed (user 2026-11-22).
+const BOT_TABS = new Set(["discussion", "overview"]);
+const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const tabs = computed(() => [
   { value: "discussion", label: t("消息"), icon: "i-lucide-messages-square" },
   { value: "private", label: t("私聊"), icon: "i-lucide-message-square", ui: { linkLeadingIcon: "is-private-icon" } },
@@ -329,7 +333,7 @@ const tabs = computed(() => [
   { value: "overview", label: t("房间"), icon: "i-lucide-sliders-horizontal" },
   // The file page's transfers still going show as a count on its tab, so they are seen from the other tabs too.
   { value: "files", label: t("文件"), icon: "i-lucide-files", title: project_directory.value || "", ...(active_transfers() ? { badge: active_transfers() } : {}) },
-].filter((item) => item.value !== (steward_room.value ? "timeline" : "scheduler"))
+].filter((item) => is_bot_window.value ? BOT_TABS.has(item.value) : item.value !== (steward_room.value ? "timeline" : "scheduler"))
   .map((item) => share.value && SHARE_LOCKED[item.value] ? { ...item, ui: { ...item.ui, trigger: "is-share-locked" } } : item));
 const creating_tabs = computed(() => tabs.value.map((item) => ({ ...item, disabled: item.value !== "discussion" })));
 /** The workflow library belongs to this computer, not a room, so it is not a room tab: the sidebar's 工作流 row opens its
@@ -396,8 +400,8 @@ onMounted(() => { workflow_library.inputs.zip = workflow_zip.value; workflow_lib
 const MERGED_TABS = { context: "discussion", history: "discussion", access: "overview", workflows: "discussion" };
 const free_room = computed(() => !["active", "paused"].includes(room.value?.session?.status));
 watch(() => MERGED_TABS[view.value.tab], (merged) => { if (merged) act("tab", merged); }, { immediate: true });
-// MOSS windows have no 执行 tab and other rooms no 调度 tab (user #25354, #25356); a hidden tab still open falls back to 消息.
-watch(() => room.value && view.value.tab === (steward_room.value ? "timeline" : "scheduler"), (hidden) => { if (hidden) act("tab", "discussion"); }, { immediate: true });
+// MOSS windows have no 执行 tab, external bot windows keep only 消息 and 房间, and other rooms have no 调度 tab (#25354, #25356); a hidden tab falls back to 消息.
+watch(() => Boolean(room.value && !MERGED_TABS[view.value.tab] && !tabs.value.some((item) => item.value === view.value.tab)), (hidden) => { if (hidden) act("tab", "discussion"); }, { immediate: true });
 
 // Desktop split view (user #26772, #26776): the main tab on the left, a second tab on the right. Only where the right rail
 // can sit inline (1200px and wider); narrower it falls back to one pane and comes back when the window widens again.

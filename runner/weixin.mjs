@@ -265,7 +265,9 @@ export const weixin_channel = {
     const client = new IlinkClient(account, options);
     const ids = [];
     try {
-      for (const chunk of split_text(text)) {
+      // Weixin folds single line breaks into spaces, so expand single newlines here without affecting other channels.
+      const body = String(text || '').replace(/\r\n?/g, '\n').replace(/(?<!\n)\n(?!\n)/g, '\n\n');
+      for (const chunk of split_text(body)) {
         const result = await client.send({ peer_id: account.owner_id, client_id: randomUUID(), context_token: state.context_token, text: chunk });
         if (String(result.message_id ?? '').trim()) ids.push(String(result.message_id));
       }

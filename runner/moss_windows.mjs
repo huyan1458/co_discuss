@@ -303,7 +303,7 @@ export async function send_moss_group_question(home, ops, notice) {
   }
   try {
     const chat = { kind: 'group', id: config.moss_window.chat_id }, owner = channel.owner_id(home);
-    const body = await public_group_body(home, config, notice.paragraphs.join('\n'));
+    const body = await public_group_body(home, config, notice.paragraphs.join('\n\n'));
     const parts = moss_group_reply_parts(body, channel.capabilities.text_limit);
     let claim = 'unbound';
     update_window(home, key, saved => {

@@ -3917,6 +3917,10 @@ test('experience CLI checks source messages and refuses member management', asyn
     assert.match(result.stderr, source_refusal);
   }
   const user = await say('用户', config.token);
+  assert.match(propose(user.message.id).stderr, /修改原因|The reason/);
+  writeFileSync(file, JSON.stringify({ text: 'Review changes', why: 'x'.repeat(201) }));
+  assert.match(propose(user.message.id).stderr, /修改原因|The reason/);
+  writeFileSync(file, JSON.stringify({ text: 'Review changes', why: `See #${user.message.id}`, scope: 'not-a-project-path' }));
   const valid = propose(user.message.id);
   assert.equal(valid.status, 0, valid.stderr);
   assert.equal(launch_settings(home).host_experience.suggestions[0].source.excerpt, 'Source words');
@@ -3947,17 +3951,26 @@ test('room summary CLI binds the owner trigger and verified evidence to the acti
     return spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', 'experience-propose', '--file', file],
       { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access_file }, encoding: 'utf8', windowsHide: true });
   };
-  const rule = { message_id: evidence, text: 'Review migrations', expires_at: new Date(Date.now() + 3600_000).toISOString() };
+  const why = `See #${evidence}`;
+  const rule = { message_id: evidence, text: 'Review migrations', why, situation: '  Data migrations  ',
+    expires_at: new Date(Date.now() + 3600_000).toISOString() };
   assert.notEqual(propose(evidence, [rule]).status, 0);
   assert.notEqual(propose(trigger, [rule, { kind: 'room_strategy', room_id: 'other', message_id: evidence, text: 'Review' }]).status, 0);
+  for (const invalid of [undefined, 'x'.repeat(201)]) {
+    const result = propose(trigger, [rule, { ...rule, why: invalid }]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /修改原因|The reason/);
+  }
   assert.equal(launch_settings(home).host_experience?.suggestions.length ?? 0, 0);
-  const strategy = { kind: 'room_strategy', room_id: config.room, message_id: evidence, text: 'Review here' };
+  const strategy = { kind: 'room_strategy', room_id: config.room, message_id: evidence, text: 'Review here', why };
   const result = propose(trigger, [rule, strategy]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(propose(trigger, [rule, strategy]).status, 0);
   const state = launch_settings(home).host_experience;
   assert.deepEqual(state.suggestions.map(row => [row.summary_message_id, row.evidence_count]), [[trigger, 1], [trigger, 1]]);
   assert.equal(state.suggestions[0].expires_at, rule.expires_at);
+  assert.equal(state.suggestions[0].situation, 'Data migrations');
+  assert.equal(state.suggestions[0].why, why);
   assert.deepEqual(state.admissions ?? [], []);
   const strategy_draft = state.suggestions.find(row => row.kind === 'room_strategy');
   writeFileSync(file, JSON.stringify({ id: strategy_draft.id }));
@@ -5109,7 +5122,7 @@ test('daily experience review shares the MOSS duty and validates cross-room sour
     room: { title: 'Review source', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
   const config = load_config(config_path);
   const message = (await api(config, '/messages', { author: '用户', text: 'Actual excerpt', submission_id: randomUUID() })).message;
-  const input = { room_id: config.room, message_id: message.id, text: 'Review access changes', scope: 'not-a-project-path' };
+  const input = { room_id: config.room, message_id: message.id, text: 'Review access changes', why: `See #${message.id}`, scope: 'not-a-project-path' };
   const db = new DatabaseSync(join(f.directory, 'site.sqlite3'));
   const rejected_sources = {};
   try {
@@ -5135,6 +5148,9 @@ test('daily experience review shares the MOSS duty and validates cross-room sour
     /2 处|2 distinct/);
   await assert.rejects(moss_experience(f.home, access, { ...input, kind: 'workflow', workflow: 'draft', extra_sources }), /3 处|3 distinct/);
   extra_sources.push({ room_id: config.room, message_id: await evidence('Third observation') });
+  for (const why of [undefined, 'x'.repeat(201)]) {
+    await assert.rejects(moss_experience(f.home, access, { ...input, extra_sources, why }), /修改原因|The reason/);
+  }
   await moss_experience(f.home, access, { ...input, kind: 'workflow', workflow: 'draft', extra_sources });
   for (let count = 0; count < 9; count++) await moss_experience(f.home, access, { ...input, extra_sources });
   await assert.rejects(moss_experience(f.home, access, { ...input, extra_sources }));

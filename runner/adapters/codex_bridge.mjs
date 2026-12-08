@@ -26,21 +26,33 @@ const CONTEXT_OVERRIDES = ['-c', 'features.context_management=false'];
 // A background command's completion never reaches the model's context (unlike a sub-agent's result), so its follow-up
 // turn is given the end of the command's output; measured on 0.169.1, 2026-11-25.
 const FOLLOWUP_OUTPUT_CHARS = 2000;
+const WINDOWS_EXIT_DRAIN_MS = 350;
+const WINDOWS_INTERRUPT_MS = 1_000;
 const [executable, ...server_args] = process.argv.slice(2);
 const pending = new Map();
 let next_id = 0;
 let thread_id = '';
 let turn_id = '';
 let finished = false;
+const windows = process.platform === 'win32';
+if (windows) {
+  // A closing runner can drop these pipes before registered work has finished.
+  process.stdout.on('error', () => {});
+  process.stderr.on('error', () => {});
+}
 const queued_steers = [];
 const pending_steers = new Map();
 const completed_user_items = new Set();
 
 const server = spawn(executable, ['app-server', ...CONTEXT_OVERRIDES, ...server_args], { windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
-tree_killable(server);
+if (windows) server.once('spawn', () => emit({ type: 'codiscuss.app_server', pid: server.pid }));
+else tree_killable(server);
 server.stderr.pipe(process.stderr);
 server.once('error', error => fail(error.message));
 server.once('close', code => { if (!finished) fail(`Codex app-server 意外退出（${code}）`); });
+if (windows) server.once('exit', code => {
+  setTimeout(() => { if (!finished) fail(`Codex app-server 意外退出（${code}）`); }, WINDOWS_EXIT_DRAIN_MS).unref();
+});
 
 /** Print one exec-shaped event. */
 function emit(event) { process.stdout.write(`${JSON.stringify(event)}\n`); }
@@ -48,12 +60,17 @@ function emit(event) { process.stdout.write(`${JSON.stringify(event)}\n`); }
 /** End with a reason; a thread another process holds says so the way `codex exec` does, so the adapter recognizes it. */
 function fail(message) {
   if (finished) return;
-  finished = true;
   const conflict = /active writer/i.test(message) ? 'thread-store conflict: this thread already has an active writer — ' : '';
   process.stderr.write(`${conflict}${message}\n`);
-  server.kill();
-  process.exitCode = 1;
-  setTimeout(() => process.exit(1), 200).unref();
+  if (windows) {
+    if (server.exitCode == null && server.signalCode == null) void cancel_bridge(1);
+    else finish_bridge(1);
+  } else {
+    finished = true;
+    server.kill();
+    process.exitCode = 1;
+    setTimeout(() => process.exit(1), 200).unref();
+  }
 }
 
 /** One JSON-RPC request; rejects with the server's error message. */
@@ -110,6 +127,8 @@ let checking = null;
 let check_timer;
 let settling = false;
 let rollout_path = '';
+let cancel_code;
+let cancel_finishing = false;
 
 /**
  * Track only objects started by the current parent turn. A command shows as background work only once it outlives its
@@ -141,7 +160,7 @@ function background_end(id, origin, status, output = '') {
     reports.push({ id, status, summary: String(work.title || id).slice(0, 300), rootTurnId: origin, ...(output ? { output } : {}) });
   }
   if (work.shown) emit({ type: 'background.ended', id, status, pending: Boolean(reports.length || offered.length) });
-  if (idle && !settling) setImmediate(next_report);
+  if (cancel_code !== undefined || (idle && !settling)) setImmediate(next_report);
 }
 
 /** A command start alone includes foreground processes. Match the loaded thread's live terminal list. */
@@ -188,22 +207,54 @@ function observe_item(method, { item, turnId: origin }) {
   }
 }
 
-function close_bridge() {
+function finish_bridge(code) {
   if (finished) return;
   finished = true;
   clearInterval(check_timer);
   // The runner treats bridge close as the point another execution can acquire this writer.
-  server.once('close', () => process.stdout.write('', () => process.exit(0)));
+  const exit = () => process.stdout.write('', () => process.exit(code));
+  if (server.exitCode != null || server.signalCode != null || !server.pid) { exit(); return; }
+  // On Windows the app-server can exit while an orphan still holds its pipe open.
+  server.once(windows ? 'exit' : 'close', exit);
   server.kill();
+}
+
+function close_bridge() {
+  if (windows && (running.size || commands.size)) return cancel_bridge();
+  finish_bridge(0);
+}
+
+const has_registered_work = () => [...running.values()].some(work => work.shown);
+
+/** Stop a Windows turn through its own writer, but let registered work finish without starting a follow-up. */
+async function cancel_bridge(code = 0) {
+  if (finished || cancel_code !== undefined) return;
+  cancel_code = code;
+  if (settling) return; // complete_turn is already resolving which terminals outlived the turn.
+  if (has_registered_work()) return;
+  await interrupt_before_close();
+}
+
+async function interrupt_before_close() {
+  if (finished || cancel_finishing) return;
+  cancel_finishing = true;
+  if (turn_id && !idle && server.exitCode == null && server.signalCode == null) {
+    await request('turn/interrupt', { threadId: thread_id, turnId: turn_id }, WINDOWS_INTERRUPT_MS).catch(() => {});
+  }
+  finish_bridge(cancel_code);
 }
 
 /** No new model turn starts until the runner accepts this batch. */
 function next_report() {
+  if (cancel_code !== undefined) {
+    if (!settling && !has_registered_work()) void interrupt_before_close();
+    return;
+  }
   if (finished || !idle || offered.length) return;
   if (reports.length) {
     offered = reports.splice(0);
     emit({ type: 'background.followup', reports: offered });
-  } else if (!running.size) close_bridge();
+  } else if (!running.size) finish_bridge(0);
 }
 
 async function complete_turn(params) {
@@ -228,7 +279,7 @@ async function complete_turn(params) {
 }
 
 async function followup(accepted) {
-  if (!idle || !offered.length || finished) return;
+  if (!idle || !offered.length || finished || cancel_code !== undefined) return;
   if (!accepted) return close_bridge();
   const batch = offered.splice(0);
   if (accepted === 'keep') return next_report();
@@ -279,7 +330,7 @@ createInterface({ input: server.stdout, crlfDelay: Infinity }).on('line', line =
 
 /** Pass an interjection into the running turn; before the turn exists it waits, after the turn it is refused. */
 async function steer(text, id) {
-  if (finished) return;
+  if (finished || cancel_code !== undefined) return;
   if (!turn_id) { queued_steers.push({ text, id }); return; }
   if (Number.isSafeInteger(id) && id > 0) pending_steers.set(id, text);
   try { await request('turn/steer', { threadId: thread_id, expectedTurnId: turn_id, input: [{ type: 'text', text }] }); }
@@ -346,8 +397,9 @@ let first = true;
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
   let input;
   try { input = JSON.parse(line); } catch { return; }
+  if (windows && input.cancel === true) { void cancel_bridge(); return; }
   if (first) { first = false; start(input).catch(error => fail(error.message)); }
   else if (input.linger) residual = true;
   else if (typeof input.followup === 'boolean' || input.followup === 'keep') followup(input.followup).catch(error => fail(error.message));
   else if (typeof input.steer === 'string') steer(input.steer, input.interjection_id);
-}).on('close', () => { if (task_options?.background) close_bridge(); });
+}).on('close', () => { if (windows) void cancel_bridge(); else if (task_options?.background) close_bridge(); });

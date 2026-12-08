@@ -94,16 +94,15 @@ function escape(event) {
 .expert-card-facts dt { color: var(--ui-text-dimmed); white-space: nowrap; }
 .expert-card-facts dd { overflow: hidden; margin: 0; color: var(--ui-text-toned); white-space: nowrap; text-overflow: ellipsis; }
 .expert-card-facts .expert-card-status > i { display: inline-block; margin: 0 5px 1px 0; vertical-align: middle; width: 5px; height: 5px; border-radius: 50%; background: var(--ui-warning, #e0a33a); }
-.expert-card-flip { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 6px; border-radius: 4px; color: var(--ui-text-dimmed); font-size: 11px; }
-.expert-card-flip > span { width: 12px; height: 12px; }
-.expert-card-flip.is-open > span:last-child { width: auto; height: auto; }
+.expert-card-flip { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 6px; border-radius: 4px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
+.expert-card-flip :deep(.iconify) { flex-shrink: 0; width: 12px; height: 12px; }
 .expert-card-flip.is-done { color: var(--channel-accent); }
 .expert-card-flip.is-done:hover, .expert-card-flip.is-cancel:hover { background: var(--ui-bg-accented); }
 .expert-card-flip.is-cancel:hover { color: var(--ui-text-highlighted); }
 .expert-card-flip-actions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: 2px; margin-right: -4px; }
 .expert-card-flip-actions > .expert-card-flip { position: static; }
 .expert-card-flip.is-open { right: 12px; bottom: 10px; min-height: 28px; padding: 0 10px; border-radius: 5px; background: var(--ui-bg-muted); color: var(--ui-text-toned); font-weight: 500; }
-.expert-card-flip.is-open > span:first-child { color: var(--channel-accent); }
+.expert-card-flip.is-open :deep(.iconify) { color: var(--channel-accent); }
 .expert-card-open:hover .expert-card-flip.is-open { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); }
 .expert-card-tools { position: absolute; top: 9px; right: 8px; display: flex; gap: 2px; }
 .expert-card-tools > button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; color: var(--ui-text-dimmed); }

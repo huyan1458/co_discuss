@@ -9,6 +9,7 @@ import { admin_main } from './admin_account.mjs';
 import { main as service_main, read_registry, run_service, service_home, service_pid } from './discussion_service.mjs';
 import { launch_main, room_patch, steward_task_memory } from './discussion_launch.mjs';
 import { setup_main, website_python } from './discussion_setup.mjs';
+import { detect_python } from './discussion_runner.mjs';
 import { local_main } from './discussion_local.mjs';
 import { t } from './i18n.mjs';
 
@@ -80,7 +81,7 @@ const WEBSITE_CLIENT = fileURLToPath(new URL('./discuss.py', import.meta.url));
 
 /** Forward untouched arguments, streams and exit codes to the existing Python client. */
 function website_cli(args) {
-  const executable = website_python();
+  const executable = detect_python(website_python());
   const result = spawnSync(executable, ['-X', 'utf8', WEBSITE_CLIENT, ...args], {
     stdio: 'inherit', windowsHide: true, env: { ...process.env, DISCUSS_CLI_NAME: 'codiscuss', CODISCUSS_NODE: process.execPath,
       CODISCUSS_OWNER_READ_HELP: JSON.stringify({

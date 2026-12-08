@@ -582,7 +582,7 @@ function on_touch_move(event) {
     touching = true;
     return;
   }
-  if (delta > 0 && stick) {
+  if (delta > 0 && stick && distance_to_bottom(screen.value) <= BOTTOM_ROUNDING_PX) {
     event.preventDefault();
     touching = false;
     if (still_timer) apply_when_still();
@@ -607,7 +607,7 @@ function scroll_has_inner_target(target, screen, delta) {
 /** Consume an exhausted downward wheel so its native animation cannot race the live bottom placement. */
 function on_wheel(event) {
   const element = screen.value;
-  if (event.deltaY > Math.abs(event.deltaX || 0) && stick && element) {
+  if (event.deltaY > Math.abs(event.deltaX || 0) && stick && element && distance_to_bottom(element) <= BOTTOM_ROUNDING_PX) {
     if (!scroll_has_inner_target(event.target, element, event.deltaY)) event.preventDefault();
     return;
   }
@@ -931,7 +931,7 @@ function recall(event, step) {
     <div class="term-stage">
     <div ref="screen" class="term-screen" :class="{ 'has-aside': aside }" @scroll.passive="on_scroll" @wheel="on_wheel"
       @touchstart.passive="on_touch_start" @touchmove="on_touch_move" @touchend="on_touch_end" @touchcancel="on_touch_end">
-      <div ref="content" class="term-content" :class="{ 'is-entering': positioning === 'bottom', 'is-restoring': positioning === 'reading' }">
+      <div ref="content" class="term-content" :class="{ 'is-restoring': positioning === 'reading' }">
       <div v-if="member" class="term-welcome">
         <div><span class="term-accent">✻</span> {{ t('和') }} <b>{{ bridge.display_name(name) }}</b> {{ t('私聊') }}</div>
         <div class="term-dim">{{ external ? t('它在对方电脑上运行，这里只显示它在房间里收到的任务和回答') : group_window ? t('私聊只在这里，不会发到群；MOSS 正在群里回复时，私聊会等它回复完再处理') : t('用它在房间里的同一个会话回答，记录只有你看得到') }}</div>
@@ -1117,7 +1117,7 @@ function recall(event, step) {
 @supports not (font: -apple-system-body) {
   /* An unmeasured turn must not shrink the scroll range when scrolling brings it into layout. */
   .term-turn { content-visibility: auto; contain-intrinsic-block-size: auto 0px; }
-  .is-entering .term-turn:nth-last-child(-n+2), .is-restoring .term-turn { content-visibility: visible; }
+  .term-turn:nth-last-child(-n+2), .is-restoring .term-turn { content-visibility: visible; }
 }
 .term-prompt { display: grid; grid-template-columns: 1ch minmax(0, 1fr); column-gap: 1ch; padding: 3px 10px; border-radius: 4px;
   background: var(--term-band); color: var(--term-text); }

@@ -129,14 +129,16 @@ html[data-theme^="channel"] .channel-menu.channel-directory-menu { min-width: 15
 html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon"] { width: 14px; height: 14px; color: var(--ui-text-toned); }
 .channel-directory { width: 100%; }
 .channel-count { min-width: 18px; height: 18px; justify-content: center; padding: 0 3px !important; font-size: var(--channel-nav-meta) !important; font-weight: 400 !important; color: #9ca3b1 !important; background: transparent !important; box-shadow: none !important; }
-.channel-avatar { border-radius: 50% !important; border: 0; box-shadow: none; font-size: 11px; font-weight: 600; flex-shrink: 0; }
-.channel-avatar.user { background: #0f8f83; color: #fff5df; }
-/* Another computer's AI sits on the same light plate as the brand logos (a purple plate clashed beside them, user
-   2026-11-16); its laptop glyph tells it apart. */
-.channel-avatar:is(.codex, .claude, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #f7f8fa; color: #25272c; }
+.channel-avatar { border-radius: 50% !important; border: 0; overflow: hidden; font-size: 11px; font-weight: 600; flex-shrink: 0; background: #2b2d34; color: #e6e9ef; box-shadow: inset 0 0 0 1px #ffffff14; }
+.channel-avatar.user { background: #0f8f83; color: #fff5df; box-shadow: none; }
+/* Brand and external marks sit on a dark plate in dark mode (and a light plate in channel-light); monochrome dark SVGs invert so they stay crisp. */
+.channel-avatar:is(.codex, .claude, .codebuddy, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #2b2d34; color: #e6e9ef; box-shadow: inset 0 0 0 1px #ffffff14; }
 .channel-avatar img { object-fit: contain; padding: 18%; border-radius: 0; }
+.channel-avatar img:is([src$="/openai.svg"], [src$="/grok.svg"], [src$="/cursor.svg"], [src$="/githubcopilot.svg"], [src$="/groq.svg"], [src$="/moonshot.svg"], [src$="/ollama.svg"], [src$="/siliconcloud.svg"], [src$="/tripo.svg"], [src$="/windsurf.svg"]) { filter: invert(1) brightness(1.08); }
 .channel-avatar.external > img { width: 100%; height: 100%; }
 .channel-avatar.user img { padding: 0; }
+/* Custom uploaded photos fill the circular frame edge-to-edge (inscribed circle) rather than sitting inside padding. */
+.channel-avatar img:not([src^="/icons/"]) { width: 100%; height: 100%; padding: 0; object-fit: cover; border-radius: 50%; filter: none; }
 .channel-sidebar-footer { display: flex; align-items: center; gap: 9px; min-height: 68px; padding: 12px; background: #1b1c21; }
 .channel-sidebar-footer > .channel-avatar { width: 34px; height: 34px; }
 .channel-sidebar-footer > button { margin-left: auto; }
@@ -880,7 +882,8 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
    ticking "已用" moves nothing else. Only the model ID is cut, from its start: IDs of one family differ at the end. */
 .channel-message-facts { flex: 0 1 auto; min-width: 0; margin-left: auto; flex-wrap: nowrap; white-space: nowrap; }
 /* Only a request's state gives way (a long failure reason, user 2026-11-23); time, number and duration stay whole. */
-.channel-message-facts > :not(.channel-request-status) { flex: none; }
+.channel-message-facts > :not(.channel-request-status) { flex: none; flex-shrink: 0; }
+.channel-message-facts > time, .channel-message-id { flex-shrink: 0; white-space: nowrap; }
 .channel-message-elapsed { white-space: nowrap; }
 /* The run's duration and separators at the foot read like ExecutionNotes' own step count beside them. */
 .channel-run-separator, .channel-run-elapsed { color: var(--ui-text-dimmed); font-size: 12px; white-space: pre; }
@@ -1311,6 +1314,9 @@ html[data-theme^="channel"] .channel-menu [data-slot="label"] { color: #8e97a9; 
 /* A member's description on top of its rail menu on a touch screen: read-only, three lines at most. */
 html[data-theme^="channel"] .channel-menu [data-slot="label"].pb-menu-description { display: -webkit-box; max-width: 240px; overflow: hidden; font-size: 12px; line-height: 1.45; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 html[data-theme^="channel"] .channel-menu .pb-menu-description [data-slot="itemLabel"] { overflow: visible; white-space: normal; }
+/* Keep member menus compact: wrap disabled reasons instead of letting a long note stretch the whole menu (#27511). */
+html[data-theme^="channel"] .channel-menu.pb-member-menu { max-width: min(240px, calc(100vw - 24px)); }
+html[data-theme^="channel"] .channel-menu.pb-member-menu [data-slot="itemDescription"] { overflow: visible; white-space: normal; line-height: 1.35; }
 /* Disabled items in channel menus (#17150): the default 75% opacity left greyed options looking live. */
 html[data-theme^="channel"] :is(.channel-menu, .channel-select-menu) [data-slot="item"][data-disabled] { opacity: .4; cursor: not-allowed; }
 /* Phone filter menu: one line per item, tighter rows and group labels so the whole list fits without scrolling. */
@@ -1662,6 +1668,8 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
      (user 2026-11-22, #7404). */
   .channel-message .channel-message-model { flex: 1 1 8em; max-width: max-content; min-width: 0; overflow: hidden; }
   .channel-message .channel-message-facts { align-self: auto; min-height: 0; }
+  .channel-message-facts:has(> .channel-request-status) { width: 100%; max-width: 100%; overflow: hidden; }
+  .channel-message-facts > .channel-request-status { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 88px); }
   .channel-message-actions button { width: 25px; height: 24px; padding: 4px; color: #929eb2; }
   .channel-message-actions button [class*="icon"] { width: 13px; height: 13px; }
   .channel-composer-dock { padding: 4px 0 6px; }
@@ -1869,7 +1877,10 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-person { padding-block: 9px; }
   .channel-person-label strong { font-weight: 600; }
   .channel-person-label small { color: #666666; }
-  .channel-avatar:is(.codex, .claude, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #fafafa; box-shadow: inset 0 0 0 1px #e8e8e8; }
+  .channel-avatar { background: #fafafa; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
+  .channel-avatar.user { background: #0f8f83; color: #fff5df; box-shadow: none; }
+  .channel-avatar:is(.codex, .claude, .codebuddy, .gemini, .deepseek, .qwen, .grok, .external, .custom) { background: #fafafa; color: #25272c; box-shadow: inset 0 0 0 1px #e8e8e8; }
+  .channel-avatar img:is([src$="/openai.svg"], [src$="/grok.svg"], [src$="/cursor.svg"], [src$="/githubcopilot.svg"], [src$="/groq.svg"], [src$="/moonshot.svg"], [src$="/ollama.svg"], [src$="/siliconcloud.svg"], [src$="/tripo.svg"], [src$="/windsurf.svg"]) { filter: none; }
   .channel-message-byline { gap: 12px; margin-bottom: 14px; }
   /* The working strip keeps its tight head: the card spacing above would push the status line away from the name. */
   .channel-working-head > .channel-message-byline { margin-bottom: 0; column-gap: 8px; }
@@ -2378,9 +2389,9 @@ button.file-ref-chip:hover { border-color: color-mix(in srgb, var(--ui-primary) 
 
 /* Model pickers: IDs are long, so the list is compact and an ID wraps instead of being cut off. */
 /* A message's request status: one line in the card's header, however many members it went to. */
-.channel-request-status { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-request-status { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: min(100%, 28em); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-request-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.channel-message-facts:has(> .channel-request-status) { flex-wrap: nowrap; }
+.channel-message-facts:has(> .channel-request-status) { flex-wrap: nowrap; max-width: 100%; }
 .channel-request-status.is-link { cursor: pointer; }
 .channel-request-status.is-link:hover { color: var(--ui-text-highlighted) !important; }
 .channel-request-status > [class*="icon"] { flex-shrink: 0; width: 12px; height: 12px; }
@@ -2392,7 +2403,7 @@ button.file-ref-chip:hover { border-color: color-mix(in srgb, var(--ui-primary) 
 .model-picker { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .model-picker > :first-child { flex: 1; min-width: 0; }
 .model-refresh { flex-shrink: 0; }
-.model-select { font-size: 13px; }
+.model-select { font-size: 13px; line-height: 16px; }
 .model-select-menu [role="option"] { padding: 4px 8px; font-size: 12px; line-height: 18px; }
 .model-select-menu [role="option"] span { overflow-wrap: anywhere; white-space: normal; }
 /* The image viewer's tools: one bar of Lucide icons in place of Viewer.js's small round buttons, grouped as zoom, rotate

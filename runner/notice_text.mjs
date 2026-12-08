@@ -35,11 +35,17 @@ export function plain_text(text) {
 }
 
 /**
- * A notice as Weixin shows it: the source and room on the first line, a blank line, then plain-text paragraphs.
- * Weixin folds single line breaks into spaces, so `paragraphs` are joined by blank lines.
+ * A notice as chat channels show it: the source and room on the first line, a blank line, then plain-text paragraphs.
+ * When `inline_header` is true, the first paragraph is folded onto the header line (`💬 CoDiscuss｜room · first`).
  */
-export function format_notice(title, paragraphs) {
-  const body = paragraphs.filter(Boolean).map(part => plain_text(part)).join('\n\n');
+export function format_notice(title, paragraphs, { inline_header = false } = {}) {
+  const parts = paragraphs.filter(Boolean).map(part => plain_text(part));
+  if (inline_header && parts.length) {
+    const [first, ...rest] = parts;
+    const prefix = title ? `💬 ${SOURCE}｜${title}` : `💬 ${SOURCE}`;
+    return rest.length ? `${prefix} · ${first}\n\n${rest.join('\n\n')}` : `${prefix} · ${first}`;
+  }
+  const body = parts.join('\n\n');
   return `💬 ${SOURCE}${title ? `（${title}）` : ''}：\n\n${body}`;
 }
 

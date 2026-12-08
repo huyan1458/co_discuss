@@ -1,21 +1,264 @@
 /** Branch member sessions before taken-back executions, from each software's own session format; originals stay intact. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { branch_session, execution_marker, session_exists, session_preview, software_sessions, wipe_software_histories } from '../runner/adapters/index.mjs';
 import { claude } from '../runner/adapters/claude.mjs';
-import { codex_usage, session_path } from '../runner/adapters/codex_cli.mjs';
+import { codex_cli, codex_usage, session_path } from '../runner/adapters/codex_cli.mjs';
+import { track_windows_codex_tree } from '../runner/adapters/common.mjs';
 import { browse_sessions, wipe_histories } from '../runner/discussion_launch.mjs';
 import { capture_base, file_diffs } from '../runner/file_diff.mjs';
 import { destroy_draft_space, destroy_room_sessions } from '../runner/room_destruction.mjs';
+
+function windows_tree_fixture() {
+  const root = Object.assign(new EventEmitter(), { pid: 10, exitCode: null, signalCode: null });
+  const entry = (pid, parent_pid, name, created = String(pid * 100)) =>
+    ({ pid, parent_pid, name, created, image: 'C:\\fixture\\codex\\' + name });
+  let records = [entry(10, 1, 'node.exe'), entry(20, 10, 'codex.exe'), entry(30, 20, 'codex-windows-sandbox-setup.exe'),
+    entry(40, 20, 'codiscuss.exe'), entry(50, 40, 'node.exe'),
+    { ...entry(60, 20, 'codex-command-runner.exe'), image: 'C:\\independent\\codex-command-runner.exe' }];
+  let sampled;
+  const ready = new Promise(resolve => { sampled = resolve; });
+  const stopped = [], logs = [];
+  const sample = async (_, targets) => {
+    const results = targets.map(target => {
+      const row = records.find(item => item.pid === target.pid && item.created === target.created);
+      if (!row) return { ...target, status: 'gone' };
+      stopped.push(target.pid);
+      records = records.filter(item => item !== row);
+      return { ...target, status: 'terminated' };
+    });
+    sampled();
+    return { records: [...records], results };
+  };
+  const tree = track_windows_codex_tree(root, { id: 1, log: event => logs.push(event), sample });
+  tree.app_server(20);
+  const exit = ({ code = 0, leave_server = false, reused = false } = {}) => {
+    root.exitCode = code;
+    const remove = leave_server ? [10] : [10, 20, 30];
+    records = records.filter(row => !remove.includes(row.pid));
+    if (reused) records = [...records.filter(row => row.pid !== 30), entry(30, 1, 'unrelated.exe', '99999')];
+    root.emit('exit', code, null);
+    root.emit('close', code, null);
+  };
+  return { tree, ready, exit, stopped, logs, remaining: () => records.map(row => row.pid) };
+}
+
+test('Windows Codex reaps a recorded app-server and setup helper after the bridge exits first', async () => {
+  const fixture = windows_tree_fixture();
+  await fixture.ready;
+  await Promise.resolve();
+  fixture.exit({ code: 1, leave_server: true });
+  await fixture.tree.cleanup('exit');
+  assert.deepEqual(fixture.stopped, [20, 30]);
+  assert.deepEqual(fixture.remaining(), [40, 50, 60]);
+  assert.equal(fixture.logs.at(-1).verified, true);
+  assert.equal(fixture.logs.at(-1).all_descendants_gone, false);
+});
+
+test('Windows Codex normal exit verifies without terminating anything and does not target a reused PID', async () => {
+  const fixture = windows_tree_fixture();
+  await fixture.ready;
+  await Promise.resolve();
+  fixture.exit({ reused: true });
+  await fixture.tree.cleanup('exit');
+  assert.deepEqual(fixture.stopped, []);
+  assert.deepEqual(fixture.remaining(), [40, 50, 60, 30]);
+  assert.equal(fixture.logs.at(-1).verified, true);
+});
+
+test('Windows Codex cancellation cleanup handles residual helpers but preserves registered work', async () => {
+  for (const protected_work of [false, true]) {
+    const fixture = windows_tree_fixture();
+    await fixture.ready;
+    await Promise.resolve();
+    fixture.tree.protect(protected_work);
+    fixture.exit({ code: 1, leave_server: true });
+    await fixture.tree.cleanup('cancel');
+    assert.deepEqual(fixture.stopped, protected_work ? [] : [20, 30]);
+    assert.deepEqual(fixture.remaining(), protected_work ? [20, 30, 40, 50, 60] : [40, 50, 60]);
+    assert.equal(fixture.logs.at(-1).protected_work, protected_work || undefined);
+  }
+});
+
+test('Windows Codex snapshots and reaps a real fixture process after its bridge exits', { skip: process.platform !== 'win32', timeout: 20000 }, async () => {
+  const script = "const { spawn } = require('node:child_process');"
+    + "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { detached: true, windowsHide: true, stdio: 'ignore' });"
+    + "console.log(child.pid); child.unref(); process.stdin.once('data', () => process.exit(0));";
+  const child = spawn(process.execPath, ['-e', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = once(child, 'close');
+  const logs = [];
+  const updates = new EventEmitter();
+  const tree = track_windows_codex_tree(child, { id: 'native-fixture', log: event => { logs.push(event); updates.emit('sample'); } });
+  try {
+    const [output] = await once(child.stdout, 'data');
+    const pid = Number(output.toString().trim());
+    assert.ok(pid > 0);
+    tree.app_server(pid);
+    const sampled = () => logs.some(event => event.added?.some(([seen]) => seen === pid));
+    const until = AbortSignal.timeout(8000);
+    while (!sampled()) await once(updates, 'sample', { signal: until });
+    child.stdin.end('exit\n');
+    await closed;
+    await tree.cleanup('exit');
+    assert.ok(logs.at(-1)?.results?.some(result => result.pid === pid && result.status === 'terminated'), JSON.stringify(logs));
+    assert.equal(logs.at(-1).verified, true);
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+    await closed;
+  }
+});
+
+test('Windows Codex bridge cancellation leaves registered background work running until it completes', { skip: process.platform !== 'win32', timeout: 10000 }, async t => {
+  const directory = home_fixture(t);
+  writeFileSync(join(directory, 'app-server'), `
+    const readline = require('node:readline');
+    const emit = value => console.log(JSON.stringify(value));
+    const agent = { type: 'subAgentActivity', agentThreadId: 'owned-agent' };
+    const event = (method, params) => emit({ method, params: { threadId: 'thread', turnId: 'turn', ...params } });
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (!id) return;
+      if (method === 'turn/interrupt') process.exit(91);
+      emit({ id, result: method === 'thread/start' ? { thread: { id: 'thread' } }
+        : method === 'turn/start' ? { turn: { id: 'turn' } } : {} });
+      if (method !== 'turn/start') return;
+      event('item/completed', { item: { ...agent, kind: 'started' } });
+      event('turn/completed', { turn: { id: 'turn', status: 'completed' } });
+      setTimeout(() => event('item/completed', { item: { ...agent, kind: 'completed' } }), 250);
+    });
+  `);
+  const bridge = fileURLToPath(new URL('../runner/adapters/codex_bridge.mjs', import.meta.url));
+  const child = spawn(process.execPath, [bridge, process.execPath], { cwd: directory, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = once(child, 'close');
+  const events = [];
+  createInterface({ input: child.stdout }).on('line', line => {
+    const event = JSON.parse(line);
+    events.push(event.type);
+    if (event.type === 'background.started') child.stdin.write('{"cancel":true}\n');
+  });
+  try {
+    child.stdin.write(JSON.stringify({ prompt: 'fixture', cwd: directory, background: true }) + '\n');
+    assert.equal((await closed)[0], 0);
+    assert.ok(events.includes('background.ended'));
+    assert.ok(!events.includes('background.followup'));
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+    await closed;
+  }
+});
+
+const foreground_server_fixture = `
+  const { createInterface } = require('node:readline');
+  const send = value => console.log(JSON.stringify(value));
+  const registered = process.env.CODISCUSS_FIXTURE_REGISTERED === '1';
+  const agent = { type: 'subAgentActivity', agentThreadId: 'fixture-agent' };
+  const item = (method, item) => send({ method, params: { threadId: 'thread', turnId: 'turn', item } });
+  createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method } = JSON.parse(line);
+    if (!id) return;
+    const result = method === 'thread/start' ? { thread: { id: 'thread' }, sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' }
+      : method === 'config/read' ? { config: {} } : method === 'turn/start' ? { turn: { id: 'turn' } } : {};
+    send({ id, result });
+    if (method !== 'turn/start') return;
+    setImmediate(() => {
+      if (registered) {
+        item('item/completed', { ...agent, kind: 'started' });
+        setTimeout(() => item('item/completed', { ...agent, kind: 'completed' }), 7500);
+      } else item('item/started', { type: 'commandExecution', id: 'foreground', command: 'fixture foreground command' });
+    });
+  });
+  setTimeout(() => process.exit(0), 14000);
+`;
+
+const freeze_bridge_fixture = `
+  import { pathToFileURL } from 'node:url';
+  const [bridge, ...args] = process.argv.slice(1);
+  process.argv = [process.execPath, bridge, ...args];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...args) => {
+    const result = write(chunk, ...args);
+    if (String(chunk).includes('"type":"background.started"')) process.stdin.pause();
+    else if (String(chunk).includes('"type":"item.started"')) setImmediate(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 14000);
+    });
+    return result;
+  };
+  await import(pathToFileURL(bridge).href);
+`;
+
+for (const registered of [false, true]) {
+  const scenario = registered ? 'honors registered work past the deadline and stops once it ends'
+    : 'stops a frozen foreground bridge on deadline without stopping the room daemon';
+  test('Windows Codex ' + scenario, { skip: process.platform !== 'win32', timeout: 18000 }, async t => {
+    const directory = home_fixture(t);
+    const access_path = join(directory, 'access.json');
+    writeFileSync(access_path, '{}');
+    writeFileSync(join(directory, 'app-server'), foreground_server_fixture);
+    const daemon = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'],
+      { cwd: directory, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const daemon_closed = once(daemon, 'close');
+    const ping = async () => {
+      const pong = once(daemon.stdout, 'data', { signal: AbortSignal.timeout(2000) });
+      daemon.stdin.write('fixture-daemon-alive\n');
+      assert.equal(String((await pong)[0]), 'fixture-daemon-alive\n');
+    };
+    let child, closed, force_kill;
+    const events = new EventEmitter(), logs = [];
+    const wait_for = (event, ms) => once(events, event, { signal: AbortSignal.timeout(ms) });
+    const task = { id: 'frozen-bridge', directory, draft_directory: directory, access_path, prompt: 'fixture',
+      on_process() {}, on_binding() {}, on_failure() {}, on_followup() {},
+      on_trace: type => events.emit(type),
+      on_output: (_, chunk) => {
+        for (const line of String(chunk).split('\n')) {
+          let event;
+          try { event = JSON.parse(line); } catch { continue; }
+          if (event.type === 'codiscuss.process_cleanup') { logs.push(event); events.emit(event.stage); }
+        }
+      } };
+    try {
+      await ping();
+      const active = wait_for(registered ? 'background.started' : 'item.started:command_execution', 3000);
+      const cleanup = wait_for('cleanup', 14000);
+      // Install the waiters before starting delivery, even if the real bridge emits its first item immediately.
+      active.catch(() => {});
+      cleanup.catch(() => {});
+      await codex_cli.deliver({ executable: process.execPath, project_access: 'full' }, {}, task, (command, args, options) => {
+        child = spawn(command, ['--input-type=module', '-e', freeze_bridge_fixture, ...args],
+          { ...options, env: { ...options.env, CODISCUSS_FIXTURE_REGISTERED: registered ? '1' : '0' } });
+        force_kill = child.kill.bind(child);
+        closed = once(child, 'close');
+        return child;
+      }, directory);
+      await active;
+      const began = performance.now();
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+      assert.equal(child.kill(), true);
+      await exited;
+      assert.ok(performance.now() - began < 10000);
+      await cleanup;
+      assert.deepEqual(logs.filter(event => event.stage === 'stop').map(event => event.reason),
+        registered ? ['protected-work', 'bridge-unresponsive'] : ['bridge-unresponsive']);
+      assert.equal(logs.at(-1).verified, true, JSON.stringify(logs));
+      assert.equal(logs.at(-1).all_descendants_gone, true, JSON.stringify(logs));
+      await ping();
+    } finally {
+      if (child && child.exitCode == null && child.signalCode == null) force_kill();
+      await closed;
+      daemon.stdin.end();
+      await daemon_closed;
+    }
+  });
+}
 
 test('Grok makes a pending native fork at the latest turn and starts fresh for historical branches', async t => {
   const home = mkdtempSync(join(tmpdir(), 'grok-sessions-'));

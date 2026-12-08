@@ -10,7 +10,7 @@ import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window } from "./moss-room-settings.js";
 import MossSoftwareCard from "./MossSoftwareCard.vue";
-import { MOSS_KINDS, begin_moss_change, load_moss_steward, moss_scope_state, moss_steward, moss_window_key, patch_moss_window, use_moss_scope } from "./moss.js";
+import { MOSS_LOCAL_KINDS, begin_moss_change, load_moss_steward, moss_scope_state, moss_steward, moss_window_key, patch_moss_window, use_moss_scope } from "./moss.js";
 import { t } from "./i18n.js";
 
 const open = defineModel("open", { type: Boolean, default: false });
@@ -138,7 +138,7 @@ async function save_choice(renew) {
           <UButton :label="t('切换')" color="neutral" variant="outline" :disabled="!changed || sending" :title="changed ? undefined : t('没有改动软件、模型、强度或速度')" @click="save_choice(false)" />
           <UButton :label="t('新开对话')" class="channel-primary-button" :disabled="!original || sending" @click="save_choice(true)" />
         </div>
-        <div v-if="MOSS_KINDS.includes(kind)" class="clear-action">
+        <div v-if="MOSS_LOCAL_KINDS.includes(kind)" class="clear-action">
           <p>{{ t("新开对话保留消息；清空对话会把本窗口的消息移入“旧对话”。") }}</p>
           <UButton :label="t('清空对话')" icon="i-lucide-eraser" variant="outline" color="error" :disabled="!can_clear_window(view) || sending" @click="open = false; clearing = true" />
         </div>

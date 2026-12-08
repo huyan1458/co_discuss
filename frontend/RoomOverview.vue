@@ -42,12 +42,13 @@ import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import RoomTemplateDialog from "./RoomTemplateDialog.vue";
 import MossSoftwareDialog from "./MossSoftwareDialog.vue";
+import MossAddBotDialog from "./MossAddBotDialog.vue";
 import MossTextDialog from "./MossTextDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
-import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_KINDS, duty_schedule_label, moss_group_title, moss_window_key } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
@@ -105,9 +106,10 @@ function set_room_media(patch) {
   });
   media_writes.set(scope, write);
 }
-// MOSS's three windows use this page too (#16882): the member card, project folders and storage as in any room, and
-// MOSS's own settings below; inviting, hosting, ordering and the room's collaboration settings do not apply to it.
-const moss = computed(() => MOSS_KINDS.includes(room.value?.system_kind));
+// MOSS's three local windows use this page too (#16882): the member card, project folders and storage as in any room, and
+// MOSS's own settings below; external bot windows (`steward_bot`) render their own dedicated view instead.
+const moss = computed(() => MOSS_LOCAL_KINDS.includes(room.value?.system_kind));
+const is_bot_window = computed(() => room.value?.system_kind === "steward_bot");
 const moss_window = computed(() => room.value.system_kind === "steward_private" ? "private" : room.value.system_kind === "steward_group" ? moss_window_key(room.value) : "");
 function access_choices(member) {
   const adapter = saved.value?.participants?.[member.name]?.adapter;
@@ -129,7 +131,7 @@ function group_access_hint(member) {
 const software_dialog = ref(false);
 // Saving this room's settings as a template does not change the room; MOSS windows have no template.
 const template_saving = ref(false);
-const can_save_template = computed(() => !moss.value && Boolean(saved.value?.registered) && Boolean(view.value.access?.can_manage));
+const can_save_template = computed(() => !moss.value && !is_bot_window.value && Boolean(saved.value?.registered) && Boolean(view.value.access?.can_manage));
 
 // MOSS's own settings as rows of 协作设置 (#16948), each saved on its own as soon as it changes.
 const moss_rows = use_moss_room_settings(bridge, () => room.value);
@@ -777,11 +779,155 @@ function clean_room_temp() {
   const entry = room_storage.value?.entry;
   if (entry?.key && room.value.id) bridge.clean_storage({ room_key: entry.key, room_id: room.value.id });
 }
-watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_storage?.(); }, { immediate: true });
+const bot_meta = computed(() => is_bot_window.value ? room.value?.external_bot || null : null);
+const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot_meta.value?.bot_id) || null);
+const bot_profile = computed(() => adapter_profile(bot_meta.value?.adapter || bot_entry.value?.adapter));
+const bot_platform_label = computed(() => bot_profile.value?.platform || (bot_profile.value ? t(bot_profile.value.label) : ""));
+const bot_display_name = computed(() => moss_bot_name(room.value));
+const bot_avatar = computed(() => bot_meta.value?.avatar || bot_entry.value?.avatar || "");
+const bot_external_url = computed(() => bot_meta.value?.external_url || bot_entry.value?.external_url || "");
+const bot_mcp_name = computed(() => bot_entry.value?.mcp_name || (bot_meta.value?.bot_id ? `codiscuss_${bot_meta.value.bot_id}` : ""));
+const bot_manage_reason = computed(() => {
+  if (!view.value.access?.can_manage || view.value.share) return t("只有房主可以修改外部 Bot 的配置。");
+  if (!view.value.launch.available) return t("连接本机服务后才能修改");
+  return "";
+});
+const bot_overview_editing = ref(false);
+const bot_overview_delete_open = ref(false);
+const bot_overview_deleting = ref(false);
+function open_bot_external() {
+  if (bot_external_url.value) window.open(bot_external_url.value, "_blank", "noopener,noreferrer");
+}
+async function delete_bot_from_overview() {
+  const id = bot_meta.value?.bot_id;
+  if (!id || bot_overview_deleting.value || bot_manage_reason.value) return;
+  const connection = moss_scope_state.generation;
+  bot_overview_deleting.value = true;
+  try {
+    await moss_bot_request(bridge, `/${encodeURIComponent(id)}`, {}, "DELETE");
+    if (moss_scope_state.generation !== connection) return;
+    const fallback = view.value.rooms.find((item) => item.system_kind === "steward" && !item.archived);
+    if (fallback) await act("room", fallback.id);
+    else bridge.open_steward();
+    await act("refresh", { quiet_history: true }).catch(() => {});
+    if (moss_scope_state.generation === connection) load_moss_bots(bridge, { fresh: true });
+  } catch (error) {
+    if (moss_scope_state.generation === connection) bridge.notify("error", error.message);
+  } finally { if (moss_scope_state.generation === connection) bot_overview_deleting.value = false; }
+}
+watch(() => [room.value.id, is_bot_window.value], () => {
+  bot_overview_editing.value = false;
+  bot_overview_delete_open.value = false;
+  bot_overview_deleting.value = false;
+  if (is_bot_window.value) load_moss_bots(bridge);
+  else if (view.value.launch.available) bridge.load_storage?.();
+}, { immediate: true });
 </script>
 
 <template>
-  <section class="merged-section room-overview" :aria-label="t('成员与设置')">
+  <section class="merged-section room-overview" :aria-label="is_bot_window ? t('外部 Bot') : t('成员与设置')">
+    <template v-if="is_bot_window">
+      <div class="page-heading overview-heading">
+        <div>
+          <h2>{{ t("外部 Bot") }}</h2>
+          <p class="overview-phone-hidden">{{ t("这个窗口绑定的外部 Bot、远程 MCP 接入信息与管理操作。") }}</p>
+        </div>
+      </div>
+      <section class="overview-section" :aria-label="t('外部 Bot')">
+        <ul class="member-cards">
+          <li class="member-card">
+            <header class="member-card-head">
+              <UAvatar :src="bot_avatar || undefined" :icon="bot_avatar ? undefined : 'i-lucide-bot'" :alt="bot_display_name" size="md" class="channel-avatar" />
+              <div class="member-card-name">
+                <strong>{{ bot_display_name }}</strong>
+                <small v-if="bot_platform_label && bot_platform_label !== bot_display_name">{{ bot_platform_label }}</small>
+              </div>
+              <UBadge v-if="bot_entry?.last_test_at" class="member-card-status" :color="bot_entry.last_test_ok ? 'success' : 'error'" variant="subtle" size="sm">
+                {{ bot_entry.last_test_ok ? t("连接正常") : t("连接异常") }}
+              </UBadge>
+            </header>
+            <dl class="member-card-facts">
+              <div><dt>{{ t("平台") }}</dt><dd><span>{{ bot_platform_label || "—" }}</span></dd></div>
+              <div>
+                <dt>{{ t("MCP 名称") }}</dt>
+                <dd class="overview-address">
+                  <code class="notranslate" translate="no">{{ bot_mcp_name || "—" }}</code>
+                  <UButton v-if="bot_mcp_name" icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :aria-label="t('复制 MCP 名称')" @click="act('copy', bot_mcp_name)" />
+                </dd>
+              </div>
+              <div>
+                <dt>{{ t("接入") }}</dt>
+                <dd><span>{{ t("Webhook + 远程 MCP") }}</span></dd>
+              </div>
+            </dl>
+            <footer class="member-card-actions" :aria-label="t('{value1} 的更多操作', { value1: bot_display_name })">
+              <div>
+                <UButton icon="i-lucide-clipboard-copy" :label="t('复制最新 Routine 口令')" size="xs" variant="ghost" color="neutral"
+                  :disabled="Boolean(bot_manage_reason) || !bot_entry?.routine_prompt"
+                  :title="bot_manage_reason || (!bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined)"
+                  @click="copy_bot_routine_prompt(bridge, bot_entry)" />
+                <UButton icon="i-lucide-settings-2" :label="t('编辑配置')" size="xs" variant="ghost" color="neutral"
+                  :disabled="Boolean(bot_manage_reason)" :title="bot_manage_reason || undefined"
+                  @click="bot_overview_editing = true" />
+                <UButton v-if="bot_external_url" icon="i-lucide-external-link" :label="t('打开 {platform}', { platform: bot_platform_label })" size="xs" variant="ghost" color="neutral" @click="open_bot_external" />
+              </div>
+              <div>
+                <UButton icon="i-lucide-trash-2" :label="t('删除外部 Bot')" size="xs" variant="ghost" color="error"
+                  :disabled="Boolean(bot_manage_reason) || !bot_meta?.bot_id" :title="bot_manage_reason || undefined"
+                  @click="bot_overview_delete_open = true" />
+              </div>
+            </footer>
+          </li>
+        </ul>
+      </section>
+      <section class="overview-section" :aria-label="t('接入信息')">
+        <h3>{{ t("接入信息") }}</h3>
+        <dl class="overview-settings">
+          <div>
+            <dt>{{ t("MCP 名称") }}</dt>
+            <dd class="overview-address">
+              <code class="notranslate" translate="no">{{ bot_mcp_name || "—" }}</code>
+              <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!bot_mcp_name" :aria-label="t('复制 MCP 名称')" @click="bot_mcp_name && act('copy', bot_mcp_name)" />
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t("MCP 地址") }}</dt>
+            <dd class="overview-address">
+              <code class="notranslate" translate="no">{{ bot_entry?.mcp_url || "—" }}</code>
+              <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!bot_entry?.mcp_url" :aria-label="t('复制 MCP 地址')" @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)" />
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t("最新 Routine 口令") }}</dt>
+            <dd class="overview-destroy">
+              <UButton icon="i-lucide-clipboard-copy" size="xs" color="neutral" variant="outline" :label="t('复制最新 Routine 口令')"
+                :disabled="Boolean(bot_manage_reason) || !bot_entry?.routine_prompt"
+                :title="bot_manage_reason || (!bot_entry?.routine_prompt ? t('连接本机服务后可复制最新口令') : undefined)"
+                @click="copy_bot_routine_prompt(bridge, bot_entry)" />
+              <span class="overview-muted">{{ t("外部 Bot 升级工具能力后，把最新口令发给它即可更新 Webhook 任务。") }}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t("阅读地址") }}</dt>
+            <dd class="overview-address"><code>{{ reading }}</code><UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :aria-label="t('复制阅读地址')" @click="act('copy', reading)" /></dd>
+          </div>
+          <div v-if="created"><dt>{{ t("创建时间") }}</dt><dd>{{ created }}</dd></div>
+          <div v-if="room.attachment_bytes > 0">
+            <dt>{{ t("附件") }}</dt>
+            <dd class="overview-destroy">
+              <span>{{ format_storage_bytes(room.attachment_bytes) }}</span>
+              <UButton v-if="view.access?.can_manage" icon="i-lucide-paperclip" :label="t('管理附件')" size="xs" color="neutral" variant="outline" @click="managing_attachments = true" />
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <MossAddBotDialog v-model:open="bot_overview_editing" :bot="bot_entry || bot_meta" />
+      <ConfirmDialog v-model:open="bot_overview_delete_open" danger
+        :title="t('删除「{name}」', { name: bot_display_name })"
+        :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform_label || t('外部 Bot') })"
+        :confirm-label="t('删除')" :busy="bot_overview_deleting" @confirm="delete_bot_from_overview" />
+    </template>
+    <template v-else>
     <section v-if="is_group_window" class="overview-section overview-group-info" :aria-label="t('群信息')">
       <header class="overview-group-head">
         <div class="overview-group-title"><UIcon name="i-lucide-users" /><h3>{{ t("群信息") }}</h3></div>
@@ -1183,6 +1329,7 @@ watch(() => room.value.id, () => { if (view.value.launch.available) bridge.load_
         <UButton v-if="room.attachment_bytes > 0" icon="i-lucide-paperclip" :label="t('管理附件')" :title="t('按类型、时间与大小挑选附件，清理原文件以释放空间')" size="xs" color="neutral" variant="outline" class="pb-action" @click="managing_attachments = true" />
       </div>
     </details>
+    </template>
     <UModal v-model:open="managing_attachments" :title="t('管理本房间附件')" :ui="{ content: 'glass-panel studio-modal', body: 'dialog-body' }">
       <template #body>
         <AttachmentCleaner :load="() => bridge.read_attachment_usage(room.id)" :clear="(ids) => bridge.clear_attachments(room.id, ids)"

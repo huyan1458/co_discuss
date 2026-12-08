@@ -1,8 +1,8 @@
 /** Shared room configuration, local bindings and the unified request runner CLI. */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { drafts_root } from './account_space.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +17,62 @@ import { validate_scheduler } from './scheduler.mjs';
 import { bind_room_workflow } from './workflows.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { t } from './i18n.mjs';
+
+const PYTHON_PROBE_TIMEOUT_MS = 10_000;
+const python_paths = new Map();
+
+/** Reject Windows Store launchers before probing any executable. */
+function python_identity(path) {
+  if (!isAbsolute(path) || (process.platform === 'win32' && /[\\/]WindowsApps[\\/]/i.test(path))) return null;
+  try {
+    const resolved = realpathSync.native(path);
+    if (process.platform === 'win32' && /[\\/]WindowsApps[\\/]/i.test(resolved)) return null;
+    accessSync(resolved, constants.X_OK);
+    const stat = statSync(resolved, { bigint: true });
+    return stat.isFile() ? [resolved, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join('\0') : null;
+  } catch { return null; }
+}
+
+/** Enumerate traditional Windows installs and Python Install Manager runtimes without invoking its aliases. */
+function installed_python_paths(env) {
+  const dirs = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Python'),
+    env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'Python'), env.ProgramFiles, env.ProgramW6432];
+  return dirs.filter(Boolean).flatMap(root => {
+    try {
+      return readdirSync(root).filter(name => /^python(?:core-)?\d/i.test(name))
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map(name => join(root, name, 'python.exe'));
+    } catch { return []; }
+  });
+}
+
+/** Discover and remember a directly runnable Python 3.10+ interpreter, never starting a WindowsApps alias. */
+export function detect_python(preferred = '', { env = process.env, probe = spawnSync, force = false } = {}) {
+  const search = env.PATH || env.Path || '';
+  const key = JSON.stringify([preferred, search, env.LOCALAPPDATA, env.ProgramFiles, env.ProgramW6432]);
+  const cached = python_paths.get(key);
+  if (!force && cached && python_identity(cached.path) === cached.identity
+    && python_identity(cached.command) === cached.command_identity) return cached.path;
+  python_paths.delete(key);
+  const windows = process.platform === 'win32';
+  const names = windows ? ['python.exe', 'python3.exe'] : ['python3', 'python'];
+  const candidates = [preferred, ...search.split(delimiter).filter(Boolean)
+    .flatMap(dir => names.map(name => join(dir.replace(/^"|"$/g, ''), name))), ...(windows ? installed_python_paths(env) : [])];
+  for (const command of new Set(candidates)) {
+    const command_identity = python_identity(command);
+    if (!command_identity) continue;
+    const result = probe(command, ['-I', '-S', '-X', 'utf8', '-c',
+      'import sys; print("%d.%d" % sys.version_info[:2]); sys.stdout.write(sys.executable)'],
+      { encoding: 'utf8', windowsHide: true, timeout: PYTHON_PROBE_TIMEOUT_MS, env });
+    if (result.status !== 0) continue;
+    const match = /^3\.(\d+)\r?\n([\s\S]+)$/.exec(result.stdout);
+    if (!match || Number(match[1]) < 10) continue;
+    const path = match[2], identity = python_identity(path);
+    if (!identity || python_identity(command) !== command_identity) continue;
+    python_paths.set(key, { path, identity, command, command_identity });
+    return path;
+  }
+  throw new Error(t('未找到 Python 3.10+；安装后重试，或用 --python 指定可执行文件。'));
+}
 
 const POLL_MS = 2000;
 // A room's members work in its main project directory and at most this many extra ones.
@@ -217,19 +273,34 @@ export class DiscussionStore {
   close() { this.db.close(); }
 }
 
+/** Read a lock owner, distinguishing a missing file from a partial write or access error. */
+export function read_runner_lock(directory) {
+  try {
+    const pid = Number(readFileSync(join(directory, 'runner.lock'), 'utf8'));
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : 0;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** Permission errors are not evidence that a PID is gone. */
+export function runner_pid_alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+}
+
 /** Hold one PID lock per runtime directory, without taking over a live owner. */
-export function acquire_lock(directory) {
-  mkdirSync(directory, { recursive: true });
+export function acquire_lock(directory, { create_directory = true, reclaim_stale = true } = {}) {
+  if (create_directory) mkdirSync(directory, { recursive: true });
   const path = join(directory, 'runner.lock');
-  if (existsSync(path)) {
-    const pid = Number(readFileSync(path, 'utf8'));
-    let alive = true;
-    try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') alive = false; }
-    if (alive) throw new Error('此目录已有通知程序运行；不重复启动');
+  const pid = read_runner_lock(directory);
+  if (pid !== null) {
+    if (!reclaim_stale || !pid || runner_pid_alive(pid)) throw new Error('此目录已有通知程序运行；不重复启动');
     unlinkSync(path);
   }
   writeFileSync(path, String(process.pid), { flag: 'wx', mode: 0o600 });
-  return () => { if (existsSync(path) && readFileSync(path, 'utf8') === String(process.pid)) unlinkSync(path); };
+  return () => { if (read_runner_lock(directory) === process.pid) unlinkSync(path); };
 }
 
 /** Pause the active discussion before its local consumer exits. */

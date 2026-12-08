@@ -4673,6 +4673,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertTrue(snapshot["exported_at"])
         tables = snapshot["tables"]
         self.assertEqual(set(tables), {"rooms", "room_directory", "room_folder_assignments", "topic_folders", "room_creations",
+                                      "message_host_experience", "message_recipient_orders",
                                       "room_briefs", "room_user_requests", "topic_settings", "discussion_limits", "member_labels", "member_descriptions", "messages", "message_withdrawals", "message_details", "message_summaries", "message_timings", "attachments", "room_modes", "room_members", "member_requests", "member_suggestions", "member_recommendations",
                                       "scheduler_decisions", "dispatch_feedback", "message_dispatch_reasons", "review_plans", "private_chats",
                                       "discussion_sessions", "discussion_conclusions", "session_requests",
@@ -5962,7 +5963,7 @@ class DiscussionTests(unittest.TestCase):
         sent = json.loads(raw)["message"]
         pending = self.request(base, token=owner)[1]["channel_pending"]
         self.assertEqual(pending, [{"message_id": sent["id"], "channel": "test",
-            "request_id": explicit["requests"][0]["message_id"], "owner_instruction": 1}])
+            "request_id": explicit["requests"][0]["message_id"], "sources": [], "owner_instruction": 1}])
         self.assertEqual(self.request(base + "/messages", {**payload, "submission_id": "group-web-busy"}, token=owner)[0], 201)
         busy = claim()
         self.assertEqual(self.request(base + "/messages", {**payload, "submission_id": "group-web-held"}, token=owner)[0], 201)
@@ -6462,7 +6463,9 @@ class DiscussionTests(unittest.TestCase):
             connection.execute("""INSERT INTO private_chats(room_id,member_id,submission_id,text,status,created_at,updated_at)
                 SELECT room_id,id,'directory-chat','Private activity','answered',?,? FROM room_members
                 WHERE room_id=? AND name='Codex'""", (chat_at, chat_at, room_id))
-        rooms = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
+        status, directory = self.request("/api/rooms")
+        self.assertEqual(status, 200, directory)
+        rooms = {room["id"]: room for room in directory["rooms"]}
         self.assertEqual((rooms[room_id]["archive_from"], rooms[room_id]["destroy_from"]),
                          ("2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"))
         self.assertEqual(rooms[other_id]["archive_from"], "2026-01-02T00:00:00+00:00")
@@ -6518,6 +6521,155 @@ class DiscussionTests(unittest.TestCase):
                 self.assertTrue(content)
                 if path.startswith("/icons/"):
                     self.assertEqual(content, (icons / path.removeprefix("/icons/")).read_bytes())
+
+    def read_room_with_etag(self, path, etag=None, *, token=None, extra_headers=None):
+        """Read the raw response, including the headers and empty body of a 304."""
+        headers = {"X-Discussion-Token": self.owner if token is None else token, **(extra_headers or {})}
+        if etag is not None:
+            headers["If-None-Match"] = etag
+        try:
+            response = urlopen(Request(self.base + path, headers=headers), timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.headers, response.read()
+
+    def test_room_detail_etag_short_circuits_same_snapshot_and_same_reader(self):
+        if self.external:
+            self.skipTest("This exercises the Python room detail cache")
+        path = f"/api/rooms/{self.room['id']}"
+        now = int(time.time())
+        with patch("backend.server.time.time", return_value=now):
+            status, headers, body = self.read_room_with_etag(path)
+            self.assertEqual(status, 200)
+            tag = headers["ETag"]
+            self.assertEqual(tag, '"' + hashlib.sha256(body).hexdigest()[:32] + '"')
+            with patch("backend.server.room_read_view", side_effect=AssertionError("view must be skipped")):
+                status, headers, body = self.read_room_with_etag(path + "/", f'"old,tag", W/{tag}')
+                self.assertEqual((status, headers["ETag"], body), (304, tag, b""))
+                self.assertNotIn("Content-Length", headers)
+                self.assertEqual(self.read_room_with_etag(path, "*")[0], 304)
+            status, headers, body = self.read_room_with_etag(path, tag, token="")
+            self.assertEqual(status, 200)
+            self.assertNotEqual(headers["ETag"], tag)
+            self.assertNotIn("room_revision", json.loads(body))
+        self.assertEqual(self.read_room_with_etag("/api/rooms/not-a-room", "*")[0], 404)
+
+    def test_room_detail_etag_validates_paired_bridge_before_304(self):
+        if self.external:
+            self.skipTest("The Python site validates the local bridge")
+        self.server.local_site = True
+        self.server.connections_file = Path(self.directory.name) / "site-connections.json"
+        site, bridge = "https://paired.example", "a" * 64
+        self.server.connections_file.write_text(json.dumps({
+            "sites": {site: {"bridge_hash": hashlib.sha256(bridge.encode()).hexdigest()}}
+        }), encoding="utf-8")
+        paired = {"X-CoDiscuss-Bridge-Site": site, "X-CoDiscuss-Bridge": bridge}
+        path = f"/api/rooms/{self.room['id']}"
+        status, headers, _ = self.read_room_with_etag(path, token="", extra_headers=paired)
+        self.assertEqual(status, 200)
+        tag = headers["ETag"]
+        status, headers, body = self.read_room_with_etag(path, tag, token="", extra_headers=paired)
+        self.assertEqual((status, headers["ETag"], body), (304, tag, b""))
+        self.assertEqual(self.read_room_with_etag(path, tag, token="", extra_headers={
+            **paired, "X-CoDiscuss-Bridge": "b" * 64,
+        })[0], 403)
+
+    def test_room_detail_etag_does_not_cache_a_snapshot_crossing_a_commit(self):
+        if self.external:
+            self.skipTest("This exercises SQLite WAL snapshot reuse")
+        from backend.server import room_read_view
+
+        room_id = self.room["id"]
+        path = f"/api/rooms/{room_id}"
+
+        def commit_after_read(connection, room, token):
+            view = room_read_view(connection, room, token)
+            with closing(connect_db(self.database)) as writer, writer:
+                writer.execute("UPDATE rooms SET title='Committed elsewhere' WHERE id=?", (room_id,))
+            return view
+
+        with patch("backend.server.time.time", return_value=int(time.time())):
+            with patch("backend.server.room_read_view", side_effect=commit_after_read):
+                status, headers, body = self.read_room_with_etag(path)
+            self.assertEqual(status, 200)
+            self.assertNotEqual(json.loads(body)["title"], "Committed elsewhere")
+            status, headers, body = self.read_room_with_etag(path, headers["ETag"])
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["title"], "Committed elsewhere")
+
+    def test_room_detail_etag_tracks_view_mutations_and_elapsed_time(self):
+        if self.external:
+            self.skipTest("This exercises the Python room detail cache")
+        self.configure_host(start=False)
+        room_id = self.room["id"]
+        path = f"/api/rooms/{room_id}"
+        self.assertEqual(self.post("Start", "etag-progress")[0], 201)
+        binding = self.reserve_member("Codex")
+        now = int(time.time())
+        with closing(connect_db(self.database)) as writer, patch("backend.server.time.time", return_value=now) as clock:
+            member_id = writer.execute("SELECT id FROM room_members WHERE room_id=? AND name='Codex'", (room_id,)).fetchone()[0]
+            execution_id = binding["execution_id"]
+            tag = self.read_room_with_etag(path)[1]["ETag"]
+            cases = [
+                ("INSERT INTO member_capabilities VALUES (?,?, 'cut','new-image-model')", (member_id, room_id),
+                 lambda view: view["members"][0]["image_model"] == "new-image-model"),
+                ("INSERT INTO free_host_checkins(room_id,host_id,chain_id,interval_seconds,due_at) VALUES (?,?,0,120,?)",
+                 (room_id, member_id, now + 120), lambda view: view["free"]["host_checkin"]["minutes"] == 2),
+                ("INSERT INTO execution_notes VALUES (?,1,?,'new progress',?)", (execution_id, room_id, now),
+                 lambda view: any(card["last_note"] == "new progress" for card in view["free"]["executions"])),
+                ("UPDATE room_modes SET control_hash='' WHERE room_id=?", (room_id,),
+                 lambda view: "room_revision" not in view),
+            ]
+            for sql, values, shows_change in cases:
+                with self.subTest(sql=sql):
+                    self.assertEqual(self.read_room_with_etag(path, tag)[0], 304)
+                    with writer:
+                        writer.execute(sql, values)
+                    status, headers, body = self.read_room_with_etag(path, tag)
+                    self.assertEqual(status, 200, body)
+                    self.assertTrue(shows_change(json.loads(body)), body)
+                    self.assertNotEqual(headers["ETag"], tag)
+                    tag = headers["ETag"]
+            clock.return_value = now + 1
+            status, headers, body = self.read_room_with_etag(path, tag)
+            self.assertEqual(status, 200, body)
+            self.assertGreater(json.loads(body)["busy_seconds"], 0)
+            self.assertNotEqual(headers["ETag"], tag)
+
+    def test_room_detail_fingerprint_covers_discovered_sqlite_dependencies(self):
+        if self.external:
+            self.skipTest("SQLite snapshot fingerprints belong to the Python site")
+        from backend.server import http_room_snapshot_fingerprint, room_read_view
+
+        self.configure_host()
+        room_id = self.room["id"]
+        with closing(connect_db(self.database)) as reader:
+            tables = {row[0] for row in reader.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            reads = set()
+
+            def authorizer(action, table, _column, database, _source):
+                if action == sqlite3.SQLITE_READ and database == "main":
+                    reads.add(table)
+                return sqlite3.SQLITE_OK
+
+            reader.set_authorizer(authorizer)
+            room_read_view(reader, require_room(reader, room_id, enforce_limits=False), self.owner)
+        dependencies = reads & tables
+        self.assertTrue({"member_capabilities", "free_host_checkins", "room_modes", "execution_notes"} <= dependencies)
+        # Verify every real table discovered by SQLite, without mutating the room fixture or maintaining a second list.
+        database = Path(self.directory.name) / "room-dependencies.sqlite3"
+        with closing(sqlite3.connect(database)) as reader, closing(sqlite3.connect(database)) as writer:
+            with writer:
+                for table in dependencies:
+                    writer.execute(f'CREATE TABLE "{table}" (test_value INTEGER)')
+            for table in sorted(dependencies):
+                with self.subTest(table=table):
+                    before = http_room_snapshot_fingerprint(reader)
+                    with writer:
+                        writer.execute(f'INSERT INTO "{table}" VALUES (1)')
+                    after = http_room_snapshot_fingerprint(reader)
+                    self.assertNotEqual(before[0], after[0])
 
     def test_room_reads_answer_304_until_their_content_changes(self):
         """The room list and a room's view carry an ETag; a matching If-None-Match gets 304, a change gets the new body."""

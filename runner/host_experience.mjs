@@ -11,6 +11,8 @@ const WORK_MS = 60 * 60000;
 const PENDING = 10;
 const HISTORY = 200;
 const INTENT_CHARS = 120;
+const SITUATION_CHARS = 30;
+const WHY_CHARS = 200;
 const LEGACY = 'host';
 const now = () => new Date().toISOString();
 const expired_entry = item => item.expires_at != null && Date.parse(item.expires_at) <= Date.now();
@@ -65,6 +67,8 @@ function settle(state, item, status, entry_id = null) {
     id: item.id, kind: item.kind || 'rule', stage: item.stage || 'product', origin: item.origin || 'review', text: item.text, scope: item.scope, status,
     scene: source.kind === 'moss' ? 'daily' : 'room', review_id: item.review_id ?? null, room_id: source.room_id,
     message_id: source.message_id, execution_id: item.execution_id ?? null, entry_id, decided_at: now(),
+    ...(item.situation ? { situation: item.situation } : {}),
+    ...(item.why ? { why: item.why } : {}),
     ...(item.summary_message_id ? { summary_message_id: item.summary_message_id, evidence_count: item.evidence_count } : {}),
     ...(item.room_id ? { room_id: item.room_id } : {}),
     ...(item.merge_id ? { merge_id: item.merge_id } : {}),
@@ -175,6 +179,18 @@ function merged_sources(previous, sources) {
   return list;
 }
 
+function candidate_details(input, required, previous_situation) {
+  const situation = typeof input.situation === 'string' ? input.situation.trim() : '';
+  const why = typeof input.why === 'string' ? input.why.trim() : '';
+  if ((input.situation !== undefined && typeof input.situation !== 'string') || [...situation].length > SITUATION_CHARS)
+    throw new Error(t('适用场景须为不超过 {max} 字的文本。', { max: SITUATION_CHARS }));
+  if ((input.why !== undefined && typeof input.why !== 'string') || [...why].length > WHY_CHARS || (required && !why))
+    throw new Error(required ? t('修改原因须为 1 至 {max} 字的文本。', { max: WHY_CHARS })
+      : t('修改原因须为不超过 {max} 字的文本。', { max: WHY_CHARS }));
+  const title = input.situation === undefined ? previous_situation : situation;
+  return { ...(title ? { situation: title } : {}), ...(why ? { why } : {}) };
+}
+
 /**
  * A suggestion from a host (a room intent, or a finished rule or workflow) or from MOSS's daily review (finished only).
  * `intent` finishes that room intent in place; `update` replaces a suggestion the owner sent back to MOSS.
@@ -182,7 +198,7 @@ function merged_sources(previous, sources) {
 function propose(state, input, source, current) {
   if (!source?.message_id || !source.room_id) throw new Error(t('建议须引用本房间的用户消息或派活记录。'));
   const { id } = input;
-  const stage = input.stage === 'intent' ? 'intent' : 'product';
+  const stage = input.stage === 'intent' && input.intent == null && input.update == null ? 'intent' : 'product';
   if (stage === 'intent' && source.kind !== 'host') throw new Error(t('只有房间主持人可以提出意图。'));
   const replacing = input.intent ?? input.update;
   const previous = replacing == null ? null : state.suggestions.find(item => item.id === replacing);
@@ -192,6 +208,8 @@ function propose(state, input, source, current) {
   if (input.update != null && (!previous || previous.status !== 'refining' || source.kind !== 'moss'))
     throw new Error(t('只能更新正在深化的建议。'));
   if ((input.remove && ((source.kind !== 'moss' && !source.summary_message_id) || !id)) || (id && !current)) throw new Error(t('经验编号不存在。'));
+  const remove = input.remove === true || (input.update != null && Boolean(previous?.remove));
+  const details = candidate_details(input, stage === 'product', input.update != null ? previous?.situation : undefined);
   const limit = stage === 'intent' ? INTENT_CHARS : 300;
   if (typeof input.text === 'string' && [...input.text].length > limit)
     throw new Error(stage === 'intent' ? t('意图最多 {max} 字。', { max: INTENT_CHARS }) : t('主持人建议最多 300 字。'));
@@ -207,11 +225,12 @@ function propose(state, input, source, current) {
     ...(kind === 'workflow' ? { workflow_action: input.workflow_action } : {}),
     ...(Object.hasOwn(input, 'expires_at') ? { expires_at: input.expires_at } : {}) } : {};
   const suggestion = { id: previous?.id || randomUUID(), kind, stage, status: 'pending', origin: previous?.origin || (stage === 'intent' ? 'intent' : 'review'), target: id || previous?.target || null, previous: current?.text || previous?.previous || '',
-    selected: previous?.selected ?? false, previous_version: current?.updated_at ?? previous?.previous_version, remove: input.remove === true || (input.update != null && Boolean(previous?.remove)), scope: 'global', text: checked_text(input.text),
+    selected: previous?.selected ?? false, previous_version: current?.updated_at ?? previous?.previous_version, remove, scope: 'global',
+    text: remove && (input.text == null || (typeof input.text === 'string' && !input.text.trim())) ? '' : checked_text(input.text),
     complete: stage === 'intent' && input.complete === true, workflow: kind !== 'workflow' ? null : typeof input.workflow === 'string' ? input.workflow : previous?.workflow ?? null,
     source: previous?.source || source, sources: previous ? merged_sources(previous, sources) : sources,
     execution_id: previous?.execution_id ?? source.execution_id ?? null, review_id: previous?.review_id ?? source.review_id ?? null,
-    created_at: previous?.created_at || now(), ...summary_fields,
+    created_at: previous?.created_at || now(), ...summary_fields, ...details,
     ...(input.update != null ? { refined_at: now(), refined_by: [...(previous.refined_by || []), previous.refine_submission].filter(Boolean) } : {}) };
   if (previous) state.suggestions[state.suggestions.indexOf(previous)] = suggestion;
   else state.suggestions.push(suggestion);
@@ -361,7 +380,8 @@ function owner_candidate(state, input) {
   const source = { kind: 'user' };
   state.suggestions.push({ id: randomUUID(), kind: 'rule', stage: 'product', status: 'pending',
     source, sources: [source], selected: true, created_at: now(), target: target?.id ?? null,
-    remove: remove === true, text: checked_text(text ?? (remove ? target.text : null)), previous: target?.text || '' });
+    remove: remove === true, text: remove && (text == null || (typeof text === 'string' && !text.trim())) ? '' : checked_text(text),
+    previous: target?.text || '', ...candidate_details(input, false) });
 }
 
 function direct_rule_change(state, input) {
@@ -821,6 +841,7 @@ export function change_managed_experience(state, input, source, internal = false
   if (action === 'go' && suggestion?.kind === 'rule') {
     if (suggestion.stage !== 'intent') throw new Error(t('找不到要完成的意图。'));
     Object.assign(suggestion, { stage: 'product', status: 'pending', created_at: now(),
+      why: suggestion.why || t('根据房间内已核实的消息 #{id}，房主选择将原话作为候选。', { id: suggestion.source.message_id }),
       text: checked_text(suggestion.source?.full_text || suggestion.source?.excerpt || suggestion.text) });
     return suggestion;
   }

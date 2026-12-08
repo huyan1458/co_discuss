@@ -12,6 +12,8 @@ const composer_media_drafts = module_ref(new Map());
 const composer_media_jobs = module_ref(new Map());
 const media_reveals = module_ref(new Set());
 const media_published_references = module_ref(new Map());
+// Kept outside the component so leaving the room view (e.g. opening workflows/experience/welcome) preserves each room's scroll place.
+const room_reading = new Map();
 const MAX_MEDIA_REFERENCE_SNAPSHOTS = 6;
 const MEDIA_DISPLAY_FIELDS = [
   "mode", "action", "model", "size", "quality", "output_format", "n", "seconds", "background", "complexity",
@@ -416,7 +418,7 @@ onMounted(() => {
   watch(voice_input_ready, (ready) => { if (!ready) voice.cancel(); });
   speech_settings().catch(() => {});
 });
-onBeforeUnmount(() => { document.removeEventListener("selectionchange", schedule_listen); document.removeEventListener("pointerdown", press); document.removeEventListener("pointerup", release); document.removeEventListener("pointercancel", release); window.removeEventListener("resize", place_marks); window.clearTimeout(listen_timer); narrow_query.removeEventListener("change", track_narrow); reader.stop(); voice.cancel(); hold_selection(null); globalThis.CSS?.highlights?.delete(QUOTED_HIGHLIGHT); });
+onBeforeUnmount(() => { save_room_reading(room.value?.id); document.removeEventListener("selectionchange", schedule_listen); document.removeEventListener("pointerdown", press); document.removeEventListener("pointerup", release); document.removeEventListener("pointercancel", release); window.removeEventListener("resize", place_marks); window.clearTimeout(listen_timer); narrow_query.removeEventListener("change", track_narrow); reader.stop(); voice.cancel(); hold_selection(null); globalThis.CSS?.highlights?.delete(QUOTED_HIGHLIGHT); });
 // A folded excerpt ends at a sentence boundary when one falls past this share of its length.
 const MESSAGE_PREVIEW_BOUNDARY_SHARE = 0.6;
 // The least of a block cut by the fold that is still worth showing; less, and the excerpt ends before the block.
@@ -4021,25 +4023,54 @@ watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
 });
 // Each room keeps its reading place while another room is open, MOSS's windows included (#24119): the card on the
 // reading line and how far its top sits from that line. A room left at its end reopens at its end as before.
-const room_reading = new Map();
-const pending_reading = ref(null);
-watch(() => view.value.room?.id, (next, previous) => {
+const pending_reading = ref(view.value.room?.id ? room_reading.get(view.value.room.id) || null : null);
+function save_room_reading(room_id) {
   const element = transcript.value;
-  if (previous && element) {
-    const id = active_message.value;
-    const card = !follow_tail.value && typeof id === "number" ? card_element(element, id) : null;
-    if (card) room_reading.set(previous, { id, offset: card.getBoundingClientRect().top - reading_top(element) });
-    else room_reading.delete(previous);
+  if (!room_id || !element) return;
+  const distance = element.scrollHeight - element.clientHeight - element.scrollTop;
+  if (follow_tail.value || (!visual_tail_space && distance < FOLLOW_TAIL_THRESHOLD)) {
+    room_reading.delete(room_id);
+    return;
   }
-  pending_reading.value = room_reading.get(next) || null;
+  const line = reading_top(element);
+  let id = active_message.value;
+  let card = typeof id === "number" ? card_element(element, id) : null;
+  if (!card) {
+    for (const candidate of element.querySelectorAll("[data-message-id]")) {
+      if (candidate.getBoundingClientRect().bottom >= line) {
+        card = candidate;
+        id = Number(candidate.dataset.messageId);
+        break;
+      }
+    }
+  }
+  if (card && Number.isFinite(id)) {
+    room_reading.set(room_id, { room_id, id, offset: card.getBoundingClientRect().top - line, scroll_top: element.scrollTop });
+  } else if (element.scrollTop > 0) {
+    room_reading.set(room_id, { room_id, id: null, offset: 0, scroll_top: element.scrollTop });
+  }
+}
+watch(() => view.value.room?.id, (next, previous) => {
+  save_room_reading(previous);
+  pending_reading.value = next ? room_reading.get(next) || null : null;
 }, { flush: "sync" });
-watch(() => Boolean(pending_reading.value && !view.value.messages_loading && view.value.messages.length), async (ready) => {
-  if (!ready) return;
-  const spot = pending_reading.value;
-  pending_reading.value = null;
-  await nextTick();
-  void jump_to(spot.id, { keep_focus: true, offset: spot.offset });
-});
+watch(
+  () => [pending_reading.value, view.value.room?.id, view.value.messages_loading, view.value.messages.length],
+  async ([spot, current_id, loading, count]) => {
+    if (!spot || spot.room_id !== current_id || loading || !count) return;
+    pending_reading.value = null;
+    await nextTick();
+    if (view.value.room?.id !== current_id) return;
+    if (spot.id != null) {
+      void jump_to(spot.id, { keep_focus: true, offset: spot.offset });
+    } else if (transcript.value) {
+      follow_tail.value = false;
+      moved_by_hand = true;
+      transcript.value.scrollTop = spot.scroll_top;
+    }
+  },
+  { immediate: true, flush: "post" },
+);
 watch(() => view.value.room?.id, () => {
   expanded_answers.value.clear();
   expanded_rewinds.value = new Set();

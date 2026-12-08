@@ -12,7 +12,7 @@ import { admin_cli } from '../runner/admin_cli.mjs';
 import { create_panel } from '../runner/admin_panel.mjs';
 import { adapter_of } from '../runner/adapters/index.mjs';
 import { clean_webhook_token, grok_turn_payload, post_grok_webhook } from '../runner/adapters/grok_bot.mjs';
-import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, moss_bot_delivery, prepare_moss_bot, record_moss_bot_health, test_moss_bot } from '../runner/moss_bots.mjs';
+import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, moss_bot_delivery, poll_moss_bot_schedules, prepare_moss_bot, record_moss_bot_health, test_moss_bot } from '../runner/moss_bots.mjs';
 import { device_id_of } from '../runner/device_auth.mjs';
 import { answer_bot_mcp, answer_request } from '../runner/relay_channel.mjs';
 import { relay_cipher, seal } from '../runner/remote_launch.mjs';
@@ -33,19 +33,21 @@ function prepare(home) {
   return prepare_moss_bot(home, { adapter: 'grok_bot' }, { site: 'https://relay.example.test', machine_id: machine, ready: true });
 }
 
-test('remote Bot sends only the turn and never follows a redirect', async () => {
+test('remote Bot sends a traceable turn and never follows a redirect', async t => {
+  const sent_at = '2026-12-08T01:32:39.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(sent_at) });
   const adapter = adapter_of('grok_bot');
   assert.equal(adapter.kind, 'remote_bot');
   assert.equal(adapter.capabilities.delivery.stoppable, false);
   assert.equal(clean_webhook_token(webhook.webhook_token), 'test-webhook-key');
   for (const value of ['crsr_test', 'Bearer crsr_test', 'Authorization: Bearer crsr_test'])
     assert.equal(clean_webhook_token(value), 'crsr_test');
-  const payload = grok_turn_payload({ ticket: 'ticket', message_id: 23, task: '仅新任务', reply_to_id: 10, history: ['private'] });
+  const payload = grok_turn_payload({ ticket: 'ticket', execution_id: 42, message_id: 23, task: '仅新任务', reply_to_id: 10, history: ['private'] });
   const result = await post_grok_webhook(webhook, payload, { fetcher: async (url, init) => {
     assert.equal(url, webhook.webhook_url);
     assert.equal(init.redirect, 'manual');
     assert.equal(init.headers.authorization, 'Bearer test-webhook-key');
-    assert.deepEqual(JSON.parse(init.body), { ticket: 'ticket', message_id: 23, task: '仅新任务',
+    assert.deepEqual(JSON.parse(init.body), { ticket: 'ticket', execution_id: 42, sent_at, message_id: 23, task: '仅新任务',
       reply_to_id: 10, read_context_hint: true });
     return new Response(null, { status: 302 });
   } });
@@ -59,8 +61,10 @@ test('draft callback must match its own ticket, and room creation never receives
   const result = await test_moss_bot(home, { ...webhook, bot_id: draft.bot_id }, {
     begin_probe: id => begin_moss_bot_probe(home, id),
     fetcher: async (_, init) => {
-      const { ticket, task } = JSON.parse(init.body);
+      const { ticket, task, sent_at, execution_id } = JSON.parse(init.body);
       assert.equal(task, 'ping');
+      assert.equal(execution_id, undefined);
+      assert.equal(new Date(sent_at).toISOString(), sent_at);
       const digest = createHash('sha256').update(ticket).digest('hex');
       // Stand in for the authenticated Python handler, not an alternate real callback endpoint.
       writeFileSync(join(home, 'notify', 'moss-bot-probes', `${digest}.received`), '');
@@ -121,12 +125,18 @@ test('Webhook acceptance alone does not pass the two-step test', async t => {
   });
   assert.equal(result.webhook_accepted, true);
   assert.equal(result.mcp_received, false);
+  assert.equal(result.error, 'mcp_callback_timeout');
   assert.equal(result.ok, false);
 });
 
 test('connection check by Bot ID reuses both credentials and refreshes the last result', async t => {
   const home = temp_home(t), { bot_id, routine_prompt } = prepare(home);
+  assert.match(routine_prompt, /没有 execution_id 且 task 为 ping 时，直接调用 codiscuss_submit_answer 提交 pong/);
+  assert.match(routine_prompt, /正式任务第一步先调用 codiscuss_report_progress/);
   assert.match(routine_prompt, /切换阶段时，先调用 codiscuss_report_progress/);
+  assert.match(routine_prompt, /只有 Grok 系统弹出工具审批并挂起.*waiting_approval=true/);
+  assert.match(routine_prompt, /运行结束前必须调用 codiscuss_submit_answer.*文字确认/);
+  assert.match(routine_prompt, /运行总结记录 execution_id 和 sent_at/);
   await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, { create: async () => 'room-id' });
   assert.equal(list_moss_bots(home)[0].last_test_at, null);
   let status = 403;
@@ -156,7 +166,7 @@ test('real delivery records rejection or turn timeout without an extra Webhook',
   await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, { create: async () => 'room-id' });
   let status = 503, calls = 0, failures = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(null, { status }); });
-  const task = { remote_bot: { settings: webhook, turn: { ticket: 'turn', message_id: 1, task: 'test' },
+  const task = { remote_bot: { settings: webhook, turn: { ticket: 'turn', execution_id: 1, message_id: 1, task: 'test' },
     status: async () => ({ status: 'started' }),
     report_failure: error => record_moss_bot_health(home, bot_id, error) },
     on_failure: () => { failures++; } };
@@ -166,11 +176,98 @@ test('real delivery records rejection or turn timeout without an extra Webhook',
   status = 202;
   await adapter.deliver({}, {}, task);
   assert.equal(list_moss_bots(home)[0].last_test_ok, false);
-  t.mock.timers.tick(20 * 60_000);
+  t.mock.timers.tick(59 * 60_000);
   await Promise.resolve();
-  assert.equal(list_moss_bots(home)[0].last_error, 'mcp_callback_timeout');
+  assert.equal(failures, 0);
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(list_moss_bots(home)[0].last_error, 'remote_execution_timeout');
   assert.equal(failures, 1);
   assert.equal(calls, 2);
+});
+
+test('ordinary progress and approval each move the timeout to 60 minutes after that report', async t => {
+  const minute = 60_000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-12-08T00:00:00Z') });
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }));
+  let progress, failure;
+  await adapter_of('grok_bot').deliver({}, {}, {
+    remote_bot: { settings: webhook, turn: { ticket: 'turn', execution_id: 1, message_id: 1, task: 'test' },
+      status: async () => ({ status: 'started', external_bot_progress: progress }) },
+    on_failure: (_, options) => { failure = options; },
+  });
+  t.mock.timers.tick(59 * minute);
+  progress = { updated_at: Date.now() / 1000, waiting_approval: false };
+  t.mock.timers.tick(minute);
+  await Promise.resolve();
+  assert.equal(failure, undefined);
+  t.mock.timers.tick(57 * minute);
+  progress = { updated_at: Date.now() / 1000, waiting_approval: true };
+  t.mock.timers.tick(2 * minute);
+  await Promise.resolve();
+  assert.equal(failure, undefined);
+  t.mock.timers.tick(58 * minute);
+  await Promise.resolve();
+  assert.deepEqual(failure, { retryable: false });
+});
+
+test('deadline status query resumes after transient errors without sending a second webhook', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  let posts = 0, checks = 0, failures = 0;
+  t.mock.method(globalThis, 'fetch', async () => { posts++; return new Response(null, { status: 202 }); });
+  await adapter_of('grok_bot').deliver({}, {}, {
+    remote_bot: { settings: webhook, turn: { ticket: 'turn', execution_id: 1, message_id: 1, task: 'test' },
+      status: async () => { if (++checks === 2) throw Error('temporary'); return { status: 'started' }; } },
+    on_failure: () => { failures++; },
+  });
+  t.mock.timers.tick(60 * 60_000);
+  await Promise.resolve();
+  assert.equal(failures, 0);
+  t.mock.timers.tick(15_000);
+  await Promise.resolve();
+  assert.deepEqual([posts, checks, failures], [1, 3, 1]);
+});
+
+test('Bot schedules validate edits and claim a local minute before posting it', async t => {
+  const home = temp_home(t), { bot_id } = prepare(home), now = new Date(2026, 11, 8, 9, 0, 1);
+  const rooms = { create: async () => 'room-id', update: async (_, metadata) => assert.equal('schedules' in metadata, false) };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, rooms);
+  const item = { id: 'daily', title: '', prompt: 'Daily report', enabled: true,
+    schedule: { at: '09:00', weekdays: [now.getDay()] } };
+  const update = schedules => change_moss_bot(home, 'update', { bot_id, schedules }, rooms);
+  await assert.rejects(update([{ ...item, schedule: { at: '29:00' } }]), /invalid_bot_schedules/);
+  await update([item, { ...item, id: 'off', enabled: false }, { ...item, id: 'other-day',
+    schedule: { at: '09:00', weekdays: [(now.getDay() + 1) % 7] } }]);
+  const calls = [];
+  const dispatch = async (room_id, payload) => { calls.push({ room_id, payload }); };
+  await Promise.all([poll_moss_bot_schedules(home, { now, dispatch }),
+    poll_moss_bot_schedules(home, { now: new Date(now.getTime() + 2000), dispatch })]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].room_id, 'room-id');
+  assert.equal(calls[0].payload.author, '用户');
+  assert.match(calls[0].payload.text, /Daily report$/);
+  const view = list_moss_bots(home)[0];
+  assert.equal(view.mcp_name, `codiscuss_${bot_id}`);
+  assert.match(view.routine_prompt, /codiscuss_upload_attachment/);
+  const [last] = view.schedules;
+  assert.equal(last.last_status, 'queued');
+  assert.equal(last.last_run_at, now.toISOString());
+  await update([{ ...item, title: 'Updated', last_run_at: 'ignored', last_status: 'ignored' }]);
+  const [edited] = list_moss_bots(home)[0].schedules;
+  assert.equal(edited.last_run_at, now.toISOString());
+  assert.equal(edited.title, 'Updated');
+  // Restore the durable state left when dispatch succeeded but the process lost its receipt.
+  const persisted = moss_bot_delivery(home, bot_id, 'room-id', 'grok_bot');
+  persisted.schedules[0].last_status = 'dispatching';
+  writeFileSync(join(home, 'notify', 'moss-bots.json'), JSON.stringify({ [bot_id]: persisted }));
+  await poll_moss_bot_schedules(home, { now: new Date(now.getTime() + 90_000), dispatch });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].payload.submission_id, calls[1].payload.submission_id);
+  const next = new Date(2026, 11, 15, 9, 0, 0);
+  await poll_moss_bot_schedules(home, { now: next, dispatch: async () => { throw new Error('offline'); } });
+  assert.equal(list_moss_bots(home)[0].schedules[0].last_status, 'failed');
+  await update([]);
+  assert.deepEqual(list_moss_bots(home)[0].schedules, []);
 });
 
 function relay_server(t) {
@@ -215,6 +312,16 @@ test('public Bot route reaches only the fixed local MCP endpoint using the Bot b
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { jsonrpc: '2.0', id: 1, result: {} });
   assert.equal(relay.pending.size, 0);
+});
+
+test('public MCP accepts a 120 KiB envelope and rejects more than 128 KiB', async t => {
+  const { env, request, connect } = relay_server(t);
+  connect(async () => Response.json({ ok: true }));
+  const send = size => worker.fetch(new Request(request(`/api/bot-mcp/${machine}/bot_1`), {
+    body: JSON.stringify({ data: 'a'.repeat(size) }),
+  }), env);
+  assert.equal((await send(120 * 1024)).status, 200);
+  assert.equal((await send(128 * 1024)).status, 413);
 });
 
 test('offline and malformed Bot requests never queue work or use a device credential', async t => {
@@ -287,7 +394,8 @@ test('admin CLI and panel forward the original method, resource and body to the 
   t.after(() => new Promise(done => upstream.close(done)));
   writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port: upstream.address().port }));
   const file = join(home, 'update.json');
-  writeFileSync(file, JSON.stringify({ display_name: 'Moss' }));
+  const patch = { display_name: 'Moss', schedules: [{ id: 'daily', title: '', prompt: 'News', enabled: true, schedule: { at: '09:00' } }] };
+  writeFileSync(file, JSON.stringify(patch));
   const { api } = create_panel({ data: home, key: 'test-panel', port: 0 });
   const options = { client: async () => (route, body) => api('POST', `/api/${route}`, body), print: () => {} };
   const run = (...args) => admin_cli(['moss-bots', ...args, '--data', home], options);
@@ -295,7 +403,7 @@ test('admin CLI and panel forward the original method, resource and body to the 
   assert.deepEqual(await run('delete', 'bot_1'), { ok: true });
   assert.deepEqual(requests, [
     { url: '/api/local/moss-bots', verb: 'POST', local: '1',
-      body: { method: 'PATCH', path: '/launch/moss/bots/bot_1', body: { display_name: 'Moss' } } },
+      body: { method: 'PATCH', path: '/launch/moss/bots/bot_1', body: patch } },
     { url: '/api/local/moss-bots', verb: 'POST', local: '1',
       body: { method: 'DELETE', path: '/launch/moss/bots/bot_1' } },
   ]);

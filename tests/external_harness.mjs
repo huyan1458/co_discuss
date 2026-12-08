@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 import { listen_local } from './local_port.mjs';
+import { detect_python } from '../runner/discussion_runner.mjs';
 import { software_device } from './passkey_authenticator.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -29,9 +30,9 @@ export function temp_home(t, label, { cleanup = true } = {}) {
   return home;
 }
 
-/** The Python command the tests use, the same choice setup makes. */
+/** Resolve the direct Python executable used by the test server. */
 export function python_command() {
-  return process.platform === 'win32' ? 'python' : 'python3';
+  return detect_python();
 }
 
 /**

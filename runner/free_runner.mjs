@@ -2560,7 +2560,8 @@ export class FreeRoomRunner {
       if (!invoked || error.delivery_status === 'not_sent')
         await this.timed_delivery_step(execution.id, 'drop_capture', drop_capture);
       if (review_request && error.delivery_status === 'not_sent') return this.reject_review(member, execution, error.message);
-      if (network_binding) return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }));
+      if (network_binding || adapter_profile(adapter.adapter)?.kind === 'remote_bot')
+        return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }));
       // This includes hosted windows: an uncertain write must never enter their delayed retry path.
       if (invoked && error.delivery_status !== 'not_sent') return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }));
       if (adapter.project_access === 'own') return this.retry_or_fail(member.name, execution, `投递失败：${error.message}`);
@@ -3726,7 +3727,8 @@ export class FreeRoomRunner {
   }
   /** Redeliver an unstarted or manual task, or resume the session named by a transient network failure. */
   async retry_or_fail(name, execution, reason) {
-    if (execution.background_supplement) return this.fail(name, execution.id, reason);
+    if (execution.background_supplement || adapter_profile(this.config.participants[name]?.adapter)?.kind === 'remote_bot')
+      return this.fail(name, execution.id, reason);
     // Recover a retry_wait acknowledged by the site before the local row was saved.
     if (execution.retry?.retry_at) return this.save(name, { status: 'retry_wait', error: '' });
     const attempt = (execution.retry?.attempt || 0) + 1;

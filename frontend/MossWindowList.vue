@@ -86,7 +86,7 @@ const now = ref(Date.now() / 1000);
 const wait_tick = setInterval(() => { if (bots.value.length) now.value = Date.now() / 1000; }, WAIT_TICK_MS);
 onUnmounted(() => clearInterval(wait_tick));
 
-const STATES = { running: () => t("工作中"), awaiting: () => t("等你回答"), waiting_user: () => t("等你回答"), waiting_approval: () => t("等待批准"), failed: () => t("执行失败"), new: () => t("有新结果") };
+const STATES = { running: () => t("工作中"), awaiting: () => t("等你回答"), waiting_user: () => t("等你回答"), waiting_approval: () => t("等待批准"), slow: () => t("处理较久"), failed: () => t("执行失败"), new: () => t("有新结果") };
 // The same judgement as the sidebar's MOSS lamp, so a window at work lights its tab even when another window is open (#24197).
 function state_of(room) {
   const attention = room ? moss_window_state(room, view.value.room, now.value) : null;
@@ -230,7 +230,7 @@ async function join({ channel, group, settings, introduce }) {
               <span class="moss-window-card-foot">
                 <span class="moss-window-card-excerpt">{{ card.note || excerpts[card.room?.id]?.text || state_of(card.room).label }}</span>
                 <span v-if="card.waiting" class="moss-window-card-waiting">{{ t("在等你答复") }}</span>
-                <span v-else-if="card.kind === 'bot' && state_of(card.room).kind === 'waiting_approval'" class="moss-window-card-waiting">{{ t("等待批准") }}</span>
+                <span v-else-if="card.kind === 'bot' && ['waiting_approval', 'slow'].includes(state_of(card.room).kind)" class="moss-window-card-waiting">{{ state_of(card.room).label }}</span>
                 <span v-else-if="card.kind === 'group'" class="moss-window-card-usage">{{ card.usage }}</span>
               </span>
             </span>
@@ -284,7 +284,7 @@ async function join({ channel, group, settings, introduce }) {
 /* The state lamp on the picture's corner: grey idle, green working, amber waiting on you, red failed: the room lamps colours (#24099). */
 .moss-window-card-lamp { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border: 2px solid var(--moss-windows-bg, var(--ui-bg)); border-radius: 50%; background: var(--ui-text-dimmed); }
 .moss-window-card[data-state="running"] .moss-window-card-lamp { background: var(--status-running); animation: channel-room-breathe 2s ease-in-out infinite; }
-.moss-window-card:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"], [data-state="owner"]) .moss-window-card-lamp { background: var(--status-waiting); }
+.moss-window-card:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"], [data-state="slow"], [data-state="owner"]) .moss-window-card-lamp { background: var(--status-waiting); }
 .moss-window-card[data-state="failed"] .moss-window-card-lamp { background: var(--status-error); }
 .moss-window-card[data-state="new"] .moss-window-card-lamp { background: var(--status-new); }
 .moss-window-card-body { display: grid; grid-template-rows: 20px 18px; min-width: 0; }
@@ -321,7 +321,7 @@ async function join({ channel, group, settings, introduce }) {
 .moss-window-tab-name { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .moss-window-tab-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-text-dimmed); }
 .moss-window-tab[data-state="running"] .moss-window-tab-dot { background: var(--status-running); animation: channel-room-breathe 2s ease-in-out infinite; }
-.moss-window-tab:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"]) .moss-window-tab-dot { background: var(--status-waiting); }
+.moss-window-tab:is([data-state="awaiting"], [data-state="waiting_user"], [data-state="waiting_approval"], [data-state="slow"]) .moss-window-tab-dot { background: var(--status-waiting); }
 .moss-window-tab[data-state="failed"] .moss-window-tab-dot { background: var(--status-error); }
 .moss-window-tab[data-state="new"] .moss-window-tab-dot { background: var(--status-new); }
 /* A group waiting on your answer: the brightest dot, with a ring so it reads at a glance. */

@@ -21,7 +21,7 @@ import { draw_image, launch_discussion, room_settings, validate_preset } from '.
 import { save_image_settings } from '../runner/image_service.mjs';
 import { t } from '../runner/i18n.mjs';
 import { save_workflow } from '../runner/workflows.mjs';
-import { api, DiscussionStore, load_config } from '../runner/discussion_runner.mjs';
+import { api, detect_python, DiscussionStore, load_config } from '../runner/discussion_runner.mjs';
 import { FreeRoomRunner } from '../runner/free_runner.mjs';
 import { ROUTE_GUIDED_PROMPT_VERSION } from '../runner/scheduler.mjs';
 
@@ -40,7 +40,7 @@ async function site_fixture(t) {
   mkdirSync(home);
   const cleanup = [];
   const script = "import sys; from backend.server import DiscussionServer,init_database; init_database(sys.argv[1],seed=False); server=DiscussionServer(('127.0.0.1',0),sys.argv[1]); print(server.server_port,flush=True); server.serve_forever()";
-  const child = spawn(process.platform === 'win32' ? 'python' : 'python3', ['-u', '-c', script, join(home, 'site.sqlite3')],
+  const child = spawn(detect_python(), ['-u', '-c', script, join(home, 'site.sqlite3')],
     { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(resolve => child.once('close', resolve));
   let errors = '';

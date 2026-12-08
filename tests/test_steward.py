@@ -402,7 +402,7 @@ class StewardRoomTests(unittest.TestCase):
             "version": 1, "choices": {"pick": ["A"]}, "submission_id": uuid.uuid4().hex,
         }, self.owner)
         self.assertEqual(status, 201, answer)
-        self.assertEqual(self.attention(room_id), "")
+        self.assertEqual(self.attention(room_id), "running")
 
     def test_channel_message_waits_in_moss_queue_until_the_question_is_answered(self):
         base = f"/api/rooms/{self.create('steward')[1]['id']}"
@@ -565,7 +565,7 @@ class StewardRoomTests(unittest.TestCase):
             connection.execute("""UPDATE messages SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ',
                 (SELECT finished_at FROM member_executions WHERE id=?), 'unixepoch') WHERE id=?""",
                                (failed_id, message["message"]["id"]))
-        self.assertEqual(self.attention(room_id), "", "a newer user message should clear stale failure attention before execution starts")
+        self.assertEqual(self.attention(room_id), "running", "pending work replaces the stale failure before execution starts")
 
         member_id = self.request(base)[1]["free"]["members"][0]["id"]
         status, run = self.request(base + "/executions", {"member_id": member_id, "client_id": uuid.uuid4().hex}, self.owner)
@@ -615,10 +615,22 @@ class StewardRoomTests(unittest.TestCase):
 
         main_owner, main_member = uuid.uuid4().hex, uuid.uuid4().hex
         main = self.create("steward", owner_token=main_owner, member_token=main_member)[1]
-        for credential in (main_owner, main_member):
-            status, feed = self.request(f"/api/rooms/{room['id']}/messages", token=credential,
-                                        headers={"X-Discussion-Read-Only": "1"})
-            self.assertEqual(status, 200, feed)
+        private_feed = f"/api/rooms/{room['id']}/messages"
+        read_only = {"X-Discussion-Read-Only": "1"}
+        self.assertEqual(self.request(private_feed, token=main_owner, headers=read_only)[0], 200)
+        self.assertEqual(self.request(private_feed, token=main_member, headers=read_only)[0], 403)
+
+        main_path = f"/api/rooms/{main['id']}"
+        status, posted = self.request(main_path + "/messages", {
+            "author": "用户", "text": "核对私信记录", "submission_id": uuid.uuid4().hex,
+        }, main_owner)
+        self.assertEqual(status, 201, posted)
+        status, run = self.request(main_path + "/executions", {
+            "member_id": main["free"]["members"][0]["id"], "client_id": uuid.uuid4().hex,
+        }, main_owner)
+        self.assertEqual(status, 200, run)
+        status, feed = self.request(private_feed, token=main_member, headers=read_only)
+        self.assertEqual(status, 200, feed)
         status, denied = self.request(f"/api/rooms/{main['id']}/messages", token=member_token,
                                       headers={"X-Discussion-Read-Only": "1"})
         self.assertEqual(status, 403, denied)

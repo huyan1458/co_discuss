@@ -55,6 +55,18 @@ The Steward and Direct messages can see the names, descriptions, enabled status,
 
 On the Steward window's “Room” page, open “Group chat rules” under “Collaboration settings” to review or edit the sending guidelines shared by all groups. “Platform formatting” lists linked chat channels so you can customize the writing format for each. Both show the software defaults until you customize them. Changes save when you leave the text field, and “Restore defaults” removes your customization.
 
+## Use an external bot window
+
+On the MOSS page, choose **+ → Add external bot**. For Grok Bot:
+
+1. Keep the CoDiscuss computer online and connected to its public relay. In Grok’s **Add MCP Server**, paste the name, URL, header key and header value into their separate fields.
+2. Copy the wizard prompt into a new Grok conversation to create a Webhook Routine. Open that Routine in the Grok desktop app and copy its **POST to** URL and key.
+3. Enter both in CoDiscuss and run the test. The first light confirms Webhook acceptance. The second confirms that CoDiscuss received the matching callback. If only the first lights up, check that this Routine has the configured MCP tools enabled and test again.
+
+Send messages and attachments in the bot window. To delegate from the Steward, name the bot and specify what to send, for example “Ask Atlas to proofread the release note below.” The original delegation card shows the result summary. Open the bot window for the full reply and files. The bot can read visible images and UTF-8 text from its window. Returned image blocks are limited to 512 KiB and CoDiscuss tries to resize large images. A bot can attach up to ten files to its answer, each up to 90 KiB, including PNG, JPEG, GIF, WebP, PDF and UTF-8 text.
+
+In the bot’s side panel, add a **scheduled task** with a prompt, time and weekdays. It runs in the CoDiscuss computer’s local time and requires the computer to be online. Pause or delete it in the same panel. Use the bot menu to test the connection, change its name or avatar, update the Webhook, or copy the latest Routine prompt. Give Grok the new prompt to update an existing Routine. Removing a bot deletes its local binding and archives its window. Manage the upstream Routine separately in Grok.
+
 ## Add MOSS to a group chat
 
 Group windows currently support QQ groups linked through a personal account using OneBot. They receive text, images, stickers and files: images, animated and store stickers and files are saved as window attachments, small QQ faces become their names (such as "[QQ face: 捂脸]"), and shared cards become a title and link. They can send images and files. Images and files you send MOSS in a QQ private chat are saved as attachments for it too. This is an unofficial protocol, and QQ may restrict or ban the account. Enable it only in groups where you have agreed to record messages.

@@ -58,6 +58,12 @@ const sources_of = item => (item.sources || [item.source]).filter(from => from?.
 const own = item => item.source?.kind === "user" || item.origin === "owner";
 const expires_soon = item => item.candidate_expires_at && Date.parse(item.candidate_expires_at) - Date.now() <= DAY;
 const diff_of = item => item.before != null && item.after != null ? diff_parts(item.before, item.after) : null;
+// Folded line: the situation it applies to; older suggestions without one fall back to the rule text. A removal
+// shows the rule it removes, since its `text` is the reason shown under 为什么 (#27571).
+const headline = item => item.situation || (is_remove(item) ? item.before || item.text : item.after || item.text || item.before) || "";
+const is_remove = item => op_label(item) === t("删除");
+// 为什么: the stated reason; older removals kept their reason in `text`, other older suggestions have none.
+const why_of = item => item.why || (is_remove(item) ? item.text : "") || "";
 
 async function act(input) {
   try { await bridge.manage_experience(input); return true; }
@@ -70,7 +76,7 @@ async function toggle(item) {
   else { const { [item.id]: _, ...rest } = picked.value; picked.value = rest; }
 }
 const menu = item => [[
-  { label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", onSelect: () => bridge.chat_with_moss(item.text) },
+  { label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", onSelect: () => bridge.chat_with_moss(item.text || item.before || "") },
   { label: t("不要了"), icon: "i-lucide-x", onSelect: () => act({ action: "reject", id: item.id }) },
 ]];
 
@@ -134,7 +140,7 @@ defineExpose({ waiting_count });
         </button>
       </header>
       <ul v-if="card_open && card_rows.length" class="experience-sources">
-        <li v-for="row in card_rows" :key="row.id" class="experience-meta">{{ row.text }}</li>
+        <li v-for="row in card_rows" :key="row.id" class="experience-meta">{{ headline(row) }}</li>
       </ul>
       <!-- A conflict is talked through in MOSS's window (its question controls are there), not picked here (#26015). -->
       <div v-if="card.status === 'conflict'" class="experience-merge-body">
@@ -160,7 +166,7 @@ defineExpose({ waiting_count });
       <article v-for="item in group.rows" :id="'experience-' + item.id" :key="item.id" class="experience-pending experience-admission experience-candidate" :class="{ 'is-chosen': !is_workflow(item) && chosen(item) }" tabindex="-1">
         <span class="experience-kind" :class="is_workflow(item) ? 'is-workflow' : 'is-rule'"><UIcon :name="is_workflow(item) ? 'i-lucide-workflow' : 'i-lucide-lightbulb'" /></span>
         <div class="experience-pending-main">
-          <button type="button" class="experience-admission-line" :aria-expanded="Boolean(opened[item.id])" @click="opened[item.id] = !opened[item.id]">{{ item.after || item.text }}</button>
+          <button type="button" class="experience-admission-line" :aria-expanded="Boolean(opened[item.id])" @click="opened[item.id] = !opened[item.id]">{{ headline(item) }}</button>
           <div class="experience-admission-foot">
             <div class="experience-tags">
               <span class="experience-tag">{{ is_workflow(item) ? t("工作流") : op_label(item) }}</span>
@@ -177,24 +183,34 @@ defineExpose({ waiting_count });
               </UDropdownMenu>
             </div>
           </div>
-          <div v-if="opened[item.id]" class="experience-pending-detail">
-            <template v-if="own(item)"><p>{{ item.text }}</p></template>
-            <template v-else-if="op_label(item) === t('删除')">
-              <small>{{ t("原文") }}</small><p class="experience-previous"><span class="experience-removed">{{ item.before }}</span></p>
-              <small v-if="item.text">{{ t("理由") }}</small><p v-if="item.text">{{ item.text }}</p>
+          <!-- Three parts in a fixed order, each bold label leading its content on the same line: what changes, why, where it came from (#27479, #27595). -->
+          <div v-if="opened[item.id]" class="experience-pending-detail experience-detail-grid">
+            <strong class="experience-detail-title">{{ t("改动") }}</strong>
+            <div class="experience-detail-body">
+              <template v-if="is_remove(item)">
+                <p class="experience-previous"><small>{{ t("改前") }}</small><span class="experience-removed">{{ item.before }}</span></p>
+                <p><small>{{ t("改后：移除该条") }}</small></p>
+              </template>
+              <p v-else-if="own(item)">{{ item.text }}</p>
+              <template v-else-if="item.before != null">
+                <p class="experience-previous"><small>{{ t("改前") }}</small><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).removed" :key="k" :class="{ 'experience-removed': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.before }}</template></p>
+                <p><small>{{ t("改后") }}</small><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).added" :key="k" :class="{ 'experience-added': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.after }}</template></p>
+              </template>
+              <template v-else><p><small>{{ t("原状：无对应规则") }}</small></p><p>{{ item.after || item.text }}</p></template>
+            </div>
+            <template v-if="why_of(item)">
+              <strong class="experience-detail-title">{{ t("为什么") }}</strong>
+              <div class="experience-detail-body"><p>{{ why_of(item) }}</p></div>
             </template>
-            <template v-else-if="item.before != null">
-              <small>{{ t("原文") }}</small>
-              <p class="experience-previous"><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).removed" :key="k" :class="{ 'experience-removed': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.before }}</template></p>
-              <small>{{ t("建议改为") }}</small>
-              <p><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).added" :key="k" :class="{ 'experience-added': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.after }}</template></p>
+            <template v-if="sources_of(item).length">
+              <strong class="experience-detail-title">{{ t("出处") }}</strong>
+              <ul class="experience-sources experience-detail-body">
+                <li v-for="from in sources_of(item)" :key="from.room_id + ':' + from.message_id" class="experience-candidate-source">
+                  <button type="button" class="experience-link" :title="from.excerpt || undefined" @click="emit('source', from)">{{ t("{room} #{id}", { room: room_name(from.room_id), id: from.message_id }) }}</button>
+                  <span v-if="from.excerpt" class="experience-candidate-excerpt" :title="from.excerpt">{{ from.excerpt }}</span>
+                </li>
+              </ul>
             </template>
-            <p v-else>{{ item.after ?? item.text }}</p>
-            <ul v-if="sources_of(item).length" class="experience-sources">
-              <li v-for="from in sources_of(item)" :key="from.room_id + ':' + from.message_id">
-                <button type="button" class="experience-link" @click="emit('source', from)">{{ t("{room} #{id}", { room: room_name(from.room_id), id: from.message_id }) }}</button>
-              </li>
-            </ul>
           </div>
         </div>
       </article>

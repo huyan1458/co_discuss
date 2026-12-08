@@ -2587,6 +2587,12 @@ CREATE TABLE IF NOT EXISTS bot_turn_tickets (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bot_turn_uploads (
+    attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+    ticket_hash TEXT NOT NULL REFERENCES bot_turn_tickets(ticket_hash) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    UNIQUE(ticket_hash, number)
+);
 CREATE TABLE IF NOT EXISTS bot_execution_progress (
     execution_id INTEGER PRIMARY KEY REFERENCES member_executions(id) ON DELETE CASCADE,
     text TEXT NOT NULL,

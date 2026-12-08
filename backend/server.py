@@ -35,6 +35,7 @@ from http.client import HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.request import Request, build_opener
 
 from .entry_guard import (BROWSER_COOKIE_SECONDS, ENTRY_HEADER, HELLO_PATH, OPEN_PATH, PUBLIC_PATHS, EntryPolicy, answer_hello, browser_admitted,
                           browser_cookie_name, open_link_key, proof, request_proven)
@@ -155,6 +156,7 @@ MAX_REVISION_ROOMS = 100
 CONNECT_LOCK = threading.Lock()  # see connect_db
 HTTP_DB_CACHE_SLOTS = 4
 HTTP_DB_CACHE_KIB = 4096
+HTTP_ROOM_ETAG_SLOTS = 16
 LOCAL_LAUNCH_TIMEOUT = 60
 MEDIA_GENERATION_TIMEOUT = 960
 MEDIA_GENERATION_COMMANDS = ("image-generate", "video-generate")
@@ -621,6 +623,19 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def http_room_snapshot_fingerprint(connection):
+    """Cover every SQLite dependency without adding writes to the runner revision triggers.
+
+    data_version tracks other connections' commits and total_changes tracks this connection.
+    The second bounds reuse of elapsed seconds, leases and other time-derived values.
+    Sample outside a transaction and only compare values from the same connection.
+    """
+    if connection.in_transaction:
+        return None
+    version = connection.execute("PRAGMA main.data_version").fetchone()[0]
+    return (version, connection.total_changes, int(time.time()))
+
+
 class RoomConnection(sqlite3.Connection):
     """Keep cross-room invalidations until the request's transaction commits."""
 
@@ -628,6 +643,7 @@ class RoomConnection(sqlite3.Connection):
         super().__init__(*args, **kwargs)
         self.moss_updates = set()
         self.service_home = None
+        self.room_detail_etags = (None, {})
 
 
 def connect_db(database, *, reusable=False):
@@ -2825,9 +2841,14 @@ def idle_from(connection, room, set_at):
     return idle_from_activity(room["created_at"], set_at, message, chat)
 
 
+def parse_iso_datetime(value):
+    """Parse ISO timestamps with a UTC Z suffix on Python 3.10 as well."""
+    return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+
+
 def idle_from_activity(created_at, set_at, message, chat):
     """Apply the shared countdown rule to already-read activity timestamps."""
-    moments = [datetime.fromisoformat(value) for value in (created_at, set_at, message) if value]
+    moments = [parse_iso_datetime(value) for value in (created_at, set_at, message) if value]
     moments = [moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc) for moment in moments]
     if chat:
         moments.append(datetime.fromtimestamp(chat, timezone.utc))
@@ -3944,6 +3965,50 @@ def attachment_path(database, attachment):
     return root / attachment["id"]
 
 
+def resize_bot_image(path, limit):
+    """Best-effort thumbnail for a reasonably sized local original when Pillow is installed."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return None
+        with Image.open(path) as image:
+            if image.width * image.height > 20_000_000:
+                return None
+            image.thumbnail((1024, 1024))
+            result = io.BytesIO()
+            image.convert("RGB").save(result, format="JPEG", quality=80)
+            return result.getvalue() if result.tell() < limit else None
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def read_bot_attachment(connection, database, row, offset, limit, *, thumbnail=False):
+    """Return at most limit bytes from an already authorized room attachment."""
+    try:
+        if row["storage"] == "object" and not thumbnail:
+            from .object_storage import NoRedirect
+            link = object_download_result(connection, database, row)
+            request = Request(link["url"], headers={"Range": f"bytes={offset}-{offset + limit - 1}"})
+            with build_opener(NoRedirect()).open(request, timeout=3) as response:
+                if offset and response.status != 206:
+                    return None
+                return response.read(limit)
+        if thumbnail and (not row["thumbnail_type"] or not thumbnail_path(database, row).is_file()):
+            path = attachment_path(database, row)
+            return resize_bot_image(path, limit) if path.resolve(strict=True) == path else None
+        path = thumbnail_path(database, row) if thumbnail else attachment_path(database, row)
+        if path.resolve(strict=True) != path:
+            return None
+        with path.open("rb") as source:
+            source.seek(offset)
+            return source.read(limit)
+    except (OSError, ValueError, LookupError, AdminError):
+        return None
+
+
 def page_host(root, port, scope=()):
     """Keep browser storage stable only for the same directory and authorization scope."""
     key = json.dumps([str(root), scope], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -4385,6 +4450,56 @@ def store_attachment(connection, database, room_id, metadata, body, *, token, wr
                                       (temporary, info, properties["width"], properties["height"]))
 
 
+BOT_UPLOAD_EXTENSIONS = {
+    "image/png": (".png",), "image/jpeg": (".jpeg", ".jpg"), "image/webp": (".webp",),
+    "image/gif": (".gif",), "application/pdf": (".pdf",), "text/plain": (".txt", ".md", ".log", ".csv"),
+}
+
+
+def store_bot_upload(connection, database, ticket, link, args):
+    """Stage a bounded Bot result and reserve a placeholder scoped to its live ticket."""
+    name, mime, encoded = (args[key] for key in ("file_name", "content_type", "data_base64"))
+    if (not isinstance(name, str) or not isinstance(mime, str) or Path(name).suffix.lower() not in BOT_UPLOAD_EXTENSIONS.get(mime, ())
+            or not isinstance(encoded, str) or not 0 < len(encoded) <= bot_mcp.MAX_UPLOAD_BYTES // 3 * 4):
+        return bot_mcp.tool_error("invalid_upload")
+    actor = connection.execute("SELECT name FROM room_members WHERE id=?", (link["member_id"],)).fetchone()[0]
+    try:
+        metadata = attachment_metadata({"actor": actor, "file_name": name, "submission_id": uuid.uuid4().hex})
+        data = base64.b64decode(encoded, validate=True)
+        if mime == "text/plain":
+            data.decode("utf-8")
+            if b"\x00" in data or attachment_content_type(data) != "application/octet-stream":
+                return bot_mcp.tool_error("invalid_upload_type")
+        elif attachment_content_type(data) != mime:
+            return bot_mcp.tool_error("invalid_upload_type")
+    except (ValueError, UnicodeError):
+        return bot_mcp.tool_error("invalid_upload")
+    room, digest = ticket["room_id"], hashlib.sha256(data).hexdigest()
+    rows = connection.execute("""SELECT u.number,a.id,a.file_name,a.sha256 FROM bot_turn_uploads u
+        JOIN attachments a ON a.id=u.attachment_id WHERE u.ticket_hash=? ORDER BY u.number""",
+        (ticket["ticket_hash"],)).fetchall()
+    for row in rows:
+        if row["file_name"] == name and row["sha256"] == digest:
+            identifier, number = row["id"], row["number"]
+            break
+    else:
+        number = rows[-1]["number"] + 1 if rows else 1
+        if number > bot_mcp.MAX_FILES:
+            return bot_mcp.tool_error("too_many_attachments")
+        root = attachment_path(database, {"id": ""})
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".upload-") as staging:
+            path = Path(staging) / "content"
+            path.write_bytes(data)
+            props = staged_attachment_properties(path)
+            info = {"size": len(data), "sha256": digest, "content_type": mime}
+            saved = save_staged_attachment(connection, database, room, metadata,
+                (path, info, props["width"], props["height"]), bot_slot=(ticket["ticket_hash"], number))
+            identifier = saved["attachment"]["id"]
+    kind = "图片" if mime.startswith("image/") else "文件"
+    return bot_mcp.tool_result({"attachment_id": identifier, "number": number, "placeholder": f"[{kind} #{number}]"})
+
+
 def staged_attachment_properties(path):
     """Report the type and image dimensions from staged bytes, not the upload declaration."""
     with path.open("rb") as incoming:
@@ -4394,7 +4509,7 @@ def staged_attachment_properties(path):
     return {"content_type": content_type, "width": width, "height": height}
 
 
-def save_staged_attachment(connection, database, room_id, metadata, staged):
+def save_staged_attachment(connection, database, room_id, metadata, staged, *, bot_slot=None):
     """Persist one immutable upload; exact retries return the original file."""
     temporary, info, width, height = staged
     begin_write(connection)
@@ -4417,6 +4532,9 @@ def save_staged_attachment(connection, database, room_id, metadata, staged):
         connection.execute("""INSERT INTO attachments
             (id,room_id,file_name,actor,submission_id,size,sha256,content_type,width,height,created_at,private_scope)
             VALUES (:id,:room_id,:file_name,:actor,:submission_id,:size,:sha256,:content_type,:width,:height,:created_at,:private_scope)""", record)
+        if bot_slot:
+            connection.execute("INSERT INTO bot_turn_uploads(attachment_id,ticket_hash,number) VALUES(?,?,?)",
+                               (record["id"], *bot_slot))
         connection.commit()
     except Exception:
         path.unlink(missing_ok=True)
@@ -4567,6 +4685,7 @@ def reserve_cloud_file(connection, database, room_id, metadata):
     """Use the same account quota and write lock as ordinary object attachments."""
     begin_write(connection)
     metadata = {"purpose": "keep", "source_version": None, "folder_id": None, **metadata}
+    metadata.pop("private_scope", None)  # Only room attachments persist this field.
     previous = connection.execute("""SELECT * FROM cloud_files WHERE room_id IS ? AND submission_id=?
         AND (room_id IS NOT NULL OR source_kind='upload')""",
                                   (room_id, metadata["submission_id"])).fetchone()
@@ -5843,8 +5962,18 @@ def post_host_relay(connection, host, target, payload, execution_id):
     roots = relay_execution_roots(connection, room_id, host["id"], execution_id)
     chain, origin = relay_provenance(connection, room_id, host["id"], execution_id, roots)
     room = require_room(connection, target)
-    if bot_mcp.KIND in (room["system_kind"], source["system_kind"]):
-        raise PermissionError(Text("外部 Bot 窗口仅接收用户直接发送的任务"))
+    if source["system_kind"] == bot_mcp.KIND:
+        raise PermissionError(Text("外部 Bot 不能向其他窗口派活"))
+    if room["system_kind"] == bot_mcp.KIND:
+        execution = connection.execute("""SELECT e.lease_until FROM member_executions e
+            WHERE e.room_id=? AND e.member_id=? AND e.id=? AND e.status IN ('dispatched','started')
+            AND EXISTS (SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND r.status='delivering')""",
+            (room_id, host["id"], execution_id)).fetchone()
+        if (source["system_kind"] != "steward" or origin != "owner" or chain != [room_id]
+                or incoming.get("expect", "reply") != "reply" or incoming.get("reply_to") is not None
+                or incoming.get("speak") or payload.get("interrupt") or not execution
+                or lease_expired(execution["lease_until"], int(time.time()))):
+            raise PermissionError(Text("只有主理人在处理房主当前任务时才能委托外部 Bot"))
     if room["system_kind"] == "steward" and origin == "external":
         raise PermissionError(Text("群友发起的任务不能转交给主理人"))
     if source["system_kind"] == moss_window_messages.GROUP_KIND:
@@ -6031,7 +6160,7 @@ def send_new_host_relay(connection, host, room, payload, execution_id):
     """Track new parent-to-child delegations and their decision relays."""
     source, target = host["room_id"], room["id"]
     expects_reply = payload["relay"].get("expect", "reply") == "reply"
-    window_dispatch = room["system_kind"] in ("steward", "steward_private", "steward_group") and not moss_results.is_child_delegation(connection, target, source) and not payload["relay"].get("reply_to")
+    window_dispatch = room["system_kind"] in (*MOSS_WINDOW_KINDS, bot_mcp.KIND) and not moss_results.is_child_delegation(connection, target, source) and not payload["relay"].get("reply_to")
     if expects_reply and (window_dispatch or moss_results.is_child_delegation(connection, source, target)):
         return send_moss_delegation(connection, host, room, payload, execution_id)
     result = append_room_message(connection, room, payload, "用户")
@@ -6856,7 +6985,7 @@ def has_search_options(params):
 def message_date_boundary(value, *, upper=False):
     """Normalize an ISO timestamp or a host-local calendar day to an exclusive UTC boundary for until."""
     try:
-        boundary = datetime.fromisoformat(value)
+        boundary = parse_iso_datetime(value)
         if upper and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
             boundary += timedelta(days=1)
         return boundary.astimezone(timezone.utc).isoformat()
@@ -7636,7 +7765,17 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         """Log request paths without message text stored in URL queries."""
         logging.info("%s %s", self.command, cloud_shares.audit_path(urlsplit(self.path).path))
 
-    def respond(self, body, status=200, content_type="application/json"):
+    def matches_etag(self, etag):
+        """Use weak comparison for If-None-Match on an authorized GET."""
+        condition = ",".join(self.headers.get_all("If-None-Match", ())).strip()
+        if condition == "*":
+            return True
+        tags = re.split(r'((?:W/)?"[\x21\x23-\x7e\x80-\xff]*")', condition)
+        if any(part.strip(" \t,") for part in tags[::2]) or any("," not in part for part in tags[2:-1:2]):
+            return False
+        return any(value.removeprefix("W/") == etag for value in tags[1::2])
+
+    def respond(self, body, status=200, content_type="application/json", *, remember_etag=None):
         """Send a UTF-8 response that browsers and proxies must not cache."""
         if isinstance(body, dict) and isinstance(body.get("error"), Text):
             body = {**body, **error_body(body["error"])}
@@ -7669,13 +7808,19 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                                getattr(self, "payload_cache", None) or getattr(self, "request_params", {}),
                                "error": body.get("error", "") if status >= 400 and isinstance(body, dict) else "",
                                "error_text": body.get("error_text") if status >= 400 and isinstance(body, dict) else None}
-        if content_type == "application/json":
-            body = json.dumps(body, ensure_ascii=False)
-        data = body.encode("utf-8") if isinstance(body, str) else body
-        # The room list and a room's view carry a hash of their bytes; a page that already holds them gets 304 and no body.
-        if self.command == "GET" and status == 200 and parts[:2] == ["api", "rooms"] and len(parts) in (2, 3):
+        if status == 304:
+            data = b""
+        else:
+            if content_type == "application/json":
+                body = json.dumps(body, ensure_ascii=False)
+            data = body.encode("utf-8") if isinstance(body, str) else body
+        room_read = (parts[:2] == ["api", "rooms"] and len(parts) in (2, 3)
+                     or is_external_path(parts) and parts[4:] in (["view"], ["guest", "room"]))
+        if self.command == "GET" and status == 200 and room_read:
             self.etag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
-            if self.headers.get("If-None-Match") == self.etag:
+            if remember_etag:
+                remember_etag(self.etag)
+            if self.matches_etag(self.etag):
                 status, data = 304, b""
         if getattr(self, "api_record", None):
             # A logged write answers only after its record is stored, so a client that reads the log next sees it.
@@ -7707,7 +7852,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         # Binary assets (WebAssembly, fonts, images) carry no charset; `application/wasm` must stay exact for streaming compile.
         textual = content_type.startswith("text/") or content_type == "application/json"
         self.send_header("Content-Type", f"{content_type}; charset=utf-8" if textual else content_type)
-        if self.command != "HEAD":
+        if self.command != "HEAD" and status != 304:
             self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         if getattr(self, "etag", None):
@@ -7853,9 +7998,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return self.respond({"error": Text("地址不存在")}, 404)
             if method == "GET" and (share := cloud_shares.PUBLIC_PATH.fullmatch(parsed.path)):
                 return cloud_shares.redeem(self, share, connect_db, stored_object_download)
-            if parts[:2] == ["api", "bot-mcp"] and len(parts) == 3:
-                return self.handle_bot_mcp(parts[2], method)
-            if self.entry_refused(method, parsed):
+            # Bot MCP uses its own Bearer credential, but still requires the external route guard.
+            bot_mcp_route = parts[:2] == ["api", "bot-mcp"] and len(parts) == 3
+            if not bot_mcp_route and self.entry_refused(method, parsed):
                 return None
             try:
                 guard_external_route(open_database, self.headers, parts)
@@ -7868,6 +8013,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 body_drained = True
                 self.close_connection = True
                 raise
+            if bot_mcp_route:
+                return self.handle_bot_mcp(parts[2], method)
             self.bridged = self.relay_bridge(parts)
             if parts[:3] == ["api", "local", "media"] and len(parts) == 4 and method == "GET":
                 return self.serve_media_ticket(parts[3])
@@ -9484,7 +9631,13 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 updates.add(room_id)
                 return result["message"]
 
-            response = bot_mcp.rpc(connection, bot_id, body, append, home)
+            def load(row, offset, limit, *, thumbnail=False):
+                return read_bot_attachment(connection, self.server.database, row, offset, limit, thumbnail=thumbnail)
+
+            def upload(ticket, link, args):
+                return store_bot_upload(connection, self.server.database, ticket, link, args)
+
+            response = bot_mcp.rpc(connection, bot_id, body, append, home, load, upload)
             updates.update(connection.moss_updates)
         bot_mcp.observe_callback(home, bot_id, body, response)
         for room_id in updates:
@@ -10047,31 +10200,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 result["destruction"] = destruction_view(connection, room_id)
             return self.respond(result)
         if len(parts) == 3 and method == "GET":
-            if enforce_session_limits(connection, room_id):
-                connection.commit()
-            # Read the room and its version from one WAL snapshot without taking the writer lock.
-            if not connection.in_transaction:
-                connection.execute("BEGIN")
-            owner = self.has_explicit_room_token and not self.read_only_request() and connection.execute(
-                "SELECT 1 FROM room_modes WHERE room_id=? AND control_hash=? AND control_hash<>''",
-                (room_id, token_hash(token))).fetchone()
-            previous = runner_room_fingerprint(connection, room_id) if owner else None
-            room = require_room(connection, room_id, enforce_limits=False)
-            if room["system_kind"] == moss_window_messages.GROUP_KIND:
-                room["group_enabled"] = group_window_enabled(self.server.service_home, room)
-            view = room_read_view(connection, room, token)
-            if self.group_record_member and not self.read_only_request() and not room["archived"]:
-                view["group_history"] = [row["room_id"] for row in connection.execute("""SELECT older.previous_room_id AS room_id
-                    FROM moss_windows active JOIN moss_window_clears older ON older.channel=active.channel AND older.chat_id=active.chat_id
-                    JOIN room_directory d ON d.room_id=older.previous_room_id AND d.archived=1 AND d.system_kind='steward_group'
-                    WHERE active.room_id=? ORDER BY d.room_id""", (room_id,))]
-            if experience_reader(connection, room_id, token):
-                attach_stopped_reasons(connection, room_id, (view.get("free") or {}).get("executions", []))
-                view["intervention_notes"] = room_intervention_notes(connection, room_id)
-            if owner:
-                current = runner_room_fingerprint(connection, room_id)
-                view["room_revision"] = current if current == previous else None
-            return self.respond(view)
+            return self.read_room_detail(connection, room_id, token)
         if parts[3:] == ["conclusion"] and method == "GET":
             require_room(connection, room_id)
             conclusion = session_conclusion_view(connection, room_id)
@@ -10184,6 +10313,58 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             require_owner(connection, room_id, token)
         elif not connection.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
             raise LookupError(Text('房间不存在'))
+
+    def read_room_detail(self, connection, room_id, token):
+        """Revalidate a room after its access checks and limit enforcement."""
+        if enforce_session_limits(connection, room_id):
+            connection.commit()
+        stamp = http_room_snapshot_fingerprint(connection)
+        cached_stamp, tags = connection.room_detail_etags
+        if stamp != cached_stamp:
+            tags = {}
+            connection.room_detail_etags = (stamp, tags)
+        key = (room_id, token_hash(token), self.has_explicit_room_token,
+               self.read_only_request(), connection.private_experience_read)
+        etag = tags.get(key) if stamp is not None and not self.group_record_member else None
+        if etag and self.matches_etag(etag) and stamp == http_room_snapshot_fingerprint(connection):
+            self.etag = etag
+            return self.respond(None, 304)
+
+        # Read the representation and the runner's revision from one WAL snapshot.
+        if not connection.in_transaction:
+            connection.execute("BEGIN")
+        view = self.build_room_detail(connection, room_id, token)
+        # Group windows also depend on the runner's binding file, not just SQLite.
+        remember = None
+        if stamp is not None:
+            connection.commit()
+            if (not self.group_record_member and view["system_kind"] != moss_window_messages.GROUP_KIND
+                    and stamp == http_room_snapshot_fingerprint(connection) and len(tags) < HTTP_ROOM_ETAG_SLOTS):
+                remember = lambda etag: tags.__setitem__(key, etag)
+        return self.respond(view, remember_etag=remember)
+
+    def build_room_detail(self, connection, room_id, token):
+        """Build the same reader-specific representation used by an unconditional GET."""
+        owner = self.has_explicit_room_token and not self.read_only_request() and connection.execute(
+            "SELECT 1 FROM room_modes WHERE room_id=? AND control_hash=? AND control_hash<>''",
+            (room_id, token_hash(token))).fetchone()
+        previous = runner_room_fingerprint(connection, room_id) if owner else None
+        room = require_room(connection, room_id, enforce_limits=False)
+        if room["system_kind"] == moss_window_messages.GROUP_KIND:
+            room["group_enabled"] = group_window_enabled(self.server.service_home, room)
+        view = room_read_view(connection, room, token)
+        if self.group_record_member and not self.read_only_request() and not room["archived"]:
+            view["group_history"] = [row["room_id"] for row in connection.execute("""SELECT older.previous_room_id AS room_id
+                FROM moss_windows active JOIN moss_window_clears older ON older.channel=active.channel AND older.chat_id=active.chat_id
+                JOIN room_directory d ON d.room_id=older.previous_room_id AND d.archived=1 AND d.system_kind='steward_group'
+                WHERE active.room_id=? ORDER BY d.room_id""", (room_id,))]
+        if experience_reader(connection, room_id, token):
+            attach_stopped_reasons(connection, room_id, (view.get("free") or {}).get("executions", []))
+            view["intervention_notes"] = room_intervention_notes(connection, room_id)
+        if owner:
+            current = runner_room_fingerprint(connection, room_id)
+            view["room_revision"] = current if current == previous else None
+        return view
 
     def handle_room_cloud_files(self, connection, room_id, route, method):
         """Reserve or complete a project upload, or sign a room-scoped download."""

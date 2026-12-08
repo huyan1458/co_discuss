@@ -2577,6 +2577,8 @@ def wake_after_failure(connection, execution_id, requests, reason):
     are left out: they have their own hand-back. A batch's failure reaches the host through settle_batches.
     """
     room_id = connection.execute("SELECT room_id FROM member_executions WHERE id=?", (execution_id,)).fetchone()[0]
+    if connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind='steward_bot'", (room_id,)).fetchone():
+        return  # A failure card is enough; waking this host would send a new remote Webhook.
     if wake_background_result(connection, room_id, execution_id, reason=reason):
         return
     requests = [item for item in requests if not item["batch_id"]

@@ -11,6 +11,7 @@
 import { computed, inject, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { load_moss_bots, moss_bot_request, moss_bot_test_error, moss_scope_state, remote_bot_adapters, use_moss_scope } from "./moss.js";
+import AvatarCropModal from "./AvatarCropModal.vue";
 import { t } from "./i18n.js";
 
 const open = defineModel("open", { type: Boolean, default: false });
@@ -32,6 +33,8 @@ const display_name = ref("");
 const avatar = ref("");
 const avatar_input = ref(null);
 const avatar_loading = ref(false);
+const crop_open = ref(false);
+const crop_file = ref(null);
 const webhook_url = ref("");
 const webhook_token = ref("");
 // The two lights of 测试: idle, checking, ok or failed; `detail` says why one failed.
@@ -46,6 +49,8 @@ function reset() {
   display_name.value = props.bot?.display_name || "";
   avatar.value = props.bot?.avatar || "";
   avatar_loading.value = false;
+  crop_open.value = false;
+  crop_file.value = null;
   webhook_url.value = "";
   webhook_token.value = "";
   test.value = { webhook: "idle", mcp: "idle", detail: "" };
@@ -54,13 +59,21 @@ function reset() {
   prepared.value = null;
 }
 
-async function choose_avatar(event) {
+function choose_avatar(event) {
   const file = event.target.files?.[0];
   event.target.value = "";
   if (!file) return;
+  crop_file.value = file;
+  crop_open.value = true;
+}
+
+async function confirm_avatar({ file, crop }) {
   avatar_loading.value = true;
-  try { avatar.value = await bridge.admin.avatar_from_file(file); }
-  catch (error) { bridge.notify("error", error.message); }
+  try {
+    avatar.value = await bridge.admin.avatar_from_file(file, crop);
+    crop_open.value = false;
+    crop_file.value = null;
+  } catch (error) { bridge.notify("error", error.message); }
   finally { avatar_loading.value = false; }
 }
 function reset_avatar() { avatar.value = ""; }
@@ -212,7 +225,7 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
           <div class="moss-bot-alert" role="note">
             <UIcon name="i-lucide-key-round" />
             <p>{{ t("建好后，要到 {platform} 的桌面客户端里复制一次 Webhook 密钥，第 3 步会用到。还没装桌面客户端的先下载：", { platform }) }}
-              <a v-if="prepared?.desktop_download_url" :href="prepared.desktop_download_url" target="_blank" rel="noopener noreferrer">{{ t("下载桌面客户端 ↗") }}</a></p>
+              <a v-if="prepared?.desktop_download_url" :href="prepared.desktop_download_url" target="_blank" rel="noopener noreferrer" class="moss-bot-link"><span>{{ t("下载桌面客户端") }}</span><UIcon name="i-lucide-external-link" aria-hidden="true" /></a></p>
           </div>
         </template>
         <template v-else>
@@ -255,6 +268,7 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
       </div>
     </template>
   </UModal>
+  <AvatarCropModal v-model:open="crop_open" :file="crop_file" :busy="avatar_loading" @confirm="confirm_avatar" />
 </template>
 
 <style scoped>
@@ -280,6 +294,9 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
 .moss-bot-alert > :deep(svg) { flex-shrink: 0; width: 16px; height: 16px; margin-top: 3px; color: var(--ui-warning); }
 .moss-bot-alert > p { margin: 0; }
 .moss-bot-alert a { color: var(--ui-primary); font-weight: 600; }
+.moss-bot-link { display: inline-flex; align-items: center; gap: 3px; text-decoration: none; vertical-align: baseline; }
+.moss-bot-link:hover { text-decoration: underline; }
+.moss-bot-link > :deep(svg) { flex-shrink: 0; width: 13px; height: 13px; }
 .moss-bot-lights { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .moss-bot-lights > li { display: flex; align-items: center; gap: 8px; color: var(--ui-text-muted); }
 .moss-bot-lights > li > :deep(svg) { flex-shrink: 0; width: 16px; height: 16px; color: var(--ui-text-dimmed); }

@@ -19,7 +19,7 @@ import { launch_settings, with_launch_settings_lock } from './launch_settings.mj
 import * as storage_guard from './storage_guard.mjs';
 import { relay_health_writer } from './relay_health.mjs';
 import { text_locale, t, with_channel_locale } from './i18n.mjs';
-import { DiscussionStore, acquire_lock, api, load_config, pause_if_running, service_drafts, validate_config } from './discussion_runner.mjs';
+import { DiscussionStore, acquire_lock, api, load_config, pause_if_running, read_runner_lock, runner_pid_alive, service_drafts, validate_config } from './discussion_runner.mjs';
 import { FreeRoomRunner, LIVE, member_drafts, write_proactive_access } from './free_runner.mjs';
 import { CHANNELS, can_notify, flush_moss_channel_replies, moss_approval_text, moss_question_channels, moss_setup_text,
   notice_sent, receive_replies, route_moss_message, send_notice } from './channels.mjs';
@@ -70,6 +70,10 @@ const RELAY_RESTART_MIN_MS = 1000;
 const GROUP_META_DEBOUNCE_MS = 750;
 const GROUP_META_REFRESH_MS = 5 * 60_000;
 const START_WAIT_MS = 5000;
+const LOCK_LOSS_CHECKS = 3;
+const LOCK_LOSS_GRACE_MS = 3000;
+const SHUTDOWN_MAX_MS = 50_000;
+const ORPHAN_SHUTDOWN_MAX_MS = 5000;
 // Pausing every room's running work before exit can take this long when many rooms are busy (an update stops it).
 const STOP_WAIT_MS = 60_000;
 // Left by `service stop` and cleared by any start: the local supervisor restarts a service that exited only without it.
@@ -396,6 +400,15 @@ class RoomWorker {
           return ops ? send_moss_group_question(this.home, ops, notice) : { status: 'unbound' };
         }
         const link = await phone_link(this.home, notice.room.site, notice.room.room);
+        if (notice.question) {
+          const paragraphs = [...notice.paragraphs];
+          if (link) {
+            const room_line = t('房间：{link}', { link });
+            if (paragraphs.length) paragraphs[paragraphs.length - 1] = `${paragraphs[paragraphs.length - 1]}\n${room_line}`;
+            else paragraphs.push(room_line);
+          }
+          return send_notice(this.home, { ...notice, paragraphs });
+        }
         const opening = link ? [t('打开房间（需在已配对的设备上）：{link}', { link })] : [];
         return send_notice(this.home, { ...notice, paragraphs: [...notice.paragraphs, ...opening] });
       } };
@@ -653,8 +666,19 @@ export class DiscussionService {
   /** Check the account's MOSS triggers in the same polling loop, independently of project deliveries. */
   check_steward_proactive() {
     if (this.closed || this.steward_poll || Date.now() < (this.steward_poll_at || 0)) return this.steward_poll;
-    this.steward_poll_at = Date.now() + STEWARD_PROACTIVE_POLL_MS;
-    this.steward_poll = import('./discussion_launch.mjs').then(({ poll_steward_proactive }) => poll_steward_proactive(this.home, { log: message => this.log(message) }))
+    const now = new Date();
+    this.steward_poll_at = now.getTime() + STEWARD_PROACTIVE_POLL_MS;
+    this.steward_poll = import('./discussion_launch.mjs').then(({ poll_steward_proactive, poll_moss_bot_tasks }) => {
+      const log = message => this.log(message), minute = Math.floor(now.getTime() / 60_000);
+      const checks = [poll_steward_proactive(this.home, { log })];
+      if (this.moss_bot_poll_minute !== minute) {
+        this.moss_bot_poll_minute = minute;
+        checks.push(poll_moss_bot_tasks(this.home, { now, log }));
+      }
+      return Promise.allSettled(checks).then(results => {
+        for (const result of results) if (result.status === 'rejected') log(`MOSS: ${result.reason.message}`);
+      });
+    })
       .catch(error => this.log(`MOSS: ${error.message}`)).finally(() => { this.steward_poll = null; });
     return this.steward_poll;
   }
@@ -1115,7 +1139,7 @@ export class DiscussionService {
     worker.wake();
     return t('已发到房间「{room}」', { room: worker.runner?.room_title || room });
   }
-  async close() {
+  async close({ owned = true } = {}) {
     this.closed = true;
     this.bulk_wakes.clear();
     await this.storage_scan?.catch(error => this.log(error.message));
@@ -1124,8 +1148,8 @@ export class DiscussionService {
     await Promise.all([...this.streams.values()].map(stream => stream.done));
     this.streams.clear();
     await Promise.all([...this.workers.values()].map(worker => worker.busy));
-    for (const worker of this.workers.values()) await worker.close(true);
-    try { this.write_status({ stopped: true }); } catch (error) { this.log(error.message); }
+    for (const worker of this.workers.values()) await worker.close(owned);
+    if (owned) try { this.write_status({ stopped: true }); } catch (error) { this.log(error.message); }
     this.workers.clear();
     await Promise.all([close_workspace_worker(), close_log_worker()]);
   }
@@ -1442,10 +1466,31 @@ export function sweep_service_home(home, now = Date.now(), log = () => {}, orpha
 
 /** Return the live service PID, or 0 when no service owns the home lock. */
 export function service_pid(home) {
-  const path = join(home, 'runner.lock');
-  if (!existsSync(path)) return 0;
-  const pid = Number(readFileSync(path, 'utf8'));
-  try { process.kill(pid, 0); return pid; } catch (error) { return error.code === 'EPERM' ? pid : 0; }
+  const pid = read_runner_lock(home);
+  return runner_pid_alive(pid) ? pid : 0;
+}
+
+/** Suspend work on uncertain ownership, and exit only on repeated positive evidence. */
+function lock_loss_probe(home) {
+  let misses = 0, since = 0;
+  return () => {
+    let pid;
+    try { pid = read_runner_lock(home); } catch { misses = 0; return 'unknown'; }
+    if (pid === process.pid) { misses = 0; return 'owned'; }
+    if (pid !== null && !runner_pid_alive(pid)) { misses = 0; return 'unknown'; }
+    const now = performance.now();
+    if (!misses++) since = now;
+    return misses >= LOCK_LOSS_CHECKS && now - since >= LOCK_LOSS_GRACE_MS ? 'lost' : 'unknown';
+  };
+}
+
+/** A removed home or a broken output stream cannot stop the cleanup path. */
+function service_logger(home, output) {
+  return message => {
+    const line = `${new Date().toISOString()} ${message}`;
+    try { appendFileSync(join(home, 'service.log'), `${line}\n`); } catch { /* Home may have been removed. */ }
+    try { output(line); } catch { /* Output may have been closed by the caller. */ }
+  };
 }
 
 /** Require a startup receipt from the current lock owner, not a previous process's status. */
@@ -1462,16 +1507,14 @@ export async function run_service(home, output = () => {}) {
   assert_shared_home(home);
   ensure_global_experts_migrated(home);
   const release = acquire_lock(home);
-  const log_line = message => {
-    const line = `${new Date().toISOString()} ${message}`;
-    appendFileSync(join(home, 'service.log'), `${line}\n`);
-    output(line);
-  };
+  const log_line = service_logger(home, output);
   const service = new DiscussionService(home, undefined, log_line);
   service.push = true;
   const stop_path = join(home, 'stop.request');
   if (existsSync(stop_path)) unlinkSync(stop_path);
   let share_manager, close_daemons;
+  let lost_lock = false;
+  const lock_state = lock_loss_probe(home);
   let stopped = false, syncing = null, relaying = null, channels = null, direct = null, receiving = null, updating_pi = null, pi_checked = false;
   const relay_stop = new AbortController();
   const stop = () => { stopped = true; relay_stop.abort(); };
@@ -1481,7 +1524,7 @@ export async function run_service(home, output = () => {}) {
     const { authenticate_room_daemon } = await import('./discussion_launch.mjs');
     service.room_daemons = new RoomDaemons(home, { log: log_line });
     close_daemons = await daemon_control(home, service.room_daemons, input => authenticate_room_daemon(home, input));
-    share_manager = (await import('./share_service.mjs')).start_share_manager(home);
+    share_manager = (await import('./share_service.mjs')).start_share_manager(home, { report: error => log_line(error.message) });
     log_line(`讨论服务已启动 pid=${process.pid}`);
     atomic_json(join(home, 'status.json'), { pid: process.pid, ready: true,
       updated_at: Math.floor(Date.now() / 1000), rooms: [] });
@@ -1529,7 +1572,11 @@ export async function run_service(home, output = () => {}) {
           if (!failed && !relay_stop.signal.aborted && !stopped && Date.now() - started >= RELAY_RESTART_MIN_MS) start_relay();
         });
     };
-    while (!stopped && !existsSync(stop_path)) {
+    while (!stopped) {
+      const ownership = lock_state();
+      if (ownership === 'lost') { lost_lock = true; log_line('runner.lock ownership lost'); break; }
+      if (ownership !== 'owned') { await sleep(LOOP_MS); continue; }
+      if (existsSync(stop_path)) break;
       try { await service.tick({ wait: false }); } catch (error) { log_line(`服务检查失败：${error.message}`); }
       try { service.monitor_storage(Date.now() - swept_at >= SWEEP_MS); } catch (error) { log_line(error.message); }
       if (Date.now() - swept_at >= SWEEP_MS) {
@@ -1564,47 +1611,68 @@ export async function run_service(home, output = () => {}) {
       await sleep(LOOP_MS);
     }
   } finally {
+    const owned = !lost_lock && owns_lock(home);
+    const deadline = setTimeout(() => { log_line('Runner shutdown deadline exceeded'); process.exit(1); },
+      owned ? SHUTDOWN_MAX_MS : ORPHAN_SHUTDOWN_MAX_MS);
     relay_stop.abort();
-    await close_daemons?.().catch(error => log_line(error.message));
-    share_manager?.close();
-    direct?.close();
-    await Promise.all([syncing, relaying, channels?.done(), receiving, updating_pi]);
-    await service.close();
-    if (existsSync(stop_path)) unlinkSync(stop_path);
-    log_line('讨论服务已停止');
-    release();
+    await Promise.allSettled([
+      Promise.resolve().then(() => share_manager?.close({ remove_receipt: owned })),
+      ...(owned ? [Promise.resolve().then(() => close_daemons?.()), Promise.resolve().then(() => direct?.close())] : []),
+      syncing, relaying, Promise.resolve().then(() => channels?.done()), receiving, updating_pi, service.close({ owned }),
+    ]).then(results => results.forEach(result => { if (result.status === 'rejected') log_line(result.reason.message); }));
+    clearTimeout(deadline);
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
+    if (!owned) process.exit(0); // The detached process owns its sockets, not the new owner's endpoint files.
+    if (owns_lock(home)) {
+      try { rmSync(stop_path, { force: true }); } catch (error) { log_line(error.message); }
+      log_line('讨论服务已停止');
+      try { release(); } catch (error) { log_line(error.message); }
+    }
   }
 }
 
+function owns_lock(home) {
+  try { return read_runner_lock(home) === process.pid; } catch { return false; }
+}
+
+/** Claim the same lock as the child so an unclaimed start cannot acquire it during cancellation. */
+function cancel_unclaimed_start(home, child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  let release;
+  try { release = acquire_lock(home, { create_directory: false, reclaim_stale: false }); }
+  catch { return false; }
+  try { return child.kill(); } finally { try { release(); } catch { /* Lock may have disappeared. */ } }
+}
+
 /** Start the detached service once; an already running service is reused. */
-export async function start_service(home) {
+export async function start_service(home, { spawn_process = spawn, wait_ms = START_WAIT_MS } = {}) {
   assert_shared_home(home);
   rmSync(join(home, STOPPED_MARKER), { force: true });
   const running = service_pid(home);
   if (service_ready(home, running)) return { running: true, ready: true, pid: running, started: false };
   mkdirSync(home, { recursive: true });
-  let child, spawn_error;
+  let child, spawn_error, claimed = false;
   if (!running) {
     const stop_path = join(home, 'stop.request');
     if (existsSync(stop_path)) unlinkSync(stop_path);
     const log = openSync(join(home, 'service.log'), 'a');
-    child = spawn(process.execPath, [SCRIPT, 'run'], { detached: true, windowsHide: true,
+    child = spawn_process(process.execPath, [SCRIPT, 'run'], { detached: true, windowsHide: true,
       stdio: ['ignore', log, log], env: { ...persisted_env(), DISCUSS_SERVICE_HOME: home } });
     closeSync(log);
     child.once('error', error => { spawn_error = error; });
     child.unref();
   }
-  for (let waited = 0; waited < START_WAIT_MS; waited += 200) {
+  for (let waited = 0; waited < wait_ms; waited += 200) {
     const pid = service_pid(home);
+    if (child?.pid && pid === child.pid) claimed = true;
     if (service_ready(home, pid)) {
-      if (child && pid !== child.pid && child.exitCode === null) child.kill();
       return { running: true, ready: true, pid, started: pid === child?.pid };
     }
     if (spawn_error) throw spawn_error;
     await sleep(200);
   }
+  if (!claimed) cancel_unclaimed_start(home, child);
   throw new Error(`讨论服务尚未确认就绪，请查看 ${join(home, 'service.log')}`);
 }
 

@@ -1,19 +1,90 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { room_share_job } from '../runner/discussion_launch.mjs';
-import { request_share_job, start_share_manager } from '../runner/share_service.mjs';
+import { request_share_job, sharing_available, start_share_manager } from '../runner/share_service.mjs';
 import { SHARE_SITE } from '../runner/share_shared.mjs';
+import { listen_local } from './local_port.mjs';
+
+test('removing an empty share inbox closes its manager and stops reporting errors', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'share-inbox-'));
+  const errors = [];
+  const manager = start_share_manager(home, { report: error => errors.push(error) });
+  t.after(() => { manager.close(); rmSync(home, { recursive: true, force: true }); });
+  assert.equal(sharing_available(home), true);
+  rmdirSync(join(home, 'share-jobs', 'inbox'));
+  const deadline = Date.now() + 5000;
+  while (sharing_available(home) && Date.now() < deadline) await delay(50);
+  assert.equal(sharing_available(home), false);
+  await delay(1300);
+  assert.equal(errors.length, 1);
+});
 
 async function wait_for(read, predicate) {
   for (let i = 0; i < 200; i++) { const value = read(); if (predicate(value)) return value; await delay(10); }
   assert.fail('Job did not reach its expected phase');
 }
+
+test('a watcher error preserves publishing and later inbox requests', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'share-watch-fallback-'));
+  const room = 'watch-fallback', base = '/api/rooms/' + room;
+  const info = { id: room, title: room, members: [], message_count: 0 };
+  const server = await listen_local(createServer((request, response) => {
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    const data = request.url === base ? info : request.url === '/api/rooms' ? { rooms: [info] } : { messages: [] };
+    response.end(JSON.stringify(data));
+  }));
+  const gate = Promise.withResolvers();
+  let publishing = false;
+  const errors = [];
+  let manager;
+  t.after(async () => {
+    gate.resolve();
+    manager?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  });
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port: server.address().port }));
+  manager = start_share_manager(home, { report: error => errors.push(error), transport: {
+    snapshot: async (path, method, body, token, signal) => {
+      publishing = true;
+      await gate.promise;
+      signal.throwIfAborted();
+      const id = 'S'.repeat(22);
+      return { id, url: SHARE_SITE + '/s/' + id, manage_token: 'T'.repeat(43) };
+    }
+  } });
+  const prepare = { op: 'prepare', room_id: room, token: 'test' };
+  const { id } = manager.command(prepare).job;
+  const get = id => manager.command({ op: 'get', room_id: room, id }).job;
+  await wait_for(() => get(id), job => job.phase === 'ready');
+  manager.command({ ...prepare, op: 'publish', id });
+  await wait_for(() => publishing, Boolean);
+  const fault = Object.assign(new Error('injected watcher failure'), { code: 'EIO' });
+  manager.watcher.emit('error', fault);
+  assert.equal(manager.watcher, null);
+  assert.equal(sharing_available(home), true);
+  gate.resolve();
+  await wait_for(() => get(id), job => job.phase === 'published');
+
+  const uid = randomUUID(), inbox = join(home, 'share-jobs', 'inbox'), ack = join(inbox, 'ack-' + uid + '.json');
+  writeFileSync(join(inbox, 'req-' + uid + '.json'), JSON.stringify(prepare));
+  await wait_for(() => existsSync(ack), Boolean);
+  const next = JSON.parse(readFileSync(ack, 'utf8')).value.job.id;
+  assert.notEqual(next, id);
+  await wait_for(() => get(next), job => job.phase === 'ready');
+  manager.command({ ...prepare, op: 'publish', id: next });
+  await wait_for(() => get(next), job => job.phase === 'published');
+  assert.deepEqual(errors, [fault]);
+});
 
 test('managed shares preserve the reviewed snapshot, selections and room boundary across cancel, retry and restart', async () => {
   const saved_entry_key = process.env.DISCUSS_ENTRY_KEY_FILE;

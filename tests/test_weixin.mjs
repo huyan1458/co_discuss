@@ -84,11 +84,13 @@ test('a reply to a notice without a room, quoted or not, goes to no room rather 
 });
 
 test('a question notice keeps its question and version, and a reply to it carries them; a goal notice carries none', async t => {
-  const { home, fetch, receive } = fixture(t);
+  const { home, sent, fetch, receive } = fixture(t);
   const posted = [];
   const on_reply = async target => { posted.push(target); return '好'; };
   await receive(on_reply, [owner_text('你好')]);
-  await send_notice(home, { key: 'site/room-a/question-12-v2', room: room('room-a', '开场'), question: { id: 12, version: 2 }, paragraphs: ['问题 #12'] }, { fetch });
+  await send_notice(home, { key: 'site/room-a/question-12-v2', room: room('room-a', '开场'), question: { id: 12, version: 2 },
+    paragraphs: ['问题 #12（Codex）', '选哪项？\n1. A\n2. B'] }, { fetch });
+  assert.equal(sent.at(-1), '💬 CoDiscuss｜开场 · 问题 #12（Codex）\n\n选哪项？\n\n1. A\n\n2. B', 'Weixin expands single line breaks so options do not fold together');
   await receive(on_reply, [owner_text('1')]);
   await send_notice(home, { key: 'site/room-a/goal-1-pending-100', room: room('room-a', '开场'), paragraphs: ['主持人在等你确认：'] }, { fetch });
   await receive(on_reply, [owner_text('继续')]);

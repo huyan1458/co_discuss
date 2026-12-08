@@ -6,11 +6,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { adapter_of } from './adapters/index.mjs';
 import { atomic_json } from './files.mjs';
+import { t } from './i18n.mjs';
 
 const BOT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MACHINE_ID = /^[a-f0-9]{32}$/;
 const PROBE_TIMEOUT_MS = 45_000;
 const PROBE_POLL_MS = 250;
+const CLAIM_LEASE_MS = 30_000;
+const CLAIM_RECOVERY_MS = 5 * 60_000;
+const MAX_SCHEDULES = 32;
+const MAX_SCHEDULE_TITLE = 80;
+const MAX_SCHEDULE_PROMPT = 8000;
 
 function bots_path(home) { return join(home, 'notify', 'moss-bots.json'); }
 
@@ -31,6 +37,7 @@ function save_bot(home, id, value) {
     else delete bots[id];
     atomic_json(path, bots);
     lock.exec('COMMIT');
+    return next;
   } finally { lock.close(); }
 }
 
@@ -68,8 +75,11 @@ export function record_moss_bot_health(home, bot_id, error = '') {
 function bot_view(home, bot) {
   const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url } = bot;
   const { last_test_at, last_test_ok, last_error } = bot_health(home, bot);
+  const mcp_name = `codiscuss_${bot_id}`;
   return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url,
+    mcp_name, routine_prompt: bot_adapter(adapter).routine_prompt(mcp_name),
     avatar: bot.avatar || '',
+    schedules: bot.schedules || [],
     mcp_token_masked: `••••${bot.mcp_token.slice(-4)}`, has_webhook: Boolean(bot.webhook_token),
     last_test_at: last_test_at ?? null, last_test_ok: last_test_ok ?? false, last_error: last_error ?? '' };
 }
@@ -135,7 +145,8 @@ export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout
   const probe = await begin_probe(bot.bot_id, signal);
   let accepted = false, status = 0, mcp_received = false;
   try {
-    ({ accepted, status } = await adapter.webhook(settings, { ticket: probe.ticket, task: 'ping' }, { fetcher, signal }));
+    const payload = { ticket: probe.ticket, task: 'ping', sent_at: new Date().toISOString() };
+    ({ accepted, status } = await adapter.webhook(settings, payload, { fetcher, signal }));
     if (accepted) mcp_received = await probe.wait(signal) === true;
   } catch (error) {
     if (!signal.aborted) throw error;
@@ -161,6 +172,78 @@ function webhook_values(bot, input) {
   };
 }
 
+function schedule_values(input, saved = []) {
+  if (input === undefined) return saved;
+  if (!Array.isArray(input) || input.length > MAX_SCHEDULES) throw new Error('invalid_bot_schedules');
+  const entries = new Map(saved.map(item => [item.id, item])), seen = new Set();
+  return input.map(item => {
+    const id = item?.id ?? randomBytes(12).toString('hex');
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    const prompt = typeof item?.prompt === 'string' ? item.prompt.trim() : '';
+    const { at, weekdays } = item?.schedule || {};
+    if (typeof id !== 'string' || !BOT_ID.test(id) || seen.has(id)
+      || title.length > MAX_SCHEDULE_TITLE || !prompt || prompt.length > MAX_SCHEDULE_PROMPT
+      || typeof item.enabled !== 'boolean' || typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)
+      || (weekdays !== undefined && (!Array.isArray(weekdays) || weekdays.length > 7
+        || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)))) throw new Error('invalid_bot_schedules');
+    seen.add(id);
+    const previous = entries.get(id);
+    return { id, title, prompt, enabled: item.enabled, schedule: { at, ...(weekdays?.length ? { weekdays: [...new Set(weekdays)].sort() } : {}) },
+      ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, claim_at: previous.claim_at, claim_text: previous.claim_text } : {}) };
+  });
+}
+
+const local_time = date => [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+const local_slot = date => `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}T${local_time(date)}`;
+
+function recoverable_claim(item, now) {
+  const elapsed = now - Date.parse(item.last_run_at);
+  return item.last_status === 'dispatching' && elapsed >= 0 && elapsed <= CLAIM_RECOVERY_MS
+    && now - Date.parse(item.claim_at || item.last_run_at) >= CLAIM_LEASE_MS;
+}
+
+function due_schedule(item, now) {
+  if (item.enabled && recoverable_claim(item, now)) return true;
+  return item.enabled && item.schedule.at === local_time(now)
+    && (!item.schedule.weekdays || item.schedule.weekdays.includes(now.getDay()))
+    && (!item.last_run_at || local_slot(new Date(item.last_run_at)) !== local_slot(now));
+}
+
+/** Claim a civil minute before posting, so parallel ticks or restarts never send it twice. */
+async function run_bot_schedule(home, bot, id, now, dispatch) {
+  let text;
+  const claim_at = now.toISOString();
+  let last_run_at;
+  save_bot(home, bot.bot_id, current => {
+    const item = current?.schedules?.find(entry => entry.id === id);
+    if (!current?.enabled || current.room_id !== bot.room_id || !item || !due_schedule(item, now)) return current;
+    const recovery = recoverable_claim(item, now);
+    last_run_at = recovery ? item.last_run_at : claim_at;
+    const title = t('外部 Bot 定时任务');
+    text = recovery && item.claim_text || `${title}${item.title ? ` · ${item.title}` : ''}\n\n${item.prompt}`;
+    return { ...current, schedules: current.schedules.map(entry => entry.id === id
+      ? { ...entry, last_run_at, claim_at, claim_text: text, last_status: 'dispatching' } : entry) };
+  });
+  if (!text) return;
+  const key = createHash('sha256').update(JSON.stringify([bot.bot_id, id, local_slot(new Date(last_run_at))])).digest('hex');
+  let last_status = 'failed';
+  try {
+    await dispatch(bot.room_id, { author: '用户', text, submission_id: `moss-bot-schedule-${key}` });
+    last_status = 'queued';
+  } finally {
+    save_bot(home, bot.bot_id, current => current && { ...current, schedules: (current.schedules || []).map(entry =>
+      entry.id === id && entry.claim_at === claim_at && entry.last_status === 'dispatching' ? { ...entry, claim_text: undefined, last_status } : entry) });
+  }
+}
+
+/** Dispatch enabled local-time schedules through the same room ingress as manually sent tasks. */
+export async function poll_moss_bot_schedules(home, { now = new Date(), dispatch, log = () => {} }) {
+  const tasks = Object.values(read_bots(home)).filter(bot => bot.enabled && bot.room_id).flatMap(bot =>
+    (bot.schedules || []).filter(item => due_schedule(item, now)).map(item =>
+      run_bot_schedule(home, bot, item.id, now, dispatch).catch(() => log(`MOSS Bot schedule ${item.id}: dispatch failed`))));
+  await Promise.all(tasks);
+}
+
 /** Exchange non-sensitive room metadata with the local backend and keep the Webhook in the local store only. */
 export async function change_moss_bot(home, action, input, rooms) {
   if (!['create', 'update', 'delete'].includes(action)) throw new Error('invalid_bot_action');
@@ -173,6 +256,7 @@ export async function change_moss_bot(home, action, input, rooms) {
   }
   if (action === 'create' && input.adapter !== bot.adapter) throw new Error('invalid_remote_bot_adapter');
   if ((action === 'create') === Boolean(bot.room_id)) throw new Error('invalid_bot_room_state');
+  const schedules = input.schedules === undefined ? undefined : schedule_values(input.schedules);
   const credentials = adapter.webhook_settings(webhook_values(bot, input));
   const update = { bot_id: bot.bot_id, adapter: bot.adapter, display_name: display_name(input, bot.display_name),
     avatar: input.avatar === undefined ? bot.avatar || '' : input.avatar,
@@ -180,7 +264,7 @@ export async function change_moss_bot(home, action, input, rooms) {
   const room_id = bot.room_id || await rooms.create(update);
   if (bot.room_id) await rooms.update(room_id, update);
   if (typeof room_id !== 'string' || !room_id) throw new Error('missing_bot_room');
-  const saved = { ...bot, ...update, ...credentials, room_id, enabled: true };
-  save_bot(home, bot.bot_id, saved);
+  const saved = save_bot(home, bot.bot_id, current => ({ ...current, ...update, ...credentials, room_id, enabled: true,
+    schedules: schedule_values(schedules, current?.schedules) }));
   return { ok: true, bot: bot_view(home, saved), room_id };
 }

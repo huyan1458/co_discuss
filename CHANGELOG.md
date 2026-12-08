@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.28 (2026-12-07 19:47)
+
+- New: External bot windows can send and receive attachments and run "Schedules" set in the right pane; MOSS can also hand tasks to a bot and bring back the result.
+- New: Crop external bot and account avatars before saving.
+- New: Shift-click in the member list to select a range of members.
+- Changed: Experience candidates awaiting your confirmation now show their applicable scenario first, with the reason and source when expanded.
+
 ## 0.6.27 (2026-12-07 07:39)
 
 - New: External bot windows in MOSS support "Delete external bot" to unbind and archive the window without removing platform settings.

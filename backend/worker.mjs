@@ -694,7 +694,7 @@ async function handle_bot_mcp(request, env, path) {
   if (!env.RELAY) return respond({ error: "computer_offline" }, 503);
   const authorization = request.headers.get("Authorization") || "";
   if (!/^Bearer [A-Za-z0-9_-]{1,256}$/.test(authorization)) return respond({ error: "invalid_bot_credential" }, 401);
-  const payload = await read_payload(request, 64 * 1024);
+  const payload = await read_payload(request, 128 * 1024);
   const target = await machine_relay(env, match[1]);
   return target.fetch("https://relay.internal/", { method: "POST",
     headers: { "X-Relay-Role": "bot_mcp", "Content-Type": "application/json" },

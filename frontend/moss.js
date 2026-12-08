@@ -1,18 +1,30 @@
 import moss_idle_src from "./moss-idle.png";
 import moss_running_src from "./moss-running.png";
 import moss_waiting_src from "./moss-waiting.png";
-import { computed, effectScope, reactive, watch } from "vue";
+import { computed, effectScope, reactive, ref, watch } from "vue";
 import { cache_scope, create_latest_guard } from "./latest-guard.js";
 import { locale, t } from "./i18n.js";
 import { ADAPTER_IDS, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { failure_dismissed, is_unread, wait_ended } from "./room-seen.js";
+
+/** The MOSS window last open (主理人, 私信, group or external bot), kept across sidebar drawer mount/unmount (#24115). */
+const MOSS_WINDOW_KEY = "codiscuss.moss-window";
+export const last_moss_window = ref((() => {
+  try { return localStorage.getItem(MOSS_WINDOW_KEY) || ""; } catch { return ""; }
+})());
+export function remember_moss_window(id) {
+  if (!id || id === last_moss_window.value) return;
+  last_moss_window.value = id;
+  try { localStorage.setItem(MOSS_WINDOW_KEY, id); } catch { /* storage blocked */ }
+}
 
 /**
  * MOSS's three kinds of window (`.dev/plans/MOSS对外窗口/` §12.1): the owner's own (主理人), the private chat every channel
  * comes into (私聊), and one per chat group. Each is a room of its kind; all show as MOSS pages.
  */
 // `steward_bot`: an external bot's window (`.dev/plans/MOSS外部Bot接入/CONTRACT_PHASE1.md` §1), one per bound bot.
-export const MOSS_KINDS = ["steward", "steward_private", "steward_group", "steward_bot"];
+export const MOSS_LOCAL_KINDS = ["steward", "steward_private", "steward_group"];
+export const MOSS_KINDS = [...MOSS_LOCAL_KINDS, "steward_bot"];
 export const is_moss_room = (room) => MOSS_KINDS.includes(room?.system_kind);
 /** The key a group window's settings are kept under (`steward.windows`), from its room's `window`. */
 export const moss_window_key = (room) => room?.window ? `${room.window.channel}:${room.window.chat_id}` : "";
@@ -98,9 +110,11 @@ export function moss_window_state(room, open_room, now = Date.now() / 1000) {
     const target = is_open ? open_room : room;
     const member = (target?.free?.members || []).find((item) => item.status !== "removed");
     const profile = adapter_profile(target?.external_bot?.adapter || room.external_bot?.adapter);
-    if (moss_bot_wait(member, profile, now) || (!is_open && (entry.waiting_user_since > 0 || entry.attention === "waiting_user"))) {
+    const wait = moss_bot_wait(member, profile, now);
+    if (wait?.approval || (!is_open && (entry.waiting_user_since > 0 || entry.attention === "waiting_user"))) {
       return { kind: "waiting_approval", label: t("等待批准"), running: true };
     }
+    if (wait) return { kind: "slow", label: t("处理较久"), running: true };
   }
   if (is_open ? moss_running(open_room) : room.running) return { kind: "running", label: t("进行中"), running: true };
   const own = room_attention(entry, false);
@@ -287,8 +301,19 @@ export function moss_bot_request(bridge, path = "", body = {}, method = "POST") 
 export function moss_bot_test_error(error, status = 0) {
   if (error === "webhook_not_accepted") return t("Webhook 没有受理：检查地址和密钥是否复制完整。");
   if (error === "mcp_callback_timeout") return t("45 秒内没收到 Bot 回传：检查第 1 步的 MCP 服务器是否已添加并启用。");
+  if (error === "remote_execution_timeout") return t("上次执行超时未收到 Bot 回传：可点「测试连接」检查连通性。");
   if (error) return error;
   return status ? t("Webhook 返回 HTTP {status}", { status }) : "";
+}
+
+/** Copy an external bot's latest Routine prompt (`bot_entry.routine_prompt`) to the clipboard and notify. */
+export async function copy_bot_routine_prompt(bridge, bot_entry) {
+  const prompt = bot_entry?.routine_prompt;
+  if (!prompt) return;
+  try {
+    await navigator.clipboard.writeText(prompt);
+    bridge.notify("info", t("已复制最新 Routine 口令"));
+  } catch (error) { bridge.notify("error", t("复制失败：{error}", { error: error.message })); }
 }
 
 /** Refresh the bound bots, keeping the last list on a failed read (cache first). */
@@ -313,9 +338,11 @@ export function load_moss_bots(bridge, { fresh = false } = {}) {
 /** The adapters whose software is a remote bot (`kind: 'remote_bot'`), read from the adapter layer, never by name. */
 export const remote_bot_adapters = () => ADAPTER_IDS.filter((id) => adapter_profile(id)?.kind === "remote_bot");
 
+const BOT_SLOW_WAIT_SECONDS = 120;
+
 /**
- * Whether an external bot's run looks stuck on an approval in its own app: it said so (`waiting_approval`), or it has
- * been silent past its software's declared `remote_approval_wait_seconds` (contract §4). Null when no run is going.
+ * Whether an external bot's run explicitly asks for approval (`waiting_approval`), or has been silent past the slow
+ * threshold (at least 120s). Null when no run is going or it is still responding normally.
  * @param {object|undefined} member The bot's member in its open room, with its live execution.
  * @param {object|null} profile Its adapter profile.
  * @param {number} now Seconds since the epoch.
@@ -324,9 +351,10 @@ export const remote_bot_adapters = () => ADAPTER_IDS.filter((id) => adapter_prof
 export function moss_bot_wait(member, profile, now) {
   const execution = member?.execution;
   if (!["dispatched", "started"].includes(execution?.status)) return null;
-  const limit = profile?.capabilities?.remote_approval_wait_seconds;
   const silent = Math.max(0, Math.floor(now - (execution.activity_at || execution.created_at || now)));
   if (execution.activity === "waiting_approval") return { approval: true, silent_seconds: silent };
+  const declared = profile?.capabilities?.remote_approval_wait_seconds;
+  const limit = declared || profile?.kind === "remote_bot" ? Math.max(BOT_SLOW_WAIT_SECONDS, declared || 0) : 0;
   return limit && silent >= limit ? { approval: false, silent_seconds: silent } : null;
 }
 

@@ -440,10 +440,11 @@ class SingleMemberTests(FreeRoomTests):
             free_room.save_account_quota(connection, "Claude", {"windows": [account]}, now + 60)
             saved = free_room.account_quotas(connection)["Claude"]["windows"]
             self.assertEqual([window["group"] for window in saved], ["", "Fable"])
-            self.assertEqual(saved[1], {**model, "models": []})
+            self.assertEqual(saved[1], {**model, "models": [], "read_at": now})
             replacement = {**model, "used": 0.3}
             free_room.save_account_quota(connection, "Claude", {"windows": [replacement]}, now + 61)
-            self.assertEqual(free_room.account_quotas(connection)["Claude"]["windows"], [{**replacement, "models": []}])
+            self.assertEqual(free_room.account_quotas(connection)["Claude"]["windows"],
+                             [{**replacement, "models": [], "read_at": now + 61}])
             free_room.save_account_quota(connection, "Claude", {"windows": [model]}, now + 62)
             free_room.save_account_quota(connection, "Claude", {"windows": [account]}, now + 120)
             self.assertEqual(free_room.account_quotas(connection)["Claude"]["windows"], [{**account, "models": []}])
@@ -2581,7 +2582,7 @@ class MultiMemberTests(FreeRoomTests):
         status, retried = self.request(f"{self.path}/executions/{again[1]['id']}", {"action": "retry"}, self.owner)
         self.assertEqual(status, 200, retried)
         self.assertIn("额度重置前重试多半仍会失败", retried["warning"])
-        self.assertEqual(attention(), ("", None))
+        self.assertEqual(attention(), ("running", None))
         self.assertEqual(self.reserve_for("Claude")[0], 200, "the owner's retry lifts the hold")
 
     def test_signed_out_and_truncated_failures_are_classified_without_a_quota_hold(self):

@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { member_actions, member_model_settings, member_efforts, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { slash_insertion } from "../runner/slash_names.mjs";
@@ -1730,6 +1730,29 @@ test("a concurrent push lets the receipt read replace the member card before rea
   assert.equal(reads, 1);
   await scheduled();
   assert.equal(reads, 2);
+});
+
+test("an unchanged room read (304 reuses the shown object) skips rebuilding and publishing; a 200 read recalibrates", async () => {
+  const { context, state } = attachment_fixture();
+  state.refresh_version = 1;
+  const shown = state.room;
+  let answer = shown, renders = 0, models = 0, publishes = 0;
+  Object.assign(context, { ROOM_TIMING_ENABLED: false, room_views: new Map([[shown.id, shown]]), member_copies: new Map(),
+    cache_room_entry: (cache, key, value) => cache.set(key, value), merge_room_folder: room => room, messages_shown: () => false,
+    render_room() { renders++; }, load_room_models() { models++; }, publish_view() { publishes++; }, request_json: async () => answer });
+  vm.runInContext(source.slice(source.indexOf("async function refresh_room_content("), source.indexOf("/** Refresh a room with version")), context);
+  await context.refresh_room_content(shown.id, state.refresh_version, {});
+  assert.deepEqual([renders, models, publishes], [0, 0, 0]);
+  assert.equal(state.room, shown);
+  answer = { ...shown, message_count: 9 };
+  await context.refresh_room_content(shown.id, state.refresh_version, {});
+  assert.deepEqual([renders, models, publishes], [1, 1, 1]);
+  assert.equal(state.room, answer);
+  // A local overlay (here an optimistic rename) makes the shown room differ from the read, so it is applied again.
+  context.merge_room_folder = room => ({ ...room, title: "renamed" });
+  await context.refresh_room_content(shown.id, state.refresh_version, {});
+  assert.deepEqual([renders, models, publishes], [2, 2, 2]);
+  assert.equal(state.room.title, "renamed");
 });
 
 test("a busy room previews consecutive sends in the queue and reconciles push and POST receipts", async () => {
@@ -3546,6 +3569,23 @@ test('room collaboration settings apply only to the current room without changin
   await context.set_room_image_generation(true);
   await context.flush_create_preferences();
   assert.deepEqual(store.saved, { host_workflows: false, chain_rounds: 10, api_max_requests: 300, image_generation: false });
+});
+
+test('API presets and workflow cards reuse a key-only platform after the form is reopened', () => {
+  const { context } = theme_fixture(), launch = context.test_state.launch, bridge = context.window.discuss_view;
+  context.structuredClone = structuredClone;
+  const base_url = 'https://api.deepseek.com/v1';
+  launch.api_providers = { DeepSeek: { base_url, api_protocol: 'chat', models: ['default-model'] } };
+  launch.api_keys = { [base_url]: 'local-reference' };
+  for (const [name, model, workflow] of [['DeepSeek-test', 'selected-model', false], ['DeepSeek-role', '', true]]) {
+    bridge.apply_expert_preset(name, { name, model, _from_workflow: workflow });
+    const profile = launch.profiles[name];
+    assert.equal(profile.adapter, 'api');
+    assert.equal(profile.base_url, base_url);
+    assert.equal(profile.api_protocol, 'chat');
+    assert.equal(profile.api_key_ref, 'local-reference');
+    assert.equal(profile.model, model || 'default-model');
+  }
 });
 
 test('switching a preset card changes its platform defaults without rewriting the saved role', () => {
@@ -6916,11 +6956,15 @@ test("defaults_pending does not block model selection for a known adapter and ef
     launch: { available: true, saved_profiles: {}, room_models: { room_id: "r1", participants } },
   });
   const bridge = { platform_of: (name) => name.split("-")[0] };
-  const explicit = member_model_settings(member, make_view({
-    "Antigravity-preset1": { adapter: "antigravity_cli", model: "gemini-4-carbon-low", defaults_pending: true },
-  }), bridge);
+  const explicit_view = make_view({
+    "Antigravity-preset1": { adapter: "antigravity_cli", model: "gemini-4-carbon-low", project_access: "read", defaults_pending: true },
+  });
+  const explicit = member_model_settings(member, explicit_view, bridge);
   assert.equal(explicit.reason, "", "an explicit model on a known adapter stays editable while defaults query runs");
   assert.equal(explicit.draft.model, "gemini-4-carbon-low");
+  const access = project_files(member, explicit_view.launch.room_models, explicit_view);
+  assert.equal(access.value, "read");
+  assert.equal(access.editable, true, "project access stays editable while slow agy defaults query runs");
   const implicit = member_model_settings(member, make_view({
     "Antigravity-preset1": { adapter: "antigravity_cli", defaults_pending: true },
   }), bridge);

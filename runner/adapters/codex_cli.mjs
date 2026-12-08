@@ -14,13 +14,16 @@ import { program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
 import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, launch_directory, log_entries, model_entry, json_line, not_sent,
-  page_sessions, project_directory, prompt_title, query_catalog, remove_session_files, same_path, shell_written_paths, tree_killable, trim_preview } from './common.mjs';
+  page_sessions, project_directory, prompt_title, query_catalog, remove_session_files, same_path, shell_written_paths, track_windows_codex_tree,
+  tree_killable, trim_preview } from './common.mjs';
 import { codex_limits, describe_rollout, preview_rollout, rollout_desktop, scan_observation } from './codex_rollout.mjs';
 import { log_scan } from './log_worker.mjs';
 import { adapter_capabilities } from './profiles.mjs';
 
 /** Codex exec may linger after its final event; the finished turn is already saved, so stop it to free the session. */
 const CLI_EXIT_GRACE_MS = 1500;
+const WINDOWS_BRIDGE_STOP_MS = 7_000;
+const windows_bridge_trees = new WeakMap();
 const CODEX_PERMISSIONS_MIN_MINOR = 163;
 const FORK_TIMEOUT_MS = 60_000;
 const CODEX_BRIDGE = fileURLToPath(new URL('./codex_bridge.mjs', import.meta.url));
@@ -122,6 +125,7 @@ export function codex_permissions(config, task, platform = process.platform) {
 /** End a private process and release inherited pipe handles without touching retained background work. */
 function drain_codex_process(child) {
   if (child.lingers?.()) return;
+  if (windows_bridge_trees.has(child) && child.exitCode == null && child.signalCode == null) { child.kill(); return; }
   if (child.exitCode == null && child.signalCode == null) child.kill();
   for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
 }
@@ -240,7 +244,12 @@ function background_event(state, event, task) {
 
 /** Consume only documented lifecycle events, not text produced by agent tools. */
 function lifecycle(state, event, task, bind) {
-  if (event.type?.startsWith('background.') && task.on_followup) background_event(state, event, task);
+  const tree = windows_bridge_trees.get(state.child);
+  if (event.type === 'codiscuss.app_server') tree?.app_server(event.pid);
+  if (event.type?.startsWith('background.') && task.on_followup) {
+    try { background_event(state, event, task); }
+    finally { tree?.protect(Boolean(state.active_background?.size)); }
+  }
   if (event.type === 'codiscuss.interjection_confirmed') task.on_diagnostic?.({ interjection_confirmed: event.interjection_id });
   if (event.type === 'thread.started') bind(event.thread_id);
   if (event.type === 'codiscuss.turn') task.on_recovery?.({ kind: 'codex_turn',
@@ -661,19 +670,63 @@ async function chat(config, binding, task, spawn_process, user_home) {
   return daemon_chat(link, binding.session_id, task);
 }
 
-/** Use the standalone Windows sandbox for the native npm CLI, even when launched from the desktop app. */
+/** Ask the private bridge to preserve registered work on stop; fall back to its single process, never taskkill /T. */
+function stop_windows_bridge(child, tree, log) {
+  const kill_bridge = child.kill.bind(child);
+  const alive = () => child.exitCode == null && child.signalCode == null;
+  let timeout, deadline_reached = false, forced = false;
+  const log_stop = reason => {
+    try { log({ stage: 'stop', reason, pid: child.pid }); } catch { /* The runtime may already be gone. */ }
+  };
+  const force_if_unprotected = () => {
+    if (!deadline_reached || !alive() || forced || tree.protected()) return;
+    forced = true;
+    log_stop('bridge-unresponsive');
+    kill_bridge();
+  };
+  child.once('exit', () => clearTimeout(timeout));
+  child.stdin.on('error', () => { /* The exit event or bounded fallback handles a closed pipe. */ });
+  child.kill = () => {
+    if (!alive()) return false;
+    if (timeout) return true;
+    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write('{"cancel":true}\n');
+    timeout = setTimeout(() => {
+      deadline_reached = true;
+      if (alive() && tree.protected()) log_stop('protected-work');
+      force_if_unprotected();
+    }, WINDOWS_BRIDGE_STOP_MS);
+    timeout.unref();
+    return true;
+  };
+  return { app_server: tree.app_server, protect(active) {
+    tree.protect(active);
+    if (deadline_reached && !active) setImmediate(force_if_unprotected);
+  } };
+}
+
+/** Track the private bridge and sandbox preflight, retaining the standalone Windows sandbox environment. */
+function windows_codex_spawn(spawn_process, executable, task) {
+  const standalone = /[\\/]@openai[\\/]codex-win32-(?:x64|arm64)[\\/]vendor[\\/][^\\/]+[\\/]bin[\\/]codex\.exe$/i.test(executable);
+  const log_path = resolve(task.directory, 'codex_cli-' + task.id + '.log');
+  const log = fields => task.on_output(log_path, JSON.stringify({ type: 'codiscuss.process_cleanup', execution: task.id, ...fields }) + '\n');
+  return (command, args, options) => {
+    const env = { ...(options.env ?? process.env) };
+    if (standalone) {
+      for (const name of Object.keys(env)) if (name.toUpperCase() === 'CODEX_WINDOWS_REGISTERED_CORE') delete env[name];
+    }
+    const child = spawn_process(command, args, { ...options, env });
+    if (child.pid && typeof child.kill === 'function') {
+      const bridge = args[0] === CODEX_BRIDGE;
+      const tree = track_windows_codex_tree(child, { id: task.id, log, role: bridge ? 'bridge' : 'app-server' });
+      if (bridge) windows_bridge_trees.set(child, stop_windows_bridge(child, tree, log));
+    }
+    return child;
+  };
+}
+
 function deliver(config, binding, task, spawn_process, user_home) {
-  if (process.platform === 'win32' && /[\\/]@openai[\\/]codex-win32-(?:x64|arm64)[\\/]vendor[\\/][^\\/]+[\\/]bin[\\/]codex\.exe$/i.test(config.executable)) {
-    const spawn_cli = spawn_process;
-    spawn_process = (command, args, options) => {
-      const env = { ...(options.env ?? process.env) };
-      for (const name of Object.keys(env)) {
-        if (name.toUpperCase() === 'CODEX_WINDOWS_REGISTERED_CORE') delete env[name];
-      }
-      return spawn_cli(command, args, { ...options, env });
-    };
-  }
-  return cli_delivery(codex_cli, config, binding, task, spawn_process, user_home);
+  const launch = process.platform === 'win32' ? windows_codex_spawn(spawn_process, config.executable, task) : spawn_process;
+  return cli_delivery(codex_cli, config, binding, task, launch, user_home);
 }
 
 /** Recover only the recorded root turn in its thread. */
