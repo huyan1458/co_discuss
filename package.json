@@ -1,6 +1,6 @@
 {
-  "name": "ai_co_discuss",
-  "version": "0.6.39",
+  "name": "codiscuss",
+  "version": "0.6.40",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
@@ -27,7 +27,7 @@
     "packages/assets"
   ],
   "dependencies": {
-    "ai_co_discuss_assets": "1.0.0"
+    "codiscuss-assets": "1.0.0"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
