@@ -22,6 +22,8 @@ const EXPORT_LIMIT = 2 * 1024 * 1024;
 const RECOVERY_KIND = 'grok_process';
 const CATALOG_TIMEOUT_MS = 8000;
 const RESTRICTED_TOOLS = 'Shell,Read,Grep,Write,StrReplace,WebSearch';
+const COMMAND_HEAD = 80;
+const HEADLESS_BLOCK = /No one can approve this action in a non-interactive session|headless run cannot ask for approval/;
 
 function edit_rules(directories, flag) {
   return [...new Set(directories.filter(Boolean).map(directory => resolve(directory).replaceAll('\\', '/').replace(/\/$/, '')))]
@@ -96,7 +98,9 @@ function lifecycle(state, event, task, bind) {
       throw new Error(t('Grok 没有确认预期的会话 ID'));
     }
     if (event.stopReason !== 'end_turn') {
-      state.error = t('Grok 回合未正常结束（{reason}）', { reason: event.stopReason || 'unknown' });
+      state.error = event.stopReason === 'cancelled' && state.permission_blocked
+        ? headless_block_error(state)
+        : t('Grok 回合未正常结束（{reason}）', { reason: event.stopReason || 'unknown' });
       return;
     }
     if (!state.initialized) bind_recoverable(state, event.sessionId, task, bind);
@@ -108,13 +112,46 @@ function lifecycle(state, event, task, bind) {
   }
 }
 
+/** The first 80 characters of a blocked command, on one line. */
+function command_head(command) {
+  const flat = String(command).replace(/\s+/g, ' ').trim();
+  return flat.length > COMMAND_HEAD ? flat.slice(0, COMMAND_HEAD) + '…' : flat;
+}
+
+/** A headless approval refusal names the command and is not retried. An explicit deny is not this case. */
+function headless_block_error(state) {
+  return state.headless_command
+    ? t('Grok 在当前项目权限下不能运行这条命令：{command}；需要时把成员调到「全放开」', { command: state.headless_command })
+    : t('Grok 在当前项目权限下不能运行未放行的命令；需要时把成员调到「全放开」');
+}
+
+function block_text(event) {
+  if (!Array.isArray(event.content)) return '';
+  return event.content.map(block => block?.content?.type === 'text' ? block.content.text : '').filter(Boolean).join('\n');
+}
+
+/** Remember a headless approval refusal. The tool call has the full command; stderr may only have a prefix. */
+function remember_block(state, command) {
+  state.permission_blocked = true;
+  const head = command_head(command || '');
+  if (head) state.headless_command = head;
+}
+
+function stderr_line(state, line) {
+  if (!HEADLESS_BLOCK.test(line) || state.headless_command) return;
+  state.permission_blocked = true;
+  const match = /permission required: Execute `([\s\S]*?)(?:`|…)\s*was not run/.exec(line);
+  if (match?.[1]) state.headless_command = command_head(match[1]);
+}
+
 /** Match native permission denials to their original tool calls. */
 function track_refusal(state, event) {
   if (event.type === 'tool_call' && event.toolCallId) {
     (state.grok_tools ??= new Map()).set(event.toolCallId, event);
   }
-  if (!is_refusal(event) || state.denials.length >= MAX_DENIALS) return;
   const call = state.grok_tools?.get(event.toolCallId);
+  if (HEADLESS_BLOCK.test(block_text(event))) remember_block(state, call?.rawInput?.command);
+  if (!is_refusal(event) || state.denials.length >= MAX_DENIALS) return;
   const tool = String(call?.toolName || call?.title || 'tool').slice(0, DENIAL_FIELD);
   const detail = String(call?.rawInput?.command || call?.rawInput?.file_path || call?.rawInput?.path || tool).slice(0, DENIAL_FIELD);
   if (!state.denials.some(item => item.detail === detail)) state.denials.push({ tool, detail });
@@ -411,5 +448,13 @@ export const grok_cli = {
   session: { exists: session_exists, branch, settings: session_settings, usage: session_usage,
     list: list_sessions, preview: preview_session, compact: compact_session },
   quota,
-  failure_class: reason => SIGNED_OUT.test(reason) || /"http_status"\s*:\s*401\b/.test(reason) ? { failure_class: 'auth' } : {},
+  stderr_line,
+  failure_class: grok_failure_class,
 };
+
+/** Auth stays a sign-in failure. A headless approval refusal is finished and must not be delivered again. */
+function grok_failure_class(reason, state = {}) {
+  if (SIGNED_OUT.test(reason) || /"http_status"\s*:\s*401\b/.test(reason)) return { failure_class: 'auth' };
+  if (state.permission_blocked) return { retryable: false };
+  return {};
+}

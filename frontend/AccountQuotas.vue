@@ -307,8 +307,9 @@ function move_by_key(line, step, event) {
 .account-quota-ring-fill.is-warn { stroke: var(--quota-warn); }
 .account-quota-ring-track.is-error { stroke: var(--quota-error); }
 .account-quota-ring > .context-meter-dot { position: absolute; top: 6px; right: 5px; }
-/* The panel: one compact table, one line per account (#16200, #18052, #18366). */
-.account-quota-panel { position: relative; width: min(max(308px, var(--reka-popover-trigger-width, 308px)), var(--reka-popover-content-available-width, calc(100vw - 24px))); min-width: min-content; max-width: var(--reka-popover-content-available-width, calc(100vw - 24px)); max-height: calc(var(--reka-popover-content-available-height, 70vh) - 2px); padding: 7px 10px; overflow-y: auto; overscroll-behavior: contain; font-size: 12px; line-height: 16px; color: var(--ui-text-muted); }
+/* The panel: one compact table, one line per account (#16200, #18052, #18366). A fixed width, about the pill's width
+   with three accounts pinned: following the pill made the panel grow or shrink as accounts were pinned (#29050). */
+.account-quota-panel { position: relative; width: min(340px, var(--reka-popover-content-available-width, calc(100vw - 24px))); min-width: min-content; max-width: var(--reka-popover-content-available-width, calc(100vw - 24px)); max-height: calc(var(--reka-popover-content-available-height, 70vh) - 2px); padding: 7px 10px; overflow-y: auto; overscroll-behavior: contain; font-size: 12px; line-height: 16px; color: var(--ui-text-muted); }
 .account-quota-zone { position: absolute; top: 7px; right: 10px; color: var(--ui-text-dimmed); font-size: 10.5px; line-height: 16px; }
 .account-quota-caption { caption-side: bottom; padding-top: 4px; color: var(--ui-text-dimmed); font-size: 11px; text-align: left; }
 .account-quota-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -318,10 +319,10 @@ function move_by_key(line, step, event) {
 .account-quota-table tbody tr > * { position: relative; padding: 3px 10px 5px 0; border-top: 1px solid var(--ui-border); vertical-align: middle; white-space: nowrap; }
 .account-quota-table tbody tr > :last-child { padding-right: 0; }
 /* The movable dashed rule separates the accounts shown in the composer from those only shown here. */
-.account-quota-table tbody tr.account-quota-divider > td { width: auto; height: 18px; padding: 3px 0 0; border-top: 0; line-height: 12px; }
+.account-quota-table tbody tr.account-quota-divider > td { width: auto; height: 12px; padding: 0; border-top: 0; line-height: 12px; }
 .account-quota-divider :is(button, span) { display: flex; align-items: center; gap: 5px; color: var(--ui-text-dimmed); }
 .account-quota-divider :is(button, span)::before, .account-quota-divider :is(button, span)::after { content: ""; flex: 1; border-top: 1px dashed currentColor; opacity: .55; }
-.account-quota-divider button { width: 100%; min-height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: grab; touch-action: none; }
+.account-quota-divider button { width: 100%; min-height: 12px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: grab; touch-action: none; }
 .account-quota-divider button:hover, .account-quota-divider button:focus-visible { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 .account-quota-divider .iconify { flex: none; width: 12px; height: 12px; }
 .account-quota-table tbody tr.account-quota-divider + tr > * { border-top: 0; }

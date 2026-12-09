@@ -667,7 +667,8 @@ function author_identity(author) {
   return bridge.identities[author];
 }
 function message_identity(message) {
-  if (message.external && !message.external.owner) return bridge.identities[EXTERNAL_SPEAKER];
+  // The owner's own group account is stored as `external:<id>`, which has no identity; it wears the owner's avatar (#29058).
+  if (message.external) return bridge.identities[message.external.owner ? "用户" : EXTERNAL_SPEAKER];
   if (!message.relay_room) return author_identity(message.author);
   const identity = bridge.identities[message.relay_member] || bridge.identities[message.relay_host]
     || Object.values(bridge.identities).find(item => item.label === message.relay_host);
@@ -3023,13 +3024,16 @@ function root_at_or_before(roots, after) {
   }
   return roots[low - 1];
 }
+// A group window shows only the channel messages that woke MOSS; the others are read in the scheduler log (#29074).
+const group_woken = computed(() => is_group_window.value ? new Set(room.value?.group_woken || []) : null);
 const free_layout = computed(() => {
   // On a live page the trigger may still be cached from before it finished; a fresh page also has its quiet marker.
   const quiet_proactive = is_moss.value ? new Set(all_executions.value.filter(item => item.status === "completed" && !item.answer_id)
     .map(item => item.request_message_id)) : new Set();
   const messages = view.value.messages.filter((message) => !rewound_runs.value.hidden.has(message.id) && !notice_runs.value.hidden.has(message.id)
     && !(proactive_requests.value.has(message.id) && (message.texts?.quiet || quiet_proactive.has(message.id)))
-    && !(message.source === "notice" && failure_wakes.value.has(message.id)) && !folded_checkin_answers.value.has(message.id));
+    && !(message.source === "notice" && failure_wakes.value.has(message.id)) && !folded_checkin_answers.value.has(message.id)
+    && !(group_woken.value && message.external && !group_woken.value.has(message.id)));
   // Work on a taken-back message is no longer shown; a failure there is dropped too.
   const taken_back = new Set(view.value.messages.filter((message) => message.withdrawn).map((message) => message.id));
   const slots = new Map();

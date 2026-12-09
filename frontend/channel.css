@@ -302,10 +302,13 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-topbar.is-overlay { position: absolute; top: 0; left: 0; right: 0; }
 /* MOSS's window list (§12.2): a fixed 260px column at the start of the middle area, scrolling on its own; the header,
    conversation and rail sit to its right in the same place for every window. */
-.channel-main.has-moss-windows { --moss-windows-width: 260px; padding-left: var(--moss-windows-width); transition: padding-left .16s ease; }
+.channel-main.has-moss-windows { --moss-windows-width: 260px; padding-left: var(--moss-windows-width); }
+/* Only folding animates: on entering MOSS the class arrives together with the padding, and a transition here slid the
+   whole conversation in from the left (#29085). */
+.channel-main.has-moss-windows.is-moss-folding { transition: padding-left .16s ease; }
 /* Folded to a rail of pictures (#17004): the conversation takes the freed width. */
 .channel-main.has-moss-windows.is-moss-rail { --moss-windows-width: 60px; }
-.channel-moss-windows { transition: width .16s ease; }
+.channel-main.is-moss-folding > .channel-moss-windows { transition: width .16s ease; }
 @media (prefers-reduced-motion: reduce) { .channel-main.has-moss-windows, .channel-moss-windows { transition: none; } }
 .channel-main.has-moss-windows > .channel-topbar.is-overlay { left: var(--moss-windows-width); }
 /* MOSS's window list is part of the MOSS page, not the site sidebar: it takes the main area's ground so the two columns never read as one. */
@@ -2401,8 +2404,10 @@ button.file-ref-chip:hover { border-color: color-mix(in srgb, var(--ui-primary) 
 .file-ref-dir { min-width: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Model pickers: IDs are long, so the list is compact and an ID wraps instead of being cut off. */
-/* A message's request status: one line in the card's header, however many members it went to. */
-.channel-request-status { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: min(100%, 28em); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A message's request status: one line in the card's header, however many members it went to. A plain 28em cap:
+   min(100%, 28em) is ignored while the header sizes itself, so a long failure reason reserved its full width and
+   squeezed the name (#29018); shrinking below the cap is left to flex. */
+.channel-request-status { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-request-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .channel-message-facts:has(> .channel-request-status) { flex-wrap: nowrap; max-width: 100%; }
 .channel-request-status.is-link { cursor: pointer; }

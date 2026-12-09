@@ -118,7 +118,9 @@ const children = computed(() => {
 });
 const mounted = computed(() => new Set([...children.value.values()].flat().map(room => room.id)));
 const LIVE_EXECUTION = ["dispatched", "started"];
-const open_room_working = computed(() => (view.value.room?.free?.members || []).filter(busy));
+// A room reopened from cache carries the last visit's member states; until its read lands the directory entry decides.
+const open_room_live = computed(() => Boolean(view.value.room?.free) && !view.value.room.cached_view);
+const open_room_working = computed(() => open_room_live.value ? (view.value.room.free.members || []).filter(busy) : []);
 const open_room_error = computed(() => open_room_working.value.some((member) =>
   member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status)));
 // A lapsed lease in its grace period lights nothing, as the directory entry of a closed room does, so switching rooms
@@ -388,7 +390,7 @@ function room_row(room) {
 
 /** Whether a room is at work; the open room's own live state is the fresher one once loaded. */
 function room_running(room) {
-  return room.id === view.value.room?.id && view.value.room?.free ? open_room_running.value : Boolean(room.running);
+  return room.id === view.value.room?.id && open_room_live.value ? open_room_running.value : Boolean(room.running);
 }
 /** How many of a folder's or parent's latest rooms are listed now. */
 function listed_count(id, store = listed_counts) {

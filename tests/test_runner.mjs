@@ -109,7 +109,7 @@ import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
 import { expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
-import { codebuddy_rule_path } from '../runner/adapters/codebuddy.mjs';
+import { codebuddy_permission_gate, codebuddy_rule_path, codebuddy_tool_allowed } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
 import { adapter_profile, inherited_access, lockdown_support, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
 
@@ -3328,8 +3328,61 @@ test('Grok does not capture a reply after a rejected tool even when the CLI exit
       { type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0 }).spawn_process(file, args, options);
   });
   assert.match((await turn.outcome).error, /cancelled/);
+  assert.equal((await turn.outcome).retryable, undefined);
   assert.deepEqual(turn.denials, [{ tool: 'Shell', detail: 'echo probe' }, { tool: 'write', detail: 'sentinel.txt' }]);
   assert.deepEqual(turn.notes, []);
+});
+
+test('Grok names the command when a headless approval refusal cancels the turn and does not retry it', async t => {
+  // Recorded from grok_cli-free-18341.log, Grok Build 2.0.13, Windows, 2026-12-09. The command is the real one.
+  const command = '$scratch = "C:\\Users\\Administrator\\.codiscuss\\drafts\\1a904ac095c1d0334816996a5269d4965503ed481ad1ac55b87a3be2f974737f\\dca61d32363b091b\\.scratch\\18341"; New-Item -ItemType Directory -Force -Path $scratch | Out-Null; Write-Output $scratch';
+  const shown = command.slice(0, 80) + '…';
+  const turn = await grok_test_turn(t, (file, args, options) => {
+    const id = args[args.indexOf('--session-id') + 1];
+    return fake_cli([{ type: 'text', data: '还没逐条核对。' },
+      { type: 'tool_call', toolCallId: 'call-18341', title: 'run_terminal_command', kind: 'execute', status: 'pending',
+        toolName: 'run_terminal_command', rawInput: { command } },
+      { type: 'tool_call_update', toolCallId: 'call-18341', status: 'failed', rawOutput: { rejected: true }, content: [
+        { type: 'content', content: { type: 'text', text: 'No one can approve this action in a non-interactive session, so it was not run. Do not retry it.' } },
+      ] },
+      { type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0 }).spawn_process(file, args, options);
+  });
+  const failure = await turn.outcome;
+  assert.equal(failure.error, `Grok 在当前项目权限下不能运行这条命令：${shown}；需要时把成员调到「全放开」`);
+  assert.equal(failure.retryable, false);
+  assert.equal(failure.not_started, false);
+  assert.equal(failure.error.includes('18341'), false);
+  assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: command.slice(0, 300) }]);
+  assert.deepEqual(turn.notes, []);
+});
+
+test('Grok reads the same headless refusal from stderr when the tool result has no sentence', async t => {
+  const stderr = 'permission required: Execute `New-Item -ItemType Directory… was not run, as a headless run cannot ask for approval\n';
+  const turn = await grok_test_turn(t, (file, args, options) => {
+    const id = args[args.indexOf('--session-id') + 1];
+    return fake_cli([{ type: 'end', sessionId: id, stopReason: 'cancelled' }], { exit_code: 0, stderr }).spawn_process(file, args, options);
+  });
+  const failure = await turn.outcome;
+  assert.equal(failure.error, 'Grok 在当前项目权限下不能运行这条命令：New-Item -ItemType Directory；需要时把成员调到「全放开」');
+  assert.equal(failure.retryable, false);
+  assert.deepEqual(turn.notes, []);
+});
+
+test('Grok keeps going when an explicit deny is returned to the model', async t => {
+  // Recorded from a 2.0.13 headless run: --deny Bash, rawOutput.rejected, then end_turn. .test-tmp/grok-18348/dontAsk-deny-bash-echo.stdout
+  const turn = await grok_test_turn(t, (file, args, options) => {
+    const id = args[args.indexOf('--session-id') + 1];
+    return fake_cli([
+      { type: 'tool_call', toolCallId: 'call-deny', toolName: 'run_terminal_command', rawInput: { command: 'Set-Content -Path marker.txt -Value DENYBASH' } },
+      { type: 'tool_call_update', toolCallId: 'call-deny', status: 'failed', rawOutput: { rejected: true }, content: [
+        { type: 'content', content: { type: 'text', text: 'Denied by permission policy: deny rule on bash' } },
+      ] },
+      { type: 'text', data: 'CONTINUED_OK' },
+      { type: 'end', sessionId: id, stopReason: 'end_turn' }], { exit_code: 0 }).spawn_process(file, args, options);
+  });
+  assert.deepEqual(await turn.outcome, { success: true });
+  assert.deepEqual(turn.notes, ['CONTINUED_OK']);
+  assert.deepEqual(turn.denials, [{ tool: 'run_terminal_command', detail: 'Set-Content -Path marker.txt -Value DENYBASH' }]);
 });
 
 test('Grok treats the terminal upstream 500 event as a failed turn without redelivery', async t => {
@@ -9752,7 +9805,7 @@ test('CodeBuddy turn: stream-json prompt, room-only commands at read, denial, fi
   assert.equal(JSON.parse(input).message.content[0].text, turn.task.prompt);
   assert.ok(!args.includes(turn.task.prompt));
   assert.equal(args[args.indexOf('--permission-mode') + 1], 'default');
-  assert.ok(args.includes('Bash(codiscuss message *)'));
+  assert.ok(args.includes('Bash(codiscuss message:*)'));
   assert.match(args[args.indexOf('--settings') + 1], /claude_lockdown_hook\.mjs/);
   assert.ok(!args.includes(`Edit(${codebuddy_rule_path(turn.profile.cwd)}/**)`));
   assert.deepEqual(turn.denials, [{ tool: 'Bash', detail: 'echo hacked', rule: '' }]);
@@ -9761,6 +9814,60 @@ test('CodeBuddy turn: stream-json prompt, room-only commands at read, denial, fi
   assert.equal(typeof turn.result.steer, 'function');
   const write = await codebuddy_test_turn(t, CODEBUDDY_TURN, { project_access: 'write' });
   assert.ok(write.cli().calls[0].args.includes(`Edit(${codebuddy_rule_path(write.profile.cwd)}/**)`));
+});
+
+// Recorded from CodeBuddy 2.188.1 execution #18390 (2026-12-09): message post --body-file of a .codiscuss draft asked can_use_tool.
+const CODEBUDDY_DOTDIR_POST = 'codiscuss message post --body-file C:/Users/Administrator/.codiscuss/drafts/663032f392cbb8bbc8acb90b0b38244be1f1ffb7a1a13caefe388a038a675cc8/86331bcce2fe837d/answer.md';
+
+function codebuddy_permission_events(t, command) {
+  const cwd = mkdtempSync(join(tmpdir(), 'codebuddy-permission-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const access_path = join(cwd, 'access.json');
+  writeFileSync(access_path, '{}');
+  const denials = [];
+  const { promise, resolve: settle } = Promise.withResolvers();
+  const task = { id: 'free-18390', directory: cwd, access_path, prompt: '提交回答', member_directory: join(cwd, 'member'),
+    on_note() {}, on_activity() {}, on_denials: list => denials.push(...list), on_binding() {}, on_output() {}, on_process() {},
+    on_failure: (error, details) => settle({ error, ...details }), on_exit: () => settle({ success: true }) };
+  const profile = { adapter: 'codebuddy', project_access: 'read', executable: process.execPath, cwd };
+  const delivered = deliver_task(profile, {}, task, (file, args, options) => {
+    const session = args[args.indexOf('--session-id') + 1];
+    const request = { type: 'control_request', request_id: 'perm_1796811268635_1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'chatcmpl-tool-84c7267cd579f22f', input: { command, description: 'Submit my answer to the room' } } };
+    const source = `const fs=require('node:fs');const readline=require('node:readline');const session=${JSON.stringify(session)};const request=${JSON.stringify(request)};const lines=[];readline.createInterface({input:process.stdin}).on('line',line=>{lines.push(line);if(lines.length===1){process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:session})+'\\n');process.stdout.write(JSON.stringify({type:'assistant',session_id:session,message:{content:[{type:'tool_use',id:request.request.tool_use_id,name:'Bash',input:request.request.input}]}})+'\\n');process.stdout.write(JSON.stringify(request)+'\\n');return;}fs.writeFileSync(${JSON.stringify(join(cwd, 'permission-response.json'))},line);const allowed=JSON.parse(line).response.response.allowed===true;const text=allowed?'Stdout: ok':JSON.parse(line).response.response.reason;process.stdout.write(JSON.stringify({type:'user',session_id:session,message:{content:[{type:'tool_result',tool_use_id:request.request.tool_use_id,is_error:!allowed,content:[{type:'text',text}]}]}})+'\\n');process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'done',session_id:session,permission_denials:[]})+'\\n',()=>process.exit(0));});`;
+    return spawn(process.execPath, ['-e', source], options);
+  });
+  return delivered.then(async () => ({ outcome: await promise, denials, response: JSON.parse(readFileSync(join(cwd, 'permission-response.json'), 'utf8')) }));
+}
+
+test('CodeBuddy answers a recorded can_use_tool: allow a dot-directory room command, deny the rest', async t => {
+  const allow = await codebuddy_permission_events(t, CODEBUDDY_DOTDIR_POST);
+  assert.equal(allow.outcome.success, true);
+  assert.equal(allow.response.response.response.allowed, true);
+  assert.equal(allow.response.response.response.tool_use_id, 'chatcmpl-tool-84c7267cd579f22f');
+  assert.equal(allow.response.response.response.updatedInput.command, CODEBUDDY_DOTDIR_POST);
+  assert.deepEqual(allow.denials, []);
+  const deny = await codebuddy_permission_events(t, 'echo hacked');
+  assert.equal(deny.response.response.response.allowed, false);
+  assert.match(deny.response.response.response.reason, /^Error: Permission to use Bash has been denied/);
+  assert.deepEqual(deny.denials, [{ tool: 'Bash', detail: 'echo hacked', rule: '' }]);
+  const directory = mkdtempSync(join(tmpdir(), 'codebuddy-edit-allow-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const context = { writable: [directory], extra: [], protected_paths: [] };
+  assert.equal(codebuddy_tool_allowed({ tool_name: 'Write', input: { file_path: join(directory, 'a.txt') } }, context), true);
+  assert.equal(codebuddy_tool_allowed({ tool_name: 'Write', input: { file_path: join(directory, '..', 'outside.txt') } }, context), false);
+});
+
+test('CodeBuddy permission gate denies when the reply cannot be written before the timeout', async () => {
+  const writes = [];
+  let failed = false;
+  const child = { exitCode: null, stdin: { destroyed: false, writableEnded: false, write() { if (!failed) { failed = true; throw new Error('closed'); } writes.push(...arguments); return true; } }, once() {} };
+  const gate = codebuddy_permission_gate(child, { extra: [], writable: [] }, 30);
+  gate.record({ type: 'control_request', request_id: 'perm_timeout', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tool-1', input: { command: 'echo hacked' } } });
+  assert.equal(writes.length, 0);
+  await delay(80);
+  const message = JSON.parse(writes[0]);
+  assert.equal(message.response.response.allowed, false);
+  assert.match(message.response.response.reason, /审批超时/);
 });
 
 test('CodeBuddy exiting 0 signed out is an auth failure, not an answer', async t => {

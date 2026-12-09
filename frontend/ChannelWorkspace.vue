@@ -114,7 +114,14 @@ const moss_tabs = computed(() => steward_room.value && !moss_list_docked.value &
 // The docked list folds to a rail of pictures to give the conversation the width (user #17004); kept per browser.
 const MOSS_RAIL_KEY = "discuss-moss-windows-rail";
 const moss_list_rail = ref((() => { try { return localStorage.getItem(MOSS_RAIL_KEY) === "1"; } catch { return false; } })());
+// The column's width animates only while it folds or unfolds; entering MOSS lays it out in place without sliding (#29085).
+const MOSS_RAIL_FOLD_MS = 200;
+const moss_rail_folding = ref(false);
+let moss_rail_fold_timer = 0;
 function toggle_moss_rail() {
+  moss_rail_folding.value = true;
+  clearTimeout(moss_rail_fold_timer);
+  moss_rail_fold_timer = setTimeout(() => { moss_rail_folding.value = false; }, MOSS_RAIL_FOLD_MS);
   moss_list_rail.value = !moss_list_rail.value;
   try { localStorage.setItem(MOSS_RAIL_KEY, moss_list_rail.value ? "1" : "0"); } catch { /* The choice lasts for this visit only. */ }
 }
@@ -192,8 +199,10 @@ const STATUS_AVATARS = 4;
 /** Who is working right now, or why the idle room wants the user; lamp colour always matches the label. */
 const work_status = computed(() => {
   // A room shown from its directory entry until its full view arrives: the entry says only whether anyone is working.
-  if (room.value && !room.value.free && room.value.running) return { tone: "primary", text: t("执行中"), members: [], title: t("执行中") };
-  const working = (room.value?.free?.members || []).filter(busy);
+  // A room reopened from cache likewise: its members' work states are from the last visit.
+  const listed_only = !room.value?.free || room.value.cached_view;
+  if (room.value && listed_only && room.value.running) return { tone: "primary", text: t("执行中"), members: [], title: t("执行中") };
+  const working = listed_only ? [] : (room.value.free.members || []).filter(busy);
   const state = (member) => member.execution?.stale ? t("等待接入程序续租")
     : member.pending && member.adopt_error && !LIVE_EXECUTION.includes(member.execution?.status) ? t("无法投递")
     : LIVE_EXECUTION.includes(member.execution?.status) ? t("执行中") : t("待投递");
@@ -970,7 +979,7 @@ function resize_nav_by_key(event) {
     <ChannelSidebar v-if="nav_docked"  :steward-setup="steward_setup" :inert="share ? true : undefined" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :experience-open="experience_page" @experience="open_experience" @analytics="open_analytics" @settings="open_settings" />
     <div v-if="nav_docked" class="channel-nav-resizer" role="separator" tabindex="0" :aria-label="t('调整房间栏宽度')" aria-orientation="vertical" aria-controls="channel-sidebar" :aria-valuemin="NAV_MIN" :aria-valuemax="nav_max" :aria-valuenow="effective_nav_width" :aria-valuetext="t('{count} 像素', { count: effective_nav_width })" :title="t('拖动调整房间栏宽度，也可使用方向键')" @pointerdown="start_nav_resize" @pointermove="resize_nav" @pointerup="finish_nav_resize" @pointercancel="finish_nav_resize" @lostpointercapture="finish_nav_resize" @keydown="resize_nav_by_key"></div>
 
-    <main class="channel-main" :class="{ 'has-moss-windows': moss_list_docked, 'is-moss-rail': moss_list_docked && moss_list_rail }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
+    <main class="channel-main" :class="{ 'has-moss-windows': moss_list_docked, 'is-moss-rail': moss_list_docked && moss_list_rail, 'is-moss-folding': moss_list_docked && moss_rail_folding }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
       <aside v-if="moss_list_docked" class="channel-moss-windows"><MossWindowList :rail="moss_list_rail" :setup="steward_setup ? steward_setup_window || 'main' : ''" @toggle="toggle_moss_rail" @open-room="choose_room" @notify-settings="open_settings()" /></aside>
       <div ref="topbar" class="channel-topbar" :class="{ 'is-overlay': !middle_page && (room || creating_preview) && view.tab === 'discussion' && !split_tab }">
         <header class="channel-header">

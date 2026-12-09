@@ -3085,7 +3085,8 @@ async function select_room(room_id) {
     const incomplete = leaving.loading || Object.values(leaving.participants).some(profile => profile.defaults_pending);
     cache_room_entry(recent_room_models, leaving.room_id, { ...leaving, loading: false, revision: incomplete ? "" : leaving.revision });
   }
-  state.room = cached ? { ...cached, ...listed } : listed;
+  // The cached members' work state is from the last visit; the lamps follow the directory's `running` until the read lands.
+  state.room = cached ? { ...cached, ...listed, cached_view: true } : listed;
   state.upload_status = "";
   state.sending_preview = null;
   state.page = 1;

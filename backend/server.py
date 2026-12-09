@@ -1241,6 +1241,7 @@ def require_room(connection, room_id, *, enforce_limits=True):
     room["free"] = free_view(connection, room_id)
     if room.get("system_kind") == moss_window_messages.GROUP_KIND:
         room["channel_pending"] = moss_delegation.channel_pending(connection, room_id)
+        room["group_woken"] = moss_window_messages.woken_messages(connection, room_id)
     elif room.get("system_kind") in ("steward", "steward_private"):
         room["channel_pending"] = [dict(row) for row in connection.execute("""SELECT o.message_id,o.channel,
             (SELECT MIN(q.message_id) FROM member_requests q WHERE q.answer_id=o.message_id) AS request_id
@@ -7013,7 +7014,9 @@ def scheduler_decision_page(connection, room_id, token, before=None, limit=DECIS
     details = {row[0]: json.loads(row[1]) for row in connection.execute(
         "SELECT decision_id,detail FROM scheduler_decision_details WHERE decision_id IN (SELECT value FROM json_each(?))", (ids,))}
     messages = {row[0]: row for row in connection.execute(
-        """SELECT m.id,m.author,m.text,EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id) FROM messages m
+        f"""SELECT m.id,m.author,m.text,EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id),s.sender_name,
+           s.message_id IS NOT NULL AND NOT {moss_window_messages.WOKEN_CONDITION}
+           FROM messages m LEFT JOIN external_message_sources s ON s.message_id=m.id
            WHERE m.room_id=? AND m.id IN (SELECT value FROM json_each(?))""",
         (room_id, json.dumps(sorted({item["after_message_id"] for item in decisions}))))}
     for decision in decisions:
@@ -7021,7 +7024,9 @@ def scheduler_decision_page(connection, room_id, token, before=None, limit=DECIS
         decision["texts"] = load_texts(connection, "decision", decision["id"])
         message = messages.get(decision["after_message_id"])
         decision["message"] = {"author": message[1], "withdrawn": bool(message[3]),
-                               "excerpt": "" if message[3] else message[2][:DECISION_EXCERPT_CHARS]} if message else None
+                               "excerpt": "" if message[3] else message[2][:DECISION_EXCERPT_CHARS],
+                               **({"author_label": message[4]} if message[4] else {}),
+                               **({"hidden": True} if message[5] else {})} if message else None
     return {"decisions": decisions, "has_more": len(rows) > limit}
 
 

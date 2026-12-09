@@ -79,7 +79,7 @@ function rated(id, saved) {
 }
 function message_line(item) {
   if (!item.message) return t("消息 #{value1}", { value1: item.after_message_id });
-  const author = bridge.display_name(item.message.author);
+  const author = item.message.author_label || bridge.display_name(item.message.author);
   return item.message.withdrawn ? t("{value1}：（已撤回）", { value1: author }) : `${author}：${item.message.excerpt.replace(/\s+/g, " ")}`;
 }
 </script>
@@ -99,7 +99,8 @@ function message_line(item) {
     </p>
     <ol v-else class="scheduler-log-list">
       <li v-for="item in shown" :key="item.id" class="scheduler-log-item">
-        <button type="button" class="scheduler-log-message" :title="t('在消息中查看 #{value1}', { value1: item.after_message_id })" @click="emit('detail', item.after_message_id)">
+        <!-- A group message that did not wake MOSS is kept out of the transcript (#29074), so there is nothing to jump to. -->
+        <button type="button" class="scheduler-log-message" :disabled="item.message?.hidden" :title="item.message?.hidden ? t('没有唤醒 MOSS 的群消息只记在这里，不在消息页显示') : t('在消息中查看 #{value1}', { value1: item.after_message_id })" @click="emit('detail', item.after_message_id)">
           <span class="scheduler-log-id">#{{ item.after_message_id }}</span>
           <span class="scheduler-log-excerpt">{{ message_line(item) }}</span>
           <time class="scheduler-log-time">{{ format_datetime(item.created_at, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) }}</time>

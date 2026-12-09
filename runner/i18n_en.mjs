@@ -154,6 +154,8 @@ export default {
   "Grok 没有确认预期的会话 ID": "Grok did not confirm the expected session ID",
   "Grok 执行失败": "Grok execution failed",
   "Grok 回合未正常结束（{reason}）": "The Grok turn did not complete successfully ({reason})",
+  "Grok 在当前项目权限下不能运行这条命令：{command}；需要时把成员调到「全放开」": "Grok cannot run this command under the current project permissions: {command}. Switch this member to “Full access” if the command is needed.",
+  "Grok 在当前项目权限下不能运行未放行的命令；需要时把成员调到「全放开」": "Grok cannot run a command that is not allowed under the current project permissions. Switch this member to “Full access” if the command is needed.",
   "请只处理本次经验入库任务，按任务上下文合并或检查，不跑每日排查。": "Handle only this experience task: merge or check as the task context says. Do not run the daily review.",
   "未找到要撤销的经验出处。": "The experience source could not be found.",
   "整理稿须包含三个规定章节。": "The organized draft must include the three required sections.",

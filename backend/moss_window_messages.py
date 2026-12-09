@@ -64,6 +64,19 @@ def external_origin(connection, message_id):
     return {**origin, "mentioned": bool(origin["mentioned"]), "owner": bool(origin["owner"])} if origin else None
 
 
+# A group message woke MOSS once it became a request or went into an accepted interjection; the rest stay out of the
+# group window's transcript and are read through the scheduler log (user 2026-12-09 #29074).
+WOKEN_CONDITION = """(EXISTS(SELECT 1 FROM member_requests r WHERE r.room_id=s.room_id AND r.message_id=s.message_id)
+    OR EXISTS(SELECT 1 FROM interjection_messages i WHERE i.message_id=s.message_id AND i.accepted=1))"""
+
+
+def woken_messages(connection, room_id):
+    """IDs of this group window's channel messages that woke MOSS, for the transcript to show."""
+    return [row[0] for row in connection.execute(
+        f"SELECT s.message_id FROM external_message_sources s WHERE s.room_id=? AND {WOKEN_CONDITION} ORDER BY s.message_id",
+        (room_id,))]
+
+
 def pack_identifiers(payload):
     """Sort and validate the exact group interjection request."""
     execution, ids, submission = (payload.get(key) for key in ("execution_id", "message_ids", "submission_id"))

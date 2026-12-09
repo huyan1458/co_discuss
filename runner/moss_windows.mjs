@@ -615,9 +615,11 @@ async function group_decision(home, ops, input, preferences) {
   const capped = moss_group_task_usage(moss_windows(home)[key] || {}).submissions.length >= preferences.daily_tasks;
   const decision = capped && !input.message.external.owner && judged.action === 'respond' && (judged.costly || judged.requests_work)
     ? { ...judged, action: 'owner', visibility: 'group' } : moss_window_delegation(judged, input.message.external.owner, preferences);
-  if (GROUP_RELATION_ACCEPTED && decision.relation) return { ...decision, interject: decision.relation !== 'unrelated',
-    relation_execution: input.busy?.execution_id, audit: decision };
-  return { ...decision, interject: owner || mentioned, audit: decision };
+  // Anything judged worth a reply reaches a busy MOSS as an interjection rather than waiting for the run to end (#29074);
+  // a related one stays bound to the run it relates to.
+  if (GROUP_RELATION_ACCEPTED && decision.relation && decision.relation !== 'unrelated')
+    return { ...decision, interject: true, relation_execution: input.busy?.execution_id, audit: decision };
+  return { ...decision, interject: true, audit: decision };
 }
 
 async function record_group_decision(ops, id, result, scene) {

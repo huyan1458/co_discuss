@@ -17,6 +17,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { t } from '../i18n.mjs';
 import { claude } from './claude.mjs';
+import { allowed_command } from './claude_lockdown_hook.mjs';
+import { refusal } from './codebuddy_edit_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { carve_protected, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
   newest_record, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_title, query_catalog, remove_session_files,
@@ -26,6 +28,7 @@ const SESSION_ID = /^[0-9A-Za-z][0-9A-Za-z_:-]{0,127}$/;
 const EDIT_TOOL_NAMES = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 // A tool call refused by its permission rules comes back as a failed tool result with this text; the result event's
 // permission_denials stays empty (2.188.1). A refusal by the lockdown hook reads "PreToolUse:<tool> hook blocked".
+// A can_use_tool denial uses the same "Permission to use <tool> has been denied" prefix so this pattern collects it.
 const DENIED = /^Error: (?:Permission to (?:use (\w+)|edit (.+?)) has been denied|PreToolUse:(\w+) hook blocked)/;
 const SIGNED_OUT = /Authentication required|401 Unauthorized|\/login/i;
 // The CLI files its quota errors (codes 14001–14024) under quota_balance_exhausted / quota_request_limit (2.188.1 bundle).
@@ -33,6 +36,8 @@ const RATE_LIMITED = /\b429\b|rate limit|quota|insufficient|额度|限额|余额
 const MODEL_LIST = /Currently supported:\s*\(([^)]*)\)/;
 const MAX_INLINE_IMAGE_BYTES = 3_750_000;
 const COMPACT_TIMEOUT_MS = 120_000;
+// A can_use_tool left unanswered holds the process. The decision is immediate; this only covers a reply that could not be written.
+const PERMISSION_TIMEOUT_MS = 15_000;
 const LOCKDOWN_HOOK = fileURLToPath(new URL('./claude_lockdown_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const EDIT_HOOK = fileURLToPath(new URL('./codebuddy_edit_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const hook = script => [{ type: 'command', command: `"${process.execPath.replaceAll('\\', '/')}" "${script}"` }];
@@ -51,19 +56,19 @@ export function codebuddy_rule_path(directory) {
   return resolve(directory).replaceAll('\\', '/');
 }
 
-/**
- * Permission arguments for one turn from the project tier. Read and write run in the default mode, where -p refuses
- * anything not allowed here: room subcommands, web lookups and edits inside the writable directories (protected ones
- * denied, deny wins). Its read tools stay in the launch directory and the added ones; the read-only shell commands it
- * would approve by itself anywhere are refused by the lockdown hook, which lets one plain room subcommand through.
- * Auto uses CodeBuddy's own reviewer, full its bypassPermissions mode (HIGH/CRITICAL commands may still be refused).
- */
 /** The directories the read and write tiers may edit: drafts, knowledge, writable extras, and the project at write. */
 export function codebuddy_writable(config, task) {
   const writable_extras = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
   return [task.draft_directory, task.knowledge_directory, ...writable_extras, config.project_access === 'write' && project_directory(config)].filter(Boolean);
 }
 
+/**
+ * Permission arguments for one turn from the project tier. Read and write run in the default mode. The allow rules use
+ * the help's `command:*` form: `Bash(codiscuss message *)` auto-allows ordinary arguments but asks (`can_use_tool`)
+ * when an argument path contains a dot-directory such as `.codiscuss` (2.188.1, 2026-12-09). The lockdown hook still
+ * lets only one plain room subcommand through, and edits stay inside the writable directories (protected ones denied).
+ * Auto uses CodeBuddy's own reviewer, full its bypassPermissions mode (HIGH/CRITICAL commands may still be refused).
+ */
 export function codebuddy_permissions(config, task) {
   const extras = task.extra_directories || [];
   const { project_access } = config;
@@ -76,7 +81,7 @@ export function codebuddy_permissions(config, task) {
   if (project_access === 'full') return [...add_dir, '--permission-mode', 'bypassPermissions'];
   if (project_access === 'auto') return [...add_dir, '--permission-mode', 'auto'];
   const commands = [...TASK_SUBCOMMANDS, ...task_extra_commands(task)].flatMap(command => ['codiscuss', 'codiscuss.cmd']
-    .flatMap(program => [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
+    .flatMap(program => [`Bash(${program} ${command}:*)`, `PowerShell(${program} ${command}:*)`]));
   const edits = codebuddy_writable(config, task).flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
   const read_only = extras.filter(item => item.access === 'read').map(item => item.path);
   const project_skills = project_skill_directories([project, ...writable_extras], project_access);
@@ -84,6 +89,72 @@ export function codebuddy_permissions(config, task) {
     .flatMap(({ path, directory }) => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(path)}${directory ? '/**' : ''})`));
   return [...add_dir, '--permission-mode', 'default', '--settings', HOOK_SETTINGS,
     '--allowedTools', 'WebSearch', 'WebFetch', ...commands, ...edits, ...(denied.length ? ['--disallowedTools', ...denied] : [])];
+}
+
+/** Whether one can_use_tool request is inside this tier: one room subcommand, or an edit inside a writable directory. */
+export function codebuddy_tool_allowed(request, context = {}) {
+  const input = request?.input;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  if (request.tool_name === 'Bash' || request.tool_name === 'PowerShell') return allowed_command(input.command, context.extra || []);
+  if (!EDIT_TOOL_NAMES.includes(request.tool_name)) return false;
+  return refusal({ tool_name: request.tool_name, tool_input: input }, context.writable || [], context.protected_paths || []) === '';
+}
+
+/** The denial text CodeBuddy shows the model. The prefix is what the turn records as a refused action. */
+function permission_reason(tool, timed_out) {
+  const why = timed_out ? '审批超时，已拒绝 / Approval timed out and was refused.' : '本次运行不允许这个操作 / This run refused this action.';
+  return `Error: Permission to use ${tool || 'tool'} has been denied. ${why}`;
+}
+
+/** One control_response. CodeBuddy reads `allowed` and `tool_use_id`; Claude's `behavior` field is rejected (2.188.1). */
+function permission_message(id, request, allowed, timed_out) {
+  const response = allowed
+    ? { allowed: true, tool_use_id: request.tool_use_id, updatedInput: request.input }
+    : { allowed: false, tool_use_id: request.tool_use_id, reason: permission_reason(request.tool_name, timed_out), interrupt: false };
+  return { type: 'control_response', response: { subtype: 'success', request_id: id, response } };
+}
+
+/**
+ * Answer CodeBuddy's can_use_tool requests on the turn's stdin. An allowed request keeps the original input; anything
+ * else is denied so the model can continue. A reply that cannot be written is denied again when the timer ends.
+ */
+export function codebuddy_permission_gate(child, context, timeout_ms = PERMISSION_TIMEOUT_MS) {
+  const pending = new Map(), seen = new Set();
+  const open = () => child.exitCode === null && !child.stdin.destroyed && !child.stdin.writableEnded;
+  const send = message => { if (!open()) return false; child.stdin.write(`${JSON.stringify(message)}\n`); return true; };
+  function settle(id, allowed, timed_out) {
+    const entry = pending.get(id);
+    if (!entry) return false;
+    let sent = false;
+    try { sent = send(permission_message(id, entry.request, allowed, timed_out)); } catch { sent = false; }
+    if (!sent) return false;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    return true;
+  }
+  return {
+    record(event) {
+      if (event?.type !== 'control_request' || event.request?.subtype !== 'can_use_tool') return false;
+      const id = event.request_id;
+      if (typeof id !== 'string' || !id || seen.has(id)) return true;
+      seen.add(id);
+      const request = event.request;
+      const timer = setTimeout(() => settle(id, false, true), timeout_ms);
+      if (typeof timer.unref === 'function') timer.unref();
+      pending.set(id, { request, timer });
+      let allowed = false;
+      try { allowed = codebuddy_tool_allowed(request, context); } catch { allowed = false; }
+      settle(id, allowed, false);
+      return true;
+    },
+    close() {
+      for (const [id, entry] of pending) {
+        clearTimeout(entry.timer);
+        try { send(permission_message(id, entry.request, false, true)); } catch { /* The process is already gone. */ }
+      }
+      pending.clear();
+    },
+  };
 }
 
 /** One user message as a stream-json input line, the task's images (up to the inline size) as base64 blocks after the text. */
@@ -105,6 +176,8 @@ function invocation(config, binding, task) {
     : binding.session_id ? ['--resume', session] : ['--session-id', session];
   // The appended system prompt is not kept by the session: each launch passes the current text (2.188.1).
   const system = task.system_text ? ['--append-system-prompt', task.system_text] : [];
+  const writable = codebuddy_writable(config, task);
+  task.codebuddy_permissions = { extra: task_extra_commands(task), writable, protected_paths: task.protected_workspace_paths || [] };
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...resume,
     ...(config.model ? ['--model', config.model] : []), ...(config.effort ? ['--effort', config.effort] : []),
     ...system, ...codebuddy_permissions(config, task)];
@@ -118,7 +191,7 @@ function invocation(config, binding, task) {
   // A member pinned to an installed version must not update itself between turns.
   return { args, input: codebuddy_input(task.prompt, task.images), steer,
     env: { ...process.env, DISABLE_AUTOUPDATER: '1', CODISCUSS_EXTRA_COMMANDS: JSON.stringify(task_extra_commands(task)),
-      CODISCUSS_WRITABLE: JSON.stringify(codebuddy_writable(config, task)),
+      CODISCUSS_WRITABLE: JSON.stringify(writable),
       CODISCUSS_PROTECTED_WORKSPACE_PATHS: JSON.stringify(task.protected_workspace_paths || []) } };
 }
 
@@ -144,8 +217,18 @@ function denial(block, calls) {
  * The turn's documented end: the init event names the session, the result event says whether it succeeded. The
  * process exits 0 even when signed out or after its own retries gave up; only `is_error` tells (2.188.1).
  */
+function permission_context(task) {
+  return task.codebuddy_permissions || { extra: task_extra_commands(task), writable: [], protected_paths: task.protected_workspace_paths || [] };
+}
+
 function lifecycle(state, event, task, bind) {
   state.calls ??= new Map();
+  if (!state.permission_gate) {
+    state.permission_gate = codebuddy_permission_gate(state.child, permission_context(task));
+    state.child.once('close', () => state.permission_gate.close());
+  }
+  // A permission question is answered here. Leaving it unread keeps the process waiting on stdin.
+  if (state.permission_gate.record(event)) return;
   // The CLI's answer to an interjection's interrupt: the interjection is in, its turn follows.
   if (event.type === 'control_response' && task.codebuddy_steers.pending.has(event.response?.request_id)) {
     const id = task.codebuddy_steers.pending.get(event.response.request_id);

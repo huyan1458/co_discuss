@@ -288,7 +288,9 @@ export const ADAPTER_PROFILES = {
     },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
       live_details: true, capture: FINAL_REMARK, close_grace_ms: 1500, chat: true, compact_context: true, system_prompt: 'session' },
-    rules: [PROGRESS_RULE],
+    // In read and write, headless Grok cancels the whole turn on a command its rules do not allow (2.0.13, 2026-12-09).
+    rules: [{ id: 'commands_only', when: 'read_only', text: cli => `无人值守下终端只能运行 ${cli} 的 subcommands 子命令，其他命令会被拦下，本轮任务随即中断；建目录、写文件、列目录、搜索或读取文件用你自带的文件工具，不要经终端。` },
+      PROGRESS_RULE],
   },
   deepseek_harness: {
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },

@@ -93,6 +93,8 @@ export function room_attention(room, running) {
 
 /** Whether the open room has a run going, from its live member states (fresher than the room list). */
 export function moss_running(room) {
+  // Reopened from cache: the members are from the last visit, the directory's flag is newer.
+  if (room?.cached_view) return Boolean(room.running);
   return (room?.free?.members || []).some((member) => ["dispatched", "started"].includes(member.execution?.status));
 }
 

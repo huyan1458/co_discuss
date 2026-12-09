@@ -225,7 +225,7 @@ async function delete_bot() {
 }
 const bot_menu = computed(() => [[
   { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => { bot_editing.value = true; } },
-  { label: t("测试连接"), icon: "i-lucide-plug-zap", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id || bot_testing.value, description: bot_reason.value || undefined, onSelect: run_bot_test },
+  { label: t("测试连接"), icon: "i-lucide-plug-zap", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id || bot_testing.value, description: bot_reason.value || bot_conn_status.value.label, onSelect: run_bot_test },
   { label: t("打开 {platform}", { platform: bot_platform.value }), icon: "i-lucide-external-link", disabled: !bot.value?.external_url, onSelect: open_bot_app },
 ], [
   { label: t("删除外部 Bot"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id, description: bot_reason.value || undefined, onSelect: () => { bot_delete_open.value = true; } },
@@ -493,12 +493,8 @@ const loaded_work = computed(() => {
         </UDropdownMenu>
       </div>
       </UContextMenu>
-      <!-- Connectivity status from passive traffic or the last explicit probe, plus one-click test using saved credentials. -->
-      <div class="moss-bot-conn">
-        <div class="moss-bot-conn-head">
-          <span class="moss-bot-conn-state" :class="`is-${bot_conn_status.tone}`"><span class="pb-dot"></span><span>{{ bot_conn_status.label }}</span></span>
-          <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-plug-zap" :label="t('测试连接')" :loading="bot_testing" :disabled="Boolean(bot_reason) || !bot?.bot_id" :title="bot_reason || undefined" @click="run_bot_test" />
-        </div>
+      <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test or an outdated prompt. -->
+      <div v-if="bot_test || bot_conn_error || bot_prompt_outdated" class="moss-bot-conn">
         <p v-if="!bot_test && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
         <template v-if="bot_test">
           <ul class="moss-bot-lights" role="status">
@@ -677,11 +673,6 @@ const loaded_work = computed(() => {
 .moss-bot-wait-link { flex-shrink: 0; color: var(--ui-text-muted); font-size: 12px; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
 .moss-bot-wait-link:hover { color: var(--ui-text-highlighted); }
 .moss-bot-conn { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
-.moss-bot-conn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.moss-bot-conn-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-muted); font-size: 12px; }
-.moss-bot-conn-state > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.moss-bot-conn-state.is-success .pb-dot { background: var(--ui-success); }
-.moss-bot-conn-state.is-error .pb-dot { background: var(--ui-error); }
 .moss-bot-conn-error { margin: 0; color: var(--ui-warning); font-size: 12px; line-height: 1.5; }
 .moss-bot-lights { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
 .moss-bot-lights > li { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); }

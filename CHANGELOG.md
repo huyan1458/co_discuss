@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.39 (2026-12-09 02:45)
+
+- Changed: A MOSS group window's Messages page now shows only the group messages that woke MOSS; the rest are still saved and can be read in the scheduler log. Your own group account shows your avatar.
+- Fixed: With lower project permissions, CodeBuddy no longer hangs waiting for approval on room commands whose path has a dot-directory such as .codiscuss; actions outside the allowed scope are refused right away.
+- Fixed: When Grok cannot run a command under the current permissions, it now names the command and suggests switching to "Full access" instead of only saying the turn did not finish normally.
+- Fixed: The quota panel has a fixed width, so it no longer grows or shrinks as pinned accounts change.
+
 ## 0.6.38 (2026-12-08 23:24)
 
 - New: Tell MOSS in its window which experience to add, change, disable or delete and when it expires, and it edits it directly; expiry on the Experience page also offers "1 week", "1 month" and "No limit".
