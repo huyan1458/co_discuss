@@ -6097,7 +6097,7 @@ function object_media_markup(file, link, label) {
   const size = `<small>${escape_html(t("临时文件 · {size}", { size: attachment_size(file.size) }))}${expiry ? ` · ${expiry}` : ""}</small>`;
   return `<div class="attachment-media attachment-${tag}" data-object-state="stored"${attachment_local_title(file)}>${skinned ? `<${tag}-player><${tag}-skin class="attachment-player">${media}</${tag}-skin></${tag}-player>` : media}
     <span class="attachment-media-failed">${escape_html(t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。"))}</span>
-    <div class="attachment-media-bar"><button type="button" class="attachment-media-name" data-attachment-load ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button><a class="attachment-media-name" ${link} title="${label}">${name}${size}</a>${attachment_actions(file)}</div></div>`;
+    <div class="attachment-media-bar"><button type="button" class="attachment-media-name" data-attachment-load hidden ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button><a class="attachment-media-name" ${link} title="${label}">${name}${size}</a>${attachment_actions(file)}</div></div>`;
 }
 
 // What a cloud space file can be looked at as: the type only picks the viewer, anything else is downloaded.
@@ -6547,7 +6547,7 @@ function attachment_markup(files = []) {
       const manual = large_relay_attachment(file);
       const height = !skinned && tag === "video" ? ROUND_MEDIA_HEIGHT : "";
       const media = `<${tag} ${manual ? "" : source} ${poster}${skinned ? "" : "controls "}preload="${manual ? "none" : "metadata"}" playsinline aria-label="${name}"${height}></${tag}>`;
-      const load = manual ? `<button type="button" class="attachment-media-name" data-attachment-load ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button>` : "";
+      const load = manual ? `<button type="button" class="attachment-media-name" data-attachment-load hidden ${attachment_data_attributes(file)}>${escape_html(t("点击加载媒体"))}<small>${attachment_size(file.size)}</small></button>` : "";
       return `<div class="attachment-media attachment-${tag}"${attachment_local_title(file)}>${skinned ? `<${tag}-player><${tag}-skin class="attachment-player">${media}</${tag}-skin></${tag}-player>` : media}
         <span class="attachment-media-failed">${escape_html(t("浏览器无法播放这个文件的格式，请点下面的文件名下载后用本机软件打开。"))}</span>
         <div class="attachment-media-bar">${load}<a class="attachment-media-name" ${download} download title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${name}<small>${attachment_size(file.size)}</small></a>${attachment_actions(file)}</div></div>`;
@@ -9049,6 +9049,48 @@ function load_requested_attachment_media(event) {
   open_requested_attachment_media(media, box, button, file);
 }
 
+/** A media file loaded on request starts loading from the player's own play button and plays once it is ready. */
+function load_played_attachment_media(event) {
+  const media = event.target;
+  if (!(media instanceof HTMLMediaElement) || media.getAttribute("src")) return;
+  const box = media.closest(".attachment-media");
+  const button = box?.querySelector("[data-attachment-load]:not([data-cloud-load])");
+  if (!button || button.disabled) return;
+  media.addEventListener("loadedmetadata", () => media.play().catch(() => {}), { once: true });
+  open_requested_attachment_media(media, box, button, attachment_link_file(button));
+}
+
+/**
+ * Show over a media attachment that it is loading, and whether through the cloud space, until it can play. Returns
+ * { cloud(enabled), remove() }.
+ */
+function attachment_media_status(box, via_cloud) {
+  box.querySelector(".attachment-media-loading")?.remove();
+  const status = document.createElement("span");
+  status.className = "attachment-media-loading";
+  status.setAttribute("role", "status");
+  const cloud = (enabled = true) => {
+    status.classList.toggle("is-cloud", enabled);
+    status.textContent = enabled ? t("正在通过云盘加速打开…") : t("正在载入媒体…");
+  };
+  cloud(via_cloud);
+  box.prepend(status);
+  return { cloud, remove: () => status.remove() };
+}
+
+/**
+ * Tell the paired computer how one requested media open went, for its network log: the route taken (through the relay,
+ * switched to the cloud space, back to the relay after a failed switch), and milliseconds from the tap until the switch,
+ * until the file or its cloud link was in hand, and until it could play. Only sizes and times are sent, never names or IDs.
+ */
+function report_media_open(file, timing) {
+  const machine = relay_machine;
+  if (!machine || !state.remote_rooms) return;
+  const since = at => at ? at - timing.opened : null;
+  queue_relay_report(machine, { id: crypto.randomUUID(), kind: "media_open", at: Date.now(), size: Number(file.size) || 0,
+    route: timing.route, result: timing.result, switch_ms: since(timing.cloud_at), source_ms: since(timing.source_at), ready_ms: since(timing.ready_at) });
+}
+
 /** Time only a requested inline open, not media that a message happens to preload. */
 function open_requested_attachment_media(media, box, button, file) {
   const manual_cloud = button.dataset.cloudLoad === "1";
@@ -9057,6 +9099,8 @@ function open_requested_attachment_media(media, box, button, file) {
   if (manual_cloud) button.textContent = t("正在通过云盘打开…");
   let first_hint, cloud_finish, cloud_started;
   const original = new AbortController();
+  const status = attachment_media_status(box, manual_cloud || file.storage === "object");
+  const timing = { opened: Date.now(), result: "cancelled", route: manual_cloud ? "cloud-button" : file.storage === "object" ? "cloud-file" : "direct" };
   const observe = typeof MutationObserver === "function" ? new MutationObserver(() => { if (!media.isConnected) release(); }) : null;
   const release = () => {
     first_hint?.(false);
@@ -9068,19 +9112,27 @@ function open_requested_attachment_media(media, box, button, file) {
     media.removeEventListener("error", failed);
     button.disabled = false;
     if (manual_cloud) button.textContent = label_text;
+    status.remove();
+    if (!timing.reported) { timing.reported = true; report_media_open(file, timing); }
   };
-  const success = () => { first_hint?.(true); cloud_finish?.("native"); release(); };
-  const failed = () => { cloud_finish?.("failed"); release(); };
+  const success = () => { timing.result = "ready"; timing.ready_at = Date.now(); first_hint?.(true); cloud_finish?.("native"); release(); };
+  const failed = () => { timing.result = "failed"; cloud_finish?.("failed"); release(); };
   const show = async () => {
     try {
       if (manual_cloud) cloud_started = Date.now();
       const url = manual_cloud ? await attachment_url(file, { via_cloud: true, signal: original.signal })
         : file.storage === "object" ? await cloud_link(file)
         : await open_attachment_url(file, {
-          signal: original.signal, on_cloud: (enabled = true) => { cloud_started = enabled ? Date.now() : undefined; },
+          signal: original.signal, on_cloud: (enabled = true) => {
+            cloud_started = enabled ? Date.now() : undefined;
+            status.cloud(enabled);
+            if (enabled) Object.assign(timing, { route: "cloud", cloud_at: cloud_started });
+            else timing.route = "cloud-fallback";
+          },
           on_cloud_transfer: finish => { cloud_finish = finish; },
         });
       if (original.signal.aborted || !media.isConnected) return;
+      timing.source_at = Date.now();
       if (!url.startsWith("blob:")) first_hint = attachment_first_hint(file, () => !media.isConnected || media.readyState > 0,
         { kind: media.tagName.toLowerCase(), cloud: manual_cloud || attachment_url_is_external(url), signal: original.signal, started: cloud_started });
       delete box.dataset.failed;
@@ -13394,6 +13446,8 @@ function preview_clicked_attachment(event) {
 function watch_room_files() {
   document.addEventListener("click", download_relay_file, true);
   document.addEventListener("click", load_requested_attachment_media, true);
+  // Media events do not bubble; captured here they still reach the document.
+  document.addEventListener("play", load_played_attachment_media, true);
   document.addEventListener("click", download_object_file, true);
   // Captured first, so an icon over an image does not also open the image.
   document.addEventListener("click", attachment_action, true);

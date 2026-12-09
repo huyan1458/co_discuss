@@ -222,11 +222,11 @@ async function ensure_panel_schedule_timezone() {
           <span class="panel-sub version-note" :title="update?.error || undefined">{{ update?.error ? t('检查失败：{value1}', { value1: update.error }) : update?.available ? t('更新会重启本机服务，进行中的执行会中断，随后在原会话里续跑') : checking ? t('正在检查…') : t('自动检查 npm 上发布的版本，每小时最多一次') }}</span>
         </div>
         <div class="panel-side">
-          <button v-if="!update?.available" type="button" class="panel-button is-plain is-small" :disabled="checking || Boolean(busy)" @click="check(true)">
+          <button v-if="!update?.available" type="button" class="panel-button is-outline is-small" :disabled="checking || Boolean(busy)" @click="check(true)">
             <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': checking }" />{{ t('检查更新') }}</button>
           <button v-else type="button" class="panel-button is-primary is-small" :disabled="Boolean(busy)" @click="confirming = true">
             <UIcon :name="busy === 'update' ? 'i-lucide-loader' : 'i-lucide-download'" :class="{ 'animate-spin': busy === 'update' }" />{{ busy === "update" ? t('正在更新…') : t('更新') }}</button>
-          <button type="button" class="panel-button is-plain is-small" :disabled="Boolean(busy)" @click="pick_version">
+          <button type="button" class="panel-button is-plain is-small version-more" :disabled="Boolean(busy)" @click="pick_version">
             <UIcon name="i-lucide-history" />{{ t('其他版本') }}</button>
         </div>
       </div>
@@ -314,6 +314,8 @@ async function ensure_panel_schedule_timezone() {
 <style scoped>
 .runtime-row .panel-title, .version-row .panel-title { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
 .runtime-row .panel-button, .version-row .panel-button { min-inline-size: 9rem; justify-content: center; white-space: nowrap; }
+/* "Other versions" is a fallback for a broken release: quieter than the update action and only as wide as its label. */
+.version-row .panel-button.version-more { min-inline-size: 0; color: var(--panel-muted); font-weight: 400; }
 .runtime-row:lang(en) .panel-title, .version-row:lang(en) .panel-title { flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
 .runtime-row:lang(en) .panel-tag, .version-row:lang(en) .panel-tag { height: auto; min-height: 24px; }
 .version-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; block-size: 3lh; }
@@ -325,7 +327,7 @@ async function ensure_panel_schedule_timezone() {
   .office-row .panel-sub { overflow-wrap: anywhere; line-height: 18px; min-height: 3lh; }
 
   .hosting-note { -webkit-line-clamp: 3; block-size: 3lh; }
-  .runtime-row .panel-button, .version-row .panel-button { min-inline-size: 0; inline-size: 7.6rem; padding-inline: 5px; }
+  .runtime-row .panel-button, .version-row .panel-button:not(.version-more) { min-inline-size: 0; inline-size: 7.6rem; padding-inline: 5px; }
   .service-row, :is(.runtime-row, .version-row):lang(en) {
     display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 6px 14px;
   }

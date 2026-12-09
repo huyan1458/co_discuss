@@ -139,6 +139,12 @@ html[data-motion="off"] .attachment-image[data-img-loading]::after { animation: 
 .attachment-media-failed { display: none; padding: 10px 12px; border: 1px dashed currentColor; border-radius: 8px; font-size: 12px; opacity: .7; }
 .attachment-media[data-failed] :is(video-player, audio-player, video, audio) { display: none; }
 .attachment-media[data-failed] .attachment-media-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* A media file loading on request: a pill over the player, blue and pulsing once it goes through the cloud space. */
+.attachment-media-loading { grid-area: 1 / 1; place-self: center; z-index: 2; padding: 5px 12px; border: 1px solid #ffffff26; border-radius: 999px;
+  background: #181b23e8; color: #f3f5fa; font-size: 12px; pointer-events: none; }
+.attachment-media-loading.is-cloud { border-color: #60a5fa; color: #c8e3ff; box-shadow: 0 0 12px #60a5fa66; animation: attachment-cloud-pulse 1.2s ease-in-out infinite; }
+html[data-motion="off"] .attachment-media-loading.is-cloud { animation: none; }
+.attachment-media :is(video-skin, audio-skin), .attachment-media > :is(video, audio) { grid-area: 1 / 1; }
 .attachment-media-cloud-load { flex-shrink: 0; padding: 3px 10px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 .attachment-media-cloud-load:disabled { opacity: .55; cursor: default; }
 .attachment-media-name { display: flex; gap: 8px; align-items: baseline; min-width: 0; overflow: hidden; color: inherit; font-size: 12px; line-height: 19px; opacity: .75; text-decoration: none; white-space: nowrap; text-overflow: ellipsis; }

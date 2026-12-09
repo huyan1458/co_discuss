@@ -86,7 +86,7 @@ npm 安装默认提供本机站点，没有随包可直接使用的公共线上�
 
 网络报告中的 `machine_unregistered` 表示中转找不到当前电脑连接。来源 `heartbeat` 表示电脑已开始重连，`device_request` 表示手机遇到此状态后补报。
 
-网络不稳时，在电脑上运行 `codiscuss admin site network --since 24h --by 10m` 查看各时段的失败、断线及三段耗时；用带时区的 ISO 时间指定 `--since` 和 `--until` 可对比两个晚上的记录。
+网络不稳时，在电脑上运行 `codiscuss admin site network --since 24h --by 10m` 查看各时段的失败、断线及三段耗时；用带时区的 ISO 时间指定 `--since` 和 `--until` 可对比两个晚上的记录。在其他设备上点开消息里的视频或音频后，报告里会多一条 `media_open`，写明这次走的是中转还是云盘，以及切换云盘、拿到文件和可以播放各用了多少毫秒。
 
 手机端仅支持竖屏布局。平板可横屏或竖屏使用。
 

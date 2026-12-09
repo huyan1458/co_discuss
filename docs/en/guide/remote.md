@@ -86,7 +86,7 @@ In the network report, `relay_unresponsive` means the relay closed a connection 
 
 In the network report, `machine_unregistered` means the relay could not find the current computer connection. The `heartbeat` source means the computer started reconnecting. The `device_request` source is a later report from the phone.
 
-When the network is unstable, run `codiscuss admin site network --since 24h --by 10m` on the computer to see failures, disconnects and latency by segment. Use ISO timestamps with offsets for `--since` and `--until` to compare two evenings.
+When the network is unstable, run `codiscuss admin site network --since 24h --by 10m` on the computer to see failures, disconnects and latency by segment. Use ISO timestamps with offsets for `--since` and `--until` to compare two evenings. After you open a video or audio file in a message on another device, the report gains a `media_open` line showing whether it went through the relay or the cloud drive, and how many milliseconds it took to switch to the cloud drive, to get the file and to become playable.
 
 Phones support portrait layout only. Tablets support both portrait and landscape.
 

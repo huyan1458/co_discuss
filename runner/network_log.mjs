@@ -149,12 +149,34 @@ export function relay_outcome(home, site, timing, failed) {
   if (failed) count_failure(home, site, seen);
 }
 
+const MEDIA_ROUTES = new Set(['direct', 'cloud', 'cloud-fallback', 'cloud-button', 'cloud-file']);
+const MEDIA_RESULTS = new Set(['ready', 'failed', 'cancelled']);
+const media_reports = new Set();
+
+/** Log how a requested media open on a paired device went: fixed route and result labels, a size and bounded times. */
+function media_open_event(home, site, key, report) {
+  if (media_reports.has(key)) return;
+  media_reports.add(key);
+  if (media_reports.size > 1024) media_reports.delete(media_reports.values().next().value);
+  const valid_ms = value => Number.isInteger(value) && value >= 0 && value <= 600000 ? value : null;
+  const at = Number.isSafeInteger(report.at) && Math.abs(Date.now() - report.at) < 86400000 ? report.at : Date.now();
+  network_event(home, site, 'media_open', {
+    route: MEDIA_ROUTES.has(report.route) ? report.route : 'other', result: MEDIA_RESULTS.has(report.result) ? report.result : 'other',
+    size: Number.isSafeInteger(report.size) && report.size >= 0 ? report.size : null,
+    switch_ms: valid_ms(report.switch_ms), source_ms: valid_ms(report.source_ms), ready_ms: valid_ms(report.ready_ms),
+  }, at);
+}
+
 /** Accept bounded numeric timings and fixed failure labels from a paired device. */
 export function device_feedback(home, site, device, reports) {
   if (!device || !Array.isArray(reports)) return;
   for (const report of reports.slice(0, 16)) {
     if (!report || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(report.id)) continue;
     const key = JSON.stringify([home, site, device, report.id]);
+    if (report.kind === 'media_open') {
+      media_open_event(home, site, key, report);
+      continue;
+    }
     if (FAILURE_SEGMENTS.has(report.failure)) {
       const at = Number.isSafeInteger(report.at) && Math.abs(Date.now() - report.at) < 86400000 ? report.at : Date.now();
       const seen = receipt(home, site, device, report.id, at);

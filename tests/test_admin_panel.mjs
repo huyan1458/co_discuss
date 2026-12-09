@@ -665,6 +665,18 @@ test('a timeout is marked unreceived only with a complete receipt history for it
   assert.deepEqual(events.map(row => row.event), ['relay_failed', 'relay_timeout_unreceived', 'relay_failed']);
 });
 
+test('a device media open is logged once with fixed labels and bounded times', () => {
+  const { data } = fixture(), site = 'https://probe.example';
+  const report = { id: '00000000-0000-4000-8000-000000000009', kind: 'media_open', at: Date.now(), size: 8340997,
+    route: 'cloud', result: 'ready', switch_ms: 1800, source_ms: 3200, ready_ms: 4100, name: 'story.mp4' };
+  device_feedback(data, site, 'phone', [report, report, { ...report, id: '00000000-0000-4000-8000-00000000000a', route: '<x>', ready_ms: -1 }]);
+  const events = readFileSync(join(data, 'network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.map(({ event, route, result, size, switch_ms, source_ms, ready_ms, name }) => ({ event, route, result, size, switch_ms, source_ms, ready_ms, name })), [
+    { event: 'media_open', route: 'cloud', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: 4100, name: undefined },
+    { event: 'media_open', route: 'other', result: 'ready', size: 8340997, switch_ms: 1800, source_ms: 3200, ready_ms: null, name: undefined },
+  ]);
+});
+
 test('network history rotates a complete generation and reports events from both files', () => {
   const { data } = fixture(), site = 'https://network.example';
   const at = Date.now() - 1000, file = join(data, 'network.jsonl');

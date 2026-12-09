@@ -122,6 +122,11 @@ function relay_read_route(payload) {
   return '';
 }
 
+/** The shape of a failed request's path for the network log: fixed words kept, room, file and other IDs as ":id". */
+function route_shape(path) {
+  return path.split('?', 1)[0].split('/').map(part => !part || /^[a-z][a-z-]*$/.test(part) ? part : ':id').join('/').slice(0, 160);
+}
+
 /** Write phase offsets from frame receipt without recording the frame or request data. */
 function log_relay_read(home, site, timing, status, buffered_bytes) {
   if (!FULL_RELAY_READ_TIMING) return;
@@ -743,7 +748,8 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
           if (kind.action !== 'timing-report') relay_outcome(home, site, timing, !open || oversized || kind.status >= 400);
           if (!open || oversized || kind.status >= 400) network_event(home, site, 'relay_failed', {
             operation: timing.category || 'other', segment: open ? 'computer' : 'link', elapsed_ms: answered - received,
-            code: !open ? 'SOCKET_CLOSED' : oversized ? 'FRAME_LIMIT' : timing.transport || 'HTTP_' + kind.status
+            code: !open ? 'SOCKET_CLOSED' : oversized ? 'FRAME_LIMIT' : timing.transport || 'HTTP_' + kind.status,
+            ...(kind.route ? { route: route_shape(kind.route) } : {}),
           });
         } catch (error) {
           if (kind.action !== 'timing-report') relay_outcome(home, site, timing, true);
