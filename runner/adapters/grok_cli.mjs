@@ -385,8 +385,10 @@ function quota(profile, options = {}) {
       const value = json_line(lines.join('\n'));
       if (value?.status !== 'ok' || !Number.isFinite(value.usedPercent) || value.usedPercent < 0 || value.usedPercent > 100) return null;
       const reset = Date.parse(value.resetsAt || '');
+      const period = typeof value.period === 'string' ? value.period.toLowerCase() : '';
+      const window = period === 'weekly' ? { kind: 'seven_day', minutes: 10080 } : { kind: 'other', minutes: 0 };
       return { plan: typeof value.plan === 'string' ? value.plan : '',
-        windows: [{ kind: 'other', minutes: 0, used: value.usedPercent / 100,
+        windows: [{ ...window, used: value.usedPercent / 100,
           resets_at: Number.isFinite(reset) && reset > 0 ? Math.floor(reset / 1000) : 0 }] };
     } };
   }, { ...options, spawn: options.spawn_process || options.spawn });

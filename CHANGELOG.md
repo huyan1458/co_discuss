@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.37 (2026-12-08 20:38)
+
+- Fixed: When the computer sleeps or the local service restarts and a Bot's scheduled task misses its time, it is now sent late within 30 minutes instead of being skipped.
+- Fixed: The Grok Build CLI weekly quota now shows as weekly instead of an unrecognized quota.
+
 ## 0.6.36 (2026-12-08 19:07)
 
 - Changed: A Bot's scheduled tasks now run in your display time zone. Changing the time zone in the admin panel syncs it, and a Bot listing its schedules sees which zone is used.

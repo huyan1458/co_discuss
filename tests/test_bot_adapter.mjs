@@ -497,6 +497,38 @@ test('admin CLI and panel forward the original method, resource and body to the 
   ]);
 });
 
+test('a schedule missed while the service was stopped runs once on restart within the grace window', async t => {
+  const { save_launch_settings } = await import('../runner/discussion_launch.mjs');
+  const home = temp_home(t), { bot_id } = prepare(home);
+  save_launch_settings(home, { schedule_timezone: 'Asia/Shanghai' });
+  const rooms = { create: async () => 'room-id', update: async () => {} };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot',
+    schedules: [{ id: 'meow', title: '', prompt: 'Meow', enabled: true, schedule: { at: '11:30' } }] }, rooms);
+  const calls = [], logs = [];
+  const poll = now => poll_moss_bot_schedules(home, { now: new Date(now), dispatch: async (_, payload) => calls.push(payload),
+    log: message => logs.push(message) });
+  // The 0.6.36 update stopped the service from 03:28:32 to 03:41:40 UTC, across 11:30 in Shanghai.
+  await poll('2026-12-09T03:28:30Z');
+  await poll('2026-12-09T03:41:40Z');
+  await poll('2026-12-09T03:42:00Z');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].text, /Meow$/);
+  assert.equal(list_moss_bots(home)[0].schedules[0].claim_slot, '2026-12-9T11:30');
+  assert.match(logs.join('\n'), /catching up the missed 2026-12-9T11:30 run/);
+  // A longer outage skips the run instead of sending it hours late.
+  await poll('2026-12-10T03:20:00Z');
+  await poll('2026-12-10T04:05:00Z');
+  assert.equal(calls.length, 1);
+  // A schedule added after its time while the service keeps polling waits for the next day.
+  await change_moss_bot(home, 'update', { bot_id, schedules: [{ id: 'later', title: '', prompt: 'Later', enabled: true,
+    schedule: { at: '12:00' } }] }, rooms);
+  await poll('2026-12-10T04:06:00Z');
+  await poll('2026-12-10T04:07:00Z');
+  assert.equal(calls.length, 1);
+  await poll('2026-12-11T04:00:05Z');
+  assert.deepEqual(calls.map(payload => payload.text.split('\n').at(-1)), ['Meow', 'Later']);
+});
+
 test('Shanghai schedules follow the configured weekday and civil time', async t => {
   const { save_launch_settings } = await import('../runner/discussion_launch.mjs');
   const { scheduled_duties } = await import('../runner/steward_proactive.mjs');

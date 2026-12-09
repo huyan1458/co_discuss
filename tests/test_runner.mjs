@@ -3444,6 +3444,21 @@ test('Grok reads the official quota and leaves the unknown period unspecified', 
   ] });
 });
 
+test('Grok maps the official weekly quota period to seven_day', async () => {
+  const { account_quota } = await import('../runner/adapters/index.mjs');
+  // Official usage --json from Windows 2.0.13 with the Premium plan.
+  const output = { status: 'ok', plan: 'Premium', period: 'weekly', usedPercent: 9.0725, resetsAt: '2026-12-14T08:05:37Z' };
+  const quota = await account_quota({ adapter: 'grok_cli', executable: process.execPath }, {
+    spawn_process: (_exe, args, options) => {
+      assert.deepEqual(args.slice(-2), ['usage', '--json']);
+      return spawn(process.execPath, ['-e', `console.log(JSON.stringify(${JSON.stringify(output)}))`], options);
+    },
+  });
+  assert.deepEqual(quota, { plan: 'Premium', windows: [
+    { kind: 'seven_day', minutes: 10080, used: 0.090725, resets_at: 1797235537, group: '', models: [] },
+  ] });
+});
+
 test('Grok shows a shell call as one command from start to completion', () => {
   const events = [{ type: 'tool_call', toolCallId: 'probe', title: 'run_terminal_command', kind: 'execute',
     toolName: 'run_terminal_command', rawInput: { command: 'node -e ""' }, status: 'pending' },

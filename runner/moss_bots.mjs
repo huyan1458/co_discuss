@@ -16,6 +16,8 @@ const PROBE_TIMEOUT_MS = 45_000;
 const PROBE_POLL_MS = 250;
 const CLAIM_LEASE_MS = 30_000;
 const CLAIM_RECOVERY_MS = 5 * 60_000;
+// Matches the MOSS duty grace window: a stopped, restarting or stalled service still sends a run it missed by this much.
+const SCHEDULE_GRACE_MS = 30 * 60_000;
 const MAX_SCHEDULES = 32;
 const MAX_SCHEDULE_TITLE = 80;
 const MAX_SCHEDULE_PROMPT = 8000;
@@ -227,25 +229,48 @@ function recoverable_claim(item, now) {
     && now - Date.parse(item.claim_at || item.last_run_at) >= CLAIM_LEASE_MS;
 }
 
-function due_schedule(item, now, zone) {
-  if (item.enabled && recoverable_claim(item, now)) return true;
-  const slot = schedule_slot(now, zone);
-  return item.enabled && item.schedule.at === slot.time
-    && (!item.schedule.weekdays || item.schedule.weekdays.includes(slot.weekday))
-    && (!item.last_run_at || schedule_slot(new Date(item.last_run_at), zone).key !== slot.key);
+function schedule_clock_path(home) { return join(home, 'notify', 'moss-bot-schedule-clock.json'); }
+
+/** Civil minutes from the previous poll to now, newest first and at most the grace window, then record this poll. */
+function poll_slots(home, now, zone) {
+  let checked = NaN;
+  try { checked = Date.parse(JSON.parse(readFileSync(schedule_clock_path(home), 'utf8')).checked_at); } catch {}
+  const minute = Math.floor(now / 60_000) * 60_000;
+  const since = Number.isFinite(checked) && checked <= now ? Math.floor(checked / 60_000) * 60_000 : minute;
+  const slots = [];
+  for (let at = minute; at >= Math.max(since, minute - SCHEDULE_GRACE_MS); at -= 60_000) slots.push(schedule_slot(new Date(at), zone));
+  if (!(checked > now)) {
+    mkdirSync(dirname(schedule_clock_path(home)), { recursive: true, mode: 0o700 });
+    atomic_json(schedule_clock_path(home), { checked_at: now.toISOString() });
+  }
+  return slots;
+}
+
+/** The newest polled minute this schedule fires in, unless that minute was already claimed. */
+function due_slot(item, slots, zone) {
+  if (!item.enabled) return null;
+  const slot = slots.find(slot => item.schedule.at === slot.time
+    && (!item.schedule.weekdays || item.schedule.weekdays.includes(slot.weekday)));
+  const done = item.claim_slot || (item.last_run_at ? schedule_slot(new Date(item.last_run_at), zone).key : null);
+  return slot && done !== slot.key ? slot : null;
+}
+
+function due_schedule(item, now, slots, zone) {
+  return Boolean(item.enabled && recoverable_claim(item, now)) || Boolean(due_slot(item, slots, zone));
 }
 
 /** Claim a civil minute before posting, so parallel ticks or restarts never send it twice. */
-async function run_bot_schedule(home, bot, id, now, dispatch, zone) {
+async function run_bot_schedule(home, bot, id, now, dispatch, slots, zone, log) {
   let text;
   const claim_at = now.toISOString();
   let last_run_at, claim_slot;
   save_bot(home, bot.bot_id, current => {
     const item = current?.schedules?.find(entry => entry.id === id);
-    if (!current?.enabled || current.room_id !== bot.room_id || !item || !due_schedule(item, now, zone)) return current;
-    const recovery = recoverable_claim(item, now);
+    if (!current?.enabled || current.room_id !== bot.room_id || !item || !due_schedule(item, now, slots, zone)) return current;
+    const recovery = item.enabled && recoverable_claim(item, now);
     last_run_at = recovery ? item.last_run_at : claim_at;
-    claim_slot = recovery ? item.claim_slot || schedule_slot(new Date(last_run_at)).key : schedule_slot(now, zone).key;
+    claim_slot = recovery ? item.claim_slot || schedule_slot(new Date(last_run_at)).key : due_slot(item, slots, zone).key;
+    if (!recovery && claim_slot !== slots[0].key) log(`MOSS Bot schedule ${id}: catching up the missed ${claim_slot} run`);
     const title = t('外部 Bot 定时任务');
     text = recovery && item.claim_text || `${title}${item.title ? ` · ${item.title}` : ''}\n\n${item.prompt}`;
     return { ...current, schedules: current.schedules.map(entry => entry.id === id
@@ -266,9 +291,10 @@ async function run_bot_schedule(home, bot, id, now, dispatch, zone) {
 /** Dispatch enabled local-time schedules through the same room ingress as manually sent tasks. */
 export async function poll_moss_bot_schedules(home, { now = new Date(), dispatch, log = () => {} }) {
   const zone = effective_timezone(launch_settings(home).schedule_timezone);
+  const slots = poll_slots(home, now, zone);
   const tasks = Object.values(read_bots(home)).filter(bot => bot.enabled && bot.room_id).flatMap(bot =>
-    (bot.schedules || []).filter(item => due_schedule(item, now, zone)).map(item =>
-      run_bot_schedule(home, bot, item.id, now, dispatch, zone).catch(() => log(`MOSS Bot schedule ${item.id}: dispatch failed`))));
+    (bot.schedules || []).filter(item => due_schedule(item, now, slots, zone)).map(item =>
+      run_bot_schedule(home, bot, item.id, now, dispatch, slots, zone, log).catch(() => log(`MOSS Bot schedule ${item.id}: dispatch failed`))));
   await Promise.all(tasks);
 }
 
