@@ -2078,7 +2078,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <footer class="project-editor-status" :class="{ 'is-html-page': format === 'html' && !source && can_render }">
+      <!-- A page still being read or drawn already counts as a page, so a phone does not show the status row and then drop it. -->
+      <footer class="project-editor-status" :class="{ 'is-html-page': format === 'html' && !source && !showing_source }">
         <span v-if="preview?.modified_at" class="project-editor-modified" :title="preview.modified_at">{{ t('修改于 {value1}', { value1: modified_time(preview.modified_at) }) }}</span>
         <span class="project-editor-status-spacer"></span>
         <template v-if="preview?.text != null">

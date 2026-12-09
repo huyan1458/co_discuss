@@ -9062,9 +9062,10 @@ function load_played_attachment_media(event) {
 
 /**
  * Show over a media attachment that it is loading, and whether through the cloud space, until it can play. Returns
- * { cloud(enabled), remove() }.
+ * { cloud(enabled), remove() }. While it loads, the player keeps its poster in its poster slot and hides its own spinner
+ * (media-players.js): the player hides its poster once play is pressed, and Safari blacks the picture until the first frame.
  */
-function attachment_media_status(box, via_cloud) {
+function attachment_media_status(box, media, via_cloud) {
   box.querySelector(".attachment-media-loading")?.remove();
   const status = document.createElement("span");
   status.className = "attachment-media-loading";
@@ -9075,7 +9076,23 @@ function attachment_media_status(box, via_cloud) {
   };
   cloud(via_cloud);
   box.prepend(status);
-  return { cloud, remove: () => status.remove() };
+  const skin = media.closest("video-skin");
+  const poster = skin && media.dataset.realPoster ? media.getAttribute("poster") : "";
+  const cover = poster ? Object.assign(document.createElement("img"), { src: poster, alt: "", slot: "poster" }) : null;
+  if (skin) skin.toggleAttribute("data-media-loading", true);
+  if (cover) skin.append(cover);
+  const uncover = () => {
+    cover?.remove();
+    skin?.removeAttribute("data-media-loading");
+    for (const name of ["loadeddata", "playing", "error"]) media.removeEventListener(name, uncover);
+  };
+  // The poster stays until the first frame is drawn, not merely until the file's length and size are known.
+  const remove = () => {
+    status.remove();
+    if (media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || media.error || !media.getAttribute("src")) uncover();
+    else for (const name of ["loadeddata", "playing", "error"]) media.addEventListener(name, uncover, { once: true });
+  };
+  return { cloud, remove };
 }
 
 /**
@@ -9099,7 +9116,7 @@ function open_requested_attachment_media(media, box, button, file) {
   if (manual_cloud) button.textContent = t("正在通过云盘打开…");
   let first_hint, cloud_finish, cloud_started;
   const original = new AbortController();
-  const status = attachment_media_status(box, manual_cloud || file.storage === "object");
+  const status = attachment_media_status(box, media, manual_cloud || file.storage === "object");
   const timing = { opened: Date.now(), result: "cancelled", route: manual_cloud ? "cloud-button" : file.storage === "object" ? "cloud-file" : "direct" };
   const observe = typeof MutationObserver === "function" ? new MutationObserver(() => { if (!media.isConnected) release(); }) : null;
   const release = () => {

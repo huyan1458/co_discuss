@@ -29,4 +29,8 @@ const audio_skin_styles = customElements.get("audio-skin")?.styles;
 audio_skin_styles?.insertRule?.(AUDIO_BUFFERING_RULE, audio_skin_styles.cssRules.length);
 const video_skin_styles = customElements.get("video-skin")?.styles;
 video_skin_styles?.insertRule?.(ATTACHMENT_VIDEO_CONTROLS_RULE, video_skin_styles.cssRules.length);
+// While a message's video loads on request, its poster stays and the player's own spinner gives way to the page's label
+// (attachment_media_status in web/app.js), so one indicator shows over the picture rather than a spinner on the text.
+video_skin_styles?.insertRule?.(":host([data-media-loading]) .media-poster { opacity: 1; }", video_skin_styles.cssRules.length);
+video_skin_styles?.insertRule?.(":host([data-media-loading]) .media-buffering-indicator { display: none !important; }", video_skin_styles.cssRules.length);
 video_skin_styles?.insertRule?.(":host(.attachment-player) .media-container { background-color: var(--attachment-video-surface, var(--media-background)); }", video_skin_styles.cssRules.length);

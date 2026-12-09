@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.43 (2026-12-09 09:58)
+
+- Changed: a video loading on request keeps its cover image and shows a single loading label.
+- Fixed: on a phone, opening a web page preview briefly showed the status bar at the bottom and then removed it.
+
 ## 0.6.42 (2026-12-09 08:30)
 
 - New: when you open a video or audio in a message on another device, a loading pill shows over the player, blue and pulsing when it goes through the cloud space.

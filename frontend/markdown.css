@@ -142,7 +142,9 @@ html[data-motion="off"] .attachment-image[data-img-loading]::after { animation: 
 /* A media file loading on request: a pill over the player, blue and pulsing once it goes through the cloud space. */
 .attachment-media-loading { grid-area: 1 / 1; place-self: center; z-index: 2; padding: 5px 12px; border: 1px solid #ffffff26; border-radius: 999px;
   background: #181b23e8; color: #f3f5fa; font-size: 12px; pointer-events: none; }
-.attachment-media-loading.is-cloud { border-color: #60a5fa; color: #c8e3ff; box-shadow: 0 0 12px #60a5fa66; animation: attachment-cloud-pulse 1.2s ease-in-out infinite; }
+/* Only the glow breathes: the label itself stays fully readable. */
+.attachment-media-loading.is-cloud { border-color: #60a5fa; color: #c8e3ff; box-shadow: 0 0 12px #60a5fa66; animation: attachment-cloud-glow 1.4s ease-in-out infinite; }
+@keyframes attachment-cloud-glow { 50% { box-shadow: 0 0 4px #60a5fa33; } }
 html[data-motion="off"] .attachment-media-loading.is-cloud { animation: none; }
 .attachment-media :is(video-skin, audio-skin), .attachment-media > :is(video, audio) { grid-area: 1 / 1; }
 .attachment-media-cloud-load { flex-shrink: 0; padding: 3px 10px; border: 1px solid currentColor; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
