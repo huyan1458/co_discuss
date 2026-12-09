@@ -768,8 +768,8 @@ const composer_blocked = computed(() => view.value.share || group_disabled.value
 const proactive_requests = computed(() => is_moss.value
   ? new Set(view.value.messages.filter((item) => item.texts?.template === "steward_proactive").map((item) => item.id)) : new Set());
 // A scheduled duty's trigger (template `steward_scheduled`, Design_MOSS §3.6): its answer is a 定时汇报 card naming the
-// duty, and has no "这条不用告诉我" (deleting the duty stops it).
-const scheduled_duties = computed(() => is_moss.value
+// duty, and has no "这条不用告诉我" (deleting the duty stops it). External Bot schedules use the same program trigger.
+const scheduled_duties = computed(() => (is_moss.value || is_bot_window.value)
   ? new Map(view.value.messages.filter((item) => item.texts?.template === "steward_scheduled")
     .map((item) => [item.id, item.texts?.text?.params?.events || item.text])) : new Map());
 /** The duty a 定时汇报 answers, or "" for any other card. */
@@ -2643,7 +2643,7 @@ async function locate(item) {
   locating_timer = setTimeout(() => { locating.value = null; locating_label.value = ""; }, LOCATE_GIVE_UP_MS);
   jump_to(target);
 }
-const QUIET_MEMBER_SOURCES = new Set(["goal", "room_link", "room_relay_sent", "host_action", "notice"]);
+const QUIET_MEMBER_SOURCES = new Set(["goal", "room_link", "room_relay_sent", "host_action", "notice", "system"]);
 /** Latest card representing one member's speech in the full layout: ongoing execution first, then latest speech or wake-up, else fallback card. */
 function latest_member_card(name) {
   const items = free_layout.value;
@@ -2857,7 +2857,7 @@ function session_divider(message) {
 /** Where the child room's result stands, once the program tracks it (sent by MOSS); nothing for a plain relay. */
 function report_label(message) { return report_state_label(message.relay_report_state, is_moss.value); }
 function plain_card(message) {
-  return !message.arrangement && !["room_link", "room_relay_sent", "host_action", "notice"].includes(message.source) && !message.cancelled_turn && !message.cancelled_execution
+  return !message.arrangement && !["room_link", "room_relay_sent", "host_action", "notice", "system"].includes(message.source) && !message.cancelled_turn && !message.cancelled_execution
     && !(message.slot_card && !message.failure) && !message.withdrawn;
 }
 /** The header filter: a card shows when any checked speaker or card kind matches it. */
@@ -2870,7 +2870,7 @@ function matches_filter(item) {
   if (view.value.host_only && host && item.author === host) return true;
   if (item.slot_card) return false;
   // The host view also carries the program's notices to the host and Goal progress.
-  if (view.value.host_only && (item.kind === "moderation" || ["notice", "goal", "host_action"].includes(item.source))) return true;
+  if (view.value.host_only && (item.kind === "moderation" || ["notice", "goal", "host_action", "system"].includes(item.source))) return true;
   return view.value.mention_only && [...new Set(["用户", bridge.display_name("用户")])].some((handle) => (item.text || "").includes(`@${handle}`));
 }
 /** A discussion opened mid-room shows the topic where it began (or at the end before anyone answers); otherwise it stays on top. */
@@ -5698,6 +5698,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         </template>
         <ScheduleCard v-else-if="message.source === 'notice'" icon="i-lucide-bell" plain fold :label="t('程序通知主持人')">
           <template #text>{{ message.text }}</template>
+          <p class="channel-checkin-answer">{{ message.text }}</p>
+        </ScheduleCard>
+        <!-- The experience admission check is posted by the program as the owner (runner deliver_experience_admission);
+             it shows as the same dashed program event, not as the owner's own words (user 2026-12-09 #28921). -->
+        <ScheduleCard v-else-if="message.author === '用户' && message.submission_id?.startsWith('experience-admission-')" icon="i-lucide-book-check" plain :label="t('经验入库检查')">
+          <template #text>{{ t("经验入库检查") }}</template>
           <p class="channel-checkin-answer">{{ message.text }}</p>
         </ScheduleCard>
         <!-- MOSS's scheduled or proactive trigger is the program speaking, not a member: a dashed event row without an

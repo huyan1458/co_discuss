@@ -306,6 +306,25 @@ test('Codex reads account limits over stdio without opening a conversation', asy
   assert.deepEqual(quota.windows, [{ kind: 'seven_day', minutes: 10080, used: 0.82, resets_at: 5000, group: '', models: [] }]);
 });
 
+test('a signed-out Codex skips its quota read instead of failing it', async () => {
+  const { PassThrough } = await import('node:stream');
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+    stderr: new PassThrough(), kill() {} });
+  child.stdin.on('data', chunk => {
+    const request = JSON.parse(chunk);
+    if (request.id === undefined) return;
+    const reply = request.id === 0 ? { result: {} }
+      : { error: { code: -32600, message: 'codex account authentication required to read rate limits' } };
+    queueMicrotask(() => child.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n'));
+  });
+  const { refresh_account_quotas } = await import('../runner/discussion_launch.mjs');
+  const { account_quota } = await import('../runner/adapters/index.mjs');
+  const result = await refresh_account_quotas({}, [{ adapter: 'codex_cli' }], undefined, {
+    read: (profile, options) => account_quota(profile, { ...options, spawn_process: () => child }), report: async () => {},
+  });
+  assert.deepEqual(result, { refreshed: [], failed: [], pending: [] });
+});
+
 const codex_test_home = mkdtempSync(join(tmpdir(), 'codex-home-'));
 writeFileSync(join(codex_test_home, 'config.toml'), '[windows]\nsandbox = "elevated"\n');
 process.env.CODEX_HOME = codex_test_home;
@@ -3966,7 +3985,19 @@ test('quota-refresh publishes only the selected configured CLI account', async (
     read: async profile => { assert.equal(profile.adapter, 'claude'); return quota; },
     report: async (...args) => assert.deepEqual(args, [config, '/quotas', { account: 'Claude', quota }]),
   });
-  assert.deepEqual(result, { refreshed: [{ account: 'Claude', quota }], failed: [] });
+  assert.deepEqual(result, { refreshed: [{ account: 'Claude', quota }], failed: [], pending: [] });
+});
+
+test('quota-refresh answers without waiting for a slow account', async () => {
+  const { refresh_account_quotas } = await import('../runner/discussion_launch.mjs');
+  const quota = { windows: [{ kind: 'seven_day', used: .15 }] };
+  const result = await refresh_account_quotas({}, [{ adapter: 'claude' }, { adapter: 'codex_cli' }], undefined, {
+    read: profile => profile.adapter === 'claude' ? new Promise(() => {}) : Promise.resolve(quota),
+    report: async () => {}, wait_ms: 50,
+  });
+  assert.deepEqual(result.failed, []);
+  assert.equal(result.pending.length, 1);
+  assert.equal(result.refreshed.length, 1);
 });
 
 test('account quota shares the service lease across independent readers', async t => {

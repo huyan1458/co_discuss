@@ -179,6 +179,8 @@ const WINDOWS_REVEAL_FILE = [
 ].join('\n');
 // Reading the inbox proves the owner credential without transferring any messages.
 const CONFIG_APPLY_TIMEOUT_MS = 6000;
+// Below the page's 35-second wait for quota-refresh, leaving time for the answer to travel back.
+const QUOTA_REFRESH_WAIT_MS = 20_000;
 const CONFIG_APPLY_POLL_MS = 100;
 const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch start --file FILE [--dry-run]
@@ -249,6 +251,7 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch experience confirm|resolve|direct-enable|retry|revoke-source|distill --id ID [--file JSON]
       codiscuss launch experience-moss --file JSON
         ${t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。')}
+        ${t('房主在主理人主窗口要求增改经验时，用 owner-change 带本次房主消息编号 message_id 和 operation（add|edit|enable|disable|remove|expiry）、id、text、expires_at 直接修改。')}
       codiscuss launch prompts [list [--builtin] | get program|host|平台 | set program|host|平台 --file FILE]
       codiscuss launch prompts preview [host --model MODEL [--platform PLATFORM] | member --platform PLATFORM]
       codiscuss launch machine-link --file FILE
@@ -598,25 +601,35 @@ export function launch_settings(home, options) {
 }
 
 /** Refresh each configured account once and publish only fresh readings to the existing room endpoint. */
-export async function refresh_account_quotas(config, profiles, wanted, { read = account_quota, report = api } = {}) {
+export async function refresh_account_quotas(config, profiles, wanted, { read = account_quota, report = api, wait_ms = QUOTA_REFRESH_WAIT_MS } = {}) {
   const accounts = new Map();
   for (const profile of profiles) {
     const account = quota_account(profile);
     if (account && adapter_profile(profile.adapter)?.kind === 'cli' && reads_quota(profile) && (!wanted || account === wanted)) accounts.set(account, profile);
   }
   if (wanted && !accounts.size) throw new Error(t('没有可刷新的账号：{account}', { account: wanted }));
-  const refreshed = [], failed = [];
-  for (const [account, profile] of accounts) {
+  const refreshed = [], failed = [], pending = [];
+  // Accounts are independent, so read them together; a slow one is reported as pending instead of holding up the answer,
+  // and the next read after a member works publishes it.
+  await Promise.all([...accounts].map(async ([account, profile]) => {
     let skipped = false;
-    try {
+    const work = (async () => {
       const quota = await read(profile, { service_home: config.api_home, on_skip: () => { skipped = true; } });
-      if (quota) {
-        await report(config, '/quotas', { account, quota });
-        refreshed.push({ account, quota });
-      } else if (!skipped) failed.push(account);
+      if (quota) await report(config, '/quotas', { account, quota });
+      return quota;
+    })();
+    let timer;
+    const late = Symbol('late');
+    const waited = new Promise(resolve => { timer = setTimeout(() => resolve(late), wait_ms); });
+    try {
+      const quota = await Promise.race([work, waited]);
+      if (quota === late) { pending.push(account); work.catch(() => {}); }
+      else if (quota) refreshed.push({ account, quota });
+      else if (!skipped) failed.push(account);
     } catch { failed.push(account); }
-  }
-  return { refreshed, failed };
+    finally { clearTimeout(timer); }
+  }));
+  return { refreshed, failed, pending };
 }
 
 /** Use a registered room for the existing owner-authorized quota write. */
@@ -1949,6 +1962,7 @@ export async function moss_experience(home, access_file, input) {
     throw new Error(t('只有主理人能跨房间提交经验建议。'));
   if (['admission-read', 'admission-result'].includes(input.action)) return moss_admission(home, current, access, input);
   if (['conflict-read', 'conflict-retry'].includes(input.action)) return moss_conflict(home, current, access, input);
+  if (input.action === 'owner-change') return moss_owner_change(home, current, access, input);
   const settings = launch_settings(home);
   const report_id = input.action === 'record' && input.room_id === current.config.room ? input.message_id : input.review_id;
   const review = await current_review(current.config, access, report_id == null ? null : Number(report_id));
@@ -2017,6 +2031,41 @@ function live_moss_requests(current, access) {
     row.execution_id === access.execution_id && row.status === 'delivering');
 }
 
+/** Whether the message is the owner's own chat that this main-window execution is answering right now. */
+async function is_live_owner_request(current, access, requests, message_id) {
+  if (!Number.isSafeInteger(message_id) || !requests.some(row => row.message_id === message_id && row.created_by === 'user'))
+    return false;
+  const message = await api(current.config, '/messages/' + message_id, undefined, access.token);
+  return !message.withdrawn && message.kind === 'chat' && verified_owner_message(message) &&
+    !message.submission_id?.startsWith('experience-admission-') && !message.texts?.template?.startsWith('steward_');
+}
+
+const MOSS_OWNER_OPERATIONS = ['add', 'edit', 'enable', 'disable', 'remove', 'expiry'];
+
+/**
+ * Change the experience ledger as the owner asked in MOSS's main window: bound to the owner message this execution is
+ * answering, so a page MOSS read or another room cannot trigger it. `expires_at` on add sets the expiry in the same call.
+ */
+async function moss_owner_change(home, current, access, input) {
+  const message_id = Number(input.message_id);
+  if (!await is_live_owner_request(current, access, live_moss_requests(current, access), message_id))
+    throw Object.assign(new Error(t('直接改经验须引用主理人主窗口本次收到的房主消息。')), {
+      http_status: 403, code: 'owner_experience_message_required',
+    });
+  const { operation, id, text } = input;
+  if (!MOSS_OWNER_OPERATIONS.includes(operation)) throw new Error(t('未知的经验操作。'));
+  const has_expiry = Object.hasOwn(input, 'expires_at');
+  if (operation === 'expiry' && !has_expiry) throw new Error(t('设置期限须填 expires_at（ISO 时间，填 null 改为长期）。'));
+  if (has_expiry) normalize_experience_expiry(input.expires_at);
+  if (operation === 'expiry') return account_experiences(home, { action: 'expiry', id, expires_at: input.expires_at });
+  const before = new Set(account_experiences(home, { action: 'list' }).entries.map(row => row.id));
+  const expiry = operation === 'add' && has_expiry ? { expires_at: input.expires_at } : {};
+  const view = account_experiences(home, { action: operation, id, text, ...expiry });
+  const entry_id = operation === 'add' ? view.entries.find(row => !before.has(row.id))?.id : id;
+  if (!has_expiry || operation !== 'edit') return { ...view, entry_id };
+  return { ...account_experiences(home, { action: 'expiry', id, expires_at: input.expires_at }), entry_id };
+}
+
 /** Read the current conflict, or act on a confirmation delivered to this main-window execution. */
 async function moss_conflict(home, current, access, input) {
   const requests = live_moss_requests(current, access);
@@ -2032,12 +2081,7 @@ async function moss_conflict(home, current, access, input) {
     const candidates = view.suggestions.filter(row => job.candidate_ids.includes(row.id));
     return { job, candidates, entries_revision: view.entries_revision };
   }
-  if (!Number.isSafeInteger(message_id) || !requests.some(row => row.message_id === message_id && row.created_by === 'user'))
-    throw confirmation_error();
-  const message = await api(current.config, '/messages/' + message_id, undefined, access.token);
-  if (message.withdrawn || message.kind !== 'chat' || !verified_owner_message(message) ||
-      message.submission_id?.startsWith('experience-admission-') || message.texts?.template?.startsWith('steward_'))
-    throw confirmation_error();
+  if (!await is_live_owner_request(current, access, requests, message_id)) throw confirmation_error();
   const updated = write_admission(home, { action: 'conflict-retry', id: job.id, entries_revision: input.entries_revision,
     choices: input.choices, edits: input.edits, authorization: { room_id: current.config.room, message_id } });
   const next = admission_view(updated).admissions.find(row => row.operation === 'merge' && row.retry_of === job.id &&
@@ -7511,7 +7555,8 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   assert_shared_home(home);
   if (positionals[0] === 'quota-refresh') {
     const result = await quota_refresh(home, input, { account: values.account, access_file: values['access-file'], remote: values.remote });
-    return process.stdout.write(JSON.stringify(result) + '\n');
+    // The caller waits for this process to exit; a pending slow read must not keep it alive.
+    return process.stdout.write(JSON.stringify(result) + '\n', () => { if (result.pending.length) process.exit(); });
   }
   if (positionals[0] === 'open-file' && input) {
     process.stdout.write(JSON.stringify(await open_local_file(home, input, { remote: values.remote })) + '\n');

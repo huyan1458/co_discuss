@@ -386,17 +386,18 @@ const admission_operation = operation => ({
 // 期限 on a rule: a date ends the rule after that day (display time zone); clearing it makes the rule long-term.
 // Applied at once without a MOSS check: it changes when the rule stops, not what it says.
 const expiry_draft = ref(null);
+// The rule ends after its last day in the display time zone; no day means long-term.
+function day_expiry(day) {
+  if (!day) return null;
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  return new Date(local_midnight(next)).toISOString();
+}
 function start_expiry(row) {
   expiry_draft.value = { id: row.id, day: row.expires_at ? calendar_day(Date.parse(row.expires_at) - 1) : calendar_day(Date.now() + 7 * 86400000) };
 }
 async function save_expiry(id, day) {
   expiry_draft.value = null;
-  let expires_at = null;
-  if (day) {
-    const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
-    expires_at = new Date(local_midnight(next)).toISOString();
-  }
-  try { await bridge.manage_experience({ action: "expiry", id, expires_at }); }
+  try { await bridge.manage_experience({ action: "expiry", id, expires_at: day_expiry(day) }); }
   catch (error) { bridge.notify("error", error.message); }
 }
 const expiry_soon = value => value && Date.parse(value) - Date.now() <= 86400000;
@@ -588,7 +589,26 @@ function confirm_remove() {
   removing.value = null;
   if (row) change("remove", row.id);
 }
+// 添加 opens its own dialog; the time limit is picked at its bottom and saved with the rule in one write.
+const adding = ref(null);
+const add_open = computed({ get: () => Boolean(adding.value), set: value => { if (!value) adding.value = null; } });
+const ADD_LIMITS = [{ days: 0, label: () => t("长期") }, { days: 1, label: () => t("1 天") }, { days: 7, label: () => t("1 周") }, { days: 30, label: () => t("1 个月") }];
+const limit_day = days => days ? calendar_day(Date.now() + (days - 1) * 86400000) : "";
+async function save_new() {
+  const { text, day } = adding.value;
+  adding.value = null;
+  pending.value.new = true;
+  try { await bridge.manage_experience({ action: "add", text, ...(day ? { expires_at: day_expiry(day) } : {}) }); }
+  catch (error) {
+    adding.value = { text, day };
+    bridge.notify("error", error.message);
+  } finally { delete pending.value.new; }
+}
 async function start(row) {
+  if (!row) {
+    adding.value ||= { text: "", day: "" };
+    return;
+  }
   if (draft.value && draft.value.text.trim() && draft.value.id !== row?.id) {
     bridge.notify("warning", t("请先保存或取消正在编辑的经验。"));
     return;
@@ -678,10 +698,6 @@ function save() {
       <template v-else-if="tab === 'host'">
         <section v-for="group in entry_groups.filter(group => group.key === 'mine' || group.rows.length)" :key="group.key" class="experience-section">
           <h2 class="experience-group-title">{{ group.title }}</h2>
-          <form v-if="group.key === 'mine' && draft && !draft.id" class="experience-group experience-editor experience-new" @submit.prevent="save">
-            <label>{{ t("经验正文") }}<textarea v-model="draft.text" class="experience-field" rows="3" maxlength="4000" required /></label>
-            <div class="experience-actions"><UButton type="submit" size="sm" variant="soft" :label="t('保存')" :disabled="!draft.text.trim() || pending.new" /><UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" @click="draft = null" /></div>
-          </form>
           <div v-if="group.key === 'mine' && !data.entries.length && !draft" class="experience-group experience-empty-card is-first">
             <strong>{{ t("还没有经验") }}</strong>
             <p>{{ t("写下你希望主持人一直记住的做法，或者等 MOSS 复盘后提出来。") }}</p>
@@ -924,6 +940,23 @@ function save() {
         </div>
       </template>
     </USlideover>
+    <UModal v-model:open="add_open" :title="t('添加经验')" :ui="{ content: 'glass-panel studio-modal experience-add-modal', body: 'dialog-body' }">
+      <template #body>
+        <form v-if="adding" id="experience-add-form" class="experience-editor" @submit.prevent="save_new">
+          <label>{{ t("经验正文") }}<textarea v-model="adding.text" class="experience-field" rows="6" maxlength="4000" required autofocus /></label>
+          <div class="experience-add-limit" role="group" :aria-label="t('期限')">
+            <span>{{ t("期限") }}</span>
+            <UButton v-for="limit in ADD_LIMITS" :key="limit.days" size="xs" :color="adding.day === limit_day(limit.days) ? 'primary' : 'neutral'"
+              :variant="adding.day === limit_day(limit.days) ? 'soft' : 'ghost'" :aria-pressed="adding.day === limit_day(limit.days)" :label="limit.label()" @click="adding.day = limit_day(limit.days)" />
+            <input v-model="adding.day" type="date" class="experience-field" :min="calendar_day(Date.now())" :aria-label="t('期限')" />
+          </div>
+        </form>
+      </template>
+      <template #footer>
+        <UButton color="neutral" variant="ghost" :label="t('取消')" @click="adding = null" />
+        <UButton type="submit" form="experience-add-form" :label="t('保存')" :disabled="!adding?.text.trim() || pending.new" />
+      </template>
+    </UModal>
     <ConfirmDialog :open="Boolean(removing)" :title="t('删除这条经验')" :confirm-label="t('删除')" danger
       :description="removing?.id === 'host' ? t('这是原主持人提示词全文，删除后无法恢复。') : [...String(removing?.text || '')].slice(0, 60).join('')"
       @update:open="value => { if (!value) removing = null; }" @confirm="confirm_remove" />
@@ -1061,6 +1094,7 @@ function save() {
 .experience-tab-count { margin-left: 4px; color: var(--ui-text-dimmed); font-size: 12px; }
 .experience-preview-target { min-width: 0; max-width: 60%; }
 .experience-group.experience-preview-part { display: grid; gap: 6px; padding: 12px 14px; }
+.experience-preview-part > .experience-link { justify-self: start; }
 .experience-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .experience-organized.is-folded { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
 .experience-fixed-head { justify-content: space-between; width: 100%; color: var(--ui-text-muted); font-size: 13px; text-align: left; }
@@ -1197,7 +1231,9 @@ function save() {
 .experience-previous { color: var(--ui-text-muted); }
 .experience-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .experience-editor { flex: 1; display: grid; gap: 10px; }
-.experience-new { padding: 12px 16px; }
+.experience-add-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--ui-text-muted); font-size: 12px; }
+.experience-add-limit > span { margin-right: 4px; }
+.experience-add-limit .experience-field { width: auto; margin-left: auto; padding: 2px 8px; font-size: 13px; }
 .experience-editor label { display: grid; gap: 4px; color: var(--ui-text-muted); font-size: 12px; }
 .experience-field { width: 100%; padding: 8px 10px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg); color: var(--ui-text); font-size: 14px; line-height: 1.6; resize: vertical; }
 .experience-field:focus { outline: 2px solid var(--channel-accent); outline-offset: -1px; }

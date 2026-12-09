@@ -131,8 +131,9 @@ function role_tools(context) {
     // With Pi's own tools (a writable member) its read/edit/write/bash replace our file tools and registered commands.
     ...repo_tools(context), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
   if (context.moss_experience_access) tools.push(tool('moss_experience', t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
-    t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。'),
-    { action: TEXT, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
+    t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。') + ' ' +
+    t('房主在主理人主窗口要求增改经验时，用 owner-change 带本次房主消息编号 message_id 和 operation（add|edit|enable|disable|remove|expiry）、id、text、expires_at 直接修改。'),
+    { action: TEXT, operation: TEXT, expires_at: { type: ['string', 'null'] }, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
       attempt: TEXT, entries_revision: TEXT, outcome: TEXT, merge_into: TEXT, reason: TEXT,
       choices: { type: 'array', items: { type: 'object', properties: { left_id: TEXT, right_id: TEXT, keep_id: TEXT } } },
       edits: { type: 'array', items: { type: 'object', properties: { id: TEXT, text: TEXT } } },

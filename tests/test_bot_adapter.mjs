@@ -11,7 +11,7 @@ import { MachineRelay } from '../backend/updates.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { create_panel } from '../runner/admin_panel.mjs';
 import { adapter_of } from '../runner/adapters/index.mjs';
-import { clean_webhook_token, grok_routine_prompt, grok_turn_payload, post_grok_webhook } from '../runner/adapters/grok_bot.mjs';
+import { bot_task_text, clean_webhook_token, grok_routine_prompt, grok_turn_payload, post_grok_webhook } from '../runner/adapters/grok_bot.mjs';
 import { begin_moss_bot_probe, change_moss_bot, list_moss_bots, moss_bot_delivery, poll_moss_bot_schedules, prepare_moss_bot, record_moss_bot_health, test_moss_bot } from '../runner/moss_bots.mjs';
 import { device_id_of } from '../runner/device_auth.mjs';
 import { answer_bot_mcp, answer_request } from '../runner/relay_channel.mjs';
@@ -59,6 +59,9 @@ test('dedicated Bot follow-up carries the receipt identifier without history', (
     receipt_id: 12, history: ['private'] });
   assert.equal(payload.receipt_id, 12);
   assert.equal(payload.history, undefined);
+  const scheduled = { text: '定时汇报：Meow', texts: { template: 'steward_scheduled', text: { params: { events: 'Meow' } } } };
+  assert.equal(bot_task_text(scheduled), 'Meow');
+  assert.equal(bot_task_text({ text: 'question', texts: {} }), 'question');
   const prompt = grok_routine_prompt('test');
   assert.match(prompt, /codiscuss_guide/);
   assert.match(prompt, /codiscuss_room_reply/);
@@ -313,7 +316,9 @@ test('Bot schedules validate edits and claim a local minute before posting it', 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].room_id, 'room-id');
   assert.equal(calls[0].payload.author, '用户');
-  assert.match(calls[0].payload.text, /Daily report$/);
+  // The run is MOSS's program trigger carrying only the prompt, so the window shows a dashed scheduled event.
+  assert.deepEqual({ ...calls[0].payload, submission_id: undefined }, { author: '用户', text: 'Daily report',
+    steward_scheduled: true, duty_id: 'daily', deliver: 'window', submission_id: undefined });
   const view = list_moss_bots(home)[0];
   assert.equal(view.mcp_name, `codiscuss_${bot_id}`);
   assert.match(view.routine_prompt, /codiscuss_guide/);
@@ -512,7 +517,7 @@ test('a schedule missed while the service was stopped runs once on restart withi
   await poll('2026-12-09T03:41:40Z');
   await poll('2026-12-09T03:42:00Z');
   assert.equal(calls.length, 1);
-  assert.match(calls[0].text, /Meow$/);
+  assert.equal(calls[0].text, 'Meow');
   assert.equal(list_moss_bots(home)[0].schedules[0].claim_slot, '2026-12-9T11:30');
   assert.match(logs.join('\n'), /catching up the missed 2026-12-9T11:30 run/);
   // A longer outage skips the run instead of sending it hours late.
@@ -526,7 +531,7 @@ test('a schedule missed while the service was stopped runs once on restart withi
   await poll('2026-12-10T04:07:00Z');
   assert.equal(calls.length, 1);
   await poll('2026-12-11T04:00:05Z');
-  assert.deepEqual(calls.map(payload => payload.text.split('\n').at(-1)), ['Meow', 'Later']);
+  assert.deepEqual(calls.map(payload => payload.text), ['Meow', 'Later']);
 });
 
 test('Shanghai schedules follow the configured weekday and civil time', async t => {

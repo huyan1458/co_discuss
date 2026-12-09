@@ -271,8 +271,7 @@ async function run_bot_schedule(home, bot, id, now, dispatch, slots, zone, log) 
     last_run_at = recovery ? item.last_run_at : claim_at;
     claim_slot = recovery ? item.claim_slot || schedule_slot(new Date(last_run_at)).key : due_slot(item, slots, zone).key;
     if (!recovery && claim_slot !== slots[0].key) log(`MOSS Bot schedule ${id}: catching up the missed ${claim_slot} run`);
-    const title = t('外部 Bot 定时任务');
-    text = recovery && item.claim_text || `${title}${item.title ? ` · ${item.title}` : ''}\n\n${item.prompt}`;
+    text = recovery && item.claim_text || item.prompt;
     return { ...current, schedules: current.schedules.map(entry => entry.id === id
       ? { ...entry, last_run_at, claim_at, claim_slot, claim_text: text, last_status: 'dispatching' } : entry) };
   });
@@ -280,7 +279,9 @@ async function run_bot_schedule(home, bot, id, now, dispatch, slots, zone, log) 
   const key = createHash('sha256').update(JSON.stringify([bot.bot_id, id, claim_slot])).digest('hex');
   let last_status = 'failed';
   try {
-    await dispatch(bot.room_id, { author: '用户', text, submission_id: `moss-bot-schedule-${key}` });
+    // The same program trigger as a MOSS duty: a dashed scheduled event in the window that wakes the Bot read-only.
+    await dispatch(bot.room_id, { author: '用户', text, steward_scheduled: true, duty_id: id, deliver: 'window',
+      submission_id: `moss-bot-schedule-${key}` });
     last_status = 'queued';
   } finally {
     save_bot(home, bot.bot_id, current => current && { ...current, schedules: (current.schedules || []).map(entry =>

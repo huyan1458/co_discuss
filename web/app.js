@@ -1168,6 +1168,8 @@ async function refresh_account_quotas(account) {
     if (result.refreshed?.length) await refresh_room({ quiet_history: true });
     if (result.failed?.length) notify("error", t("未能刷新这些账号的额度：{accounts}", { accounts: result.failed.join(", ") }));
   } catch (error) {
+    // A slow read only delays the numbers; the next reading still arrives, so a timeout is not worth an error.
+    if (error.name === "TimeoutError") return;
     notify("error", t("刷新额度失败：{reason}", { reason: error.message }));
   }
 }

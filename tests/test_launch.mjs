@@ -5017,6 +5017,30 @@ test('experience conflict retry requires the current MOSS owner message and stag
   await assert.rejects(moss_experience(f.home, access, { ...retry, message_id: user.id }), { http_status: 409 });
 });
 
+test('MOSS changes experience directly only for the owner message its main window is answering', async t => {
+  const f = await fixture(t);
+  const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'owner.access.json');
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const token = config.members[host.name].token;
+  const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: 'Add a temporary rule for one week.' })).message;
+  const change = { action: 'owner-change', operation: 'add', text: 'Send Codex work to Grok this week.', expires_at: '2099-01-01T00:00:00+08:00' };
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token }));
+  await assert.rejects(moss_experience(f.home, access, { ...change, message_id: user.id }), { http_status: 403 });
+  const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token, execution_id: run.id }));
+  const added = await moss_experience(f.home, access, { ...change, message_id: user.id });
+  const entry = added.entries.find(row => row.id === added.entry_id);
+  assert.deepEqual([entry.text, entry.expires_at], [change.text, '2098-12-31T16:00:00.000Z']);
+  await api(config, '/messages', { author: host.name, execution_id: run.id, submission_id: randomUUID(), text: 'Added.' }, token);
+  await assert.rejects(moss_experience(f.home, access, { action: 'owner-change', operation: 'remove', id: entry.id, message_id: user.id }), { http_status: 403 });
+  assert.ok(launch_settings(f.home).host_experience.entries.some(row => row.id === entry.id));
+});
+
 test('daily experience review merges paired configuration, refuses excluded evidence, and runs manually without consuming the schedule', async t => {
   const f = await fixture(t);
   const { experience_review, moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');

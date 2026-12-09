@@ -743,13 +743,18 @@ export function codex_usage(session_id, { env, home, log_path } = {}) {
   return file ? scan_observation(file, { session_id, log_path, include_usage: true, include_settings: false }).usage : null;
 }
 
+// Codex 0.174.0 answers account/rateLimits/read with this when no account is signed in.
+const CODEX_SIGNED_OUT = /authentication required/i;
+
 /** Ask the app-server for this account's current rate limits without starting a thread. */
-export function codex_quota(profile, { env = process.env, spawn_process = spawn } = {}) {
+export function codex_quota(profile, { env = process.env, spawn_process = spawn, on_skip } = {}) {
   return query_catalog(profile, ['app-server', '--listen', 'stdio://'], (send, finish) => ({
     start: () => send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'codiscuss', version: '0.1.0' } } }),
     line: line => {
       const reply = json_line(line);
       if (!reply || ![0, 1].includes(reply.id)) return;
+      // Signed out: there is no account to read, which is not a failed read.
+      if (reply.error && CODEX_SIGNED_OUT.test(reply.error.message || '')) on_skip?.();
       if (reply.error) return finish(null, null);
       if (reply.id === 1) {
         const result = reply.result;

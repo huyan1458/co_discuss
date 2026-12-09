@@ -5941,14 +5941,16 @@ def append_message(connection, room_id, payload, actor):
 
 
 def append_steward_trigger(connection, room, payload, actor):
-    """Write a narrator message and its single task, only for the idle MOSS room's owner."""
-    if actor != "用户" or room["system_kind"] != "steward" or room["archived"]:
+    """Write a narrator message and its single task, only for the idle MOSS room's owner. An external Bot window takes
+    only scheduled triggers, answered in the window, so its schedules show as the same program event as MOSS duties."""
+    scheduled = payload.get("steward_scheduled") is True
+    bot = room["system_kind"] == bot_mcp.KIND
+    if actor != "用户" or room["system_kind"] != "steward" and not (bot and scheduled) or room["archived"]:
         raise PermissionError(Text("需要本房间的控制凭据"))
     room_id, submission = room["id"], payload["submission_id"]
-    scheduled = payload.get("steward_scheduled") is True
     template = "steward_scheduled" if scheduled else STEWARD_PROACTIVE_TEMPLATE
     if scheduled and (not isinstance(payload.get("duty_id"), str) or not payload["duty_id"] or
-                      payload.get("deliver") not in ("window", "channel")):
+                      payload.get("deliver") not in (("window",) if bot else ("window", "channel"))):
         raise ValueError(Text("MOSS 职责或屏蔽记录参数无效"))
     old = connection.execute(f"{MESSAGE_QUERY} WHERE room_id=? AND submission_id=?", (room_id, room_id, submission)).fetchone()
     if old:

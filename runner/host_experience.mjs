@@ -392,7 +392,8 @@ function direct_rule_change(state, input) {
     throw new Error(t('未找到要撤销的经验出处。'));
   const text = input.action === 'add' || input.action === 'edit' ? checked_text(input.text) : target.text;
   const job = { entry_id: target?.id || randomUUID(), target: target?.id, origin: 'owner', operation: input.action,
-    sources: [], revoke_source };
+    sources: [], revoke_source,
+    ...(input.action === 'add' && Object.hasOwn(input, 'expires_at') ? { expires_at: normalize_experience_expiry(input.expires_at) } : {}) };
   state.entries = candidate_entries(state, job, { text });
   const current = state.entries.find(row => row.id === job.entry_id);
   state.history = [...(state.history || []), { id: randomUUID(), kind: 'rule', status: 'direct_edit', operation: input.action,

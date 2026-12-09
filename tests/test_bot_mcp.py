@@ -211,10 +211,20 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual(saved["other"], config["other"])
         self.assertEqual(len(saved["moss"]["schedules"]), 8)
         client.tool("submit_answer", ticket=ticket, answer="已建好")
-        status, _ = client.room(f"/{room}/messages", {"author": "用户", "text": "外部 Bot 定时任务：建更多定时任务",
-                                                      "submission_id": "moss-bot-schedule-" + "a" * 64})
+        trigger = {"author": "用户", "text": "建更多定时任务", "steward_scheduled": True, "duty_id": "owner",
+                   "deliver": "window", "submission_id": "moss-bot-schedule-" + "a" * 64}
+        for refused in ({**trigger, "deliver": "channel"}, {"author": "用户", "text": "x", "steward_proactive": True,
+                                                            "submission_id": uuid.uuid4().hex}):
+            self.assertIn(client.room(f"/{room}/messages", refused)[0], (400, 403))
+        status, posted = client.room(f"/{room}/messages", trigger)
         self.assertEqual(status, 201)
-        _, scheduled = client.claim_bot(room)
+        # The run shows as the program's dashed scheduled event, carrying only the schedule's own prompt.
+        message = posted["message"]
+        self.assertEqual((message["author"], message["source"], message["texts"]["template"]), ("系统", "system", "steward_scheduled"))
+        self.assertEqual(message["texts"]["text"]["params"]["events"], "建更多定时任务")
+        self.assertNotIn("External", message["text"])
+        execution, scheduled = client.claim_bot(room)
+        self.assertEqual(execution["requests"][0]["message_id"], message["id"])
         self.assertFalse(client.tool("schedule_list", ticket=scheduled)["structuredContent"]["can_change"])
         for name, args in (("schedule_add", {"prompt": "more", "at": "06:00"}),
                            ("schedule_update", {"schedule_id": "owner", "enabled": False}),
@@ -222,6 +232,8 @@ class BotMCPTests(unittest.TestCase):
             self.assertEqual(client.tool(name, ticket=scheduled, **args)["content"][0]["text"],
                              "schedule_change_needs_owner_request")
         self.assertEqual(json.loads(settings.read_bytes()), saved)
+        answered = client.tool("submit_answer", ticket=scheduled, answer="喵")
+        self.assertTrue(answered["structuredContent"]["ok"], answered)
 
     def test_guide_progress_and_observed_version(self):
         from backend import bot_guide

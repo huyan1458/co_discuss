@@ -62,6 +62,14 @@ class GuideContractTests(unittest.TestCase):
                      ".html", "生图", "查 X", GUIDE_TOOL):
             self.assertIn(rule, text)
 
+    def test_answers_stay_on_the_task(self):
+        """Scheduled and ordinary answers carry only the result, not the trigger, UTC time or what was left unchanged."""
+        text = guide_payload()["text"]
+        for rule in ("只写任务本身的结果", "不复述 task 原文和触发方式", "不写进答案", "无关的工具",
+                     "不在末尾声明没有改定时任务、Routine 或记忆", "没有排队请求就不提", "不用说明这是定时触发"):
+            self.assertIn(rule, text)
+        self.assertNotIn("外部 Bot 定时任务", source("runner", "moss_bots.mjs"))
+
     def test_topics_are_distinct(self):
         texts = [guide_payload(topic)["text"] for topic in TOPICS]
         self.assertEqual(len(set(texts)), len(TOPICS))

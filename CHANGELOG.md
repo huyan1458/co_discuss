@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.38 (2026-12-08 23:24)
+
+- New: Tell MOSS in its window which experience to add, change, disable or delete and when it expires, and it edits it directly; expiry on the Experience page also offers "1 week", "1 month" and "No limit".
+- New: When an external Bot's scheduled task fires, a scheduled-trigger record appears in the Bot window and the answer is given there.
+- Fixed: Reading Codex quota no longer reports an error when no account is signed in.
+
 ## 0.6.37 (2026-12-08 20:38)
 
 - Fixed: When the computer sleeps or the local service restarts and a Bot's scheduled task misses its time, it is now sent late within 30 minutes instead of being skipped.

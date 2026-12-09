@@ -84,6 +84,12 @@ function routine_rules(mcp_name) {
   ].join('\n');
 }
 
+/** A scheduled run's window line reads "定时汇报：…"; the Bot gets only the schedule's own prompt as its task. */
+export function bot_task_text(message) {
+  const events = message.texts?.template === 'steward_scheduled' && message.texts.text?.params?.events;
+  return typeof events === 'string' && events ? events : message.text;
+}
+
 /** Resolve the already registered local room and issue a stable per-execution ticket. */
 async function registered_turn(context) {
   const { configuration_snapshot, read_registry, registered_identity } = await import('../discussion_service.mjs');
@@ -115,7 +121,7 @@ async function registered_turn(context) {
     ticket_hash: createHash('sha256').update(ticket).digest('hex') });
   return { settings, status: () => api(config, tail),
     report_failure: error => record_moss_bot_health(home, bot_id, error),
-    turn: { ticket, execution_id, message_id: message.id, task: message.text, reply_to_id: message.reply_to,
+    turn: { ticket, execution_id, message_id: message.id, task: bot_task_text(message), reply_to_id: message.reply_to,
       receipt_id: request.purpose === 'notice' && message.relay_review_message_id === message.id ? message.id : undefined } };
 }
 
