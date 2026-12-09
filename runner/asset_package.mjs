@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ASSET_PACKAGE = 'ai_co_discuss_assets';
+export const ASSET_PACKAGE = 'codiscuss-assets';
 const source = fileURLToPath(new URL('../packages/assets/', import.meta.url));
 const require = createRequire(import.meta.url);
 

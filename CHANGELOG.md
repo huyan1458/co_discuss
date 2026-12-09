@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.40 (2026-12-09 07:02)
+
+- Changed: The package is now called codiscuss (npm install --global codiscuss). Clicking "Update" on an existing install moves it over and keeps your data and settings.
+- Fixed: Videos in messages now show clickable controls in fullscreen.
+
 ## 0.6.39 (2026-12-09 02:45)
 
 - Changed: A MOSS group window's Messages page now shows only the group messages that woke MOSS; the rest are still saved and can be read in the scheduler log. Your own group account shows your avatar.

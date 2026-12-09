@@ -10,7 +10,7 @@
 
 | 你想做什么 | 命令 |
 | --- | --- |
-| 首次安装软件包 | `npm install --global ai_co_discuss@latest` |
+| 首次安装软件包 | `npm install --global codiscuss@latest` |
 | 检测本机 AI 软件、装技能并打开本机网站 | `codiscuss setup` |
 | 非交互安装（指定软件） | `codiscuss setup --yes --clients codex,claude` |
 | 安装或补装全部随包工作流（覆盖同名前先备份） | `codiscuss setup --workflows` |
@@ -19,8 +19,9 @@
 | 开启或关闭托管管理 | `codiscuss setup --hosting` / `codiscuss setup --no-hosting` |
 | Windows 生成或重新生成“共议”桌面快捷方式 | `codiscuss launcher` |
 | 升级到最新版（推荐：经管理面板或 `admin`） | `codiscuss admin update`（只检查更新加 `check`） |
-| 手动升级 | 先 `codiscuss panel stop` 和 `codiscuss local stop`，再 `npm install --global --prefer-online ai_co_discuss@latest` 和 `codiscuss setup` |
-| 卸载软件包（保留 `~/.codiscuss` 数据） | 先 `codiscuss local stop`，再 `npm uninstall --global ai_co_discuss` |
+| 手动升级 | 先 `codiscuss panel stop` 和 `codiscuss local stop`，再 `npm install --global --prefer-online codiscuss@latest` 和 `codiscuss setup` |
+| 从旧包名 `ai_co_discuss`（0.6.40 以前）迁移 | `codiscuss admin update` 自动迁移；手动时先 `codiscuss panel stop`、`codiscuss local stop` 和 `npm uninstall --global ai_co_discuss`，再 `npm install --global codiscuss@latest` 和 `codiscuss setup` |
+| 卸载软件包（保留 `~/.codiscuss` 数据） | 先 `codiscuss local stop`，再 `npm uninstall --global codiscuss` |
 
 ### 本机站点与本机服务
 
@@ -140,7 +141,7 @@
 
 `codiscuss admin shell <账号>` 以隔离托管账号身份打开 PowerShell，用于登录站点或配置环境。管理面板须运行在交互式 Windows 桌面会话中，窗口会在该桌面打开，不会出现在 SSH 客户端。
 
-管理员可在管理面板运行时用 `codiscuss admin daemon list`、`codiscuss admin daemon logs ID` 或 `codiscuss admin daemon stop ID` 查看列表、读取日志或关闭指定服务。用 `codiscuss admin daemon stop-all --room ROOM` 只关闭指定房间的后台服务，不加 `--room` 则作用于当前讨论服务所在实例的全部房间。名单变化时命令会拒绝关闭，重新查看列表后再执行。成员任务凭据不能使用管理命令。
+管理员可在管理面板运行时用 `codiscuss admin daemon list`、`codiscuss admin daemon logs ID` 或 `codiscuss admin daemon stop ID` 查看列表、读取日志或关闭指定服务。用 `codiscuss admin daemon stop-all --room ROOM` 只关闭指定房间的后台服务，不加 `--room` 则作用于当前讨论服务所在实例的全部房间。名单变化时命令会拒绝关闭，重新查看列表后再执行。管理员自己房间里的成员可以使用管理命令（例如发版后更新本机）；托管账号房间里的成员不能。
 
 ## 如何查询完整帮助
 

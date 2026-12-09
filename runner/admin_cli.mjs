@@ -16,7 +16,8 @@
 import { checked_limit, checked_quota, checked_retention, checked_threshold } from './attachment_policy.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { data_home, entry_settings, entry_status, stop_entry } from '../gateway/gateway.mjs';
@@ -589,6 +590,9 @@ async function admin_media(call, data, [action], file) {
   return media_command(data, action, input);
 }
 
+const same_path = (left, right) => process.platform === 'win32'
+  ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right);
+
 /** Run one `codiscuss admin` command and print its result as JSON. */
 export async function admin_cli(args, { client = panel_client, print = text => process.stdout.write(text) } = {}) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
@@ -604,9 +608,12 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     full: { type: 'boolean' }, config: { type: 'string' }, site: { type: 'string' }, source: { type: 'string' },
     room: { type: 'string' }, lines: { type: 'string' }, 'access-file': { type: 'string' },
   } });
-  if (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg)))
-    throw new Error(t('房间成员凭据不能使用管理命令'));
   const [command, ...rest] = positionals;
+  const data = data_home(values.data);
+  // Members of the administrator's own instance act for the administrator; hosted accounts' members never do.
+  const own_instance = same_path(process.env.DISCUSS_SERVICE_HOME || join(homedir(), '.codiscuss'), data);
+  if ((process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))) && !own_instance)
+    throw new Error(t('托管账号的房间成员不能使用管理命令'));
   if (!command || values.help || command === 'help') return print(HELP +
     t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
     t('  daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]  管理房间后台服务\n'));
@@ -617,7 +624,6 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   if (values.source !== undefined && !(command === 'skill' && rest[0] === 'install')) throw new Error(HELP);
   const cloud_action = command === 'storage' && rest[0] === 'object' ? rest[1] : null;
   if (values.purge && cloud_action !== 'delete' || values.folder && cloud_action !== 'restore') throw new Error(HELP);
-  const data = data_home(values.data);
   // These work without the panel; update starts it first when it is not running.
   const lifecycle = {
     start: () => start_all(data),

@@ -33,16 +33,16 @@ Python 3.10+ with no third-party dependencies. For long-running deployments, add
 
 ## Docker
 
-Build the image from the npm package without GitHub. Run `npm list --global ai_co_discuss --depth=0` on the AI computer to find the installed product version, then use the same version for the site. Its npm package must contain `deploy/Dockerfile`, which older releases such as 0.5.48 do not include. Replace `0.5.49` in the example with your version:
+Build the image from the npm package without GitHub. Run `npm list --global codiscuss --depth=0` on the AI computer to find the installed product version, then use the same version for the site. From 0.6.40 the package is `codiscuss` and its assets package `codiscuss-assets`; earlier releases are `ai_co_discuss` and `ai_co_discuss_assets`, so replace the names in the commands below when you use one of them. Replace `0.6.40` in the example with your version:
 
 ```sh
-VERSION=0.5.49
-curl -fLO "https://registry.npmjs.org/ai_co_discuss/-/ai_co_discuss-$VERSION.tgz"
-tar xzf ai_co_discuss-$VERSION.tgz
-ASSET_VERSION=$(sed -n 's/.*"ai_co_discuss_assets": "\([^"]*\)".*/\1/p' package/package.json)
+VERSION=0.6.40
+curl -fLO "https://registry.npmjs.org/codiscuss/-/codiscuss-$VERSION.tgz"
+tar xzf codiscuss-$VERSION.tgz
+ASSET_VERSION=$(sed -n 's/.*"codiscuss-assets": "\([^"]*\)".*/\1/p' package/package.json)
 if [ -n "$ASSET_VERSION" ]; then
-  curl -fLO "https://registry.npmjs.org/ai_co_discuss_assets/-/ai_co_discuss_assets-$ASSET_VERSION.tgz"
-  tar xzf "ai_co_discuss_assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
+  curl -fLO "https://registry.npmjs.org/codiscuss-assets/-/codiscuss-assets-$ASSET_VERSION.tgz"
+  tar xzf "codiscuss-assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
 fi
 cd package
 docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
@@ -52,7 +52,7 @@ Newer releases pin the companion asset version in the main package's `package.js
 
 The image tag carries the version, so the old image stays available for rolling back after an update. Before the first start, set a random setup token in your shell and keep it private. In Bash, use `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY` followed by `export DISCUSS_ADMIN_SETUP_KEY`. In PowerShell, use `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "Setup token"`. The `-e` option below passes that variable into the container.
 
-If npm is installed, use `npm pack "ai_co_discuss@$VERSION" --registry=https://registry.npmjs.org` as an alternative to the download. If Docker requires `sudo`, use `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run` for the first start so Docker receives the exported setup token.
+If npm is installed, use `npm pack "codiscuss@$VERSION" --registry=https://registry.npmjs.org` as an alternative to the download. If Docker requires `sudo`, use `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run` for the first start so Docker receives the exported setup token.
 
 ```sh
 docker volume create ai-co-discuss-data

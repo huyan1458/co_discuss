@@ -10,7 +10,7 @@ The online site does not store rooms or messages and has no account passwords. I
 
 For help deploying or updating your own site, select “Ask the platform steward to deploy” in the device pairing area of Settings. The steward verifies the resources and asks before each Cloudflare write. The deployment conversation stays on your computer. If you switch AI apps, use “Past conversations” under “Steward configuration” on the [Platform steward page](steward.md).
 
-If you installed with npm install --global ai_co_discuss, you need the source repository to deploy your own site. Clone it with `git clone https://github.com/huyan1458/co_discuss.git`, or download and extract the source ZIP. The npm package does not include the full Cloudflare build source or deployment templates. Then follow the [deployment guide](../deployment.md#cloudflare-pages--d1) to create resources, initialize the database, and deploy.
+If you installed with npm install --global codiscuss, you need the source repository to deploy your own site. Clone it with `git clone https://github.com/huyan1458/co_discuss.git`, or download and extract the source ZIP. The npm package does not include the full Cloudflare build source or deployment templates. Then follow the [deployment guide](../deployment.md#cloudflare-pages--d1) to create resources, initialize the database, and deploy.
 
 ## How to use it
 

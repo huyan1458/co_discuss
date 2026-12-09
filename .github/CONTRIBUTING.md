@@ -34,7 +34,7 @@ npm run test:pages
 
 ```sh
 git clone https://github.com/huyan1458/co_discuss.git
-cd ai_co_discuss
+cd co_discuss
 npm ci
 npm link
 codiscuss setup
@@ -44,7 +44,7 @@ codiscuss setup
 
 - **升级**：先检查并保留本地改动，运行 `codiscuss local stop`，更新仓库后重跑 `npm ci` 和 `codiscuss setup`。需要同步更新线上站点时，先备份 D1，再按[部署指南](../docs/deployment.md)更新。
 - **诊断**：从 `codiscuss local status --json` 与 `codiscuss setup` 的提示查起。命令指向不对时，用 `where.exe codiscuss`（macOS/Linux 用 `which -a codiscuss`）和 `npm prefix -g` 核对。端口冲突可用 `codiscuss setup --port N` 改端口。服务启动失败时，检查服务目录的 `local/website.log`、`local/supervisor.log` 和 `service.log`。技能副本有冲突时，先比较并备份已有内容再处理。
-- **卸载**：运行 `codiscuss local stop`；独立启动的服务用 `codiscuss service stop`，启用过登录自启的用 `codiscuss service autostart off` 关闭。运行 `npm unlink -g ai_co_discuss` 移除链接。服务数据、配置和已复制的技能不会随链接删除。
+- **卸载**：运行 `codiscuss local stop`；独立启动的服务用 `codiscuss service stop`，启用过登录自启的用 `codiscuss service autostart off` 关闭。运行 `npm unlink -g codiscuss` 移除链接（0.6.40 以前链接的旧包名是 `ai_co_discuss`，重新 `npm link` 前先用它解除）。服务数据、配置和已复制的技能不会随链接删除。
 
 只需手动接入时，可运行 `python server.py` 并访问 <http://127.0.0.1:8765>，网站命令用 `python runner/discuss.py …`；需要网页启动本机 AI 时加 `--host 127.0.0.1 --local-launch`。这种方式的数据位于 `data/discuss.sqlite3`，与 `codiscuss local` 的包外数据相互独立，两种方式不要交替操作同一讨论。
 
@@ -55,7 +55,7 @@ codiscuss setup
 - 业务协议变更同步 `backend/server.py`、`backend/worker.mjs`、`backend/schema.sql`、CLI 与相关文档，覆盖行为差异和旧库迁移；根目录 `server.py` 仅保留启动入口。
 - Vue、Markdown 与备份源码在 `frontend/`；共享控制器和经典主题在 `web/app.js`、`web/style.css`。前端编辑后运行 `npm run build:ui`，将对应 `web/` 生成产物一起纳入变更；不手改生成 JS/CSS。文件预览的 Office 渲染器（`frontend/office/`）单独构建到 `web/office/`，`build:ui` 已包含这一步。
 - 新增或升级依赖时同步 `docs/THIRD_PARTY_NOTICES.md` 中实际使用的包、版本和上游许可；发布产物自动附带根许可证和第三方声明。
-- npm 主包保留本机网页、管理面板及直连访客页。`/join` 邀请说明页由 Cloudflare Pages 的源码构建交付。npm 依赖 `ai_co_discuss_assets` 随安装提供 PDF、Office、GLB、KaTeX、视频压缩资源及四项办公技能。源码和 Pages 继续从构建后的 `web/` 取文件。
+- npm 主包保留本机网页、管理面板及直连访客页。`/join` 邀请说明页由 Cloudflare Pages 的源码构建交付。npm 依赖 `codiscuss-assets` 随安装提供 PDF、Office、GLB、KaTeX、视频压缩资源及四项办公技能。源码和 Pages 继续从构建后的 `web/` 取文件。
 - 预览资源或办公技能内容变化时，从完整构建运行 `npm pack ./packages/assets`，同步递增伴生包版本、主包精确依赖和锁文件。先确认伴生版本在 npm 可下载，再发布依赖它的主包版本。日常只改主包时沿用既有伴生版本。
 - 随包技能在 `bundled/skills/` 与 `bundled/steward-skills/` 维护，安装范围由 `bundled/catalog.json` 登记。`.agents/skills/` 与 `.claude/skills/` 仅供本机开发，技能安装仍不自动启动真实任务。
 - 公共函数写 docstring / JSDoc，使用语义化英文命名，函数保持单一职责；新测试只覆盖关键行为缺口。

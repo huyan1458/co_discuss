@@ -8,6 +8,11 @@ permissions:
   contents: read
   id-token: write
 
+env:
+  # The last release under the package's old name, which moves its users to `codiscuss` on their next update.
+  LEGACY_PACKAGE: ai_co_discuss
+  LEGACY_BRIDGE_TAG: v0.6.40
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -23,7 +28,17 @@ jobs:
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - name: Check the pinned asset version is available
         run: |
-          version=$(node -p "require('./package.json').dependencies.ai_co_discuss_assets")
-          test "$(npm view "ai_co_discuss_assets@$version" version)" = "$version"
-      # web/ build output is committed by the release skill, so publish the tagged tree as is
-      - run: npm publish
+          version=$(node -p "require('./package.json').dependencies['codiscuss-assets']")
+          test "$(npm view "codiscuss-assets@$version" version)" = "$version"
+      # web/ build output is committed by the release skill, so publish the tagged tree as is.
+      # A version published by hand already (the first release under the new name) is left as it is.
+      - name: Publish
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then echo "$name@$version already published"; else npm publish; fi
+      - name: Publish the bridge under the old name
+        if: github.ref_name == env.LEGACY_BRIDGE_TAG
+        run: |
+          npm pkg set name="$LEGACY_PACKAGE"
+          npm publish

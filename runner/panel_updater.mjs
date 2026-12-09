@@ -12,13 +12,13 @@
  */
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 // Shared with admin_panel.mjs (this file cannot import it).
 const JOB_FILE = 'panel-update.json';
-const NPM_PACKAGE = 'ai_co_discuss';
+const NPM_PACKAGE = 'codiscuss';
 const EXIT_WAIT_MS = 30_000;
 const POLL_MS = 300;
 // Windows may keep a folder busy a moment after its last process exits (an antivirus scan, for one).
@@ -53,18 +53,47 @@ async function main() {
   const job = JSON.parse(readFileSync(job_path, 'utf8'));
   const save = change => writeFileSync(job_path, JSON.stringify(Object.assign(job, change)), { mode: 0o600 });
   for (let waited = 0; waited < EXIT_WAIT_MS && alive(Number(values.pid)); waited += POLL_MS) await sleep(POLL_MS);
-  let failure = null;
-  for (let attempt = 1; attempt <= INSTALL_ATTEMPTS; attempt += 1) {
-    // --prefer-online: the version was just read from the registry, while npm's cached package list may predate it
-    // (a fresh release fails with "notarget" until the cache expires).
-    try { await npm(['install', '--global', '--prefer-online', `${NPM_PACKAGE}@${job.version}`], values.data, t); failure = null; break; }
-    catch (error) { failure = error; if (attempt < INSTALL_ATTEMPTS) await sleep(RETRY_MS); }
+  const target = `${NPM_PACKAGE}@${job.version}`;
+  // --prefer-online: the version was just read from the registry, while npm's cached package list may predate it
+  // (a fresh release fails with "notarget" until the cache expires).
+  const install = () => npm(['install', '--global', '--prefer-online', target], values.data, t);
+  const from = job.from?.name || NPM_PACKAGE;
+  let failure = null, migrated = false, panel = values.panel;
+  if (from === NPM_PACKAGE) failure = await attempts(install);
+  else {
+    // The rename: both packages own the `codiscuss` command, so npm refuses the new one (EEXIST) while the old one is
+    // installed. Download first, so the time without a command is only the local install; put the old version back if
+    // that fails. ~/.codiscuss is outside both package folders and stays untouched.
+    failure = await attempts(() => npm(['cache', 'add', target], values.data, t));
+    if (!failure) {
+      failure = await attempts(() => npm(['uninstall', '--global', from], values.data, t))
+        || await attempts(install);
+      if (failure) {
+        const restored = await attempts(() => npm(['install', '--global', `${from}@${job.from.version}`], values.data, t));
+        if (restored) failure = new Error(t('{reason}；装回 {name} v{version} 也失败：{restore}，请在终端运行 npm install --global {target}',
+          { reason: failure.message, name: from, version: job.from.version, restore: restored.message, target }));
+      } else {
+        migrated = true;
+        // The panel the old one named sits in node_modules/<old name>/runner; the new one sits beside it.
+        const modules = dirname(dirname(dirname(values.panel)));
+        if (basename(modules) === 'node_modules') panel = join(modules, NPM_PACKAGE, 'runner', 'admin_panel.mjs');
+      }
+    }
   }
   save(failure ? { status: 'install_failed', steps: [...job.steps, { text: t('安装失败：{reason}', { reason: failure.message }), failed: true }] }
-    : { status: 'installed', steps: [...job.steps, { text: t('已安装 v{version}', { version: job.version }), failed: false }] });
+    : { status: 'installed', migrated, steps: [...job.steps, { text: t('已安装 v{version}', { version: job.version }), failed: false }] });
   // The installed panel (the old one when npm failed) takes over the open window's key and sessions from the environment.
-  spawn(process.execPath, [values.panel, 'start', '--data', values.data, '--port', values.port],
+  spawn(process.execPath, [panel, 'start', '--data', values.data, '--port', values.port],
     { cwd: values.data, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+/** Run an npm step up to INSTALL_ATTEMPTS times; returns the last failure, or null once it worked. */
+async function attempts(step) {
+  let failure = null;
+  for (let attempt = 1; attempt <= INSTALL_ATTEMPTS; attempt += 1) {
+    try { await step(); return null; } catch (error) { failure = error; if (attempt < INSTALL_ATTEMPTS) await sleep(RETRY_MS); }
+  }
+  return failure;
 }
 
 main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

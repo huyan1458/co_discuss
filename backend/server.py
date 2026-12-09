@@ -107,7 +107,7 @@ def preview_asset_root():
     for directory in (ROOT, *ROOT.parents):
         if directory.name == "node_modules":
             continue
-        package = directory / "node_modules" / "ai_co_discuss_assets"
+        package = directory / "node_modules" / "codiscuss-assets"
         if (package / "skills.json").is_file():
             return package / "web"
     return WEB_ROOT

@@ -25,7 +25,7 @@ For a model API, have your key ready. The installer installs Pi, the local runti
 Run these commands in order:
 
 ```sh
-npm install --global ai_co_discuss@latest
+npm install --global codiscuss@latest
 codiscuss setup
 ```
 

@@ -17,7 +17,7 @@ description: "为 AI CoDiscuss 安装本机语音识别：下载 CrispASR 与 Qw
 
 依次检查，任何一项不满足就停下说明，不硬装：
 
-1. **CoDiscuss 版本**：运行 `codiscuss launch tts-settings`，输出的 `stt_catalog` 里要有 `"id": "local"`。没有说明版本过旧，请用户先更新（`npm install -g ai_co_discuss@latest`，再 `codiscuss service restart`）后继续。
+1. **CoDiscuss 版本**：运行 `codiscuss launch tts-settings`，输出的 `stt_catalog` 里要有 `"id": "local"`。没有说明版本过旧，请用户先更新（`npm install -g codiscuss@latest`，再 `codiscuss service restart`）后继续。
 2. **先问安装位置**：本机服务目录 `SERVICE_HOME` 取环境变量 `DISCUSS_SERVICE_HOME`，未设置时为 `~/.codiscuss`。先读取 `SERVICE_HOME/crispasr-root.txt`；有记录时用其中的父目录，无记录且旧目录 `SERVICE_HOME/crispasr/` 已存在时，修复或升级沿用旧目录。新装默认建议当前账号的 `~/.codiscuss-models`。检查目标磁盘实际余量；Windows 上若 C 盘剩余不足 30 GiB 且其他可写盘空间充足，报出余量并建议该盘。用户选 C 盘就按其选择。下载前请用户确认父目录，下文记为 `MODEL_ROOT`。新安装选在服务目录外，程序和模型装在其专用子目录 `crispasr/`。迁移旧文件须另获同意。
    程序和模型就位后、验证前，将 `MODEL_ROOT` 展开为绝对路径，以单行 UTF-8 文本写入同目录临时文件后原子替换 `SERVICE_HOME/crispasr-root.txt`，即使暂不切换服务也要保存。卸载时仅删除确认属于本服务的安装子目录及该记录。
 3. **程序包**（GitHub `CrispStrobe/CrispASR` 的 Release 资产）：

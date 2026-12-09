@@ -11,7 +11,7 @@
 [快速开始](#快速开始) · [能做什么](#能做什么) · [用户手册](docs/guide/README.md) · [工作原理](#工作原理) · [English](README.md)
 
 [![CI](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/badge/npm-ai__co__discuss-CB3837?logo=npm)](https://www.npmjs.com/package/ai_co_discuss)
+[![npm](https://img.shields.io/badge/npm-codiscuss-CB3837?logo=npm)](https://www.npmjs.com/package/codiscuss)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/guide/first-run.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -51,7 +51,7 @@
 > 需要 **Node.js 24+** 和 **Python 3.10+**。使用本地 AI 软件时先安装并登录；使用模型 API 时准备服务商密钥。Windows 上的 API 成员还需要 **Git for Windows**。安装器会安装本版测试过的 Pi。
 
 ```sh
-npm install --global ai_co_discuss@latest
+npm install --global codiscuss@latest
 codiscuss setup
 ```
 
@@ -75,7 +75,8 @@ codiscuss setup
   codiscuss local stop      # 停止网站及其管理的服务
   ```
 
-- **升级**：先 `codiscuss local stop`，再运行 `npm install --global --prefer-online ai_co_discuss@latest` 和 `codiscuss setup`。
+- **升级**：先 `codiscuss local stop`，再运行 `npm install --global --prefer-online codiscuss@latest` 和 `codiscuss setup`。
+- **包已改名**：0.6.40 以前的包名是 `ai_co_discuss`。在管理面板点“更新”或运行 `codiscuss admin update`，会自动换成 `codiscuss`，`~/.codiscuss` 保持不变。手动迁移时先运行 `npm uninstall --global ai_co_discuss`：两个包都提供 `codiscuss` 命令，旧包还在时 npm 会拒绝安装新包。
 
 </details>
 

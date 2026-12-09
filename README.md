@@ -11,7 +11,7 @@ AI CoDiscuss runs on your computer and is free and open source. Your AI tools us
 [Quick Start](#quick-start) · [What It Does](#what-it-does) · [User Guide](docs/en/guide/README.md) · [How It Works](#how-it-works) · [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huyan1458/co_discuss/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/badge/npm-ai__co__discuss-CB3837?logo=npm)](https://www.npmjs.com/package/ai_co_discuss)
+[![npm](https://img.shields.io/badge/npm-codiscuss-CB3837?logo=npm)](https://www.npmjs.com/package/codiscuss)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/en/guide/first-run.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -51,7 +51,7 @@ Separate terminals can share project files. A room also keeps the draft, the rev
 > Requires **Node.js 24+** and **Python 3.10+**. Install and sign in to the local AI tools you plan to use, or supply a provider API key for API members. On Windows, API members also require **Git for Windows**. Setup installs the tested version of Pi.
 
 ```sh
-npm install --global ai_co_discuss@latest
+npm install --global codiscuss@latest
 codiscuss setup
 ```
 
@@ -75,7 +75,8 @@ codiscuss setup
   codiscuss local stop      # stop the site and its managed service
   ```
 
-- **Upgrading**: run `codiscuss local stop`, then `npm install --global --prefer-online ai_co_discuss@latest` and `codiscuss setup`.
+- **Upgrading**: run `codiscuss local stop`, then `npm install --global --prefer-online codiscuss@latest` and `codiscuss setup`.
+- **Renamed package**: before 0.6.40 the package was called `ai_co_discuss`. **Update** in the admin panel, or `codiscuss admin update`, moves an old install to `codiscuss` and keeps `~/.codiscuss`. To do it by hand, run `npm uninstall --global ai_co_discuss` first: both packages provide the `codiscuss` command, so npm refuses to install the new one beside the old.
 
 </details>
 

@@ -133,16 +133,25 @@ test('room and total caps count only running daemons', async t => {
   await assert.rejects(manager.start(scope, spec(keep_alive)), /上限|limit/);
 });
 
-test('admin rejects task credentials regardless of where the command options appear', async t => {
+test('admin refuses members of hosted accounts but serves members of the administrator own instance', async t => {
   const home = home_for(t), credential = join(home, 'test-member.json');
   writeFileSync(credential, JSON.stringify({ site: SITE, room: ROOM, member: MEMBER, token: MEMBER_TOKEN }));
   const args = ['--data', home, '--room', 'other-room', 'daemon', 'stop-all'];
-  const refusal = /房间成员凭据不能使用管理命令|Room member credentials cannot run admin commands/;
+  const refusal = /托管账号的房间成员不能使用管理命令|Room members of a hosted account cannot run admin commands/;
+  const previous = process.env.DISCUSS_SERVICE_HOME;
+  t.after(() => { if (previous === undefined) delete process.env.DISCUSS_SERVICE_HOME; else process.env.DISCUSS_SERVICE_HOME = previous; });
+  process.env.DISCUSS_SERVICE_HOME = `${home}-alice`;
   await assert.rejects(admin_cli([...args, `--access-file=${credential}`], {
     client: () => assert.fail('the panel key must not be read'),
   }), refusal);
   await assert.rejects(exec_file(process.execPath, ['runner/codiscuss.mjs', 'admin', ...args],
     { env: { ...process.env, DISCUSS_ACCESS_FILE: credential } }), error => error.code === 1 && refusal.test(error.stderr));
+  process.env.DISCUSS_SERVICE_HOME = home;
+  let reached = false;
+  await assert.rejects(admin_cli(['--data', home, 'status', `--access-file=${credential}`], {
+    client: () => { reached = true; throw new Error('panel offline'); },
+  }), /panel offline/);
+  assert.equal(reached, true, 'the administrator own rooms can run admin commands, e.g. update after a release');
 });
 
 test('admin stop-all sends the scoped roster revision without silently retrying a conflict', async t => {

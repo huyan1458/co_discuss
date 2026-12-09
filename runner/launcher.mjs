@@ -534,8 +534,9 @@ export function render_icon(folder) {
 /** The local-service script to start: the installed codiscuss package's, falling back to this source tree's. */
 function installed_script(name) {
   const found = spawnSync('where.exe', ['codiscuss.cmd'], { encoding: 'utf8', windowsHide: true }).stdout?.split(/\r?\n/).find(Boolean);
-  const installed = found && join(dirname(found), 'node_modules', 'ai_co_discuss', 'runner', name);
-  return installed && existsSync(installed) ? installed : join(RUNNER, name);
+  // `ai_co_discuss`: the package's name before 0.6.40.
+  const installed = found && ['codiscuss', 'ai_co_discuss'].map(folder => join(dirname(found), 'node_modules', folder, 'runner', name)).find(existsSync);
+  return installed || join(RUNNER, name);
 }
 
 // IShellLinkW keeps the Chinese file and target names intact. WScript.Shell passes them through the ANSI code page, so on a

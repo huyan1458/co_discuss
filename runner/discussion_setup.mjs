@@ -421,9 +421,9 @@ export function check_command(search_path = persistent_search_path()) {
   if (!executable) return { status: 'missing', directory,
     action: directory ? t('将 {value1} 加入 PATH，重新打开终端后运行 codiscuss setup。', { value1: directory })
       : t('尚未找到持久命令，请先运行 install，再重新打开终端运行 codiscuss setup。') };
-  const target = process.platform === 'win32' ? join(dirname(executable), 'node_modules', 'ai_co_discuss', 'runner', 'codiscuss.mjs') : executable;
+  const target = process.platform === 'win32' ? join(dirname(executable), 'node_modules', PACKAGE.name, 'runner', 'codiscuss.mjs') : executable;
   const shim_matches = process.platform !== 'win32' || (/\.cmd$/i.test(executable)
-    && readFileSync(executable, 'utf8').replaceAll('\\', '/').includes('node_modules/ai_co_discuss/runner/codiscuss.mjs'));
+    && readFileSync(executable, 'utf8').replaceAll('\\', '/').includes(`node_modules/${PACKAGE.name}/runner/codiscuss.mjs`));
   if (!shim_matches || !same_executable(target, cli)) return { status: 'shadowed', path: executable, directory,
     action: t('PATH 中的 {value1} 未指向本次安装；{value2}，再运行 setup。', { value1: executable, value2: directory ? t('将 {value1} 放在旧入口之前', { value1: directory }) : t('先运行 install 安装本版本') }) };
   const probe = process.platform === 'win32'
@@ -676,7 +676,7 @@ async function install(args, options) {
     // npm masks UUID-like path segments as *** in its output, so an explicit prefix is resolved locally.
     const install_prefix = options.prefix ? resolve(options.prefix) : await npm_run(entry, ['prefix', '--global']);
     const global_root = process.platform === 'win32' ? join(install_prefix, 'node_modules') : join(install_prefix, 'lib', 'node_modules');
-    const installed = join(global_root, 'ai_co_discuss', 'runner', 'codiscuss.mjs');
+    const installed = join(global_root, PACKAGE.name, 'runner', 'codiscuss.mjs');
     const directory = process.platform === 'win32' ? install_prefix : join(install_prefix, 'bin');
     progress.done(t('已安装 codiscuss 命令'), [tone.dim(short_path(directory))]);
     if (!styled) process.stderr.write(t(`命令目录：{value1}

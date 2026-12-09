@@ -33,16 +33,16 @@ Python 3.10+，无第三方依赖。长期部署请自行配置进程管理与 H
 
 ## Docker
 
-镜像从 npm 安装包构建，不需要 GitHub。在 AI 电脑上用 `npm list --global ai_co_discuss --depth=0` 查看已安装的产品版本，站点使用同一版本。该版本的 npm 包须包含 `deploy/Dockerfile`；较旧的包（如 0.5.48）不包含它。下面以 `0.5.49` 为例，换成你的版本：
+镜像从 npm 安装包构建，不需要 GitHub。在 AI 电脑上用 `npm list --global codiscuss --depth=0` 查看已安装的产品版本，站点使用同一版本。0.6.40 起包名为 `codiscuss`、资源包为 `codiscuss-assets`；更早的版本分别叫 `ai_co_discuss` 和 `ai_co_discuss_assets`，用旧版本时把下面命令里的包名一并换掉。下面以 `0.6.40` 为例，换成你的版本：
 
 ```sh
-VERSION=0.5.49
-curl -fLO "https://registry.npmjs.org/ai_co_discuss/-/ai_co_discuss-$VERSION.tgz"
-tar xzf ai_co_discuss-$VERSION.tgz
-ASSET_VERSION=$(sed -n 's/.*"ai_co_discuss_assets": "\([^"]*\)".*/\1/p' package/package.json)
+VERSION=0.6.40
+curl -fLO "https://registry.npmjs.org/codiscuss/-/codiscuss-$VERSION.tgz"
+tar xzf codiscuss-$VERSION.tgz
+ASSET_VERSION=$(sed -n 's/.*"codiscuss-assets": "\([^"]*\)".*/\1/p' package/package.json)
 if [ -n "$ASSET_VERSION" ]; then
-  curl -fLO "https://registry.npmjs.org/ai_co_discuss_assets/-/ai_co_discuss_assets-$ASSET_VERSION.tgz"
-  tar xzf "ai_co_discuss_assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
+  curl -fLO "https://registry.npmjs.org/codiscuss-assets/-/codiscuss-assets-$ASSET_VERSION.tgz"
+  tar xzf "codiscuss-assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
 fi
 cd package
 docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
@@ -52,7 +52,7 @@ docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
 
 镜像标签带版本号，更新后旧镜像仍在，可用来回退。首次启动前，在当前终端设置一段自己生成、妥善保存的随机安装令牌：Bash 用 `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY`，再执行 `export DISCUSS_ADMIN_SETUP_KEY`；PowerShell 用 `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "安装令牌"`。下面的 `-e` 将该变量传入容器。
 
-已装 npm 时，可用 `npm pack "ai_co_discuss@$VERSION" --registry=https://registry.npmjs.org` 替代下载命令。如果 Docker 命令需要 `sudo`，首次使用 `docker run` 时用 `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run`，把已导出的安装令牌传给 Docker。
+已装 npm 时，可用 `npm pack "codiscuss@$VERSION" --registry=https://registry.npmjs.org` 替代下载命令。如果 Docker 命令需要 `sudo`，首次使用 `docker run` 时用 `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run`，把已导出的安装令牌传给 Docker。
 
 ```sh
 docker volume create ai-co-discuss-data

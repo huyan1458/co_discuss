@@ -27,7 +27,7 @@
 在终端依次运行：
 
 ```sh
-npm install --global ai_co_discuss@latest
+npm install --global codiscuss@latest
 codiscuss setup
 ```
 

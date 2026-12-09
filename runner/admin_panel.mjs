@@ -53,7 +53,7 @@ import { local_status, save_site_connection } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
-import { autostart_enabled, launcher_path, set_autostart } from './launcher.mjs';
+import { autostart_enabled, install_launcher, launcher_path, set_autostart } from './launcher.mjs';
 import { show_tray } from './tray.mjs';
 import { OPERATOR_EVENTS_FILE } from './account_space.mjs';
 import { can_notify, send_notice } from './channels.mjs';
@@ -63,8 +63,12 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const WEB = join(ROOT, 'web');
 const LOCAL_SCRIPT = join(ROOT, 'runner', 'discussion_local.mjs');
 const DEFAULT_PORT = 8790;
-const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
-const NPM_PACKAGE = 'ai_co_discuss';
+const { name: PACKAGE_NAME, version: VERSION } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+// The package updates install. Before 0.6.40 it was published as LEGACY_PACKAGE; a panel installed under that name moves
+// itself to NPM_PACKAGE on its next update (panel_updater.mjs).
+const NPM_PACKAGE = 'codiscuss';
+const LEGACY_PACKAGE = 'ai_co_discuss';
+const PACKAGE_RENAMED = PACKAGE_NAME === LEGACY_PACKAGE;
 const LATEST_URL = `https://registry.npmjs.org/${NPM_PACKAGE}/latest`;
 const LATEST_TTL_MS = 60 * 60 * 1000;
 const PACKAGE_URL = `https://registry.npmjs.org/${NPM_PACKAGE}`;
@@ -242,11 +246,14 @@ export async function update_step(steps, done, work) {
  * package) are stopped first; then this panel hands over to panel_updater.mjs, run from the service directory, which
  * installs and starts the new panel (`finish_update`). The page follows along with GET update/progress.
  */
-async function begin_update(data, version, hand_over) {
+async function begin_update(data, version, hand_over, earlier_steps = []) {
   const current = update_job(data);
-  if (current && current.status !== 'done' && Date.now() - current.started_at < UPDATE_STALE_MS) throw panel_error('正在更新，请稍候');
+  // Steps carried over: finish_update going on to the renamed package, inside the update still recorded as finishing.
+  if (!earlier_steps.length && current && current.status !== 'done' && Date.now() - current.started_at < UPDATE_STALE_MS) throw panel_error('正在更新，请稍候');
   const running = hosting_enabled(data) ? (await list_accounts(data)).filter(account => account.running) : [];
-  const job = { version, status: 'stopping', steps: [], restart: running.map(account => account.name), started_at: Date.now() };
+  // `from`: the installed package, which the updater replaces with NPM_PACKAGE when its name differs (the rename).
+  const job = { version, status: 'stopping', steps: [...earlier_steps], restart: running.map(account => account.name), started_at: Date.now(),
+    from: { name: PACKAGE_NAME, version: VERSION } };
   write_update_job(data, job);
   (async () => {
     await update_step(job.steps, t('已停止本机服务'), () => run_owner_service(data, 'stop'));
@@ -271,11 +278,13 @@ async function begin_update(data, version, hand_over) {
  * new version, the owner's skills (setup without questions), the shared copy and the skills of every account with its own
  * Windows user; in any case the owner's service started again and the instances that ran before restarted.
  */
-async function finish_update(data) {
+async function finish_update(data, hand_over = null) {
   const job = update_job(data);
   if (!['installed', 'install_failed'].includes(job?.status)) return;
   const installed = job.status === 'installed', steps = [...job.steps];
   write_update_job(data, { ...job, status: 'finishing' });
+  // 共议.exe has the old package folder's scripts built in, and the login autostart shortcut runs it.
+  if (job.migrated && process.platform === 'win32' && existsSync(launcher_path(data))) await update_step(steps, t('已重新生成“共议”快捷方式'), () => install_launcher(data));
   if (installed) await update_step(steps, t('已更新本机技能'), () => run_command(process.execPath, [installed_script('codiscuss.mjs'), 'setup', '--yes', '--no-start', '--json']).catch(error => {
     // Setup exits 2 when it finished with items to look at (an edited skill is kept, for one); that still counts.
     if (error.code !== 2) throw error;
@@ -299,6 +308,19 @@ async function finish_update(data) {
       // package were stopped before the install; those running from the shared copy were stopped above.
       if ((job.restart || []).includes(account.name)) await update_step(steps, t('已重启 {value1} 的实例', { value1: account.name }), () => start_verified(data, account.name));
     }
+  }
+  // A version still published under the old name (the last one was) goes on to the renamed package in the same update.
+  // Only after an install that worked: a failed move puts the old version back as install_failed, which stops here.
+  // Not marked done in between, so `codiscuss admin update` waits for both installs.
+  if (installed && PACKAGE_RENAMED && hand_over) {
+    try {
+      const version = await latest_version(true);
+      await check_package(version);
+      await begin_update(data, version, hand_over, [...steps, { text: t('改名为 {name}，继续安装 v{version}', { name: NPM_PACKAGE, version }), failed: false }]);
+    } catch (error) {
+      write_update_job(data, { ...job, status: 'done', ok: true, steps: [...steps, { text: t('没能迁移到 {name}：{reason}', { name: NPM_PACKAGE, reason: error.message }), failed: true }] });
+    }
+    return;
   }
   write_update_job(data, { ...job, status: 'done', ok: installed, steps });
 }
@@ -1181,7 +1203,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'GET' && section === 'update' && name === 'versions') return { current: op.service_overview(data).version || VERSION, versions: await op.published_versions() };
     if (method === 'GET' && section === 'update') {
       const current = op.service_overview(data).version || VERSION, version = await op.latest_version(name === 'check');
-      return { current, latest: version, available: newer_version(version, current) };
+      // Installed under the old name, the same version is still worth installing: it moves to the renamed package.
+      return { current, latest: version, available: newer_version(version, current) || (PACKAGE_RENAMED && !newer_version(current, version)) };
     }
     if (method === 'POST' && section === 'update') {
       // A chosen version (an older one, to go back) must be one listed as installable; otherwise the latest.
@@ -2149,8 +2172,8 @@ async function panel_moss_request(data, action, input) {
 /** A runner script of the installed codiscuss package (npm puts its command beside node_modules), or this tree's copy. */
 function installed_script(name) {
   const command_file = spawnSync('where.exe', ['codiscuss.cmd'], { encoding: 'utf8', windowsHide: true }).stdout?.split(/\r?\n/).find(Boolean);
-  const installed = command_file && join(dirname(command_file), 'node_modules', NPM_PACKAGE, 'runner', name);
-  return installed && existsSync(installed) ? installed : join(ROOT, 'runner', name);
+  const installed = command_file && [NPM_PACKAGE, LEGACY_PACKAGE].map(folder => join(dirname(command_file), 'node_modules', folder, 'runner', name)).find(existsSync);
+  return installed || join(ROOT, 'runner', name);
 }
 
 /**
@@ -2218,7 +2241,7 @@ function run_panel(data, port) {
   const keeper = setInterval(keep, TUNNEL_CHECK_MS);
   // Hosted accounts' failures reach the owner's Weixin; one pass at a time.
   let relaying = false;
-  const finisher = setInterval(() => finish_update(data).catch(error => process.stderr.write(t(`更新收尾失败：{value1}
+  const finisher = setInterval(() => finish_update(data, hand_over).catch(error => process.stderr.write(t(`更新收尾失败：{value1}
 `, { value1: error.message }))), UPDATE_FINISH_CHECK_MS);
   const relay = setInterval(() => {
     if (relaying) return;
@@ -2231,7 +2254,7 @@ function run_panel(data, port) {
     keep();
     process.stdout.write(t(`管理面板已启动：http://127.0.0.1:{value1}
 `, { value1: port }));
-    finish_update(data).catch(error => process.stderr.write(t(`更新收尾失败：{value1}
+    finish_update(data, hand_over).catch(error => process.stderr.write(t(`更新收尾失败：{value1}
 `, { value1: error.message })))
       // After an update's own finish, which already synced the copy it installed.
       .then(() => sync_stale_copy(data)).catch(error => process.stderr.write(t('程序副本没有自动同步：{value1}\n', { value1: error.message })));

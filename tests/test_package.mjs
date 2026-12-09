@@ -265,12 +265,12 @@ test('npm tarball installs outside the checkout and launches both entries with p
     const command_directory = process.platform === 'win32' ? prefix : join(prefix, 'bin');
     env.PATH = `${command_directory}${delimiter}${process.env.PATH || ''}`;
     const global_root = process.platform === 'win32' ? join(prefix, 'node_modules') : join(prefix, 'lib/node_modules');
-    const package_path = join(global_root, 'ai_co_discuss');
+    const package_path = join(global_root, 'codiscuss');
     const panel_import = execute('--input-type=module', ['-e', 'await import(process.argv[1])',
       new URL('runner/admin_panel.mjs', pathToFileURL(package_path + '/')).href]);
     assert.equal(panel_import.status, 0, panel_import.stderr);
     const manifest = JSON.parse(readFileSync(join(package_path, 'package.json'), 'utf8'));
-    assert.deepEqual(manifest.dependencies, { ai_co_discuss_assets: companion.version });
+    assert.deepEqual(manifest.dependencies, { 'codiscuss-assets': companion.version });
     const restored = join(temporary, 'installed-office-skills');
     const skill_code = `const { install_optional_skills } = await import(process.argv[1]);
       const [target, record] = process.argv.slice(2);

@@ -913,7 +913,7 @@ async function isolated_pi_delivery(t) {
   const root = mkdtempSync(join(tmpdir(), 'codiscuss-pi-global-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const modules = join(root, 'node_modules');
-  const install = join(modules, 'ai_co_discuss');
+  const install = join(modules, 'codiscuss');
   cpSync(join(ROOT, 'runner'), join(install, 'runner'), { recursive: true });
   cpSync(join(ROOT, 'package.json'), join(install, 'package.json'));
   const shadow = join(modules, '@earendil-works', 'pi-ai');
