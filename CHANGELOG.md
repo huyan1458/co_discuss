@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.41 (2026-12-09 07:33)
+
+- Fixed: After updating from the old package name to codiscuss, room members stayed stuck on waking up and never responded.
+
 ## 0.6.40 (2026-12-09 07:02)
 
 - Changed: The package is now called codiscuss (npm install --global codiscuss). Clicking "Update" on an existing install moves it over and keeps your data and settings.

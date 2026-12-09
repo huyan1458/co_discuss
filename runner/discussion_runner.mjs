@@ -113,7 +113,9 @@ export function room_draft_key(directory) {
 /** Validate a launch draft with the same rules as a registered room configuration. */
 export function validate_config(input, base_directory) {
   const config = structuredClone(input);
-  config.project = config.cli_project || config.project || REPO_ROOT;
+  // A saved project path goes stale when the package moves (e.g. renamed from ai_co_discuss to codiscuss); only an explicit cli_project must hold.
+  const saved_project = config.project && existsSync(join(config.project, 'runner', 'discuss.py')) ? config.project : '';
+  config.project = config.cli_project || saved_project || REPO_ROOT;
   const url = new URL(config.site);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('站点必须是无路径和凭据的 HTTP(S) 根地址');
   if (!/^[A-Za-z0-9_-]+$/.test(config.room ?? '') || typeof config.token !== 'string' || config.token.length < 32) throw new Error('缺少房间及本房间凭据');
