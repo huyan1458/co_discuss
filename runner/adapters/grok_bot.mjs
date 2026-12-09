@@ -42,6 +42,13 @@ export async function post_grok_webhook(settings, body, { fetcher = fetch, signa
   }
 }
 
+/** Classify the transport outcome for delivery and connection checks. */
+function webhook_failure(status) {
+  if (status === 0) return { code: 'webhook_unreachable', message: t('无法连接 Webhook，请检查网络或代理后重试。') };
+  if (status === 429) return { code: 'webhook_rate_limited', message: t('Webhook 触发频率达到上限，请稍后重试。') };
+  return { code: 'webhook_not_accepted', message: `grok_webhook_rejected (${status})` };
+}
+
 /** Form the one-turn payload from authoritative execution data, not the runner's assembled prompt. */
 export function grok_turn_payload(turn) {
   if (!turn?.ticket || !Number.isSafeInteger(turn.execution_id) || !Number.isSafeInteger(turn.message_id) || typeof turn.task !== 'string')
@@ -163,6 +170,7 @@ export const grok_bot = {
   routine_prompt: grok_routine_prompt,
   routine_update_prompt: grok_routine_update_prompt,
   webhook: post_grok_webhook,
+  webhook_failure,
   async deliver(_config, _binding, task) {
     let remote;
     try { remote = task.remote_bot || await registered_turn(task.api_context); }
@@ -175,8 +183,9 @@ export const grok_bot = {
       throw error;
     }
     if (!result.accepted) {
-      record_delivery_failure(remote, 'webhook_not_accepted');
-      throw new Error(`grok_webhook_rejected (${result.status})`);
+      const failure = webhook_failure(result.status);
+      record_delivery_failure(remote, failure.code);
+      throw new Error(failure.message);
     }
     track_remote_turn(remote, task);
     return { capabilities: adapter_capabilities('grok_bot').delivery };

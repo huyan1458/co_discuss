@@ -617,7 +617,7 @@ const loaded_work = computed(() => {
               </div>
             </div>
           </div>
-          <p class="sched-foot">{{ t("不选则每天触发") }}</p>
+          <p class="sched-foot">{{ t("不选则每天触发 · 按显示时区执行") }}</p>
           <h3 class="sched-group-title">{{ t("内容") }}</h3>
           <div class="sched-group sched-dim">
             <label class="sched-field">

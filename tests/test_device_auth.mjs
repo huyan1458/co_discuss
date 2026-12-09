@@ -279,6 +279,7 @@ test('a remote request may give a room any level, but cannot claim a session\'s 
   guard_remote_request('room-member', { room_id: 'r', name: 'Claude', action: 'add', allowed_tools: ['Bash'] }, options);
   assert.throws(() => guard_remote_request('start', { participants: { Codex: { project_access: 'own' } } }, options), /own/);
   assert.throws(() => guard_remote_request('settings', { participants: { Claude: { project_access: 'full' } } }, options), /全放开/);
+  guard_remote_request('templates', { action: 'save', template: { participants: { Claude: { project_access: 'full' } } } }, options);
 });
 
 test('remote rooms take no tool approvals saved on this computer', async t => {

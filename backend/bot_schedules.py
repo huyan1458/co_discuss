@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -32,7 +33,7 @@ PUBLIC_FIELDS = ("id", "title", "prompt", "enabled", "schedule", "created_by", "
 _FIELDS = {
     "title": {"type": "string", "maxLength": MAX_TITLE},
     "prompt": {"type": "string", "maxLength": MAX_PROMPT},
-    "at": {"type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$", "description": "Local time on the owner's computer, HH:MM."},
+    "at": {"type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$", "description": "HH:MM in the timezone returned by codiscuss_schedule_list."},
     "weekdays": {"type": "array", "maxItems": 7, "uniqueItems": True,
                  "items": {"type": "integer", "minimum": 0, "maximum": 6},
                  "description": "0 is Sunday. Omit or leave empty for every day."},
@@ -43,7 +44,7 @@ TOOL_ARGUMENTS = {
     "codiscuss_schedule_list": (("ticket",), {},
         "List this Bot window's platform schedules, who created each one and the last run. can_change tells whether this task may change them."),
     "codiscuss_schedule_add": (("ticket", "prompt", "at"), {key: _FIELDS[key] for key in ("title", "prompt", "at", "weekdays", "enabled")},
-        "Create a platform schedule that sends prompt to this window at a local time. Only when the owner asked for it in this task. Retries with the same values return the same schedule."),
+        "Create a platform schedule that sends prompt to this window at the configured platform time. Only when the owner asked for it in this task. Retries with the same values return the same schedule."),
     "codiscuss_schedule_update": (("ticket", "schedule_id"), SCHEDULE_ID | _FIELDS,
         "Change a schedule you created, or pause one the owner created by passing enabled=false. Only when the owner asked for it in this task."),
     "codiscuss_schedule_remove": (("ticket", "schedule_id"), SCHEDULE_ID,
@@ -159,6 +160,15 @@ def _values(args, current=None):
     return item
 
 
+def schedule_clock(home):
+    path = Path(home) / "launch-settings.json"
+    zone = _read(path).get("schedule_timezone")
+    script = Path(__file__).resolve().parents[1] / "runner" / "schedule_timezone.mjs"
+    result = subprocess.run(["node", str(script), zone if isinstance(zone, str) else ""],
+                            capture_output=True, check=True, timeout=5, encoding="utf-8")
+    return json.loads(result.stdout)
+
+
 def dispatch(connection, home, bot_id, name, ticket, args, link):
     """Serve one schedule tool for a ticket the caller has already verified as live."""
     from .bot_mcp import tool_error, tool_result
@@ -174,7 +184,7 @@ def dispatch(connection, home, bot_id, name, ticket, args, link):
             return None, tool_error("bot_room_unavailable")
         schedules = [item for item in entry.get("schedules") or [] if isinstance(item, dict)]
         if name == "codiscuss_schedule_list":
-            return None, tool_result({"schedules": [public(item) for item in schedules], "can_change": allowed,
+            return None, tool_result({**clock, "schedules": [public(item) for item in schedules], "can_change": allowed,
                                       "limits": {"total": MAX_SCHEDULES, "created_by_bot": MAX_BOT_SCHEDULES}})
         if name == "codiscuss_schedule_add":
             item = _values({"enabled": True, **args})
@@ -183,13 +193,13 @@ def dispatch(connection, home, bot_id, name, ticket, args, link):
             for existing in schedules:
                 if (existing.get("created_by") == "bot" and existing.get("source_message_id") == link["message_id"]
                         and all(existing.get(key) == item[key] for key in ("title", "prompt", "enabled", "schedule"))):
-                    return None, tool_result({"ok": True, "duplicate": True, "schedule": public(existing)})
+                    return None, tool_result({**clock, "ok": True, "duplicate": True, "schedule": public(existing)})
             if (len(schedules) >= MAX_SCHEDULES
                     or sum(entry.get("created_by") == "bot" for entry in schedules) >= MAX_BOT_SCHEDULES):
                 return None, tool_error("too_many_schedules")
             item = {"id": secrets.token_hex(12), **{key: item[key] for key in ("title", "prompt", "enabled", "schedule")},
                     "created_by": "bot", "source_message_id": link["message_id"]}
-            return {**entry, "schedules": [*schedules, item]}, tool_result({"ok": True, "schedule": public(item)})
+            return {**entry, "schedules": [*schedules, item]}, tool_result({**clock, "ok": True, "schedule": public(item)})
         index = next((number for number, item in enumerate(schedules) if item.get("id") == args["schedule_id"]), None)
         if index is None:
             return None, tool_error("schedule_not_found")
@@ -206,9 +216,10 @@ def dispatch(connection, home, bot_id, name, ticket, args, link):
         if isinstance(item, str):
             return None, tool_error(item)
         schedules[index] = item
-        return {**entry, "schedules": schedules}, tool_result({"ok": True, "schedule": public(item)})
+        return {**entry, "schedules": schedules}, tool_result({**clock, "ok": True, "schedule": public(item)})
 
     try:
+        clock = {} if name == "codiscuss_schedule_remove" else schedule_clock(home)
         return change_bot(home, bot_id, change)
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
         return tool_error("schedule_store_unavailable")

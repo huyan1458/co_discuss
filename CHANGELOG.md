@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.36 (2026-12-08 19:07)
+
+- Changed: A Bot's scheduled tasks now run in your display time zone. Changing the time zone in the admin panel syncs it, and a Bot listing its schedules sees which zone is used.
+- Changed: When a Bot window cannot reach its webhook or hits the rate limit, it now shows a clear message with what to do.
+
 ## 0.6.35 (2026-12-08 09:05)
 
 - New: A Grok Bot can list, add, edit and delete scheduled tasks for you during a task; for tasks you created yourself it can only pause them.

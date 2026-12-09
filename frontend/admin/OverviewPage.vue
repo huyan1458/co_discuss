@@ -9,6 +9,7 @@ import EntryTabs from "./EntryTabs.vue";
 import OnlineSiteRow from "./OnlineSiteRow.vue";
 import TimezonePicker from "../TimezonePicker.vue";
 import LanguagePicker from "../LanguagePicker.vue";
+import { display_timezone } from "../timezone.js";
 import { t } from '../i18n.js';
 
 const { state, reload, notify, refreshed, updating } = inject("panel");
@@ -135,9 +136,29 @@ async function toggle_hosting() {
   finally { busy.value = ""; }
 }
 
-onMounted(() => check());
+onMounted(() => {
+  check();
+  ensure_panel_schedule_timezone();
+});
 // The header's refresh asks npm again rather than reusing the hourly answer.
 watch(refreshed, () => check(true));
+
+let panel_zone_edited = false;
+async function sync_panel_schedule_timezone(zone) {
+  panel_zone_edited = true;
+  if (!zone) return;
+  try { await call("schedule-timezone", { schedule_timezone: zone }); }
+  catch (failure) { notify("error", t("定时任务时区未同步：{error}", { error: failure.message })); }
+}
+
+async function ensure_panel_schedule_timezone() {
+  try {
+    const data = await call("schedule-timezone");
+    if (panel_zone_edited || !data || typeof data !== "object" || !("schedule_timezone" in data) || data.schedule_timezone) return;
+    const zone = display_timezone();
+    if (zone) await call("schedule-timezone", { schedule_timezone: zone });
+  } catch { /* panel offline or older version */ }
+}
 </script>
 
 <template>
@@ -241,10 +262,10 @@ watch(refreshed, () => check(true));
         </div>
         <div class="panel-side"><LanguagePicker /></div>
       </div>
-      <div class="panel-row">
+      <div class="panel-row" :title="t('定时任务同步按显示时区执行')">
         <div class="panel-tile"><UIcon name="i-lucide-clock-3" /></div>
         <div class="panel-main"><div class="panel-title">{{ t("显示时区") }}</div></div>
-        <div class="panel-side panel-side-timezone"><TimezonePicker /></div>
+        <div class="panel-side panel-side-timezone"><TimezonePicker @change="sync_panel_schedule_timezone" /></div>
       </div>
     </div>
   </section>

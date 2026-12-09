@@ -1,3 +1,4 @@
+import { valid_timezone, effective_timezone, zoned_fields } from './schedule_timezone.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -55,30 +56,32 @@ function valid_hours(hours) {
   return hours && Object.keys(hours).length === 2 && [hours.start, hours.end].every(time => typeof time === 'string' && TIME.test(time));
 }
 
-function time_of(date) {
-  return [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+function time_of(date, zone) {
+  const { hour, minute } = zoned_fields(date, zone);
+  return [hour, minute].map(value => String(value).padStart(2, '0')).join(':');
 }
 
-export function within_active_hours(hours, date) {
-  const time = time_of(date);
+export function within_active_hours(hours, date, zone) {
+  const time = time_of(date, zone);
   const { start, end } = hours;
   return start === end || (start < end ? start <= time && time < end : time >= start || time < end);
 }
 
 /** Find the next eligible digest time, including yesterday's digest if it was delayed overnight. */
-function digest_time(settings, now) {
+function digest_time(settings, now, zone) {
   const clock = (time, days = 0) => {
     const [hour, minute] = time.split(':').map(Number);
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour, minute);
+    const today = zoned_fields(now, zone);
+    const day = new Date(Date.UTC(today.year, today.month - 1, today.day + days));
+    return zoned_instant(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hour, minute, zone);
   };
   const eligible = offset => {
     const digest = clock(settings.digest_at, offset);
-    if (within_active_hours(settings.active_hours, digest)) return digest;
+    if (within_active_hours(settings.active_hours, digest, zone)) return digest;
     const start = clock(settings.active_hours.start, offset);
     return start > digest ? start : clock(settings.active_hours.start, offset + 1);
   };
-  const minute = new Date(now);
-  minute.setSeconds(0, 0);
+  const minute = Math.floor(+now / 60_000) * 60_000;
   const previous = eligible(-1);
   if (previous >= minute) return +previous;
   const today = eligible(0);
@@ -117,18 +120,6 @@ async function read_rooms(site) {
   const response = await site_fetch(`${site}/api/rooms`, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return (await response.json()).rooms;
-}
-
-function valid_timezone(zone) {
-  if (typeof zone !== 'string' || !zone) return false;
-  try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
-}
-
-/** Wall-clock fields of an instant in a zone; no zone means this computer's zone. */
-function zoned_fields(date, zone) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(date);
-  const field = type => Number(parts.find(part => part.type === type).value);
-  return { year: field('year'), month: field('month'), day: field('day'), hour: field('hour'), minute: field('minute') };
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -394,8 +385,15 @@ function scheduled_runs(home) {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).scheduled || {} : {};
 }
 
+function duty_timezone(duty, configured) {
+  if (!duty?.schedule) return duty;
+  const timezone = effective_timezone(configured);
+  return { ...duty, schedule: { ...duty.schedule, timezone } };
+}
+
 /** The delivery receipt is not a completed review; only the matching recorded report confirms completion. */
 export function scheduled_review_status(home, duty, reports = [], now = new Date()) {
+  duty = duty_timezone(duty, launch_settings(home).schedule_timezone);
   const run = scheduled_runs(home)[EXPERIENCE_REVIEW_DUTY] || {};
   const legacy = [run.last_run, run.skipped_at].filter(Boolean).sort().at(-1);
   const latest = run.last_result || (legacy ? { scheduled_for: legacy, at: null,
@@ -408,7 +406,8 @@ export function scheduled_review_status(home, duty, reports = [], now = new Date
 
 /** Show run status alongside stored duties without persisting derived fields in settings. */
 export function scheduled_duties(home, settings, now = new Date()) {
-  const duties = settings.duties.filter(duty => !duty.disabled);
+  const configured = launch_settings(home).schedule_timezone;
+  const duties = settings.duties.filter(duty => !duty.disabled).map(duty => duty_timezone(duty, configured));
   if (!duties.some(duty => duty.schedule)) return { ...settings, duties };
   const runs = scheduled_runs(home);
   return { ...settings, duties: duties.map(duty => duty.schedule ? { ...duty,
@@ -506,6 +505,7 @@ async function send_trigger(config, batch) {
 }
 
 export async function run_experience_review_now(config, duty, reviews) {
+  if (config.api_home) duty = duty_timezone(duty, launch_settings(config.api_home).schedule_timezone);
   const context = await prepare_review_context(config, duty, reviews, new Date(), true);
   const result = await send_trigger(config, { duty, text: review_text(duty, context), id: duty.id + '-manual-' + randomUUID() });
   const { pin_tokens: _tokens, ...public_context } = context;
@@ -518,7 +518,9 @@ export async function steward_proactive_tick(home, config, settings, { now = new
   const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
   const state = saved?.room === config?.room && saved ? saved : { room: config?.room, events: {}, scheduled: saved?.scheduled || {} };
   const snapshot = JSON.stringify(saved);
-  if (config) await run_scheduled(path, state, current().duties, { config, now, send, skip, log, home, prepare });
+  const configured = launch_settings(home).schedule_timezone;
+  const zone = effective_timezone(configured);
+  if (config) await run_scheduled(path, state, current().duties.map(duty => duty_timezone(duty, configured)), { config, now, send, skip, log, home, prepare });
   const eligible = value => value.enabled && value.duties.some(item => !item.schedule);
   if (!config || !eligible(settings)) {
     if (!saved) return;
@@ -528,10 +530,10 @@ export async function steward_proactive_tick(home, config, settings, { now = new
     if (JSON.stringify(state) !== snapshot) atomic_json(path, state);
     return;
   }
-  observe_attention(state, await rooms(config.site), digest_time(settings, now));
+  observe_attention(state, await rooms(config.site), digest_time(settings, now, zone));
   if (state.batch?.events.some(event => event.type === 'waiting_user' && state.attention[event.room] !== 'waiting_user')) delete state.batch;
   const latest = current();
-  const can_send = eligible(latest) && within_active_hours(latest.active_hours, now);
+  const can_send = eligible(latest) && within_active_hours(latest.active_hours, now, zone);
   if (can_send) state.batch ??= next_trigger(state, now) || undefined;
   if (JSON.stringify(state) !== snapshot) atomic_json(path, state);
   if (!state.batch || !can_send) return;

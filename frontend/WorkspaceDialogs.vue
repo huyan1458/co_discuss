@@ -1,5 +1,5 @@
 <script setup>
-import { format_datetime } from "./timezone.js";
+import { format_datetime, sync_schedule_timezone } from "./timezone.js";
 import { computed, inject, ref, watch } from "vue";
 import CreateDiscussion from "./CreateDiscussion.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
@@ -379,9 +379,9 @@ const keep_open = (event) => event.preventDefault();
             <h3>{{ t("语言 · Language") }}</h3>
             <LanguagePicker />
           </section>
-          <section class="channel-setting-row">
+          <section class="channel-setting-row" :title="t('定时任务同步按显示时区执行')">
             <h3>{{ t("显示时区") }}</h3>
-            <TimezonePicker />
+            <TimezonePicker @change="(zone) => sync_schedule_timezone(bridge, view, zone)" />
           </section>
           <section class="channel-setting-row">
             <h3 id="channel-effects-label">{{ t("视觉效果") }}</h3>

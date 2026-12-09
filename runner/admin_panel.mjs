@@ -47,7 +47,7 @@ import { admin_storage_granted, create_object_storage_signer, grant_admin_storag
 import { SKILLS, install_workflows, optional_skill_directory, optional_tree_hash, outdated_workflows, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
 import { BUNDLED_CATALOG_PATH } from './bundled_catalog.mjs';
 import { list_workflows, workflows_home } from './workflows.mjs';
-import { launch_settings, save_managed_prompt } from './discussion_launch.mjs';
+import { launch_settings, save_launch_settings, save_managed_prompt } from './discussion_launch.mjs';
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
 import { local_status, save_site_connection } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
@@ -1190,6 +1190,10 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       const version = chosen || await op.latest_version(true);
       await op.check_package(version);
       return op.begin_update(data, version, op.hand_over);
+    }
+    if (section === 'schedule-timezone' && ['GET', 'POST'].includes(method)) {
+      const settings = method === 'GET' ? launch_settings(data) : save_launch_settings(data, { schedule_timezone: body.schedule_timezone });
+      return { schedule_timezone: settings.schedule_timezone };
     }
     if (method === 'POST' && section === 'autostart') return { autostart: op.set_autostart(Boolean(body.on), data) };
     if (method === 'POST' && section === 'hosting') return change_hosting(body.on);

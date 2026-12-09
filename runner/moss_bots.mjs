@@ -1,3 +1,5 @@
+import { effective_timezone, zoned_fields } from './schedule_timezone.mjs';
+import { launch_settings } from './launch_settings.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -172,7 +174,7 @@ export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout
     await probe.close?.();
   }
   const ok = accepted && mcp_received;
-  const error = ok ? '' : accepted ? 'mcp_callback_timeout' : 'webhook_not_accepted';
+  const error = ok ? '' : accepted ? 'mcp_callback_timeout' : adapter.webhook_failure(status).code;
   record_moss_bot_health(home, bot.bot_id, error);
   return { ok, webhook_accepted: accepted, webhook_status: status, mcp_received, elapsed_ms: Date.now() - started,
     error };
@@ -209,12 +211,15 @@ function schedule_values(input, saved = []) {
     return { id, title, prompt, enabled: item.enabled, schedule: { at, ...(weekdays?.length ? { weekdays: [...new Set(weekdays)].sort() } : {}) },
       // Only the Bot's MCP tools (backend/bot_schedules.py) set the creator; the owner's edits keep it.
       ...(previous?.created_by === 'bot' ? { created_by: 'bot', source_message_id: previous.source_message_id } : {}),
-      ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, claim_at: previous.claim_at, claim_text: previous.claim_text } : {}) };
+      ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, claim_at: previous.claim_at, claim_slot: previous.claim_slot, claim_text: previous.claim_text } : {}) };
   });
 }
 
-const local_time = date => [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
-const local_slot = date => `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}T${local_time(date)}`;
+function schedule_slot(date, zone) {
+  const { year, month, day, hour, minute } = zoned_fields(date, zone);
+  const time = [hour, minute].map(value => String(value).padStart(2, '0')).join(':');
+  return { time, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay(), key: `${year}-${month}-${day}T${time}` };
+}
 
 function recoverable_claim(item, now) {
   const elapsed = now - Date.parse(item.last_run_at);
@@ -222,30 +227,32 @@ function recoverable_claim(item, now) {
     && now - Date.parse(item.claim_at || item.last_run_at) >= CLAIM_LEASE_MS;
 }
 
-function due_schedule(item, now) {
+function due_schedule(item, now, zone) {
   if (item.enabled && recoverable_claim(item, now)) return true;
-  return item.enabled && item.schedule.at === local_time(now)
-    && (!item.schedule.weekdays || item.schedule.weekdays.includes(now.getDay()))
-    && (!item.last_run_at || local_slot(new Date(item.last_run_at)) !== local_slot(now));
+  const slot = schedule_slot(now, zone);
+  return item.enabled && item.schedule.at === slot.time
+    && (!item.schedule.weekdays || item.schedule.weekdays.includes(slot.weekday))
+    && (!item.last_run_at || schedule_slot(new Date(item.last_run_at), zone).key !== slot.key);
 }
 
 /** Claim a civil minute before posting, so parallel ticks or restarts never send it twice. */
-async function run_bot_schedule(home, bot, id, now, dispatch) {
+async function run_bot_schedule(home, bot, id, now, dispatch, zone) {
   let text;
   const claim_at = now.toISOString();
-  let last_run_at;
+  let last_run_at, claim_slot;
   save_bot(home, bot.bot_id, current => {
     const item = current?.schedules?.find(entry => entry.id === id);
-    if (!current?.enabled || current.room_id !== bot.room_id || !item || !due_schedule(item, now)) return current;
+    if (!current?.enabled || current.room_id !== bot.room_id || !item || !due_schedule(item, now, zone)) return current;
     const recovery = recoverable_claim(item, now);
     last_run_at = recovery ? item.last_run_at : claim_at;
+    claim_slot = recovery ? item.claim_slot || schedule_slot(new Date(last_run_at)).key : schedule_slot(now, zone).key;
     const title = t('外部 Bot 定时任务');
     text = recovery && item.claim_text || `${title}${item.title ? ` · ${item.title}` : ''}\n\n${item.prompt}`;
     return { ...current, schedules: current.schedules.map(entry => entry.id === id
-      ? { ...entry, last_run_at, claim_at, claim_text: text, last_status: 'dispatching' } : entry) };
+      ? { ...entry, last_run_at, claim_at, claim_slot, claim_text: text, last_status: 'dispatching' } : entry) };
   });
   if (!text) return;
-  const key = createHash('sha256').update(JSON.stringify([bot.bot_id, id, local_slot(new Date(last_run_at))])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([bot.bot_id, id, claim_slot])).digest('hex');
   let last_status = 'failed';
   try {
     await dispatch(bot.room_id, { author: '用户', text, submission_id: `moss-bot-schedule-${key}` });
@@ -258,9 +265,10 @@ async function run_bot_schedule(home, bot, id, now, dispatch) {
 
 /** Dispatch enabled local-time schedules through the same room ingress as manually sent tasks. */
 export async function poll_moss_bot_schedules(home, { now = new Date(), dispatch, log = () => {} }) {
+  const zone = effective_timezone(launch_settings(home).schedule_timezone);
   const tasks = Object.values(read_bots(home)).filter(bot => bot.enabled && bot.room_id).flatMap(bot =>
-    (bot.schedules || []).filter(item => due_schedule(item, now)).map(item =>
-      run_bot_schedule(home, bot, item.id, now, dispatch).catch(() => log(`MOSS Bot schedule ${item.id}: dispatch failed`))));
+    (bot.schedules || []).filter(item => due_schedule(item, now, zone)).map(item =>
+      run_bot_schedule(home, bot, item.id, now, dispatch, zone).catch(() => log(`MOSS Bot schedule ${item.id}: dispatch failed`))));
   await Promise.all(tasks);
 }
 

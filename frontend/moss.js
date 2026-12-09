@@ -299,10 +299,13 @@ export function moss_bot_request(bridge, path = "", body = {}, method = "POST") 
 
 /** Describe a `/launch/moss/bots/test` failure code (or `last_error`) in user-facing words. */
 export function moss_bot_test_error(error, status = 0) {
+  if (error === "webhook_unreachable") return t("无法连接 Webhook，请检查网络或代理后重试。");
+  if (error === "webhook_rate_limited") return t("Webhook 触发频率达到上限，请稍后重试。");
   if (error === "webhook_not_accepted") return t("Webhook 没有受理：检查地址和密钥是否复制完整。");
   if (error === "mcp_callback_timeout") return t("45 秒内没收到 Bot 回传：检查第 1 步的 MCP 服务器是否已添加并启用。");
   if (error === "remote_execution_timeout") return t("上次执行超时未收到 Bot 回传：可点「测试连接」检查连通性。");
   if (error) return error;
+  if (status === 429) return t("Webhook 触发频率达到上限，请稍后重试。");
   return status ? t("Webhook 返回 HTTP {status}", { status }) : "";
 }
 

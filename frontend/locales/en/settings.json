@@ -61,6 +61,8 @@
   "用户手写": "Written by you",
   "主持人复盘": "Host review",
   "显示时区": "Display time zone",
+  "定时任务同步按显示时区执行": "Scheduled tasks also run in the display time zone",
+  "定时任务时区未同步：{error}": "Could not sync the schedule time zone: {error}",
   "跟随系统 · {offset} · {city}": "Follow system · {offset} · {city}",
   "搜索城市、时区或偏移": "Search cities, zones or offsets",
   "电脑编号": "Computer ID",

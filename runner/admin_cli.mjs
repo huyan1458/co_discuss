@@ -47,6 +47,7 @@ export const HELP = t(`用法：codiscuss admin <命令> [参数]（与管理面
 本机
   status [--full]                          概览：服务、LibreOffice 安装状态、中转状态、自托管站点版本比对、开机自启、登录入口、托管账号；--full 输出面板的完整状态
   service start|stop|restart               只启停共议服务（网站与讨论服务）
+  schedule-timezone [IANA|system]            查看或设置平台定时时区，system 表示跟随本机
   autostart on|off                         登录 Windows 时自动启动
   hosting on|off                           开关托管服务并重启本机网站（仅 Windows）
 
@@ -723,6 +724,11 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     },
     service: () => call(`service/${need(rest[0], 'start|stop|restart')}`, {}),
     autostart: () => call('autostart', { on: need(rest[0], 'on|off') === 'on' }),
+    'schedule-timezone': () => {
+      if (!rest.length) return call('schedule-timezone');
+      if (rest.length === 1) return call('schedule-timezone', { schedule_timezone: rest[0] === 'system' ? '' : rest[0] });
+      throw new Error(HELP);
+    },
     hosting: () => {
       if (rest.length !== 1 || !['on', 'off'].includes(rest[0])) throw new Error(t('用法：codiscuss admin hosting on|off'));
       return call('hosting', { on: rest[0] === 'on' });

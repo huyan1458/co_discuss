@@ -1,15 +1,17 @@
 <script setup>
 import { computed, ref } from "vue";
 import { locale, t } from "./i18n.js";
-import { set_timezone, system_timezone, timezone_preference } from "./timezone.js";
+import { display_timezone, set_timezone, system_timezone, timezone_preference } from "./timezone.js";
 import { FOLLOW_SYSTEM, TIMEZONE_FILTER_FIELDS, timezone_options } from "./timezone-options.js";
 
+const emit = defineEmits(["change"]);
 const now = ref(Date.now());
 const picker_value = computed(() => timezone_preference.value || FOLLOW_SYSTEM);
 const search_input = { placeholder: t("搜索城市、时区或偏移"), autofocus: !window.matchMedia("(pointer: coarse)").matches };
 
 function select_timezone(value) {
   set_timezone(value === FOLLOW_SYSTEM ? "" : value);
+  emit("change", display_timezone());
 }
 
 function refresh_offset(open) {

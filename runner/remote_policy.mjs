@@ -21,8 +21,8 @@ const SOFTWARE_FIELDS = ['executable', 'ipc_directory'];
 const LOCAL_ONLY_ACTIONS = new Set(['room-config']);
 // A private, loopback or link-local host: another device may not make this computer contact one by joining an invite.
 const PRIVATE_HOST = /^(localhost|.*\.localhost|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::1?|f[cd][0-9a-f]*:.*|fe80:.*)\]$)/i;
-// Commands that put a member to work in a room with the access they name.
-const WRITE_COMMANDS = new Set(['start', 'room-member', 'room-member-access', 'room-restore', 'room-fork']);
+// Commands that put a member to work in a room with the access they name, and room templates that start such rooms.
+const WRITE_COMMANDS = new Set(['start', 'room-member', 'room-member-access', 'room-restore', 'room-fork', 'templates']);
 
 /** True when `target` is `root` or lies inside it; Windows compares without case. */
 function inside(root, target) {
@@ -125,7 +125,7 @@ export function guard_remote_request(command, input, { projects, participants, h
     else if (['extra_directories', 'read_directories'].includes(key) && Array.isArray(value))
       guard_remote_directories(value.map(item => typeof item === 'string' ? item : item?.path), { projects, home, kept });
     else if (SOFTWARE_FIELDS.includes(key) && value && !known[key].has(value)) throw new Error(`其他设备不能更改软件位置（${key}），请在电脑上设置`);
-    // 全放开 may be given to a room's member; it never becomes a saved default from afar.
+    // 全放开 may be given to a room's member or saved in a room template; it never becomes a software default from afar.
     else if (key === 'project_access' && value === 'full' && !WRITE_COMMANDS.has(command)) throw new Error('“全放开”不能从其他设备存为默认设置');
     // `own` comes only from taking over a session on this computer; it may write, so another device cannot claim it.
     else if (key === 'project_access' && value === 'own') throw new Error('沿用原会话权限（own）只能在电脑上接管会话时产生');

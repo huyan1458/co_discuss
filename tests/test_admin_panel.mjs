@@ -1804,3 +1804,28 @@ test('closing the other drives to hosted accounts is refused while what they run
   assert.deepEqual(blocking_paths(['C:\ProgramData\CoDiscuss', 'c:\Users\alice', '', 'D:\tools\node'], 'C:'), ['D:\tools\node']);
   assert.deepEqual(blocking_paths(['C:\ProgramData\CoDiscuss'], 'C:'), []);
 });
+
+test('admin and paired device share the platform schedule timezone', async t => {
+  const data = mkdtempSync(join(tmpdir(), 'panel-timezone-'));
+  folders.push(data);
+  const { api } = create_panel({ data, key: KEY, port: 0 });
+  const run = (...args) => admin_cli(['schedule-timezone', ...args], {
+    client: async () => (path, body) => api(body === undefined ? 'GET' : 'POST', '/api/' + path, body), print() {},
+  });
+  const old_home = process.env.DISCUSS_SERVICE_HOME;
+  process.env.DISCUSS_SERVICE_HOME = data;
+  t.after(() => {
+    if (old_home === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+    else process.env.DISCUSS_SERVICE_HOME = old_home;
+  });
+  const { run_launch_command } = await import('../runner/remote_launch.mjs');
+  const paired = input => run_launch_command({ command: 'settings', input, device: 'paired-test-device' });
+  assert.deepEqual(await run(), { schedule_timezone: '' });
+  assert.deepEqual(await run('Asia/Shanghai'), { schedule_timezone: 'Asia/Shanghai' });
+  const read = await paired();
+  assert.equal(read.body.schedule_timezone, 'Asia/Shanghai');
+  assert.equal((await paired({ schedule_timezone: 'America/New_York' })).body.schedule_timezone, 'America/New_York');
+  assert.deepEqual(await run(), { schedule_timezone: 'America/New_York' });
+  assert.equal((await paired({ schedule_timezone: 'Invalid/Zone' })).status, 400);
+  assert.deepEqual(await run('system'), { schedule_timezone: '' });
+});

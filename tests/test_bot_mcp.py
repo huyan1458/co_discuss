@@ -178,8 +178,11 @@ class BotMCPTests(unittest.TestCase):
         config["moss"].update(room_id=room, enabled=True, schedules=[owner_item])
         settings.write_text(json.dumps(config), encoding="utf-8")
         _, ticket, message_id = client.start(room, "每天 9 点给我日报")
+        (self.local[1] / "launch-settings.json").write_text('{"schedule_timezone":"Asia/Shanghai"}', encoding="utf-8")
         listed = client.tool("schedule_list", ticket=ticket)["structuredContent"]
         self.assertTrue(listed["can_change"])
+        self.assertEqual(listed["timezone"], "Asia/Shanghai")
+        self.assertRegex(listed["current_time"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
         self.assertEqual(listed["schedules"][0]["created_by"], "user")
         add = {"title": "AI 日报", "prompt": "汇总 AI 热点", "at": "09:00", "weekdays": [5, 1, 1]}
         self.assertTrue(client.tool("schedule_add", ticket=ticket, **(add | {"at": "25:00"}))["isError"])
@@ -187,8 +190,10 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual((made["created_by"], made["source_message_id"], made["schedule"]),
                          ("bot", message_id, {"at": "09:00", "weekdays": [1, 5]}))
         again = client.tool("schedule_add", ticket=ticket, **add)["structuredContent"]
+        self.assertEqual(again["timezone"], "Asia/Shanghai")
         self.assertEqual((again["duplicate"], again["schedule"]["id"]), (True, made["id"]))
         changed = client.tool("schedule_update", ticket=ticket, schedule_id=made["id"], at="10:30", weekdays=[])
+        self.assertEqual(changed["structuredContent"]["timezone"], "Asia/Shanghai")
         self.assertEqual(changed["structuredContent"]["schedule"]["schedule"], {"at": "10:30"})
         for call in (lambda: client.tool("schedule_update", ticket=ticket, schedule_id="owner", prompt="Other"),
                      lambda: client.tool("schedule_update", ticket=ticket, schedule_id="owner", enabled=True),

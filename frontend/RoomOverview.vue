@@ -48,7 +48,7 @@ import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
-import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
@@ -843,7 +843,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
                 <strong>{{ bot_display_name }}</strong>
                 <small v-if="bot_platform_label && bot_platform_label !== bot_display_name">{{ bot_platform_label }}</small>
               </div>
-              <UBadge v-if="bot_entry?.last_test_at" class="member-card-status" :color="bot_entry.last_test_ok ? 'success' : 'error'" variant="subtle" size="sm">
+              <UBadge v-if="bot_entry?.last_test_at" class="member-card-status" :color="bot_entry.last_test_ok ? 'success' : 'error'" variant="subtle" size="sm"
+                :title="!bot_entry.last_test_ok ? moss_bot_test_error(bot_entry.last_error) || undefined : undefined">
                 {{ bot_entry.last_test_ok ? t("连接正常") : t("连接异常") }}
               </UBadge>
             </header>

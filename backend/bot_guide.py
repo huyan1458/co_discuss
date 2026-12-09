@@ -45,7 +45,7 @@ DEFAULT_RULES = """# 共议协作规则
 
 平台定时任务用 codiscuss_schedule_list 查看，用 codiscuss_schedule_add、codiscuss_schedule_update、codiscuss_schedule_remove 增改删：
 - 只有主人在本次任务里提出要求时才能改；定时触发或回执唤起的任务只能查看。
-- 时间是主人电脑的本地时间 HH:MM，weekdays 中 0 是星期日，不填表示每天。每个专窗最多 32 个任务，其中你建的最多 8 个。提示词最多 8000 字，要写成到点后能独立执行的完整要求。
+- 时间按平台设置的定时时区填写 HH:MM，以 codiscuss_schedule_list 返回的 timezone 为准，weekdays 中 0 是星期日，不填表示每天。每个专窗最多 32 个任务，其中你建的最多 8 个。提示词最多 8000 字，要写成到点后能独立执行的完整要求。
 - 你建的任务可以改和删。主人建的任务只能暂停（enabled=false），不能改内容或删除；主人删掉的任务，除非再次要求，不要重建。
 - 改完在答案里写清建了或改了什么、什么时候运行、怎么停掉。
 

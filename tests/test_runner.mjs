@@ -9533,7 +9533,8 @@ test('MOSS daily selection skips a summarized room until a new dispatch', () => 
 function daily_review_fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-daily-review-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const duty = { id: EXPERIENCE_REVIEW_DUTY, schedule: { at: '04:00', timezone: 'Asia/Shanghai' },
+  save_launch_settings(home, { schedule_timezone: 'Asia/Shanghai' });
+  const duty = { id: EXPERIENCE_REVIEW_DUTY, schedule: { at: '04:00' },
     created_at: '2026-09-01T00:00:00Z' };
   const sent = [], skipped = [];
   const config = { room: 'moss-test' };

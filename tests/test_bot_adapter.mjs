@@ -203,6 +203,32 @@ test('connection check by Bot ID reuses both credentials and refreshes the last 
   assert.equal(success.last_error, '');
 });
 
+test('connection checks and delivery report the same webhook failure cause', async t => {
+  const home = temp_home(t), { bot_id } = prepare(home), adapter = adapter_of('grok_bot');
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, { create: async () => 'room-id' });
+  const remote_bot = { settings: webhook, turn: { ticket: 'turn', execution_id: 1, message_id: 1, task: 'test' },
+    report_failure: code => record_moss_bot_health(home, bot_id, code) };
+  let status;
+  const fetcher = t.mock.method(globalThis, 'fetch', async () => {
+    if (status === 0) throw new TypeError('connection reset');
+    return new Response(null, { status });
+  });
+  for (const [response_status, code, message] of [
+    [0, 'webhook_unreachable', /无法连接 Webhook，请检查网络或代理后重试。|Cannot connect to the webhook/],
+    [429, 'webhook_rate_limited', /Webhook 触发频率达到上限，请稍后重试。|Webhook rate limit reached/],
+    [401, 'webhook_not_accepted', /^grok_webhook_rejected \(401\)$/],
+  ]) {
+    status = response_status;
+    const check = await test_moss_bot(home, { bot_id }, { fetcher, begin_probe: () => ({ ticket: 'test-ticket' }) });
+    assert.equal(check.webhook_status, status);
+    assert.equal(check.error, code);
+    assert.equal(list_moss_bots(home)[0].last_error, code);
+    record_moss_bot_health(home, bot_id);
+    await assert.rejects(adapter.deliver({}, {}, { remote_bot }), { message });
+    assert.equal(list_moss_bots(home)[0].last_error, code);
+  }
+});
+
 test('real delivery records rejection or turn timeout without an extra Webhook', async t => {
   const home = temp_home(t), { bot_id } = prepare(home), adapter = adapter_of('grok_bot');
   await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, { create: async () => 'room-id' });
@@ -469,4 +495,32 @@ test('admin CLI and panel forward the original method, resource and body to the 
     { url: '/api/local/moss-bots', verb: 'POST', local: '1',
       body: { method: 'DELETE', path: '/launch/moss/bots/bot_1' } },
   ]);
+});
+
+test('Shanghai schedules follow the configured weekday and civil time', async t => {
+  const { save_launch_settings } = await import('../runner/discussion_launch.mjs');
+  const { scheduled_duties } = await import('../runner/steward_proactive.mjs');
+  const home = temp_home(t), { bot_id } = prepare(home);
+  assert.throws(() => save_launch_settings(home, { schedule_timezone: 'Mars/Olympus' }), /invalid_schedule_timezone/);
+  save_launch_settings(home, { schedule_timezone: 'Asia/Shanghai' });
+  const schedule = { at: '10:00', weekdays: [2] };
+  const rooms = { create: async () => 'room-id' };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot',
+    schedules: [{ id: 'daily', prompt: 'Daily report', schedule, enabled: true }] }, rooms);
+  const calls = [];
+  const dispatch = async (_, payload) => calls.push(payload);
+  const due = '2026-12-08T02:00:00.000Z';
+  const duties = [{ id: 'daily', schedule }];
+  assert.equal(scheduled_duties(home, { duties }, new Date(Date.parse(due) - 1000)).duties[0].next_run, due);
+  await poll_moss_bot_schedules(home, { now: new Date('2026-12-01T18:00:00Z'), dispatch });
+  assert.equal(calls.length, 0);
+  await poll_moss_bot_schedules(home, { now: new Date(due), dispatch });
+  assert.equal(calls.length, 1);
+  const path = join(home, 'launch-settings.json');
+  for (const fallback of ['', 'Unknown/Legacy']) {
+    writeFileSync(path, JSON.stringify({ schedule_timezone: fallback }));
+    const local = new Date(2026, 11, 15, 10, 0);
+    const legacy = [{ id: 'daily', schedule: { ...schedule, timezone: 'Pacific/Auckland' } }];
+    assert.equal(scheduled_duties(home, { duties: legacy }, new Date(+local - 1000)).duties[0].next_run, local.toISOString());
+  }
 });

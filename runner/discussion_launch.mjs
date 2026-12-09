@@ -34,6 +34,7 @@ import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
+import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import { account_object_storage } from './attachment_policy.mjs';
 import { SCHEDULER_PROVIDERS, scheduler_check } from './scheduler.mjs';
@@ -593,7 +594,7 @@ export function launch_settings(home, options) {
   const settings = read_launch_settings(home, options);
   for (const profile of Object.values(settings.participants || {})) for (const field of LEGACY_PROFILE_FIELDS) delete profile?.[field];
   if (settings.host_experience) settings.system_prompts = { ...settings.system_prompts, host: legacy_text(settings.host_experience) };
-  return { ...settings, host_strategies: settings.host_strategies ?? [] };
+  return { schedule_timezone: '', ...settings, host_strategies: settings.host_strategies ?? [] };
 }
 
 /** Refresh each configured account once and publish only fresh readings to the existing room endpoint. */
@@ -1817,7 +1818,7 @@ function experience_review_status(home) {
   const settings = launch_settings(home), duty = experience_duty(settings);
   const configured = Boolean(settings.steward?.adapter), enabled = Boolean(configured && duty && !duty.disabled);
   return { configured, enabled, at: duty?.schedule.at || '08:00',
-    ...(duty ? { timezone: duty.schedule.timezone || null } : {}), ...review_preferences(duty),
+    ...(duty ? { timezone: effective_timezone(settings.schedule_timezone) } : {}), ...review_preferences(duty),
     ...scheduled_review_status(home, enabled ? duty : null, settings.host_experience?.reviews) };
 }
 
@@ -2224,6 +2225,10 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
   return with_launch_settings_lock(home, () => {
     const previous = launch_settings(home, { locked: true });
     const settings = { ...previous, ...patch };
+    if (Object.hasOwn(input, 'schedule_timezone')) {
+      if (input.schedule_timezone !== '' && !valid_timezone(input.schedule_timezone)) throw new Error('invalid_schedule_timezone');
+      settings.schedule_timezone = input.schedule_timezone;
+    }
     if (update_strategies) settings.host_strategies = validate_host_strategies(update_strategies(previous.host_strategies));
     if (['zh-CN', 'en'].includes(input.channel_locale) && (!input.channel_locale_default || !settings.channel_locale))
       settings.channel_locale = input.channel_locale;

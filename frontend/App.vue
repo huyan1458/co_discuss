@@ -4,6 +4,8 @@ import { MotionConfig } from "motion-v";
 import { useToast } from "@nuxt/ui/composables";
 import { en, zh_cn } from "@nuxt/ui/locale";
 import { locale, t } from "./i18n.js";
+import { cache_scope } from "./latest-guard.js";
+import { ensure_schedule_timezone } from "./timezone.js";
 import { use_discussion } from "./use-discussion.js";
 import { version_mismatch_notice } from "./version-notice.js";
 import ChannelWorkspace from "./ChannelWorkspace.vue";
@@ -85,6 +87,10 @@ onBeforeUnmount(() => document.removeEventListener("discuss:notice", show_notice
 watch(() => discussion.view.value.launch?.computer_version || "", (computer_version) => {
   const message = version_mismatch_notice(__APP_VERSION__, computer_version);
   if (message) show_notice({ detail: { level: "warning", message, duration: VERSION_NOTICE_DURATION_MS } });
+}, { immediate: true });
+
+watch(() => (!discussion.view.value.share && discussion.view.value.launch?.available ? cache_scope(discussion.view.value) : ""), (scope) => {
+  if (scope) ensure_schedule_timezone(discussion.bridge, discussion.view);
 }, { immediate: true });
 
 // Undo notices use the same toaster as every other notice (2026-11-16 user request: one notice bar to learn).
