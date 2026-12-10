@@ -191,8 +191,8 @@ function move_by_key(line, step, event) {
       <div class="account-quota-panel">
         <div class="account-quota-toolbar">
           <small class="account-quota-zone" :title="t('重置时间按显示时区')">{{ time_zone() }}</small>
-          <button v-if="can_refresh" type="button" :disabled="refreshing" @click="refresh"
-            :title="t('刷新额度')" :aria-label="t('刷新额度')"><UIcon name="i-lucide-refresh-cw" aria-hidden="true" /></button>
+          <button v-if="can_refresh" type="button" :disabled="refreshing" :aria-busy="refreshing" @click="refresh"
+            :title="refreshing ? t('正在刷新额度…') : t('刷新额度')" :aria-label="refreshing ? t('正在刷新额度…') : t('刷新额度')"><UIcon name="i-lucide-refresh-cw" :class="{ 'is-spinning': refreshing }" aria-hidden="true" /></button>
         </div>
         <table class="account-quota-table" :class="{ 'has-child-column': child_column }" :aria-label="t('账号额度')">
           <thead><tr><th v-if="can_order" class="account-quota-handle" /><th>{{ t("账号") }}</th><th>5h</th><th>7d</th><th v-if="detail_column" class="account-quota-plan-cell" /></tr></thead>
@@ -371,5 +371,10 @@ function move_by_key(line, step, event) {
 }
 .account-quota-toolbar { display: flex; justify-content: space-between; align-items: center; }
 .account-quota-toolbar button { display: inline-grid; place-items: center; width: 32px; height: 32px; }
-.account-quota-toolbar button:disabled, .account-quota-table td.is-stale, .account-quota-child.is-stale { opacity: .65; }
+.account-quota-table td.is-stale, .account-quota-child.is-stale { opacity: .65; }
+/* Opening the table already reads once: the button stays put and turns while that read is under way. */
+.account-quota-toolbar button:disabled { cursor: progress; }
+.account-quota-toolbar .is-spinning { animation: account-quota-spin 1s linear infinite; }
+@keyframes account-quota-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .account-quota-toolbar .is-spinning { animation: none; opacity: .65; } }
 </style>

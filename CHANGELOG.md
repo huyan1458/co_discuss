@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.46 (2026-12-10 04:48)
+
+- Fixed: a Claude Code member with no chosen model kept its old model on resume instead of the software's current default.
+- Changed: the “Refresh usage limits” button spins while the quota table is refreshing.
+
 ## 0.6.45 (2026-12-10 02:03)
 
 - New: when a software is signed out, the quota table shows “Signed out” instead of old readings.

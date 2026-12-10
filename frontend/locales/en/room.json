@@ -1261,6 +1261,7 @@
   "{name} 不限": "{name} no limit",
   "账号额度：{value1}": "Account usage limits: {value1}",
   "{name}：登录已失效": "{name}: signed out",
+  "正在刷新额度…": "Refreshing usage limits…",
   "登录已失效": "Signed out",
   "请在原软件重新登录；{time}": "Sign in again in the original software; {time}",
   "已用 {used}，窗口大小未知": "{used} used, window size unknown",

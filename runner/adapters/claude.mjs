@@ -1162,6 +1162,15 @@ function claude_approvals(child, notify) {
     close() { closed = true; for (const id of pending.keys()) resolve_request(id, 'closed'); } };
 }
 
+/**
+ * Claude Code resumes a session with the model it last ran with, ignoring its settings, so a member left on the software
+ * default names that default explicitly when resuming: the variable, then settings.json, as the card shows it.
+ */
+function launch_model(config, resuming, env, home) {
+  if (config.model || !resuming) return config.model;
+  return env.ANTHROPIC_MODEL || defaults(config, { env, home }).model || 'default';
+}
+
 /** Use one official Claude process per turn and resume the persisted session, or post into the member's open window. */
 async function deliver(config, binding, task, spawn_process = spawn, user_home, options = {}) {
   const window = held_window(config, binding);
@@ -1178,20 +1187,22 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
   // Claude Code records a new session's system prompt at its first request and reuses it on every resume until the session
   // is compacted, so the current text is passed at every launch: ignored while the record holds, taken up after compaction.
   const system = task.system_text ? ['--append-system-prompt', task.system_text] : [];
+  const persisted = await persisted_claude_env();
+  const launch_env = standalone_claude_env(process.env, () => persisted);
+  const model = launch_model(config, Boolean(binding.session_id || binding.fork), launch_env, user_home);
   // Keep read/write lockdown and the existing full bypass unchanged. The runner must explicitly offer an owner channel.
   const approval_enabled = task.chat && config.project_access === 'auto' && typeof task.on_approval === 'function';
   // The prompt goes in as the first stdin message and stdin stays open, so an interjection can follow while the turn runs.
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...fork,
     ...(task.chat ? ['--include-partial-messages', '--replay-user-messages'] : []),
     ...(approval_enabled ? ['--permission-prompts', 'host', '--permission-prompt-tool', 'stdio'] : []),
-    ...(config.model ? ['--model', config.model] : []), ...(config.effort ? ['--effort', config.effort] : []),
+    ...(model ? ['--model', model] : []), ...(config.effort ? ['--effort', config.effort] : []),
     ...claude_permissions(config, task, user_home), ...system];
   let child;
   try {
-    const persisted = await persisted_claude_env();
     child = spawn_process(config.executable, args, {
       cwd: launch_directory(config, task), windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...soffice_env(standalone_claude_env(process.env, () => persisted)), CODISCUSS_EXTRA_COMMANDS: JSON.stringify(task_extra_commands(task)), DISCUSS_ACCESS_FILE: task.access_path },
+      env: { ...soffice_env(launch_env), CODISCUSS_EXTRA_COMMANDS: JSON.stringify(task_extra_commands(task)), DISCUSS_ACCESS_FILE: task.access_path },
     });
   } catch (error) { throw not_sent(error); }
   tree_killable(child);

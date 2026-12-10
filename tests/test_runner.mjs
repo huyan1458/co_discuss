@@ -5002,6 +5002,9 @@ test('a taken-over Claude member resumes its session once no window holds it, an
   const args = f.calls[0].args;
   assert.equal(args[args.indexOf('--resume') + 1], original);
   assert.ok(!args.includes('--fork-session'));
+  assert.ok(args.includes('--model'), 'a resumed session on the software default names it, or Claude keeps the model it last ran with');
+  const fresh = await cli_delivery_fixture(t, 'claude', { events: result, config: { ...own } });
+  assert.ok(!fresh.calls[0].args.includes('--model'), 'a new session reads the default itself');
 });
 
 test('a taken-over Claude member whose own window is open gets its task through the window inbox, not a new process', async t => {
