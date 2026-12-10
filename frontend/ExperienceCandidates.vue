@@ -8,7 +8,7 @@
  * Props: `workflowsOnly` shows only workflow suggestions (the 工作流建议 page). Emits `source` (open where a suggestion
  * came from) and `draft` (open a workflow draft).
  */
-import { computed, inject, ref } from "vue";
+import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { t } from "./i18n.js";
 import { diff_parts } from "./experience-diff.js";
 import { calendar_day, format_datetime } from "./timezone.js";
@@ -89,8 +89,15 @@ const card = computed(() => {
   return ["checking", "conflict", "failed"].includes(job.status) ? job : null;
 });
 const busy = computed(() => ["checking", "conflict", "failed"].includes(card.value?.status));
-const card_rows = computed(() => (card.value?.candidate_ids || []).map(id => (data.value.suggestions || []).find(item => item.id === id)).filter(Boolean));
-const card_open = ref(false), keep = ref({});
+// While MOSS merges, re-read quietly so a failure or timeout shows its retry without reloading the page.
+const MERGE_POLL_MS = 10000;
+let merge_poll = null;
+watch(() => card.value?.status === "checking" && !card.value.local, (checking) => {
+  clearInterval(merge_poll);
+  merge_poll = checking ? setInterval(() => bridge.manage_experience().catch(() => {}), MERGE_POLL_MS) : null;
+}, { immediate: true });
+onBeforeUnmount(() => clearInterval(merge_poll));
+const keep = ref({});
 async function submit() {
   const ids = chosen_ids.value;
   if (!ids.length || busy.value) return;
@@ -133,15 +140,12 @@ defineExpose({ waiting_count });
       <header class="experience-merge-head">
         <UIcon v-if="card.status === 'checking'" name="i-lucide-loader" class="animate-spin" />
         <UIcon v-else name="i-lucide-alert-triangle" />
-        <button type="button" class="experience-merge-title" :aria-expanded="card_open" @click="card_open = !card_open">
+        <div class="experience-merge-title">
           <strong>{{ card.status === "checking" ? t("合并中 · {count} 条", { count: card.candidate_ids?.length || 0 })
             : card.status === "conflict" ? t("有冲突 · 没有生效") : t("没合并成") }}</strong>
           <small>{{ card.status === "checking" ? t("一般几十秒，可以先去做别的") : card.status === "conflict" ? (card.reason || t("有几处和现有规则说法相反")) : failure_text(card) }}</small>
-        </button>
+        </div>
       </header>
-      <ul v-if="card_open && card_rows.length" class="experience-sources">
-        <li v-for="row in card_rows" :key="row.id" class="experience-meta">{{ headline(row) }}</li>
-      </ul>
       <!-- A conflict is talked through in MOSS's window (its question controls are there), not picked here (#26015). -->
       <div v-if="card.status === 'conflict'" class="experience-merge-body">
         <div v-for="item in card.conflicts || []" :key="conflict_key(item)" class="experience-conflict">

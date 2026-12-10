@@ -2122,21 +2122,31 @@ export async function deliver_experience_admission(home, deliver = steward_comma
   let state = experiences(settings);
   if (has_expired_experience(state)) state = save_launch_settings(home, { experience: { action: 'list' } }).host_experience;
   const view = admission_view(state);
-  if (view.admissions.some(row => row.status === 'checking' && row.submitted_at)) return;
+  const sent = view.admissions.find(row => row.status === 'checking' && row.submitted_at);
+  if (sent) return settle_failed_admission(home, sent);
   const job = view.admissions.find(row => row.status === 'checking' && !row.submitted_at);
   if (!job) return;
   const base = { action: 'admission-delivery', id: job.id, attempt: job.attempt };
   write_admission(home, { ...base, begin: true });
   try {
-    await deliver(home, 'steward-request', { skill: 'dispatch-analysis', lang: settings.channel_locale,
+    const result = await deliver(home, 'steward-request', { skill: 'dispatch-analysis', lang: settings.channel_locale,
       submission_id: 'experience-admission-' + job.attempt,
       context: { mode: 'admission', id: job.id, attempt: job.attempt } }, { queue: true });
-    write_admission(home, base);
+    write_admission(home, { ...base, message_id: result?.message_id });
   } catch (error) {
     // A missing reply may still have queued the request. Only definite refusal settles it as failed.
     if ([409, 429].includes(error.status) || ['ECONNRESET', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(error.cause?.code || error.code)) return;
     write_admission(home, { ...base, failure: error.code === 'steward_not_configured' ? 'not_configured' : 'delivery' });
   }
+}
+
+/** A delivered batch whose MOSS request failed or was cancelled fails now, so the owner can retry without waiting out the deadline. */
+async function settle_failed_admission(home, job) {
+  if (!job.message_id) return;
+  const current = await registered_steward(home, launch_settings(home).steward?.room_id);
+  const request = current?.room.free?.requests?.find(row => row.message_id === job.message_id);
+  if (['failed', 'cancelled'].includes(request?.status))
+    write_admission(home, { action: 'admission-delivery', id: job.id, attempt: job.attempt, failure: 'moss' });
 }
 
 /** The daily-review trigger this MOSS execution is answering, so its suggestions join that report and no other. */

@@ -2147,7 +2147,7 @@ watch([() => room.value?.id, member_skill_key, can_read_member_skills], async ([
     bridge.notify("error", error.message);
   }
 });
-const MEMBER_SKILL_PREVIEW_LIMIT = 5;
+const MEMBER_SKILL_SKELETON_ROWS = 5;
 const member_skills_loading = computed(() => can_read_member_skills.value && !selected_skill_catalog.value);
 const member_skill_query = computed(() => mention_context.value?.query.toLocaleLowerCase() || "");
 const member_skill_options = computed(() => {
@@ -2155,10 +2155,8 @@ const member_skill_options = computed(() => {
   if (!supports_member_skills.value || !result?.available) return [];
   const matches = result.skills.filter(skill => !host_command_ids.has(skill.id.toLowerCase())
     && `${skill.id} ${skill.label} ${skill.description}`.toLocaleLowerCase().includes(member_skill_query.value));
-  return (member_skill_query.value ? matches : matches.slice(0, MEMBER_SKILL_PREVIEW_LIMIT))
-    .map(skill => ({ key: `member-skill:${skill.id}`, skill, group: member_skill_group.value }));
+  return matches.map(skill => ({ key: `member-skill:${skill.id}`, skill, group: member_skill_group.value }));
 });
-const member_skill_search_hint = computed(() => !member_skill_query.value && (member_skills_loading.value || member_skill_options.value.length > 0));
 const member_skills_empty = computed(() => {
   if (!supports_member_skills.value) return t('此接入方式暂不支持读取本机技能');
   if (!can_read_member_skills.value) return t('连接成员所在电脑后可读取技能');
@@ -2822,9 +2820,9 @@ function unrelated_sent_summary(message, state, args) {
   if (state === 'delivered') return args.id ? t('主持人 {host} 向房间「{title}」发送了消息 #{id}（已送达）', args) : t('主持人 {host} 向房间「{title}」发送了消息（已送达）', args);
   return args.id ? t('主持人 {host} 向房间「{title}」发送了消息 #{id}', args) : t('主持人 {host} 向房间「{title}」发送了消息', args);
 }
-/** The sending host's identity for the sent card's avatar and name colour; the row records the host by display name. */
+/** The sending host's identity for the sent card's avatar and name colour; the host's display name may be renamed (神), so the member id comes first. */
 function sent_identity(message) {
-  const identity = bridge.identities[message.relay_sent_host]
+  const identity = bridge.identities[message.relay_sent_member] || bridge.identities[message.relay_sent_host]
     || Object.values(bridge.identities).find(item => item.label === message.relay_sent_host);
   return identity?.style === "user" ? undefined : identity;
 }
@@ -6192,7 +6190,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UPopover :open="mention_open" :reference="mention_anchor" :content="{ side: 'top', align: 'start', sideOffset: 8, onOpenAutoFocus: keep_mention_focus, onCloseAutoFocus: keep_mention_focus }" :ui="{ content: 'channel-select-menu channel-mention-menu' }" @update:open="!$event && (mention_context = null)">
         <template #content>
           <div class="channel-mention-heading"><span>{{ mention_heading }}</span><small>{{ t('↑↓ 选择 · Enter 确认') }}</small></div>
-          <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list" :class="{ 'has-skill-search-hint': member_skill_search_hint }">
+          <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list">
             <template v-for="(option, index) in mention_options" :key="option.key">
             <p v-if="!addressed_skill_member && (index === 0 || option.group !== mention_options[index - 1].group)" role="presentation" class="channel-mention-group">{{ option.group }}</p>
             <button :id="`channel-mention-${index}`" type="button" role="option" :aria-selected="option === mention_active" tabindex="-1" class="channel-mention-option" @pointerdown.prevent @click="select_mention(option)" @pointermove="mention_index = index">
@@ -6244,7 +6242,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <template v-if="member_skills_loading">
               <p v-if="!addressed_skill_member" role="presentation" class="channel-mention-group">{{ member_skill_group }}</p>
               <div class="channel-mention-option" role="status"><UIcon name="i-lucide-loader-circle" class="channel-mention-file-icon animate-spin" aria-hidden="true" /><span>{{ t('正在读取本机技能…') }}</span></div>
-              <div v-for="index in member_skill_query ? 0 : MEMBER_SKILL_PREVIEW_LIMIT - 1" :key="index" class="channel-mention-option" aria-hidden="true">
+              <div v-for="index in member_skill_query ? 0 : MEMBER_SKILL_SKELETON_ROWS - 1" :key="index" class="channel-mention-option" aria-hidden="true">
                 <span class="channel-mention-file-icon"></span><USkeleton class="h-2 w-24" />
               </div>
             </template>
@@ -6252,7 +6250,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <p v-else-if="mention_files_loading" class="channel-mention-empty flex items-center gap-2" role="status"><UIcon name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin" aria-hidden="true" />{{ t('正在读取项目目录…') }}</p>
             <p v-else-if="!mention_options.length" class="channel-mention-empty">{{ mention_context?.command ? t('没有匹配的工作流或技能') : project_directory ? t('没有匹配的成员或文件') : t('没有匹配的成员') }}</p>
           </div>
-          <p v-if="member_skill_search_hint" class="channel-mention-option channel-mention-skill-search-hint">{{ t('输入名称搜索全部') }}</p>
         </template>
       </UPopover>
       <WeixinFailureNotice :room="room" />
@@ -6364,8 +6361,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 </template>
 
 <style scoped>
-.channel-mention-list.has-skill-search-hint { max-height: min(352px, calc(var(--reka-popover-content-available-height, 320px) - 72px)); }
-.channel-mention-skill-search-hint { height: 28px; border-top: 1px solid var(--ui-border); border-radius: 0; color: var(--ui-text-muted); font-size: 11px; }
 .channel-intervention-note { color: var(--ui-text-muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .channel-conversation .channel-latest-dock { z-index: 4; flex-wrap: wrap; justify-content: center; margin-inline: 48px; }
 /* Back to latest stays near the reading column rather than the window's edge (2026-11-28: at the far right it looked

@@ -814,8 +814,11 @@ function save() {
                     <span v-if="log_result(item.row)" class="experience-tag is-result">{{ log_result(item.row) }}</span>
                   </span>
                 </button>
-                <UButton v-if="item.row.source.cited === 'scheduled' && report_items(item.row).length" size="xs" color="neutral" variant="ghost"
-                  :icon="log_open[item.row.source.message_id] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" :aria-label="t('展开')" @click="log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]" />
+                <!-- A plain button wearing the same arrow as the other rows, so every row's arrow sits in one column. -->
+                <button v-if="item.row.source.cited === 'scheduled' && report_items(item.row).length" type="button" class="experience-history-toggle"
+                  :aria-expanded="Boolean(log_open[item.row.source.message_id])" :aria-label="t('展开')" @click="log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]">
+                  <UIcon :name="log_open[item.row.source.message_id] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="experience-history-arrow" />
+                </button>
                 <UIcon v-else name="i-lucide-chevron-right" class="experience-history-arrow" />
               </div>
               <ul v-if="log_open[item.row.source.message_id]" class="experience-sources">
@@ -1156,6 +1159,7 @@ function save() {
 .experience-history-item .is-rule { color: var(--channel-accent); }
 .experience-history-item .is-workflow { color: var(--ui-success); }
 .experience-history-arrow { color: var(--ui-text-muted); }
+.experience-history-toggle { display: flex; align-self: stretch; align-items: center; }
 .experience-tag.is-accepted, .experience-tag.is-edited { color: var(--ui-success); }
 .experience-waiting-group { border-radius: 12px; }
 .experience-waiting-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; padding: 10px 16px; }

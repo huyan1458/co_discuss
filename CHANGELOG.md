@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.44 (2026-12-10 01:19)
+
+- Changed: a member's “/” menu now lists all of its local skills, with no need to search by name first.
+- Fixed: after merging experience suggestions failed, the retry now appears without reloading the page.
+- Fixed: after the host was renamed, cards for messages sent to other rooms showed the wrong avatar and name color.
+
 ## 0.6.43 (2026-12-09 09:58)
 
 - Changed: a video loading on request keeps its cover image and shows a single loading label.

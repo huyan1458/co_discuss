@@ -4970,6 +4970,26 @@ test('experience batch dispatches once to the active MOSS check and supports own
   assert.deepEqual(JSON.parse(undone.stdout).entries.map(row => row.text), ['Offline note']);
 });
 
+test('experience batch fails at once when its MOSS request fails, without waiting for the deadline', async t => {
+  const f = await fixture(t);
+  const { deliver_experience_admission, steward_command } = await import('../runner/discussion_launch.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  await steward_command(f.home, 'steward', { open: true }, f.options);
+  const update = experience => save_launch_settings(f.home, { experience }).host_experience;
+  const state = update({ action: 'suggest', text: 'Review migrations' });
+  update({ action: 'merge', ids: [state.suggestions[0].id], entries_revision: experience_entries_revision(state) });
+  await deliver_experience_admission(f.home);
+  const config = load_config(read_registry(f.home)[0]);
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  await api(config, `/executions/${run.id}`, { action: 'fail', reason: 'quota reached' });
+  await deliver_experience_admission(f.home);
+  const job = update({ action: 'list' }).admissions.at(-1);
+  assert.deepEqual([job.status, job.failure], ['failed', 'moss']);
+});
+
 test('experience conflict retry requires the current MOSS owner message and stages only authorized candidate edits', async t => {
   const f = await fixture(t);
   const { deliver_experience_admission, moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');

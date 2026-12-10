@@ -392,7 +392,7 @@ EXISTS(SELECT 1 FROM moss_silent_answers s WHERE s.message_id=messages.id) AS si
 outbound.channel AS out_channel, outbound.state AS out_state,
 (SELECT f.source_id FROM execution_followups f WHERE f.execution_id=answered.execution_id) AS followup_of,
 EXISTS(SELECT 1 FROM execution_schedules s WHERE s.execution_id=answered.execution_id) AS scheduled,
-sent.target_room_id AS relay_sent_room, sent.host AS relay_sent_host, sent.target_message_id AS relay_sent_message_id,
+sent.target_room_id AS relay_sent_room, sent.host AS relay_sent_host, sent.member AS relay_sent_member, sent.target_message_id AS relay_sent_message_id,
 CASE WHEN sent.message_id IS NOT NULL THEN COALESCE(sent_relay.speak,json_extract(sent_queue.payload,'$.relay.speak'),0)
      END AS relay_sent_speak,
 CASE WHEN report.message_id<>messages.id AND report.state IN ('','waiting','waiting_user') AND sent.state='replied'
@@ -414,7 +414,7 @@ CASE WHEN relay.message_id IS NOT NULL THEN (SELECT m.name FROM member_requests 
 FROM messages LEFT JOIN message_details AS details ON details.message_id=messages.id
 LEFT JOIN message_no_wake AS media ON media.message_id=messages.id
 LEFT JOIN moss_channel_out AS outbound ON outbound.message_id=messages.id
-LEFT JOIN (SELECT message_id,target_room_id,host,target_message_id,queued_id,interrupted,state FROM room_relay_sends) AS sent
+LEFT JOIN (SELECT message_id,target_room_id,host,member,target_message_id,queued_id,interrupted,state FROM room_relay_sends) AS sent
     ON sent.message_id=messages.id
 LEFT JOIN message_relays AS sent_relay ON sent_relay.message_id=sent.target_message_id
 LEFT JOIN (SELECT id AS queue_id,payload FROM queued_messages) AS sent_queue ON sent_queue.queue_id=sent.queued_id

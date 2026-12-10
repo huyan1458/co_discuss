@@ -295,7 +295,7 @@ export function change_experience(state, input, source = null) {
   return replace_entry(state, current, { ...current, ...patch, updated_at: now() });
 }
 
-const ADMISSION_TIMEOUT = 10 * 60000;
+const ADMISSION_TIMEOUT = 5 * 60000;
 const CLOSED = new Set(['effective', 'unreviewed', 'dismissed', 'undone']);
 const SECTIONS = ['requirements', 'delegation', 'progress'];
 const source_rows = row => row?.sources || (row?.source ? [row.source] : []);
@@ -775,6 +775,7 @@ function manage_admission(state, job, input, internal, moss_configured) {
       : Object.assign(job, { status: 'failed', failure: input.failure });
     if (!job.deadline) job.deadline = new Date(Date.now() + ADMISSION_TIMEOUT).toISOString();
     if (!input.begin && !job.submitted_at) job.submitted_at = now();
+    if (Number.isSafeInteger(input.message_id) && !job.message_id) job.message_id = input.message_id;
     return job;
   }
   if (action === 'direct-enable' && can_direct_enable(job, experience_entries_revision(state), moss_configured))
