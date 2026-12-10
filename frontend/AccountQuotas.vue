@@ -55,7 +55,8 @@ function plan_menu(line) {
     onSelect: () => { if (line.plan !== value) bridge.save_quota_plan(line.account, value); },
   }));
 }
-const line_text = (line) => line.balance ? `${line_name(line)} ${line.balance.amount} ${line.balance.currency}`.trim()
+const line_text = (line) => line.signed_out ? t("{name}：登录已失效", { name: line_name(line) })
+  : line.balance ? `${line_name(line)} ${line.balance.amount} ${line.balance.currency}`.trim()
   : t("{name}：5h {five}，7d {seven}", { name: line_name(line), five: cell_detail(line.five), seven: cell_detail(line.seven) });
 const label = computed(() => pinned.value.length ? t("账号额度：{value1}", { value1: pinned.value.map(line_text).join("，") }) : t("账号额度"));
 const RING = { outer: 7, inner: 4.2 };
@@ -216,7 +217,8 @@ function move_by_key(line, step, event) {
                       <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
                     </div>
                   </th>
-                  <td v-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
+                  <td v-if="line.signed_out" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
+                  <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
                   <template v-else>
                     <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
                       <div class="account-quota-values">
@@ -256,7 +258,8 @@ function move_by_key(line, step, event) {
             <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
           </div>
         </th>
-        <td v-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
+        <td v-if="line.signed_out" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
+        <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
         <template v-else>
           <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
             <div class="account-quota-values">

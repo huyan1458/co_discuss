@@ -322,7 +322,9 @@ function agy_project_grants(config, task, folders, user_home) {
   const attachments = task.attachment_directories || [];
   const read_only_project = config.project_access === 'read';
   const project_skills = project_skill_directories(unique_paths([...projects, ...writable_extras]), config.project_access);
-  const protected_paths = [task.directory, ...task.skill_directories, ...agy_skill_directories(user_home), join(user_home, '.gemini'),
+  // At 全放开 the user's own global skills and agy config are no longer protected, like the project skills.
+  const user_owned = config.project_access === 'full' ? [] : [...agy_skill_directories(user_home), join(user_home, '.gemini')];
+  const protected_paths = [task.directory, ...task.skill_directories, ...user_owned,
     ...project_skills, ...(task.protected_workspace_paths || []), ...(read_only_project ? projects : []), ...read_only];
   if ([...protected_paths, ...attachments].some(directory => within_directory(directory, task.draft_directory))) {
     throw new Error('agy 草稿目录不能位于只读项目、运行目录、技能或 .gemini 配置目录中，未交付讨论任务');
@@ -961,12 +963,27 @@ function parse_agy_quota(data) {
   return windows.length ? { windows } : null;
 }
 
+/**
+ * A refused `/usage` (`{"status":"ERROR","error":…}`) that says the account is signed out, worded as agy's turns say it
+ * (`agy_failure_class`), gives `{signed_out: true}`; any other refusal, a sign-in page that timed out among them, gives
+ * null. A spent quota is not a refusal: `/usage` still lists it (weekly `remaining_fraction: 0`, 1.5.x, 2026-12-10).
+ */
+export function agy_usage_failure(reason) {
+  const { failure_class, restartable } = agy_failure_class(reason);
+  return failure_class === 'auth' && !restartable ? { signed_out: true } : null;
+}
+
 /** agy's native slash commands (`/model`, `/usage`) return structured JSON in print mode without an agent turn. */
 function slash_command(profile, command, options = {}) {
   const args = ['-p', `/${command}`, '--output-format', 'json'];
   const catalog_options = options.spawn_process && !options.spawn ? { ...options, spawn: options.spawn_process } : options;
   return query_catalog(profile, args, (send, finish) => ({ start: () => {}, line: line => {
     const reply = json_line(line), data = reply?.command?.data;
+    if (command === 'usage' && reply?.status === 'ERROR' && typeof reply.error === 'string') {
+      const failed = agy_usage_failure(reply.error);
+      if (failed) finish(null, failed);
+      return;
+    }
     if (reply?.status !== 'SUCCESS' || reply.command?.name !== command || !data) return;
     if (command === 'model') finish(null, { model: MODEL_PATTERN.test(data.id || '') ? data.id : '', effort: typeof data.effort === 'string' ? data.effort : '' });
     if (command === 'usage') finish(null, parse_agy_quota(data));

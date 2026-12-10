@@ -390,6 +390,29 @@ class SingleMemberTests(FreeRoomTests):
         self.server.local_site = False
         self.assertIsNone(self.request("/api/rooms")[1]["quota_plans"])
 
+    def test_quota_reading_belongs_to_its_signed_in_account(self):
+        """Another account signed in drops the old reading, manual plan and history; a sign-out shows no old reading."""
+        now = int(time.time())
+        first, second = "a" * 32, "b" * 32
+        window = {"kind": "seven_day", "minutes": 10080, "group": "Claude", "used": 1, "resets_at": now + 3600}
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            free_room.save_quota_plan(connection, "Claude", "max_20x")
+            free_room.save_account_quota(connection, "Claude", {"plan": "max", "identity": first, "windows": [window]}, now - 30)
+            # A reading without an identity (a turn's own output) keeps the known account and its exhausted window.
+            free_room.save_account_quota(connection, "Claude", {"windows": [{**window, "group": "", "used": 0.2}]}, now - 20)
+            saved = json.loads(connection.execute("SELECT quota FROM account_quotas").fetchone()[0])
+            self.assertEqual((saved["identity"], saved["plan"], len(saved["windows"])), (first, "max", 2))
+            self.assertEqual(free_room.quota_plans(connection), {"Claude": "max_20x"})
+            free_room.save_account_quota(connection, "Claude", {"identity": second, "windows": [{**window, "group": "", "used": 0.1}]}, now - 10)
+            saved = json.loads(connection.execute("SELECT quota FROM account_quotas").fetchone()[0])
+            self.assertEqual(saved, {"identity": second, "windows": [{**window, "group": "", "used": 0.1, "models": []}]})
+            self.assertEqual(free_room.quota_plans(connection), {})
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM account_quota_history").fetchone()[0], 1)
+            free_room.save_account_quota(connection, "Claude", {"signed_out": True}, now)
+            self.assertEqual(free_room.account_quotas(connection), {"Claude": {"windows": [], "signed_out": True, "updated_at": now}})
+            connection.commit()
+
     def test_quota_usage_tracks_changed_windows_and_retains_early_reset_demand(self):
         """The admin gets a grouped summary with distinct cap hits and reset usage restored."""
         now = int(time.time())

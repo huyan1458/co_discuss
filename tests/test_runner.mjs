@@ -245,7 +245,11 @@ test('Claude, Codex and Pi report the latest input context and observed limits',
   mkdirSync(projects, { recursive: true });
   writeFileSync(join(projects, `${id}.jsonl`), JSON.stringify(assistant('b', 100, 400)));
   assert.equal(session_usage('claude', id, { home, env: {}, log_path: log, profile: {} }).turn.output, 413);
-  assert.deepEqual(claude.account, { plan: 'max_20x', windows: [{ kind: 'seven_day', minutes: 10080, used: 0.99, resets_at: 1234, group: '', models: [] }] });
+  // The account is named only by a one-way hash of `email|orgId`; nothing else of the auth output leaves.
+  const { identity, ...reading } = claude.account;
+  assert.deepEqual(reading, { plan: 'max_20x', windows: [{ kind: 'seven_day', minutes: 10080, used: 0.99, resets_at: 1234, group: '', models: [] }] });
+  assert.match(identity, /^[0-9a-f]{32}$/);
+  assert.doesNotMatch(JSON.stringify(claude.account), /example\.test|private/);
   const sessions = join(home, 'sessions');
   mkdirSync(sessions);
   const payload = { type: 'token_count', info: { last_token_usage: { input_tokens: 540 }, model_context_window: 16000 },
@@ -292,21 +296,27 @@ test('Codex reads account limits over stdio without opening a conversation', asy
     const request = JSON.parse(chunk);
     calls.push(request.method);
     if (request.id === undefined) return;
-    const result = request.id === 0 ? {} : {
-      rateLimits: { planType: 'promax', secondary: { windowDurationMins: 10080, usedPercent: 82, resetsAt: 5000 } },
-      rateLimitResetCredits: { availableCount: 3, credits: [{ status: 'available' }] },
-    };
+    const result = request.id === 0 ? {} : request.method === 'account/read'
+      ? { account: { type: 'chatgpt', email: 'person@example.test' }, userId: 'user-1', workspaceRouting: { chatgptAccountId: 'ws-1' } }
+      : {
+        rateLimits: { planType: 'promax', secondary: { windowDurationMins: 10080, usedPercent: 82, resetsAt: 5000 } },
+        rateLimitResetCredits: { availableCount: 3, credits: [{ status: 'available' }] },
+      };
     queueMicrotask(() => child.stdout.write(JSON.stringify({ id: request.id, result }) + '\n'));
   });
   const { account_quota } = await import('../runner/adapters/index.mjs');
   const quota = await account_quota({ adapter: 'codex_cli' }, { spawn_process: () => child });
   assert.equal(quota.plan, 'promax');
   assert.deepEqual(quota.reset_credits, { available: 3 });
-  assert.deepEqual(calls, ['initialize', 'initialized', 'account/rateLimits/read']);
+  assert.deepEqual(calls, ['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
   assert.deepEqual(quota.windows, [{ kind: 'seven_day', minutes: 10080, used: 0.82, resets_at: 5000, group: '', models: [] }]);
+  // Only a one-way hash of the account leaves the runner, never its id or email.
+  assert.match(quota.identity, /^[0-9a-f]{32}$/);
+  assert.equal(quota.account_id, undefined);
+  assert.doesNotMatch(JSON.stringify(quota), /user-1|ws-1|example\.test/);
 });
 
-test('a signed-out Codex skips its quota read instead of failing it', async () => {
+test('a signed-out Codex reports that no one is signed in instead of failing the read', async () => {
   const { PassThrough } = await import('node:stream');
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
     stderr: new PassThrough(), kill() {} });
@@ -322,7 +332,15 @@ test('a signed-out Codex skips its quota read instead of failing it', async () =
   const result = await refresh_account_quotas({}, [{ adapter: 'codex_cli' }], undefined, {
     read: (profile, options) => account_quota(profile, { ...options, spawn_process: () => child }), report: async () => {},
   });
-  assert.deepEqual(result, { refreshed: [], failed: [], pending: [] });
+  assert.deepEqual(result, { refreshed: [{ account: 'Codex', quota: { windows: [], signed_out: true } }], failed: [], pending: [] });
+});
+
+test('a refused agy /usage tells a sign-out, and nothing else is taken for one', async () => {
+  const { agy_usage_failure } = await import('../runner/adapters/antigravity_cli.mjs');
+  assert.deepEqual(agy_usage_failure('UNAUTHENTICATED: please sign in'), { signed_out: true });
+  // A sign-in page that timed out may be a flaky network with the account still signed in.
+  assert.equal(agy_usage_failure('authentication timed out'), null);
+  assert.equal(agy_usage_failure('Eligibility check failed: Get "https://www.googleapis.com/oauth2/v2/userinfo": EOF'), null);
 });
 
 const codex_test_home = mkdtempSync(join(tmpdir(), 'codex-home-'));
@@ -4525,6 +4543,7 @@ test('agy separates native project permissions from the selected project and pre
   const full = JSON.parse(readFileSync(resumed.settings_path, 'utf8')).permissions;
   assert.ok(full.allow.includes('unsandboxed_command(*)') && !full.deny.includes('mcp(*)'));
   assert.ok(full.deny.includes(rule(task.directory)), 'run data stays protected at every level');
+  assert.ok(!full.deny.includes(rule(shared_skills)) && !full.deny.includes(rule(join(user_home, '.gemini'))), 'the user own skills and config open at 全放开');
   assert.equal(readFileSync(original_path, 'utf8'), original_text);
   assert.throws(() => prepare_agy_project(config, { session_id: 'other-session' }, task, user_home), /会话绑定不符/);
   // A rewind's branch of the bound conversation (same first step) or a fresh conversation is taken and rebound; another is not.
@@ -4949,6 +4968,19 @@ test('claude edits a project at write access and runs general commands only at a
     for (const folder of ['.agents', '.claude']) {
       assert.equal(level.includes(`Edit(${claude_rule_path(join(project, folder, 'skills'))}/**)`), project_access !== 'full', project_access + folder);
     }
+  }
+});
+
+test('claude keeps the user global skills readable and edit-protected below 全放开 only', t => {
+  const user_home = mkdtempSync(join(tmpdir(), 'discussion-home-')); t.after(() => rmSync(user_home, { recursive: true, force: true }));
+  const skills = join(user_home, '.agents', 'skills');
+  mkdirSync(skills, { recursive: true });
+  const rule = `Edit(${claude_rule_path(skills)}/**)`;
+  for (const project_access of ['read', 'write', 'auto', 'full']) {
+    const args = claude_permissions({ cwd: '', project_access }, { draft_directory: join(user_home, 'draft') }, user_home);
+    const denied = args.slice(args.indexOf('--disallowedTools'));
+    assert.ok(args.slice(0, args.indexOf('--allowedTools')).includes(skills), `${project_access} still reads them`);
+    assert.equal(denied.includes(rule), project_access !== 'full', project_access);
   }
 });
 

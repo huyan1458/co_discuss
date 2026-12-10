@@ -746,22 +746,41 @@ export function codex_usage(session_id, { env, home, log_path } = {}) {
 // Codex 0.174.0 answers account/rateLimits/read with this when no account is signed in.
 const CODEX_SIGNED_OUT = /authentication required/i;
 
-/** Ask the app-server for this account's current rate limits without starting a thread. */
-export function codex_quota(profile, { env = process.env, spawn_process = spawn, on_skip } = {}) {
+/** The signed-in account as `account/read` names it (Codex 0.174.0: `userId` and the ChatGPT workspace), or ''. */
+function codex_account_id(result) {
+  const user = typeof result?.userId === 'string' ? result.userId : '';
+  const workspace = result?.workspaceRouting?.chatgptAccountId;
+  if (user) return `codex:${user}|${typeof workspace === 'string' ? workspace : ''}`;
+  const email = result?.account?.email;
+  return typeof email === 'string' && email ? `codex:${email}` : '';
+}
+
+/**
+ * Ask the app-server which account is signed in, then its current rate limits, without starting a thread. A signed-out
+ * Codex gives `{signed_out: true}`; one without `account/read` still gives its limits, only without the account.
+ */
+export function codex_quota(profile, { env = process.env, spawn_process = spawn } = {}) {
+  let account_id = '';
   return query_catalog(profile, ['app-server', '--listen', 'stdio://'], (send, finish) => ({
     start: () => send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'codiscuss', version: '0.1.0' } } }),
     line: line => {
       const reply = json_line(line);
-      if (!reply || ![0, 1].includes(reply.id)) return;
-      // Signed out: there is no account to read, which is not a failed read.
-      if (reply.error && CODEX_SIGNED_OUT.test(reply.error.message || '')) on_skip?.();
-      if (reply.error) return finish(null, null);
-      if (reply.id === 1) {
-        const result = reply.result;
-        return finish(null, codex_limits(result?.rateLimits, result?.rateLimitResetCredits ?? result?.rateLimits?.rateLimitResetCredits));
+      if (!reply || ![0, 1, 2].includes(reply.id)) return;
+      if (reply.error && CODEX_SIGNED_OUT.test(reply.error.message || '')) return finish(null, { signed_out: true });
+      if (reply.id === 0) {
+        if (reply.error) return finish(null, null);
+        send({ method: 'initialized', params: {} });
+        return send({ id: 2, method: 'account/read', params: {} });
       }
-      send({ method: 'initialized', params: {} });
-      send({ id: 1, method: 'account/rateLimits/read', params: {} });
+      if (reply.id === 2) {
+        if (reply.result?.account === null) return finish(null, { signed_out: true });
+        account_id = reply.error ? '' : codex_account_id(reply.result);
+        return send({ id: 1, method: 'account/rateLimits/read', params: {} });
+      }
+      if (reply.error) return finish(null, null);
+      const result = reply.result;
+      const limits = codex_limits(result?.rateLimits, result?.rateLimitResetCredits ?? result?.rateLimits?.rateLimitResetCredits);
+      return finish(null, limits && { ...limits, ...(account_id && { account_id }) });
     },
   }), { spawn: (exe, args, options) => spawn_process(exe || 'codex', args, { ...options, env }) }).catch(() => null);
 }

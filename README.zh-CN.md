@@ -1,6 +1,6 @@
 <div align="center">
 
-# AI CoDiscuss（共议）
+# CoDiscuss（共议）
 
 **给你的 Claude Code、Codex、Gemini 配一个项目经理。**
 
@@ -16,7 +16,7 @@
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/guide/first-run.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-<a href=".github/assets/promo.mp4"><img src=".github/assets/promo.webp" alt="AI CoDiscuss 介绍动画：多个 AI 在同一房间里被点名、并行工作并给出有据结论" width="900"></a>
+<a href=".github/assets/promo.mp4"><img src=".github/assets/promo.webp" alt="CoDiscuss 介绍动画：多个 AI 在同一房间里被点名、并行工作并给出有据结论" width="900"></a>
 
 <sub>点击动画查看带配乐的完整视频</sub>
 

@@ -876,9 +876,9 @@ export function native_pi_permissions(profile, task, project_root, user_home = h
   const global_skills = existing_skill_directories(['.agents', '.claude', '.codex'].map(path => join(user_home, path, 'skills')));
   const read_only_resources = [...local_skills, ...global_skills, ...(task.attachment_directories || [])];
   const resources = [...task_skills, ...read_only_resources];
-  // Project skills stay readable at every level but are writable at 全放开 (project_skill_directories).
+  // Project and the user's global skills stay readable at every level but are writable at 全放开 (project_skill_directories).
   const protected_local = existing_skill_directories(project_skill_directories([project_root, ...extra_paths], access));
-  const denied = [task.directory, task.member_directory, ...protected_local, ...global_skills, ...(task.protected_workspace_paths || []), ...(task.attachment_directories || []),
+  const denied = [task.directory, task.member_directory, ...protected_local, ...(access === 'full' ? [] : global_skills), ...(task.protected_workspace_paths || []), ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path)].filter(Boolean);
   return { skill_directories, confine: {
     full: access === 'full', service: task.api_context.home, owned, denied, task_skills,

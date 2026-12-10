@@ -772,7 +772,12 @@ def checked_quota_window(item):
 
 
 def checked_quota(value):
-    """Validate normalized account windows and optional balance, label, plan, and reset credits."""
+    """Validate normalized account windows and optional balance, label, plan, reset credits and account identity hash;
+    `{"signed_out": true}` says the software has no one signed in."""
+    identity = value.get("identity") if isinstance(value, dict) else None
+    identity = identity if isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{32}", identity) else None
+    if isinstance(value, dict) and value.get("signed_out") is True:
+        return {"windows": [], "signed_out": True, **({"identity": identity} if identity else {})}
     windows = value.get("windows") if isinstance(value, dict) else None
     if not isinstance(windows, list) or len(windows) > MAX_QUOTA_WINDOWS:
         raise ValueError(Text("quota.windows 须为不超过 {value1} 项的数组", value1=MAX_QUOTA_WINDOWS))
@@ -797,19 +802,37 @@ def checked_quota(value):
         result["reset_credits"] = {"available": available}
     if not result["windows"] and "balance" not in result:
         raise ValueError(Text("quota 须带 windows 或 balance"))
+    if identity:
+        result["identity"] = identity
     return result
 
 
+def forget_account(connection, account):
+    """Another account is now signed in where this one was: its manual plan and quota history belong to the old one."""
+    plans = quota_plans(connection)
+    if plans.pop(account, None) is not None:
+        connection.execute("UPDATE site_preferences SET value=? WHERE key='quota_plans'", (json.dumps(plans),))
+    connection.execute("DELETE FROM account_quota_history WHERE account=?", (account,))
+
+
 def save_account_quota(connection, account, quota, now, *, partial=False):
-    """Keep the latest quota one account showed; every room on this site reads the same row."""
+    """Keep the latest quota one account showed; every room on this site reads the same row. A reading naming another
+    signed-in account than the kept one replaces it whole and drops the old account's manual plan and history; one
+    without an identity keeps the known one. A signed-out report keeps only the identity, so nothing old is shown."""
     quota = checked_quota(quota)
     reported_windows = quota["windows"]
     for window in reported_windows:
         if window.get("group"):
             window["read_at"] = now
     previous = connection.execute("SELECT quota,updated_at FROM account_quotas WHERE account=?", (account,)).fetchone()
-    if previous:
-        saved = json.loads(previous["quota"])
+    saved = json.loads(previous["quota"]) if previous else {}
+    known = saved.get("identity")
+    if quota.get("identity") and known and quota["identity"] != known:
+        forget_account(connection, account)
+        previous = None
+    elif known:
+        quota.setdefault("identity", known)
+    if previous and not quota.get("signed_out") and not saved.get("signed_out"):
         reported = {(window["group"], window["kind"]) for window in reported_windows}
         quota["windows"] = reported_windows + [
             {**window, "read_at": window.get("read_at", previous["updated_at"])} for window in saved["windows"]
@@ -902,9 +925,11 @@ def batch_member_usage(connection, ids):
 
 
 def account_quotas(connection, accounts=None):
-    """`{account: {windows, balance?, updated_at}}` for the given accounts, or every account this site keeps."""
+    """`{account: {windows, balance?, signed_out?, updated_at}}` for the given accounts, or every account this site
+    keeps; the account identity hash stays on the site."""
     rows = connection.execute("SELECT account,quota,updated_at FROM account_quotas").fetchall()
-    return {row["account"]: {**json.loads(row["quota"]), "updated_at": row["updated_at"]}
+    return {row["account"]: {**{key: value for key, value in json.loads(row["quota"]).items() if key != "identity"},
+                             "updated_at": row["updated_at"]}
             for row in rows if accounts is None or row["account"] in accounts}
 
 

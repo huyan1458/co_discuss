@@ -255,6 +255,9 @@ export function quota_lines(view, now) {
     const quota = account_quota(view, account, now);
     const name = account_label(view, account);
     if (!quota) return [];
+    // The software says no one is signed in: no old reading is shown, only that it needs signing in again.
+    if (quota.signed_out) return [{ key: `${account}|`, account, name, group: '', five: null, seven: null, child_windows: [], balance: null,
+      signed_out: true, auto_plan: '', plan: '', plan_options: [], updated_at: quota.updated_at, stale: false, level: '' }];
     if (quota.balance) return [{ key: `${account}|`, account, name, group: '', five: null, seven: null, child_windows: [], balance: quota.balance,
       auto_plan: '', plan: '', plan_options: [], updated_at: quota.updated_at, stale: quota.stale, level: '' }];
     const auto_plan = quota.plan || '';

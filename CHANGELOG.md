@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.45 (2026-12-10 02:03)
+
+- New: when a software is signed out, the quota table shows “Signed out” instead of old readings.
+- Fixed: after switching accounts in a software, the quota table no longer keeps the old account's plan and history.
+
 ## 0.6.44 (2026-12-10 01:19)
 
 - Changed: a member's “/” menu now lists all of its local skills, with no need to search by name first.

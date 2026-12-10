@@ -1,12 +1,12 @@
 <div align="center">
 
-# AI CoDiscuss
+# CoDiscuss
 
 **A project manager for your Claude Code, Codex and Gemini.**
 
 Still pasting Claude's draft into Codex, then copying the review back?<br>
 Give the AI host a brief in a shared room. It can assign a drafter, send the work for review and bring the revision back to you.<br>
-AI CoDiscuss runs on your computer and is free and open source. Your AI tools use your existing subscriptions or API keys, with usage billed by the provider.
+CoDiscuss runs on your computer and is free and open source. Your AI tools use your existing subscriptions or API keys, with usage billed by the provider.
 
 [Quick Start](#quick-start) · [What It Does](#what-it-does) · [User Guide](docs/en/guide/README.md) · [How It Works](#how-it-works) · [简体中文](README.zh-CN.md)
 
@@ -16,11 +16,11 @@ AI CoDiscuss runs on your computer and is free and open source. Your AI tools us
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](docs/en/guide/first-run.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-<a href=".github/assets/promo.mp4"><img src=".github/assets/promo.webp" alt="AI CoDiscuss intro: several AI agents are mentioned in one room, work in parallel and reach a sourced conclusion" width="900"></a>
+<a href=".github/assets/promo.mp4"><img src=".github/assets/promo.webp" alt="CoDiscuss intro: several AI agents are mentioned in one room, work in parallel and reach a sourced conclusion" width="900"></a>
 
 <sub>Click the animation for the full video with sound</sub>
 
-**AI CoDiscuss is developed in its own rooms**
+**CoDiscuss is developed in its own rooms**
 
 <table align="center">
   <thead><tr><th>Rooms</th><th>AI work logged</th><th>Tasks started</th></tr></thead>
@@ -66,7 +66,7 @@ codiscuss setup
 <summary>Install options, admin panel, everyday commands and upgrading</summary>
 
 - **Optional skills and workflows**: tick them under **Install settings** during `setup`, or pass `--optional-skills` / `--workflows`, to install optional bundled skills such as `forum-browsing` and the bundled workflows.
-- **Admin panel**: on Windows, a 共议 (AI CoDiscuss) icon appears in the taskbar once the service starts. It opens the admin panel (start, stop and update the service, sign in to AI tools, bind the self-hosted relay and pick its region; running setup with `--hosting` also turns on hosted accounts). See [Admin panel and hosted accounts](docs/en/guide/admin.md). The desktop panel and tray icon are Windows features.
+- **Admin panel**: on Windows, a 共议 (CoDiscuss) icon appears in the taskbar once the service starts. It opens the admin panel (start, stop and update the service, sign in to AI tools, bind the self-hosted relay and pick its region; running setup with `--hosting` also turns on hosted accounts). See [Admin panel and hosted accounts](docs/en/guide/admin.md). The desktop panel and tray icon are Windows features.
 - **Everyday commands**:
 
   ```sh

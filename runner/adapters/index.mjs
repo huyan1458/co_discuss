@@ -44,7 +44,10 @@
  *     seconds (0 unknown), `group` the software's own name for the models sharing it ('' when one group), `models` the
  *     model ID prefixes in that group (empty when it applies to every model);
  *     `balance` `{amount, currency}` (strings) for a prepaid model API, `plan` (string) and `reset_credits`
- *     `{available}` (integer) when the software reports them;
+ *     `{available}` (integer) when the software reports them; `account_id` (string) the signed-in account as the
+ *     software names it, which is hashed here into `identity` before anything leaves the runner, so the site drops a
+ *     previous account's reading and manual plan; `{signed_out: true}` (no windows) when the software says no one is
+ *     signed in, so the site stops showing the old reading;
  *   - optional `skills(profile, options)` lists installed skills `{id, label, description, prompt}` without a model turn;
  *   - optional `chat(config, binding, task, spawn_process, user_home)` for a private chat turn whose software a usual
  *     delivery cannot follow (an App, an open window, the model API): same result as `deliver`, and it reports through
@@ -563,9 +566,20 @@ function checked_quota(quota) {
   const available = quota.reset_credits?.available;
   const reset_credits = Number.isInteger(available) && available >= 0 && available <= 10_000 ? { available } : null;
   const label = typeof quota.label === 'string' ? [...quota.label.trim()].slice(0, 40).join('') : '';
+  const identity = quota_identity(quota);
+  if (quota.signed_out === true) return { windows: [], signed_out: true, ...(identity && { identity }) };
   return windows.length || balance
-    ? { windows, ...(balance && { balance }), ...(plan && { plan }), ...(reset_credits && { reset_credits }), ...(label && { label }) }
+    ? { windows, ...(balance && { balance }), ...(plan && { plan }), ...(reset_credits && { reset_credits }), ...(label && { label }),
+      ...(identity && { identity }) }
     : null;
+}
+
+/** The account a reading belongs to, as a one-way hash: the raw id the adapter read never leaves this computer. */
+function quota_identity(quota) {
+  if (typeof quota.account_id === 'string' && quota.account_id) {
+    return createHash('sha256').update(`codiscuss quota account ${quota.account_id}`).digest('hex').slice(0, 32);
+  }
+  return typeof quota.identity === 'string' && /^[0-9a-f]{32}$/.test(quota.identity) ? quota.identity : '';
 }
 
 /** Public model metadata only; failures leave the original-software default available to the UI. */

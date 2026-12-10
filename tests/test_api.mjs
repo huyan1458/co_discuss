@@ -1301,12 +1301,14 @@ test('Pi access tiers protect read-only roots and service files while allowing o
     assert.equal(file('write', 'new.txt'), access === 'read', access);
     assert.equal(file('write', join(outside, 'new.txt')), access !== 'full', access);
     for (const path of [join(service, 'api-keys', 'new.json'), task.access_path, join(readonly, 'new.txt'),
-      join(link, 'new.txt'), join(global_skill, 'note.txt'), join(project_skill, 'note.txt'), join(workflow, 'new.txt'), join(attachments, 'note.txt')]) {
+      join(link, 'new.txt'), join(project_skill, 'note.txt'), join(workflow, 'new.txt'), join(attachments, 'note.txt')]) {
       assert.equal(file('write', path), true, access + ' ' + path);
       assert.equal(file('edit', path), true, access + ' ' + path);
     }
     // A project skill folder the room did not load as its own skills is writable at 全放开 only.
     assert.equal(file('edit', join(project_claude_skill, 'note.txt')), access !== 'full', access);
+    // So is the user's own global skill folder (user 2026-12-10).
+    assert.equal(file('edit', join(global_skill, 'note.txt')), access !== 'full', access);
     for (const root of [global_skill, project_skill, extra_skill, member, attachments]) {
       assert.equal(file('read', join(root, 'note.txt')), false, access);
     }

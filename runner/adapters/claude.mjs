@@ -246,8 +246,10 @@ export function claude_permissions(config, task, user_home = homedir()) {
   const mcp = mcp_files.length ? ['--mcp-config', ...mcp_files] : [];
   const settings = task.protected_workspace_paths ? ['--setting-sources', 'user'] : [];
   // Only the member's own runtime folder: the runtime directory holds every member's credential (凭据文件隔离).
-  const protected_dirs = [...(task.skill_directories || []), ...claude_skill_directories(user_home), ...(task.attachment_directories || [])];
-  const added = new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...protected_dirs, ...extras.map(item => item.path)].filter(Boolean));
+  const global_skills = claude_skill_directories(user_home);
+  // At 全放开 the user's own global skill folders stay readable but are no longer edit-protected, like the project ones.
+  const protected_dirs = [...(task.skill_directories || []), ...(project_access === 'full' ? [] : global_skills), ...(task.attachment_directories || [])];
+  const added = new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...protected_dirs, ...global_skills, ...extras.map(item => item.path)].filter(Boolean));
   const mode = unrestricted_commands ? ['--permission-mode', project_access === 'full' ? 'bypassPermissions' : 'auto']
     : ['--settings', COMMAND_HOOK_SETTINGS];
   const subcommands = unrestricted_commands ? TASK_SUBCOMMANDS : [...TASK_SUBCOMMANDS, ...task_extra_commands(task)];
@@ -1588,27 +1590,39 @@ const AUTH_PLAN_CACHE_MS = 5 * 60 * 1000;
 const AUTH_PLAN_RETRY_MS = 60 * 1000;
 
 /** Read only the subscription tier from Claude's CLI, without retaining or reporting its auth output. */
-export function claude_auth_plan(executable, { env = process.env, home = homedir(), run = spawnSync } = {}) {
-  if (!executable) return '';
+export function claude_auth_plan(executable, options = {}) {
+  return claude_auth_info(executable, options).plan;
+}
+
+/**
+ * From Claude's CLI, only: the subscription tier, the signed-in account as `email|orgId` (hashed by the adapter
+ * contract before it leaves the runner), and whether it says no one is signed in. Nothing else is kept or logged.
+ */
+export function claude_auth_info(executable, { env = process.env, home = homedir(), run = spawnSync } = {}) {
+  const none = { plan: '', account_id: '', signed_out: false };
+  if (!executable) return none;
   const config_dir = env.CLAUDE_CONFIG_DIR || join(home, '.claude');
   const key = JSON.stringify([executable, config_dir]);
   const cached = auth_plan_cache.get(key);
-  if (cached?.expires > Date.now()) return cached.plan;
-  let plan = '';
+  if (cached?.expires > Date.now()) return cached.info;
+  const info = { ...none };
   try {
     const result = run(executable, ['auth', 'status', '--json'], {
       env, encoding: 'utf8', timeout: AUTH_STATUS_TIMEOUT_MS, maxBuffer: 16 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
-    if (!result.error && result.status === 0) {
-      const { loggedIn, authMethod, planTier, subscriptionType } = JSON.parse(result.stdout);
+    if (!result.error && typeof result.stdout === 'string' && result.stdout.trim()) {
+      const { loggedIn, authMethod, planTier, subscriptionType, email, orgId } = JSON.parse(result.stdout);
+      info.signed_out = loggedIn === false;
       const tier = planTier || subscriptionType;
-      if (loggedIn === true && authMethod === 'claude.ai' && typeof tier === 'string'
-          && /^(?:free|pro|max(?:[ _-]?(?:5|20)x)?|ultra|team|enterprise)$/i.test(tier)) plan = tier;
+      if (result.status === 0 && loggedIn === true && authMethod === 'claude.ai') {
+        if (typeof tier === 'string' && /^(?:free|pro|max(?:[ _-]?(?:5|20)x)?|ultra|team|enterprise)$/i.test(tier)) info.plan = tier;
+        if (typeof email === 'string' && email && typeof orgId === 'string' && orgId) info.account_id = `claude:${email}|${orgId}`;
+      }
     }
   } catch { /* Unsupported or unavailable. Never log auth output or errors. */ }
-  auth_plan_cache.set(key, { plan, expires: Date.now() + (plan ? AUTH_PLAN_CACHE_MS : AUTH_PLAN_RETRY_MS) });
-  return plan;
+  auth_plan_cache.set(key, { info, expires: Date.now() + (info.plan ? AUTH_PLAN_CACHE_MS : AUTH_PLAN_RETRY_MS) });
+  return info;
 }
 
 /**
@@ -1643,8 +1657,8 @@ function claude_usage(id, { env, home, log_path, profile, run_auth_status } = {}
   let final_outputs;
   try { final_outputs = claude_final_outputs(session_path(id, env, home)); } catch { final_outputs = new Map(); }
   const turn = entries.length ? claude_turn(entries, final_outputs) : null;
-  const plan = windows.length ? claude_auth_plan(profile?.executable, { env, home, run: run_auth_status }) : '';
-  return context || windows.length || turn ? { context, account: { windows, ...(plan && { plan }) }, turn } : null;
+  const { plan, account_id } = windows.length ? claude_auth_info(profile?.executable, { env, home, run: run_auth_status }) : {};
+  return context || windows.length || turn ? { context, account: { windows, ...(plan && { plan }), ...(account_id && { account_id }) }, turn } : null;
 }
 
 /** Claude Code's behaviour; its static facts are in profiles.mjs. */
@@ -1701,17 +1715,21 @@ export function parse_claude_quota(result, now = Date.now()) {
 }
 
 /** Ask the member's own CLI without inspecting its sign-in files. */
-async function quota(profile, { env = process.env, run = execFile } = {}) {
+async function quota(profile, { env = process.env, home = homedir(), run = execFile, run_auth_status } = {}) {
   if (!profile.executable) return null;
   const command_env = standalone_claude_env(env);
   delete command_env.DISCUSS_ACCESS_FILE;
+  const { account_id, signed_out } = claude_auth_info(profile.executable, { env: command_env, home, ...(run_auth_status && { run: run_auth_status }) });
+  if (signed_out) return { signed_out: true };
   return new Promise(resolve_quota => {
     run(profile.executable, ['-p', '/usage', '--output-format', 'json'],
       { env: command_env, windowsHide: true, encoding: 'utf8', timeout: USAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
       (error, stdout) => {
         if (error) return resolve_quota(null);
-        try { resolve_quota(parse_claude_quota(JSON.parse(stdout))); }
-        catch { resolve_quota(null); }
+        try {
+          const reading = parse_claude_quota(JSON.parse(stdout));
+          resolve_quota(reading && { ...reading, ...(account_id && { account_id }) });
+        } catch { resolve_quota(null); }
       });
   });
 }
