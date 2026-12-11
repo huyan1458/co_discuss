@@ -108,7 +108,7 @@ import { execute_tool, participant_tools, system_prompt } from '../runner/adapte
 import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
-import { expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { chat_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
 import { codebuddy_permission_gate, codebuddy_rule_path, codebuddy_tool_allowed } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
@@ -8958,18 +8958,45 @@ test('a stopped private download releases its lease and is never delivered even 
   assert.deepEqual(f.calls.filter(call => call.startsWith('chat:')), ['chat:start']);
 });
 
-test('another machine’s site gets no private chat approval channel', async t => {
+test('another machine’s site cannot release a private chat tool without a paired device’s signed allow', async t => {
   const f = await fixture(t);
   f.member.pending = [];
   f.member.chats = [{ id: 5, text: 'run a command', status: 'pending' }];
   f.config.participants.Codex = { adapter: 'claude', executable: process.execPath };
-  let offered;
+  f.config.token = 'private-token'.padEnd(32, 'x');
+  f.config.members.Codex.token = 'member-token'.padEnd(32, 'x');
+  const home = join(f.config.directory, 'home'), path = join(home, 'room.json');
+  mkdirSync(home);
+  writeFileSync(path, JSON.stringify({ ...f.config, data_directory: f.config.directory }));
+  register_room(home, path);
+  const approvals = [];
+  let notify_approval;
   const runner = new FreeRoomRunner(f.config, f.store, async (_, __, task) => {
-    offered = 'on_approval' in task;
-    return { status: 'accepted', session_id: 'private-session' };
+    notify_approval = task.on_approval;
+    return { status: 'accepted', session_id: 'private-session', approve(id, decision) {
+      approvals.push([id, decision]);
+      return true;
+    } };
   });
   await runner.tick();
-  assert.equal(offered, false);
+  const expires_at = Date.now() + 120000;
+  for (const request_id of ['run', 'other']) {
+    await notify_approval({ kind: 'approval_requested', request_id, tool: 'Bash', command: 'npm test', expires_at });
+  }
+  const signed = { site: f.config.site, room_id: 'room', chat_id: 5, request_id: 'run', tool: 'Bash', command: 'npm test',
+    expires_at, decision: 'allow' };
+  f.member.chat_approval_decisions = [{ chat_id: 5, request_id: 'run', decision: 'allow', expires_at }];
+  await runner.tick();
+  assert.deepEqual(approvals, [], 'the website’s word alone releases nothing');
+  await assert.rejects(chat_approval(home, signed, undefined));
+  await chat_approval(home, { ...signed, command: 'something else' }, 'paired-device');
+  await runner.tick();
+  assert.deepEqual(approvals, [], 'an allow for another command fits no request');
+  await chat_approval(home, signed, 'paired-device');
+  f.member.chat_approval_decisions.push({ chat_id: 5, request_id: 'other', decision: 'deny', expires_at });
+  await runner.tick();
+  await runner.tick();
+  assert.deepEqual(approvals, [['run', 'allow'], ['other', 'deny']]);
 });
 
 test('private chat approval goes once to the original adapter and ignores unrelated or expired decisions', async t => {

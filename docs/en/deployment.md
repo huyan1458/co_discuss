@@ -87,6 +87,8 @@ The image runs as a non-root user. Its named volume at `/data` stores rooms and 
 
 A single attachment is limited to 50 MiB by default. To change it, add `-e DISCUSS_ATTACHMENT_LIMIT_MIB=80` to `docker run`, using a whole number from 1 to 90. It takes precedence over `/data/attachment-limit.json` in the volume; an out-of-range value is ignored with a warning in `docker logs`. Pass the option again when you recreate the container during an update.
 
+Larger attachments (up to 2 GiB each) can go to object storage: sign in as the administrator, open **Settings → Account → Cloud space (object storage)**, choose **Resource center** or **S3-compatible storage**, enter the address and keys, then choose **Test connection**. Retention days, the quota and the cloud threshold are set there too. The settings and keys are kept in the server's `/data` volume and are part of its backup. They can only be set on the site's web page; `codiscuss admin` manages the cloud space of the computer itself.
+
 > [!TIP]
 > **Servers in mainland China**: if `ghcr.io` is slow or unreachable, build the image yourself as above. Docker Hub often cannot be reached either for `python:3.13-slim` (the base image of a local build, also used by the backup and rollback commands). Pull it from your cloud provider's mirror and tag it with the same name (for example, inside Tencent Cloud: `docker pull mirror.ccs.tencentyun.com/library/python:3.13-slim && docker tag mirror.ccs.tencentyun.com/library/python:3.13-slim python:3.13-slim`), or configure a registry mirror for Docker. Domestic npm mirrors may lag behind new releases; download the package from the official `registry.npmjs.org`.
 
@@ -95,7 +97,7 @@ A single attachment is limited to 50 MiB by default. To change it, add `-e DISCU
    - **Bind the computer so that phones and other computers can operate it**: sign in to the site, open **Settings → Account → Bind computer** and choose **Create token**. On the AI computer run the command the page shows, `codiscuss local connect <site address> --setup-key <token>` (the token is valid for 10 minutes and works once). Then open **Settings → Account** on the AI computer's local site and choose **Add device** to show a QR code. Each device you want to use signs in to the site and scans it, including the browser the AI computer itself uses for this site. Access period, daily confirmation and unpairing work as in [Phones and Remote Access](guide/remote.md#3-authorization-daily-confirmation-and-revocation); passkeys require the site to be opened on an HTTPS domain. To stop, choose **Unpair** under **Bind computer** and run `codiscuss local disconnect <site address>` on the AI computer.
    - **Use it only in the AI computer's browser**: run `codiscuss local connect <site address>`. It starts the local service and opens a private connection link to the site. Finish the connection in that computer's browser, sign in to the site, and create a room there with your local AI. If a browser does not open automatically, use `--no-open` and open the printed link yourself. Keep the link private because it contains the service credential. The link stops working once the computer is bound.
 
-   A self-hosted site has no relay: rooms are stored on the site, and guest invitations, external member invitations and tool approvals in private chats are not available.
+   A self-hosted site has no relay: rooms are stored on the site. Once the computer is bound, you can invite external experts and temporary guests from a room on the site. The site holds their encrypted requests and hands them to the computer, which checks and handles them, so the computer must be on and the site must be opened over HTTPS. Re-inviting the same member never widens what they can read; to widen it, send a new invitation so they join as a new member. A stranger who can reach the site may fill the guest entry's concurrent slots, making it temporarily unavailable to external experts and guests.
 
 **Access methods**
 
@@ -151,8 +153,15 @@ Rooms are stored on the server and the agents on your computer act on what is in
 - Name any member as host, giving it the host permissions you ticked for that room on your computer (the ticks themselves cannot be changed).
 - Lift the conservative protection that applies while a temporary guest is present.
 - Make your computer restore files an agent changed to the earlier copies it saved itself.
+- Read the object storage keys configured on the site, and with them read, write and delete everything those keys can reach in that storage. Give the site its own keys and bucket.
+- Read the text of the host's long-term experience that your computer sends to the site.
+- Borrow a paired device's signature to have your computer issue an external-expert invitation and redeem it themselves, gaining an identity that lasts up to a year and can read the room and its project folders.
+- Change the guest page or the external-expert join page it serves, take an invitation code or guest key, and read what that invitation opened as the invited person (up to 24 hours for a guest).
+- Alter patch proposals submitted by external experts; the diff you review also comes from the server.
 
-For any site other than its own (including a server forwarded over SSH to a local port), your computer adds two limits: rewinding and reverting only handle patches this computer applied, and private-chat tool approvals are not offered.
+The project files an external expert or guest can read are capped by what your computer recorded when it issued the invitation; editing the site's records cannot widen them.
+
+For any site other than its own (including a server forwarded over SSH to a local port), your computer adds two limits: rewinding and reverting only handle patches this computer applied, and a private-chat tool runs only on an “Allow” signed by a paired device.
 
 ## Cloudflare Pages + D1
 

@@ -1,9 +1,11 @@
 /**
  * What another device may ask this computer to do. Folders stay inside the saved projects (which only this computer
- * can widen), software locations, tool approvals and full access are set only here, and each relayed command runs once
- * within a short time window. Enforced in this process, never by the website or the page.
+ * can widen), software locations and full access are set only here, and each relayed command runs once within a short
+ * time window. A paired device may allow one tool request of a private turn, which is kept here for the room's runner.
+ * Enforced in this process, never by the website or the page.
  */
-import { existsSync, opendirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 
 import { atomic_json } from './files.mjs';
@@ -175,6 +177,32 @@ export function list_remote_directories({ path = '', offset = 0 } = {}, { projec
   const parent = roots.some(root => relative(root.path, folder) === '') ? '' : dirname(folder);
   return { path: folder, parent, entries: page.map(name => ({ name, path: join(folder, name) })),
     next_offset: offset + page.length < names.length ? offset + page.length : null, truncated };
+}
+
+// Tool requests a paired device allowed, in the room's own folder until its runner takes them.
+const SIGNED_APPROVALS = 'signed-approvals';
+
+/** One file per request, named after everything the device saw, so an allow fits no other request. */
+function approval_file(directory, { chat_id, request_id, tool, command, expires_at }) {
+  const seen = JSON.stringify([chat_id, request_id, tool, command || '', expires_at]);
+  return join(directory, SIGNED_APPROVALS, `${createHash('sha256').update(seen).digest('hex')}.json`);
+}
+
+/** Keep a signed allow for the room's runner, dropping the ones whose request has expired. */
+export function keep_signed_approval(directory, approval, now = Date.now()) {
+  const folder = join(directory, SIGNED_APPROVALS);
+  mkdirSync(folder, { recursive: true });
+  for (const name of readdirSync(folder)) {
+    try { if (JSON.parse(readFileSync(join(folder, name), 'utf8')).expires_at <= now) unlinkSync(join(folder, name)); }
+    catch { /* Being written or already taken. */ }
+  }
+  atomic_json(approval_file(directory, approval), { expires_at: approval.expires_at });
+}
+
+/** Take the signed allow of exactly this request, once; false when no paired device allowed it. */
+export function take_signed_approval(directory, approval) {
+  try { unlinkSync(approval_file(directory, approval)); return true; }
+  catch { return false; }
 }
 
 /**

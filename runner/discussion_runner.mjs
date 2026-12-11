@@ -212,10 +212,10 @@ export function check_extra_directories(cwd, directories, { exists = true } = {}
 }
 
 /** Send exactly one bounded website request; never follow redirects with a capability. */
-export async function api(config, tail, body, token = config.token) {
+export async function api(config, tail, body, token = config.token, headers = {}) {
   const response = await site_fetch(`${config.site}/api/rooms/${config.room}${tail}`, {
     method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-    headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': token },
+    headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': token, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();

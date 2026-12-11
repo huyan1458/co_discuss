@@ -79,9 +79,11 @@ function valid_envelope(envelope) {
 /**
  * Answer one request the entry handed over: `{ kind, path, credential, id, envelope }`. Returns `{ status, body }`,
  * the body for 200 being the relay's answer `{ id, status: 'done', response }` with the reply sealed for the sender.
+ * `host` (`{ site, link }`) answers instead for a self-hosted website that held the request (backend/external_relay.py).
  */
-export async function answer_direct(home, request, { now = Date.now(), fetcher, admit } = {}) {
-  const link = direct_link(home);
+export async function answer_direct(home, request, { now = Date.now(), fetcher, admit, host, on_change } = {}) {
+  const link = host ? { ...host.link, site: host.site } : direct_link(home);
+  const ctx = { machine_id: link?.id, link, fetcher, host, on_change };
   if (!link) return { status: 404, body: { error: '这个账号没有开启邀请外部专家' } };
   const { kind, path, credential, id, envelope } = request || {};
   if (!KINDS.has(kind) || typeof id !== 'string' || !ID_PATTERN.test(id) || !valid_envelope(envelope)) return { status: 400, body: { error: '请求格式无效' } };
@@ -111,7 +113,7 @@ export async function answer_direct(home, request, { now = Date.now(), fetcher, 
   const guest_action = inner?.action === (kind === 'pair' ? 'guest-redeem' : 'guest-api');
   if (guest !== guest_action || (guest && inner.machine !== link.id)) return { status: 403, body: {} };
   if (!guest) {
-    const { response } = await answer_external(home, { machine_id: link.id, link, fetcher }, id, sealed);
+    const { response } = await answer_external(home, ctx, id, sealed);
     return { status: 200, body: { id, status: 'done', response: await seal_compressed(key, response, `${id}:response`) } };
   }
   if (ended) {
@@ -122,10 +124,10 @@ export async function answer_direct(home, request, { now = Date.now(), fetcher, 
   const room = kind === 'pair' ? inner.payload?.room : inner.room;
   const token = kind === 'pair' ? inner.payload?.guest_token : inner.payload?.token;
   const denied = { status: 403, body: { ok: false, code: 'guest_forbidden' } };
-  const result = ended ? denied : (await answer_external(home, { machine_id: link.id, link, fetcher }, id, sealed)).response;
+  const result = ended ? denied : (await answer_external(home, ctx, id, sealed)).response;
   let response = await seal_compressed(key, result, id + ':response');
   if (ended || result.status < 400) {
-    const refusal = await guest_reply_check(home, room, token, fetcher);
+    const refusal = await guest_reply_check(home, room, token, fetcher, host);
     const id_on_list = member || result.body?.data?.key_id;
     const entry = read_registry(home).externals[id_on_list];
     const listed = entry?.kind === 'guest' && entry.room_id === room && entry.site === link.site && entry.key_expires_at > Date.now();

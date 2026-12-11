@@ -18,9 +18,12 @@ import { t } from './i18n.mjs';
 import { service_home } from './discussion_service.mjs';
 import { claim_relayed_command } from './remote_policy.mjs';
 import { audit, DEVICE_ACTIONS, device_command, open_signed_request, signed_device_list } from './device_auth.mjs';
-import { answer_external, external_entries, is_external_request } from './external_gateway.mjs';
+import { answer_external, external_entries, external_listing, is_external_request } from './external_gateway.mjs';
 
 const MACHINE_TOKEN_BYTES = 32;
+// External members' and guests' requests answered at once for self-hosted websites.
+const OUTSIDERS_MAX = 6;
+let outsiders = 0;
 const MACHINE_NAME_MAX = 60;
 const SYNC_TIMEOUT_MS = 10000;
 const LINKS_FILE = 'machine-links.json';
@@ -39,14 +42,17 @@ export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'm
   'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'project-cloud-status', 'storage', 'storage-clean', 'steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory', 'moss-bots', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Rooms on other computers this one was invited to (runner/external_client.mjs): its paired devices manage them as here.
-  'invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-lend', 'invited-leave', 'invited-remove', 'invited-room']);
+  'invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-lend', 'invited-leave', 'invited-remove', 'invited-room',
+  // A device's signed answer to a private turn's tool request, for a room on a website elsewhere.
+  'chat-approval']);
 export const ROOM_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'launch', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
   'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Invites to members on other computers: paired devices issue them as this computer does (PLAN §4.2 item 1).
   'room-invite', 'room-invites', 'room-invite-revoke',
   // An external user's link (.dev/plans/临时外部用户/API.md §2): a paired device invites as this computer does.
-  'guest-invite']);
+  'guest-invite',
+  'chat-approval']);
 
 // On Windows the file holding this computer's private keys and tokens is sealed with DPAPI for the signed-in user, so a
 // copy of the file alone is useless elsewhere; other systems rely on the file's 0600 mode.
@@ -273,7 +279,9 @@ export async function sync_remote_launches(home, { log, throttle = false, health
     let launches, sync_seconds;
     // The device list is signed here, so the website can check devices against it but never add one itself.
     const payload = { projects, clients, public_key: link.public_key, sign_key: link.sign_public_key,
-      devices: await signed_device_list(home, link, Date.now(), external_entries(home, site)) };
+      devices: await signed_device_list(home, link, Date.now(), external_entries(home, site)),
+      // A self-hosted website checks no signature; this tells it whose requests are worth holding.
+      ...(link.queue_only ? { external: external_listing(home, site) } : {}) };
     // The service's 3-second loop sends only what changed, plus a heartbeat at the interval the website asks for
     // (an older website gives none, which keeps 3 seconds); explicit calls after a change always send (#5500).
     const key = [home, site].join('|'), content = JSON.stringify(payload), last = last_syncs.get(key);
@@ -423,8 +431,24 @@ export function run_launch_command({ command, input, browser, device, member_cre
   });
 }
 
+/**
+ * Answer an external member's or guest's request that a self-hosted website held for this computer, with the direct
+ * receiver's checks (runner/direct_entry.mjs): nothing arriving this way can run a local operation.
+ */
+async function answer_outsider(home, site, link, request, { log, health }) {
+  const { answer_direct } = await import('./direct_entry.mjs');
+  let admitted = false, answer;
+  const admit = () => outsiders < OUTSIDERS_MAX && (admitted = true, outsiders++, true);
+  try { answer = await answer_direct(home, request, { host: { site, link }, admit, on_change: () => sync_remote_launches(home) }); }
+  catch (error) { log(`${site}: 外部请求 ${request.id} 处理失败：${error.message}`); answer = { status: 400, body: {} }; }
+  finally { if (admitted) outsiders--; }
+  try { await machine_request(site, link, `/commands/${encodeURIComponent(request.id)}`, { external: answer }, { health, home, log }); }
+  catch { /* machine_request recorded the failed delivery. */ }
+}
+
 /** Decrypt one claimed command, run it, and return the encrypted answer to the device waiting on it. */
-async function answer_command(home, site, link, { id, envelope }, { run, log, health }) {
+async function answer_command(home, site, link, { id, envelope, external }, { run, log, health }) {
+  if (external && link.queue_only) return answer_outsider(home, site, link, { ...external, id, envelope }, { log, health });
   let key, sealed;
   try {
     key = await relay_cipher(link.private_key, envelope.key);
@@ -433,7 +457,7 @@ async function answer_command(home, site, link, { id, envelope }, { run, log, he
   let response;
   try {
     // An external member may only redeem an invite this way; external_gateway.mjs answers it and nothing else runs.
-    // A queue-only website takes no external members at all, so their requests fall through and are refused.
+    // A queue-only website hands external requests over marked (above); an unmarked one falls through and is refused.
     if (!link.queue_only && is_external_request(sealed)) ({ response } = await answer_external(home, { machine_id: link.id, link, on_change: () => sync_remote_launches(home) }, id, sealed));
     else {
       const { request, device_id } = await open_relay_request(home, id, sealed, link.id);

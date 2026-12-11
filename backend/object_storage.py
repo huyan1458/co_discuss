@@ -7,6 +7,10 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
+import socket
+import ssl
+import tempfile
+import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -123,11 +127,15 @@ def object_storage_retention_days(database):
     return object_storage_setting(database, "retention_days", DEFAULT_RETENTION_DAYS, (1, MAX_RETENTION_DAYS))
 
 
+def quota_path(database):
+    """Where this instance's quota is kept."""
+    return Path(os.environ.get("DISCUSS_OBJECT_STORAGE_QUOTA_FILE") or Path(database).with_name(QUOTA_NAME))
+
+
 def object_storage_quota_mib(database):
     """Read the administrator's quota for this instance, defaulting to 10 GiB."""
-    path = Path(os.environ.get("DISCUSS_OBJECT_STORAGE_QUOTA_FILE") or Path(database).with_name(QUOTA_NAME))
     try:
-        value = private_record(path)
+        value = private_record(quota_path(database))
     except (OSError, ValueError):
         return DEFAULT_QUOTA_MIB
     return value if type(value) is int and 1 <= value <= MAX_QUOTA_MIB else DEFAULT_QUOTA_MIB
@@ -161,6 +169,166 @@ def configured_storage(database):
         return ResourceCenter(**key)
     except (OSError, ValueError, TypeError, KeyError):
         return None
+
+
+def saved_settings(database):
+    """The settings object on disk, or an empty one when there is none."""
+    try:
+        saved = private_record(storage_home(database) / SETTINGS_NAME)
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def settings_status(database, attachment_limit):
+    """What the settings form shows; keys are never returned."""
+    saved = saved_settings(database)
+    s3 = {name: saved.get(name) for name in ("provider", "region", "bucket")} if saved.get("provider") == "s3" else {}
+    return {**s3, "base_url": saved.get("base_url", ""), "api_key_ref": saved.get("api_key_ref", ""),
+            "retention_days": object_storage_retention_days(database),
+            "object_threshold_mib": object_storage_threshold_mib(database, attachment_limit),
+            "quota_mib": object_storage_quota_mib(database),
+            "configured": configured_storage(database) is not None, "managed": False}
+
+
+def write_private(path, value):
+    """Replace a JSON file readable by this server's user only."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def checked_connection(changes, saved):
+    """Validate a new binding. Returns the fields to save and the new key record, or None to keep the saved key."""
+    invalid = ValueError(Text("对象存储未配置"))
+    base_url = changes.get("base_url")
+    base_url = base_url.strip().rstrip("/") if isinstance(base_url, str) else ""
+    if not storage_url(base_url) or urlsplit(base_url).query:
+        raise ValueError(Text("资源中心地址须为不含凭据、参数或片段的 HTTP(S) 网址"))
+    provider = changes.get("provider")
+    # A saved key stays bound to the kind and address it was saved for.
+    kept = (saved.get("base_url") == base_url and (saved.get("provider") == "s3") == (provider == "s3")
+            and bool(changes.get("api_key_ref")) and changes.get("api_key_ref") == saved.get("api_key_ref"))
+    if provider == "s3":
+        region = changes.get("region") or saved.get("region") or "us-east-1"
+        bucket = changes.get("bucket") or saved.get("bucket")
+        access_key, secret_key = changes.get("access_key"), changes.get("secret_key")
+        if not isinstance(region, str) or not isinstance(bucket, str):
+            raise invalid
+        try:
+            S3Storage(base_url, region, bucket, access_key or "kept", secret_key or "kept")
+        except ValueError:
+            raise invalid from None
+        fields = {"provider": "s3", "base_url": base_url, "region": region, "bucket": bucket}
+        if access_key and secret_key:
+            return fields, {"base_url": base_url, "access_key": access_key, "secret_key": secret_key}
+        if access_key or secret_key or not kept:
+            raise invalid
+        return fields, None
+    if changes.get("api_key"):
+        try:
+            return {"base_url": base_url}, storage_credentials({"base_url": base_url, "api_key": changes["api_key"]})
+        except ValueError:
+            raise invalid from None
+    if not kept:
+        raise ValueError(Text("请先保存此资源中心地址对应的 Key"))
+    return {"base_url": base_url}, None
+
+
+def remove_site_key(database, reference):
+    """Delete a key this website saved; keys other services keep in the same directory stay."""
+    if not isinstance(reference, str) or not KEY_REFERENCE.fullmatch(reference):
+        return
+    path = storage_home(database) / "api-keys" / f"{reference}.json"
+    try:
+        if private_record(path).get("saved_by") == "website":
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def save_settings(database, changes, attachment_limit):
+    """Save policy numbers and, when an address is given, the binding and its key."""
+    limits = (("retention_days", MAX_RETENTION_DAYS, "保留天数须为 1 到 {max} 的整数"),
+              ("object_threshold_mib", attachment_limit, "云空间门槛须为 1 到 {max} MiB 的整数"),
+              ("quota_mib", MAX_QUOTA_MIB, "云空间上限须为 1 到 {max} MiB 的整数"))
+    for name, maximum, message in limits:
+        if name in changes and not (type(changes[name]) is int and 1 <= changes[name] <= maximum):
+            raise ValueError(Text(message, max=maximum))
+    saved = saved_settings(database)
+    previous = saved.get("api_key_ref")
+    saved.update({name: changes[name] for name in ("retention_days", "object_threshold_mib") if name in changes})
+    if "base_url" in changes:
+        fields, key = checked_connection(changes, saved)
+        for name in ("mode", "provider", "region", "bucket"):
+            saved.pop(name, None)
+        saved.update(fields)
+        if key:
+            saved["api_key_ref"] = str(uuid.uuid4())
+            write_private(storage_home(database) / "api-keys" / f"{saved['api_key_ref']}.json", {**key, "saved_by": "website"})
+    write_private(storage_home(database) / SETTINGS_NAME, saved)
+    if previous != saved.get("api_key_ref"):
+        remove_site_key(database, previous)
+    if "quota_mib" in changes:
+        write_private(quota_path(database), changes["quota_mib"])
+    return settings_status(database, attachment_limit)
+
+
+def clear_settings(database, attachment_limit):
+    """Unbind the cloud space and delete the key this website saved."""
+    previous = saved_settings(database).get("api_key_ref")
+    (storage_home(database) / SETTINGS_NAME).unlink(missing_ok=True)
+    remove_site_key(database, previous)
+    return settings_status(database, attachment_limit)
+
+
+def certificate_expiry(base_url):
+    """When the verified HTTPS certificate of the storage server expires, as ISO 8601."""
+    parsed = urlsplit(base_url)
+    with socket.create_connection((parsed.hostname, parsed.port or 443), timeout=REQUEST_TIMEOUT) as raw:
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=parsed.hostname) as secure:
+            expires = ssl.cert_time_to_seconds(secure.getpeercert()["notAfter"])
+    return datetime.fromtimestamp(expires, timezone.utc).isoformat()
+
+
+def upload_probe(client, name):
+    """Send one byte through the same signed form a browser would use."""
+    ticket = client.upload(name, 1, "application/octet-stream")
+    boundary = uuid.uuid4().hex
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'
+             for field, value in ticket["fields"].items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="test"\r\n'
+                 f'Content-Type: application/octet-stream\r\n\r\nx\r\n--{boundary}--\r\n')
+    request = Request(ticket["url"], "".join(parts).encode("utf-8"),
+                      {"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=REQUEST_TIMEOUT):
+        pass
+
+
+def test_settings(database):
+    """Probe the saved binding without exposing anything the storage server answers."""
+    client = configured_storage(database)
+    if client is None:
+        raise ValueError(Text("对象存储未配置"))
+    try:
+        if not isinstance(client, S3Storage):
+            client.request("GET", "/files", maxKeys=1)
+            return {"ok": True}
+        name = f"codiscuss/connection-test-{uuid.uuid4()}"
+        try:
+            upload_probe(client, name)
+            if client.file_size(name) != 1:
+                raise StorageUnavailable()
+        finally:
+            client.delete(name)
+        return {"ok": True, "certificate_expires_at": certificate_expiry(client.base_url)}
+    except (StorageUnavailable, OSError, ValueError, KeyError):
+        raise AdminError(Text("对象存储连接测试失败"), 400) from None
 
 
 class ResourceCenter:

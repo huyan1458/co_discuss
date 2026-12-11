@@ -27,7 +27,7 @@ import { read_store } from './external_client.mjs';
 import { bundle_project_markdown, inside_room, outside_directory, project_html_kind, project_media, project_path, project_properties, project_root, project_zip, read_only_enforced, read_project_page, read_project_files, read_project_folders, room_directories, room_directory_entries, search_project_roots } from './project_files.mjs';
 import { cloud_project_source, cloud_landing_target, project_cloud_status, read_cloud_inbound, reserve_cloud_inbound, start_project_cloud } from './project_cloud.mjs';
 import { delete_entry, make_folder, paste_entry, read_text, rename_entry, save_text, upload_part } from './project_manage.mjs';
-import { guard_remote_directories, guard_remote_request, list_remote_directories, remote_allows, remote_roots } from './remote_policy.mjs';
+import { guard_remote_directories, guard_remote_request, keep_signed_approval, list_remote_directories, remote_allows, remote_roots } from './remote_policy.mjs';
 import { applied_here, inspect_room_patch, patch_error, patch_root, record_applied_patch, run_room_patch } from './patch_apply.mjs';
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
@@ -3166,6 +3166,24 @@ function inherited_project_access(config, profile, source) {
   const next = inherited_access({ ...profile, project_access: current }, { ...source, project_access: previous });
   if (next === current || (next === 'write' && !(profile.cwd || config.cwd))) return { changed: false };
   return { changed: true, project_access: next };
+}
+
+/**
+ * A paired device answers a private turn's tool request in a room on a website elsewhere, which cannot release a tool
+ * on its own word. The relay checked the signature: an allow is kept in the room's folder for its runner, then the
+ * website is told, which updates the card and wakes the runner.
+ */
+export async function chat_approval(home, input, device) {
+  const { site, room_id, chat_id, request_id, tool, command, expires_at, decision } = input;
+  if (!device) throw new Error(t('只有已配对的设备可以经这里审批工具'));
+  if (!Number.isSafeInteger(chat_id) || typeof request_id !== 'string' || typeof tool !== 'string' || typeof command !== 'string'
+    || !Number.isSafeInteger(expires_at) || !['allow', 'deny'].includes(decision)) throw new Error(t('审批决定无效'));
+  const path = registered_room_path(home, site, room_id);
+  if (!path) throw new Error(t('这台电脑没有接入这个房间'));
+  const config = load_config(path);
+  if (decision === 'allow') keep_signed_approval(config.directory, { chat_id, request_id, tool, command, expires_at });
+  await api(config, `/chats/${chat_id}/approval`, { action: 'decide', request_id, decision });
+  return { request_id };
 }
 
 /**
@@ -7795,6 +7813,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'room-profiles' && input) result = await room_profiles(home, input);
   else if (positionals[0] === 'wipe-histories') result = wipe_histories(home);
   else if (positionals[0] === 'room-restore' && input) result = await restore_room(home, input);
+  else if (positionals[0] === 'chat-approval' && input) result = await chat_approval(home, input, values.remote && values.device);
   else if (positionals[0] === 'room-patch' && input) {
     if (values['access-file'] !== undefined) throw patch_error('owner_required', 403);
     result = await room_patch(home, input, { remote: Boolean(values.remote) });

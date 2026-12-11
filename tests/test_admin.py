@@ -12,6 +12,7 @@ import unittest
 import uuid
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -305,6 +306,33 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.request("/api/remote-launches", launch, admin=admin)[0], 404)
         self.sql("INSERT INTO remote_launches (id,machine_id,created_at,updated_at) VALUES ('launch-0',?,0,0)", (machine_id,))
         self.assertEqual(self.request(sync, state, machine=machine_token), (200, {"launches": []}))
+
+    def test_administrator_sets_the_cloud_space_of_a_site_others_reach(self):
+        """Only the administrator reads or binds it; keys stay on the server and are removed with the binding."""
+        path = "/api/object-storage"
+        keys = Path(self.directory.name) / "api-keys"
+        binding = {"provider": "s3", "base_url": "https://127.0.0.1:9", "bucket": "rooms",
+                   "access_key": "access-1", "secret_key": "secret-1"}
+        # Never touch the settings of the account this test run happens to belong to.
+        with patch.dict(os.environ):
+            os.environ.pop("DISCUSS_SERVICE_HOME", None)
+            os.environ.pop("DISCUSS_OBJECT_STORAGE_QUOTA_FILE", None)
+            admin = self.register()
+            self.assertEqual(self.request(path)[0], 401)
+            self.assertEqual(self.request(path, binding)[0], 401)
+            status, saved = self.request(path, binding, admin=admin)
+            self.assertEqual(status, 200, saved)
+            self.assertTrue(saved["configured"])
+            self.assertNotIn("secret-1", json.dumps(saved))
+            self.assertTrue(self.request("/api/rooms", admin=admin)[1]["object_storage_enabled"])
+            self.assertEqual(self.request(path, {"quota_mib": 99}, admin=admin)[1]["quota_mib"], 99)
+            moved = {"provider": "s3", "base_url": "https://127.0.0.1:10", "bucket": "rooms", "api_key_ref": saved["api_key_ref"]}
+            self.assertEqual(self.request(path, moved, admin=admin)[0], 400, "a saved key never follows a new address")
+            self.assertEqual(self.request(path, {"action": "test"}, admin=admin)[0], 400)
+            self.assertFalse(self.request(path, {"action": "clear"}, admin=admin)[1]["configured"])
+            self.assertEqual(list(keys.iterdir()), [])
+            self.server.local_site = True
+            self.assertEqual(self.request(path)[0], 404, "the local website uses the computer's own settings")
 
     def test_machine_commands_carry_only_ciphertext_to_the_paired_computer(self):
         machine_id, machine_token = uuid.uuid4().hex, uuid.uuid4().hex * 2

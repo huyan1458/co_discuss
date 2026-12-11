@@ -128,6 +128,23 @@ class FreeRoomTests(unittest.TestCase):
 class SingleMemberTests(FreeRoomTests):
     """Single-member rooms; subclasses of FreeRoomTests reuse its fixture without re-running these."""
 
+    def test_host_cites_rules_sent_by_the_computer_running_the_room(self):
+        """A website without the computer's files validates a citation against what the owner credential sent."""
+        host_id = self.request(self.path)[1]["free"]["members"][0]["id"]
+        self.assertEqual(self.request(f"{self.path}/members/{host_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.review_member_id()
+        self.say("分派一下")
+        execution = self.reserve()[1]
+        dispatch = {"to": ["Codex-review"], "experience_id": "rule-a"}
+        self.assertEqual(self.answer(execution["id"], **dispatch)[0], 400)
+        rules = {"experience": [{"id": "rule-a", "text": "先核对再派活", "expires_at": None}]}
+        self.assertEqual(self.request(f"{self.path}/host-experience", rules, self.member)[0], 403)
+        self.assertEqual(self.request(f"{self.path}/host-experience", rules, self.owner)[0], 200)
+        status, result = self.answer(execution["id"], **dispatch)
+        self.assertEqual(status, 201, result)
+        events = self.request(f"{self.path}/events?after=0", token=self.owner)[1]
+        self.assertNotIn("先核对再派活", json.dumps(events, ensure_ascii=False))
+
     def test_room_revision_tracks_runner_state_not_progress_renewals(self):
         """Capabilities, queued work and execution lifecycle invalidate; heartbeat notes do not."""
         def revision():

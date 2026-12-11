@@ -1428,6 +1428,11 @@ async function release_admin_machine(machine_id) {
   await load_launch_settings();
 }
 
+/** Read (no fields) or change the cloud space of a self-hosted site, which holds its own settings and keys. */
+async function admin_object_storage(payload) {
+  return request_json("/api/object-storage", payload && Object.keys(payload).length ? payload : undefined);
+}
+
 /** End one other login by id, or every login but this one with { others: true }. */
 async function revoke_admin_sessions(target) {
   await request_json("/api/admin/revoke", target);
@@ -9996,7 +10001,8 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     const create_open = editing_create_launch();
     Object.assign(state.launch, { available: true, profiles: create_open && create_form_edited ? state.launch.profiles : settings.participants, projects: settings.projects || [], projects_restricted: settings.projects_restricted === true, local_open: settings.local_open === true, user_home: settings.user_home || "", api_providers: settings.api_providers || {}, api_keys: settings.api_keys || {}, managed_api_keys: settings.managed_api_keys || [],
       presets: (settings.presets || []).map(item => ({ scope: "global", ...item })), builtin_presets: settings.builtin_presets || [], hidden_builtins: settings.hidden_builtins || [], skilled_presets: settings.skilled_presets || [], skilled_project_presets: settings.skilled_project_presets || [], workflows: (settings.workflows || []).map(item => ({ scope: "global", ...item })), card_platforms: settings.platforms || [], description_templates: settings.description_templates || {},
-      scheduler_providers: settings.scheduler_providers || {}, invite_site: settings.invite_site || null, error: "",
+      // A self-hosted site is itself where invited members meet the computer, so its invite links name it.
+      scheduler_providers: settings.scheduler_providers || {}, invite_site: state.admin.pairing ? { site: location.origin } : settings.invite_site || null, error: "",
       notice: relay_machine ? t('经电脑「{value1}」执行本机操作', { value1: relay_machine.name }) : local_connection ? t('已连接本机服务，讨论保存在当前网站') : "" });
     state.launch.computer_version = self_hosted_computer_version(settings);
     Object.values(state.launch.profiles).forEach(fill_api_key);
@@ -10916,7 +10922,14 @@ function stop_member_chat(room_id, chat_id) {
   return request_json(`/api/rooms/${room_id}/chats/${chat_id}`, { action: "stop" });
 }
 
-function decide_chat_approval(room_id, chat_id, request_id, decision) {
+/**
+ * Answer a private turn's tool request. A website elsewhere cannot release a tool on its own word, so there the paired
+ * device signs the answer for the computer, which records it and tells the website.
+ */
+function decide_chat_approval(room_id, { chat_id, request_id, tool, command, expires_at }, decision) {
+  if (paired_with_site()) return local_launch_request("chat-approval", { room_id, chat_id, request_id, tool, command, expires_at, decision });
+  // A self-hosted site opened at a loopback address (an SSH forward) is still another machine's website.
+  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 账号 配对这台设备')));
   return request_json(`/api/rooms/${room_id}/chats/${chat_id}/approval`, { action: "decide", request_id, decision });
 }
 
@@ -14571,7 +14584,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   admin: { register: register_admin, login: login_admin, logout: logout_admin,
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,
     sessions: admin_sessions, revoke: revoke_admin_sessions, change_password: change_admin_password,
-    machines: admin_machines, create_machine_setup, release_machine: release_admin_machine },
+    machines: admin_machines, create_machine_setup, release_machine: release_admin_machine, object_storage: admin_object_storage },
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,

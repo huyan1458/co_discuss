@@ -279,6 +279,7 @@
   "结果待确认：电脑「{value1}」未在限时内答复，请稍后查看房间，确认是否已生效后再重试": "Result unconfirmed. Computer “{value1}” did not respond in time. Check the room later to see whether the action took effect before retrying.",
   "电脑「{value1}」未在限时内答复，请确认它开机并运行 codiscuss 后重试": "Computer “{value1}” did not respond in time. Make sure it is on and running codiscuss, then retry.",
   "请直接输入电脑上的完整路径": "Enter the full path on the computer directly",
+  "审批须从与电脑配对的设备发出：打开 设置 → 账号 配对这台设备": "Approvals must come from a device paired with the computer. Open Settings → Account to pair this device.",
   "本机操作失败": "Local operation failed",
   "文件读取失败": "Failed to read file",
   "附件上传失败": "Attachment upload failed",

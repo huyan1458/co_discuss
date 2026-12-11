@@ -44,9 +44,10 @@ from .analytics_live import ROUND_WAITS_SQL
 from .texts import BoundaryError, ReadError, Text, error_body, incoming_text, load_texts, save_text, text_payload
 from .admin import (AdminError, admin_status, change_password, list_sessions, login_admin, logout_admin, register_admin,
                     revoke_sessions, session_valid, update_profile)
-from .remote_launch import (COMMAND_WAIT_MAX, claim_machine_commands, finish_machine_command, issue_machine_setup, list_machines,
-                            machine_command_status, machine_public_keys, machine_sync, pair_machine, release_machine,
-                            submit_machine_command)
+from .remote_launch import (COMMAND_WAIT_MAX, MACHINE_ONLINE_SECONDS, claim_machine_commands, finish_machine_command,
+                            issue_machine_setup, list_machines, machine_command_status, machine_public_keys, machine_sync,
+                            pair_machine, release_machine, require_machine, submit_machine_command, token_digest)
+from .external_relay import ANSWER_BYTES_MAX, ExternalMailbox
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
                         room_failure_wakes, room_quiet_checkins, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
@@ -84,6 +85,7 @@ from .room_import import import_room, imported_attachment
 from .object_storage import (DOWNLOAD_SECONDS, OBJECT_MAX_BYTES, ObjectMissing, StorageUnavailable, configured_storage,
                              object_storage_quota_mib, object_storage_retention_days, object_storage_threshold_mib,
                              storage_http_error, storage_url)
+from . import object_storage as storage_admin
 from .free_room import save_relay_receipt
 from .room_links import list_links
 from .free_room import insert_request, require_owner_or_host
@@ -277,6 +279,11 @@ ASSETS = {"/": ("index.html", "text/html"),
           "/i18n.js": ("i18n.js", "text/javascript"),
           "/video-compress.js": (PREVIEW_ROOT / "video-compress.js", "text/javascript"),
           "/markdown.css": ("markdown.css", "text/css"),
+          # The pages an invite link opens when this site itself is where outsiders meet the computer.
+          "/join": ("join.html", "text/html"),
+          "/guest/": ("guest/index.html", "text/html"),
+          "/guest.js": ("guest.js", "text/javascript"),
+          "/guest.css": ("guest.css", "text/css"),
           "/icons/LICENSE.txt": ("icons/LICENSE.txt", "text/plain")}
 # Serve bundled images without maintaining a second list of brand names.
 for icon in (WEB_ROOT / "icons").iterdir():
@@ -5590,28 +5597,51 @@ def has_host_dispatch_targets(actor, payload):
             and bool(payload.get("to") or payload.get("detach")))
 
 
-def dispatch_experience(connection, room_id, identifier):
-    """Resolve an enabled rule from the account which controls this registered room."""
+def save_host_experience(connection, room_id, token, payload):
+    """Replace the enabled rules the computer running this room sent, for a website that cannot read its files."""
+    require_owner(connection, room_id, token)
+    entries = payload.get("experience")
+    if not isinstance(entries, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("id"), str) or not isinstance(item.get("text"), str)
+            or not isinstance(item.get("expires_at"), (str, type(None))) for item in entries):
+        raise ValueError(Text("经验列表格式无效。"))
+    saved = [{"id": item["id"], "text": item["text"], "enabled": True, "expires_at": item.get("expires_at")} for item in entries]
+    begin_write(connection)
+    connection.execute("INSERT INTO room_host_experience (room_id,entries) VALUES (?,?) "
+                       "ON CONFLICT(room_id) DO UPDATE SET entries=excluded.entries",
+                       (room_id, json.dumps(saved, ensure_ascii=False)))
+    return {"count": len(saved)}
+
+
+def account_experience_entries(connection, room_id):
+    """The rules in the service directory of the account which controls this registered room, on its own computer."""
     home = connection.service_home
+    if not home:
+        return []
+    settings = json.loads((home / "launch-settings.json").read_text(encoding="utf-8-sig"))
+    paths = json.loads((home / "rooms.json").read_text(encoding="utf-8-sig"))["configs"]
+    for path in paths:
+        try:
+            config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if config.get("room") == room_id and api_actor(connection, room_id, config.get("token", "")) == "owner":
+            break
+    else:
+        return []
+    if "host_experience" not in settings and settings.get("system_prompts", {}).get("host"):
+        return [{"id": "host", "text": settings["system_prompts"]["host"], "scope": "global", "enabled": True}]
+    return settings.get("host_experience", {}).get("entries", [])
+
+
+def dispatch_experience(connection, room_id, identifier):
+    """Resolve an enabled rule sent for this room, else one from the account which controls this registered room."""
     error = ValueError(Text("经验编号不存在或已停用。"))
-    if not home or not isinstance(identifier, str):
+    if not isinstance(identifier, str):
         raise error
     try:
-        settings = json.loads((home / "launch-settings.json").read_text(encoding="utf-8-sig"))
-        paths = json.loads((home / "rooms.json").read_text(encoding="utf-8-sig"))["configs"]
-        for path in paths:
-            try:
-                config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                continue
-            if config.get("room") == room_id and api_actor(connection, room_id, config.get("token", "")) == "owner":
-                break
-        else:
-            raise error
-        entries = settings.get("host_experience", {}).get("entries", [])
-        if "host_experience" not in settings and settings.get("system_prompts", {}).get("host"):
-            entries = [{"id": "host", "text": settings["system_prompts"]["host"], "scope": "global", "enabled": True}]
-        for item in entries:
+        sent = connection.execute("SELECT entries FROM room_host_experience WHERE room_id=?", (room_id,)).fetchone()
+        for item in json.loads(sent[0]) if sent else account_experience_entries(connection, room_id):
             if item["id"] == identifier and item["enabled"]:
                 expires = item.get("expires_at")
                 if not expires or datetime.fromisoformat(expires.replace("Z", "+00:00")) > datetime.now(timezone.utc):
@@ -7818,6 +7848,7 @@ class DiscussionServer(ThreadingHTTPServer):
             self.project_upload_proof_lock = threading.Lock()
             self.project_upload_generation = 0
             self.project_upload_mutations = 0
+            self.external_mailbox = ExternalMailbox()
         self.cloud_copies = hub.cloud_copies if hub else CloudCopyJobs(self.database)
         self.destruction_wake = hub.destruction_wake if hub else threading.Event()
         self.updates = threading.Condition()
@@ -8165,6 +8196,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise
             if bot_mcp_route:
                 return self.handle_bot_mcp(parts[2], method)
+            if method == "POST" and self.external_entry_request(parts):
+                return self.handle_external_entry(parts)
             self.bridged = self.relay_bridge(parts)
             if parts[:3] == ["api", "local", "media"] and len(parts) == 4 and method == "GET":
                 return self.serve_media_ticket(parts[3])
@@ -8186,6 +8219,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                     self.guard_private_window_access(connection, parts, method)
                     self.guard_group_window_request(connection, parts, method)
                     self.scope_read_only(connection, parts, method)
+                    # A member credential alone must not do on a reachable site what it cannot do on the local one:
+                    # there the computer holding the room is the only way in, and it checks the member's key.
+                    if is_external_path(parts) and self.reachable_site() and not self.room_computer(connection, parts[3]):
+                        raise PermissionError(Text("外部成员与访客只能经房间所在的电脑访问本站"))
                     if guest_path(parts):
                         return self.handle_guest_projection(connection, parts, params, method)
                     if is_external_path(parts):
@@ -9807,6 +9844,28 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             self.login_cookie = ""
         return self.respond(result, 201 if parts[2] == "register" else 200)
 
+    def handle_object_storage_api(self, connection, method):
+        """Let the administrator of a site others reach set its cloud space.
+
+        The local website and hosted accounts set theirs through the computer's own settings instead.
+        """
+        if self.server.local_site or self.server.hub is not self.server:
+            raise LookupError(Text('地址不存在'))
+        if not self.admin_session(connection):
+            raise AdminError(Text('需要登录管理员账号'), 401)
+        # A connection test waits on another server: no write lock may be held meanwhile.
+        connection.commit()
+        database = self.server.database
+        limit = attachment_limit_mib(database)
+        if method == "GET":
+            return self.respond(storage_admin.settings_status(database, limit))
+        payload = self.read_payload()
+        if payload.get("action") == "test":
+            return self.respond(storage_admin.test_settings(database))
+        if payload.get("action") == "clear":
+            return self.respond(storage_admin.clear_settings(database, limit))
+        return self.respond(storage_admin.save_settings(database, payload, limit))
+
     def handle_remote_launch_api(self, connection, parts, method):
         """Bind computers and queue their commands.
 
@@ -9819,16 +9878,29 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             connection.commit()
             return self.respond(result)
         if len(parts) == 4 and parts[1] == "machines" and parts[3] == "sync" and method == "POST":
-            result = machine_sync(connection, parts[2], self.headers.get("X-Machine-Token", ""), self.read_payload(), now)
+            payload = self.read_payload()
+            result = machine_sync(connection, parts[2], self.headers.get("X-Machine-Token", ""), payload, now)
             connection.commit()
+            if self.reachable_site() and "external" in payload:
+                self.server.external_mailbox.publish(parts[2], payload["external"])
             return self.respond(result)
         if len(parts) == 5 and parts[1] == "machines" and parts[3] == "commands" and method == "POST":
             token = self.headers.get("X-Machine-Token", "")
             if parts[4] == "claim":
                 return self.respond(self.wait_machine_commands(connection, parts[2], token, self.read_payload()))
+            if self.reachable_site():
+                require_machine(connection, parts[2], token)
+                payload = self.read_payload(ANSWER_BYTES_MAX)
+                if "external" in payload:
+                    return self.respond(self.server.external_mailbox.finish(parts[2], parts[4], payload["external"]))
             result = finish_machine_command(connection, parts[2], parts[4], token, self.read_payload(), now)
             connection.commit()
             return self.respond(result)
+        guest_key = len(parts) == 4 and parts[1] == "guest" and parts[3] == "key" and method == "GET"
+        # An invite link's holder has no account: the keys are theirs while the computer expects them.
+        if (guest_key and self.reachable_site() and not self.admin_session(connection)
+                and self.server.external_mailbox.open_to_outsiders(parts[2])):
+            return self.respond({**machine_public_keys(connection, parts[2]), "transport": "direct"})
         if not self.admin_session(connection):
             raise AdminError(Text('需要登录管理员账号'), 401)
         if parts[1] == "machines" and parts[3:4] == ["commands"]:
@@ -9842,7 +9914,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts == ["api", "machines"] and method == "GET":
             return self.respond(list_machines(connection, now))
-        if len(parts) == 4 and parts[1] == "guest" and parts[3] == "key" and method == "GET":
+        if guest_key:
             return self.respond(machine_public_keys(connection, parts[2]))
         if parts == ["api", "machines", "setup"] and method == "POST":
             result = issue_machine_setup(connection, now)
@@ -9851,10 +9923,66 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             result = submit_machine_command(connection, parts[2], self.read_payload(), now)
         elif len(parts) == 4 and parts[1] == "machines" and parts[3] == "release" and method == "POST":
             result = release_machine(connection, parts[2])
+            self.server.hub.external_mailbox.forget(parts[2])
         else:
             raise LookupError(Text('地址不存在'))
         connection.commit()
         return self.respond(result)
+
+    def reachable_site(self):
+        """Whether others reach this site directly, so it can be where external members and guests meet a computer."""
+        return self.server.hub is self.server and not self.server.loopback_bound
+
+    def bound_computer(self, connection):
+        """Whether the request carries the credential of a computer bound to this site."""
+        hashed = token_digest(self.headers.get("X-Machine-Token", ""))
+        return bool(hashed) and connection.execute("SELECT 1 FROM local_machines WHERE token_hash=?", (hashed,)).fetchone() is not None
+
+    def room_computer(self, connection, room_id):
+        """Whether the request comes from the computer this room runs on: bound here and holding its control credential."""
+        hashed = token_hash(self.headers.get("X-CoDiscuss-Room-Key", ""))
+        return bool(hashed) and self.bound_computer(connection) and connection.execute(
+            "SELECT 1 FROM room_modes WHERE room_id=? AND control_hash=?", (room_id, hashed)).fetchone() is not None
+
+    def external_entry_request(self, parts):
+        """Whether a POST is an outsider's sealed request rather than one of the page's own.
+
+        Guests have their own path. An external member's computer shares the machine path with device pairing and,
+        being no browser, sends neither an Origin nor a login.
+        """
+        if not (self.reachable_site() and len(parts) == 4 and parts[0] == "api" and parts[1] in ("machines", "guest")
+                and parts[3] in ("pair", "relay")):
+            return False
+        if parts[1] == "guest":
+            return True
+        if self.headers.get("Origin") or self.admin_token():
+            return False
+        if parts[3] == "relay":
+            return bool(self.headers.get("X-CoDiscuss-Device"))
+        return self.server.external_mailbox.published(parts[2])
+
+    def handle_external_entry(self, parts):
+        """Hold an outsider's sealed request for the computer and return its answer (backend/external_relay.py)."""
+        machine_id, kind = parts[2], parts[3]
+        mailbox = self.server.external_mailbox
+        payload = self.read_payload()
+        with closing(connect_db(self.server.database)) as connection:
+            row = connection.execute("SELECT seen_at FROM local_machines WHERE id=?", (machine_id,)).fetchone()
+        if not row or int(time.time()) - row["seen_at"] > MACHINE_ONLINE_SECONDS:
+            return self.respond({"status": "offline"})
+        credential = self.headers.get("X-CoDiscuss-Device", "") if kind == "relay" else ""
+        # No signature is checked here: the lists only keep strangers from occupying the computer.
+        if kind == "relay":
+            fields = credential.split(".")
+            if len(fields) != 4 or fields[0] != machine_id or not mailbox.member_listed(machine_id, fields[1]):
+                return self.respond({"error": Text("外部成员未登记或凭据已失效")}, 401)
+        elif not mailbox.pair_open(machine_id):
+            return self.respond({"error": Text("邀请码不对或已过期，请让对方重新生成邀请"), "code": "invite_invalid"}, 400)
+        answer = mailbox.deliver(machine_id, payload, {"kind": kind, "path": "/" + "/".join(parts), "credential": credential})
+        if answer is None:
+            return self.respond({"status": "timeout"})
+        status, body = answer
+        return self.respond(body, status)
 
     def wait_machine_commands(self, connection, machine_id, token, payload):
         """Long-poll for relayed commands so a waiting device gets its answer without the computer's sync delay."""
@@ -9863,6 +9991,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         while True:
             result = claim_machine_commands(connection, machine_id, token, int(time.time()))
             connection.commit()
+            if self.reachable_site():
+                result["commands"] += self.server.external_mailbox.claim(machine_id)
             if result["commands"] or time.monotonic() >= deadline:
                 return result
             time.sleep(MACHINE_COMMAND_POLL_SECONDS)
@@ -9993,6 +10123,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise ValueError(Text('派活记录的视图或游标无效'))
             listing = list_dispatch_chains if view == "chains" else list_dispatches
             return self.respond(listing(connection, after, params.get("room"), (params.get("from"), params.get("to"))))
+        if parts == ["api", "object-storage"] and method in ("GET", "POST"):
+            return self.handle_object_storage_api(connection, method)
         if parts[1:2] in (["machines"], ["guest"]):
             return self.handle_remote_launch_api(connection, parts, method)
         if parts == ["api", "revisions"] and method == "GET":
@@ -10310,6 +10442,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 connection.commit()
                 return self.respond(result)
             raise LookupError(Text("地址不存在"))
+        if parts[3:] == ["host-experience"] and method == "POST":
+            if self.headers.get(ACTING_MEMBER_HEADER) is not None or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER) is not None:
+                raise PermissionError(Text("需要本房间的控制凭据"))
+            result = save_host_experience(connection, room_id, token, self.read_payload())
+            connection.commit()
+            return self.respond(result)
         if parts[3:] == ["host-strategy"] and method == "POST":
             result = set_host_strategy(connection, room_id, token, self.read_payload())
             connection.commit()
@@ -11533,10 +11671,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         return result
 
     def handle_guest_owner(self, connection, parts, method, token):
-        """Serve owner controls and authenticated loopback runner actions."""
+        """Serve owner controls and the runner's actions, from this computer or from one bound to a reachable site."""
         route = parts[4:]
         local_host = self.headers.get("Host") in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
-        service = (self.has_explicit_room_token and self.server.local_site and self.client_address[0] == "127.0.0.1" and local_host
+        loopback = self.server.local_site and self.client_address[0] == "127.0.0.1" and local_host
+        computer = self.reachable_site() and self.bound_computer(connection)
+        service = (self.has_explicit_room_token and (loopback or computer)
                    and not self.bridged and self.headers.get("Origin") is None
                    and self.headers.get("Sec-Fetch-Site") is None and self.headers.get(ACTING_MEMBER_HEADER) is None)
         payload = self.read_payload() if method == "POST" else None

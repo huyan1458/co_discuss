@@ -29,14 +29,18 @@ const register_blocked = computed(() => state_key.value === "register" && !accou
 // A hosted account's page opened through the account entry signs out there; opened at the instance itself (the computer
 // owner's direct link) there is no entry sign-in to end, so the section is not shown.
 const via_entry = computed(() => Boolean(view.value.entry_account));
-const can_set_storage = computed(() => Boolean((via_entry.value || view.value.launch.projects_restricted) && view.value.launch.available));
+// A self-hosted site keeps its own cloud space; its administrator sets it on the site rather than on a computer.
+const site_storage = computed(() => Boolean(account.value.pairing));
+const can_set_storage = computed(() => site_storage.value ? state_key.value === "profile"
+  : Boolean((via_entry.value || view.value.launch.projects_restricted) && view.value.launch.available));
 const storage = ref(null), storage_url = ref(""), storage_busy = ref("");
 // The storage kind being edited: the saved one until another is picked, which saves nothing until its keys are saved.
 const storage_providers = computed(() => object_storage_providers());
 const storage_provider = ref("resource_center");
 const storage_s3 = ref({ region: "", bucket: "", access_key: "", secret_key: "" });
 const saved_storage_key = computed(() => Boolean(storage.value?.configured) && object_storage_key_saved(storage.value, storage_provider.value, storage_url.value));
-const storage_request = (payload = {}) => bridge.local_request("object-storage-settings", payload);
+const storage_request = (payload = {}) => site_storage.value ? bridge.admin.object_storage(payload)
+  : bridge.local_request("object-storage-settings", payload);
 function normalized_storage_url() { return storage_url.value.trim().replace(/\/+$/, ""); }
 function show_storage(settings, keep_connection_draft = false) {
   storage.value = settings;
@@ -76,9 +80,10 @@ async function save_storage_key(api_key) {
   const ticket = storage_guard.next();
   storage_busy.value = "save";
   try {
-    const { api_key_ref } = await bridge.local_request("api-key", { base_url, api_key });
+    // A self-hosted site takes the key with the address; a computer saves it first and binds it by reference.
+    const key = site_storage.value ? { api_key } : await bridge.local_request("api-key", { base_url, api_key });
     if (!storage_guard.is_current(ticket)) return;
-    const result = await storage_request({ provider: "resource_center", base_url, api_key_ref });
+    const result = await storage_request({ provider: "resource_center", base_url, ...(site_storage.value ? key : { api_key_ref: key.api_key_ref }) });
     if (!storage_guard.is_current(ticket)) return;
     show_storage(result);
     bridge.notify("info", t("已保存"));
@@ -429,9 +434,9 @@ async function save_password() {
           <SecretKeyInput v-else :key="`${normalized_storage_url()} ${storage.api_key_ref}`" :save="save_storage_key" :saved="Boolean(saved_storage_key)" :disabled="Boolean(storage_busy) || !normalized_storage_url()" :label="t('对象存储 Key')" :placeholder="t('填写 Key，失焦或回车保存')" @error="(error) => bridge.notify('error', error.message)" />
         </UFormField>
       </template>
-      <!-- The quota is the computer owner's to set (management panel), so a hosted account only sees it here. -->
-      <UFormField v-for="field in storage_fields" :key="field.key" :label="field.label" :help="field.key === 'quota_mib' ? t('由管理员在管理面板设置。') : field.help" class="w-full">
-        <UInput v-model.number="storage_values[field.key]" type="number" :min="field.min" :max="field.max" step="1" :disabled="Boolean(storage_busy) || field.key === 'quota_mib'" :aria-label="field.label" class="w-32" @change="save_storage_field(field)" />
+      <!-- A hosted account's quota is the computer owner's to set (management panel); a self-hosted site's is set here. -->
+      <UFormField v-for="field in storage_fields" :key="field.key" :label="field.label" :help="field.key === 'quota_mib' && !site_storage ? t('由管理员在管理面板设置。') : field.help" class="w-full">
+        <UInput v-model.number="storage_values[field.key]" type="number" :min="field.min" :max="field.max" step="1" :disabled="Boolean(storage_busy) || field.key === 'quota_mib' && !site_storage" :aria-label="field.label" class="w-32" @change="save_storage_field(field)" />
       </UFormField>
       <div class="account-actions">
         <UButton v-if="!uses_admin_storage" :label="t('测试连接')" :loading="storage_busy === 'test'" :disabled="Boolean(storage_busy) || !saved_storage_key" color="neutral" variant="soft" size="sm" @click="manage_storage('test')" />

@@ -3,6 +3,9 @@
  * issues one-time invites, turns a redeemed invite into a room member with its own credential, keeps the members' public
  * keys beside the paired devices, and answers their relayed requests. An external member reaches only four actions, and
  * what it asks the local website always goes with its own member credential, never this computer's owner credential.
+ *
+ * A room on a self-hosted website is reached through that website itself (backend/external_relay.py). The server there is
+ * not trusted with the grants: what each key may read is also kept here, and the narrower of the two applies.
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -21,6 +24,8 @@ const LOCK_FILE = 'external.lock';
 const LOCK_WAIT_MS = 3000;
 const LOCK_STALE_MS = 10000;
 export const ENDED_GUEST_MS = 5 * 60_000;
+// The longest a guest stays (the room backend's GUEST_MAX_SECONDS), counted here from the invite's own end.
+const GUEST_MAX_MS = 24 * 60 * 60_000;
 const DAY_MS = 86400000;
 const HOUR_MS = 3600000;
 export const INVITE_MS = 10 * 60000;
@@ -119,20 +124,22 @@ async function verify_signature(jwk, signature, text) {
 }
 
 /**
- * A room this computer serves on its own local website: its site, owner credential, title and project directories
- * (`cwd` first, then the other directories), from the room configurations the runner keeps.
+ * A room this computer serves on its own local website, or on the self-hosted one `host` names (`{ site, link }`): its
+ * site, owner credential and project directories (`cwd` first, then the other directories), from the room
+ * configurations the runner keeps.
  */
-export function local_room(home, room_id) {
+export function local_room(home, room_id, host = null) {
   const path = join(home, 'rooms.json');
   const configs = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).configs ?? [] : [];
   for (const config_path of configs) {
     try {
       const config = JSON.parse(readFileSync(config_path, 'utf8'));
       const url = new URL(config.site);
-      if (config.room !== room_id || !['127.0.0.1', 'localhost'].includes(url.hostname) || typeof config.token !== 'string') continue;
+      const served = host ? url.origin === host.site : ['127.0.0.1', 'localhost'].includes(url.hostname);
+      if (config.room !== room_id || !served || typeof config.token !== 'string') continue;
       const configured = [config.cwd, ...(Array.isArray(config.extra_directories) ? config.extra_directories : [])]
         .map(item => typeof item === 'string' ? item : item?.path);
-      return { id: room_id, site: url.origin, token: config.token,
+      return { id: room_id, site: url.origin, token: config.token, host,
         directories: configured.filter(item => typeof item === 'string' && item),
         guest_directories: configured.filter(directory => typeof directory === 'string' && isAbsolute(directory)) };
     } catch { /* A broken configuration grants nothing. */ }
@@ -140,17 +147,61 @@ export function local_room(home, room_id) {
   return null;
 }
 
+/** The self-hosted websites (queue only) this computer is bound to: outsiders meet it on those directly. */
+async function self_hosted(home) {
+  const { keyed_links } = await import('./remote_launch.mjs');
+  return Object.entries(keyed_links(home).sites).filter(([, link]) => link.queue_only).map(([site, link]) => ({ site, link }));
+}
+
+/** The credential this computer shows a self-hosted website it is bound to; nothing for any other website. */
+export async function machine_headers(home, site) {
+  const host = home ? (await self_hosted(home)).find(item => item.site === new URL(site).origin) : null;
+  return host ? { 'X-Machine-Token': host.link.token } : {};
+}
+
+/** The room this computer serves, on a self-hosted website it is bound to or else on its own local one. */
+async function room_of(home, room_id) {
+  for (const host of await self_hosted(home)) {
+    const room = local_room(home, room_id, host);
+    if (room) return room;
+  }
+  return local_room(home, room_id);
+}
+
+/** Tell the websites whom to expect, so a new invite or key can knock at once. */
+async function publish(home) {
+  const { sync_remote_launches } = await import('./remote_launch.mjs');
+  await sync_remote_launches(home);
+}
+
+/**
+ * What a self-hosted website needs to hold outsiders' requests for this computer: the keys expected there, and until
+ * when an invite may still be redeemed.
+ */
+export function external_listing(home, site) {
+  const registry = read_registry(home), now = Date.now();
+  const members = [
+    ...Object.entries(registry.externals).map(([id, entry]) => [id, entry, entry.key_expires_at + (entry.kind === 'guest' ? ENDED_GUEST_MS : 0)]),
+    ...Object.entries(registry.ended_guests || {}).map(([id, entry]) => [id, entry, entry.until])]
+    .filter(([, entry, until]) => entry.site === site && until > now).map(([id, , until]) => ({ id, until }));
+  const invites = [registry.invites, registry.redemptions, registry.guest_invites].flatMap(group => Object.values(group || {}));
+  return { members, pair_until: Math.max(0, ...invites.filter(invite => invite.site === site && invite.expires_at > now).map(invite => invite.expires_at)) };
+}
+
 /**
  * The room, if `token` is its owner credential: the one kept here, or one the local website accepts for the owner. The
  * website's own page sends none and the website stands in for the owner with a credential only that process can check
  * (`owner_proxy_token` in backend/runtime.py), so it is asked on an owner-only route, as a request that earns nothing
- * from coming from this computer.
+ * from coming from this computer. A self-hosted website is never asked: for its rooms only the credential kept here or
+ * a paired device's signed command (`device`) will do.
  */
-async function owned_room(home, room_id, token, fetcher) {
-  const room = typeof room_id === 'string' && room_id ? local_room(home, room_id) : null;
+async function owned_room(home, room_id, token, fetcher, device) {
+  const room = typeof room_id === 'string' && room_id ? await room_of(home, room_id) : null;
   const refused = new GatewayError(400, '需要本房间的控制凭据，且房间须在这台电脑上', {}, 'owner_required');
+  if (room?.host && device) return room;
   if (!room || typeof token !== 'string' || !token || token.length > 512) throw refused;
   if (same(room.token, token)) return room;
+  if (room.host) throw refused;
   const check = await local_call(room, 'GET', `/api/rooms/${encodeURIComponent(room_id)}/external-members`, { token, strict: true, fetcher }).catch(() => null);
   if (check?.status !== 200) throw refused;
   return room;
@@ -162,6 +213,9 @@ async function local_call(room, method, path, { token, body, external = false, s
   // Not the website's own page: a loopback request is then never taken for its implicit administrator.
   if (external || strict) Object.assign(headers, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' });
   if (external) headers['X-CoDiscuss-External'] = '1';
+  // A self-hosted website serves outsiders only through the computer the room runs on: bound there, holding the room.
+  if (room.host) headers['X-Machine-Token'] = room.host.link.token;
+  if (room.host && external) headers['X-CoDiscuss-Room-Key'] = room.token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (etag) headers['If-None-Match'] = etag;
   const response = await fetcher(`${room.site}${path}`, { method, headers, redirect: 'error',
@@ -192,7 +246,9 @@ function membership_end(chosen, duration, now) {
  * Pick the site an invite names: the one asked for, else this account's own domain when it is reached directly (#5588),
  * else the only online site this computer is bound to.
  */
-async function invite_site(home, site_url, guest = false) {
+async function invite_site(home, site_url, guest = false, room = null) {
+  // A room on a self-hosted website is reached there: the link names that website and no relay is involved.
+  if (room?.host) return { site: room.host.site, link: room.host.link };
   const { direct_link, keyed_links } = await import('./remote_launch.mjs');
   const direct = direct_link(home);
   if (direct && (!site_url || site_url === direct.site)) return { site: direct.site, link: direct };
@@ -215,8 +271,9 @@ export async function invite_site_state(home) {
  * Issue an invite for one room: a 12-character code valid ten minutes, kept here only as its hash, and the link that
  * carries it with this computer's key fingerprint. The code and link are returned this once.
  */
-export async function create_invite(home, { room_id, token, level = 'read', folders, site_url, member_id, by = 'computer' }, { fetcher } = {}) {
-  const room = await owned_room(home, room_id, token, fetcher);
+export async function create_invite(home, { room_id, token, level = 'read', folders, site_url, member_id, by = 'computer' }, { fetcher, device } = {}) {
+  const room = await owned_room(home, room_id, token, fetcher, device);
+  if (room.host) token = room.token;
   if (member_id) {
     const path = `/api/rooms/${encodeURIComponent(room_id)}/external-members/${member_id}`;
     let current = await local_call(room, 'GET', path, { token, fetcher });
@@ -228,6 +285,12 @@ export async function create_invite(home, { room_id, token, level = 'read', fold
     }
     level = current.body.scope;
     folders = current.body.directories.map(path => room.directories.indexOf(path));
+    // A self-hosted website's record never widens a seat: only what this computer last granted it can open again.
+    if (room.host) {
+      const grant = { directories: read_registry(home).seat_grants?.[member_id] || [] };
+      folders = folders.filter(index => room.directories[index] && granted({ grant }, room.directories[index]));
+      if (!folders.length) level = 'discuss';
+    }
   }
   if (!LEVELS.has(level)) throw new GatewayError(400, '开放等级须为 discuss 或 read');
   const chosen = level === 'discuss' ? [] : folders === undefined ? [0] : folders;
@@ -250,7 +313,7 @@ export async function create_invite(home, { room_id, token, level = 'read', fold
     member_id = created.member.member_id;
   }
   let site, link;
-  try { ({ site, link } = await invite_site(home, site_url)); }
+  try { ({ site, link } = await invite_site(home, site_url, false, room)); }
   catch (error) {
     if (!['site_missing', 'site_required'].includes(error.code)) throw error;
     return { room_id, member_id, pending: true, reason: error.message, reason_text: error.error_text };
@@ -269,25 +332,28 @@ export async function create_invite(home, { room_id, token, level = 'read', fold
       if (previous.room_id === room_id && previous.member_id === member_id) delete registry.invites[key];
     }
     registry.invites[invite_id] = { member_id, invite_version: seat.invite_version, code_hash: invite_code_hash(code), room_id, level, folders: chosen, site, by, created_at: now, expires_at: now + INVITE_MS, failures: 0 };
+    // Kept after the seat ends, so inviting the same member back starts from this computer's own record.
+    if (room.host) (registry.seat_grants ||= {})[member_id] = chosen.map(index => room.directories[index]);
     return { invite_id, member_id, expires_at: now + INVITE_MS };
   });
   audit(home, { event: 'invite.created', room: room_id, invite: invite.invite_id, level, by });
+  if (room.host) await publish(home);
   const payload = { v: 1, site, machine: link.id, machine_name: link.name, fp: fingerprint, code, room_name, level, expires_at: invite.expires_at };
   return { ...invite, code: `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}`, url: `${site}/join#${b64url(Buffer.from(JSON.stringify(payload)))}`,
     room_id, level, folders: chosen, machine: { id: link.id, name: link.name, fingerprint }, site };
 }
 
 /** The room's invites still waiting, without their codes. */
-export async function list_invites(home, { room_id, token }, { fetcher } = {}) {
-  await owned_room(home, room_id, token, fetcher);
+export async function list_invites(home, { room_id, token }, { fetcher, device } = {}) {
+  await owned_room(home, room_id, token, fetcher, device);
   return with_registry(home, registry => ({ invites: Object.entries(registry.invites).filter(([, invite]) => invite.room_id === room_id)
     .map(([invite_id, { level, folders, created_at, expires_at, by }]) => ({ invite_id, room_id, level, folders, created_at, expires_at, by }))
     .sort((left, right) => right.created_at - left.created_at) }));
 }
 
 /** Withdraw one waiting invite of the room. */
-export async function revoke_invite(home, { room_id, token, invite_id }, { fetcher } = {}) {
-  await owned_room(home, room_id, token, fetcher);
+export async function revoke_invite(home, { room_id, token, invite_id }, { fetcher, device } = {}) {
+  await owned_room(home, room_id, token, fetcher, device);
   const revoked = with_registry(home, registry => {
     if (registry.invites[invite_id]?.room_id !== room_id) return false;
     delete registry.invites[invite_id];
@@ -299,10 +365,10 @@ export async function revoke_invite(home, { room_id, token, invite_id }, { fetch
 
 /** `room-invite`, `room-invites` and `room-invite-revoke`, from this computer or relayed from a paired device. */
 export async function invite_command(home, command, input, { device } = {}) {
-  if (command === 'guest-invite') return create_guest_invite(home, input);
-  if (command === 'room-invite') return create_invite(home, { ...input, by: device || 'computer' });
-  if (command === 'room-invites') return list_invites(home, input);
-  if (command === 'room-invite-revoke') return revoke_invite(home, input);
+  if (command === 'guest-invite') return create_guest_invite(home, input, { device });
+  if (command === 'room-invite') return create_invite(home, { ...input, by: device || 'computer' }, { device });
+  if (command === 'room-invites') return list_invites(home, input, { device });
+  if (command === 'room-invite-revoke') return revoke_invite(home, input, { device });
   throw new GatewayError(400, '未知的邀请操作');
 }
 
@@ -390,12 +456,12 @@ async function redeem(home, ctx, id, sealed, request) {
   const previous = read_registry(home).externals[external_id];
   if (previous?.kind === 'guest') throw guest_error();
   if (previous) {
-    const previous_room = local_room(home, previous.room_id);
+    const previous_room = await room_of(home, previous.room_id);
     const status = await local_call(previous_room, 'GET', `/api/rooms/${encodeURIComponent(previous.room_id)}/external-members/${previous.member_id}`, { token: previous_room.token, fetcher: ctx.fetcher });
     if (status.status === 404 || status.body?.status === 'removed') await drop_external(home, ctx, external_id, 'ended');
   }
   const invite = take_invite(home, ctx.machine_id, public_key, proof, expires_at);
-  const room = local_room(home, invite.room_id);
+  const room = local_room(home, invite.room_id, ctx.host);
   if (!room) throw new GatewayError(404, '邀请对应的房间已不在这台电脑上');
   const directories = invite.folders.map(index => room.directories[index]);
   if (directories.some(directory => !directory)) throw new GatewayError(409, '邀请开放的项目目录已不在房间里，请重新邀请');
@@ -413,7 +479,8 @@ async function redeem(home, ctx, id, sealed, request) {
   const member = created.body;
   with_registry(home, (registry, now) => {
     registry.externals[external_id] = { public_key: { kty: 'EC', crv: 'P-256', x: public_key.x, y: public_key.y }, room_id: room.id, member_id: member.member_id,
-      member_name: member.name, token_hash: sha256(token), label: clean_label, site: invite.site, created_at: now, key_expires_at: now + KEY_DAYS * DAY_MS };
+      member_name: member.name, token_hash: sha256(token), label: clean_label, site: invite.site, created_at: now, key_expires_at: now + KEY_DAYS * DAY_MS,
+      ...(room.host ? { grant: { directories } } : {}) };
   });
   const activated = await local_call(room, 'POST', seat_path, { token: room.token, fetcher: ctx.fetcher, body: { action: 'activate', ...binding } });
   if (activated.status !== 200) return { status: activated.status, body: activated.body };
@@ -475,10 +542,19 @@ async function external_api(home, ctx, external_id, entry, room, payload) {
   return { status: answer.status, body: answer.body, ...(answer.etag ? { etag: answer.etag } : {}) };
 }
 
+function path_key(value) {
+  const path = resolve(value);
+  return process.platform === 'win32' ? path.toLowerCase() : path;
+}
+
 /** Whether `directory` is still one of the room's configured project directories. */
 function in_room(room, directory) {
-  const key = value => { const path = resolve(value); return process.platform === 'win32' ? path.toLowerCase() : path; };
-  return room.directories.some(item => key(item) === key(directory));
+  return room.directories.some(item => path_key(item) === path_key(directory));
+}
+
+/** Whether the grant kept here (self-hosted rooms only) also opens `directory`. */
+function granted(entry, directory) {
+  return !entry.grant || entry.grant.directories.some(item => path_key(item) === path_key(directory));
 }
 
 /** Run one read-only engine operation in an open directory. */
@@ -526,9 +602,9 @@ async function external_repo(home, ctx, external_id, entry, room, payload) {
   if (member.scope !== 'read' || !Array.isArray(member.directories)) return { status: 403, body: { ...text_of('这位外部成员只能讨论，不能读取项目'), code: 'not_readable', reason: 'not_readable' } };
   const root_ids = member.directory_ids ?? [];
   if (op === 'ls' && root === undefined) return { status: 200, body: { directories: member.directories.flatMap((directory, index) =>
-    in_room(room, directory) ? [{ root: index, name: basename(directory), root_id: root_ids[index] }] : []) } };
+    in_room(room, directory) && granted(entry, directory) ? [{ root: index, name: basename(directory), root_id: root_ids[index] }] : []) } };
   const directory = Number.isSafeInteger(root) ? member.directories[root] : undefined;
-  if (!directory || !in_room(room, directory)) return { status: 403, body: { ...text_of('这个目录没有对你开放'), code: 'bad_root', reason: 'bad_root' } };
+  if (!directory || !in_room(room, directory) || !granted(entry, directory)) return { status: 403, body: { ...text_of('这个目录没有对你开放'), code: 'bad_root', reason: 'bad_root' } };
   if (['pull', 'stat'].includes(op) && !/^[a-f0-9]{16}$/.test(root_ids[root])) return { status: 409, body: { ok: false, code: 'root_changed' } };
   const continuation = op === 'pull' && Number.isSafeInteger(payload.offset) && payload.offset > 0;
   const record = continuation ? await read_audit(room, ctx, member_path, payload, { ok: true }) : null;
@@ -570,7 +646,8 @@ export function is_external_request(sealed) {
 }
 
 /**
- * Answer one external request in the relay's HTTP shape. `ctx`: { machine_id, link, fetcher, on_change }. Returns the
+ * Answer one external request in the relay's HTTP shape. `ctx`: { machine_id, link, fetcher, on_change, host }, `host`
+ * being the self-hosted website it arrived through, if any (only that website's rooms are then reachable). Returns the
  * opened request (as far as it could be read) and the response; nothing here runs a local operation or adds the owner
  * credential to what the member asked for.
  */
@@ -587,7 +664,7 @@ export async function answer_external(home, ctx, id, sealed) {
       const opened = await open_external(home, id, sealed, ctx.machine_id);
       request = opened.request;
       claim_relayed_command(home, id, request.sent_at);
-      const room = local_room(home, opened.entry.room_id);
+      const room = local_room(home, opened.entry.room_id, ctx.host);
       if (!room) throw new GatewayError(404, '房间已不在这台电脑上');
       const handler = { 'guest-api': guest_api, 'external-api': external_api, 'external-repo': external_repo, 'external-leave': external_leave }[request.action];
       response = await handler(home, ctx, sealed.external_id, opened.entry, room, request.payload);
@@ -610,21 +687,23 @@ const guest_error = () => Object.assign(new Error('guest_forbidden'), { code: 'g
 const guest_base = room => '/api/rooms/' + encodeURIComponent(room.id) + '/guest';
 const guest_projection = room => '/api/external/rooms/' + encodeURIComponent(room.id) + '/guest';
 
-async function create_guest_invite(home, input) {
-  const room = await owned_room(home, input.room_id, input.token);
-  const { site, link } = await invite_site(home, input.site_url, true);
+async function create_guest_invite(home, input, { device } = {}) {
+  const room = await owned_room(home, input.room_id, input.token, undefined, device);
+  const token = room.host ? room.token : input.token;
+  const { site, link } = await invite_site(home, input.site_url, true, room);
   const { revision, scope = 'chat', private_chat = false, label = '', mode = 'conservative', duration_seconds = 900 } = input;
   const invite_id = randomBytes(16).toString('hex'), code = randomBytes(32).toString('base64url');
   const body = { revision, invite_id, scope, private_chat, label, mode, duration_seconds };
-  const answer = await local_call(room, 'POST', guest_base(room) + '/invite', { token: input.token, body });
+  const answer = await local_call(room, 'POST', guest_base(room) + '/invite', { token, body });
   if (!answer.body?.ok) throw Object.assign(new Error(answer.body?.code || 'invite_failed'), { code: answer.body?.code });
   const data = answer.body.data;
   with_registry(home, registry => {
     registry.guest_invites ||= {};
     for (const [id, old] of Object.entries(registry.guest_invites)) if (old.expires_at <= Date.now()) delete registry.guest_invites[id];
-    registry.guest_invites[invite_id] = { site, machine: link.id, room: room.id, code_hash: sha256(code), expires_at: data.invite_expires_at };
+    registry.guest_invites[invite_id] = { site, machine: link.id, room: room.id, code_hash: sha256(code), expires_at: data.invite_expires_at, scope };
   });
-  const view = await local_call(room, 'GET', '/api/rooms/' + encodeURIComponent(room.id), { token: input.token });
+  if (room.host) await publish(home);
+  const view = await local_call(room, 'GET', '/api/rooms/' + encodeURIComponent(room.id), { token });
   const payload = { v: 1, site, machine: link.id, fp: machine_fingerprint(link), room: room.id, room_title: view.body?.title || '', invite_id, code, label, scope, private_chat, mode, duration_seconds, invite_expires_at: data.invite_expires_at };
   return { ...data, url: site + '/guest/#' + b64url(Buffer.from(JSON.stringify(payload))) };
 }
@@ -637,8 +716,9 @@ async function guest_redeem(home, ctx, id, sealed, request) {
   const key_id = device_id_of(public_key);
   if (!await verify_signature(public_key, sealed.signature, id + '\n' + sealed.body)) throw guest_error();
   claim_relayed_command(home, id, request.sent_at);
-  const room = local_room(home, room_id);
+  const room = local_room(home, room_id, ctx.host);
   if (!room) throw guest_error();
+  const grant = room.host ? { project: invite.scope === 'project', until: invite.expires_at + GUEST_MAX_MS } : null;
   const guest_id = sha256(invite_id + ':' + key_id).slice(0, 32);
   const token_hash = sha256(guest_token);
   with_registry(home, (registry, now) => {
@@ -658,7 +738,8 @@ async function guest_redeem(home, ctx, id, sealed, request) {
     const previous = registry.externals[key_id];
     if (previous && (previous.kind !== 'guest' || previous.guest_id !== guest_id)) throw guest_error();
     if (registry.ended_guests) delete registry.ended_guests[key_id];
-    registry.externals[key_id] = { kind: 'guest', room_id, guest_id, site: invite.site, public_key: { x: public_key.x, y: public_key.y }, token_hash, key_expires_at: session.body.data.guest.expires_at || invite.expires_at };
+    registry.externals[key_id] = { kind: 'guest', room_id, guest_id, site: invite.site, public_key: { x: public_key.x, y: public_key.y }, token_hash,
+      key_expires_at: Math.min(session.body.data.guest.expires_at || invite.expires_at, grant?.until ?? Infinity), ...(grant ? { grant } : {}) };
   });
   await ctx.on_change?.();
   return { status: 200, body: { ok: true, data: { guest_id, key_id, session: session.body.data } } };
@@ -671,7 +752,9 @@ export function reconcile_guest_state(home, room_id, state, expected_expiry) {
     for (const [id, entry] of Object.entries(registry.externals)) {
       if (entry.kind !== 'guest' || entry.room_id !== room_id || entry.guest_id !== state.guest?.id) continue;
       if (expected_expiry !== undefined && entry.key_expires_at !== expected_expiry) continue;
-      const expiry = state.phase === 'active' ? state.guest.expires_at : state.phase === 'waiting' ? state.invite_expires_at : 0;
+      // A self-hosted website cannot keep a guest past the limit counted here.
+      const expiry = Math.min(state.phase === 'active' ? state.guest.expires_at : state.phase === 'waiting' ? state.invite_expires_at : 0,
+        entry.grant?.until ?? Infinity);
       if (expiry === entry.key_expires_at) continue;
       if (expiry > Date.now()) entry.key_expires_at = expiry;
       else {
@@ -696,7 +779,7 @@ export async function refresh_guest_entries(home, { fetcher, rooms } = {}) {
   const entries = Object.values(registry.externals).filter(entry => entry.kind === 'guest' && (!rooms || rooms.includes(entry.room_id)));
   let changed = false;
   await Promise.all(entries.map(async entry => {
-    const room = local_room(home, entry.room_id);
+    const room = await room_of(home, entry.room_id);
     if (!room) return;
     const answer = await local_call(room, 'GET', guest_base(room), { token: room.token, fetcher }).catch(() => null);
     const state = answer?.body?.data;
@@ -710,8 +793,8 @@ export async function refresh_guest_entries(home, { fetcher, rooms } = {}) {
 }
 
 /** Confirm a sealed guest reply may leave the direct receiver. Keep only the refusal if the visit ended. */
-export async function guest_reply_check(home, room_id, token, fetcher) {
-  const room = local_room(home, room_id);
+export async function guest_reply_check(home, room_id, token, fetcher, host = null) {
+  const room = local_room(home, room_id, host);
   if (!room || typeof token !== 'string' || !token) return { status: 403, body: { ok: false, code: 'guest_forbidden' } };
   const result = await local_call(room, 'GET', guest_projection(room) + '/session', { token, external: true, fetcher });
   if (result.status === 200 && result.body?.ok && ['active', 'waiting'].includes(result.body.data?.phase)) return null;
@@ -748,6 +831,7 @@ async function guest_api(home, ctx, key_id, entry, room, payload) {
 }
 
 async function guest_file(ctx, entry, room, suffix, query = {}) {
+  if (entry.grant && !(entry.grant.project && Date.now() < entry.grant.until)) throw guest_error();
   const value = query.root;
   const root = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   const path = query.path ?? '';

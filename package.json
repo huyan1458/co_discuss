@@ -116,7 +116,6 @@
     "deploy/Dockerfile",
     "deploy/Dockerfile.dockerignore",
     "web/**",
-    "!web/join.html",
     "!web/pdfjs/**",
     "!web/office/**",
     "!web/katex/**",

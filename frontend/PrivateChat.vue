@@ -877,7 +877,7 @@ async function decide_approval(card, decision) {
   const selected = session_key;
   deciding.value.add(key);
   try {
-    await bridge.decide_chat_approval(room.value.id, card.chat_id, card.request_id, decision);
+    await bridge.decide_chat_approval(room.value.id, card, decision);
     if (selected === session_key) approvals.value = approvals.value.map(item => item.chat_id === card.chat_id
       && item.request_id === card.request_id && item.status === "pending" ? { ...item, status: "queued" } : item);
   } catch (failure) {

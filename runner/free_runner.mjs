@@ -1,5 +1,5 @@
 /** Free-room delivery: one live execution per member, carrying all of that member's open requests. */
-import { applicable_text, experiences } from './host_experience.mjs';
+import { applicable_text, citable_entries, experiences } from './host_experience.mjs';
 
 import { is_model_specialist, model_configured, model_environment } from './model_service.mjs';
 import { design_configured, design_environment, is_design_member } from './design_service.mjs';
@@ -26,6 +26,8 @@ import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MOD
 import { host_skill_digest } from './discussion_skills.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { entry_access, own_website, owner_key_file, site_fetch } from './entry_client.mjs';
+import { take_signed_approval } from './remote_policy.mjs';
+import { machine_headers } from './external_gateway.mjs';
 import { applied_here, rewind_patch_entries } from './patch_apply.mjs';
 import { ATTACHMENT_MAX_BYTES, CACHE_HEARTBEAT_MS, create_cache_lease, download_cached_attachment, drop_cache_lease, touch_cache_lease } from './attachment_cache.mjs';
 import { atomic_json } from './files.mjs';
@@ -53,6 +55,10 @@ const api = (config, path, payload, ...options) => {
   epoch.value++;
   return raw_api(config, path, room_payload(payload), ...options).finally(() => { epoch.value++; });
 };
+
+/** Admission and expiry are the runner's to record; a self-hosted website also wants this computer's credential. */
+const record_guest = async (config, action, guest_id) =>
+  api(config, `/guest/${action}`, { guest_id }, config.token, await machine_headers(config.api_home, config.site));
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const RENEW_MS = 30_000;
@@ -1566,7 +1572,7 @@ export class FreeRoomRunner {
     const state = this.guest_state;
     const deadline = state?.phase === 'active' ? state.guest?.expires_at : state?.phase === 'waiting' ? state.invite_expires_at : 0;
     if (!state?.guest?.id || !deadline || !(state.server_time >= deadline)) return;
-    try { this.guest_state = guest_state_of(await api(this.config, '/guest/expire', { guest_id: state.guest.id })) || await this.read_guest_state(); }
+    try { this.guest_state = guest_state_of(await record_guest(this.config, 'expire', state.guest.id)) || await this.read_guest_state(); }
     catch (error) { this.log(`外部用户到期未能记录：${error.message}`); }
   }
   /**
@@ -1580,7 +1586,7 @@ export class FreeRoomRunner {
     if (state?.phase !== 'waiting' || !state.guest?.id) return;
     const live = this.store.db.prepare('SELECT status FROM free_deliveries').all().some(row => LIVE.includes(row.status));
     if (live || [...this.members.values()].some(processes => processes.size)) return;
-    try { this.guest_state = guest_state_of(await api(this.config, '/guest/activate', { guest_id: state.guest.id })) || await this.read_guest_state(); }
+    try { this.guest_state = guest_state_of(await record_guest(this.config, 'activate', state.guest.id)) || await this.read_guest_state(); }
     catch (error) { this.log(`外部用户未能入场：${error.message}`); }
   }
   /** Publish only changed local facts, using member revisions supplied by the owner's inbox. */
@@ -2348,6 +2354,7 @@ export class FreeRoomRunner {
         if (!this.can_deliver(latest)) return settle_unstarted(latest);
       }
       const request_texts = member.role === 'host' ? await wait('request_texts', () => user_request_texts(this.config, execution)) : [];
+      if (member.role === 'host' && !group && !own_website(this.config.site)) await wait('host_experience', () => this.send_host_experience());
       const recent = group || resume || isolated_report ? '' : await wait('recent_excerpt', () => recent_excerpt(this.config, execution, { discussion: Boolean(session) }));
       const linked_rooms = member.role === 'host' && !this.config.steward && !group && !isolated_report
         ? await wait('linked_rooms', () => linked_room_summaries(this.config)) : null;
@@ -2618,6 +2625,12 @@ export class FreeRoomRunner {
     await api(this.config, `/executions/${execution.id}`, { action: 'reject_review', reason });
     this.save(member.name, { status: 'idle', error: reason });
     this.stop_member(member.name);
+  }
+  /** A website on another machine cannot read this computer's host rules, so it gets the ones the host may now cite. */
+  async send_host_experience() {
+    try {
+      await api(this.config, '/host-experience', { experience: citable_entries(experiences(launch_settings(this.config.api_home))) });
+    } catch (error) { this.log(`主持人经验未能同步到网站：${error.message}`); }
   }
   /** Attach status and read entry points, never inline the implementation context into a wake-up. */
   async review_handoffs(execution) {
@@ -4304,9 +4317,7 @@ export class FreeRoomRunner {
         if (turn.stopping) this.request_stop(child);
       },
       on_output: (path, chunk) => appendFileSync(path, chunk, { mode: 0o600 }),
-      // A decision comes back through the site, so only this computer's own website may approve tools. Elsewhere the
-      // software gets no approval channel and refuses what it would have asked about.
-      ...(capabilities_of(profile.adapter).interactive_approval && own_website(this.config.site) ? {
+      ...(capabilities_of(profile.adapter).interactive_approval ? {
         on_approval: event => this.note_chat_approval(turn, event),
       } : {}),
       on_diagnostic: facts => {
@@ -4360,7 +4371,7 @@ export class FreeRoomRunner {
   note_chat_approval(turn, { kind, request_id, tool, command, expires_at, status }) {
     const { live, reports } = turn.approvals;
     if (kind === 'approval_requested') {
-      live.set(request_id, expires_at);
+      live.set(request_id, { tool, command, expires_at });
       reports.push({ action: 'request', request_id, tool, command, expires_at });
     } else if (kind === 'approval_resolved') {
       live.delete(request_id);
@@ -4372,8 +4383,12 @@ export class FreeRoomRunner {
   /** Deliver each authorized decision once to the still-live chat handle. */
   async run_chat_approvals(turn, decisions) {
     for (const { chat_id, request_id, decision, expires_at } of decisions) {
-      const deadline = turn.approvals.live.get(request_id);
-      if (chat_id !== turn.id || !turn.approve || deadline !== expires_at || expires_at <= Date.now()) continue;
+      const asked = turn.approvals.live.get(request_id);
+      if (chat_id !== turn.id || !turn.approve || asked?.expires_at !== expires_at || expires_at <= Date.now()) continue;
+      // Another machine's website cannot release a tool on its own word: there an allow also needs what a paired
+      // device signed (`chat-approval`). A refusal releases nothing, so the website's word is enough for it.
+      if (decision === 'allow' && !own_website(this.config.site)
+        && !take_signed_approval(this.config.directory, { chat_id, request_id, ...asked })) continue;
       turn.approvals.live.delete(request_id);
       let received = false;
       try { received = await turn.approve(request_id, decision); }

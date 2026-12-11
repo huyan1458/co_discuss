@@ -41,6 +41,12 @@ export function experiences(settings) {
 
 export function legacy_text(state) { return state.entries.find(item => item.id === LEGACY)?.text || ''; }
 
+/** The rules a host can cite now, as sent to a website on another machine. */
+export function citable_entries(state) {
+  return state.entries.filter(item => item.enabled && !expired_entry(item))
+    .map(({ id, text, expires_at = null }) => ({ id, text, expires_at }));
+}
+
 /** Render all enabled rules for the host. */
 export function applicable_text(state) {
   // Built again from the kept sections so a stored text follows formatting fixes.

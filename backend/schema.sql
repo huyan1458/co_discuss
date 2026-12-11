@@ -149,6 +149,12 @@ CREATE TABLE IF NOT EXISTS message_host_experience (
     experience_id TEXT NOT NULL, text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS host_experience_usage ON message_host_experience(experience_id);
+-- The enabled host rules of the computer running this room, written by it when the website is another machine and so
+-- cannot read them from that computer's files.
+CREATE TABLE IF NOT EXISTS room_host_experience (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    entries TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS message_dispatch_reasons (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     reason TEXT NOT NULL
