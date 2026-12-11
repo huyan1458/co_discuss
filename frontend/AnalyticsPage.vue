@@ -52,6 +52,8 @@ const PRESETS = [
   { value: "30d", label: t("近 30 天") },
   { value: "all", label: t("全部时间") },
 ];
+// The fixed windows of the dispatch section's three rows (#30182), whatever period the page shows.
+const DISPATCH_SUMMARY = PRESETS.filter(item => ["7d", "30d"].includes(item.value));
 const ISSUE_PREVIEW = 3;
 const STALL_PREVIEW = 5;
 const STALL_NOTICE_SECONDS = 3 * 60;
@@ -1697,7 +1699,28 @@ async function copy_share_card() {
                 @click="bridge.request_steward('dispatch-analysis', dispatch_request_scope())" />
             </span>
           </div>
-          <p class="analytics-detail-note">{{ t("按主持人模型、版本、提示词和技能分组，可前后对比。") }}<UPopover :content="{ side: 'top' }"><button type="button" class="analytics-info" :aria-label="t('统计口径')"><UIcon name="i-lucide-info" /></button><template #content><p class="analytics-popover">{{ t("只看主持人派过活、已经结束的任务链，按主持人模型、程序版本、主持人提示词和主持技能分组，改了提示词、技能或升级后可以前后对比。作废派活：派出后被主持人撤回、被你停止、撤回或回退；浪费 token：作废、失败和其他取消的运行所花的 token；你出手的链：你对主持人派出的运行做过停止、撤回、回退、改派了主持人的活，或链结束时还有失败没处理；改派只记到能认出的部分，实际可能更多。不足 20 条链只显示次数。看不到漏派，例如该并行没并行、该派没派。") }}</p></template></UPopover></p>
+          <p class="analytics-detail-note">{{ t("按主持人模型、版本、提示词和技能分组，可前后对比。") }}<UPopover :content="{ side: 'top' }"><button type="button" class="analytics-info" :aria-label="t('统计口径')"><UIcon name="i-lucide-info" /></button><template #content><p class="analytics-popover">{{ t("上方三行固定看近 7 天和近 30 天，只列次数、不算比例：消息和 AI 工作时长与总览同口径；刹车是你按停止、撤回、回退的次数；失败按失败的执行计数，一张失败卡片算一次，没人处理指还没重试、你没停止、主持人也还没接走的失败，你按停止造成的失败只算在刹车里。失败接手上线前的旧记录里，并入主持人已有请求的失败算作已接走，没人处理的次数可能略偏低。下方表格只看主持人派过活、已经结束的任务链，按主持人模型、程序版本、主持人提示词和主持技能分组，改了提示词、技能或升级后可以前后对比。作废派活：派出后被主持人撤回、被你停止、撤回或回退；浪费 token：作废、失败和其他取消的运行所花的 token。不足 20 条链只显示次数。看不到漏派，例如该并行没并行、该派没派。") }}</p></template></UPopover></p>
+          <div v-if="dispatch_report?.summary" class="analytics-panel analytics-table-wrap analytics-dispatch-summary">
+            <table class="analytics-table">
+              <thead>
+                <tr><th /><th v-for="item in DISPATCH_SUMMARY" :key="item.value">{{ item.label }}</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">{{ t("消息与工时") }}</th>
+                  <td v-for="item in DISPATCH_SUMMARY" :key="item.value">{{ t("你发了 {count} 条消息，AI 累计干了 {duration}", { count: dispatch_report.summary[item.value].initiated, duration: format_duration(dispatch_report.summary[item.value].execution_seconds) }) }}</td>
+                </tr>
+                <tr>
+                  <th scope="row">{{ t("刹车") }}</th>
+                  <td v-for="item in DISPATCH_SUMMARY" :key="item.value">{{ t("停止 {stops} 次 · 撤回 {withdrawals} 次 · 回退 {rewinds} 次", dispatch_report.summary[item.value]) }}</td>
+                </tr>
+                <tr>
+                  <th scope="row">{{ t("失败") }}</th>
+                  <td v-for="item in DISPATCH_SUMMARY" :key="item.value">{{ t("失败 {failures} 次，其中 {unhandled} 次没人处理", dispatch_report.summary[item.value]) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <div v-if="dispatch_loading && !dispatch_report" class="analytics-skeleton"><USkeleton class="h-24 w-full rounded-xl" /></div>
           <p v-else-if="dispatch_error" class="analytics-dim analytics-small">{{ dispatch_error }}</p>
           <div v-else-if="dispatch_report?.groups?.length" class="analytics-panel analytics-table-wrap">
@@ -1708,7 +1731,6 @@ async function copy_share_card() {
                   <th class="num">{{ t("任务链") }}</th>
                   <th class="num">{{ t("作废派活") }}</th>
                   <th class="num">{{ t("浪费 token") }}</th>
-                  <th class="num">{{ t("你出手的链") }}</th>
                   <th />
                 </tr>
               </thead>
@@ -1721,20 +1743,15 @@ async function copy_share_card() {
                     <template v-if="group.with_usage">{{ dispatch_rate(Math.round(group.tokens_wasted / 1000), Math.round(group.tokens_total / 1000), group.chains) }}<small class="analytics-dim analytics-token-note">{{ t("千 token · 有用量 {count}/{total} 次", { count: group.with_usage, total: group.executions }) }}</small></template>
                     <span v-else class="analytics-dim">{{ t("没有用量记录") }}</span>
                   </td>
-                  <td class="num">{{ dispatch_rate(group.intervened, group.chains, group.chains) }}</td>
                   <td class="analytics-dispatch-chevron"><UIcon :name="open_dispatch_rows.has(dispatch_row_key(group)) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" /></td>
                 </tr>
                 <tr v-if="open_dispatch_rows.has(dispatch_row_key(group))" class="analytics-dispatch-detail">
-                  <td colspan="6">
+                  <td colspan="5">
                     <div v-if="group.voided_examples.length" class="analytics-dispatch-examples">
                       <span class="analytics-dim">{{ t("作废的派活") }}</span>
                       <button v-for="item in group.voided_examples" :key="item.message_id" type="button" class="analytics-chip" @click="open_run({ room_id: item.room_id, message_id: item.message_id })">#{{ item.message_id }} · {{ room_label(item.room_id) }}</button>
                     </div>
-                    <div v-if="group.intervened_examples.length" class="analytics-dispatch-examples">
-                      <span class="analytics-dim">{{ t("你出手的链") }}</span>
-                      <button v-for="item in group.intervened_examples" :key="item.message_id" type="button" class="analytics-chip" @click="open_run({ room_id: item.room_id, message_id: item.message_id })">#{{ item.message_id }} · {{ room_label(item.room_id) }}</button>
-                    </div>
-                    <p v-if="!group.voided_examples.length && !group.intervened_examples.length" class="analytics-dim analytics-small">{{ t("这一组没有作废的派活，也没有需要你出手的链。") }}</p>
+                    <p v-if="!group.voided_examples.length" class="analytics-dim analytics-small">{{ t("这一组没有作废的派活。") }}</p>
                   </td>
                 </tr>
               </tbody>
@@ -2206,6 +2223,8 @@ async function copy_share_card() {
 .analytics-dispatch summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
 .analytics-dispatch summary > span { text-align: end; }
 .analytics-dispatch-action { margin-bottom: 8px; }
+.analytics-dispatch-summary { margin-bottom: 12px; }
+.analytics-dispatch-summary th[scope="row"] { text-align: start; font-weight: 500; white-space: nowrap; }
 @container (max-width: 580px) {
   .analytics-dispatch summary { grid-template-columns: minmax(0, 1fr); }
   .analytics-dispatch summary > span { text-align: start; }

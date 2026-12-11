@@ -480,6 +480,36 @@ def actions(connection, start, end):
             "additions": {"interjections": extra}}
 
 
+def host_summary(connection, params, now):
+    """The three rows heading “主持人调度得怎样” for the last 7 and 30 days, counts only (#30182, #30183).
+
+    Messages the owner sent and AI execution time as in the overview; stops, retractions and rewinds as in `actions`;
+    failed executions (one failure card each) and how many of them nobody has taken in, judged by the failure hand-off's
+    own `OPEN_FAILURE_SQL`, so a failure the host took over and re-dispatched is not counted and one the owner stopped
+    is only a brake. Deleted rooms' sealed days add to the first two rows; failures count existing rooms only.
+    """
+    from .free_room import OPEN_FAILURE_SQL  # free_room loads with the server, which imports this module
+    rooms = tuple(r[0] for r in connection.execute("SELECT room_id FROM room_directory WHERE system_kind='' ORDER BY room_id"))
+    requests = connection.execute(REQUESTS).fetchall()
+    result = {}
+    for name in HOST_SUMMARY_RANGES:
+        dates, (_previous, start, end) = period({"tz": params.get("tz", "UTC"), "range": name}, now)
+        (_prior, (sealed, _bins)), _retained, _days = sealed_periods(connection, "all", rooms, dates)
+        initiated = len({r["message_id"] for r in requests if r["initiated"] and start <= r["sent"] < end})
+        seconds = sum(max(0, min(end, r["finished_at"] or now, now) - max(start, r["created_at"]))
+                      for r in connection.execute(EXECUTIONS, (end, start, start)))
+        brakes = actions(connection, start, end)["corrections"]
+        failures, unhandled = connection.execute(f"""SELECT count(*),
+                coalesce(sum(EXISTS(SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND {OPEN_FAILURE_SQL})),0)
+            FROM member_executions e JOIN room_directory d ON d.room_id=e.room_id AND d.system_kind=''
+            WHERE e.status='failed' AND e.created_at>=? AND e.created_at<?""", (start, end)).fetchone()
+        result[name] = {"initiated": initiated + sealed["initiated"], "execution_seconds": seconds + sealed["execution_seconds"],
+                        **{key: brakes[key] + sealed[key] for key in ("stops", "withdrawals", "rewinds")},
+                        "failures": failures, "unhandled": unhandled}
+    return result
+
+
+HOST_SUMMARY_RANGES = ("7d", "30d")
 DAY_SECONDS = 86400
 SEALED_DISTRIBUTIONS = ("delivery", "waiting", "execution", "rework")
 SEALED_COUNTS = ("initiated", "answered", "ended", "unassisted", "execution_seconds", "rewinds",
@@ -735,7 +765,8 @@ def snapshot(connection, params, cache, now):
     if params.get("dispatch") == "1":
         # The host dispatch section is computed only when the page opens it: chain records are costly.
         connection.execute("BEGIN")
-        return {"range": dates, "dispatch_quality": dispatch_quality(connection, start, end)}
+        return {"range": dates, "dispatch_quality": {**dispatch_quality(connection, start, end),
+                                                     "summary": host_summary(connection, params, int(now))}}
     mode = params.get("scope", "all")
     if mode not in ("all", "current"):
         raise ValueError("scope ∈ {all, current}")

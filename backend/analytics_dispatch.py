@@ -1,9 +1,10 @@
-"""“主持人调度得怎样”: three rule-based dispatch metrics, grouped by host model and version (2026-11-27, #14596).
+"""“主持人调度得怎样”: rule-based dispatch metrics, grouped by host model and version (2026-11-27, #14596).
 
 Reads the dispatch chain records owned by the “主持人调度效果” work (`dispatch_chain_record` in server.py) instead of
 re-deriving dispatches here, so the statistics page and the dispatch review share one definition. Only rules count:
 voided dispatches (host withdrawal, owner stop or retract, owner rewind; failures are the runner's or member's, not the
-host's), wasted tokens by rule category, and chains where the owner stepped in on the host's work. No model is called.
+host's) and wasted tokens by rule category. The share of chains the owner stepped into was dropped for plain counts
+over the last 7 and 30 days (`host_summary` in analytics.py, #30182). No model is called.
 
 A chain record costs several queries, so records are cached per room revision: a room with no write since keeps its
 chains, and only active rooms are recomputed. The section is computed only when the page asks for it (`dispatch=1`).
@@ -69,10 +70,9 @@ def group_key(record):
 
 
 def summarize(records):
-    """Per group: ended chains, dispatch messages, voided ones, tokens wasted by rule, chains the owner stepped into."""
+    """Per group: ended chains, dispatch messages, voided ones and tokens wasted by rule."""
     groups = defaultdict(lambda: {"chains": 0, "dispatch_messages": 0, "voided": 0, "voided_examples": [],
-                                  "tokens_total": 0, "tokens_wasted": 0, "with_usage": 0, "executions": 0,
-                                  "intervened": 0, "intervened_examples": []})
+                                  "tokens_total": 0, "tokens_wasted": 0, "with_usage": 0, "executions": 0})
     for record in records:
         if not record["ended"] or not record["dispatch_messages"]:
             continue
@@ -90,10 +90,6 @@ def summarize(records):
         group["tokens_total"] += sum(token_sum(tokens.get(segment) or {}) for segment in WASTED_SEGMENTS + ("normal",))
         group["with_usage"] += int(tokens.get("with_usage") or 0)
         group["executions"] += int(tokens.get("executions") or 0)
-        if record["user_interventions"].get("targeted_dispatch") or record["unhandled_failure"]:
-            group["intervened"] += 1
-            if len(group["intervened_examples"]) < EXAMPLES:
-                group["intervened_examples"].append({"room_id": record["room_id"], "message_id": record["source_message_id"]})
     result = [{"kind": kind, "model": model, "package_version": package_version, "prompt_hash": prompt_hash,
                "skill_hash": skill_hash, **values}
               for (kind, model, package_version, prompt_hash, skill_hash), values in groups.items()]

@@ -310,6 +310,21 @@ class AnalyticsTests(HostRoomTests):
         self.assertEqual((section["ended"], group["chains"], group["dispatch_messages"], group["voided"]), (1, 1, 1, 1))
         self.assertEqual(group["voided_examples"], [{"room_id": self.room["id"], "message_id": dispatch}])
 
+    def test_dispatch_summary_counts_failures_nobody_took_in(self):
+        """A failure the host took over and re-dispatched is not left unhandled; one whose notice still waits is."""
+        FreeRoomTests.say(self, "开始")
+        self.work("Claude", to=["Codex"])
+        taken = self.reserve_for("Codex")[1]["id"]
+        self.request(f"{self.path}/executions/{taken}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        self.work("Claude", to=["Antigravity"])
+        FreeRoomTests.say(self, "直接问 Codex", to=["Codex"])
+        waiting = self.reserve_for("Codex")[1]["id"]
+        self.request(f"{self.path}/executions/{waiting}", {"action": "fail", "reason": "中断"}, self.owner)
+        self.assertIn(("Claude", "notice", "pending"), self.requests())
+        summary = self.report("&dispatch=1")["dispatch_quality"]["summary"]
+        for name in ("7d", "30d"):
+            self.assertEqual((summary[name]["initiated"], summary[name]["failures"], summary[name]["unhandled"]), (2, 2, 1))
+
     def scheduler_record(self, db, target, decision, context, questions=()):
         """Write the persisted decision, context and per-question latency as the runner does."""
         room, message, stamp = target
