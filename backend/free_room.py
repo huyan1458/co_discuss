@@ -1168,6 +1168,13 @@ def label_members(connection, room_id, token, payload):
                    or len(text.strip()) > MAX_MEMBER_LABEL for name, text in labels.items())):
         raise ValueError(Text("labels 须为 {open_brace}成员名: 显示名{close_brace}，最多 {max_room_agents} 位，每个最多 {max_member_label} 字", max_room_agents=MAX_ROOM_AGENTS, max_member_label=MAX_MEMBER_LABEL, open_brace="{", close_brace="}"))
     begin_write(connection)
+    shown = member_display_names(connection, room_id)
+    after = {**shown, **{name: text.strip() or default_label(name) for name, text in labels.items() if name in shown}}
+    for name, text in labels.items():
+        clash = [other for other, label in after.items() if other != name and text.strip() and text.strip() in (label, other)]
+        if clash:
+            raise FileExistsError(Text("显示名“{label}”已被成员 {names} 使用，换一个名字；同名会让点名分不清是谁",
+                                       label=text.strip(), names="、".join(clash)))
     now = int(time.time())
     for name, text in labels.items():
         if text.strip():
@@ -3798,6 +3805,8 @@ def after_free_message(connection, room_id, message_id, actor, payload):
                            (message_id, execution_id))
         wake_background_result(connection, room_id, execution_id, message_id=message_id)
     close_also_requests(connection, room_id, actor, message_id, payload.get("also_request_ids"))
+    if actor["access"] != "manual":
+        close_read_interjections(connection, actor, message_id, payload["execution_id"])
     connection.execute("UPDATE room_members SET read_until=MAX(read_until,?) WHERE id=?", (message_id, actor["id"]))
     if actor["role"] == "host" and payload.get("to") and payload.get("sequential") is True:
         start_sequence(connection, room_id, actor, message_id, payload["to"], chain_id, payload.get("loop") is True, need_plan(payload),
@@ -3812,6 +3821,32 @@ def after_free_message(connection, room_id, message_id, actor, payload):
     if actor["role"] == "host":
         remember_continue(connection, room_id, actor, message_id, chain_id, payload)
     settle_batches(connection, room_id)
+
+
+INTERJECTED_REQUEST_SQL = """EXISTS(SELECT 1 FROM execution_interjections i WHERE i.execution_id={execution}
+    AND i.submission_id='queue-' || r.message_id || '-' || r.member_id)"""
+
+
+def note_interjection_reads(connection, room_id, params, message_ids):
+    """Record that an execution's credential read messages sent at once into it; the caller already checked the binding."""
+    execution_id = str(params.get("execution_id") or "")
+    if not execution_id.isdigit() or not message_ids:
+        return
+    marks = ",".join("?" * len(message_ids))
+    result = connection.execute(f"""INSERT OR IGNORE INTO interjection_reads (execution_id,message_id)
+        SELECT e.id,r.message_id FROM member_executions e JOIN member_requests r ON r.member_id=e.member_id AND r.status='pending'
+        WHERE e.id=? AND e.room_id=? AND e.status IN ('dispatched','started') AND r.message_id IN ({marks})
+        AND {INTERJECTED_REQUEST_SQL.format(execution="e.id")}""", (int(execution_id), room_id, *message_ids))
+    if result.rowcount:
+        connection.commit()
+
+
+def close_read_interjections(connection, member, message_id, execution_id):
+    """Close the send-now requests whose message this execution read before answering; the rest wait for the next turn."""
+    connection.execute(f"""UPDATE member_requests AS r SET status='completed',execution_id=?,answer_id=?
+        WHERE member_id=? AND status='pending' AND {INTERJECTED_REQUEST_SQL.format(execution="?")}
+        AND message_id IN (SELECT message_id FROM interjection_reads WHERE execution_id=?)""",
+                       (execution_id, message_id, member["id"], execution_id, execution_id))
 
 
 def close_also_requests(connection, room_id, member, message_id, ids):
@@ -4401,11 +4436,13 @@ def inbox_view(connection, room_id):
 
 def pending_requests(connection, member_id):
     """A member's pending requests with the context its software needs: discussion turn, review, relay, hand-back, question."""
-    pending = [dict(item) for item in connection.execute("""SELECT r.id,r.message_id,r.purpose,r.batch_id,r.created_by,
+    pending = [dict(item) for item in connection.execute(f"""SELECT r.id,r.message_id,r.purpose,r.batch_id,r.created_by,
         (SELECT source_room_id FROM message_relays WHERE message_id=r.message_id) AS relay_room,
         sr.id AS session_request_id,sr.session_id,sr.round,sr.position,sr.read_until,sr.question AS source_question,
         t.cause_kind,t.cause_message_id AS source_message_id,t.cause_request_id,
-        (SELECT action FROM group_routes WHERE message_id=r.message_id) AS group_action
+        (SELECT action FROM group_routes WHERE message_id=r.message_id) AS group_action,
+        EXISTS(SELECT 1 FROM member_executions e WHERE e.member_id=r.member_id AND e.status IN ('dispatched','started')
+            AND {INTERJECTED_REQUEST_SQL.format(execution="e.id")}) AS interjected
         FROM member_requests r LEFT JOIN session_requests sr ON sr.member_request_id=r.id
         LEFT JOIN task_message_sources t ON t.session_request_id=sr.id
         WHERE r.member_id=? AND r.status='pending' ORDER BY r.id""", (member_id,))]
@@ -6017,8 +6054,9 @@ def interrupt_for_message(connection, room_id, message_id):
     software takes an interjection hears of it in its running turn, which then also answers it; any other is
     interrupted and takes it, with the interrupted work, next.
 
-    The interjection only points at the message (red line 6); the request joins the running execution, so the answer
-    that ends the turn closes it. Members whose software can neither take an interjection nor stop are left alone:
+    The interjection only points at the message (red line 6). Its request stays pending: the answer that ends the turn
+    closes it only if that execution read the message first (`interjection_reads`) or named it in `also_request_ids`;
+    otherwise the next turn takes it, so an interjection the software read too late is not closed unanswered. Members whose software can neither take an interjection nor stop are left alone:
     voiding their turn would only discard its answer. Unlike the owner's stop, the rest of the queue is not paused.
 
     Raises:
@@ -6044,7 +6082,6 @@ def interrupt_for_message(connection, room_id, message_id):
         execution = connection.execute("SELECT * FROM member_executions WHERE id=?", (row["execution_id"],)).fetchone()
         add_interjection(connection, room_id, execution, {"text": str(notice),
                                                           "submission_id": f"queue-{message_id}-{row['member_id']}"}, now)
-        connection.execute("UPDATE member_requests SET status='delivering',execution_id=? WHERE id=?", (row["execution_id"], row["request_id"]))
     for row in stopped:
         stop_member_work(connection, row["member_id"], notice if source else Text(QUEUE_RESTART_RESULT), "user_stop", keep_pending=True, requeue=True)
         if not source:

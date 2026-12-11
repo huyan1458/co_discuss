@@ -100,6 +100,11 @@ const WAIT_EXCERPT_LINES = 3;
 const RECENT_EXCERPT_MESSAGES = 5;
 const RECENT_EXCERPT_USER_CHARS = 1500;
 const RECENT_EXCERPT_MEMBER_CHARS = 150;
+// A host's wake-up lists the roster and failure changes since its last wake-up, so it sees what the owner just did (#30783).
+const ROOM_CHANGE_LINES = 12;
+const ROOM_CHANGE_PAGES = 4;
+const ROOM_CHANGE_FIRST_LOOKBACK_MS = 60 * 60 * 1000;
+const ROOM_CHANGE_RESULT_CHARS = 80;
 // A manual member's session that refuses a delivery is retried in the same execution, after a wait the owner can cut short.
 const MAX_DELIVERY_RETRIES = 3;
 const MAX_DIAGNOSTIC_RETRIES = 30;
@@ -446,6 +451,60 @@ export async function recent_excerpt(config, execution, { discussion = false } =
     ...lines, earlier].filter(Boolean).join('\n');
 }
 
+/** One line for a roster or failure event, or '' when the host need not hear of it. */
+function room_change_line(event, shown, host_id) {
+  const data = event.data || {};
+  const who = shown(data.member_id);
+  const status = value => ({ active: t('在场'), away: t('暂离'), removed: t('已移除'), pending: t('待加入') })[value] || value;
+  if (event.kind === 'member.joined') return t('{name} 加入房间（{adapter}）', { name: who, adapter: data.adapter || '' });
+  if (event.kind === 'member.changed' && data.status !== data.from_status)
+    return t('{name}：{from} → {to}', { name: who, from: status(data.from_status), to: status(data.status) });
+  if (event.kind === 'member.changed' && data.role !== data.from_role) return t('{name} 的角色改为 {role}', { name: who, role: data.role });
+  if (event.kind === 'execution.changed' && data.member_id !== host_id && ['failed', 'cancelled'].includes(data.status)) {
+    const result = String(data.result || '').replace(/\s+/g, ' ').slice(0, ROOM_CHANGE_RESULT_CHARS);
+    return t(data.status === 'failed' ? '{name} 的执行 #{id} 失败：{result}' : '{name} 的执行 #{id} 被停止：{result}', { name: who, id: data.execution_id, result });
+  }
+  if (event.kind === 'api.write' && data.path === '/labels' && !String(data.client || '').startsWith('AI-CoDiscuss-host')) {
+    let labels = {};
+    try { labels = JSON.parse(data.payload || '{}').labels || {}; } catch { /* An unreadable payload names nobody. */ }
+    return Object.entries(labels).map(([name, label]) => t('房主把 {name} 的显示名改为 {label}', { name, label: label || t('（默认）') })).join('\n');
+  }
+  return '';
+}
+
+/**
+ * The roster and failure changes in the event log since the host's last wake-up (members joining, stepping away,
+ * removed or back, display names the owner set, other members' failed or stopped executions), newest last and capped.
+ * `cursor` is the last event id already shown, 0 before the first wake-up, which looks back an hour instead.
+ * Returns `{ text, last_id }`; text is '' when nothing changed or the read fails.
+ */
+export async function host_room_changes(config, cursor, { host_id = 0, labels = {}, now = Date.now() } = {}) {
+  const events = [];
+  let members = {}, last_id = cursor;
+  try {
+    let page = await api(config, cursor ? `/events?after=${cursor}` : '/events');
+    for (let count = 1; ; count += 1) {
+      events.push(...(page.events || []));
+      members = { ...members, ...page.members };
+      last_id = Math.max(last_id, Number(page.last_id) || 0);
+      if (!cursor || (page.events || []).length === 0 || count >= ROOM_CHANGE_PAGES) break;
+      page = await api(config, `/events?after=${last_id}`);
+    }
+  } catch { return { text: '', last_id: cursor }; }
+  const shown = id => { const name = members[String(id)] || `#${id}`; return labels[name] && labels[name] !== name ? t('{label}（{name}）', { label: labels[name], name }) : name; };
+  const fresh = events.filter(event => cursor || event.at >= now - ROOM_CHANGE_FIRST_LOOKBACK_MS);
+  const lines = fresh.flatMap(event => {
+    const line = room_change_line(event, shown, host_id);
+    if (!line) return [];
+    const time = new Date(event.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    return line.split('\n').map(item => `${time} ${item}`);
+  });
+  if (!lines.length) return { text: '', last_id };
+  const dropped = lines.length - ROOM_CHANGE_LINES;
+  return { last_id, text: [t('自你上次被唤醒以来房间的成员与异常变动（按时间先后）。派活、邀请前以此和 room view 为准：'),
+    ...lines.slice(-ROOM_CHANGE_LINES), dropped > 0 ? t('更早还有 {count} 条，需要时读 room events。', { count: dropped }) : ''].filter(Boolean).join('\n') };
+}
+
 /** The review wake is anchored on the original outgoing card, now annotated with its outcome. */
 function delegation_review_context(config, message) {
   const state = message.relay_report_state;
@@ -756,7 +815,7 @@ function group_task_profile(config, execution, profile) {
 export function free_task_files(config, member, execution, binding, { session = null, suggestions = [], reviews = [], stopped = [], process_access = true,
   workflow = null, room_members = [], goal = null, attachments = [], room = null, model_change = null, request_texts = [], linked_rooms = null,
   prompt_record = null, prompt_layers = {}, host_strategy = room?.host_strategy || '', host_strategy_record = null, protection = '', attachment_cache_lease = undefined,
-  steward_continuation = false, roster_runtime = null, host_rule_text, editable_text, retained_prompt_hash, model_observation, recent = '', previous_access = '' } = {}) {
+  steward_continuation = false, roster_runtime = null, host_rule_text, editable_text, retained_prompt_hash, model_observation, recent = '', room_changes = '', previous_access = '' } = {}) {
   if (config.steward || config.steward_private || config.moss_window) member = { ...member, role: 'member' };
   if (execution.restricted_origin) protection = 'conservative';
   const id = `free-${execution.id}`;
@@ -885,7 +944,7 @@ export function free_task_files(config, member, execution, binding, { session = 
       { from: previous_access, to: profile.project_access })
     : t('你在本会话中的项目权限已从 {from} 改为 {to}（见任务文件的 project_access）。本会话里之前被拒或做不了的操作，按新权限重新判断，需要时直接再试。',
       { from: previous_access, to: profile.project_access });
-  const prompt = [task_text.prompt, access_note, recent, from_guest ? GUEST_SOURCE_NOTE : '', task_room_note, source_note, window_note, relay_note,
+  const prompt = [task_text.prompt, access_note, room_changes, recent, from_guest ? GUEST_SOURCE_NOTE : '', task_room_note, source_note, window_note, relay_note,
     config.steward_private ? steward_note : '', memory_note, continuation_note].filter(Boolean).join('\n\n');
   // Keep member handoffs out of the user-input history. Members can open the file or read the attachment by ID.
   const images = takes_images(profile, config.api_home) && !inbox
@@ -1914,6 +1973,16 @@ export class FreeRoomRunner {
     }
   }
   /** The room's latest message from a person or member, for a pending goal nobody wrote a note for. */
+  /** The host's roster and failure changes since its last wake-up; the cursor moves on once read. */
+  async host_room_changes(member) {
+    const key = `host-room-changes:${member.name}`;
+    const cursor = Number(this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value) || 0;
+    const labels = Object.fromEntries((this.room?.members || []).map(item => [item.name, item.label || item.name]));
+    const { text, last_id } = await host_room_changes(this.config, cursor, { host_id: member.id, labels });
+    if (last_id > cursor) this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(key, String(last_id));
+    return text;
+  }
+
   async latest_excerpt(room) {
     const page = await api(this.config, `/messages?before=${room.latest_id ? room.latest_id + 1 : 0}&limit=5`);
     const latest = (page.messages || []).filter(message => message.author !== '系统').at(-1);
@@ -2360,6 +2429,8 @@ export class FreeRoomRunner {
       const request_texts = member.role === 'host' ? await wait('request_texts', () => user_request_texts(this.config, execution)) : [];
       if (member.role === 'host' && !group && !own_website(this.config.site)) await wait('host_experience', () => this.send_host_experience());
       const recent = group || resume || isolated_report ? '' : await wait('recent_excerpt', () => recent_excerpt(this.config, execution, { discussion: Boolean(session) }));
+      const room_changes = member.role === 'host' && !group && !resume && !isolated_report && !this.config.steward && !this.config.steward_private
+        ? await wait('room_changes', () => this.host_room_changes(member)) : '';
       const linked_rooms = member.role === 'host' && !this.config.steward && !group && !isolated_report
         ? await wait('linked_rooms', () => linked_room_summaries(this.config)) : null;
       if ((this.config.steward || this.config.steward_private) && this.room)
@@ -2389,7 +2460,7 @@ export class FreeRoomRunner {
         prompt_record, prompt_layers: prompt_layers(this.config.api_home), protection, attachment_cache_lease, steward_continuation,
         host_rule_text: prior_strategy ? prior_strategy.host_rule_text || '' : resume ? '' : undefined,
         editable_text: prior_strategy?.editable_text, retained_prompt_hash,
-        model_observation: this.session_observations.get(member.name), recent,
+        model_observation: this.session_observations.get(member.name), recent, room_changes,
         previous_access: group ? '' : this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`project-access:${member.name}`)?.value || '',
       });
       // The version covers the offered layers, or the confirmed layers retained in the bound session.
@@ -4053,8 +4124,9 @@ export class FreeRoomRunner {
       const steer = this.steers.get(execution.id);
       const member = (inbox.members || []).find(item => item.name === execution.member);
       if (!steer || execution.paused_at || !member) continue;
+      // A message sent at once is already in the turn as an interjection; pointing at it again would say it twice.
       const fresh = (member.pending || []).filter(item => ['ask', 'route', 'all'].includes(item.purpose) && !item.session_request_id && !item.batch_id
-        && !this.queued_noticed.has(item.id));
+        && !item.interjected && !this.queued_noticed.has(item.id));
       if (!fresh.length) continue;
       for (const item of fresh) this.queued_noticed.add(item.id);
       const listed = fresh.map(item => `#${item.id}（消息 #${item.message_id}）`).join('、');

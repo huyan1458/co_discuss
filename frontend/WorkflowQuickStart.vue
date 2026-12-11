@@ -28,7 +28,7 @@ function pick(item) {
 
 <template>
   <section v-if="loading || candidates.length" class="workflow-quick-start" :aria-label="t('选一个工作流开始')" :inert="disabled || undefined">
-    <p class="workflow-quick-start-title">{{ t("选一个工作流开始") }}</p>
+    <p class="workflow-quick-start-title"><UIcon name="i-lucide-network" />{{ t("选一个工作流开始") }}</p>
     <WorkflowPicker :items="candidates" :loading="loading" max-height="var(--quick-start-cards, min(36vh, 330px))" @pick="pick" />
     <InviteDialog v-model:open="inviting" :workflow-id="invite_key" @update:open="(value) => { if (!value) invite_key = ''; }" />
   </section>
@@ -36,5 +36,6 @@ function pick(item) {
 
 <style scoped>
 .workflow-quick-start { display: grid; gap: 10px; width: 100%; text-align: left; }
-.workflow-quick-start-title { margin: 0; color: var(--ui-text-muted); font-size: 13px; }
+.workflow-quick-start-title { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ui-text-muted); font-size: 13px; }
+.workflow-quick-start-title > svg, .workflow-quick-start-title > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; }
 </style>

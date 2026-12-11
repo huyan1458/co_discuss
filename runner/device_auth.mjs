@@ -199,7 +199,7 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
       if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) {
         // Going without a passkey drops the daily confirmation, so only the person at this computer may allow it.
         if (!credential && !pairing.without_passkey) {
-          throw Object.assign(new Error('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上添加设备时勾选“允许不用通行密钥”，再重新扫码'), { need: 'passkey' });
+          throw Object.assign(new Error('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上添加设备时勾选“免通行密钥”，再重新扫码'), { need: 'passkey' });
         }
         const chosen = pairing.origin || site;
         const { origin, rp_id } = require_origin(registry, site, credential ? credential_origin(credential) : (browser_origin || site));

@@ -113,8 +113,6 @@ def trace_related_rows(connection, room_id, reader, messages):
     rows = connection.execute("""SELECT i.id AS interjection_id,i.execution_id,r.message_id,i.status,i.updated_at
         FROM member_requests r JOIN execution_interjections i
             ON i.room_id=r.room_id AND i.submission_id='queue-'||r.message_id||'-'||r.member_id
-            AND (i.execution_id=r.execution_id OR EXISTS(SELECT 1 FROM retried_requests rr
-                WHERE rr.request_id=r.id AND rr.execution_id=i.execution_id))
         WHERE r.room_id=? AND (? IS NULL OR r.member_id=?) ORDER BY i.id""", (room_id, member_id, member_id))
     for row in rows:
         if row["message_id"] in messages:

@@ -69,7 +69,7 @@ To see what changed in this version, click the version number after "AI CoDiscus
 | --- | --- | --- |
 | Account | Set up admin account, Sign in, Sign out | [Python deployment](../deployment.md#python) |
 | Account | Display name, Change avatar, Site sessions, Change password | Manage the administrator account on a self-hosted Python site. At `127.0.0.1` you have administrator access automatically. |
-| Account → Paired devices | Add device, Temporary device (1 day of access), Allow access without a passkey, Pair this device, Activity, Unpair | [Pair a phone or tablet](remote.md#2-pair-your-phone-or-tablet-while-at-the-computer) |
+| Account → Paired devices | Add device, Temporary device, No passkey, Pair this device, Activity, Unpair | [Pair a phone or tablet](remote.md#2-pair-your-phone-or-tablet-while-at-the-computer) |
 | Appearance | Channel, Channel · Light | Choose a theme. Changes take effect immediately. |
 | Appearance → Language · 语言 | 简体中文, English | Choose the display language. Changes take effect immediately. |
 | Appearance → Visual effects | Full, Compact | Compact turns off background blur and layered shadows for smoother scrolling on slower devices. |

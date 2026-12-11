@@ -1004,8 +1004,9 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 .channel-empty h2 { color: #f1f3f7; font-size: 23px; line-height: 35px; font-weight: 650; }
 .channel-empty p { color: #a9b1c0; font-size: 14px; margin: 9px 0 22px; }
 .channel-empty h2 + .workflow-quick-start { margin-top: 22px; }
-/* A blank room keeps to the left half of the column, in line with the topic card, leaving the rest empty (user #25386). */
-.channel-empty:not(.is-moss) > * { max-width: 50%; }
+/* A blank room keeps to the left of the column, in line with the topic card, leaving the rest empty (user #25386);
+   two thirds rather than half, so a workflow card shows more of its description (#30594). */
+.channel-empty:not(.is-moss) > * { max-width: 66%; }
 /* MOSS at work breathes; reduced motion or effects uses a green corner dot instead (#15610). */
 .moss-avatar.is-running {
   --moss-running-dot: radial-gradient(closest-side, var(--status-running) 80%, transparent 100%) right bottom / var(--status-dot) var(--status-dot) no-repeat;

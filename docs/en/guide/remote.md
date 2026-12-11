@@ -44,8 +44,8 @@ Pairing can create a passkey, a credential you unlock with your face, fingerprin
 Each remote device must be paired once at the computer. You do not need to register an account or remember a password.
 
 1. On the computer's local site, open **Settings** → **Account** → **Paired devices** and select **Add device**. The site shows a QR code and a 12-character **Pairing code**. It is valid for 2 minutes and works once.
-   - For a borrowed device, select **Temporary device (1 day of access)**. It cannot be renewed.
-   - If an older browser does not support passkeys, such as an Android tablet without Google Play services, you can select **Allow access without a passkey**. This skips daily confirmation and renewal. After expiry, pair again at the computer. Use only when needed.
+   - For a borrowed device, select **Temporary device**. Access lasts 1 day and cannot be renewed.
+   - If an older browser does not support passkeys, such as an Android tablet without Google Play services, you can select **No passkey**. This skips daily confirmation and renewal. After expiry, pair again at the computer. Use only when needed.
 2. Scan the QR code with the phone or tablet. If scanning is unavailable, open your online site on that device, go to Settings, and enter the computer ID shown alongside the code and the code itself in the **Pair this device** form. When scanning, verify the computer's key fingerprint. Either way, the page checks that the reply comes from the computer showing the pairing code; if it says the computer did not prove its identity, update codiscuss on the computer to the latest version first.
 3. Follow the device prompt to confirm with Face ID, fingerprint, or the device passcode. The browser creates a non-exportable device key and passkey. The computer's rooms then appear under **Rooms** in the left sidebar.
 

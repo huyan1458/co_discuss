@@ -2,6 +2,14 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.48 (2026-12-11 04:26)
+
+- New: a self-hosted site can control your computer from a phone, invite outside experts and guests, and use cloud storage.
+- Changed: when a self-hosted site is reachable from outside, you must sign in to view rooms.
+- Changed: new installs turn on full host permissions by default; you can still turn them off in a room.
+- Fixed: if a member answered before reading your interjection, it is no longer treated as answered.
+- Changed: members in the same room can no longer share a display name.
+
 ## 0.6.47 (2026-12-10 17:33)
 
 - Fixed: the host now takes over when a member's run fails, and unhandled items move to the new host when you change hosts.

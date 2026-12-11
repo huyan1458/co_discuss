@@ -812,6 +812,14 @@ CREATE TABLE IF NOT EXISTS execution_interjections (
     UNIQUE(room_id,submission_id)
 );
 CREATE INDEX IF NOT EXISTS execution_interjections_execution ON execution_interjections(execution_id);
+-- A message the owner sent at once into a running execution, read through that execution's credential before it answered.
+-- The send-now request stays pending; the answer closes it only when its message is listed here, so an interjection
+-- the software took too late to read is answered by the next turn instead of being closed unread.
+CREATE TABLE IF NOT EXISTS interjection_reads (
+    execution_id INTEGER NOT NULL REFERENCES member_executions(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    PRIMARY KEY(execution_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS interjection_messages (
     interjection_id INTEGER NOT NULL REFERENCES execution_interjections(id) ON DELETE CASCADE,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

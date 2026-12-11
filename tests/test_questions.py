@@ -249,7 +249,8 @@ class QuestionTests(base.HostRoomTests):
         self.assertEqual(self.request(f"{self.path}/queue", {"action": "send", "id": queue[0]["id"]}, self.owner)[0], 200)
         detail = self.request(f"{self.path}/executions/{execution}", token=self.owner)[1]
         self.assertEqual(detail["status"] in ("dispatched", "started"), True, "the running turn goes on")
-        self.assertIn(answered["message_id"], [item["message_id"] for item in detail["requests"]])
+        self.assertNotIn(answered["message_id"], [item["message_id"] for item in detail["requests"]], "it waits until read")
+        self.assertIn(("Codex", "ask", "pending"), self.requests())
         self.assertEqual(len(self.request(f"{self.path}/inbox", token=self.owner)[1]["executions"][0]["interjections"]), 1)
 
     def test_steering_and_queue_restart_group_under_the_original(self):

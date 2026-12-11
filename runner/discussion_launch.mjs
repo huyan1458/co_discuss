@@ -5678,6 +5678,9 @@ async function host_invite(ctx, options) {
     return { member: away.name, rejoined: true };
   }
   const identity = member_identity_patch(options);
+  const same = identity.label && ctx.roster.find(member => member.status !== 'removed' && (ctx.labels[member.name] || member.name) === identity.label);
+  if (same) throw new Error(t('本房间已有显示名为“{label}”的成员：{name}（{status}）。要用它就直接点名；暂离的先请回；确实要再开一位就换个显示名。',
+    { label: identity.label, name: same.name, status: same.status === 'away' ? t('暂离') : t('在场') }));
   const taken = new Set([...ctx.roster.map(member => member.name), ...Object.keys(ctx.config.members || {})]);
   const base = away?.name || wanted;
   const name = taken.has(base) ? free_instance(base, taken) : base;

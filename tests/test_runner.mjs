@@ -96,7 +96,7 @@ import { promisify } from 'node:util';
 import { listen_local } from './local_port.mjs';
 import { detect_python, DiscussionStore, load_config, service_drafts, validate_config } from '../runner/discussion_runner.mjs';
 import { slash_insertion } from '../runner/slash_names.mjs';
-import { recent_excerpt, chat_task_files, cwd_key, edited_changes, expert_prompt_delivery, free_task_files, FreeRoomRunner, interjection_text, process_started, named_workflows, request_attachments, member_drafts, member_extra_directories, member_folders, review_capability_version, room_goal, user_request_texts, WAIT_COOLDOWN_MS, WAIT_NOTICE_MS } from '../runner/free_runner.mjs';
+import { host_room_changes, recent_excerpt, chat_task_files, cwd_key, edited_changes, expert_prompt_delivery, free_task_files, FreeRoomRunner, interjection_text, process_started, named_workflows, request_attachments, member_drafts, member_extra_directories, member_folders, review_capability_version, room_goal, user_request_texts, WAIT_COOLDOWN_MS, WAIT_NOTICE_MS } from '../runner/free_runner.mjs';
 import { ADAPTER_IDS, HOST_MODEL_RULES, host_model_rules, terminal_style } from '../runner/adapters/profiles.mjs';
 import { model_catalog_key, unknown_model } from '../runner/model_catalog.mjs';
 import { host_skill_digest } from '../runner/discussion_skills.mjs';
@@ -138,6 +138,37 @@ test('a user wake-up carries the unread messages before it, shortened', async t 
   assert.equal(await recent_excerpt(config, { requests: [ask], read_until: 10 }, { discussion: true }), '');
   assert.equal(await recent_excerpt(config, { requests: [{ ...ask, created_by: 'host' }], read_until: 10 }), '');
   assert.equal(await recent_excerpt(config, { requests: [ask], read_until: 14 }), '');
+});
+
+test('a host wake-up lists the roster changes the owner made since its last wake-up', async t => {
+  const at = Date.now();
+  const events = [
+    { id: 41, at, kind: 'member.joined', data: { member_id: 7, adapter: 'claude' } },
+    { id: 42, at, kind: 'api.write', data: { path: '/labels', client: 'Mozilla/5.0', payload: '{"labels": {"Claude-Fable": "神"}}' } },
+    { id: 43, at, kind: 'api.write', data: { path: '/labels', client: 'AI-CoDiscuss-host:Claude', payload: '{"labels": {"Claude-2": "神"}}' } },
+    { id: 44, at, kind: 'member.changed', data: { member_id: 7, status: 'away', from_status: 'active', role: 'member', from_role: 'member' } },
+    { id: 45, at, kind: 'execution.changed', data: { member_id: 8, execution_id: 90, status: 'cancelled', result: '用户打断' } },
+    { id: 46, at, kind: 'execution.changed', data: { member_id: 1, execution_id: 91, status: 'failed', result: '主持人自己' } },
+    { id: 47, at, kind: 'message.posted', data: {} },
+  ];
+  const paths = [];
+  const server = createServer((request, response) => {
+    paths.push(request.url);
+    const after = Number(new URL(request.url, 'http://x').searchParams.get('after')) || 0;
+    const page = events.filter(event => event.id > after);
+    response.end(JSON.stringify({ events: page, members: { 1: 'Claude', 7: 'Claude-Fable', 8: 'Claude-2' }, last_id: page.at(-1)?.id ?? after }));
+  });
+  await listen_local(server);
+  t.after(() => server.close());
+  const config = { site: `http://127.0.0.1:${server.address().port}`, room: 'r', token: 'test' };
+  const { text, last_id } = await host_room_changes(config, 40, { host_id: 1, labels: { 'Claude-Fable': '神' } });
+  assert.equal(last_id, 47);
+  assert.match(text, /神（Claude-Fable） 加入房间（claude）/);
+  assert.match(text, /房主把 Claude-Fable 的显示名改为 神/);
+  assert.match(text, /神（Claude-Fable）：在场 → 暂离/);
+  assert.match(text, /Claude-2 的执行 #90 被停止：用户打断/);
+  assert.doesNotMatch(text, /Claude-2 的显示名|#91/);
+  assert.equal((await host_room_changes(config, 47, { host_id: 1 })).text, '');
 });
 
 test('an ordinary host notice carries the child room and its delegated result', async t => {

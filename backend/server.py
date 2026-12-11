@@ -86,7 +86,7 @@ from .object_storage import (DOWNLOAD_SECONDS, OBJECT_MAX_BYTES, ObjectMissing, 
                              object_storage_quota_mib, object_storage_retention_days, object_storage_threshold_mib,
                              storage_http_error, storage_url)
 from . import object_storage as storage_admin
-from .free_room import save_relay_receipt
+from .free_room import note_interjection_reads, save_relay_receipt
 from .room_links import list_links
 from .free_room import insert_request, require_owner_or_host
 from .runtime import (begin_write, limit_values, owner_proxy_token, require_owner, token_hash,
@@ -10676,7 +10676,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts[3:] == ["messages"]:
             if method == "GET":
-                return self.respond(query_messages(connection, room_id, params, token, search_database=self.server.database))
+                listed = query_messages(connection, room_id, params, token, search_database=self.server.database)
+                note_interjection_reads(connection, room_id, params, [item["id"] for item in listed.get("messages", [])])
+                return self.respond(listed)
             payload = self.read_payload()
             if "no_finding" in payload:
                 if payload["no_finding"] is not True or any(
@@ -10710,6 +10712,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result, 200 if result["duplicate"] else 201)
         if len(parts) == 5 and parts[3] == "messages" and method == "GET":
             message = get_message(connection, room_id, int(parts[4]), params, token)
+            note_interjection_reads(connection, room_id, params, [message["id"]])
             if not message.get("author_label"):
                 message["author_label"] = member_display_names(connection, room_id).get(message["author"], message["author"])
             return self.respond(read_message_part(message, params))

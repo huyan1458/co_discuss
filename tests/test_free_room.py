@@ -536,6 +536,15 @@ class SingleMemberTests(FreeRoomTests):
         self.server.local_site = True
         self.assertEqual(self.request("/api/rooms")[1]["quotas"]["api:deepseek"], quota)
 
+    def test_display_name_taken_by_another_member_is_refused(self):
+        """Two members shown under one name cannot be told apart when named, so a second label of that name is refused (#30783)."""
+        self.assertEqual(self.request(f"{self.path}/labels", {"labels": {"Claude": "神"}}, self.owner)[0], 200)
+        status, body = self.request(f"{self.path}/labels", {"labels": {"Codex": "神"}}, self.owner)
+        self.assertEqual(status, 409)
+        self.assertIn("Claude", json.dumps(body, ensure_ascii=False))
+        self.assertEqual(self.request(f"{self.path}/labels", {"labels": {"Codex": "Claude"}}, self.owner)[0], 409)
+        self.assertEqual(self.request(f"{self.path}/labels", {"labels": {"Claude": "", "Codex": "神"}}, self.owner)[0], 200)
+
     def test_message_reads_name_members_as_shown_and_count_what_remains(self):
         """`author` takes the display name as well as the ID; pages say how many matches still follow."""
         self.say("帮我看看")
@@ -1592,6 +1601,31 @@ class SingleMemberTests(FreeRoomTests):
         cards = {item["id"]: item for item in self.request(self.path)[1]["free"]["executions"]}
         self.assertEqual((cards[running["id"]]["status"], cards[running["id"]]["layout_after"]), ("cancelled", first))
         self.assertEqual(cards[delivered["id"]]["layout_after"], now)
+
+    def test_send_now_into_a_running_turn_closes_only_after_that_turn_read_it(self):
+        """A message sent at once into a steerable turn stays pending; the answer closes it only if the turn read it first."""
+        for read in (False, True):
+            with self.subTest(read=read):
+                self.say("一", queue=True)
+                running = self.reserve()[1]
+                self.request(f"{self.path}/executions/{running['id']}",
+                             {"action": "delivery", "stoppable": True, "progress": True, "steer": True}, self.owner)
+                queued_id = self.say("二", queue=True)[1]["queued"]
+                self.assertEqual(self.request(f"{self.path}/queue", {"action": "send", "id": queued_id}, self.owner)[0], 200)
+                sent = self.messages()[-1][0]
+                inbox = self.request(self.path + "/inbox", token=self.owner)[1]
+                self.assertEqual(len(inbox["executions"][0]["interjections"]), 1)
+                self.assertTrue(next(item for item in inbox["members"][0]["pending"] if item["message_id"] == sent)["interjected"],
+                                "the runner does not point at it a second time")
+                if read:
+                    self.assertEqual(self.request(f"{self.path}/messages/{sent}?execution_id={running['id']}", token=self.member)[0], 200)
+                self.assertEqual(self.answer(running["id"], "答一")[0], 201)
+                statuses = {item["message_id"]: item["status"] for item in self.request(self.path)[1]["free"]["requests"]}
+                self.assertEqual(statuses[sent], "completed" if read else "pending")
+                if not read:
+                    follow = self.reserve()[1]
+                    self.assertEqual([item["message_id"] for item in follow["requests"]], [sent], "the next turn answers it")
+                    self.assertEqual(self.answer(follow["id"], "答二")[0], 201)
 
     def test_failure_affects_only_its_requests_and_release_requeues(self):
         """A failed execution keeps the room usable; a proven non-delivery returns requests to the queue."""

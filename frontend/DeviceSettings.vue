@@ -295,8 +295,8 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com" @input="invite = null">
         </label>
         <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'invite'" :disabled="Boolean(busy) || (origin === 'custom' && !custom_origin.trim())" @click="add_device" />
-        <UCheckbox v-if="local" v-model="without_passkey" :label="t('允许不用通行密钥')" />
-        <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备（只授权 1 天）')" />
+        <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
+        <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />
       </div>
       <div v-if="invite" class="device-invite" role="status">
         <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
