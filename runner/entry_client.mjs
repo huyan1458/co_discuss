@@ -149,6 +149,18 @@ function local_entry_port() {
 }
 
 /**
+ * Whether `site` is this computer's own website: a loopback address on the port this computer serves. Any other site is
+ * another machine's word (a different loopback port may forward to a remote server), so what it sends back is not
+ * enough on its own to write into a project or approve a tool.
+ */
+export function own_website(site) {
+  try {
+    const url = new URL(site);
+    return LOOPBACK_HOSTS.has(url.hostname) && Number(url.port || 80) === local_entry_port();
+  } catch { return false; }
+}
+
+/**
  * A link that opens the owner's protected site in a browser: the site turns it into a cookie (backend/entry_guard.py).
  * The URL is returned unchanged when the site is not protected. A fragment is kept (browsers keep it across the redirect).
  */

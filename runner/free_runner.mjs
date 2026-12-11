@@ -25,7 +25,8 @@ import { cleanup_room_checkpoints, inspect_checkpoint_root, observe_checkpoint_w
 import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { host_skill_digest } from './discussion_skills.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
-import { entry_access, owner_key_file, site_fetch } from './entry_client.mjs';
+import { entry_access, own_website, owner_key_file, site_fetch } from './entry_client.mjs';
+import { applied_here, rewind_patch_entries } from './patch_apply.mjs';
 import { ATTACHMENT_MAX_BYTES, CACHE_HEARTBEAT_MS, create_cache_lease, download_cached_attachment, drop_cache_lease, touch_cache_lease } from './attachment_cache.mjs';
 import { atomic_json } from './files.mjs';
 import { cached_model_default, MODEL_CACHE_MS, model_catalog_reader, unknown_model } from './model_catalog.mjs';
@@ -3583,6 +3584,23 @@ export class FreeRoomRunner {
     return false;
   }
 
+  /**
+   * Restore the files of a rewind. The site sends each patch to reverse, so another machine's site is believed only for
+   * patches this computer recorded when it applied them; checkpoint restores use this computer's own copies.
+   */
+  restore_rewind({ execution_ids, proposals = [] }) {
+    const trusted = own_website(this.config.site) ? proposals : proposals.filter(proposal => {
+      try { return applied_here(this.config.directory, rewind_patch_entries(this.config, proposal).root, proposal.patch_sha256); }
+      catch { return false; }
+    });
+    const refused = new Set(proposals.filter(item => !trusted.includes(item)).map(item => item.execution_id));
+    const result = restore_rewound_checkpoints(this.checkpoints, this.config.room, execution_ids.filter(id => !refused.has(id)),
+      { proposals: trusted, config: this.config });
+    result.skipped_untracked.push(...execution_ids.filter(id => refused.has(id))
+      .map(execution_id => ({ execution_id, reason: 'patch_unrecorded' })));
+    return result;
+  }
+
   /** Save the result before sending it. A crash during disk writes is ambiguous: do not replay them. */
   async finish_file_rewind(job, busy) {
     const { rewind_id, execution_ids } = job;
@@ -3595,10 +3613,7 @@ export class FreeRoomRunner {
       if (this.store.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?,?)').run(key, 'applying').changes) {
         let result;
         try {
-          result = busy ? skipped_file_rewind(execution_ids, 'stop_unconfirmed')
-            : restore_rewound_checkpoints(this.checkpoints, this.config.room, execution_ids, {
-              proposals: job.proposals || [], config: this.config,
-            });
+          result = busy ? skipped_file_rewind(execution_ids, 'stop_unconfirmed') : this.restore_rewind(job);
         } catch { result = skipped_file_rewind(execution_ids, 'restore_unconfirmed'); }
         saved = JSON.stringify(public_file_rewind(result));
         this.store.db.prepare('UPDATE metadata SET value=? WHERE key=?').run(saved, key);
@@ -4289,7 +4304,9 @@ export class FreeRoomRunner {
         if (turn.stopping) this.request_stop(child);
       },
       on_output: (path, chunk) => appendFileSync(path, chunk, { mode: 0o600 }),
-      ...(capabilities_of(profile.adapter).interactive_approval ? {
+      // A decision comes back through the site, so only this computer's own website may approve tools. Elsewhere the
+      // software gets no approval channel and refuses what it would have asked about.
+      ...(capabilities_of(profile.adapter).interactive_approval && own_website(this.config.site) ? {
         on_approval: event => this.note_chat_approval(turn, event),
       } : {}),
       on_diagnostic: facts => {

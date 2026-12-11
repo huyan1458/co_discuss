@@ -196,7 +196,8 @@ async function invite_site(home, site_url, guest = false) {
   const { direct_link, keyed_links } = await import('./remote_launch.mjs');
   const direct = direct_link(home);
   if (direct && (!site_url || site_url === direct.site)) return { site: direct.site, link: direct };
-  const sites = Object.entries(keyed_links(home).sites);
+  // A self-hosted site (queue only) does not receive invited members; they come in through a relay.
+  const sites = Object.entries(keyed_links(home).sites).filter(([, link]) => !link.queue_only);
   const found = site_url ? sites.find(([origin]) => origin === site_url) : sites.length === 1 ? sites[0] : null;
   if (guest && !found && !sites.length && !direct) throw new GatewayError(400, '访客邀请需要已绑定的线上站点。托管账号也可由管理员开启自有域名隧道，并为该账号开通直连。', {}, 'site_missing');
   if (!found) throw sites.length ? new GatewayError(400, '这台电脑绑定了多个自建中转，请指定邀请使用的网站', {}, 'site_required')

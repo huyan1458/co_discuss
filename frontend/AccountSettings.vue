@@ -1,8 +1,9 @@
 <script setup>
 import { format_datetime } from "./timezone.js";
-import { computed, inject, reactive, ref, watch } from "vue";
+import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
 import { cache_scope, create_latest_guard } from "./latest-guard.js";
 import AvatarCropModal from "./AvatarCropModal.vue";
+import ConfirmDialog from "./ConfirmDialog.vue";
 import DeviceSettings from "./DeviceSettings.vue";
 import SecretKeyInput from "./SecretKeyInput.vue";
 import { connection_test_notice, setting_change_warning, object_storage_fields, object_storage_key_saved, object_storage_provider, object_storage_providers, object_storage_values,
@@ -228,6 +229,52 @@ async function end_sessions(target, message) {
   if (await run("revoke", () => bridge.admin.revoke(target), message)) await load_sessions();
 }
 
+// ---- Computers bound to a self-hosted site that others reach; the one running the AI binds itself with a one-time command. ----
+const SETUP_POLL_MS = 3000;
+const machines = computed(() => account.value.machines);
+const setup = ref(null);
+const releasing = ref(null), releasing_open = ref(false);
+let setup_timer = null;
+const site_origin = () => window.location.origin;
+
+watch(() => Boolean(account.value.pairing && state_key.value === "profile"), (shown) => {
+  if (shown) bridge.admin.machines().catch((error) => { if (!machines.value) bridge.notify("error", error.message); });
+}, { immediate: true });
+
+/** Show the binding command, and put it away once a new computer appears or it expires. */
+function create_setup() {
+  return run("setup", async () => {
+    const known = new Set((await bridge.admin.machines()).map((item) => item.id));
+    setup.value = await bridge.admin.create_machine_setup();
+    clearInterval(setup_timer);
+    setup_timer = setInterval(async () => {
+      const bound = Date.now() < setup.value?.expires_at
+        ? await bridge.admin.machines().then((list) => list.some((item) => !known.has(item.id)), () => false) : null;
+      if (bound === false) return;
+      clearInterval(setup_timer);
+      setup.value = null;
+      if (bound) bridge.notify("info", t("电脑已绑定"));
+    }, SETUP_POLL_MS);
+  });
+}
+
+async function copy_setup() {
+  try {
+    await bridge.copy_text(setup.value.command);
+    bridge.notify("info", t("已复制"));
+  } catch (error) { bridge.notify("error", error.message); }
+}
+
+function ask_release(item) {
+  releasing.value = item;
+  releasing_open.value = true;
+}
+const release_items = computed(() => [t("网站不再向这台电脑转交操作，配对过的设备也操作不了它。"),
+  t("要清掉电脑上的连接记录，在那台电脑上运行 codiscuss local disconnect {site}。", { site: site_origin() })]);
+const release = (item) => run("release", () => bridge.admin.release_machine(item.id), t("电脑已解绑"));
+
+onUnmounted(() => clearInterval(setup_timer));
+
 const device_label = (agent) => bridge.device.label(agent);
 
 function seen(seconds) {
@@ -261,7 +308,7 @@ async function save_password() {
     <form v-else-if="state_key === 'register' || state_key === 'login'" class="dialog-form account-form" :aria-label="state_key === 'register' ? t('设置管理员账号') : t('登录管理员账号')" @submit.prevent="submit_auth">
       <p class="fine-print account-intro">
         <template v-if="state_key === 'register'">{{ t('设置站点管理员账号：名称和头像对所有访客可见，登录后可在没有房间凭据的浏览器中存档、恢复、删除房间。') }}</template>
-        <template v-else>{{ t('登录后可管理房间；未登录时仍可阅读并使用本浏览器创建的房间。') }}</template>
+        <template v-else>{{ t('登录后查看和管理本站房间。') }}</template>
       </p>
       <UFormField :label="t('用户名')" :description="state_key === 'register' ? t('1–30 个字符，也是公开显示的名称') : undefined" required>
         <UInput v-model="auth_form.username" autocomplete="username" :maxlength="30" required class="w-full" :aria-label="t('用户名')" />
@@ -301,6 +348,27 @@ async function save_password() {
         </div>
       </div>
 
+      <section v-if="account.pairing" class="account-devices" aria-labelledby="account-computers-heading">
+        <h4 id="account-computers-heading">{{ t('绑定电脑') }}</h4>
+        <p class="fine-print">{{ t('绑定运行 AI 的电脑后，在那台电脑的本机网页“设置 → 账号 → 添加设备”扫码，设备才能操作它。') }}</p>
+        <!-- The buttons come first, so neither the command nor a computer list arriving later moves them. -->
+        <div class="account-setup-actions">
+          <UButton :label="setup ? t('重新生成') : t('生成令牌')" icon="i-lucide-key-round" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'setup'" :disabled="Boolean(busy)" @click="create_setup" />
+          <UButton v-if="setup" :label="t('复制命令')" icon="i-lucide-copy" color="neutral" variant="soft" size="sm" @click="copy_setup" />
+        </div>
+        <div v-if="setup" class="account-setup" role="status">
+          <code>{{ setup.command }}</code>
+          <p class="fine-print">{{ t('在运行 AI 的电脑上执行；{time} 前有效，只能用一次。', { time: seen(setup.expires_at / 1000) }) }}</p>
+        </div>
+        <ul v-if="machines?.length" class="account-device-list">
+          <li v-for="item in machines" :key="item.id">
+            <span><strong>{{ item.name }}</strong><small>{{ item.online ? t('在线') : t('离线') }}</small></span>
+            <UButton :label="t('解绑')" color="neutral" variant="ghost" size="xs" :disabled="Boolean(busy)" @click="ask_release(item)" />
+          </li>
+        </ul>
+        <ConfirmDialog v-model:open="releasing_open" :title="t('解绑「{value1}」', { value1: releasing?.name || '' })" :items="release_items"
+          :confirm-label="t('解绑')" danger @confirm="release(releasing)" />
+      </section>
       <!-- A hosted account signs in at the entry, not with paired devices: it signs out there, and its password is reset by
            whoever opened the account. -->
       <section v-if="view.launch.projects_restricted && via_entry" class="account-devices" aria-labelledby="account-entry-heading">
@@ -379,6 +447,10 @@ async function save_password() {
 <style scoped>
 .account-settings-body { display: grid; align-content: start; gap: 12px; }
 .account-devices { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.account-setup { width: 100%; }
+.account-setup code { display: block; padding: 8px; border: 1px solid var(--ui-border); border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+.account-setup p { margin: 4px 0 0; }
+.account-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .account-storage-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 1.5; }
 .account-storage-providers { display: flex; flex-wrap: wrap; gap: 6px; }
 .account-storage-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }

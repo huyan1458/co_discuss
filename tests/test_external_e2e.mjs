@@ -108,12 +108,14 @@ async function member_id_of(b, a) {
 
 test('harness: a paired device reaches B\'s room through the stand-in site, which only ever sees ciphertext', async t => {
   const b = await computer_b(t);
-  const { start_pairing, pairing_proof, pairing_passkey_challenge } = await import('../runner/device_auth.mjs');
+  const { start_pairing, pairing_proof, pairing_passkey_challenge, computer_proof, machine_fingerprint } = await import('../runner/device_auth.mjs');
   const device = await external_signer(b.link.id), passkey = software_passkey(new URL(b.relay.url).hostname);
   const { code } = start_pairing(b.home, { site: b.relay.url });
   const paired = await relay_call(b.relay.url, b.machine, { action: 'device-pair', payload: { public_key: device.public_key, label: '测试设备',
     proof: pairing_proof(code, b.link.id, device.public_key), passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), b.relay.url) } });
   assert.equal(paired.status, 200, JSON.stringify(paired.body));
+  // The live relay's answer vouches for this computer too, which the online website's page checks.
+  assert.equal(paired.body.proof, computer_proof(code, b.link.id, machine_fingerprint(b.link), device.public_key));
   const listed = await relay_call(b.relay.url, b.machine, { action: 'room-api', payload: { method: 'GET', path: '/api/rooms' } }, { signer: device });
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.ok(listed.body.rooms.some(item => item.id === b.room.room.id));

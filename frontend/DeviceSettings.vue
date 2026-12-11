@@ -162,8 +162,13 @@ watch(() => device.value.list, () => {
 });
 
 const current = computed(() => devices.value?.find((item) => item.current));
-// The computer said this browser is not paired (or no longer is): show the code form even before settings load.
-const needs_pairing = computed(() => !local.value && view.value.admin.devices && !view.value.admin.logged_in);
+// The computer said this browser is not paired (or no longer is): show the code form even before settings load. A
+// self-hosted site offers it to the signed-in administrator once a computer is bound.
+const needs_pairing = computed(() => {
+  const admin = view.value.admin;
+  if (local.value) return false;
+  return admin.devices ? !admin.logged_in : Boolean(admin.pairing && admin.logged_in && !admin.paired && admin.machines?.length);
+});
 const renew_due = computed(() => current.value && !current.value.temporary && current.value.expires_at - Date.now() < RENEW_SOON_MS);
 
 async function pair() {

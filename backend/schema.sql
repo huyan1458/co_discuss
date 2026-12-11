@@ -335,7 +335,8 @@ CREATE TABLE IF NOT EXISTS admin_attempts (
     locked_until INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
--- One-time registration token from `codiscuss token` on the deploying computer; cleared once the administrator registers.
+-- One-time token that binds a computer (hash only): written by `codiscuss token` for the online website, or by the
+-- administrator's account page on a self-hosted one. It never registers an account.
 CREATE TABLE IF NOT EXISTS admin_setup (
     id INTEGER PRIMARY KEY CHECK(id=1),
     token_hash TEXT NOT NULL,

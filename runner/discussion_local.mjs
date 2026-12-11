@@ -33,7 +33,9 @@ const LOCAL_HELP = t(`用法：codiscuss local open|start|status|stop [--json]
 
 connect 把这台电脑绑定到线上网站（只用于外出时中转，网站不存房间、不设账号）：用部署者的一次性绑定令牌登记本机，
   令牌取自 --setup-key，未给出时在本机经 wrangler 直接生成（须是部署网站的电脑且已 wrangler login）；
-  之后在电脑本机网页“设置 → 账号 → 添加设备”扫码配对外出设备。自托管 Python 站点则打开连接链接完成接入。
+  之后在电脑本机网页“设置 → 账号 → 添加设备”扫码配对外出设备。
+  自托管 Python 站点：在网站“设置 → 账号 → 绑定电脑”生成令牌，带 --setup-key 绑定后同样用扫码配对设备；
+  不带令牌则打开连接链接，只连接这台电脑上的浏览器。
 disconnect 撤销该站点的新启动权限（含其他设备经网站转来的启动）；已运行的讨论须另行暂停。
 数据保留在服务目录中；重新 connect 会替换该站点的旧连接。
 结果摘要写入终端；输出被重定向或加 --json 时 JSON 写入 stdout。
@@ -63,13 +65,15 @@ export function save_site_connection(home, site, token = null) {
 }
 
 /** Start the local service and open a site-bound connection whose credential stays in the URL fragment. */
-async function connect_site(home, site, no_open, setup_key) {
+async function connect_site(home, site, { no_open, setup_key, relay_only }) {
   const origin = connection_site(site);
   const local = await start_local(home);
   // The online website keeps no rooms or accounts: this computer binds itself with the deployer's one-time token.
+  // A self-hosted site that takes computers the same way is bound only when its token is given.
   const state = await fetch(`${origin}/api/admin`, { redirect: 'error', signal: AbortSignal.timeout(10000) }).then(response => response.json()).catch(() => ({}));
-  if (state.devices) {
-    await bind_machine(home, origin, setup_key);
+  // The management panel asks for a relay only (--relay-only): it does not list or manage self-hosted bindings.
+  if (state.devices || (state.pairing && setup_key && !relay_only)) {
+    await bind_machine(home, origin, setup_key, { queue_only: !state.devices });
     if (!no_open) open_site(signed_site_url(`${local.url}/#settings=devices`, home));
     return { connected: origin, local_url: local.url, url: `${local.url}/#settings=devices`, bound: true };
   }
@@ -85,8 +89,8 @@ async function connect_site(home, site, no_open, setup_key) {
  * Register this computer with an online website using a one-time setup token, then publish its keys and signed device
  * list. Without a token given, the deploying computer creates one through wrangler, as `codiscuss token` does.
  */
-export async function bind_machine(home, origin, setup_key) {
-  const { machine_link, sync_remote_launches } = await import('./remote_launch.mjs');
+export async function bind_machine(home, origin, setup_key, { queue_only = false } = {}) {
+  const { machine_link, set_queue_only, sync_remote_launches } = await import('./remote_launch.mjs');
   let key = setup_key;
   if (!key) {
     try { key = (await import('./admin_account.mjs')).create_admin_token().token; }
@@ -97,6 +101,7 @@ export async function bind_machine(home, origin, setup_key) {
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...link, setup_key: key }) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || t('绑定失败：HTTP {value1}', { value1: response.status }));
+  set_queue_only(home, origin, queue_only);
   // From now on this website reaches the local one only as the relay's bridge, never with a browser connection credential.
   (await import('./relay_channel.mjs')).bridge_token(home, origin);
   await sync_remote_launches(home);
@@ -356,6 +361,7 @@ function local_summary(command, result, opened) {
 export async function local_main(args, output) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     'no-open': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, 'setup-key': { type: 'string' },
+    'relay-only': { type: 'boolean' },
   } });
   const [command = 'open', site] = positionals;
   const home = service_home();
@@ -369,7 +375,8 @@ export async function local_main(args, output) {
   if (['connect', 'disconnect'].includes(command)) {
     if (positionals.length !== 2 || (values['no-open'] && command !== 'connect')) throw new Error(LOCAL_HELP);
     const origin = connection_site(site);
-    const result = command === 'connect' ? await connect_site(home, origin, values['no-open'], values['setup-key'])
+    const result = command === 'connect'
+      ? await connect_site(home, origin, { no_open: values['no-open'], setup_key: values['setup-key'], relay_only: values['relay-only'] })
       : (save_site_connection(home, origin), { disconnected: origin });
     report(result, command === 'connect' && !values['no-open']);
     return result;

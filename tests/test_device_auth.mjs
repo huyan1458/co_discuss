@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
-import { update_pairing_origins, device_command, open_signed_request, pairing_passkey_challenge, pairing_proof, signed_device_list, start_pairing } from '../runner/device_auth.mjs';
+import { computer_proof, update_pairing_origins, device_command, machine_fingerprint,open_signed_request, pairing_passkey_challenge, pairing_proof, raw_point, revoke_device, signed_device_list, start_pairing } from '../runner/device_auth.mjs';
+import { bind_machine, save_site_connection } from '../runner/discussion_local.mjs';
+import { phone_link } from '../runner/discussion_service.mjs';
+import { invite_site_state } from '../runner/external_gateway.mjs';
+import { start_relay_channels } from '../runner/relay_channel.mjs';
+import { keyed_links, machine_link, machine_links, relay_cipher, relay_commands, seal, unseal } from '../runner/remote_launch.mjs';
 import { guard_remote_request } from '../runner/remote_policy.mjs';
 import { verify_assertion, verify_registration } from '../runner/webauthn.mjs';
+import { site_json, start_python_site, temp_home } from './external_harness.mjs';
 import { software_device, software_passkey } from './passkey_authenticator.mjs';
 
 const SITE = 'https://codiscuss.pages.dev', MACHINE = 'machine-1';
@@ -306,4 +317,154 @@ test('the computer records trust changes and remote writes for the device list, 
   const events = recent_audit(home).map(entry => [entry.event, entry.device ?? null]);
   assert.deepEqual(events.slice(0, 3), [['device.revoked', device.id], ['device.paired', device.id], ['pairing.started', null]]);
   assert.ok(!JSON.stringify(recent_audit(home)).includes('proof'), 'no secrets or content are kept');
+});
+
+/** What the website holds for one queued command: its envelope for this computer, and the key that opens the answer. */
+async function queued_envelope(machine_key, id, sealed) {
+  const curve = { name: 'ECDH', namedCurve: 'P-256' };
+  const ephemeral = await crypto.subtle.generateKey(curve, true, ['deriveBits']);
+  const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', ephemeral.publicKey);
+  const key = await relay_cipher(await crypto.subtle.exportKey('jwk', ephemeral.privateKey), machine_key);
+  return { key, envelope: { key: { kty, crv, x, y }, ...await seal(key, sealed, id) } };
+}
+
+test('a self-hosted site passes only signed commands of a paired, unlocked device to the bound computer', async t => {
+  const site_home = temp_home(t, 'pairing-site', { cleanup: false }), home = temp_home(t, 'pairing-computer', { cleanup: false });
+  const site = await start_python_site(t, site_home, { DISCUSS_ADMIN_SETUP_KEY: 'install-token' }, { exposed: true, cleanup_home: true });
+  const computer = await start_python_site(t, home, {}, { local_launch: true, cleanup_home: true });
+  const registered = await fetch(`${site.url}/api/admin/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: '老板', password: 'password-123', setup_key: 'install-token' }) });
+  const cookie = registered.headers.get('set-cookie').split(';')[0];
+  const admin = (path, body) => site_json(site.url, path, { body, headers: { Cookie: cookie } });
+
+  // A browser connected before binding: its saved token stops working once the computer is bound.
+  const old_token = 'c0'.repeat(32);
+  save_site_connection(home, site.url, old_token);
+  const old_browser = async () => (await site_json(computer.url, '/api/local/settings',
+    { headers: { Origin: site.url, 'X-CoDiscuss-Local': '1', 'X-CoDiscuss-Connection': old_token } })).status;
+  assert.notEqual(await old_browser(), 403);
+
+  assert.equal((await admin('/api/admin')).body.pairing, true);
+  const machine_id = await bind_machine(home, site.url, (await admin('/api/machines/setup', {})).body.setup_key, { queue_only: true });
+  assert.equal(await old_browser(), 403);
+  const link = machine_links(home).sites[site.url];
+  const keys = (await admin(`/api/guest/${machine_id}/key`)).body;
+  assert.equal(machine_fingerprint({ public_key: keys.public_key, sign_public_key: keys.sign_key }), machine_fingerprint(link));
+
+  // No relay connection is opened to such a site, and what needs a relay does not pick it.
+  const stop = new AbortController();
+  const channels = start_relay_channels(home, { signal: stop.signal });
+  assert.equal(await Promise.race([channels.done().then(() => 'idle'), sleep(500).then(() => 'held')]), 'idle');
+  stop.abort();
+  assert.equal(await phone_link(home, computer.url, 'room-1'), '');
+  assert.equal((await invite_site_state(home)).problem, 'site_missing');
+
+  const device = await software_device(machine_id), passkey = software_passkey('127.0.0.1');
+  const ran = [];
+  const run = async command => { ran.push(command); return { status: 200, body: { ran: command.command } }; };
+  const send = async (path, sealed_request) => {
+    const id = randomUUID();
+    const { key, envelope } = await queued_envelope(keys.public_key, id, await sealed_request(id));
+    assert.equal((await admin(`/api/machines/${machine_id}/${path}`, { id, envelope })).body.status, 'pending');
+    await Promise.all(await relay_commands(home, { run, wait: 0 }));
+    const answer = (await admin(`/api/machines/${machine_id}/commands/${id}`)).body;
+    assert.equal(answer.status, 'done');
+    return unseal(key, answer.response, `${id}:response`);
+  };
+  const command = (action, payload) => send('commands', id => device.seal(id, { action, payload }));
+
+  assert.equal((await command('settings')).body.need, 'pairing');
+  const { code } = start_pairing(home, { site: site.url, machine: machine_id });
+  const paired = await send('pair', async () => ({ body: JSON.stringify({ action: 'device-pair', machine: machine_id, sent_at: Date.now(),
+    payload: { public_key: device.public_key, label: 'Phone', proof: pairing_proof(code, machine_id, device.public_key),
+      passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), site.url) } }) }));
+  assert.equal(paired.status, 200, paired.body.error);
+  assert.equal(paired.body.proof, computer_proof(code, machine_id, machine_fingerprint(link), device.public_key));
+  // A queue-only website takes no external members, so an invite redeemed through it is just an unpaired browser's request.
+  assert.equal((await send('commands', async () => ({ body: JSON.stringify({ action: 'external-redeem', machine: machine_id, sent_at: Date.now() }) }))).body.need, 'pairing');
+  assert.deepEqual(ran, []);
+  assert.equal((await command('settings')).body.ran, 'settings');
+  assert.equal(ran.at(-1).device, device.id);
+
+  const registry_path = join(home, 'devices.json'), registry = JSON.parse(readFileSync(registry_path, 'utf8'));
+  registry.devices[device.id].unlocked_until = 0;
+  writeFileSync(registry_path, JSON.stringify(registry));
+  assert.equal((await command('settings')).body.need, 'unlock');
+  assert.equal(ran.length, 1);
+  const options = (await command('passkey-challenge', { purpose: 'unlock' })).body;
+  assert.equal((await command('device-unlock', { challenge_id: options.challenge_id, assertion: passkey.get(options.challenge, site.url) })).status, 200);
+  assert.equal((await command('settings')).status, 200);
+
+  revoke_device(home, device.id);
+  assert.equal((await command('settings')).body.need, 'pairing');
+  assert.equal(ran.length, 2);
+});
+
+test('the web page records a pairing only when the computer showing the code vouches for the keys it was handed', async t => {
+  const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const functions = ['machine_fingerprint', 'pair_this_device']
+    .map(name => source.match(new RegExp(`async function ${name}\\([\\s\\S]*?\\n\\}`))[0]).join('\n');
+  const computer = () => {
+    const home = home_dir(t);
+    machine_link(home, SITE);
+    const link = keyed_links(home).sites[SITE];
+    return { home, link, keys: { id: link.id, public_key: link.public_key, sign_key: link.sign_public_key } };
+  };
+  const real = computer(), other = computer();
+  // What a website that put another computer in the real one's place hands out under the real one's id.
+  const swapped = { ...other.keys, id: real.link.id };
+  const device = await software_device(real.link.id);
+  const answers = (payload, link) => device_command(real.home, { site: SITE, machine_id: real.link.id, device_id: null, link }, 'device-pair', payload);
+
+  /** Type the code (or scan it, with the real computer's fingerprint) into the page that was handed `keys`. */
+  const pair = async (keys, answer, { scanned = false } = {}) => {
+    const { code } = start_pairing(real.home, { site: SITE, without_passkey: true });
+    const stored = {};
+    const context = vm.createContext({ crypto, TextEncoder, navigator: {}, location: { origin: SITE }, t: text => text,
+      state: { device: { pairing_machine: '', pairing_fp: scanned ? machine_fingerprint(real.link) : '' }, admin: {} },
+      bytes_to_b64url: bytes => Buffer.from(new Uint8Array(bytes)).toString('base64url'),
+      device_identity: async () => ({ public_jwk: device.public_key, raw: Buffer.from(raw_point(device.public_key)).toString('base64url') }),
+      request_json: async () => keys, pair_exchange: async (_, payload) => answer(payload), passkey_prompt: ({ run }) => run(),
+      PASSKEY_UNAVAILABLE: new Set(['NotSupportedError']), PAIRED_KEY: 'paired', device_label: () => 'Phone', server_text: (_, text) => text,
+      localStorage: { setItem: (key, value) => { stored[key] = value; } }, pairing_scope: () => '', clear_relay_memory() {}, purge_cached_attachments() {},
+      publish_view() {}, notify() {}, load_admin_state: async () => {}, load_launch_settings: async () => {}, computer_rooms_only: () => false });
+    vm.runInContext(functions, context);
+    const failure = await context.pair_this_device(code, real.link.id).then(() => '', error => error.message);
+    return { failure, paired: Boolean(stored.paired) };
+  };
+
+  for (const scanned of [false, true]) {
+    assert.deepEqual(await pair(real.keys, payload => answers(payload, real.link), { scanned }), { failure: '', paired: true });
+  }
+  // Typed: the impostor either just says yes, or passes the request on to the real computer and returns its answer.
+  for (const answer of [async () => ({ status: 200, body: { device_id: device.id } }), payload => answers(payload, real.link)]) {
+    const refused = await pair(swapped, answer);
+    assert.equal(refused.paired, false);
+    assert.match(refused.failure, /没有证明自己的身份|不是显示这个配对码的电脑/);
+  }
+  // Scanned: the swapped keys are caught before anything is sent.
+  const scanned = await pair(swapped, () => assert.fail('nothing is sent'), { scanned: true });
+  assert.equal(scanned.paired, false);
+  assert.match(scanned.failure, /二维码不符/);
+  // A computer from before this check answers without a proof, and the page asks for an update.
+  const old = await pair(real.keys, payload => answers(payload));
+  assert.equal(old.paired, false);
+  assert.match(old.failure, /更新到最新版/);
+});
+
+test('with several websites bound, the chosen pairing address decides which one the new device joins', t => {
+  const home = home_dir(t);
+  machine_link(home, 'https://one.example');
+  const second = machine_link(home, 'https://two.example');
+  const launch = fileURLToPath(new URL('../runner/discussion_launch.mjs', import.meta.url));
+  const run = (command, input) => {
+    const result = spawnSync(process.execPath, [launch, command, '--stdin'], { windowsHide: true, encoding: 'utf8', input: JSON.stringify(input),
+      env: { ...process.env, DISCUSS_SERVICE_HOME: home } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(run('devices', {}).origins, ['https://one.example', 'https://two.example']);
+  const invite = run('device-pairing', { origin: 'https://two.example' });
+  assert.equal(invite.machine, second.id);
+  assert.ok(invite.url.startsWith('https://two.example/#pair='));
 });

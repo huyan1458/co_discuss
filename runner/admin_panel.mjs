@@ -1539,7 +1539,8 @@ async function keep_tunnel(data) {
 
 /** The online site this computer is bound to (`codiscuss local connect`) and its id there, or null. */
 function bound_site(data) {
-  const [site, link] = Object.entries(machine_links(data).sites || {}).find(([, item]) => item?.id && item?.private_key) || [];
+  // A self-hosted Python site (queue only) is bound the same way but is not a relay this panel manages.
+  const [site, link] = Object.entries(machine_links(data).sites || {}).find(([, item]) => item?.id && item?.private_key && !item.queue_only) || [];
   return site ? { site, machine: link.id, region: RELAY_REGIONS.includes(link.relay_region) ? link.relay_region : 'apac' } : null;
 }
 
@@ -1565,7 +1566,7 @@ async function self_hosted_sites(data, local_version) {
   const connections = JSON.parse(readFileSync(path, 'utf8'));
   const links = machine_links(data).sites || {};
   const sites = Object.entries(connections.sites || {}).filter(([site, connection]) =>
-    connection?.token_hash && !connection.bridge_hash && site !== connections.relay_site && !links[site]?.private_key);
+    links[site]?.queue_only || connection?.token_hash && !connection.bridge_hash && site !== connections.relay_site && !links[site]?.private_key);
   return Promise.all(sites.map(([site]) => self_hosted_site_version(site, local_version)));
 }
 
@@ -1724,7 +1725,7 @@ async function set_relay_url(data, url) {
 /** Bind this computer to an online site with a one-time token, as `codiscuss local connect` does. */
 function connect_site(data, site, setup_key) {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [installed_script('discussion_local.mjs'), 'connect', String(site || '').trim(), '--setup-key', String(setup_key || '').trim(), '--no-open', '--json'],
+    const child = spawn(process.execPath, [installed_script('discussion_local.mjs'), 'connect', String(site || '').trim(), '--setup-key', String(setup_key || '').trim(), '--no-open', '--json', '--relay-only'],
       { cwd: data, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DISCUSS_SERVICE_HOME: data } });
     let output = '', errors = '';
     child.stdout.on('data', chunk => { output += chunk; });

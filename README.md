@@ -185,7 +185,7 @@ flowchart TB
 The runner wakes local members on the connected computer. External members run on the invited computer, and API providers process model requests. See [Deployment](docs/en/deployment.md), [Phone and remote use](docs/en/guide/remote.md) and [Admin panel and hosted accounts](docs/en/guide/admin.md).
 
 > [!WARNING]
-> Self-hosted Python sites, including Docker deployments, support administrator sign-in. Room reads have no per-room access controls, so anyone who can reach the room site can read its rooms. The Cloudflare site stores no rooms and shows them only to devices paired at your computer; paired devices cache viewed attachments in the browser (unencrypted) until unpaired. Read the [security policy](.github/SECURITY.md) before exposing a site publicly.
+> A self-hosted Python site (including Docker) reached beyond loopback shows rooms only to its signed-in administrator; it has a single account and no per-user room isolation. The Cloudflare site stores no rooms and shows them only to devices paired at your computer; paired devices cache viewed attachments in the browser (unencrypted) until unpaired. Read the [security policy](.github/SECURITY.md) before exposing a site publicly.
 
 ## Documentation
 

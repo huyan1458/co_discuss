@@ -204,6 +204,16 @@ export function remove_direct_link(home) {
   save_machine_links(home, links);
 }
 
+/** A self-hosted site has no live relay: its commands only wait in its queue, so no relay connection is opened to it. */
+export function set_queue_only(home, site, queue_only) {
+  const links = machine_links(home);
+  const link = links.sites[site];
+  if (!link || Boolean(link.queue_only) === queue_only) return;
+  if (queue_only) link.queue_only = true;
+  else delete link.queue_only;
+  save_machine_links(home, links);
+}
+
 /** Forget a site's pairing so it can no longer hand launches to this computer. */
 export function unlink_machine(home, site) {
   const links = machine_links(home);
@@ -423,11 +433,12 @@ async function answer_command(home, site, link, { id, envelope }, { run, log, he
   let response;
   try {
     // An external member may only redeem an invite this way; external_gateway.mjs answers it and nothing else runs.
-    if (is_external_request(sealed)) ({ response } = await answer_external(home, { machine_id: link.id, link, on_change: () => sync_remote_launches(home) }, id, sealed));
+    // A queue-only website takes no external members at all, so their requests fall through and are refused.
+    if (!link.queue_only && is_external_request(sealed)) ({ response } = await answer_external(home, { machine_id: link.id, link, on_change: () => sync_remote_launches(home) }, id, sealed));
     else {
       const { request, device_id } = await open_relay_request(home, id, sealed, link.id);
       claim_relayed_command(home, id, request.sent_at);
-      response = DEVICE_ACTIONS.has(request.action) ? await device_command(home, { site, machine_id: link.id, device_id, on_change: () => sync_remote_launches(home) }, request.action, request.payload)
+      response = DEVICE_ACTIONS.has(request.action) ? await device_command(home, { site, machine_id: link.id, link, device_id, on_change: () => sync_remote_launches(home) }, request.action, request.payload)
         : await run({ ...relayed_command(site, request.action, request.payload), device: device_id });
       if (!DEVICE_ACTIONS.has(request.action)) audit(home, { event: 'command', action: request.action, route: '', device: device_id, status: response.status });
     }

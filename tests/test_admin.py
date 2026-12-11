@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -104,7 +106,8 @@ class AdminTests(unittest.TestCase):
         return room["id"]
 
     def test_registration_needs_the_install_token_and_happens_once(self):
-        self.assertEqual(self.request("/api/admin")[1], {"registered": False, "setup_available": True, "logged_in": False, "profile": None})
+        self.assertEqual(self.request("/api/admin")[1],
+                         {"registered": False, "setup_available": True, "logged_in": False, "profile": None, "pairing": True})
         self.assertEqual(self.request("/api/admin/register", {"username": "a", "password": PASSWORD, "setup_key": "wrong"})[0], 403)
         self.assertEqual(self.request("/api/admin/register", {"username": "a", "password": "short", "setup_key": SETUP_KEY})[0], 400)
         token = self.register()
@@ -114,13 +117,14 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.request("/api/admin/register", {"username": "b", "password": PASSWORD, "setup_key": SETUP_KEY})[0], 409)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM site_admin WHERE password_hash LIKE ?", ("%" + PASSWORD + "%",))[0][0], 0)
 
-    def test_cli_token_registers_once(self):
-        token = uuid.uuid4().hex * 2
-        self.sql("INSERT INTO admin_setup (id,token_hash,created_at) VALUES (1,?,0)", (hashlib.sha256(token.encode()).hexdigest(),))
-        self.assertEqual(self.request("/api/admin/register", {"username": "a", "password": PASSWORD, "setup_key": "wrong"})[0], 403)
-        status, result = self.request("/api/admin/register", {"username": "Admin", "password": PASSWORD, "setup_key": f" {token} "})
-        self.assertEqual(status, 201, result)
-        self.assertEqual(self.sql("SELECT COUNT(*) FROM admin_setup")[0][0], 0)
+    def test_a_binding_token_never_registers_an_account_and_goes_with_a_reset(self):
+        binding = self.request("/api/machines/setup", {}, admin=self.register())[1]["setup_key"]
+        reset = [sys.executable, "server.py", "--database", str(self.database), "--reset-admin", "--no-demo"]
+        # Even a binding token that outlived the account, were the reset to keep it, opens nothing.
+        self.sql("DELETE FROM site_admin")
+        self.assertEqual(self.request("/api/admin/register", {"username": "x", "password": PASSWORD, "setup_key": binding})[0], 403)
+        subprocess.run(reset, cwd=Path(__file__).parent.parent, check=True, capture_output=True)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM admin_setup"), [(0,)])
 
     def test_wrong_passwords_lock_only_the_address_they_came_from_and_back_off(self):
         self.register()
@@ -232,13 +236,62 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/rooms/{room}/delete", {"actor": "用户", "confirm_title": "管理员验证"})[0], 200)
 
 
-    def test_remote_launch_reaches_only_the_paired_computer(self):
+    def bind(self, admin, machine_id, machine_token):
+        """Bind a computer as `codiscuss local connect --setup-key` does, with a token the administrator created."""
+        setup_key = self.request("/api/machines/setup", {}, admin=admin)[1]["setup_key"]
+        status, machine = self.request("/api/machines", {"id": machine_id, "name": "工作站", "token": machine_token, "setup_key": setup_key})
+        self.assertEqual(status, 200, machine)
+        return setup_key
+
+    def test_a_computer_binds_only_with_an_unused_unexpired_token_from_the_administrator(self):
         machine_id, machine_token = uuid.uuid4().hex, uuid.uuid4().hex * 2
-        pairing = {"id": machine_id, "name": "工作站", "token": machine_token}
-        self.assertEqual(self.request("/api/machines")[0], 401)
-        self.assertEqual(self.request("/api/machines", pairing)[0], 401)
+        computer = {"id": machine_id, "name": "工作站", "token": machine_token}
+        self.assertEqual(self.request("/api/machines/setup", {})[0], 401)
+        self.assertEqual(self.request("/api/machines", computer)[0], 403)
         admin = self.register()
-        self.assertEqual(self.request("/api/machines", pairing, admin=admin)[0], 200)
+        # A login alone no longer registers a computer.
+        self.assertEqual(self.request("/api/machines", computer, admin=admin)[0], 403)
+        issued = self.request("/api/machines/setup", {}, admin=admin)[1]
+        self.assertEqual(self.request("/api/machines", {**computer, "setup_key": "0" * 64})[0], 403)
+        self.sql("UPDATE admin_setup SET created_at=created_at-601")
+        self.assertEqual(self.request("/api/machines", {**computer, "setup_key": issued["setup_key"]})[0], 403, "expired")
+        setup_key = self.bind(admin, machine_id, machine_token)
+        other = {**computer, "id": uuid.uuid4().hex, "setup_key": setup_key}
+        self.assertEqual(self.request("/api/machines", other)[0], 403, "a token binds once")
+        self.assertEqual([item["id"] for item in self.request("/api/machines", admin=admin)[1]["machines"]], [machine_id])
+
+        keys = f"/api/guest/{machine_id}/key"
+        command = {"id": "command-0000000001", "envelope": {"key": {"kty": "EC", "crv": "P-256", "x": "A" * 43, "y": "B" * 43},
+                                                            "iv": "C" * 16, "data": "ZGF0YQ=="}}
+        self.assertEqual(self.request(keys, admin=admin)[0], 404, "no keys until the computer publishes them")
+        state = {"projects": [], "clients": {}, "public_key": command["envelope"]["key"], "sign_key": command["envelope"]["key"]}
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/sync", state, machine=machine_token)[0], 200)
+        for path, payload in ((keys, None), (f"/api/machines/{machine_id}/pair", command), (f"/api/machines/{machine_id}/commands", command),
+                              (f"/api/machines/{machine_id}/release", {})):
+            self.assertEqual(self.request(path, payload)[0], 401, path)
+        self.assertEqual(self.request(keys, admin=admin)[1], {"id": machine_id, "public_key": state["public_key"], "sign_key": state["sign_key"]})
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/pair", command, admin=admin)[1]["status"], "pending")
+
+        # One computer's credential opens nothing of another's.
+        second, second_token = uuid.uuid4().hex, uuid.uuid4().hex * 2
+        self.bind(admin, second, second_token)
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/commands/claim", {"wait": 0}, machine=second_token)[0], 401)
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/sync", state, machine=second_token)[0], 401)
+
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/release", {}, admin=admin)[1], {"released": machine_id})
+        self.assertEqual(self.request(f"/api/machines/{machine_id}/commands/claim", {"wait": 0}, machine=machine_token)[0], 401)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM machine_commands"), [(0,)])
+
+    def test_only_a_site_others_reach_offers_pairing(self):
+        self.assertTrue(self.request("/api/admin")[1]["pairing"])
+        self.server.local_site = True
+        self.assertNotIn("pairing", self.request("/api/admin")[1])
+
+    def test_a_bound_computer_publishes_its_state_and_takes_no_unsigned_launch(self):
+        machine_id, machine_token = uuid.uuid4().hex, uuid.uuid4().hex * 2
+        self.assertEqual(self.request("/api/machines")[0], 401)
+        admin = self.register()
+        self.bind(admin, machine_id, machine_token)
         sync = f"/api/machines/{machine_id}/sync"
         state = {"projects": [{"id": "abcdef12", "name": "演示"}], "clients": {"Claude": "claude"}}
         self.assertEqual(self.request(sync, state, machine="0" * 64)[0], 401)
@@ -246,37 +299,17 @@ class AdminTests(unittest.TestCase):
         machines = self.request("/api/machines", admin=admin)[1]["machines"]
         self.assertEqual((machines[0]["projects"], machines[0]["clients"], machines[0]["online"]), (state["projects"], state["clients"], True))
         self.assertNotIn("token_hash", machines[0])
-
-        request = {"site": "https://example.test", "entry": "web", "token": "room-credential", "local_project": "abcdef12",
-                   "room": {"title": "远程建房", "mode": "free", "members": [], "submission_id": "launch-1"}}
-        submit = lambda body: self.request("/api/remote-launches", {"id": "launch-1", "machine_id": machine_id, "request": body}, admin=admin)
-        self.assertEqual(self.request("/api/remote-launches", {"id": "launch-1", "machine_id": machine_id, "request": request})[0], 401)
-        self.assertEqual(submit({**request, "cwd": "D:\project"})[0], 400)
-        self.assertEqual(submit({**request, "local_project": "deadbeef"})[0], 409)
-        self.assertEqual(submit(request)[1]["status"], "pending")
-        launches = self.request(sync, state, machine=machine_token)[1]["launches"]
-        self.assertEqual(launches, [{"id": "launch-1", "request": request}])
-        action = f"/api/machines/{machine_id}/launches/launch-1"
-        self.assertEqual(self.request(action, {"action": "claim"}, machine=machine_token)[1]["status"], "claimed")
-        self.assertEqual(submit(request)[1]["status"], "claimed")
-        done = self.request(action, {"action": "finish", "room_id": "room-1", "status": "free"}, machine=machine_token)[1]
-        self.assertEqual((done["status"], done["result"]), ("done", {"room_id": "room-1", "status": "free"}))
-        self.assertEqual(self.request(action, {"action": "fail", "error": "late"}, machine=machine_token)[0], 409)
-        self.assertEqual(self.request("/api/remote-launches/launch-1", admin=admin)[1]["status"], "done")
-        self.assertEqual(self.sql("SELECT request FROM remote_launches WHERE id='launch-1'"), [("{}",)])
-
-        failing = {**request, "room": {**request["room"], "submission_id": "launch-2"}}
-        self.request("/api/remote-launches", {"id": "launch-2", "machine_id": machine_id, "request": failing}, admin=admin)
-        failure = self.request(f"/api/machines/{machine_id}/launches/launch-2", {"action": "fail", "error": "Claude 未配置", "stage": "not_started"},
-                               machine=machine_token)[1]
-        self.assertEqual((failure["status"], failure["error"], failure["result"]), ("failed", "Claude 未配置", {"stage": "not_started"}))
-        retried = self.request("/api/remote-launches", {"id": "launch-2", "machine_id": machine_id, "request": failing}, admin=admin)[1]
-        self.assertEqual((retried["status"], retried["error"]), ("pending", ""))
+        # A login alone cannot queue work for the computer: the unsigned launch endpoint is gone, and a row left from
+        # before an upgrade is never handed to an older computer that would run it.
+        launch = {"id": "launch-1", "machine_id": machine_id, "request": {"room": {"submission_id": "launch-1"}}}
+        self.assertEqual(self.request("/api/remote-launches", launch, admin=admin)[0], 404)
+        self.sql("INSERT INTO remote_launches (id,machine_id,created_at,updated_at) VALUES ('launch-0',?,0,0)", (machine_id,))
+        self.assertEqual(self.request(sync, state, machine=machine_token), (200, {"launches": []}))
 
     def test_machine_commands_carry_only_ciphertext_to_the_paired_computer(self):
         machine_id, machine_token = uuid.uuid4().hex, uuid.uuid4().hex * 2
         admin = self.register()
-        self.request("/api/machines", {"id": machine_id, "name": "工作站", "token": machine_token}, admin=admin)
+        self.bind(admin, machine_id, machine_token)
         commands = f"/api/machines/{machine_id}/commands"
         key = {"kty": "EC", "crv": "P-256", "x": "A" * 43, "y": "B" * 43}
         envelope = {"key": key, "iv": "C" * 16, "data": "ZGF0YQ=="}

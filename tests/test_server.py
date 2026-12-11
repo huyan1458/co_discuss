@@ -390,67 +390,6 @@ class DiscussionTests(unittest.TestCase):
             "action": "fail", "reason": "Runner stopped", "reason_text": {
                 "template": "Runner {state}", "params": {"state": "working"}}})[0], 400)
 
-        machine_id, machine_token, launch_id = uuid.uuid4().hex, uuid.uuid4().hex * 2, "launch-" + uuid.uuid4().hex
-        with closing(connect_db(self.database)) as connection, connection:
-            now = int(time.time())
-            connection.execute("INSERT INTO local_machines(id,name,token_hash,created_at) VALUES(?,?,?,?)",
-                               (machine_id, "test machine", hashlib.sha256(machine_token.encode()).hexdigest(), now))
-            connection.execute("INSERT INTO remote_launches(id,machine_id,created_at,updated_at) VALUES(?,?,?,?)",
-                               (launch_id, machine_id, now, now))
-
-        def machine_launch(payload, target_launch=launch_id):
-            request = Request(self.base + f"/api/machines/{machine_id}/launches/{target_launch}",
-                              data=json.dumps(payload).encode(), method="POST",
-                              headers={"Content-Type": "application/json", "X-Machine-Token": machine_token})
-            try:
-                response = urlopen(request, timeout=5)
-            except HTTPError as error:
-                response = error
-            with response:
-                return response.status, json.loads(response.read().decode())
-
-        launch_error_text = {"template": "Launch {stage} failed", "params": {"stage": "creation"}}
-        status, failed = machine_launch({"action": "fail", "error": "Launch creation failed", "error_text": launch_error_text})
-        self.assertEqual(status, 200, failed)
-        self.assertEqual(failed["texts"]["error"], launch_error_text)
-        with closing(connect_db(self.database)) as connection:
-            stored = connection.execute("SELECT status,error FROM remote_launches WHERE id=?", (launch_id,)).fetchone()
-            self.assertEqual(tuple(stored), ("failed", "Launch creation failed"))
-
-        bad_launch_id = "launch-" + uuid.uuid4().hex
-        with closing(connect_db(self.database)) as connection, connection:
-            connection.execute("INSERT INTO remote_launches(id,machine_id,created_at,updated_at) VALUES(?,?,?,?)",
-                               (bad_launch_id, machine_id, now, now))
-        request = Request(self.base + f"/api/machines/{machine_id}/launches/{bad_launch_id}",
-                          data=json.dumps({"action": "fail", "error": "Launch creation failed",
-                              "error_text": {"template": "Launch {stage} failed", "params": {"stage": "other"}}}).encode(),
-                          method="POST", headers={"Content-Type": "application/json", "X-Machine-Token": machine_token})
-        try:
-            response = urlopen(request, timeout=5)
-        except HTTPError as error:
-            response = error
-        with response:
-            self.assertEqual(response.status, 400)
-        with closing(connect_db(self.database)) as connection:
-            row = connection.execute("SELECT status,error FROM remote_launches WHERE id=?", (bad_launch_id,)).fetchone()
-            self.assertEqual(tuple(row), ("pending", ""))
-            self.assertEqual(load_texts(connection, "launch", connection.execute(
-                "SELECT rowid FROM remote_launches WHERE id=?", (bad_launch_id,)).fetchone()[0]), {})
-
-        long_launch_id = "launch-" + uuid.uuid4().hex
-        with closing(connect_db(self.database)) as connection, connection:
-            connection.execute("INSERT INTO remote_launches(id,machine_id,created_at,updated_at) VALUES(?,?,?,?)",
-                               (long_launch_id, machine_id, now, now))
-        long_error = "x" * 2001
-        status, _ = machine_launch({"action": "fail", "error": long_error,
-                                   "error_text": {"template": "{message}", "params": {"message": long_error}}}, long_launch_id)
-        self.assertEqual(status, 200)
-        with closing(connect_db(self.database)) as connection:
-            row = connection.execute("SELECT error FROM remote_launches WHERE id=?", (long_launch_id,)).fetchone()
-            self.assertEqual(len(row["error"]), 2000)
-            owner_id = connection.execute("SELECT rowid FROM remote_launches WHERE id=?", (long_launch_id,)).fetchone()[0]
-            self.assertEqual(load_texts(connection, "launch", owner_id), {})
-
         with closing(connect_db(self.database)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM scheduler_decisions WHERE room_id=?", (self.room["id"],)).fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM private_chats WHERE room_id=? AND status='pending'", (self.room["id"],)).fetchone()[0], 1)
@@ -4461,9 +4400,9 @@ class DiscussionTests(unittest.TestCase):
 
         with patch("backend.server.DiscussionHandler.local_command_result", return_value=(200, manifest.copy())) as command:
             self.assertEqual(call("open", path="index.html", request_origin="http://foreign.example.test")[0], 403)
-            self.assertEqual(call("open", path="index.html", token="another")[0], 403)
+            self.assertEqual(call("open", path="index.html", token="another")[0], 401)
             self.assertEqual(call("manifest", path="index.html")[0], 404)
-            self.assertEqual(call("open", stage_id="a1b2c3d4e5f6", token="another")[0], 403)
+            self.assertEqual(call("open", stage_id="a1b2c3d4e5f6", token="another")[0], 401)
             stage_status, stage_opened = call("open", stage_id="a1b2c3d4e5f6")
             self.assertEqual(stage_status, 200)
             self.assertEqual(command.call_args.args[1]["stage_id"], "a1b2c3d4e5f6")
@@ -4483,7 +4422,7 @@ class DiscussionTests(unittest.TestCase):
             preview = self.server.page_sessions[opened["preview_id"]]
             self.assertNotIn("files", DiscussionHandler.project_preview_open_reply(opened["preview_id"], preview, "single"))
         self.assertNotEqual(version, "stale-runner-version")
-        self.assertEqual(call("stat", **resource, token="another")[0], 403)
+        self.assertEqual(call("stat", **resource, token="another")[0], 401)
         part = {**resource, "version": version, "offset": 1, "length": 3}
         self.assertEqual(call("read", **part)[1]["data"], "QkNE")
         self.assertEqual(call("read", **{**part, "offset": 5})[1]["status"], 416)
@@ -4684,6 +4623,19 @@ class DiscussionTests(unittest.TestCase):
         with patch.object(Path, "read_text", deny_policy):
             assert_default()
         self.assertEqual(self.request("/api/rooms")[1]["attachment_limit_mib"], minimum)
+
+    def test_attachment_limit_environment_overrides_policy_file(self):
+        """A valid environment limit wins over the policy file; an out-of-range one is ignored."""
+        if self.external:
+            self.skipTest("Requires a private attachment policy")
+        minimum, maximum = ATTACHMENT_POLICY["min_mib"], ATTACHMENT_POLICY["max_mib"]
+        self.database.with_name("attachment-limit.json").write_text(str(minimum), encoding="utf-8")
+
+        with patch.dict(os.environ, {"DISCUSS_ATTACHMENT_LIMIT_MIB": str(maximum)}):
+            self.assertEqual(self.request("/api/rooms")[1]["attachment_limit_mib"], maximum)
+        with patch.dict(os.environ, {"DISCUSS_ATTACHMENT_LIMIT_MIB": str(maximum + 1)}):
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(self.request("/api/rooms")[1]["attachment_limit_mib"], minimum)
 
     def test_attachments_reject_cross_room_owner_path_and_size(self):
         """Untrusted MIME and filenames cannot create executable or cross-room file access."""
@@ -7375,6 +7327,194 @@ class RoomImportHostStrategyTests(unittest.TestCase):
         self.assertEqual(self.imported_strategy({}), "")
         self.assertEqual(self.imported_strategy({"host_strategy": None}), "")
         self.assertEqual(len(self.imported_strategy({"host_strategy": "字" * 5000})), 4000)
+
+
+class ReadAccessTests(unittest.TestCase):
+    """A site beyond loopback shows rooms only to its administrator or a room's own credential."""
+
+    LAN_HOST = "192.168.1.5:8875"
+    PASSWORD = "correct-horse-battery"
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        database = Path(self.directory.name) / "read.sqlite3"
+        init_database(database, seed=False)
+        self.server = DiscussionServer(("127.0.0.1", 0), database)
+        self.server.daemon_threads = False
+        self.server.local_site = self.server.loopback_bound = False  # as if listening beyond loopback
+        self.server.admin_setup_key = "setup-key-for-tests"
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": SERVER_POLL_SECONDS}, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.owner, self.member, self.other, self.other_member = (uuid.uuid4().hex for _ in range(4))
+        self.room = self.create("甲房间", self.owner, self.member)
+        self.other_room = self.create("乙房间", self.other, self.other_member)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.directory.cleanup()
+
+    def create(self, title, owner, member):
+        status, room = self.request("/api/rooms", {"title": title, "members": [
+            {"name": "Codex", "token": member, "access": "manual"}]}, token=owner)
+        self.assertEqual(status, 201, room)
+        return room["id"]
+
+    def request(self, path, payload=None, token="", headers=None):
+        """Return status and the decoded JSON or text body, for refusals too."""
+        request = Request(self.base + path, headers={"Content-Type": "application/json", **(headers or {})},
+                          data=json.dumps(payload).encode() if payload is not None else None)
+        if token:
+            request.add_header("X-Discussion-Token", token)
+        try:
+            response = urlopen(request, timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            body = response.read().decode()
+            self.cookie = response.headers.get("Set-Cookie", "")
+            return response.status, json.loads(body) if "application/json" in response.headers.get("Content-Type", "") else body
+
+    def room_paths(self, room):
+        base = f"/api/rooms/{room}"
+        return [base, f"{base}/messages", f"{base}/events", f"{base}/timeline", f"{base}/attachments",
+                f"{base}/search?q=x", f"{base}/backup", f"/r/{room}", f"/r/{room}/messages"]
+
+    def register(self):
+        status, result = self.request("/api/admin/register", {
+            "username": "admin", "password": self.PASSWORD, "setup_key": "setup-key-for-tests"})
+        self.assertEqual(status, 201, result)
+        return {"Cookie": self.cookie.split(";")[0]}
+
+    def test_visitor_without_a_credential_reads_no_room(self):
+        for path in [*self.room_paths(self.room), "/api/updates", f"/api/revisions?rooms={self.room}"]:
+            self.assertEqual(self.request(path)[0], 401, path)
+        for path, payload in (("/api/folders", {"name": "新文件夹"}), (f"/api/rooms/{self.room}/folder", {"actor": "用户"})):
+            self.assertEqual(self.request(path, payload)[0], 401, path)
+        status, listing = self.request("/api/rooms")
+        self.assertEqual((status, listing["rooms"], listing["folders"], listing["login_required"]), (200, [], [], True))
+        self.assertEqual(self.request("/api/search?q=%E7%94%B2")[1]["rooms"], [])
+        self.assertEqual(self.request("/api/sites")[1], {"sites": []})
+        for path in ("/", "/api/health", "/api/admin"):
+            self.assertEqual(self.request(path)[0], 200, path)
+
+    def test_a_room_credential_reads_only_its_room_and_the_administrator_reads_all(self):
+        for token in (self.owner, self.member):
+            for path in self.room_paths(self.room):
+                self.assertNotIn(self.request(path, token=token)[0], (401, 403), path)
+            for path in self.room_paths(self.other_room):
+                self.assertEqual(self.request(path, token=token)[0], 401, path)
+            self.assertEqual([room["id"] for room in self.request("/api/rooms", token=token)[1]["rooms"]], [self.room])
+        listed = {"X-Discussion-Room-Tokens": f"{self.owner},{self.other}"}
+        revisions = self.request(f"/api/revisions?rooms={self.room},{self.other_room}", headers=listed)[1]
+        self.assertEqual(set(revisions["rooms"]), {self.room, self.other_room})
+        self.assertEqual(self.request(f"/api/rooms/{self.room}", headers=listed)[0], 401, "the list serves change feeds only")
+        admin = self.register()
+        for room in (self.room, self.other_room):
+            for path in self.room_paths(room):
+                self.assertNotIn(self.request(path, headers=admin)[0], (401, 403), path)
+        self.assertEqual(len(self.request("/api/rooms", headers=admin)[1]["rooms"]), 2)
+        self.assertEqual(self.request("/api/rooms/000000000000", token=self.owner)[0], 404, "a room that is gone")
+
+    def test_change_stream_names_only_the_rooms_of_the_listed_credentials(self):
+        request = Request(self.base + "/api/updates", headers={"X-Discussion-Room-Tokens": self.owner})
+        with urlopen(request, timeout=5) as stream:
+            def frame():
+                return b"".join(iter(stream.readline, b"\n")).decode()
+
+            self.assertIn('data: {"scoped":true}', frame())
+            self.server.notify_update(self.other_room)
+            self.server.notify_update()
+            received = frame()
+            while received.startswith(":"):
+                received = frame()
+            self.assertIn(self.room, received)
+            self.assertNotIn(self.other_room, received)
+            self.server.updates_closed = True
+            self.server.notify_update()
+
+    def test_a_write_naming_another_room_needs_that_rooms_owner_credential(self):
+        base = f"/api/rooms/{self.room}"
+        writes = [
+            ("/room-link", {"relation": "child", "room_id": self.other_room, "host": "x"}),
+            ("/host-room-post", {"target_room_id": self.other_room, "text": "请回答", "submission_id": "relay-post-001"}),
+            ("/room-relay-sent", {"target_room_id": self.other_room, "host": "x", "text": "传话",
+                                  "submission_id": "relay-sent-001"}),
+            ("/messages", {"author": "用户", "text": "带来源", "submission_id": "relay-message-01",
+                           "relay": {"room_id": self.other_room, "host": "x"}}),
+        ]
+        acting = {"X-Acting-Member-Token": self.member}
+        # None, or a credential that only reads the other room, is not its owner's.
+        for proof in ({}, {"X-Discussion-Room-Tokens": self.other_member}):
+            for path, payload in writes:
+                status, result = self.request(base + path, payload, token=self.owner, headers={**acting, **proof})
+                self.assertEqual(status, 403, (path, proof, result))
+        self.assertNotIn("乙房间", json.dumps(self.request(f"{base}/messages", token=self.owner)[1], ensure_ascii=False))
+        self.assertEqual(self.request(f"/api/rooms/{self.other_room}/messages", token=self.other)[1]["messages"], [])
+        proof = {**acting, "X-Discussion-Room-Tokens": self.other}
+        for path, payload in writes:
+            status, result = self.request(base + path, payload, token=self.owner, headers=proof)
+            self.assertLess(status, 300, (path, result))
+
+    def test_a_site_record_is_not_overwritten_or_read_through_another_room(self):
+        record = {"action": "upsert", "site_id": "abcde23456", "url": "https://a.example.com", "title": "乙站点"}
+        stage = {"action": "stage", "stage_id": "stage-of-other-room", "title": "乙预览"}
+        for payload in (record, stage):
+            status, result = self.request(f"/api/rooms/{self.other_room}/sites", payload, token=self.other)
+            self.assertLess(status, 300, result)
+        for payload in ({**record, "url": "https://evil.example.com", "title": ""}, {**stage, "title": "改"}):
+            status, result = self.request(f"/api/rooms/{self.room}/sites", payload, token=self.owner)
+            self.assertEqual(status, 403, result)
+            self.assertNotIn(self.other_room, json.dumps(result, ensure_ascii=False))
+        kept = self.request(f"/api/rooms/{self.other_room}/sites", token=self.other)[1]["sites"]
+        self.assertEqual([site["url"] for site in kept], ["https://a.example.com"])
+
+    def test_a_destroyed_room_keeps_its_title_from_everyone_but_its_owner(self):
+        owner = uuid.uuid4().hex
+        # A room a runner served stays cleaning until that runner reports; one without a runner finishes at once.
+        status, served = self.request("/api/rooms", {"title": "丙房间", "members": [
+            {"name": "Codex", "token": uuid.uuid4().hex, "access": "runner"}]}, token=owner)
+        self.assertEqual(status, 201, served)
+        base = f"/api/rooms/{served['id']}"
+        self.assertEqual(self.request(base + "/delete", {"actor": "用户", "confirm_title": "丙房间"}, token=owner)[0], 200)
+        self.assertEqual(self.request(base + "/destruction", token=owner)[1]["title"], "丙房间")
+        for token in ("", self.other, uuid.uuid4().hex):
+            self.assertEqual(self.request(base + "/destruction", token=token)[0], 401, token)
+        finished = f"/api/rooms/{self.room}"
+        self.assertEqual(self.request(finished + "/delete", {"actor": "用户", "confirm_title": "甲房间"}, token=self.owner)[0], 200)
+        self.assertEqual(self.request(finished + "/destruction", token=self.owner)[1]["title"], "")
+
+    def test_the_administrators_change_stream_ends_after_signing_out(self):
+        admin = self.register()
+        with urlopen(Request(self.base + "/api/updates", headers=admin), timeout=5) as stream:
+            while stream.readline() != b"\n":
+                pass
+            self.assertEqual(self.request("/api/admin/logout", {}, headers=admin)[0], 200)
+            self.server.notify_update(self.other_room)
+            self.assertNotIn(self.other_room.encode(), stream.read())
+
+    def test_passwords_are_refused_over_plain_http_beyond_loopback(self):
+        account = {"username": "admin", "password": self.PASSWORD}
+        registration = {**account, "setup_key": "setup-key-for-tests"}
+        plain = {"Host": self.LAN_HOST}
+        self.assertEqual(self.request("/api/admin/register", registration, headers=plain)[0], 403)
+        forwarded = {**plain, "X-Forwarded-Proto": "https"}
+        self.assertEqual(self.request("/api/admin/register", registration, headers=forwarded)[0], 201)
+        for headers in (plain, {"X-Forwarded-Proto": "http"}):
+            self.assertEqual(self.request("/api/admin/login", account, headers=headers)[0], 403, headers)
+        self.assertEqual(self.request("/api/admin/login", account, headers=forwarded)[0], 200)
+        # An SSH forward reaches the site by a loopback name, on whatever local port it chose.
+        self.assertEqual(self.request("/api/admin/login", account, headers={"Host": "127.0.0.1:9000"})[0], 200)
+
+    def test_loopback_site_stays_open_to_loopback_names_only(self):
+        self.server.local_site = self.server.loopback_bound = True
+        port = self.server.server_port
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1:9000"):
+            self.assertEqual(self.request(f"/api/rooms/{self.room}/messages", headers={"Host": host})[0], 200, host)
+            self.assertEqual(len(self.request("/api/rooms", headers={"Host": host})[1]["rooms"]), 2, host)
+        self.assertEqual(self.request(f"/api/rooms/{self.room}/messages", headers={"Host": "rooms.example.com"})[0], 401)
 
 
 if __name__ == "__main__":

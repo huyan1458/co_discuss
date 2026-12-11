@@ -37,6 +37,7 @@ const LABEL_LIMIT = 60;
 const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CODE_LENGTH = 12;
 const PAIR_CONTEXT = 'codiscuss-pair-v1';
+const PAIRED_CONTEXT = 'codiscuss-paired-v1';
 // What a locked device may still ask for: only to unlock (or renew) itself with its passkey.
 const LOCKED_ACTIONS = new Set(['passkey-challenge', 'device-unlock', 'device-renew']);
 // The one action an unpaired browser may send, unsigned: proving it holds a pairing code.
@@ -128,6 +129,14 @@ export function pairing_proof(code, machine_id, jwk) {
 }
 
 /**
+ * What the computer answers a pairing with: only a holder of the code can make it, and it names this computer's own
+ * keys, so a new browser that was handed another computer's keys by the website sees that they do not match.
+ */
+export function computer_proof(code, machine_id, fingerprint, jwk) {
+  return createHmac('sha256', normal_code(code)).update(`${PAIRED_CONTEXT}\n${machine_id}\n${fingerprint}\n${b64url(raw_point(jwk))}`).digest('base64url');
+}
+
+/**
  * The challenge a new device's passkey signs while pairing: bound to the code shown here and to the device's own key,
  * so the passkey is created in the same step, while the user is at this computer.
  */
@@ -178,9 +187,9 @@ function add_device(registry, now, { public_key, label, temporary, by, passkey, 
 
 /**
  * A new browser proves it holds a live code shown at this computer and brings the passkey it just created for it; a
- * wrong proof counts against every waiting code.
+ * wrong proof counts against every waiting code. `link` holds this computer's keys, which the answer vouches for.
  */
-export function pair_device(home, machine_id, site, { public_key, label, proof, passkey: credential, origin: browser_origin }) {
+export function pair_device(home, machine_id, site, { public_key, label, proof, passkey: credential, origin: browser_origin }, link) {
   if (typeof proof !== 'string' || !proof) throw new Error('缺少配对证明');
   device_id_of(public_key);
   const paired = with_lock(home, (registry, now) => {
@@ -200,7 +209,7 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
         if (passkey) passkey.origin = origin;
         const added = add_device(registry, now, { public_key, label, temporary: pairing.temporary, by: pairing.by, passkey, site, origin });
         audit(home, { event: 'device.paired', device: added.device_id, label: clean_label(label), by: pairing.by, temporary: pairing.temporary, passkey: Boolean(passkey) });
-        return added;
+        return link ? { ...added, proof: computer_proof(pairing.code, machine_id, machine_fingerprint(link), public_key) } : added;
       }
     }
     // The failure is saved before refusing, so guesses stay limited.
@@ -307,6 +316,13 @@ function pairing_addresses(site, rules) {
 
 export function pairing_origins(home, site) {
   return pairing_addresses(site, origin_rules(read_registry(home), site));
+}
+
+/** Whether a new device may pair with this site from the given address: the site itself or one its rules allow. */
+export function pairs_from(home, site, address) {
+  let origin;
+  try { origin = new URL(address).origin; } catch { return false; }
+  return origin_allowed(site, origin_rules(read_registry(home), site), origin);
 }
 
 /** Keep an explicitly requested default port distinguishable from a suffix rule covering every port. */
@@ -449,9 +465,9 @@ export async function renew_device(home, device_id, site, { challenge_id, assert
  * Answer one device action relayed from `site` for `machine_id`, in the website's HTTP shape. `device_id` is the
  * verified sender, or null for an unsigned pairing request.
  */
-export async function device_command(home, { site, machine_id, device_id, on_change }, action, payload = {}) {
+export async function device_command(home, { site, machine_id, device_id, on_change, link }, action, payload = {}) {
   try {
-    const body = action === 'device-pair' ? pair_device(home, machine_id, site, payload)
+    const body = action === 'device-pair' ? pair_device(home, machine_id, site, payload, link)
       : action === 'device-list' ? list_devices(home, device_id)
       : action === 'device-revoke' ? revoke_device(home, String(payload.device_id || ''))
       : action === 'passkey-challenge' ? passkey_options(home, device_id, site, payload)

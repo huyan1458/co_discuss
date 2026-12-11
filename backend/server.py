@@ -44,9 +44,9 @@ from .analytics_live import ROUND_WAITS_SQL
 from .texts import BoundaryError, ReadError, Text, error_body, incoming_text, load_texts, save_text, text_payload
 from .admin import (AdminError, admin_status, change_password, list_sessions, login_admin, logout_admin, register_admin,
                     revoke_sessions, session_valid, update_profile)
-from .remote_launch import (COMMAND_WAIT_MAX, claim_machine_commands, finish_machine_command, list_machines, machine_command_status,
-                            machine_launch_action, machine_sync, pair_machine, remote_launch_status, submit_machine_command,
-                            submit_remote_launch)
+from .remote_launch import (COMMAND_WAIT_MAX, claim_machine_commands, finish_machine_command, issue_machine_setup, list_machines,
+                            machine_command_status, machine_public_keys, machine_sync, pair_machine, release_machine,
+                            submit_machine_command)
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
                         room_failure_wakes, room_quiet_checkins, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
@@ -137,6 +137,11 @@ def attachment_limit_mib(database):
     """Read the administrator's current upload policy for this instance."""
     path = Path(os.environ.get("DISCUSS_ATTACHMENT_POLICY_FILE") or Path(database).with_name("attachment-limit.json"))
     minimum, maximum = ATTACHMENT_POLICY["min_mib"], ATTACHMENT_POLICY["max_mib"]
+    override = os.environ.get("DISCUSS_ATTACHMENT_LIMIT_MIB", "").strip()
+    if override:
+        if override.isdecimal() and minimum <= int(override) <= maximum:
+            return int(override)
+        logging.warning("Invalid DISCUSS_ATTACHMENT_LIMIT_MIB; expected an integer from %d to %d MiB", minimum, maximum)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         if type(value) is not int or not minimum <= value <= maximum:
@@ -171,6 +176,13 @@ MOSS_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 MAX_FILENAME_LENGTH = 255
 # A revision check names at most this many rooms; a runner or page asks only for the rooms it follows.
 MAX_REVISION_ROOMS = 100
+LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# Further room credentials beside the request's own, up to MAX_REVISION_ROOMS: the rooms the runner serves, for the
+# change feeds, and the owner credential of the other room a cross-room write names.
+ROOM_TOKENS_HEADER = "X-Discussion-Room-Tokens"
+READ_LOGIN_REQUIRED = Text("读取房间须登录管理员账号，或携带本房间的凭据")
+OTHER_ROOM_REFUSED = Text("在这个站点上，涉及另一个房间的操作须同时携带那个房间的房主凭据，或登录管理员账号")
+HTTPS_LOGIN_REQUIRED = Text("这个请求是明文 HTTP，不能注册、登录或改密码。请用 HTTPS 打开站点（反向代理须带 X-Forwarded-Proto: https），或用 SSH 转发后从 127.0.0.1 打开")
 CONNECT_LOCK = threading.Lock()  # see connect_db
 HTTP_DB_CACHE_SLOTS = 4
 HTTP_DB_CACHE_KIB = 4096
@@ -1558,6 +1570,32 @@ def submission_value(value):
     return identifier
 
 
+def credential_rooms(connection, tokens):
+    """The rooms these credentials may read: as owner (also of a destroyed room still cleaning) or as a local member."""
+    hashes = [value for value in map(token_hash, tokens) if value]
+    if not hashes:
+        return set()
+    marks = ",".join("?" * len(hashes))
+    return {row[0] for row in connection.execute(f"""SELECT room_id FROM room_modes WHERE control_hash IN ({marks})
+        UNION SELECT room_id FROM room_destructions WHERE control_hash IN ({marks})
+        UNION SELECT room_id FROM room_members m WHERE token_hash IN ({marks}) AND status<>'removed'
+            AND NOT EXISTS (SELECT 1 FROM external_members x WHERE x.member_id=m.id)""", hashes * 3)}
+
+
+def scoped_change(change, rooms):
+    """One update frame cut down to the rooms a reader may see, or None when none of it concerns them."""
+    if not change:
+        return {"rooms": sorted(rooms)}
+    result = {"directory": True} if change.get("directory") else {}
+    for field in ("rooms", "owner_read_rooms"):
+        named = [room for room in change.get(field, ()) if room in rooms]
+        if named:
+            result[field] = named
+    if "update" in change and "rooms" in result:
+        result["update"] = change["update"]
+    return result or None
+
+
 def room_revisions(connection, params):
     """Return the site revision and each named room's revision, so an idle room is read in full only after it changed.
 
@@ -2107,6 +2145,14 @@ def site_metadata_json(payload, key):
                 row["entry"] = fields(entry, ("root", "path", "html_kind"))
         rows.append(row)
     return json.dumps(rows, ensure_ascii=False)
+
+
+def site_record_room(connection, payload):
+    """The room holding the record this write would update, or None for a new one."""
+    stage = payload.get("action") == "stage"
+    table, column, key = ("room_site_stages", "id", "stage_id") if stage else ("room_sites", "site_id", "site_id")
+    row = connection.execute(f"SELECT room_id FROM {table} WHERE {column}=?", (str(payload.get(key) or ""),)).fetchone()
+    return row["room_id"] if row else None
 
 
 def save_room_site(connection, room_id, payload):
@@ -7763,6 +7809,8 @@ class DiscussionServer(ThreadingHTTPServer):
         self.page_sessions = {}
         self.media_lock = threading.Lock()
         self.local_site = not hub and address[0] in ("127.0.0.1", "::1", "localhost")
+        # Reading follows the listening address; `local_site` says whether a visitor is the administrator.
+        self.loopback_bound = self.local_site
         self.admin_setup_key = os.getenv("DISCUSS_ADMIN_SETUP_KEY") or secrets.token_urlsafe(18)
         service_home = os.getenv("DISCUSS_SERVICE_HOME")
         self.service_home = Path(service_home).resolve() if service_home else None
@@ -8477,6 +8525,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         # Under entry protection a stream ends when the key changes or goes, even if nothing else happens meanwhile.
         policy = self.server.entry_policy
         opened_key = getattr(self, "entry_key", None) if policy.enabled else None
+        # An exposed stream is judged again before every change, the administrator's too: signing out ends it.
+        restricted = self.exposed_request() and not self.bridged
+        scope = self.update_scope()
+        if scope is not None and not scope:
+            self.streaming = False
+            raise AdminError(READ_LOGIN_REQUIRED, 401)
         with hub.updates:
             version = hub.update_version
         self.send_response(200)
@@ -8485,7 +8539,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
-            self.wfile.write(b"retry: 3000\nevent: ready\ndata: {}\n\n")
+            # `scoped` tells the runner to open the stream again when the rooms it names change.
+            ready = b"{}" if scope is None else b'{"scoped":true}'
+            self.wfile.write(b"retry: 3000\nevent: ready\ndata: " + ready + b"\n\n")
             self.wfile.flush()
             while True:
                 with hub.updates:
@@ -8501,6 +8557,14 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                         change["update"] = [hub.update_epoch, version]
                 if policy.enabled and policy.key() != opened_key:
                     return
+                if changed and restricted:
+                    # Read again: a signed-out session or removed member stops hearing about rooms.
+                    scope = self.update_scope()
+                    if scope is not None:
+                        if not scope:
+                            return
+                        change = scoped_change(change, scope)
+                        changed = change is not None
                 self.wfile.write(update_frame(change) if changed else b": keepalive\n\n")
                 self.wfile.flush()
         except OSError:
@@ -9390,6 +9454,83 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         """Whether the request is from the administrator: a visitor of the loopback-only site itself, else a valid session."""
         return self.local_visitor() or session_valid(connection, self.admin_token())
 
+    def loopback_name(self):
+        """Whether the request addresses this computer by a loopback name (also through an SSH forward or the gateway)."""
+        try:
+            name = urlsplit(f"//{self.headers.get('Host', '')}").hostname or ""
+        except ValueError:
+            return False
+        return name in LOOPBACK_NAMES or name.endswith(".localhost")
+
+    def exposed_request(self):
+        """Whether reading needs a credential: the site listens beyond loopback, or is addressed by another name."""
+        return not self.server.loopback_bound or not self.loopback_name()
+
+    def secure_transport(self):
+        """Whether a password sent on this request stays private: HTTPS at the proxy, else a loopback address.
+
+        The server has no TLS of its own. The forwarded header is taken as given, like CF-Connecting-IP: a caller that
+        forges it only exposes the password it is sending itself.
+        """
+        protocol = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        return protocol == "https" if protocol else self.loopback_name()
+
+    def unrestricted(self, connection):
+        """Whether this request needs no room credential: not exposed, relayed by the runner, or the administrator."""
+        return not self.exposed_request() or self.bridged or session_valid(connection, self.admin_token())
+
+    def listed_tokens(self):
+        """The further room credentials the request carries."""
+        return [value.strip() for value in self.headers.get(ROOM_TOKENS_HEADER, "").split(",")[:MAX_REVISION_ROOMS]]
+
+    def readable_rooms(self, connection, listed=False):
+        """None when this request may read every room, else the rooms its credentials name.
+
+        `listed` also takes the runner's list of room credentials, which only the change feeds accept.
+        """
+        if self.unrestricted(connection):
+            return None
+        tokens = [self.headers.get("X-Discussion-Token", "")]
+        if listed:
+            tokens += self.listed_tokens()
+        return credential_rooms(connection, tokens)
+
+    def require_other_room_owner(self, connection, room_id):
+        """A write naming another room acts on it or shows its title and host, so it needs that room's owner.
+
+        Anyone may create a room and hold its credential, which therefore says nothing about any other room.
+        """
+        if self.unrestricted(connection):
+            return
+        row = connection.execute("SELECT control_hash FROM room_modes WHERE room_id=?", (str(room_id),)).fetchone()
+        if not row or row["control_hash"] not in [value for value in map(token_hash, self.listed_tokens()) if value]:
+            raise PermissionError(OTHER_ROOM_REFUSED)
+
+    def readable_only(self, connection, items, key="id"):
+        """Keep the entries of a site-wide list that belong to rooms this request may read."""
+        rooms = self.readable_rooms(connection)
+        return items if rooms is None else [item for item in items if item[key] in rooms]
+
+    def require_room_reader(self, connection, room_id):
+        """Refuse a room's routes to a request without the administrator or that room's credential."""
+        rooms = self.readable_rooms(connection)
+        if rooms is None or room_id in rooms:
+            return
+        # A room that is gone answers its usual 404 to a caller with a credential, so its runner learns it was destroyed.
+        # While it is cleaning only its owner passes; the finished receipt holds counts, no title or credential hash.
+        if self.headers.get("X-Discussion-Token") and not connection.execute(
+                "SELECT 1 FROM rooms WHERE id=? UNION ALL SELECT 1 FROM room_destructions WHERE room_id=? AND status<>'done'",
+                (room_id, room_id)).fetchone():
+            return
+        raise AdminError(READ_LOGIN_REQUIRED, 401)
+
+    def update_scope(self):
+        """The rooms a change feed may name, read afresh; None for every room."""
+        if not self.exposed_request() or self.bridged:
+            return None
+        with closing(connect_db(self.server.database)) as connection:
+            return self.readable_rooms(connection, listed=True)
+
     def can_list_group_windows(self, manager):
         """Match the room directory's group-window visibility for list and search."""
         return (manager and not self.read_only_request() and not self.has_explicit_room_token
@@ -9407,8 +9548,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.locate_message(connection, int(params["message"]))
         elif params.get("q"):
             manager = self.bridged or self.admin_session(connection)
-            rooms = list_rooms(connection, include_group_windows=self.can_list_group_windows(manager),
-                               exclude_steward=self.private_window_credential(connection))["rooms"]
+            rooms = self.readable_only(connection, list_rooms(
+                connection, include_group_windows=self.can_list_group_windows(manager),
+                exclude_steward=self.private_window_credential(connection))["rooms"])
         else:
             rooms = []
         scopes = []
@@ -9427,6 +9569,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         manager = self.bridged or self.admin_session(connection)
         rooms = list_rooms(connection, include_group_windows=self.can_list_group_windows(manager),
                             exclude_steward=self.private_window_credential(connection))["rooms"] if row else []
+        rooms = self.readable_only(connection, rooms)
         room = next((room for room in rooms if room["id"] == row["room_id"]), None)
         if room is None:
             raise LookupError(Text("消息不存在"))
@@ -9603,6 +9746,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if parts == ["api", "admin"] and method == "GET":
             result = admin_status(connection, token, True, self.server.local_site)
             connection.commit()
+            # A site others reach is not the computer that runs the AI: it takes computers bound by a one-time token.
+            if not self.server.local_site and self.server.hub is self.server:
+                result["pairing"] = True
             return self.respond(result)
         now = int(time.time())
         if parts == ["api", "admin", "sessions"] and method == "GET" and not self.server.local_site:
@@ -9612,6 +9758,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         payload = self.read_payload()
         if self.server.local_site and parts[2] != "profile":
             raise ValueError(Text('本地站点无需管理员账号'))
+        if parts[2] in ("register", "login", "password") and not self.secure_transport():
+            raise AdminError(HTTPS_LOGIN_REQUIRED, 403)
         # The remote entry sits behind Cloudflare Tunnel, which names the client; without it every attempt shares one address.
         source = self.headers.get("CF-Connecting-IP") or self.client_address[0]
         label = self.headers.get("User-Agent", "")
@@ -9633,12 +9781,18 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         return self.respond(result, 201 if parts[2] == "register" else 200)
 
     def handle_remote_launch_api(self, connection, parts, method):
-        """Pair computers and relay room launches; a computer authenticates with its own token, everything else as the administrator."""
+        """Bind computers and queue their commands.
+
+        A computer binds with the one-time token and then authenticates with its own; everything else is the
+        administrator. Device signatures are checked only on the computer.
+        """
         now = int(time.time())
-        if len(parts) in (4, 5) and parts[1] == "machines" and method == "POST" and (len(parts) == 4 and parts[3] == "sync" or parts[3:4] == ["launches"]):
-            token = self.headers.get("X-Machine-Token", "")
-            result = (machine_sync(connection, parts[2], token, self.read_payload(), now) if len(parts) == 4
-                      else machine_launch_action(connection, parts[2], parts[4], token, self.read_payload(), now))
+        if parts == ["api", "machines"] and method == "POST":
+            result = pair_machine(connection, self.read_payload(), now)
+            connection.commit()
+            return self.respond(result)
+        if len(parts) == 4 and parts[1] == "machines" and parts[3] == "sync" and method == "POST":
+            result = machine_sync(connection, parts[2], self.headers.get("X-Machine-Token", ""), self.read_payload(), now)
             connection.commit()
             return self.respond(result)
         if len(parts) == 5 and parts[1] == "machines" and parts[3] == "commands" and method == "POST":
@@ -9661,12 +9815,15 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts == ["api", "machines"] and method == "GET":
             return self.respond(list_machines(connection, now))
-        if parts == ["api", "machines"] and method == "POST":
-            result = pair_machine(connection, self.read_payload(), now)
-        elif parts == ["api", "remote-launches"] and method == "POST":
-            result = submit_remote_launch(connection, self.read_payload(), now)
-        elif len(parts) == 3 and parts[1] == "remote-launches" and method == "GET":
-            return self.respond(remote_launch_status(connection, parts[2]))
+        if len(parts) == 4 and parts[1] == "guest" and parts[3] == "key" and method == "GET":
+            return self.respond(machine_public_keys(connection, parts[2]))
+        if parts == ["api", "machines", "setup"] and method == "POST":
+            result = issue_machine_setup(connection, now)
+        # A new device's pairing request is one more queued command; the computer checks the code on its own screen.
+        elif len(parts) == 4 and parts[1] == "machines" and parts[3] == "pair" and method == "POST":
+            result = submit_machine_command(connection, parts[2], self.read_payload(), now)
+        elif len(parts) == 4 and parts[1] == "machines" and parts[3] == "release" and method == "POST":
+            result = release_machine(connection, parts[2])
         else:
             raise LookupError(Text('地址不存在'))
         connection.commit()
@@ -9809,12 +9966,23 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise ValueError(Text('派活记录的视图或游标无效'))
             listing = list_dispatch_chains if view == "chains" else list_dispatches
             return self.respond(listing(connection, after, params.get("room"), (params.get("from"), params.get("to"))))
-        if parts[1:2] in (["machines"], ["remote-launches"]):
+        if parts[1:2] in (["machines"], ["guest"]):
             return self.handle_remote_launch_api(connection, parts, method)
         if parts == ["api", "revisions"] and method == "GET":
+            rooms = self.readable_rooms(connection, listed=True)
+            if rooms is not None:
+                if not rooms:
+                    raise AdminError(READ_LOGIN_REQUIRED, 401)
+                params = {"rooms": ",".join(room for room in str(params.get("rooms", "")).split(",") if room in rooms)}
             return self.respond(room_revisions(connection, params))
         if parts == ["api", "sites"] and method == "GET":
-            return self.respond(list_all_sites(connection))
+            return self.respond({"sites": self.readable_only(connection, list_all_sites(connection)["sites"], "room_id")})
+        if parts[:2] == ["api", "folders"] and self.readable_rooms(connection) is not None:
+            # Folders name project directories and span rooms: only the administrator touches them.
+            raise AdminError(READ_LOGIN_REQUIRED, 401)
+        if (parts[:2] == ["api", "rooms"] and len(parts) >= 3
+                and parts[2] not in ("import", "last", "cloud-attachments")):
+            self.require_room_reader(connection, parts[2])
         if parts == ["api", "search"] and method == "GET":
             return self.respond(self.search_rooms(connection, params))
         if parts[1:3] == ["rooms", "cloud-attachments"]:
@@ -9830,14 +9998,21 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 manager = self.bridged or self.admin_session(connection)
                 site_manager = (self.headers.get("X-Discussion-Token") is None
                                 and self.can_list_group_windows(manager))
-                return self.respond({**list_rooms(connection, params, include_group_windows=site_manager,
-                                                  exclude_steward=self.private_window_credential(connection)), "participants": PARTICIPANTS, "attachment_limit_mib": limit, "last_room": last_room(connection),
-                                     # Balances and plan use are the owner's: only the manager's page lists them.
-                                     "quotas": account_quotas(connection) if site_manager else {},
-                                     "quota_pins": quota_pins(connection) if site_manager else None,
-                                     "quota_plans": quota_plans(connection) if site_manager else None,
-                                     "destructions": list_destructions(connection),
-                                     **object_storage_limits(connection, self.server.database, limit)})
+                listing = {**list_rooms(connection, params, include_group_windows=site_manager,
+                                        exclude_steward=self.private_window_credential(connection)), "participants": PARTICIPANTS, "attachment_limit_mib": limit, "last_room": last_room(connection),
+                           # Balances and plan use are the owner's: only the manager's page lists them.
+                           "quotas": account_quotas(connection) if site_manager else {},
+                           "quota_pins": quota_pins(connection) if site_manager else None,
+                           "quota_plans": quota_plans(connection) if site_manager else None,
+                           "destructions": list_destructions(connection),
+                           **object_storage_limits(connection, self.server.database, limit)}
+                readable = self.readable_rooms(connection)
+                if readable is not None:
+                    # An empty list rather than a refusal: the page stays connected and offers the sign-in.
+                    listing.update(rooms=[room for room in listing["rooms"] if room["id"] in readable], folders=[], last_room="",
+                                   destructions=[item for item in listing["destructions"] if item["room_id"] in readable],
+                                   login_required=not readable)
+                return self.respond(listing)
             payload = self.read_payload()
             token = self.headers.get("X-Discussion-Token", "")
             if "source_window_id" in payload or "source_message_id" in payload or self.headers.get(moss_delegation.WINDOW_TOKEN_HEADER):
@@ -10026,6 +10201,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             target = body.get("target_room_id")
             if target == "private" and require_room(connection, room_id)["system_kind"] == moss_window_messages.GROUP_KIND:
                 target = moss_delegation.active_private_window(connection)
+            self.require_other_room_owner(connection, target)
             relay = {key: body[key] for key in ("limit", "expect", "reply_to", "speak") if key in body}
             window = connection.execute("SELECT channel,chat_id FROM moss_windows WHERE room_id=?", (target,)).fetchone()
             if window and not relay.get("reply_to") and not moss_delegation.may_post_to(connection, target, room_id):
@@ -10246,7 +10422,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 require_owner(connection, room_id, token)
             else:
                 self.require_entry_owner(connection, room_id, token)
-            result = save_room_site(connection, room_id, self.read_payload())
+            payload = self.read_payload()
+            # A site or stage already recorded for another room is overwritten and read back: that room's business.
+            recorded = site_record_room(connection, payload)
+            if recorded and recorded != room_id:
+                self.require_other_room_owner(connection, recorded)
+            result = save_room_site(connection, room_id, payload)
             connection.commit()
             return self.respond(result)
         free_actor = None
@@ -10342,6 +10523,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 return self.respond(result)
             if free_actor == "用户":
                 room = require_room(connection, room_id)
+                if isinstance(payload.get("relay"), dict):
+                    self.require_other_room_owner(connection, payload["relay"].get("room_id"))
                 if room["system_kind"] == moss_window_messages.GROUP_KIND:
                     if "external" in payload:
                         self.require_group_ingress_owner(connection, room_id)
@@ -11486,8 +11669,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         elif parts[3:] == ["host-checkin"] and method == "POST":
             result = set_host_checkin(connection, room_id, token, self.read_payload())
         elif parts[3:] == ["room-relay-sent"] and method == "POST":
+            self.require_other_room_owner(connection, self.read_payload().get("target_room_id"))
             result = record_relay_send(connection, room_id, token, self.read_payload())
         elif parts[3:] == ["room-link"] and method == "POST":
+            self.require_other_room_owner(connection, self.read_payload().get("room_id"))
             result = record_room_link(connection, room_id, token, self.read_payload())
         elif parts[3:] == ["host-actions"] and method == "POST":
             result = record_host_action(connection, room_id, token, self.acting_host(connection, room_id), self.read_payload())
@@ -11577,6 +11762,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if len(parts) < 2:
             raise LookupError(Text('请指定房间'))
         room_id = parts[1]
+        self.require_room_reader(connection, room_id)
         language = reading_language(self.headers.get("Accept-Language", ""))
         token = self.headers.get("X-Discussion-Token", "")
         if len(parts) == 2:
@@ -11630,6 +11816,7 @@ def main():
             connection.execute("DELETE FROM admin_logins")
             connection.execute("DELETE FROM admin_attempts")
             connection.execute("DELETE FROM site_admin")
+            connection.execute("DELETE FROM admin_setup")
         logging.info("管理员账号已清除；再次打开网站时可用安装令牌重新注册")
         return
     server = DiscussionServer((args.host, args.port), args.database, local_launch=args.local_launch)

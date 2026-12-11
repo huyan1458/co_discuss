@@ -5,7 +5,7 @@
 网站可以运行在本机（Python + SQLite），也可以自托管到 Docker 或 Cloudflare Pages + D1。Python 与 Docker 部署各自保存房间，互不同步；Cloudflare 线上站点不保存房间，也没有账号和密码，只保存绑定的电脑与电脑签名的设备名单；已配对的设备经中转读写电脑上的房间。无论网站部署在哪里，AI 与接入服务都运行在你自己的电脑上，线上网站经 [`codiscuss local connect`](guide/remote.md) 连接本机。
 
 > [!WARNING]
-> 自托管 Python 站点支持管理员登录。房间没有逐房间的读取权限隔离，能访问房间站点的人即可阅读其中的房间。公开部署前请阅读 [安全说明](../.github/SECURITY.md)，并在服务外配置访问控制。
+> 自托管 Python 站点只有一个管理员账号，没有按用户的房间隔离：登录者能读全部房间。公开部署前请阅读 [安全说明](../.github/SECURITY.md)。
 
 ## Python 服务
 
@@ -27,16 +27,38 @@ Python 3.10+，无第三方依赖。长期部署请自行配置进程管理与 H
 
 **管理员**：绑定 `127.0.0.1` 时访问者即管理员。绑定其他地址时，首次打开网站在左下角注册，需要安装令牌（环境变量 `DISCUSS_ADMIN_SETUP_KEY`，未设置时随机生成并写入启动日志）。登录管理员后，在其他设备（平板、手机）上也能以用户身份在任意房间发言和管理；忘记密码时运行 `python server.py --reset-admin` 后重新注册。
 
+**读取与登录**：站点监听非回环地址，或经非回环的域名、IP 访问时：
+
+- 房间内容只给登录的管理员看。接入程序和命令行用房间凭据读取，只能读自己的房间。
+- 成员和主持人读不到其他房间。主持人给另一个房间传话、建子房间，只在两个房间都由同一台电脑接入时可用。已发布的网站只能从最初发布它的房间更新。
+- 注册、登录和改密码只接受 HTTPS。反向代理须带 `X-Forwarded-Proto: https`（nginx：`proxy_set_header X-Forwarded-Proto $scheme;`）。经 SSH 转发从 `127.0.0.1` 打开时可用 HTTP。
+
+> [!CAUTION]
+> 绑定 `127.0.0.1` 的站点经代理对外时不受保护：访问者伪造 `Host: localhost` 即可读取全部房间。必须改成监听非回环地址（用防火墙只放行代理）并注册管理员。
+
 **停服备份**：先正常停止所有使用该数据库的服务并等待退出。确认 SQLite 已将 WAL 中的提交写回主库（`<数据库文件名>-wal` 已消失或为空），再同时复制主库和同级 `<数据库文件名>.attachments/` 目录。只暂停写入不够，站点的空闲连接仍可能保持 WAL 打开。如果 WAL 仍非空，不要删除它或单拷主库。替换或删除数据库文件前也要先停服，等所有句柄释放。
 
 **在线备份**：不停服时使用 [SQLite 在线备份接口](https://www.sqlite.org/backup.html) 生成数据库快照，并协调对应的附件目录快照。例如在取得两份快照期间暂停会新增、删除或改动附件的操作，避免数据库记录与附件文件不一致。
 
 ## Docker
 
-镜像从 npm 安装包构建，不需要 GitHub。在 AI 电脑上用 `npm list --global codiscuss --depth=0` 查看已安装的产品版本，站点使用同一版本。0.6.40 起包名为 `codiscuss`、资源包为 `codiscuss-assets`；更早的版本分别叫 `ai_co_discuss` 和 `ai_co_discuss_assets`，用旧版本时把下面命令里的包名一并换掉。下面以 `0.6.40` 为例，换成你的版本：
+在 AI 电脑上用 `npm list --global codiscuss --depth=0` 查看已安装的产品版本，站点使用同一版本。官方镜像是 `ghcr.io/huyan1458/codiscuss`，标签为版本号和 `latest`，支持 amd64 与 arm64，0.6.47 之后发布的版本才有。下面以 `0.6.48` 为例，换成你的版本：
 
 ```sh
-VERSION=0.6.40
+VERSION=0.6.48
+IMAGE=ghcr.io/huyan1458/codiscuss:$VERSION
+docker pull $IMAGE
+```
+
+用版本号标签而不是 `latest`，才能保证站点与 AI 电脑一致，并保留旧镜像用来回退。
+
+### 备选：自行构建
+
+连不上 `ghcr.io`，或要用没有官方镜像的旧版本时，从 npm 安装包构建，不需要 GitHub。0.6.40 起包名为 `codiscuss`、资源包为 `codiscuss-assets`；更早的版本分别叫 `ai_co_discuss` 和 `ai_co_discuss_assets`，用旧版本时把下面命令里的包名一并换掉：
+
+```sh
+VERSION=0.6.48
+IMAGE=ai-co-discuss:$VERSION
 curl -fLO "https://registry.npmjs.org/codiscuss/-/codiscuss-$VERSION.tgz"
 tar xzf codiscuss-$VERSION.tgz
 ASSET_VERSION=$(sed -n 's/.*"codiscuss-assets": "\([^"]*\)".*/\1/p' package/package.json)
@@ -45,27 +67,35 @@ if [ -n "$ASSET_VERSION" ]; then
   tar xzf "codiscuss-assets-$ASSET_VERSION.tgz" -C package --strip-components=1 package/web
 fi
 cd package
-docker build -f deploy/Dockerfile -t ai-co-discuss:$VERSION .
+docker build -f deploy/Dockerfile -t $IMAGE .
 ```
 
-新版主包的 `package.json` 锁定了配套资源包的版本。上面的命令将资源包内的 `web/` 合并到镜像构建目录，容器可离线预览文件。两份 tarball 都可预先下载后传到部署机器。
+新版主包的 `package.json` 锁定了配套资源包的版本。上面的命令将资源包内的 `web/` 合并到镜像构建目录，容器可离线预览文件。两份 tarball 都可预先下载后传到部署机器。已装 npm 时，可用 `npm pack "codiscuss@$VERSION" --registry=https://registry.npmjs.org` 替代下载命令。
 
-镜像标签带版本号，更新后旧镜像仍在，可用来回退。首次启动前，在当前终端设置一段自己生成、妥善保存的随机安装令牌：Bash 用 `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY`，再执行 `export DISCUSS_ADMIN_SETUP_KEY`；PowerShell 用 `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "安装令牌"`。下面的 `-e` 将该变量传入容器。
+### 启动
 
-已装 npm 时，可用 `npm pack "codiscuss@$VERSION" --registry=https://registry.npmjs.org` 替代下载命令。如果 Docker 命令需要 `sudo`，首次使用 `docker run` 时用 `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run`，把已导出的安装令牌传给 Docker。
+首次启动前，在当前终端设置一段自己生成、妥善保存的随机安装令牌：Bash 用 `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY`，再执行 `export DISCUSS_ADMIN_SETUP_KEY`；PowerShell 用 `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "安装令牌"`。下面的 `-e` 将该变量传入容器。
+
+如果 Docker 命令需要 `sudo`，首次使用 `docker run` 时用 `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY docker run`，把已导出的安装令牌传给 Docker。
 
 ```sh
 docker volume create ai-co-discuss-data
-docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -e DISCUSS_ADMIN_SETUP_KEY -v ai-co-discuss-data:/data ai-co-discuss:$VERSION
+docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -e DISCUSS_ADMIN_SETUP_KEY -v ai-co-discuss-data:/data $IMAGE
 ```
 
 容器以非 root 用户运行，房间和附件保存在挂载到 `/data` 的命名卷。示例把站点映射到宿主机 `127.0.0.1:8875`，为本机 AI 服务保留默认的 8765 端口。
 
+单个附件默认上限 50 MiB。要修改时在 `docker run` 里加 `-e DISCUSS_ATTACHMENT_LIMIT_MIB=80`，可填 1 到 90 的整数；它优先于数据卷里的 `/data/attachment-limit.json`，超出范围的值会被忽略并在 `docker logs` 里告警。更新时重建容器要再带上这个参数。
+
 > [!TIP]
-> **国内服务器**：Docker Hub 常拉不下基础镜像 `python:3.13-slim`。可以先从云厂商的镜像源拉取，再打成同名标签（例：腾讯云服务器内网 `docker pull mirror.ccs.tencentyun.com/library/python:3.13-slim && docker tag mirror.ccs.tencentyun.com/library/python:3.13-slim python:3.13-slim`），或给 Docker 配置镜像加速。npm 国内镜像可能落后于新版本，安装包以官方源 `registry.npmjs.org` 为准。
+> **国内服务器**：`ghcr.io` 拉取慢或失败时用上面的自行构建。Docker Hub 也常拉不下 `python:3.13-slim`（自行构建的基础镜像，备份与回退命令也用它），可以先从云厂商的镜像源拉取，再打成同名标签（例：腾讯云服务器内网 `docker pull mirror.ccs.tencentyun.com/library/python:3.13-slim && docker tag mirror.ccs.tencentyun.com/library/python:3.13-slim python:3.13-slim`），或给 Docker 配置镜像加速。npm 国内镜像可能落后于新版本，安装包以官方源 `registry.npmjs.org` 为准。
 
 1. **注册管理员。** 打开站点（见下面的访问方式），在左下角的账号入口打开“设置管理员账号”，填入安装令牌，设置自己的登录名和密码。容器内监听 `0.0.0.0`，即使从回环地址访问也需注册。若没设置环境变量，首次启动会生成令牌，可在宿主机私下用 `docker logs ai-co-discuss` 查看。注册后使用账号密码登录。
-2. **连接本机 AI。** 在已安装 CoDiscuss、配置了 AI 的电脑上运行 `codiscuss local connect <站点地址>`。该命令启动本机服务，并打开站点的专用连接链接；在这台电脑的浏览器里完成连接并登录站点，再从站点建房、邀请本机 AI。未自动打开时可用 `--no-open` 获取链接后手动打开。链接包含连接凭据，请勿转发。
+2. **连接本机 AI。** 在已安装 CoDiscuss、配置了 AI 的电脑上操作，两种方式选一种：
+   - **绑定电脑，手机和其他电脑也能操作它**：登录站点后在“设置 → 账号 → 绑定电脑”点“生成令牌”，在 AI 电脑上运行页面给出的 `codiscuss local connect <站点地址> --setup-key <令牌>`（令牌 10 分钟有效，只能用一次）。然后在 AI 电脑本机网页的“设置 → 账号”点“添加设备”显示二维码，每台要用的设备登录站点后扫码配对，AI 电脑自己用来打开站点的浏览器也要配对。授权期限、每日确认和解绑与[手机与外出](guide/remote.md#3-授权期限每日确认与撤销)相同；通行密钥要求用 HTTPS 域名访问。不再需要时在“绑定电脑”点“解绑”，并在 AI 电脑运行 `codiscuss local disconnect <站点地址>`。
+   - **只在 AI 电脑的浏览器里用**：运行 `codiscuss local connect <站点地址>`。该命令启动本机服务，并打开站点的专用连接链接；在这台电脑的浏览器里完成连接并登录站点，再从站点建房、邀请本机 AI。未自动打开时可用 `--no-open` 获取链接后手动打开。链接包含连接凭据，请勿转发。电脑绑定后这个链接随之失效。
+
+   自托管站点没有中转：房间保存在站点上，访客邀请、外部成员邀请、成员私聊里的工具审批这几项不可用。
 
 **访问方式**
 
@@ -77,12 +107,12 @@ docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:87
   ```
 
   Docker 与 AI 在同一台电脑时省去 SSH，直接连接 `http://127.0.0.1:8875`。
-- **公网访问**：需要域名与 HTTPS 反向代理（代理对 `/api/updates` 关闭响应缓冲），AI 电脑运行 `codiscuss local connect https://你的站点域名`。只有 `127.0.0.1` 或 `localhost` 可用 HTTP 执行连接命令。请留意本站没有逐房间的读取隔离，能访问站点的人即可阅读其中的房间。
-- **局域网**：建容器时将映射改为 `-p <宿主机局域网IP>:8875:8765`，仅向受信任的局域网放行该端口，其他电脑打开 `http://<宿主机局域网IP>:8875` 浏览；要在另一台电脑连接自己的 AI，仍需上面的 SSH 转发或 HTTPS。
+- **公网访问**：需要域名与 HTTPS 反向代理（代理对 `/api/updates` 关闭响应缓冲，并带 `X-Forwarded-Proto: https`，否则无法登录），AI 电脑运行 `codiscuss local connect https://你的站点域名`。只有 `127.0.0.1` 或 `localhost` 可用 HTTP 执行连接命令。房间内容只给登录的管理员看。
+- **局域网**：建容器时将映射改为 `-p <宿主机局域网IP>:8875:8765`，仅向受信任的局域网放行该端口。直接打开 `http://<宿主机局域网IP>:8875` 看不到房间，也不能注册和登录。在其他电脑上使用（包括连接那台电脑的 AI）须经 HTTPS，或者用 SSH 转发到回环地址：`ssh -N -L 8875:<宿主机局域网IP>:8875 用户@服务器`，再打开 `http://127.0.0.1:8875`。
 
 ### 更新
 
-站点保存房间，电脑上的接入程序直接读写它，两边须同时更新到同一版本。两边都报告版本但不一致时，站点网页右下角和 `codiscuss admin status` 会提示；旧站点未报告版本时，管理命令显示“无法读取”。先在服务器上找一个空目录，按上文将 `VERSION` 换成新版，下载、解压并构建；此时旧容器继续运行。构建成功后，在同一终端执行 `cd ..` 回到解压目录的上一级，再停止旧容器并备份：
+站点保存房间，电脑上的接入程序直接读写它，两边须同时更新到同一版本。两边都报告版本但不一致时，站点网页右下角和 `codiscuss admin status` 会提示；旧站点未报告版本时，管理命令显示“无法读取”。先在服务器上按上文将 `VERSION` 换成新版并 `docker pull`（自行构建的在一个空目录里下载、解压并构建，成功后执行 `cd ..` 回到解压目录的上一级）；此时旧容器继续运行。新镜像就绪后，在同一终端停止旧容器并备份：
 
 ```sh
 docker stop ai-co-discuss
@@ -93,7 +123,7 @@ docker run --rm -v ai-co-discuss-data:/data:ro -v "$PWD":/backup python:3.13-sli
 
 ```sh
 docker rm ai-co-discuss
-docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -v ai-co-discuss-data:/data ai-co-discuss:$VERSION
+docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -v ai-co-discuss-data:/data $IMAGE
 ```
 
 备份写在当前目录。房间、消息、管理员账号与登录状态都在数据卷里，新容器挂原数据卷即保留；表结构由站点启动时自动升级，无需手工执行。
@@ -111,6 +141,18 @@ docker run --rm -v ai-co-discuss-data:/data -v "$PWD":/backup:ro python:3.13-sli
 ```
 
 电脑上的 CoDiscuss 也要回到同一版本。
+
+### 服务器被攻破时
+
+房间保存在服务器上，AI 在你的电脑上按房间内容工作，所以服务器要当作你自己的电脑一样保护。服务器被攻破后，攻击者能：
+
+- 以你的身份发消息，指挥成员在它已有的项目权限内操作。
+- 改下发的网页代码：在 AI 电脑上打开过连接链接的浏览器里，或在已配对且当天确认过的设备上，以你的名义执行本机操作，包括放宽权限。绑定电脑后的设备签名和每日确认由电脑核对，能挡住只拿到网站账号或网站数据的人，挡不住能改网页代码的人。
+- 指定任意成员当主持人，使它拿到你在电脑上为这个房间勾选的主持人权限（勾选项本身改不了）。
+- 撤掉临时访客在场时的保守保护。
+- 让电脑把 AI 改过的文件恢复成电脑自己保存的旧内容。
+
+电脑对自己网站以外的站点（含经 SSH 转发到本机端口的服务器）另有两条限制：回退和撤销只处理这台电脑应用过的补丁；不开放私聊里的工具审批。
 
 ## Cloudflare Pages + Functions + D1
 

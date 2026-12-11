@@ -1,24 +1,21 @@
-"""Room launches relayed through the website to a paired computer running the local service.
+"""Commands relayed through the website to a paired computer running the local service.
 
-A device without the local service (a phone, a tablet) submits the same launch request the
-connected browser would send to the local bridge; the paired computer claims it on its next
-sync, resolves the chosen project to its own directory and runs it. The Worker backend
-implements the same contract in ``worker.mjs``; both operate on ``local_machines`` and
-``remote_launches``.
-
-Every other local-service operation travels as a machine command: the device encrypts it with the
-computer's published P-256 key, the site only queues ciphertext, and the computer long-polls, runs it
-through the same local entrypoint and returns an encrypted response.
+A computer binds itself with a one-time token the administrator creates. Every local-service operation
+then travels as a machine command: the device signs it, encrypts it with the computer's published P-256
+key, the site only queues ciphertext, and the computer long-polls, checks the device and runs it through
+the same local entrypoint. This site never verifies device signatures: pairing, expiry, the daily unlock
+and replay checks all happen on the computer.
 """
 
 import hashlib
 import hmac
 import json
 import re
+import secrets
 
 from .admin import AdminError
 from .runtime import begin_write
-from .texts import Text, incoming_text, load_texts, save_text
+from .texts import Text
 
 MACHINE_ONLINE_SECONDS = 30
 # Heartbeats refresh seen_at at most this often (well inside the online window) so frequent polls do not each write a row.
@@ -28,14 +25,12 @@ PROJECT_NAME_MAX = 80
 PROJECTS_MAX = 100
 CLIENTS_MAX = 40
 CLIENT_FIELD_MAX = 40
-ERROR_MAX = 2000
 MACHINE_ID = re.compile(r"[0-9a-f]{32}")
 MACHINE_TOKEN = re.compile(r"[0-9a-f]{64}")
-LAUNCH_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 PROJECT_ID = re.compile(r"[0-9a-f]{8,32}")
-LAUNCH_STAGES = ("not_started", "unconfirmed", "created", "started")
 COMMAND_ID = re.compile(r"[A-Za-z0-9_-]{16,80}")
 COMMAND_TTL_SECONDS = 180
+MACHINE_SETUP_SECONDS = 600
 COMMAND_WAIT_MAX = 20
 ENVELOPE_DATA_MAX = 512 * 1024
 BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
@@ -48,21 +43,16 @@ def token_digest(token):
     return hashlib.sha256(token.encode()).hexdigest() if isinstance(token, str) and MACHINE_TOKEN.fullmatch(token) else ""
 
 
-MACHINE_SELECT = "SELECT m.*, k.public_key FROM local_machines m LEFT JOIN machine_keys k ON k.machine_id=m.id"
+MACHINE_SELECT = ("SELECT m.*, k.public_key, s.sign_key FROM local_machines m LEFT JOIN machine_keys k ON k.machine_id=m.id "
+                  "LEFT JOIN machine_sign_keys s ON s.machine_id=m.id")
 
 
 def machine_view(row, now):
-    """Public machine fields: projects by name and id, which platforms it can wake, and its command key if any."""
+    """Public machine fields: projects by name and id, which platforms it can wake, and its two public keys if any."""
     return {"id": row["id"], "name": row["name"], "projects": json.loads(row["projects"]), "clients": json.loads(row["clients"]),
             "public_key": json.loads(row["public_key"]) if row["public_key"] else None,
+            "sign_key": json.loads(row["sign_key"]) if row["sign_key"] else None,
             "seen_at": row["seen_at"], "online": now - row["seen_at"] <= MACHINE_ONLINE_SECONDS}
-
-
-def launch_view(connection, row):
-    """Report a relayed launch without its request, which carries the room's credentials."""
-    owner_id = connection.execute("SELECT rowid FROM remote_launches WHERE id=?", (row["id"],)).fetchone()[0]
-    return {"id": row["id"], "machine_id": row["machine_id"], "status": row["status"],
-            "result": json.loads(row["result"]), "error": row["error"], "texts": load_texts(connection, "launch", owner_id)}
 
 
 def list_machines(connection, now):
@@ -71,15 +61,50 @@ def list_machines(connection, now):
     return {"machines": [machine_view(row, now) for row in rows]}
 
 
+def issue_machine_setup(connection, now):
+    """Create the one-time token the administrator types on the computer to bind it; only its hash is kept."""
+    setup_key = secrets.token_hex(32)
+    begin_write(connection)
+    connection.execute("INSERT INTO admin_setup (id,token_hash,created_at) VALUES (1,?,?) "
+                       "ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, created_at=excluded.created_at",
+                       (hashlib.sha256(setup_key.encode()).hexdigest(), now))
+    return {"setup_key": setup_key, "expires_at": now + MACHINE_SETUP_SECONDS}
+
+
+def machine_public_keys(connection, machine_id):
+    """The two keys a pairing browser checks against the fingerprint in the computer's QR code."""
+    row = connection.execute(f"{MACHINE_SELECT} WHERE m.id=?", (machine_id,)).fetchone()
+    if not row or not row["public_key"] or not row["sign_key"]:
+        raise LookupError(Text('这台电脑尚未连接网站'))
+    return {"id": machine_id, "public_key": json.loads(row["public_key"]), "sign_key": json.loads(row["sign_key"])}
+
+
+def release_machine(connection, machine_id):
+    """Unbind a computer: its credential stops working and its queued commands are dropped."""
+    begin_write(connection)
+    if not connection.execute("SELECT 1 FROM local_machines WHERE id=?", (machine_id,)).fetchone():
+        raise LookupError(Text('这台电脑尚未连接网站'))
+    for table in ("machine_keys", "machine_sign_keys", "machine_commands", "remote_launches"):
+        connection.execute(f"DELETE FROM {table} WHERE machine_id=?", (machine_id,))
+    connection.execute("DELETE FROM local_machines WHERE id=?", (machine_id,))
+    return {"released": machine_id}
+
+
 def pair_machine(connection, payload, now):
-    """Pair a computer or replace its token; called by the administrator's browser connected to that computer."""
+    """Bind a computer or replace its token, with the one-time token from `issue_machine_setup`."""
     machine_id, token = payload.get("id"), payload.get("token")
+    supplied = payload.get("setup_key").strip() if isinstance(payload.get("setup_key"), str) else ""
     name = payload.get("name").strip() if isinstance(payload.get("name"), str) else ""
     if not isinstance(machine_id, str) or not MACHINE_ID.fullmatch(machine_id) or not token_digest(token):
         raise ValueError(Text('电脑编号或凭据无效'))
     if not 1 <= len(name) <= MACHINE_NAME_MAX:
         raise ValueError(Text('电脑名称需为 1–{value1} 个字符', value1=MACHINE_NAME_MAX))
     begin_write(connection)
+    setup = connection.execute("SELECT token_hash FROM admin_setup WHERE id=1 AND created_at>=?",
+                               (now - MACHINE_SETUP_SECONDS,)).fetchone()
+    if not setup or not hmac.compare_digest(hashlib.sha256(supplied.encode()).hexdigest(), setup["token_hash"]):
+        raise AdminError(Text('绑定令牌错误、过期或已用过：请在网站的 设置 → 账号 重新生成'), 403)
+    connection.execute("DELETE FROM admin_setup")
     connection.execute("INSERT INTO local_machines (id,name,token_hash,created_at) VALUES (?,?,?,?) "
                        "ON CONFLICT(id) DO UPDATE SET name=excluded.name, token_hash=excluded.token_hash",
                        (machine_id, name, token_digest(token), now))
@@ -134,10 +159,12 @@ def valid_envelope(value, with_key):
 
 
 def machine_sync(connection, machine_id, token, payload, now):
-    """Record the computer's projects, clients and command key, and hand it every launch it has not finished."""
+    """Record the computer's projects, clients and public keys."""
     require_machine(connection, machine_id, token)
     projects, clients = valid_projects(payload.get("projects")), valid_clients(payload.get("clients"))
     public_key = valid_public_key(payload["public_key"]) if "public_key" in payload else None
+    # The signed device list the computer also sends is ignored: this site never verifies device signatures.
+    sign_key = valid_public_key(payload["sign_key"]) if "sign_key" in payload else None
     begin_write(connection)
     # Unchanged heartbeats write nothing until seen_at is due for a refresh.
     connection.execute("UPDATE local_machines SET projects=?1, clients=?2, seen_at=?3 WHERE id=?4 "
@@ -148,81 +175,12 @@ def machine_sync(connection, machine_id, token, payload, now):
         connection.execute("INSERT INTO machine_keys (machine_id,public_key) VALUES (?,?) "
                            "ON CONFLICT(machine_id) DO UPDATE SET public_key=excluded.public_key "
                            "WHERE machine_keys.public_key IS NOT excluded.public_key", (machine_id, json.dumps(public_key)))
-    rows = connection.execute("SELECT id,request FROM remote_launches WHERE machine_id=? AND status IN ('pending','claimed') ORDER BY created_at",
-                              (machine_id,)).fetchall()
-    return {"launches": [{"id": row["id"], "request": json.loads(row["request"])} for row in rows]}
-
-
-def machine_launch_action(connection, machine_id, launch_id, token, payload, now):
-    """Claim, finish or fail one launch; a finished or failed launch drops its request."""
-    require_machine(connection, machine_id, token)
-    begin_write(connection)
-    row = connection.execute("SELECT * FROM remote_launches WHERE id=? AND machine_id=?", (launch_id, machine_id)).fetchone()
-    if not row:
-        raise LookupError(Text('启动请求不存在'))
-    action = payload.get("action")
-    if action not in ("claim", "finish", "fail"):
-        raise ValueError(Text('action 须为 claim、finish 或 fail'))
-    if row["status"] not in ("pending", "claimed"):
-        raise FileExistsError(Text('启动请求已结束'))
-    if action == "claim":
-        connection.execute("UPDATE remote_launches SET status='claimed', updated_at=? WHERE id=?", (now, launch_id))
-    elif action == "finish":
-        room_id = payload.get("room_id")
-        if not isinstance(room_id, str) or not room_id:
-            raise ValueError(Text('完成启动须提供 room_id'))
-        result = {"room_id": room_id, "status": str(payload.get("status") or "")}
-        connection.execute("UPDATE remote_launches SET status='done', request='{}', result=?, error='', updated_at=? WHERE id=?",
-                           (json.dumps(result), now, launch_id))
-        owner_id = connection.execute("SELECT rowid FROM remote_launches WHERE id=?", (launch_id,)).fetchone()[0]
-        save_text(connection, "launch", owner_id, "error", "")
-    else:
-        stage = payload.get("stage") if payload.get("stage") in LAUNCH_STAGES else "unconfirmed"
-        result = {"stage": stage, **({"room_id": payload["room_id"]} if isinstance(payload.get("room_id"), str) else {})}
-        error = incoming_text(payload.get("error") or Text("启动失败"), payload.get("error_text"))
-        connection.execute("UPDATE remote_launches SET status='failed', request='{}', result=?, error=?, updated_at=? WHERE id=?",
-                           (json.dumps(result), str(error)[:ERROR_MAX], now, launch_id))
-        owner_id = connection.execute("SELECT rowid FROM remote_launches WHERE id=?", (launch_id,)).fetchone()[0]
-        save_text(connection, "launch", owner_id, "error", error if len(str(error)) <= ERROR_MAX else "")
-    return launch_view(connection, connection.execute("SELECT * FROM remote_launches WHERE id=?", (launch_id,)).fetchone())
-
-
-def submit_remote_launch(connection, payload, now):
-    """Queue a room creation for the paired computer; resubmitting the same id replays only a failed launch."""
-    launch_id, machine_id, request = payload.get("id"), payload.get("machine_id"), payload.get("request")
-    if not isinstance(launch_id, str) or not LAUNCH_ID.fullmatch(launch_id):
-        raise ValueError(Text('启动编号无效'))
-    if not isinstance(request, dict) or not isinstance(request.get("room"), dict) or request["room"].get("submission_id") != launch_id:
-        raise ValueError(Text('远程启动只用于新建房间，room.submission_id 须与启动编号一致'))
-    if request.get("cwd") or request.get("access_file"):
-        raise ValueError(Text('远程启动只能选择电脑上已配置的项目，不能指定路径'))
-    begin_write(connection)
-    machine = connection.execute("SELECT * FROM local_machines WHERE id=?", (machine_id,)).fetchone()
-    if not machine:
-        raise LookupError(Text('这台电脑尚未连接网站'))
-    project_id = request.get("local_project")
-    if project_id and project_id not in {project["id"] for project in json.loads(machine["projects"])}:
-        raise FileExistsError(Text('所选项目已在电脑上移除或更改，请重新选择'))
-    row = connection.execute("SELECT * FROM remote_launches WHERE id=?", (launch_id,)).fetchone()
-    if row and row["machine_id"] != machine_id:
-        raise FileExistsError(Text('启动编号已用于另一台电脑'))
-    if not row:
-        connection.execute("INSERT INTO remote_launches (id,machine_id,request,created_at,updated_at) VALUES (?,?,?,?,?)",
-                           (launch_id, machine_id, json.dumps(request, ensure_ascii=False), now, now))
-    elif row["status"] == "failed":
-        connection.execute("UPDATE remote_launches SET status='pending', request=?, result='{}', error='', updated_at=? WHERE id=?",
-                           (json.dumps(request, ensure_ascii=False), now, launch_id))
-        owner_id = connection.execute("SELECT rowid FROM remote_launches WHERE id=?", (launch_id,)).fetchone()[0]
-        save_text(connection, "launch", owner_id, "error", "")
-    return launch_view(connection, connection.execute("SELECT * FROM remote_launches WHERE id=?", (launch_id,)).fetchone())
-
-
-def remote_launch_status(connection, launch_id):
-    """Read a relayed launch's progress."""
-    row = connection.execute("SELECT * FROM remote_launches WHERE id=?", (launch_id,)).fetchone()
-    if not row:
-        raise LookupError(Text('启动请求不存在'))
-    return launch_view(connection, row)
+    if sign_key:
+        connection.execute("INSERT INTO machine_sign_keys (machine_id,sign_key) VALUES (?,?) "
+                           "ON CONFLICT(machine_id) DO UPDATE SET sign_key=excluded.sign_key "
+                           "WHERE machine_sign_keys.sign_key IS NOT excluded.sign_key", (machine_id, json.dumps(sign_key)))
+    # Older computers run whatever is listed here without a device signature, so nothing is ever listed.
+    return {"launches": []}
 
 
 def submit_machine_command(connection, machine_id, payload, now):
@@ -257,7 +215,12 @@ def machine_command_status(connection, machine_id, command_id):
 
 def claim_machine_commands(connection, machine_id, token, now):
     """Drop expired commands and hand the computer every pending one, clearing the queued ciphertext."""
-    require_machine(connection, machine_id, token)
+    seen_at = require_machine(connection, machine_id, token)["seen_at"]
+    # A waiting computer asks twice a second: take the write lock only when there is something to write.
+    if seen_at >= now - MACHINE_SEEN_REFRESH_SECONDS and not connection.execute(
+            "SELECT 1 FROM machine_commands WHERE machine_id=? AND (status='pending' OR created_at<?)",
+            (machine_id, now - COMMAND_TTL_SECONDS)).fetchone():
+        return {"commands": []}
     begin_write(connection)
     connection.execute("DELETE FROM machine_commands WHERE machine_id=? AND created_at<?", (machine_id, now - COMMAND_TTL_SECONDS))
     connection.execute("UPDATE local_machines SET seen_at=? WHERE id=? AND seen_at<?", (now, machine_id, now - MACHINE_SEEN_REFRESH_SECONDS))

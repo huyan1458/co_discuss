@@ -281,7 +281,7 @@ test('local room-config route edits only the authorized paused room and reports 
 });
 
 /** Run the real website in a temporary database; no actual AI software is invoked. */
-async function fixture(t, local_launch = true, entry_key = '') {
+async function fixture(t, local_launch = true, entry_key = '', exposed = false) {
   const directory = mkdtempSync(join(tmpdir(), 'codiscuss-launch-'));
   const home = join(directory, 'service');
   const protection = entry_key ? { DISCUSS_ENTRY_KEY_FILE: join(directory, 'entry.json') } : {};
@@ -290,6 +290,8 @@ async function fixture(t, local_launch = true, entry_key = '') {
     + 'init_database(sys.argv[1],seed=False); '
     + `server=DiscussionServer(('127.0.0.1',0),sys.argv[1],local_launch=${local_launch ? 'True' : 'False'});\n`
     + `while server.server_port <= 10080:\n server.server_close(); server=DiscussionServer(('127.0.0.1',0),sys.argv[1],local_launch=${local_launch ? 'True' : 'False'})\n`
+    // Exposed: read as a site listening beyond loopback, where only credentials open a room.
+    + (exposed ? 'server.loopback_bound=False\n' : '')
     + 'print(server.server_port,flush=True); '
     + 'server.serve_forever()';
   const child = spawn(process.platform === 'win32' ? 'python' : 'python3', ['-u', '-c', script, join(directory, 'site.sqlite3')],
@@ -5409,6 +5411,30 @@ test('an existing room host sends directly to an unrelated room', async t => {
   await assert.rejects(control('room-post', { text: '打断', interrupt: true }), /仅父房间|Only the parent/);
   await api(other, '/archive', { actor: '用户' });
   await assert.rejects(control('room-post', { text: '归档后' }), /409/);
+});
+
+test('beyond loopback, a host still creates a linked room and the two hosts post to each other', async t => {
+  const f = await fixture(t, true, '', true), project = join(f.directory, 'project');
+  mkdirSync(project);
+  save_launch_settings(f.home, { participants: f.input.participants });
+  const launched = await launch_discussion(f.home, { site: f.site, entry: 'web', participants: f.input.participants,
+    token: randomUUID() + randomUUID(), cwd: project,
+    room: { title: '父房间', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
+  const config = load_config(launched.config_path);
+  await request(f.site, '/api/local/room-workflow', { room_id: config.room, action: 'host',
+    permissions: { items: ['create_rooms'] } }, { 'X-CoDiscuss-Local': '1' });
+  const access_for = (name, room) => {
+    const path = join(f.directory, `${name}.access.json`);
+    writeFileSync(path, JSON.stringify({ site: f.site, room: room.room, member: 'Codex', token: room.members.Codex.token }));
+    return path;
+  };
+  const created = await host_control(f.home, 'create-room', { access_file: access_for('parent', config), title: '子任务',
+    members: 'Codex', text: '请列方案', submission_id: 'exposed-room' }, f.options);
+  const child = load_config(read_registry(f.home).find(path => load_config(path).room === created.room_id));
+  await host_control(f.home, 'room-post', { access_file: access_for('child', child), room: config.room, text: '方案已列好' });
+  assert.equal((await api(child, '/messages?after=0')).messages.find(message => message.relay_room)?.relay_room, config.room);
+  assert.equal((await api(config, '/messages?after=0')).messages.at(-1).relay_room, created.room_id);
+  assert.equal((await fetch(`${f.site}/api/rooms/${config.room}`)).status, 401);
 });
 
 test('a host creates a room inside its project, linked both ways, that cannot create rooms, up to the limit', async t => {

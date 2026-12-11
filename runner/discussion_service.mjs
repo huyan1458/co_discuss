@@ -65,6 +65,10 @@ const REVISION_TIMEOUT_MS = 10_000;
 const UPDATE_RETRY_MS = 5000;
 // The update stream sends a heartbeat every 15 seconds; silence longer than this means it may have dropped unnoticed.
 const STREAM_STALE_MS = 45_000;
+// A site that requires reading credentials reports changes only for the rooms named here; it reads at most this many.
+// A write naming another room carries that room's owner credential here too.
+export const ROOM_TOKENS_HEADER = 'x-discussion-room-tokens';
+const MAX_ROOM_TOKENS = 100;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const REMOTE_SYNC_MS = 3000;
 // A relayed-command claim that waited at least this long is followed by the next one at once.
@@ -331,7 +335,8 @@ export async function phone_link(home, site, room) {
     try {
       // Loaded lazily, as in run_service: the launch module depends on this one.
       const { machine_links } = await import('./remote_launch.mjs');
-      origin = Object.keys(machine_links(home).sites).find(remote) || null;
+      // A self-hosted site holds only its own rooms, so it cannot show one of this computer's.
+      origin = Object.entries(machine_links(home).sites).find(([item, link]) => remote(item) && !link.queue_only)?.[0] || null;
     } catch { origin = null; }
   }
   return origin ? `${origin}/?room=${encodeURIComponent(room)}` : '';
@@ -711,6 +716,11 @@ export class DiscussionService {
         if (worker.woken && this.workers.get(path) === worker) { worker.woken = false; this.start(path, worker); }
       });
   }
+  /** The credentials of the rooms served here for one site, as one header value. */
+  room_tokens(site) {
+    return [...this.workers.values()].filter(worker => worker.state.site === site)
+      .map(worker => (worker.config || worker.control?.config)?.token).filter(Boolean).slice(0, MAX_ROOM_TOKENS).join(',');
+  }
   /**
    * Ask each hosted site which of its rooms changed since the last check and tick those at once; one small read per site
    * replaces a full read of every idle room. A room missing from the answer was deleted, and its next tick removes it.
@@ -732,7 +742,9 @@ export class DiscussionService {
       if (this.closed || watch.busy || Date.now() - watch.at < (watch.supported ? this.intervals.revisions : this.intervals.idle)) continue;
       Object.assign(watch, { at: Date.now(), busy: true });
       const rooms = entries.map(([, worker]) => encodeURIComponent(worker.state.room)).join(',');
-      checks.push(site_fetch(`${site}/api/revisions?rooms=${rooms}`, { redirect: 'error', signal: AbortSignal.timeout(REVISION_TIMEOUT_MS) })
+      const tokens = this.room_tokens(site);
+      checks.push(site_fetch(`${site}/api/revisions?rooms=${rooms}`, { redirect: 'error', signal: AbortSignal.timeout(REVISION_TIMEOUT_MS),
+        headers: tokens ? { [ROOM_TOKENS_HEADER]: tokens } : {} })
         .then(async response => {
           // Without an answer (no such route, or the site failing) the rooms fall back to the regular interval at once,
           // instead of waiting out the safety interval for a revision that may not come.
@@ -808,14 +820,19 @@ export class DiscussionService {
    * milliseconds instead of the next poll. A site without push (204) is left to polling; a dropped stream reconnects.
    */
   watch(site) {
-    if (this.streams.has(site) || this.closed) return;
+    const tokens = this.room_tokens(site), current = this.streams.get(site);
+    // A stream limited to the rooms it named is opened again when this computer's rooms there change.
+    if (this.closed || (current && !(current.scoped && current.tokens !== tokens))) return;
+    current?.controller.abort();
     const controller = new AbortController();
-    const stream = { controller, heard_at: 0 };
+    const stream = { controller, heard_at: 0, tokens, scoped: false };
     stream.done = (async () => {
       while (!controller.signal.aborted) {
         try {
-          const response = await site_fetch(`${site}/api/updates`, { signal: controller.signal, headers: { accept: 'text/event-stream' } });
+          const response = await site_fetch(`${site}/api/updates`, { signal: controller.signal,
+            headers: { accept: 'text/event-stream', ...(tokens ? { [ROOM_TOKENS_HEADER]: tokens } : {}) } });
           if (response.status === 204) return;
+          if (response.status === 401) stream.scoped = true;
           if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
           stream.heard_at = Date.now();
           const decoder = new TextDecoder();
@@ -826,6 +843,7 @@ export class DiscussionService {
             for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
               // `ready` comes on every (re)connection, so changes missed while disconnected are picked up too.
               const frame = buffer.slice(0, end);
+              if (/^event: ?ready$/m.test(frame)) stream.scoped = frame.includes('"scoped"');
               if (/^event: ?(change|ready)$/m.test(frame)) this.wake(site, changed_rooms(frame));
               buffer = buffer.slice(end + 2);
             }

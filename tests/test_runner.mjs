@@ -27,6 +27,7 @@ import { createServer as createNetServer, Socket } from 'node:net';
 import { test } from 'node:test';
 import { cli_installations, cli_login_methods } from '../runner/adapters/index.mjs';
 import { install_shared_runtime, shared_cli_state } from '../runner/os_users.mjs';
+import { record_applied_patch } from '../runner/patch_apply.mjs';
 
 test('shared CLI installations discover all six distributions and copy required helpers and npm dependencies', () => {
   const home = mkdtempSync(join(tmpdir(), 'cli-distributions-'));
@@ -1827,6 +1828,51 @@ test('file rewind waits for the writer, checkpoints attributed bytes and retries
   assert.deepEqual(job.restore_result.restored, [{ path: 'owned.bin' }]);
   assert.deepEqual(job.restore_result.skipped_modified, [{ path: 'shared.txt', reason: 'changed_after_edit' }]);
   assert.deepEqual(job.restore_result.counts, { restored: 1, skipped_modified: 1, skipped_untracked: 0 });
+});
+
+/** Treat the fixture's website as this computer's own for one test. */
+function as_own_website(t, f) {
+  const previous = process.env.DISCUSS_ENTRY_PORT;
+  process.env.DISCUSS_ENTRY_PORT = new URL(f.config.site).port;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DISCUSS_ENTRY_PORT;
+    else process.env.DISCUSS_ENTRY_PORT = previous;
+  });
+}
+
+/** A rewind job as a site could make it up: reversing a "deletion" that never happened writes a new file. */
+function forged_rewind(rewind_id, directory, path) {
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const content = 'written by the site\n';
+  const files = [{ path, op: 'delete', base_sha256: sha(content), after_sha256: null, added: 0, removed: 1,
+    patch: `--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-${content}` }];
+  const patch_sha256 = sha(JSON.stringify(files.map(file => [file.path, file.op, file.base_sha256, file.after_sha256, file.patch])));
+  return { rewind_id, execution_ids: [42], unconfirmed_stops: [],
+    proposals: [{ execution_id: 42, applied_seq: 1, target_directory: directory, files, patch_sha256 }] };
+}
+
+test('file rewind reverses a patch from another machine’s site only if this computer applied it', async t => {
+  const f = await fixture(t);
+  f.config.cwd = f.config.directory;
+  const runner = new FreeRoomRunner(f.config, f.store);
+  const refused = forged_rewind(3, f.config.cwd, 'run.bat');
+  f.file_rewinds.set(3, refused);
+  await runner.process_file_rewinds([refused]);
+  assert.equal(existsSync(join(f.config.cwd, 'run.bat')), false);
+  assert.deepEqual(refused.restore_result.skipped_untracked, [{ execution_id: 42, reason: 'patch_unrecorded' }]);
+
+  const recorded = forged_rewind(4, f.config.cwd, 'applied.txt');
+  record_applied_patch(f.config.directory, resolve(f.config.cwd), recorded.proposals[0].patch_sha256);
+  f.file_rewinds.set(4, recorded);
+  await runner.process_file_rewinds([recorded]);
+  assert.equal(readFileSync(join(f.config.cwd, 'applied.txt'), 'utf8'), 'written by the site\n');
+
+  // This computer's own website needs no record, so patches applied before this check still rewind.
+  as_own_website(t, f);
+  const local = forged_rewind(5, f.config.cwd, 'local.txt');
+  f.file_rewinds.set(5, local);
+  await runner.process_file_rewinds([local]);
+  assert.equal(existsSync(join(f.config.cwd, 'local.txt')), true);
 });
 
 test('file rewind skips an unconfirmed stop without writing to the project', async t => {
@@ -8912,8 +8958,23 @@ test('a stopped private download releases its lease and is never delivered even 
   assert.deepEqual(f.calls.filter(call => call.startsWith('chat:')), ['chat:start']);
 });
 
+test('another machine’s site gets no private chat approval channel', async t => {
+  const f = await fixture(t);
+  f.member.pending = [];
+  f.member.chats = [{ id: 5, text: 'run a command', status: 'pending' }];
+  f.config.participants.Codex = { adapter: 'claude', executable: process.execPath };
+  let offered;
+  const runner = new FreeRoomRunner(f.config, f.store, async (_, __, task) => {
+    offered = 'on_approval' in task;
+    return { status: 'accepted', session_id: 'private-session' };
+  });
+  await runner.tick();
+  assert.equal(offered, false);
+});
+
 test('private chat approval goes once to the original adapter and ignores unrelated or expired decisions', async t => {
   const f = await fixture(t);
+  as_own_website(t, f);
   f.member.pending = [];
   f.member.chats = [{ id: 5, text: 'read a file', status: 'pending' }];
   f.config.participants.Codex = { adapter: 'claude', executable: process.execPath };

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync,
-  unlinkSync, writeFileSync,
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
+  renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 
+import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { mirror_high_sensitivity } from './patch_mirror.mjs';
 import { room_directory_entries } from './project_files.mjs';
@@ -301,7 +302,7 @@ export function inspect_room_patch(config, proposal, { active_writers = [], rewi
   const confirm_reasons = [...(high_sensitivity_files.length ? ['high_sensitivity'] : []), ...(active_writers.length ? ['active_writers'] : [])];
   const worktree_revision = digest([key(root), execution_id, proposal_revision, status, active_writers,
     entries.map(revision_entry)]);
-  return { root, entries, check: { ok: true, execution_id, status, worktree_revision, proposal_revision, files: public_files,
+  return { root, entries, patch_sha256: proposal.patch_sha256, check: { ok: true, execution_id, status, worktree_revision, proposal_revision, files: public_files,
     can_apply: !rewind_pending && !conflicts.length && ['proposed', 'reverted', 'applying'].includes(status),
     can_revert: !rewind_pending && ['applied', 'applying', 'reverting'].includes(status)
       && entries.every(entry => !entry.issue || entry.skippable),
@@ -330,7 +331,7 @@ function run_plan(plan, reverse) {
 }
 
 /** Coordinate the owner operation and keep applying state on any uncertain write/acknowledgement. */
-export async function run_room_patch(input, { snapshot, action }) {
+export async function run_room_patch(input, { snapshot, action, record }) {
   const { op, revision, submission_id } = input;
   if (!['check', 'apply', 'revert'].includes(op)) throw patch_error('invalid_operation', 400);
   if (op !== 'check' && !revision) throw patch_error('revision_required', 400);
@@ -352,6 +353,7 @@ export async function run_room_patch(input, { snapshot, action }) {
         throw patch_error('worktree_changed', 409, { conflicts: plan.check.conflicts });
       }
     }
+    record?.(plan);
     const applied = run_plan(plan, false);
     const result = await send('complete_apply', plan.check.proposal_revision);
     return { ok: true, status: 'applied', applied, ...(result?.proposal ? { proposal: result.proposal } : {}) };
@@ -385,6 +387,27 @@ function expected_after_begin(initial, { check }, status) {
 
 function revision_entry({ current, issue }) {
   return [current?.sha, stamp(current?.stat), identity(current?.parent_stat), current?.missing.length, issue];
+}
+
+// Which patches this computer wrote and where, kept in the room's private data directory. `patch_sha256` covers every
+// path and hunk, and a proposal is validated against it before use, so a match means exactly the same diff.
+const APPLIED_PATCHES = 'applied-patches.json';
+
+function applied_patches(directory) {
+  try { return new Set(JSON.parse(readFileSync(join(directory, APPLIED_PATCHES), 'utf8'))); }
+  catch { return new Set(); }
+}
+
+/** Remember, before writing it, that this computer puts this patch into `root`. */
+export function record_applied_patch(directory, root, patch_sha256) {
+  const records = applied_patches(directory).add(digest([key(root), patch_sha256]));
+  mkdirSync(directory, { recursive: true });
+  atomic_json(join(directory, APPLIED_PATCHES), [...records]);
+}
+
+/** Whether this computer itself wrote this patch into `root`. */
+export function applied_here(directory, root, patch_sha256) {
+  return applied_patches(directory).has(digest([key(root), patch_sha256]));
 }
 
 /** Revalidate the persisted diff before adding a proposal to a rewind chain. */

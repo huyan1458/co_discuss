@@ -678,8 +678,6 @@ const MEMBER_ACCESS_PREFIX = "discuss-members:";
 const MEMBER_PENDING_PREFIX = "discuss-member-pending:";
 const LOCAL_CONNECTION_KEY = "discuss-local-connection";
 const LOCAL_CONNECTION_TIMEOUT_MS = 15000;
-// A relayed launch waits this long for the paired computer before the request is kept as a pending item.
-const RELAY_WAIT_MS = 45000;
 // A relayed read that goes unanswered or finds the computer briefly away is asked again after these pauses; reads change nothing.
 const RELAY_READ_RETRY_MS = [1000, 3000];
 // A message that failed for the network is sent again by itself after these pauses, with the same submission (and each
@@ -687,7 +685,6 @@ const RELAY_READ_RETRY_MS = [1000, 3000];
 const SEND_RETRY_MS = [2000, 5000, 10000];
 // After the connection drops, the page reconnects by itself after these pauses, the last one repeating until it is back.
 const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000, 30000];
-const RELAY_POLL_MS = 1500;
 const MODEL_CATALOG_TIMEOUT_MS = 35000;
 const MODEL_CATALOG_ACTIONS = new Set(["room-models", "models", "api-check", "scheduler-check", "image-check", "video-check", "quota-refresh"]);
 // Without the local service, local operations go through the paired computer, encrypted so the website only sees ciphertext.
@@ -977,6 +974,8 @@ state.directory_version = 0;
 state.navigation_version = 0;
 state.admin = { loaded: false, local: false, registered: false, setup_available: false, logged_in: false, profile: null, identity_version: 0 };
 // needs: "" | "pairing" | "renew"; pairing_code arrives from a scanned link (#pair=CODE); prompt waits for the user's tap.
+// The computers bound to a self-hosted site; null until read.
+state.admin.machines = null;
 state.device = { id: "", needs: "", pairing_code: "", pairing_fp: "", pairing_machine: "", list: null, prompt: null };
 state.launch = { available: false, remote: false, local_open: false, relay: null, connect_command: "", computer_version: "", profiles: {}, projects: [], presets: [], project_presets: [], create_project_roots: [], builtin_presets: [], hidden_builtins: [], skilled_presets: [], skilled_project_presets: [], workflows: [], project_workflows: [], project_roots: [], description_templates: {}, workspace: {}, scheduler: {}, create_preferences: {}, storage: null, storage_loading: false, storage_error: "", storage_read_at: 0, storage_cleaning: [], error: "", recoveries: [] };
 state.create_host_workflows = false;
@@ -1316,7 +1315,9 @@ function apply_admin_identity(profile) {
 function apply_admin_state(info) {
   const local = info.local === true;
   const devices = info.devices === true;
-  Object.assign(state.admin, { loaded: true, local, devices, computer_rooms: info.computer_rooms === true, registered: Boolean(info.registered), setup_available: Boolean(info.setup_available),
+  // `pairing`: a self-hosted site that has a login and also takes bound computers and paired devices.
+  Object.assign(state.admin, { loaded: true, local, devices, pairing: info.pairing === true, paired: Boolean(paired_record()), computer_rooms: info.computer_rooms === true,
+    registered: Boolean(info.registered), setup_available: Boolean(info.setup_available),
     logged_in: devices ? Boolean(paired_record()) : Boolean(info.logged_in), profile: info.profile ? { username: info.profile.username, avatar: info.profile.avatar || "" } : null });
   apply_admin_identity(state.admin.profile);
   publish_view();
@@ -1352,13 +1353,22 @@ function admin_error(error) {
 
 /** Show the owner's identity once signed in; the website keeps the login in its cookie. */
 function accept_admin_session({ profile }) {
-  apply_admin_state({ registered: true, setup_available: false, logged_in: true, profile, computer_rooms: state.admin.computer_rooms });
+  apply_admin_state({ registered: true, setup_available: false, logged_in: true, profile, computer_rooms: state.admin.computer_rooms, pairing: state.admin.pairing });
   // Pairing and the paired computer both need the session, so read them again now.
-  computer_rooms_only() ? connect_computer_rooms() : load_launch_settings();
+  if (computer_rooms_only()) { connect_computer_rooms(); return; }
+  load_launch_settings();
+  // A site beyond loopback lists its rooms only to the signed-in administrator.
+  reconnect_live_updates({ automatic: true });
+}
+
+/** A password typed on a plain-HTTP page would cross the network readable, so it is not sent at all. */
+function require_secure_page() {
+  if (window.isSecureContext === false) throw new Error(t('这个页面经 HTTP 打开，密码会以明文传输。请改用 HTTPS，或经 SSH 转发后从 127.0.0.1 打开'));
 }
 
 /** Create the single administrator account and sign in with it. */
 async function register_admin({ username, password, confirm, setup_key }) {
+  require_secure_page();
   const problem = validate_admin_form({ username, password, confirm }) || (String(setup_key ?? "").trim() ? "" : t('请填写注册令牌'));
   if (problem) throw new Error(problem);
   try { accept_admin_session(await request_json("/api/admin/register", { username: username.trim(), password, setup_key: setup_key.trim() })); }
@@ -1367,6 +1377,7 @@ async function register_admin({ username, password, confirm, setup_key }) {
 
 /** Sign in and keep the session in this browser. */
 async function login_admin({ username, password }) {
+  require_secure_page();
   if (!String(username ?? "").trim() || !password) throw new Error(t('请填写用户名和密码'));
   try { accept_admin_session(await request_json("/api/admin/login", { username: username.trim(), password })); }
   catch (error) { throw admin_error(error); }
@@ -1382,11 +1393,39 @@ async function logout_admin() {
   // Operations through the paired computer need the session, so they stop with it.
   if (relay_machine) load_launch_settings();
   publish_view();
+  if (!computer_rooms_only()) reconnect_live_updates({ automatic: true });
 }
 
 /** List this account's live logins, each with the browser that signed in and whether it is this one. */
 async function admin_sessions() {
   return (await request_json("/api/admin/sessions")).sessions;
+}
+
+/** Keep the computers bound to this site, so the account page can show them and offer pairing once there is one. */
+function remember_machines(machines) {
+  state.admin.machines = machines;
+  publish_view();
+}
+
+/** Read the computers bound to a self-hosted site. */
+async function admin_machines() {
+  const { machines } = await request_json("/api/machines");
+  remember_machines(machines);
+  return machines;
+}
+
+/** Create the one-time token and the command that binds the computer running the AI to this site. */
+async function create_machine_setup() {
+  const { setup_key, expires_at } = await request_json("/api/machines/setup", {});
+  return { command: `codiscuss local connect "${location.origin}" --setup-key ${setup_key}`, expires_at: expires_at * 1000 };
+}
+
+/** Unbind a computer; a browser paired with it has nothing left to be paired with. */
+async function release_admin_machine(machine_id) {
+  await request_json(`/api/machines/${encodeURIComponent(machine_id)}/release`, {});
+  if (paired_record()?.machine_id === machine_id) await forget_pairing();
+  await admin_machines();
+  await load_launch_settings();
 }
 
 /** End one other login by id, or every login but this one with { others: true }. */
@@ -1396,6 +1435,7 @@ async function revoke_admin_sessions(target) {
 
 /** Change the password after proving the current one; the website ends every other login. */
 async function change_admin_password({ current_password, password, confirm }) {
+  require_secure_page();
   const problem = validate_admin_form({ username: "x", password, confirm });
   if (problem) throw new Error(problem);
   try { await request_json("/api/admin/password", { current_password, password }); }
@@ -1410,7 +1450,7 @@ async function update_admin_profile(patch) {
     patch = { ...patch, username: patch.username.trim() };
   }
   const result = await request_json("/api/admin/profile", patch);
-  apply_admin_state({ local: state.admin.local, devices: state.admin.devices, computer_rooms: state.admin.computer_rooms, registered: true, setup_available: false, logged_in: true, profile: result.profile });
+  apply_admin_state({ local: state.admin.local, devices: state.admin.devices, pairing: state.admin.pairing, computer_rooms: state.admin.computer_rooms, registered: true, setup_available: false, logged_in: true, profile: result.profile });
 }
 
 /** Shrink the chosen image into a small square data URL that fits the server limit. */
@@ -7079,8 +7119,9 @@ function save_room_credentials(room, token, members = []) {
 
 /** Public administrator state for the account UI; the session token never leaves the controller. */
 function admin_snapshot() {
-  const { loaded, local, devices, registered, setup_available, logged_in, profile, identity_version } = state.admin;
-  return { loaded, local, devices, registered, setup_available, logged_in, identity_version, profile: profile && { ...profile } };
+  const { loaded, local, devices, pairing, paired, machines, registered, setup_available, logged_in, profile, identity_version } = state.admin;
+  return { loaded, local, devices, pairing, paired, registered, setup_available, logged_in, identity_version, profile: profile && { ...profile },
+    machines: machines && machines.map(({ id, name, online }) => ({ id, name, online })) };
 }
 
 /** Build only non-secret status metadata for the currently selected room. */
@@ -7382,7 +7423,9 @@ async function local_launch_request(action, payload, signal) {
   if (relay_machine && (!local_connection || computer_rooms_only() && action !== "machine-link")) return relay_command(action, payload, signal);
   // Only the computer's own page has a local service at this address; elsewhere the computer is reached through the relay alone.
   // An account entry on the computer forwards to the local website, which then reports itself as local under another address.
-  if (!local_connection && !state.admin.local && !["127.0.0.1", "localhost"].includes(location.hostname)) throw Object.assign(new Error(COMPUTER_UNREACHABLE), { preflight: true });
+  if (!local_connection && !state.admin.local && (paired_with_site() || !["127.0.0.1", "localhost"].includes(location.hostname))) {
+    throw Object.assign(new Error(COMPUTER_UNREACHABLE), { preflight: true, launch: { stage: "not_started" } });
+  }
   const headers = { "Content-Type": "application/json", "X-CoDiscuss-Local": "1" };
   if (local_connection) headers["X-CoDiscuss-Connection"] = local_connection.token;
   let response;
@@ -7570,6 +7613,20 @@ function paired_record() {
   try { return JSON.parse(localStorage.getItem(PAIRED_KEY) || "null"); } catch { return null; }
 }
 
+/** A self-hosted site this browser is paired through: it reaches the computer by signed commands only. */
+function paired_with_site() {
+  return Boolean(state.admin.pairing && paired_record());
+}
+
+/** A 401 means "this device is not paired" only where devices stand in for accounts; elsewhere the login has ended. */
+function machine_denied(error) {
+  if (error.status !== 401) return error;
+  if (state.admin.devices) return Object.assign(error, { need: "pairing" });
+  state.admin.logged_in = false;
+  publish_view();
+  return Object.assign(error, { launch: { stage: "not_started" } });
+}
+
 /** The fingerprint of a computer's two keys, as the computer prints it in its pairing QR code. */
 async function machine_fingerprint(machine) {
   const ecdh = machine.public_key, sign = machine.sign_key;
@@ -7626,8 +7683,13 @@ function forget_pairing() {
   const clearing = purge_cached_attachments(pairing_scope());
   clear_relay_memory();
   try { localStorage.removeItem(PAIRED_KEY); } catch { /* Nothing stored. */ }
-  state.admin.logged_in = false;
-  state.device.needs = state.admin.devices ? "pairing" : state.device.needs;
+  state.admin.paired = false;
+  if (state.admin.pairing) {
+    // A self-hosted site keeps its login; only the way to the computer is gone.
+    set_relay_machine(null);
+    Object.assign(state.launch, { available: false, remote: false, relay: null, notice: "" });
+  } else state.admin.logged_in = false;
+  state.device.needs = state.admin.devices || state.admin.pairing ? "pairing" : state.device.needs;
   publish_view();
   return clearing;
 }
@@ -7692,6 +7754,10 @@ async function pair_this_device(code, machine_id) {
       const answer = await pair_exchange(machine, { public_key: device.public_jwk, label: device_label(), proof, passkey, origin: location.origin });
       if (answer.status >= 400 && refused && answer.body?.need === "passkey") throw passkey_error(refused);
       if (answer.status >= 400) throw new Error(server_text(answer.body?.error_text, answer.body?.error) || t('配对失败'));
+      // The website chose which keys this browser talks to; only the computer showing the code can vouch for them.
+      if (!answer.body?.proof) throw new Error(t('电脑没有证明自己的身份，已停止配对；请把电脑上的 codiscuss 更新到最新版，再重新配对'));
+      const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fingerprint}\n${device.raw}`)));
+      if (answer.body.proof !== vouched) throw new Error(t('回应配对的不是显示这个配对码的电脑，已停止配对；请检查网站上绑定的是不是你自己的电脑'));
       const old_scope = pairing_scope();
       if (old_scope !== pairing_scope({ machine_id: machine.id, fingerprint })) {
         clear_relay_memory();
@@ -7699,7 +7765,7 @@ async function pair_this_device(code, machine_id) {
       }
       localStorage.setItem(PAIRED_KEY, JSON.stringify({ machine_id: machine.id, fingerprint }));
       Object.assign(state.device, { needs: "", pairing_code: "", pairing_fp: "", pairing_machine: "" });
-      state.admin.logged_in = true;
+      state.admin.paired = state.admin.logged_in = true;
       publish_view();
       notify(passkey ? "info" : "warning", passkey ? t('这台设备已与电脑配对') : t('这台设备已与电脑配对（经电脑允许不用通行密钥）：不需要每天确认，也不能续期，到期须回电脑前重新配对'));
       // The owner's profile, settings and the computer's rooms load now that the computer accepts this device.
@@ -7823,7 +7889,7 @@ async function meet_device_need(error) {
       return true;
     } catch (failure) { if (!failure.cancelled) notify("error", failure.message); }
   }
-  if (error.need === "pairing" && state.admin.devices) forget_pairing();
+  if (error.need === "pairing" && (state.admin.devices || state.admin.pairing)) forget_pairing();
   if (error.need === "pairing" || error.need === "renew") {
     if (state.device.needs !== error.need) notify("warning", error.need === "pairing" ? t('这台设备还没有与电脑配对：打开 设置 → 账号，扫描或输入配对码') : t('这台设备的授权已到期：打开 设置 → 账号 用通行密钥续期'));
     state.device.needs = error.need;
@@ -7924,7 +7990,7 @@ async function relay_exchange(action, payload, wait, trace, signal) {
       // reports the timeout as a plain AbortError ("Fetch is aborted"); the timeout is this request's only abort.
       if (error.name === "TimeoutError" || error.name === "AbortError") throw Object.assign(new Error(t('结果待确认：电脑「{value1}」未在限时内答复，请稍后查看房间，确认是否已生效后再重试', { value1: machine.name })),
         { unconfirmed: true, launch: { stage: "unconfirmed" } });
-      throw error.status === 401 ? Object.assign(error, { need: "pairing" }) : error;
+      throw machine_denied(error);
     });
   if (result.status === "done") {
     const total = Math.round(performance.now() - sent);
@@ -7953,12 +8019,12 @@ async function relay_exchange(action, payload, wait, trace, signal) {
     { unconfirmed: true, launch: { stage: "unconfirmed" } });
 }
 
-/** Queue one operation for the paired computer on the website and poll for its answer; used when the relay is unavailable. */
+/** Queue one operation for the paired computer on the website and poll for its answer; used where there is no live relay. */
 async function queued_relay_command(action, payload, limit, signal) {
   const machine = relay_machine, id = crypto.randomUUID();
   const { key, envelope } = await seal_relay_request(machine, id, { action, payload });
   const path = `/api/machines/${encodeURIComponent(machine.id)}/commands`;
-  await request_json(path, { id, envelope }, undefined, undefined, null, { signal }).catch(error => { throw error.status === 401 ? Object.assign(error, { need: "pairing" }) : error; });
+  await request_json(path, { id, envelope }, undefined, undefined, null, { signal }).catch(error => { throw machine_denied(error); });
   for (const started = Date.now(); Date.now() - started < limit;) {
     await new Promise(resolve => setTimeout(resolve, RELAY_COMMAND_POLL_MS));
     signal?.throwIfAborted();
@@ -7989,8 +8055,11 @@ async function relay_command_once(action, payload, signal) {
     ? MODEL_CATALOG_TIMEOUT_MS + RELAY_SETTINGS_WAIT_MS : RELAY_COMMAND_WAIT_MS;
   let answer;
   // A website without the relay, or a computer not connected to it (an older codiscuss), still serves the queue.
-  try { answer = await relay_exchange(action, payload, limit, undefined, signal); }
-  catch (error) { if (signal?.aborted || computer_rooms_only() || (error.status !== 404 && !error.offline)) throw error; }
+  // A self-hosted site has only the queue.
+  if (!state.admin.pairing) {
+    try { answer = await relay_exchange(action, payload, limit, undefined, signal); }
+    catch (error) { if (signal?.aborted || computer_rooms_only() || (error.status !== 404 && !error.offline)) throw error; }
+  }
   const { status, body } = answer ?? await queued_relay_command(action, payload, limit, signal);
   if (status >= 400) throw Object.assign(new Error(server_text(body.error_text, body.error) || t('本机操作失败')), { status, launch: body.launch, need: body.need, room_id: body.room_id, code: body.code,
     ...(action === "room-patch" ? { conflicts: body.conflicts ?? body.details?.conflicts } : {}) });
@@ -9792,16 +9861,16 @@ async function submit_local_launch(input, title, direct = false, signature, max_
   const id = input.room?.submission_id || `room-${input.room_id}`;
   const key = LAUNCH_PENDING_PREFIX + id;
   const previous = localStorage.getItem(key);
-  const relay = !direct && !state.launch.available && !computer_rooms_only() ? state.launch.relay?.id : undefined;
-  const record = previous ? JSON.parse(previous) : { id, title, input, room_id: input.room_id, direct, signature, ...(relay ? { machine_id: relay } : {}) };
+  const record = previous ? JSON.parse(previous) : { id, title, input, room_id: input.room_id, direct, signature };
   if (previous && JSON.stringify(record.input) !== JSON.stringify(input)) throw new Error(t('此房间有未完成的原启动请求，请先继续该请求，不要替换配置'));
   record.attempt_id = crypto.randomUUID();
   try { localStorage.setItem(key, JSON.stringify(record)); }
   catch { throw new Error(t('此浏览器无法保存启动请求，请启用本地存储后重试；尚未发送本次启动')); }
   refresh_launch_recoveries();
   try {
+    // An offline computer refuses here: a launch is never left on the website for it to pick up unsigned.
     const result = record.direct ? { room: await request_json("/api/rooms", record.input.room, record.input.token), status: "created" }
-      : record.machine_id ? await relay_launch_request(record.input, record.machine_id) : await local_launch_request("launch", record.input);
+      : await local_launch_request("launch", record.input);
     save_room_credentials(result.room, record.input.token, record.input.room?.members || []);
     localStorage.removeItem(key);
     refresh_launch_recoveries();
@@ -9872,7 +9941,7 @@ function discard_launch(id) {
  * The Cloudflare online site (computer rooms only) never compares.
  */
 function self_hosted_computer_version(settings) {
-  return local_connection && !state.admin.local && !computer_rooms_only() ? String(settings.version || "") : "";
+  return (local_connection || state.admin.pairing && relay_machine) && !state.admin.local && !computer_rooms_only() ? String(settings.version || "") : "";
 }
 
 /**
@@ -9880,7 +9949,8 @@ function self_hosted_computer_version(settings) {
  * computer is known (or settings end), so the computer's rooms can be read beside its settings instead of after them.
  */
 async function load_launch_settings({ relay_known = () => {} } = {}) {
-  const local = state.admin.local || ["127.0.0.1", "localhost"].includes(location.hostname);
+  // A paired self-hosted site is reached by signed commands even when opened at this computer's own address.
+  const local = state.admin.local || !paired_with_site() && ["127.0.0.1", "localhost"].includes(location.hostname);
   recent_room_models.clear();
   preloaded_room_models.clear();
   state.launch.room_models = null;
@@ -9889,7 +9959,8 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
   try {
     local_connection = null;
     take_pairing_code();
-    local_connection = restore_local_connection();
+    // A connection token saved before pairing no longer works once the computer is bound.
+    local_connection = paired_with_site() ? null : restore_local_connection();
     state.launch.remote = Boolean(local_connection);
     if (local_connection) state.launch.connect_command = `codiscuss local connect "${location.origin}"`;
     if (!local && (!local_connection || computer_rooms_only())) {
@@ -9964,8 +10035,11 @@ async function load_relay_machine() {
   if (!state.admin.devices && !state.admin.logged_in) return null;
   try {
     const record = paired_record();
-    if (!record?.machine_id) return null;
+    // A self-hosted site's account page offers pairing once a computer is bound, so it reads the list before pairing too.
+    if (!record?.machine_id && !state.admin.pairing) return null;
     const machines = (await request_json("/api/machines")).machines;
+    if (state.admin.pairing) remember_machines(machines);
+    if (!record?.machine_id) return null;
     // A paired browser talks only to the computer it paired with: a website that no longer lists it must not swap in another.
     if (record?.machine_id && !machines.some(item => item.id === record.machine_id)) {
       clear_relay_memory();
@@ -9989,23 +10063,11 @@ async function load_relay_machine() {
       if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 账号，扫描或输入配对码'));
       return null;
     }
+    // An expired login is not a lost pairing: the sign-in shows again, and the computer stays known.
+    if (error?.status === 401) machine_denied(error);
     // A failed read says nothing about the pairing, so the computer known so far stays in use.
     return state.launch.relay ?? null;
   }
-}
-
-/** Hand a room creation to the paired computer through the website and wait for it to finish. */
-async function relay_launch_request(input, machine_id) {
-  const id = input.room.submission_id;
-  let launch = await request_json("/api/remote-launches", { id, machine_id, request: input });
-  for (let waited = 0; ["pending", "claimed"].includes(launch.status) && waited < RELAY_WAIT_MS; waited += RELAY_POLL_MS) {
-    await new Promise(resolve => setTimeout(resolve, RELAY_POLL_MS));
-    launch = await request_json(`/api/remote-launches/${encodeURIComponent(id)}`);
-  }
-  if (launch.status === "failed") throw Object.assign(new Error(launch.error), { launch: { stage: launch.result.stage, room_id: launch.result.room_id } });
-  const name = state.launch.relay?.name || t('电脑');
-  if (launch.status !== "done") throw Object.assign(new Error(t('{value1}{value2}，请保持它开机并运行 codiscuss，稍后在待办中继续', { value1: name, value2: launch.status === "pending" ? t('尚未接手') : t('仍在启动') })), { launch: { stage: "unconfirmed" } });
-  return { room: await request_json(`/api/rooms/${launch.result.room_id}`, undefined, input.token), status: launch.result.status };
 }
 
 /** Re-check the local connection and explain when nothing has been connected yet. */
@@ -12300,7 +12362,9 @@ function notify_file_rewind(result) {
   const note = result.skipped_untracked.some(item => item.reason === "restore_unconfirmed")
     ? t('无法确认部分文件的还原结果，请核对项目目录。')
     : result.skipped_untracked.some(item => item.reason === "stop_unconfirmed")
-      ? t('无法确认相关执行已停止，未尝试还原文件。') : "";
+      ? t('无法确认相关执行已停止，未尝试还原文件。')
+      : result.skipped_untracked.some(item => item.reason === "patch_unrecorded")
+        ? t('部分补丁不在这台电脑的应用记录里，没有撤销。') : "";
   const summary = t('已还原 {restored} 个文件，跳过 {files} 个文件和 {runs} 次执行。请手工核对。', { restored, files: skipped_modified, runs: skipped_untracked });
   notify("warning", [summary, paths, note].filter(Boolean).join(" "));
 }
@@ -13234,6 +13298,10 @@ async function initialize() {
       announce_away_destructions(state.destructions);
       state.last_room = result.last_room || "";
       set_folder_directory(result);
+      if (result.login_required) {
+        notify("info", state.admin.local ? t('这个站点只监听本机地址，经其他地址访问看不到房间。请让它监听非回环地址并注册管理员账号')
+          : t('登录管理员账号后查看房间'));
+      }
       await select_room(opening_room());
     }
     set_connection(true);
@@ -14502,7 +14570,8 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset,
   admin: { register: register_admin, login: login_admin, logout: logout_admin,
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,
-    sessions: admin_sessions, revoke: revoke_admin_sessions, change_password: change_admin_password },
+    sessions: admin_sessions, revoke: revoke_admin_sessions, change_password: change_admin_password,
+    machines: admin_machines, create_machine_setup, release_machine: release_admin_machine },
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,

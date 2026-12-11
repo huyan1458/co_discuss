@@ -87,7 +87,7 @@ export function bridge_token(home, site) {
   }
   const path = join(home, 'site-connections.json');
   const hashed = createHash('sha256').update(link.bridge_token).digest('hex');
-  const relay_site = Object.keys(links.sites).find(key => links.sites[key]?.id && links.sites[key]?.private_key);
+  const relay_site = Object.keys(links.sites).find(key => links.sites[key]?.id && links.sites[key]?.private_key && !links.sites[key].queue_only);
   const settings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { sites: {} };
   // The entry also tells the local website that this site reaches it only through the relay, so a browser connection
   // credential kept from before no longer works. A website disconnected meanwhile has lost its pairing: no bridge then.
@@ -426,7 +426,7 @@ export async function answer_request(home, site, link, frame, { run = run_launch
     device = opened.device_id;
     device_feedback(home, site, device, request.timing_reports);
     accept_timing(home, site, device, request.timing_reports);
-    response = action === 'timing-report' && device ? { status: 200, body: {} } : DEVICE_ACTIONS.has(action) ? await device_command(home, { site, machine_id: link.id, device_id: device, on_change: () => sync_remote_launches(home) }, action, payload)
+    response = action === 'timing-report' && device ? { status: 200, body: {} } : DEVICE_ACTIONS.has(action) ? await device_command(home, { site, machine_id: link.id, link, device_id: device, on_change: () => sync_remote_launches(home) }, action, payload)
       : action === 'computer-site' ? { status: 200, body: { site: local_origin(home) } }
       : cloud_method ? await room_api(home, site, { method: cloud_method, path: `/api/local/${cloud_action}`, ...(cloud_method === 'POST' ? { body: payload } : {}) }, { fetcher, device })
       : action === 'room-api' ? await room_api(home, site, payload, { fetcher, device, timing })
@@ -853,7 +853,7 @@ export function start_relay_channels(home, { log = () => {}, signal, health }) {
       }
     }
     for (const [site, link] of Object.entries(sites)) {
-      if (!link.private_key || held.has(site)) continue;
+      if (!link.private_key || link.queue_only || held.has(site)) continue;
       start(site, link);
     }
   };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:http';
@@ -373,6 +373,12 @@ test('paired subprocess preserves owner, project and guest gates and revision st
   assert.equal((await ask('revert', revert.body.worktree_revision)).status, 409);
   assert.equal(readFileSync(file(path), 'utf8'), 'after\n');
   withdrawn = false;
+  // This is not the computer's own website: without the record made while applying, nothing it sends is reversed.
+  const applied = join(service, `discussion-${room}`, 'applied-patches.json'), saved = readFileSync(applied);
+  unlinkSync(applied);
+  assert.equal((await ask('revert', revert.body.worktree_revision)).status, 409);
+  assert.equal(readFileSync(file(path), 'utf8'), 'after\n');
+  writeFileSync(applied, saved);
   assert.equal((await ask('revert', revert.body.worktree_revision)).status, 200);
   assert.equal(existsSync(file(path)), false);
 });

@@ -42,3 +42,50 @@ jobs:
         run: |
           npm pkg set name="$LEGACY_PACKAGE"
           npm publish
+
+  # The official image, built the way docs/deployment.md builds one by hand: the npm package with the pinned assets'
+  # web/ merged in. After npm, so no image exists for a version that AI computers cannot install.
+  image:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # A second registry, e.g. one reachable from mainland China. Unused while the repository variable is empty:
+      # set MIRROR_IMAGE (registry/namespace/name) and the MIRROR_USERNAME and MIRROR_PASSWORD secrets to enable it.
+      MIRROR_IMAGE: ${{ vars.MIRROR_IMAGE }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Prepare the build directory
+        run: |
+          assets=$(node -p "require('./package.json').dependencies['codiscuss-assets']")
+          cd "$RUNNER_TEMP"
+          npm pack "$GITHUB_WORKSPACE" "codiscuss-assets@$assets"
+          tar xzf "codiscuss-${GITHUB_REF_NAME#v}.tgz"
+          tar xzf "codiscuss-assets-$assets.tgz" -C package --strip-components=1 package/web
+      - name: Log in
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
+          MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if [ -n "$MIRROR_IMAGE" ]; then
+            echo "$MIRROR_PASSWORD" | docker login "${MIRROR_IMAGE%%/*}" --username "$MIRROR_USERNAME" --password-stdin
+          fi
+      - name: Build and push
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx create --use
+          tags=()
+          for image in "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/codiscuss" $MIRROR_IMAGE; do
+            tags+=(--tag "$image:${GITHUB_REF_NAME#v}" --tag "$image:latest")
+          done
+          cd "$RUNNER_TEMP/package"
+          docker buildx build --platform linux/amd64,linux/arm64 --file deploy/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            "${tags[@]}" --push .
