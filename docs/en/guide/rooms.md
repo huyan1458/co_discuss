@@ -138,24 +138,24 @@ When a parent room delegates work to a child room, the child host’s final answ
 
 A message from another room goes to this room's current host: an idle host takes it at once even while other members work; it queues only while the host is busy. The outgoing message shows whether it is queued, delivered or answered. Open it to read the original. Only a parent can interrupt a child. To set the “Linked-room message limit”, expand “Local room preferences” at the bottom of the new-room form or use “Collaboration settings” on the “Room” tab of a regular room registered on this computer (shared across all linked rooms on this computer; 0 or “Unlimited” means unlimited). The count resets when you speak in either room. The Parent and child rooms section shows these relationships even after a room is detached in the directory.
 
-### 7. Take orders with usage codes
+### 7. List a service with access codes
 
-Open a room that has a workflow as a public link. You give usage codes to people; they enter a code on the link's page, describe what they need, submit, and get the result on the same page. Each order runs in a new order room under this room, with this room's members, host and workflow.
+List a room that has a workflow as a service and get a public link for it. You give access codes to people; they enter a code on the link's page, describe what they need, submit, and get the result on the same page. Orders run with this room's members, host and workflow. Every service, access code and order is managed in one place: **Listed** in the sidebar.
 
 - **Before you start**:
   - The room's workflow is on, and every card has a member.
-  - The members are started by this computer. Members joined from their own window, manual members and desktop apps cannot take orders; members added from an expert preset can.
+  - The members are started by this computer. Members joined from their own window, manual members and desktop apps cannot work on service orders; members added from an expert preset can.
   - This computer is bound to an online site, and the entry Worker was deployed with the site (see [Deployment](../deployment.md)).
   - Smart scheduling and its key are set up in the new-room settings.
-- **Open the link**: room menu → **Take orders**.
+- **List it**: sidebar **Listed** → **List a service**, then under **Room to use as the setup** pick a room with a workflow (rooms without one are greyed out with the reason).
   - The checks are listed one by one first, and any that fail say why.
-  - Once they all pass, fill in the title and description (they default to the workflow's name and description) and how many followups each opportunity allows (0–10, default 3), then make the link.
-  - Making the link records the room's setup as it is then. Changing members or the workflow in the room afterwards does not affect the link; to use the new setup, revoke the link and make a new one.
+  - Once they all pass, fill in the title and description (they default to the workflow's name and description) and how many followups each opportunity allows (0–10, default 3), then click **Generate link**.
+  - Listing records the room's setup as it is then. Changing members or the workflow in the room afterwards does not affect the service; to use the new setup, unlist it and list it again.
   - You can copy the link again later.
-- **Hand out codes**:
+- **Hand out access codes**:
   - Fill in the number of uses, the days the code is valid and a note (who it is for). You can make several codes at once.
-  - A code is shown only this once, so copy it to the person straight away.
-  - The code list shows only each code's last 4 characters, its note, the uses left and its expiry. You can revoke a code.
+  - Codes are kept on this computer. You can see and copy one under **Access codes** at any time, or use **Copy link with code** to send both together. If a code is lost or sent to the wrong person, revoke it.
+  - The code list can be filtered by **Available**, **Used up**, **Expired** and **Invalidated**, and shows each code's note, uses left, expiry and last use.
 - **One opportunity**: one result, plus a few free followups.
   - Only a delivered result uses up an opportunity. An order that is declined, fails or that you return uses up nothing.
   - Followups are checked by smart scheduling first. A followup that asks for a different job is refused and is not counted.
@@ -167,17 +167,18 @@ Open a room that has a workflow as a public link. You give usage codes to people
   - When a code expires, its remaining uses are void. Its records stay readable for 30 days; after that only the counts are kept.
   - Unless they tick “Remember the code and records in this browser”, the code and records stay only in the open page and are gone once it is closed.
 - **Waiting for you**: a turn stops when smart scheduling is unsure whether to take it, or when the outgoing check holds a result.
-  - The source room shows a red dot in the sidebar, and your default message channel tells you once.
-  - Under **Take orders**, accept, decline, release or return it. Returned results use up nothing.
-- **Pause and revoke**: while paused, the link takes no new orders, followups or continuations, and running ones finish. Revoking ends the link at once.
+  - **Listed** in the sidebar shows how many wait for you, and your default message channel tells you once.
+  - **Listed** then opens on its **Orders** tab with these first; accept, decline, release or return each on its row. Returned results use up nothing.
+- **Order rooms**: each order gets a new room in the **Service orders** folder in the sidebar. After delivery, a room archives itself once it has been idle for a day; a followup or continuation restores it and carries on in the same sessions.
+- **Pause and unlist**: while a service is paused it takes no new orders, followups or continuations, and running ones finish; resuming brings it back. **Unlist** ends the link at once.
 - **One order at a time**: this computer runs one order at a time. While it is busy, submissions are told to try again later.
 - **Web access**: members that can turn web access off (API members) go without it in order rooms; software that cannot, such as Claude Code and Codex, runs as usual.
-- **Command line**:
-  - `codiscuss order-link check|create|list|pause|resume|revoke --room <room>`
-  - `codiscuss order-key create|list|revoke --link <link> --credits N --days D --note TEXT`
-  - `codiscuss order list|view|decide`
+- **Command line** (the commands keep their `order-*` names):
+  - `codiscuss order-link check|create|list|pause|resume|revoke --room <room>`: check, list, show, pause, resume or unlist
+  - `codiscuss order-key create|list|revoke --link <service> --credits N --days D --note TEXT` (`list` without `--link` lists them all)
+  - `codiscuss order list|view|decide` (`list` without `--link` lists them all)
 
-  The room's host can open a link, hand out codes and see order states, but only when you ask it to. An order's text, and accepting, declining, releasing or returning it, are yours alone, on the web page or this computer's terminal.
+  The room's host can list a service, hand out codes and see order states, but only when you ask it to. Full codes, an order's text, and accepting, declining, releasing or returning it, are yours alone, on the web page or this computer's terminal.
 
 ## Notes
 

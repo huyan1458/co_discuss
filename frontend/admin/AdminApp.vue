@@ -22,7 +22,7 @@ const MARK = "/mark.svg";
 const OVERVIEW = { key: "overview", label: t('概览'), icon: "i-lucide-layout-dashboard" };
 const ACCOUNTS = { key: "accounts", label: t('账号'), icon: "i-lucide-users" };
 const STORAGE = { key: "storage", label: t('存储'), icon: "i-lucide-hard-drive" };
-const ORDERS = { key: "orders", label: t('接单'), icon: "i-lucide-link" };
+const ORDERS = { key: "orders", label: t('已上架'), icon: "i-lucide-link" };
 const state = ref({ hosting: false, service: {}, accounts: [], clis: {}, providers: {}, platform: "", storage: null });
 const pages = [OVERVIEW, ACCOUNTS, STORAGE, ORDERS];
 // The address keeps the page, so a reload or a link from the taskbar lands on the same one.

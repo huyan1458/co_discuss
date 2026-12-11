@@ -13,7 +13,7 @@ import { MachineRelay } from '../backend/updates.mjs';
 import { save_entry_settings } from '../gateway/gateway.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { save_launch_settings } from '../runner/discussion_launch.mjs';
-import { answer_order_link, key_create, key_list, link_call, link_check, link_create, link_list, link_set, order_settle, owner_action } from '../runner/order_links.mjs';
+import { answer_order_link, key_create, key_list, key_revoke, link_call, link_check, link_create, link_list, link_set, order_settle, owner_action } from '../runner/order_links.mjs';
 import { link_store, strip_room_refs, with_ledger } from '../runner/orders.mjs';
 import { save_machine_links } from '../runner/remote_launch.mjs';
 import { SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
@@ -105,8 +105,10 @@ test('only a delivery charges a code: declined, returned and failed runs do not,
   const room = { room_id: 'roomsource01' };
   const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 2, days: 30, note: '张三' });
   assert.match(code.code, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
-  // Only its last four characters are kept to tell it apart.
-  assert.equal(JSON.stringify(key_list(f.home, room, { link_id: link.link_id })).includes(code.code.replaceAll('-', '')), false);
+  // The owner reads the whole code again whenever needed, a host only its last four characters (B2 §0 unified management).
+  assert.equal(key_list(f.home, room, { link_id: link.link_id }).codes[0].code, code.code);
+  const hosted = key_list(f.home, { ...room, by_host: true }, { link_id: link.link_id }).codes[0];
+  assert.deepEqual([hosted.code, hosted.tail], [undefined, code.code.slice(-4)]);
   const ask = (payload, action = 'accept') => link_call(f.home, token, { code: code.code.toLowerCase(), ...payload }, { judge: judged(action) });
   const submit = (request_id, action) => ask({ action: 'submit', request_id, input: { request: '要不要换数据库？' } }, action);
   const remaining = async () => (await ask({ action: 'redeem' })).body.remaining;
@@ -139,6 +141,17 @@ test('only a delivery charges a code: declined, returned and failed runs do not,
   // The person sees plain states only: no room, member or model.
   assert.equal(/room|Claude|session/.test(JSON.stringify(records)), false);
 
+  // Without a link the lists cover every link: the owner's overview, or only the caller's room.
+  with_ledger(f.home, db => db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at,
+    room_id, token, followups, snapshot) SELECT 'lnk_00000000000000aa', 'y', definition, title, intro, note, daily_limit, created_at, expires_at,
+    'roomother001', NULL, followups, snapshot FROM order_links WHERE link_id=?`).run(link.link_id));
+  key_create(f.home, { room_id: 'roomother001' }, { link_id: 'lnk_00000000000000aa', credits: 1, days: 1 });
+  assert.equal(key_list(f.home, {}, {}).codes.length, 2);
+  assert.deepEqual(key_list(f.home, room, {}).codes.map(item => item.code_id), [code.code_id]);
+  assert.equal((await owner_action(f.home, 'order-list', {}, {})).orders.length, 4);
+  assert.equal((await owner_action(f.home, 'order-list', {}, { room_id: 'roomother001' })).orders.length, 0);
+  assert.throws(() => key_list(f.home, { room_id: 'roomother001' }, { link_id: link.link_id }), error => error.order_code === 'not_found');
+
   // The host sees states and counts only; the person's text and the brakes stay with the owner (B2 §0, red line 3).
   const host = { room_id: 'roomsource01', by_host: true };
   for (const [command, body] of [['order-view', { order_id: w.order_id }], ['order-decide', { order_id: x.order_id, turn: 0, decision: 'accept' }]])
@@ -148,6 +161,13 @@ test('only a delivery charges a code: declined, returned and failed runs do not,
   assert.deepEqual(listed.find(item => item.order_id === w.order_id).turns.map(turn => turn.state), ['done']);
   assert.equal(listed.some(item => 'room_id' in item), false);
   assert.equal((await owner_action(f.home, 'order-view', { order_id: w.order_id }, room)).order.turns[0].result.document, '定稿');
+
+  // The page names only the code or the order: after the link is revoked, revoking the code and deciding still work by ID.
+  const late = (await submit('page-vvvv', 'owner')).body.order;
+  await link_set(f.home, room, { link_id: link.link_id }, 'revoke');
+  assert.equal((await owner_action(f.home, 'order-key-revoke', { code_id: code.code_id }, {})).code.state, 'revoked');
+  assert.equal((await owner_action(f.home, 'order-decide', { order_id: late.order_id, turn: 0, decision: 'decline' }, {})).order.state, 'declined');
+  assert.ok(Array.isArray((await owner_action(f.home, 'order-link-list', {}, {})).rooms));
 });
 
 test('followups: another job is turned away without spending one, used up they are refused, continuing resets them', async t => {

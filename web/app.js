@@ -2314,7 +2314,10 @@ function set_folder_directory(directory) {
 
 /** Include the virtual group in ordering while keeping its room assignment empty. */
 function folder_display(folder) {
-  return { ...folder, display_name: folder.system_kind === "moss" && folder.name === "MOSS 委托" ? t("MOSS 委托") : folder.name };
+  // The two folders the program makes keep their stored Chinese name and show it in the page's language.
+  const display_name = folder.system_kind === "moss" && folder.name === "MOSS 委托" ? t("MOSS 委托")
+    : folder.system_kind === "orders" && folder.name === "服务订单" ? t("服务订单") : folder.name;
+  return { ...folder, display_name };
 }
 
 function ordered_folders() {

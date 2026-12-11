@@ -164,9 +164,9 @@ async function link_view(home, row, base) {
 
 /** Write step: open the room's link with the revision `link_check` returned; one active link per room. */
 export async function link_create(home, ctx, body, now = Date.now()) {
-  if (typeof body?.revision !== 'string' || !body.revision) throw order_error('missing_revision', 400, '开放接单须带前置检查返回的 revision');
+  if (typeof body?.revision !== 'string' || !body.revision) throw order_error('missing_revision', 400, '上架服务须带前置检查返回的 revision');
   const checked = await link_check(home, ctx);
-  if (checked.link) throw order_error('link_exists', 409, '这个房间已经开放接单，先作废原链接再重新生成');
+  if (checked.link) throw order_error('link_exists', 409, '这个房间已经上架服务，先下架再重新上架');
   if (checked.revision !== body.revision) throw order_error('room_changed', 409, '房间的成员或工作流在检查后变了，请重新检查');
   if (!checked.ready) throw order_error('not_ready', 409, '前置检查没有全部通过', {}, { checks: checked.checks });
   const followups = whole(body.followups, FOLLOWUPS_DEFAULT, 0, FOLLOWUPS_MAX);
@@ -183,7 +183,7 @@ export async function link_create(home, ctx, body, now = Date.now()) {
   const definition = { id: snapshot.workflow.id, workflow: { id: snapshot.workflow.id, label: title, description: intro, members: snapshot.workflow.members }, ...LINK_FIELDS };
   const row = with_ledger(home, db => write_transaction(db, () => {
     if (db.prepare('SELECT 1 FROM order_links WHERE room_id=? AND revoked_at IS NULL').get(ctx.room_id))
-      throw order_error('link_exists', 409, '这个房间已经开放接单，先作废原链接再重新生成');
+      throw order_error('link_exists', 409, '这个房间已经上架服务，先下架再重新上架');
     db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at, room_id, token, followups,
       snapshot, source_site, source_token, attention) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, sha256(token), canonical_json(definition), title, intro,
       '', 0, now, NEVER, ctx.room_id, token, followups, JSON.stringify(pinned), ctx.site, ctx.token, 0);
@@ -198,7 +198,23 @@ export async function link_list(home, ctx) {
     ? db.prepare('SELECT * FROM order_links WHERE room_id=? ORDER BY created_at DESC').all(ctx.room_id)
     : db.prepare('SELECT * FROM order_links WHERE room_id IS NOT NULL ORDER BY created_at DESC').all());
   const base = await link_base(home);
-  return { links: await Promise.all(rows.map(async row => ({ ...await link_view(home, row, base), ...await source_room(row) }))) };
+  const links = await Promise.all(rows.map(async row => ({ ...await link_view(home, row, base), ...await source_room(row) })));
+  // The owner's overview also says which rooms here could be opened, so the picker need not check them one by one.
+  return { links, ...(ctx.room_id ? {} : { rooms: await room_workflows(home) }) };
+}
+
+/** Each room registered on this computer and whether its workflow is on (B2 §0: a link needs an enabled workflow). */
+async function room_workflows(home) {
+  const { configuration_snapshot, read_registry, registered_identity } = await import('./discussion_service.mjs');
+  const rooms = new Map();
+  for (const path of read_registry(home)) {
+    const room_id = registered_identity(path)?.room;
+    if (!room_id || rooms.has(room_id)) continue;
+    let config;
+    try { config = configuration_snapshot(path).config; } catch { continue; }
+    rooms.set(room_id, Boolean(config?.workflow?.id && config.workflow.enabled));
+  }
+  return [...rooms].map(([room_id, workflow]) => ({ room_id, workflow }));
 }
 
 /** The source room's title as the site has it now, and its address there; the title is null when the site cannot say. */
@@ -215,9 +231,9 @@ async function source_room(row) {
 
 /** The link named in `body`, refused unless it belongs to the room the caller speaks for. */
 function owned_link(db, ctx, link_id) {
-  if (!LINK_ID.test(link_id || '')) throw order_error('invalid_request', 400, '链接编号无效');
+  if (!LINK_ID.test(link_id || '')) throw order_error('invalid_request', 400, '服务编号无效');
   const row = db.prepare('SELECT * FROM order_links WHERE link_id=? AND room_id IS NOT NULL').get(link_id);
-  if (!row || (ctx.room_id && row.room_id !== ctx.room_id)) throw order_error('not_found', 404, '找不到链接 {id}', { id: link_id });
+  if (!row || (ctx.room_id && row.room_id !== ctx.room_id)) throw order_error('not_found', 404, '找不到服务 {id}', { id: link_id });
   return row;
 }
 
@@ -227,7 +243,7 @@ export async function link_set(home, ctx, body, action, now = Date.now()) {
     const link = owned_link(db, ctx, body?.link_id);
     if (link.revoked_at) {
       if (action === 'revoke') return link;
-      throw order_error('link_revoked', 409, '链接已作废');
+      throw order_error('link_revoked', 409, '服务已下架');
     }
     const change = { pause: ['paused_at', link.paused_at || now], resume: ['paused_at', null], revoke: ['revoked_at', now] }[action];
     db.prepare(`UPDATE order_links SET ${change[0]}=? WHERE link_id=?`).run(change[1], link.link_id);
@@ -264,14 +280,19 @@ function code_remaining(db, code, now) {
   return Math.max(0, code.credits - code.used - busy);
 }
 
-function code_view(db, row, now) {
+/**
+ * A code as the owner sees it; `reveal` adds the code itself, which only the owner reads (B2 §0): a host's view and codes
+ * made before it was kept show the last four characters only.
+ */
+function code_view(db, row, now, reveal = false) {
   const state = row.revoked_at ? 'revoked' : row.expires_at <= now ? 'expired' : 'active';
-  return { code_id: row.code_id, link_id: row.link_id, tail: row.code_tail, note: row.note, credits: row.credits, used: row.used,
+  return { code_id: row.code_id, link_id: row.link_id, tail: row.code_tail, ...(reveal && row.code ? { code: show_code(row.code) } : {}),
+    note: row.note, credits: row.credits, used: row.used,
     remaining: code_remaining(db, row, now), state, created_at: row.created_at, expires_at: row.expires_at,
     ...(row.revoked_at ? { revoked_at: row.revoked_at } : {}), ...(row.last_used_at ? { last_used_at: row.last_used_at } : {}) };
 }
 
-/** Make `count` codes for a link at once; the codes are shown only in this answer, only their hashes are kept. */
+/** Make `count` codes for a link at once; the code is kept on this computer for the owner to read again, its hash checks it. */
 export function key_create(home, ctx, body, now = Date.now()) {
   const count = whole(body?.count, 1, 1, CODE_BATCH_MAX), credits = whole(body?.credits, undefined, 1, CODE_CREDITS_MAX);
   const days = whole(body?.days, undefined, 1, CODE_DAYS_MAX);
@@ -281,22 +302,31 @@ export function key_create(home, ctx, body, now = Date.now()) {
   const note = text_field(body, 'note');
   return with_ledger(home, db => write_transaction(db, () => {
     const link = owned_link(db, ctx, body.link_id);
-    if (link.revoked_at) throw order_error('link_revoked', 409, '链接已作废');
+    if (link.revoked_at) throw order_error('link_revoked', 409, '服务已下架');
     const codes = [];
     for (let index = 0; index < count; index += 1) {
       const code = new_code(), code_id = `key_${randomBytes(8).toString('hex')}`;
-      db.prepare(`INSERT INTO order_codes (code_id, link_id, code_hash, code_tail, note, credits, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)`)
-        .run(code_id, link.link_id, sha256(code), code.slice(-4), note, credits, now, now + days * DAY_MS);
-      codes.push({ ...code_view(db, db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(code_id), now), code: show_code(code) });
+      db.prepare(`INSERT INTO order_codes (code_id, link_id, code_hash, code_tail, code, note, credits, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+        .run(code_id, link.link_id, sha256(code), code.slice(-4), code, note, credits, now, now + days * DAY_MS);
+      codes.push(code_view(db, db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(code_id), now, true));
     }
     return { codes };
   }));
 }
 
+/** The links a listing covers: the one named, else the caller's room's, else every link (the owner's overview). */
+function scoped_links(db, ctx, link_id) {
+  if (link_id !== undefined && link_id !== null && link_id !== '') return [owned_link(db, ctx, link_id)];
+  return ctx.room_id ? db.prepare('SELECT * FROM order_links WHERE room_id=?').all(ctx.room_id)
+    : db.prepare('SELECT * FROM order_links WHERE room_id IS NOT NULL').all();
+}
+
+/** Codes, newest first, of one link or of every link the caller may see; the codes themselves only for the owner. */
 export function key_list(home, ctx, body, now = Date.now()) {
   return with_ledger(home, db => {
-    const link = owned_link(db, ctx, body?.link_id);
-    return { codes: db.prepare('SELECT * FROM order_codes WHERE link_id=? ORDER BY created_at DESC').all(link.link_id).map(row => code_view(db, row, now)) };
+    const ids = scoped_links(db, ctx, body?.link_id).map(link => link.link_id);
+    const rows = ids.length ? db.prepare(`SELECT * FROM order_codes WHERE link_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at DESC`).all(...ids) : [];
+    return { codes: rows.map(row => code_view(db, row, now, !ctx.by_host)) };
   });
 }
 
@@ -308,7 +338,7 @@ export function key_revoke(home, ctx, body, now = Date.now()) {
     if (!row) throw order_error('not_found', 404, '找不到码 {id}', { id: body.code_id });
     owned_link(db, ctx, row.link_id);
     if (!row.revoked_at) db.prepare('UPDATE order_codes SET revoked_at=? WHERE code_id=?').run(now, row.code_id);
-    return { code: code_view(db, db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(row.code_id), now) };
+    return { code: code_view(db, db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(row.code_id), now, !ctx.by_host) };
   }));
 }
 
@@ -339,12 +369,15 @@ function owner_order(db, row, bare = false) {
       ...(turn.screening ? { screening: parsed(turn.screening) } : {}), created_at: turn.created_at, ...(turn.finished_at ? { finished_at: turn.finished_at } : {}) })) };
 }
 
+/** Orders, newest first, of one link or of every link the caller may see, optionally of one code. */
 export function order_list(home, ctx, body) {
   return with_ledger(home, db => {
-    const link = owned_link(db, ctx, body?.link_id);
-    if (body.code_id !== undefined && !CODE_ID.test(body.code_id)) throw order_error('invalid_request', 400, '码编号无效');
-    const rows = body.code_id ? db.prepare('SELECT * FROM orders WHERE link_id=? AND code_id=? ORDER BY created_at DESC').all(link.link_id, body.code_id)
-      : db.prepare('SELECT * FROM orders WHERE link_id=? ORDER BY created_at DESC').all(link.link_id);
+    const ids = scoped_links(db, ctx, body?.link_id).map(link => link.link_id);
+    if (body?.code_id !== undefined && !CODE_ID.test(body.code_id)) throw order_error('invalid_request', 400, '码编号无效');
+    const marks = ids.map(() => '?').join(',');
+    const rows = !ids.length ? [] : body?.code_id
+      ? db.prepare(`SELECT * FROM orders WHERE link_id IN (${marks}) AND code_id=? ORDER BY created_at DESC`).all(...ids, body.code_id)
+      : db.prepare(`SELECT * FROM orders WHERE link_id IN (${marks}) ORDER BY created_at DESC`).all(...ids);
     return { orders: rows.map(row => owner_order(db, row, Boolean(ctx.by_host))) };
   });
 }
@@ -373,8 +406,8 @@ const OWNER_ONLY = ['order-view', 'order-decide'];
 
 /** The owner's actions by name, for the web page (`/api/local/<name>`) and the CLI. */
 export async function owner_action(home, command, body, ctx) {
-  const room_bound = !['order-link-list'].includes(command);
-  if (room_bound && !ctx.room_id) throw order_error('invalid_request', 400, '须指定房间');
+  // Opening a link needs its room; everything else acts on the named link, code or order, within the caller's room if any.
+  if (['order-link-check', 'order-link-create'].includes(command) && !ctx.room_id) throw order_error('invalid_request', 400, '须指定房间');
   // The person's text and the brakes on it stay with the owner: a host reads outside text and may be steered by it.
   if (ctx.by_host && OWNER_ONLY.includes(command))
     throw order_error('owner_only', 403, '订单原文与接、不接、放行、退回只能由房主在网页或本机终端操作');
@@ -631,7 +664,7 @@ export async function answer_order_link(home, frame, options = {}) {
 
 const CLI_USAGE = {
   'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--revision R] [--title T] [--intro T] [--followups N] [--link LINK]',
-  'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] --link LINK [--count K] [--credits N] [--days D] [--note TEXT]',
+  'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--credits N] [--days D] [--note TEXT]',
   order: 'codiscuss order list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
 
@@ -660,7 +693,7 @@ export async function order_cli(group, args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
     ['room', 'revision', 'title', 'intro', 'followups', 'link', 'count', 'credits', 'days', 'note', 'code', 'turn', 'access-file']
       .map(name => [name, { type: 'string' }]).concat([['help', { type: 'boolean', short: 'h' }]])) });
-  const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${t('主持人只在房主明确要求时开放接单或发使用码；房间和身份由任务凭据补齐。')}\n`;
+  const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${t('主持人只在房主明确要求时上架服务或发使用码；房间和身份由任务凭据补齐。')}\n`;
   if (values.help || !positionals.length) return process.stdout.write(usage);
   const request = cli_request(group, positionals, values);
   if (!request) throw new Error(usage.trim());
@@ -672,9 +705,8 @@ export async function order_cli(group, args) {
   if (['order-link-pause', 'order-link-resume', 'order-link-revoke'].includes(request.command) && !body.link_id) {
     const { links } = await order_command(home, 'order-link-list', body, { access_file, terminal: true });
     body.link_id = links.find(item => item.state !== 'revoked')?.link_id;
-    if (!body.link_id) throw new Error(t('这个房间没有开放接单'));
+    if (!body.link_id) throw new Error(t('这个房间没有上架服务'));
   }
   const result = await order_command(home, request.command, body, { access_file, terminal: true });
-  const notice = request.command === 'order-key-create' ? { notice: t('码只显示这一次，请现在复制给对方；丢了只能作废后重新生成') } : {};
-  process.stdout.write(`${JSON.stringify({ ...result, ...notice }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

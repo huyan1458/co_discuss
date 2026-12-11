@@ -2,20 +2,22 @@
  * Order links (B2 §10): a room opened for outside orders through one public link and the usage codes handed out for it.
  * Everything lives on the computer (runner/order_links.mjs); the page reaches it with the local commands of §10.5
  * (`order-link-*`, `order-key-*`, `order-list|view|decide`), which a paired device sends through the relay as any other
- * local command. Reads are cached here per room so the left column and the dialog show the last answer at once and
- * refresh quietly (Design_UI设计说明.md principle 12).
+ * local command. Reads are cached here so the left column and the "接单" management dialog show the last answer at once
+ * and refresh quietly (Design_UI设计说明.md principle 12).
  */
 import { reactive } from "vue";
 
 export const order_links_state = reactive({
   /** Every link not revoked, newest first; null until first read. */
   links: null,
+  /** room id -> whether the room registered on this computer has a workflow enabled; null until first read. */
+  rooms: null,
   /** room id -> the last pre-check answer: { checks, revision, defaults }. */
   checks: {},
-  /** link id -> the codes of that link, as last listed. */
-  codes: {},
-  /** link id -> the orders of that link, as last listed. */
-  orders: {},
+  /** Every code of every link, as last listed; null until first read. */
+  codes: null,
+  /** Every order of every link, as last listed; null until first read. */
+  orders: null,
 });
 
 /** One local order command for a room; the website (or the relay, for a paired device) adds the owner's credential. */
@@ -35,6 +37,7 @@ let listing = null;
 export function load_order_links(bridge) {
   listing ||= order_command(bridge, "order-link-list", "", {}).then((result) => {
     order_links_state.links = (result.links || []).filter((link) => link.state !== "revoked");
+    if (result.rooms) order_links_state.rooms = Object.fromEntries(result.rooms.map((room) => [room.room_id, Boolean(room.workflow)]));
     return order_links_state.links;
   }).finally(() => { listing = null; });
   return listing;
@@ -50,14 +53,11 @@ export async function check_order_link(bridge, room_id) {
   return result;
 }
 
-/** Read the codes and the orders of one link. */
-export async function load_link_detail(bridge, link) {
-  const [codes, orders] = await Promise.all([
-    order_command(bridge, "order-key-list", link.room_id, { link_id: link.link_id }),
-    order_command(bridge, "order-list", link.room_id, { link_id: link.link_id }),
-  ]);
-  order_links_state.codes[link.link_id] = codes.codes || [];
-  order_links_state.orders[link.link_id] = orders.orders || [];
+/** Read the codes and the orders of every link (no `link_id`: the owner's lists of all of them). */
+export async function load_order_detail(bridge) {
+  const [codes, orders] = await Promise.all([order_command(bridge, "order-key-list", ""), order_command(bridge, "order-list", "")]);
+  order_links_state.codes = codes.codes || [];
+  order_links_state.orders = orders.orders || [];
 }
 
 /**

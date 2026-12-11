@@ -4062,6 +4062,21 @@ test('Claude /usage accepts magpie reset variants, unstarted limits and overages
   assert.equal(quota.windows[2].used, 0);
 });
 
+test('Claude /usage keeps account windows when 2.1.337 adds a progress part', async () => {
+  const { parse_claude_quota } = await import('../runner/adapters/claude.mjs');
+  const result = [
+    'Current session: 2% used · 41m of 5h · resets Dec 11, 1pm (America/Los_Angeles)',
+    'Current week (all models): 79% used · day 3 of 7 · resets Dec 15, 2pm (America/Los_Angeles)',
+    'Current week (Fable): 72% used · resets Dec 15, 2pm (America/Los_Angeles)',
+  ].join('\n');
+  const quota = parse_claude_quota({ ...CLAUDE_USAGE_OUTPUT, result }, Date.parse('2026-12-11T17:00Z'));
+  assert.deepEqual(quota.windows.map(({ kind, group = '', used, resets_at }) => [kind, group, used, resets_at]), [
+    ['five_hour', '', .02, Date.parse('2026-12-11T21:00Z') / 1000],
+    ['seven_day', '', .79, Date.parse('2026-12-15T22:00Z') / 1000],
+    ['seven_day', 'Fable', .72, Date.parse('2026-12-15T22:00Z') / 1000],
+  ]);
+});
+
 test('Claude /usage does not publish partial windows alongside an unavailable notice', async () => {
   const { parse_claude_quota } = await import('../runner/adapters/claude.mjs');
   for (const notice of [

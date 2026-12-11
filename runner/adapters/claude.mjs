@@ -1680,7 +1680,8 @@ function claude_usage(id, { env, home, log_path, profile, run_auth_status } = {}
 /** Claude Code's behaviour; its static facts are in profiles.mjs. */
 const USAGE_TIMEOUT_MS = 20_000;
 const USAGE_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
-const USAGE_LINE = /^Current (session|week(?: \(([^)]+)\))?):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(\w{3})\s+(\d+)(?:,\s*|\s+at\s+)(\d+)(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\))?\s*$/i;
+// Since 2.1.337 a progress part may sit before the reset (`· 41m of 5h`, `· day 3 of 7`).
+const USAGE_LINE = /^Current (session|week(?: \(([^)]+)\))?):\s*(\d+(?:\.\d+)?)% used(?:\s*·(?!\s*resets\b)[^·]*)*(?:\s*·\s*resets\s+(\w{3})\s+(\d+)(?:,\s*|\s+at\s+)(\d+)(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\))?\s*$/i;
 const USAGE_UNAVAILABLE = /\b(?:temporarily unavailable|couldn['’]t load|failed to load usage data|loading usage data)\b/i;
 
 /** Resolve a yearless reset in the CLI's time zone, dated at the next occurrence. */

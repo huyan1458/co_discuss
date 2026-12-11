@@ -3,7 +3,7 @@
  * own address, apart from the online site. It is drawn here, not by the computer, so it still opens while the computer
  * is offline.
  *
- * The person enters the usage code the owner gave them; the page then shows what is left on it and their records, and
+ * The person enters the access code (使用码) the owner gave them; the page then shows what is left on it and their records, and
  * sends `POST <link>/api` with `{action: info|redeem|submit|followup|continue|status}` (answered by
  * runner/order_links.mjs through the relay). The job (title, intro, fields) stays in this browser. The code, the
  * records, the draft and any request not yet confirmed stay there too only when the person chooses to keep the code;
@@ -73,31 +73,31 @@ export const ORDER_LINK_JS = `(function () {
 var ZH = /^zh\\b/i.test(navigator.language || "");
 var TEXT = {
   loading: ["正在读取…", "Loading…"],
-  code_title: ["使用码", "Usage code"],
-  code_hint: ["输入房主发给你的使用码", "Enter the usage code the owner gave you"],
+  code_title: ["使用码", "Access code"],
+  code_hint: ["输入房主发给你的使用码", "Enter the access code the owner gave you"],
   redeem: ["确定", "OK"],
   forget: ["换一个码", "Use another code"],
   remember: ["在这个浏览器记住使用码和记录", "Remember the code and records in this browser"],
   balance: ["剩余 {n} 次，{date} 到期。每次可追问 {f} 次。", "{n} use(s) left, expires {date}. Up to {f} follow-up(s) each time."],
-  expired_code: ["这个使用码已过期，剩余次数已作废；记录保留 30 天，可以查看和下载。", "This usage code has expired and its remaining uses are void; the records are kept for 30 days and can be read and downloaded."],
+  expired_code: ["这个使用码已过期，剩余次数已作废；记录保留 30 天，可以查看和下载。", "This access code has expired and its remaining uses are void; the records are kept for 30 days and can be read and downloaded."],
   expired_on: ["已于 {date} 过期。", "Expired on {date}."],
-  code_invalid: ["使用码不对，或已作废。", "The usage code is wrong or no longer valid."],
+  code_invalid: ["使用码不对，或已作废。", "The access code is wrong or no longer valid."],
   too_many: ["错误次数太多，请 10 分钟后再试。", "Too many wrong attempts. Try again in 10 minutes."],
-  daily_limit: ["这个使用码今天没接或没做成的次数已满，明天再试。", "This usage code has had too many declined or failed requests today. Try again tomorrow."],
-  need_code: ["先输入使用码。", "Enter a usage code first."],
+  daily_limit: ["这个使用码今天没接或没做成的次数已满，明天再试。", "This access code has had too many declined or failed requests today. Try again tomorrow."],
+  need_code: ["先输入使用码。", "Enter an access code first."],
   new_title: ["新需求", "New request"],
   submit: ["提交", "Submit"],
   charge_hint: ["交付成功才扣 1 次；没做成或没接不扣。", "A use is taken only when delivery succeeds; nothing is taken if it is not done or not taken."],
   records_title: ["我的记录", "My records"],
-  records_empty: ["输入使用码后，这里显示你提交过的需求和结果。", "Once you enter a usage code, your requests and results show here."],
+  records_empty: ["输入使用码后，这里显示你提交过的需求和结果。", "Once you enter an access code, your requests and results show here."],
   no_records: ["还没有记录。", "No records yet."],
   offline: ["这台电脑现在不在线，暂时不能提交。请稍后再打开这个链接。", "The computer is offline, so nothing can be submitted now. Open this link again later."],
   offline_pending: ["电脑暂时离线，单子还在，电脑回来后会继续。", "The computer is offline for now. Your order is kept and continues when it is back."],
-  invalid: ["这个链接已失效。", "This link is no longer valid."],
-  paused: ["房主暂停了接单，暂时不能提交、追问或继续，请稍后再来。", "The owner has paused orders; nothing can be submitted, followed up or continued for now. Please come back later."],
+  invalid: ["这个链接已失效，服务可能已下架。", "This link no longer works; the service may have been unlisted."],
+  paused: ["房主暂停了这项服务，暂时不能提交、追问或继续，请稍后再来。", "The owner has paused this service; nothing can be submitted, followed up or continued for now. Please come back later."],
   unavailable: ["这份活暂时不能接。", "This job cannot be taken right now."],
   busy: ["前面有一单在做，请过几分钟再提交。", "Another order is in progress. Please try again in a few minutes."],
-  no_credits: ["这个使用码的次数用完了。", "This usage code has no uses left."],
+  no_credits: ["这个使用码的次数用完了。", "This access code has no uses left."],
   in_progress: ["上一单还在做，做完再提交。", "Your last order is still in progress; submit again when it is done."],
   bad_input: ["输入不符合要求，请检查后再提交。", "The input does not meet the requirements. Check it and submit again."],
   required: ["请填写：{name}", "Please fill in: {name}"],

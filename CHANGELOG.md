@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.50 (2026-12-11 09:43)
+
+- Fixed: after a Claude Code update, the quota table could not read Claude's usage limits.
+
 ## 0.6.48 (2026-12-11 04:26)
 
 - New: a self-hosted site can control your computer from a phone, invite outside experts and guests, and use cloud storage.

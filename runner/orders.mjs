@@ -5,7 +5,8 @@
  * that holds a single run slot. The resident discussion service advances the active order: it copies the pinned
  * workflow into the order's own workspace, creates a new room from the owner's saved template through the ordinary
  * launch, posts the one task message, accepts the host's first `result.json` answered inside that message's task chain,
- * archives the room and only then frees the slot. Every step is keyed by deterministic submission IDs, so a restart
+ * stops whatever still runs in the room and only then frees the slot; the room archives itself after a day without
+ * activity, as a quick room does (B2 §0). Every step is keyed by deterministic submission IDs, so a restart
  * picks up where it stopped without a second room or a second task message.
  *
  * Outside input (C1b): an order's input is screened before any room opens (accept, decline, or held for the owner), the
@@ -37,6 +38,8 @@ const RESULT_FILE = 'result.json';
 const REQUEST_ID = /^[A-Za-z0-9._-]{1,80}$/;
 const ORDER_ID = /^ord_[a-f0-9]{16}$/;
 const ACTIVE_STATES = ['starting', 'running', 'archiving'];
+// An order room archives itself after this many days without activity, the same as a quick room.
+const ROOM_ARCHIVE_DAYS = 1;
 // States an order rests in: the CLI stops waiting there. 'review' and 'held' wait for the owner's `orders decide`.
 export const RESTING_STATES = ['succeeded', 'failed', 'declined', 'review', 'held'];
 // Orders one requester may submit in a local calendar day; the owner (no requester) is not limited, as in group chats.
@@ -96,6 +99,8 @@ function open_ledger(home) {
       input TEXT, input_hash TEXT NOT NULL, screening TEXT, state TEXT NOT NULL, result TEXT, result_sha256 TEXT, message_id INTEGER,
       created_at INTEGER NOT NULL, finished_at INTEGER, UNIQUE (order_id, seq));
     CREATE TABLE IF NOT EXISTS order_code_misses (link_id TEXT NOT NULL, at INTEGER NOT NULL);`);
+  // The code itself, so the owner can read and copy it again (B2 §0 unified management); codes made before stay tail-only.
+  if (!db.prepare('PRAGMA table_info(order_codes)').all().some(column => column.name === 'code')) db.exec('ALTER TABLE order_codes ADD COLUMN code TEXT');
   return db;
 }
 
@@ -201,7 +206,6 @@ function receipt(row) {
   const errors = row.error_detail ? JSON.parse(row.error_detail) : undefined;
   const screening = row.screening ? JSON.parse(row.screening) : null;
   return { order_id: row.order_id, request_id: row.request_id, state: row.state, room_id: row.room_id || null,
-    archived: ['succeeded', 'failed', 'held'].includes(row.state) && Boolean(row.room_id) && !row.room_deleted,
     ...(row.requester ? { requester: row.requester } : {}),
     ...(screening ? { screening: { action: screening.action, ...(screening.bypass ? { bypass: screening.bypass } : {}),
       ...(screening.confidence != null ? { confidence: screening.confidence } : {}), ...(screening.error ? { error: screening.error } : {}) } } : {}),
@@ -495,9 +499,9 @@ async function start_order_now(home, db, order, options) {
     try {
       launched = await (options.launch || launch_discussion)(home, { site: order.site, entry: 'web', cwd: workspace, token: order.owner_token,
         participants: snapshot.participants, workflow: { id: snapshot.workflow.id, scope: 'project', project_id, members: snapshot.workflow.members },
-        room: { title: t('接单 {id} · {order}', { id: definition.id, order: order.order_id }), goal: '', user_request: '', mode: 'free',
+        room: { title: t('订单 {id} · {order}', { id: definition.id, order: order.order_id }), goal: '', user_request: '', mode: 'free',
           host: snapshot.host, experts: Object.fromEntries(names.map(name => [name, 'cli'])), members: names, submission_id: `order-${order.order_id}`,
-          // A link's order room sits under the room the link was made from (B2 §10.5).
+          // A link's order room goes in the order folder; the site checks the source owner's credential (B2 §0).
           ...(snapshot.source ? { order_source: snapshot.source } : {}) } },
       options.launch_options || {});
     } catch (error) {
@@ -557,7 +561,7 @@ function atomically(db, work) {
   catch (error) { db.exec('ROLLBACK TO order_step'); db.exec('RELEASE order_step'); throw error; }
 }
 
-/** Decide the outcome (with an accepted result, in the same write); the room is archived next and the slot freed after. */
+/** Decide the outcome (with an accepted result, in the same write); the room's work is stopped next and the slot freed after. */
 function conclude(db, order, outcome, error_code = null, errors = null, extra = {}) {
   atomically(db, () => {
     update_order(db, order.order_id, { ...extra, outcome, state: order.room_id ? 'archiving' : outcome, error_code,
@@ -736,15 +740,22 @@ async function watch_order(home, db, order, now, judge = order_judge) {
     failed ? null : [{ path: '$', rule: order.review_message_id ? 'not_confirmed' : 'no_result' }]);
 }
 
-/** Archive (which stops dispatch), confirm it stopped working, then record the final state and free the slot. */
+/**
+ * End the order's run without archiving its room (B2 §0): stop what still runs or waits there, confirm nothing runs, set the
+ * room to archive itself after a day without activity (as a quick room does), then record the final state and free the
+ * slot. A followup or continuation restores the room if it was archived meanwhile. The state keeps its old name
+ * `archiving` so ledgers written before read the same.
+ */
 async function archive_order(db, order) {
   let view = await room_call(order, '');
-  if (!view.archived) {
-    await room_call(order, '/archive', { actor: '用户' });
+  const live = view => (view.free?.executions || []).some(item => RUNNING_EXECUTIONS.has(item.status))
+    || (view.free?.requests || []).some(item => !FINISHED_REQUESTS.has(item.status));
+  if (!view.archived && live(view)) {
+    await room_call(order, '/stop', {});
     view = await room_call(order, '');
-    if (!view.archived) return;
   }
   if ((view.free?.executions || []).some(item => RUNNING_EXECUTIONS.has(item.status))) return;
+  if (!view.archived) await room_call(order, '/auto-archive', { actor: '用户', days: ROOM_ARCHIVE_DAYS });
   update_order(db, order.order_id, { state: order.outcome, active: null, finished_at: Date.now() });
 }
 
@@ -793,8 +804,8 @@ async function sync_attention(home, db, options) {
       const { send_notice } = await import('./channels.mjs');
       for (const item of waiting) await with_channel_locale(home, () => send_notice(home, { key: `order-wait:${item.order_id}:${item.turn_seq}:${item.state}`,
         room: { site: link.source_site, room: link.room_id, title: link.title },
-        paragraphs: [item.state === 'review' ? t('接单链接「{title}」有一单拿不准接不接，等你处理：到房间菜单的“开放接单”里接或不接。', { title: link.title })
-          : t('接单链接「{title}」有一单的成品被出口检查扣下，等你处理：到房间菜单的“开放接单”里放行或退回。', { title: link.title })] }));
+        paragraphs: [item.state === 'review' ? t('服务「{title}」有一单拿不准接不接，等你处理：到左栏“已上架”里接或不接。', { title: link.title })
+          : t('服务「{title}」有一单的成品被出口检查扣下，等你处理：到左栏“已上架”里放行或退回。', { title: link.title })] }));
     } catch (error) { options.log?.(`order link ${link.link_id}: ${error.message}`); }
   }
 }
@@ -805,6 +816,7 @@ function forget_expired(db, now) {
   db.prepare(`UPDATE order_turns SET input=NULL, result=NULL WHERE (input IS NOT NULL OR result IS NOT NULL)
     AND order_id IN (SELECT order_id FROM orders WHERE code_id IN (${codes}))`).run(now - RECORD_KEEP_MS);
   db.prepare(`UPDATE orders SET input='{}', result=NULL WHERE (result IS NOT NULL OR input<>'{}') AND code_id IN (${codes})`).run(now - RECORD_KEEP_MS);
+  db.prepare(`UPDATE order_codes SET code=NULL WHERE code IS NOT NULL AND expires_at<?`).run(now - RECORD_KEEP_MS);
 }
 
 /** One step of the active order. */

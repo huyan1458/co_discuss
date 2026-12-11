@@ -229,6 +229,32 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(default_label("Claude-review"), "Claude-review")
         self.assertEqual(default_label("DSH-review"), "DSH-review")
 
+    def test_order_rooms_of_0_6_49_move_from_their_source_room_to_the_order_folder(self):
+        """A database where an order room was grouped under its source room files it in the order folder on upgrade."""
+        database = Path(self.directory.name) / "order-folder-upgrade.sqlite3"
+        init_database(database)
+        with closing(connect_db(database)) as connection, connection:
+            connection.execute("ALTER TABLE room_directory ADD COLUMN order_source_room_id TEXT")
+            connection.execute("UPDATE room_directory SET order_source_room_id='source00001' WHERE room_id='welcome'")
+        init_database(database)
+        init_database(database)
+        with closing(connect_db(database)) as connection:
+            folders = connection.execute("SELECT id,name FROM topic_folders WHERE system_kind='orders'").fetchall()
+            self.assertEqual([row["name"] for row in folders], ["服务订单"])
+            self.assertEqual(connection.execute("SELECT folder_id FROM room_folder_assignments WHERE room_id='welcome'").fetchone()[0], folders[0]["id"])
+            self.assertIsNone(connection.execute("SELECT order_source_room_id FROM room_directory WHERE room_id='welcome'").fetchone()[0])
+
+    def test_order_folder_first_named_jiedan_is_renamed_unless_the_owner_renamed_it(self):
+        """The order folder made under its first name takes the new one on upgrade; a name the owner gave it stays."""
+        for name, expected in (("接单", "服务订单"), ("我的服务", "我的服务")):
+            database = Path(self.directory.name) / f"order-folder-name-{expected}.sqlite3"
+            init_database(database)
+            with closing(connect_db(database)) as connection, connection:
+                connection.execute("INSERT INTO topic_folders (id,name,position,system_kind) VALUES ('orders01',?,1,'orders')", (name,))
+            init_database(database)
+            with closing(connect_db(database)) as connection:
+                self.assertEqual(connection.execute("SELECT name FROM topic_folders WHERE system_kind='orders'").fetchone()[0], expected)
+
     def test_seed_templates_and_custom_default_labels_preserve_originals(self):
         """Only marked sample content and an unchanged default nickname receive display templates."""
         from backend.identity import default_label, default_label_text
@@ -5226,8 +5252,8 @@ class DiscussionTests(unittest.TestCase):
         self.assertFalse(self.request(base + "/pin", {"actor": "用户", "pinned": False})[1]["pinned"])
         self.assertTrue(self.request(base + "/archive", {"actor": "用户"})[1]["archived"])
 
-    def test_order_rooms_group_under_their_source_room_and_attention_is_owner_only(self):
-        """An order room records its source only for the source owner; the source's pending count is owner-set and listed."""
+    def test_order_rooms_go_in_the_order_folder_and_attention_is_owner_only(self):
+        """An order room needs the source owner's credential and goes in the one order folder; the source's pending count is owner-set."""
         source = self.room["id"]
         make = lambda token, submission: self.request("/api/rooms", {
             "title": "接单房间", "goal": "处理订单", "submission_id": submission,
@@ -5238,9 +5264,17 @@ class DiscussionTests(unittest.TestCase):
         status, created = make(self.owner, "order-room-ok-1")
         self.assertEqual(status, 201, created)
         self.assertEqual(make(self.owner, "order-room-ok-1")[0], 200)
+        directory = self.request("/api/rooms")[1]
+        listed = {room["id"]: room for room in directory["rooms"]}
+        folders = [folder for folder in directory["folders"] if folder["system_kind"] == "orders"]
+        self.assertEqual([(folder["name"], folder["directories"]) for folder in folders], [("服务订单", [])])
+        self.assertEqual((listed[created["id"]]["folder_id"], listed[created["id"]]["order_attention"]), (folders[0]["id"], 0))
+        self.assertIsNone(listed[source]["folder_id"])
+        # A second order room joins the same folder.
+        second = self.request("/api/rooms", {"title": "接单房间", "goal": "处理订单", "submission_id": "order-room-ok-2",
+                                             "order_source": {"room_id": source, "token": self.owner}})[1]["id"]
         listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
-        self.assertEqual((listed[created["id"]]["order_source_room_id"], listed[created["id"]]["order_attention"]), (source, 0))
-        self.assertIsNone(listed[source]["order_source_room_id"])
+        self.assertEqual(listed[second]["folder_id"], folders[0]["id"])
         path = f"/api/rooms/{source}/order-attention"
         self.assertEqual(self.request(path, {"count": 3}, token="")[0], 403)
         for bad in (-1, 10001, "3", True, None):
@@ -5416,6 +5450,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(normal["system_kind"], "")
         with closing(connect_db(self.database)) as connection, connection:
             connection.execute("DROP INDEX moss_topic_folder")
+            connection.execute("DROP INDEX orders_topic_folder")
             connection.execute("ALTER TABLE topic_folders DROP COLUMN system_kind")
         init_database(self.database, seed=False)
         init_database(self.database, seed=False)

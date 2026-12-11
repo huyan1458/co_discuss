@@ -8,7 +8,6 @@ import TopicPanel from "./TopicPanel.vue";
 import WorkspaceDialogs from "./WorkspaceDialogs.vue";
 import { active_transfers, resume_transfers } from "./transfers.js";
 import ShareDialog from "./ShareDialog.vue";
-import OrderLinkDialog from "./OrderLinkDialog.vue";
 import SiteDeployDialog from "./SiteDeployDialog.vue";
 import ChannelSidebar from "./ChannelSidebar.vue";
 import FreeBoard from "./FreeBoard.vue";
@@ -130,8 +129,6 @@ function toggle_moss_rail() {
 const moss_setup = computed(() => moss_avatar(null));
 const discussion_view = ref(null);
 const managed_room = ref(null);
-// The room whose "open for orders" dialog is shown (B2 §10.7).
-const order_link_room = ref(null);
 const target_folder = ref(null);
 const nav_open = ref(false);
 const info_open = ref(false);
@@ -598,12 +595,12 @@ async function save_consensus() {
 }
 
 /** Open management for the exact sidebar item while leaving its draft untouched; archiving needs no dialog, it offers undo. */
-function manage_room({ room, action, job }) {
+function manage_room({ room, action, job, target }) {
   if (action === "archive") return act("manage_channel", { id: room.id, action, undo: true });
   nav_open.value = false;
   if (action === "share_job_action") return act(action, { op: "open", job });
   if (action === "share_prepare" || action === "share_open") return act(action, room.id);
-  if (action === "order_link") { order_link_room.value = room; return; }
+  if (action === "order_settings") return order_settings(room, target);
   managed_room.value = room;
   modal.value = action;
 }
@@ -612,11 +609,9 @@ function manage_room({ room, action, job }) {
  * "去设置" from a failed order-link check: the room's own settings sit in its right rail (opened as a drawer when the
  * rail is not inline); whether the computer reaches the online site is under Settings.
  */
-function order_link_settings(target) {
-  const room_id = order_link_room.value?.id;
-  order_link_room.value = null;
+function order_settings(room, target) {
   if (target === "remote") return open_settings();
-  if (room_id) choose_room(room_id);
+  if (room?.id) choose_room(room.id);
   if (!rail_inline.value) info_open.value = true;
   else rail_collapsed.value = false;
 }
@@ -1211,7 +1206,6 @@ function resize_nav_by_key(event) {
     </aside>
 
     <ShareDialog />
-    <OrderLinkDialog :open="Boolean(order_link_room)" :room="order_link_room" @update:open="(open) => { if (!open) order_link_room = null; }" @settings="order_link_settings" />
     <SiteDeployDialog />
     <USlideover v-model:open="nav_open" side="left" :title="t('房间导航')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-navigation-drawer' }">
       <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share ? true : undefined" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :experience-open="experience_page" @experience="open_experience" @analytics="open_analytics" @settings="open_settings" /></template>

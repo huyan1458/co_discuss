@@ -126,7 +126,7 @@ async function drive(service, until, rounds = 40) {
 
 const ledger = home => new DatabaseSync(join(home, 'orders', 'ledger.sqlite3'));
 
-test('an order runs once in its own room, accepts only the host result and frees the slot after archiving', async t => {
+test('an order runs once in its own room, accepts only the host result and frees the slot once the room stops', async t => {
   const f = await fixture(t);
   const body = { definition: f.definition, input_base64: encode({ question: '要不要把试点改成一周两单？' }), request_id: 'decision-001' };
 
@@ -164,26 +164,33 @@ test('an order runs once in its own room, accepts only the host result and frees
   db.prepare("UPDATE orders SET state='starting', room_id=NULL, first_message_id=NULL").run();
   db.close();
   await drive(service, () => order_status(f.home, order).order.state === 'archiving');
-  // Accepted but not yet archived: not reported as a success and the slot stays taken. A stop after the archive call
-  // but before its receipt is recorded only confirms the archive on the next step.
+  // Accepted but the room's work not yet confirmed stopped: not reported as a success and the slot stays taken.
   assert.equal(order_status(f.home, order).order.result, undefined);
   await assert.rejects(order_submit(f.home, { ...other, revision: order_check(f.home, other).revision }, { site: f.site }),
     error => error.order_code === 'order_busy');
-  await call(f.site, `/api/rooms/${row.room_id}/archive`, row.owner_token, { body: { actor: '用户' } });
-  await drive(service, () => order_status(f.home, order).order.state === 'succeeded');
+  // Work still waiting in the room at the end is stopped before the slot is freed: one order runs at a time.
+  await call(f.site, `/api/rooms/${row.room_id}/messages`, row.owner_token, { body: { author: '用户', text: '再补一句', submission_id: randomUUID() } });
+  const waiting = await call(f.site, `/api/rooms/${row.room_id}`, row.owner_token);
+  const late = waiting.free.requests.find(item => item.status === 'pending');
+  assert.ok(late);
+  await advance_orders(f.home, { site: f.site });
+  assert.equal(order_status(f.home, order).order.state, 'succeeded');
+  const stopped = await call(f.site, `/api/rooms/${row.room_id}`, row.owner_token);
+  assert.equal(stopped.free.requests.find(item => item.id === late.id).status, 'cancelled');
   const done = order_status(f.home, order).order;
   assert.equal(done.room_id, row.room_id);
   // An order timed out before recording its room finds the room in the launch journal, under this key, to archive it.
   const journal = join(f.home, 'launches', createHash('sha256').update(`${f.site}/order-${order.order_id}`).digest('hex'), 'launch.json');
   assert.equal(JSON.parse(readFileSync(journal, 'utf8')).room_id, row.room_id);
-  assert.equal(done.archived, true);
   assert.deepEqual(JSON.parse(done.result), result);
+  // The slot is free without archiving the room: it archives itself after a day without activity, as a quick room does.
   const room = await call(f.site, `/api/rooms/${row.room_id}`, row.owner_token);
-  assert.equal(room.archived, true);
+  assert.equal(room.archived, false);
+  assert.equal((await call(f.site, '/api/rooms', row.owner_token)).rooms.find(item => item.id === row.room_id).archive_after_days, 1);
   assert.equal(room.host, 'Claude');
   const { messages } = await call(f.site, `/api/rooms/${row.room_id}/messages`, row.owner_token);
   // One task message and one self-review, each answered by one host run, after the restart too.
-  assert.equal(messages.filter(item => item.author === '用户').length, 2);
+  assert.equal(messages.filter(item => item.author === '用户' && item.text !== '再补一句').length, 2);
   assert.equal(delivered.filter(task => JSON.parse(readFileSync(task.access_path, 'utf8')).member === 'Claude').length, 2);
   // The room worked from its own copy of the workflow, inside the order's workspace.
   assert.ok(existsSync(join(f.home, 'orders', order.order_id, 'workspace', '.codiscuss', 'workflows', 'decision-council', 'SKILL.md')));
@@ -228,7 +235,6 @@ test('a result that breaks its field table fails the order, which still archives
   assert.equal(failed.error_code, 'invalid_result');
   assert.deepEqual(failed.errors.map(item => [item.path, item.rule]), [['$.next_steps', 'required'], ['$.extra', 'additional']]);
   assert.equal(failed.result, undefined);
-  assert.equal(failed.archived, true);
 });
 
 test('room task credentials cannot run the owner order command', async () => {
@@ -277,7 +283,6 @@ test('a result file from another member or from a message without an execution i
   const failed = order_status(f.home, order).order;
   assert.equal(failed.error_code, 'invalid_result');
   assert.deepEqual(failed.errors, [{ path: '$', rule: 'no_result' }]);
-  assert.equal(failed.archived, true);
 });
 
 test('an order whose room is destroyed ends without archiving and frees the slot', async t => {
@@ -293,7 +298,6 @@ test('an order whose room is destroyed ends without archiving and frees the slot
   await drive(service, () => order_status(f.home, order).order.state === 'failed');
   const failed = order_status(f.home, order).order;
   assert.equal(failed.error_code, 'room_deleted');
-  assert.equal(failed.archived, false);
   const other = { ...body, request_id: 'after-destroyed' };
   assert.equal((await order_submit(f.home, { ...other, revision: order_check(f.home, other).revision }, { site: f.site })).order.state, 'starting');
 });
@@ -310,7 +314,7 @@ test('the room title and task message use the message-channel language, not the 
   await drive(service, () => order_status(f.home, order).order.state === 'running');
   const row = ledger_row(f.home);
   const room = await call(f.site, `/api/rooms/${row.room_id}`, row.owner_token);
-  assert.equal(room.title, translate('接单 {id} · {order}', { id: f.definition.id, order: order.order_id }, chosen));
+  assert.equal(room.title, translate('订单 {id} · {order}', { id: f.definition.id, order: order.order_id }, chosen));
   const listed = await call(f.site, `/api/rooms/${row.room_id}/messages`, row.owner_token, { query: '?limit=5' });
   const task = (Array.isArray(listed) ? listed : listed.messages).find(message => message.id === row.first_message_id);
   assert.ok(task.text.startsWith(chosen === 'en' ? 'This is an automatically run job' : '这是一单自动运行的活'), task.text.slice(0, 80));
@@ -413,7 +417,6 @@ test('a confirmed result carrying a local path is held for the owner, who can re
   assert.equal(held.hold.reason, 'sensitive');
   assert.deepEqual(held.hold.spots, [{ kind: 'local_path', count: 2 }]);
   assert.equal(held.result, undefined);
-  assert.equal(held.archived, true);
   const released = order_decide(f.home, { order_id: order.order_id, decision: 'accept' }).order;
   assert.equal(released.state, 'succeeded');
   // Released: the receipt no longer reads as held, and keeps what the check said and who let it through.
@@ -500,7 +503,7 @@ test('the order judge uses the key saved for the chosen provider, as the group w
 
 test('a link order is charged once on delivery; a followup restores the archived room and keeps its sessions and protection', async t => {
   const f = await fixture(t);
-  // The room the link is opened from, on the same site: the order room is grouped under it.
+  // The room the link is opened from, on the same site: it shows the orders waiting; the order room goes in the order folder.
   const owner = randomUUID().replaceAll('-', '');
   const source = await call(f.site, '/api/rooms', owner, { body: { title: '接单来源', goal: '', mode: 'free', submission_id: `source-${randomUUID()}`,
     members: [{ name: 'Claude', adapter: 'claude', token: randomUUID().replaceAll('-', '') }] } });
@@ -545,13 +548,16 @@ test('a link order is charged once on delivery; a followup restores the archived
   await drive(service, () => attention() === 0);
   const delivered = row();
   assert.deepEqual([delivered.charged, delivered.followups_left], [1, 1]);
-  const room = await call(f.site, `/api/rooms/${delivered.room_id}`, delivered.owner_token);
-  assert.equal(room.archived, true);
-  // The order room sits under its source room in the room list.
   const listed = await call(f.site, '/api/rooms', owner);
-  assert.equal(listed.rooms.find(item => item.id === delivered.room_id).order_source_room_id, source.id);
-
-  // A followup restores the room, runs in the same sessions, charges nothing and archives the room again.
+  const order_room = listed.rooms.find(item => item.id === delivered.room_id);
+  assert.deepEqual([order_room.archived, order_room.archive_after_days], [false, 1]);
+  assert.equal(order_room.folder_id, listed.folders.find(folder => folder.system_kind === 'orders').id);
+  // A day later the room has archived itself; a followup restores it, runs in the same sessions and charges nothing.
+  await call(f.site, `/api/rooms/${delivered.room_id}/archive`, delivered.owner_token, { body: { actor: '用户' } });
+  // Archived, the room still leaves the person's records readable: they come from this computer's ledger.
+  const kept = await ask({ action: 'redeem' });
+  assert.deepEqual(kept.body.orders[0].turns.map(turn => [turn.state, turn.result?.document]), [['done', '第 2 版']]);
+  assert.equal(kept.body.orders[0].can_followup, true);
   const followed = await ask({ action: 'followup', request_id: 'page-request-2', order_id: delivered.order_id, text: '把结论写短一点' });
   assert.equal(followed.status, 200);
   assert.equal(followed.body.order.followups_left, 0);
@@ -563,7 +569,8 @@ test('a link order is charged once on delivery; a followup restores the archived
   assert.equal(with_ledger(f.home, db => db.prepare('SELECT used FROM order_codes WHERE code_id=?').get(code.code_id).used), 1);
   const guest = await call(f.site, `/api/rooms/${after.room_id}/guest`, after.owner_token);
   assert.deepEqual([(guest.data ?? guest).restricted, (guest.data ?? guest).no_web], [true, true]);
-  assert.equal((await call(f.site, `/api/rooms/${after.room_id}`, after.owner_token)).archived, true);
+  const again = (await call(f.site, '/api/rooms', owner)).rooms.find(item => item.id === after.room_id);
+  assert.deepEqual([again.archived, again.archive_after_days], [false, 1]);
   const records = await ask({ action: 'redeem' });
   assert.deepEqual(records.body.orders[0].turns.map(turn => [turn.kind, turn.state, turn.result?.document]),
     [['request', 'done', '第 2 版'], ['followup', 'done', '第 4 版']]);

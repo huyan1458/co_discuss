@@ -4609,7 +4609,7 @@ async function room_cards(home, raw) {
 async function order_owner(home, input, { access_file, terminal }) {
   if (access_file) {
     const { config, room, guest } = await host_room(home, access_file, false, 'order-link');
-    if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能开放接单')), { code: 'order_room', http_status: 403, details: {} });
+    if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能上架服务')), { code: 'order_room', http_status: 403, details: {} });
     return { config, view: room, room_id: config.room, site: config.site, token: config.token, by_host: true };
   }
   if (!input.room_id) return {};
@@ -4620,7 +4620,7 @@ async function order_owner(home, input, { access_file, terminal }) {
   }
   const { config, input: checked } = await member_room_context(home, input);
   const view = await site_request(checked.site, `/api/rooms/${checked.room_id}`, checked.token);
-  if ((await guest_state(config))?.restricted) throw Object.assign(new Error(t('订单房间不能开放接单')), { code: 'order_room', http_status: 403, details: {} });
+  if ((await guest_state(config))?.restricted) throw Object.assign(new Error(t('订单房间不能上架服务')), { code: 'order_room', http_status: 403, details: {} });
   return { config, view, room_id: checked.room_id, site: checked.site, token: config.token };
 }
 

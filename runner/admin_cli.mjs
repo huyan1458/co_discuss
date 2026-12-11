@@ -103,7 +103,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'
-  + t('  orders link list  /  orders link revoke LINK_ID  列出所有房间的接单链接；作废链接（开放接单在房间里做：codiscuss order-link）') + '\n'
+  + t('  orders link list  /  orders link revoke LINK_ID  列出所有已上架的服务；下架（上架在左栏“已上架”里做，或用 codiscuss order-link）') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'

@@ -386,6 +386,7 @@
   "存档全部房间": "Archive all rooms",
   "文件夹名称": "Folder name",
   "MOSS 委托": "MOSS Delegations",
+  "服务订单": "Service orders",
   "MOSS 委托文件夹不能绑定项目目录。": "The MOSS Delegations folder cannot be linked to project directories.",
   "项目路径（可选）": "Project path (optional)",
   "在此文件夹中新建房间时自动带入，已有房间不受影响。": "Filled in automatically for new rooms in this folder; existing ones are not affected.",

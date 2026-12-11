@@ -36,7 +36,8 @@ import { t } from "./i18n.js";
 import { expired_label } from "./sites.js";
 import moss_mark from "./moss-idle.png";
 import { room_attention } from "./moss.js";
-import { load_order_links, order_links_state } from "./order-links.js";
+import { load_order_links } from "./order-links.js";
+import OrderLinkDialog from "./OrderLinkDialog.vue";
 
 const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions"]);
 const { view, bridge, act, is_running } = inject("discussion");
@@ -110,10 +111,8 @@ const children = computed(() => {
   const by_id = new Map(rooms.value.map(room => [room.id, room]));
   const groups = new Map();
   for (const room of rooms.value) {
-    // An order room folds under the room whose link brought it, wherever that room is filed (B2 §10.5).
-    const source = room.order_source_room_id ? by_id.get(room.order_source_room_id) : null;
-    const parent = source || (room.detached ? null : by_id.get(room.parent_room_id));
-    if (!parent || parent.id === room.id || (!source && (parent.folder_id || "") !== (room.folder_id || ""))) continue;
+    const parent = room.detached ? null : by_id.get(room.parent_room_id);
+    if (!parent || parent.id === room.id || (parent.folder_id || "") !== (room.folder_id || "")) continue;
     if (!groups.has(parent.id)) groups.set(parent.id, []);
     groups.get(parent.id).push(room);
   }
@@ -148,7 +147,7 @@ function row_attention(room) {
   const running = room_running(room) || (entry.attention === "running" && !is_open);
   // Orders waiting for the owner's decision through this room's link: a red dot until decided (B2 §10.5).
   const orders_waiting = Number(entry.order_attention ?? room.order_attention) || 0;
-  if (orders_waiting > 0) return { kind: "order", label: t("{count} 张接单待你处理", { count: orders_waiting }), running };
+  if (orders_waiting > 0) return { kind: "order", label: t("{count} 张订单待你处理", { count: orders_waiting }), running };
   if (running) return { kind: "running", label: t("进行中"), running: true };
   const own = room_attention(entry, false);
   const asks = own?.kind === "running" || (own?.kind === "failed" && failure_dismissed(entry))
@@ -381,7 +380,7 @@ function room_memo_fields(room) {
   const attention = row_attention(room);
   const link = share_link(room);
   return [room.title, room.message_count, room_speech_at(room), room.created_at, Boolean(room.latest_id), room.preset, room.pinned,
-    room.archived, room.folder_id, room.parent_room_id, room.order_source_room_id, room.detached, room.archive_after_days, active_room_row(room),
+    room.archived, room.folder_id, room.parent_room_id, room.detached, room.archive_after_days, active_room_row(room),
     attention?.kind, attention?.label, attention?.running, is_unread(room), by_moss(room), moss_rooms.value.has(room.parent_room_id),
     Boolean(unread_descendants(room).length), Boolean(link), link?.expired, room_time(room), archive_hint(room), view.value.backup_pending,
     view.value.archive_pending.includes(room.id), view.value.destroying.includes(room.id), can_rename(room),
@@ -681,30 +680,23 @@ function job_action(op, job) {
 }
 watch(shares_open, open => { if (open) act("share_job_refresh"); });
 watch(() => shared_rooms.value.length + jobs.value.length, count => { if (!count) shares_open.value = false; });
-// Rooms open for orders (B2 §10.7): the "接单" entry lists their links; a room's waiting orders light its row.
+// "已上架" (B2 §0 "统一管理", "命名"): always under "已发布", with the number of orders waiting for the owner; a room's waiting
+// orders also light its row.
 const orders_open = ref(false);
-const order_links = computed(() => (order_links_state.links || []).filter((link) => rooms_by_id.value.has(link.room_id))
-  .map((link) => ({ link, room: rooms_by_id.value.get(link.room_id) })));
-const order_waiting = computed(() => order_links.value.reduce((sum, item) => sum + (Number(item.room.order_attention) || 0), 0));
+const order_waiting = computed(() => project_rooms.value.reduce((sum, room) => sum + (Number(room.order_attention) || 0), 0));
 const order_links_ready = computed(() => !view.value.room_source?.computer || Boolean(view.value.room_source?.remote));
-watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here: no entry. */ }); }, { immediate: true });
-watch(() => order_links.value.length, (count) => { if (!count) orders_open.value = false; });
+watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here yet. */ }); }, { immediate: true });
 // A newly waiting order is announced once in the corner; the red dot stays until it is decided.
 watch(() => project_rooms.value.map((room) => [room.id, Number(room.order_attention) || 0]), (now, before) => {
   if (!before) return;
   const previous = new Map(before);
   // Only a rise on a room already listed: the first read of the directory announces nothing.
   const raised = now.find(([id, count]) => previous.has(id) && count > previous.get(id));
-  if (raised) bridge.notify("info", t("「{room}」有接单等你处理", { room: rooms_by_id.value.get(raised[0])?.title || raised[0] }));
+  if (raised) bridge.notify("info", t("「{room}」有订单等你处理", { room: rooms_by_id.value.get(raised[0])?.title || raised[0] }));
 });
-/** Open a room's order dialog from the "接单" list. */
-function open_order_link(room) {
-  orders_open.value = false;
-  emit("manage", { room: current_room(room), action: "order_link" });
-}
-async function copy_order_link(link) {
-  try { await navigator.clipboard.writeText(link.url); bridge.notify("info", t("已复制链接")); }
-  catch { bridge.notify("error", t("复制失败，请手动选中后复制")); }
+/** "去设置" from a failed check of a room picked for a new link: the room's settings, or Settings for the online site. */
+function order_settings({ room, target }) {
+  emit("manage", { room: room ? current_room(room) : null, action: "order_settings", target });
 }
 // Under a day left is marked so the owner sees which links are about to go.
 const SOON_MS = 24 * 3600 * 1000;
@@ -809,7 +801,6 @@ function actions(room) {
     { label: t("分享"), icon: "i-lucide-share-2", children: [
       { label: t("分享房间"), icon: "i-lucide-share-2", onSelect: () => emit("manage", { room, action: "share_prepare" }) },
       { label: t("AI 制作分享卡"), icon: "i-lucide-sparkles", onSelect: () => bridge.request_steward("share-card", t("房间：{title}（ID {id}）", { title: room.title, id: room.id })) },
-      { label: t("开放接单"), icon: "i-lucide-store", disabled: Boolean(room.order_source_room_id), onSelect: () => emit("manage", { room: current_room(room), action: "order_link" }) },
       ...(share_link(room) ? [...(share_link(room).expired ? [] : [{ label: t("复制分享链接"), icon: "i-lucide-link-2", onSelect: () => act("share_copy", room.id) }]),
         { label: t("撤销分享链接"), icon: "i-lucide-link-2-off", onSelect: () => { revoking.value = current_room(room); } }] : []),
       { label: t("导出对话"), icon: "i-lucide-upload", disabled: view.value.backup_pending, onSelect: () => act("backup", room.id) },
@@ -939,8 +930,9 @@ function unread_descendants(room) {
     </nav>
     <UButton v-show="rooms_open" icon="i-lucide-archive" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="emit('archives')"><span class="channel-archive-label">{{ t("已存档") }}</span><small v-if="archived_count" class="channel-archive-count">{{ archived_count }}</small></UButton>
     <UButton v-show="rooms_open && (shared_rooms.length || jobs.length)" :icon="active_job ? 'i-lucide-loader-circle' : 'i-lucide-share-2'" :ui="{ leadingIcon: active_job ? 'animate-spin' : '' }" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="shares_open = true"><span class="channel-archive-label">{{ t("已分享") }}</span><small class="channel-archive-count">{{ share_badge }}</small></UButton>
-    <UButton v-show="rooms_open && order_links.length" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("接单") }}</span><small class="channel-archive-count">{{ order_links.length }}</small><small v-if="order_waiting" class="channel-room-attention" data-attention="order" :title="t('{count} 张接单待你处理', { count: order_waiting })"><span class="sr-only">{{ t("{count} 张接单待你处理", { count: order_waiting }) }}</span><span class="channel-room-dot" aria-hidden="true" /></small></UButton>
     <SitesPanel :visible="rooms_open" />
+    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count" :title="t('{count} 张订单待你处理', { count: order_waiting })">{{ order_waiting }}</small><small v-if="order_waiting" class="channel-room-attention" data-attention="order"><span class="channel-room-dot" aria-hidden="true" /></small></UButton>
+    <OrderLinkDialog v-model:open="orders_open" :waiting="order_waiting" @settings="order_settings" />
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"
       :description="t('将移除任务和 MOSS 图标，解除任务绑定。若房间来自群委托，进行中的委托会取消，群窗口不再续传或接收自动回报。消息和历史关联保留，此操作不可撤销。')"
       :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal' }">
@@ -991,26 +983,6 @@ function unread_descendants(room) {
               </div>
             </div>
             <span class="shared-room-life" aria-hidden="true"><i :style="{ width: `${life_left(room.share_link)}%` }"></i></span>
-          </li>
-        </ul>
-      </template>
-    </UModal>
-    <UModal v-model:open="orders_open" :title="t('开放接单的房间')" :description="t('每个房间一条公开链接，对方凭你发的使用码下单。点“管理”发码、看订单、处理待办。')"
-      :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal share-dialog', body: 'dialog-body' }">
-      <template #body>
-        <ul class="shared-rooms">
-          <li v-for="{ link, room } in order_links" :key="link.link_id" class="shared-room">
-            <div class="shared-room-main">
-              <strong :title="room.title">{{ room.title }}</strong>
-              <a class="shared-room-url" :href="link.url" target="_blank" rel="noopener noreferrer" :title="link.url">{{ link.url.replace(/^https?:\/\//, "") }}</a>
-            </div>
-            <div class="shared-room-side">
-              <span class="shared-room-expiry">{{ link.state === "paused" ? t("已暂停") : t("接单中") }} · {{ t("{count} 个可用码", { count: link.codes ?? 0 }) }}<template v-if="room.order_attention"> · <span class="order-waiting-text">{{ t("{count} 张待处理", { count: room.order_attention }) }}</span></template></span>
-              <div class="shared-room-actions">
-                <UTooltip :text="t('复制链接')"><UButton icon="i-lucide-copy" size="xs" color="neutral" variant="ghost" :aria-label="t('复制「{name}」的接单链接', { name: room.title })" @click="copy_order_link(link)" /></UTooltip>
-                <UButton size="xs" color="neutral" variant="soft" :label="t('管理')" @click="open_order_link(room)" />
-              </div>
-            </div>
           </li>
         </ul>
       </template>

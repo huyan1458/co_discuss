@@ -1042,9 +1042,7 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE room_directory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "system_kind" not in directory_columns:
                 connection.execute("ALTER TABLE room_directory ADD COLUMN system_kind TEXT NOT NULL DEFAULT ''")
-            # Order rooms opened from a room's public order link group under that source room, which shows the pending count.
-            if "order_source_room_id" not in directory_columns:
-                connection.execute("ALTER TABLE room_directory ADD COLUMN order_source_room_id TEXT")
+            # A source room shows how many orders through its public link wait for the owner.
             if "order_attention" not in directory_columns:
                 connection.execute("ALTER TABLE room_directory ADD COLUMN order_attention INTEGER NOT NULL DEFAULT 0")
             connection.executemany("""UPDATE rooms SET title=? WHERE title=? AND id IN
@@ -1064,6 +1062,16 @@ def init_database(database, seed=True):
             if "system_kind" not in folder_columns:
                 connection.execute("ALTER TABLE topic_folders ADD COLUMN system_kind TEXT NOT NULL DEFAULT ''")
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS moss_topic_folder ON topic_folders(system_kind) WHERE system_kind='moss'")
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS orders_topic_folder ON topic_folders(system_kind) WHERE system_kind='orders'")
+            # The order folder was first named "接单"; it is "服务订单" now (B2 §0 naming). A name the owner chose stays.
+            connection.execute("UPDATE topic_folders SET name='服务订单' WHERE system_kind='orders' AND name='接单'")
+            # Order rooms of 0.6.49 sat under their source room; they move to the order folder once (B2 §0 unified management).
+            if "order_source_room_id" in directory_columns:
+                grouped = [row[0] for row in connection.execute("SELECT room_id FROM room_directory WHERE order_source_room_id IS NOT NULL")]
+                if grouped:
+                    folder_id = order_topic_folder(connection, create=True)
+                    connection.executemany("UPDATE room_folder_assignments SET folder_id=? WHERE room_id=?", [(folder_id, room) for room in grouped])
+                    connection.execute("UPDATE room_directory SET order_source_room_id=NULL WHERE order_source_room_id IS NOT NULL")
             # Images stored before sizes were recorded keep NULL here and are measured when first read (with_image_sizes).
             attachment_columns = {row[1] for row in connection.execute("PRAGMA table_info(attachments)")}
             for name in ("width", "height"):
@@ -1745,7 +1753,6 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
               "destroy_after_days": directory[row["id"]]["destroy_after_days"], "destroy_from": idle.get(row["id"], {}).get("destroy_from"),
               "destroy_blocked": idle.get(row["id"], {}).get("destroy_blocked", False),
               "archive_after_days": directory[row["id"]]["archive_after_days"],
-              "order_source_room_id": directory[row["id"]]["order_source_room_id"],
               "order_attention": directory[row["id"]]["order_attention"],
               "archive_from": idle.get(row["id"], {}).get("archive_from"),
               "folder_id": assignments[row["id"]], "texts": room_display_texts(connection, dict(row), templates=templates.get(row["id"], {})),
@@ -2312,6 +2319,17 @@ def moss_topic_folder(connection, *, create=False):
     folder_id = uuid.uuid4().hex
     connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
         SELECT ?,?,COALESCE(MAX(position),0)+1,'moss' FROM topic_folders""", (folder_id, "MOSS 委托"))
+    return folder_id
+
+
+def order_topic_folder(connection, *, create=False):
+    """The folder every room of a public order link goes in, found by kind; created only within the caller's write."""
+    existing = connection.execute("SELECT id FROM topic_folders WHERE system_kind='orders'").fetchone()
+    if existing or not create:
+        return existing["id"] if existing else None
+    folder_id = uuid.uuid4().hex
+    connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
+        SELECT ?,?,COALESCE(MAX(position),0)+1,'orders' FROM topic_folders""", (folder_id, "服务订单"))
     return folder_id
 
 
@@ -3490,6 +3508,9 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         if delegation and folder_id is not None and folder_id != moss_topic_folder(connection):
             raise ValueError(Text("群窗口只能在专用工作区创建委托任务房间"))
         folder_id = moss_topic_folder(connection, create=True)
+    elif order_source:
+        # An order room is a passing instance: it goes in the one order folder, as delegated rooms go in theirs.
+        folder_id = order_topic_folder(connection, create=True)
     elif folder_id is not None and connection.execute("SELECT 1 FROM topic_folders WHERE id=?", (folder_id,)).fetchone() is None:
         raise ValueError(Text('文件夹不存在'))
     room_id = uuid.uuid4().hex[:12]
@@ -3510,8 +3531,6 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
                             delegation["source_message_id"] if delegation else None,
                             delegation["project_access"] if delegation else "write"))
     connection.execute("UPDATE room_folder_assignments SET folder_id=? WHERE room_id=?", (folder_id, room_id))
-    if order_source:
-        connection.execute("UPDATE room_directory SET order_source_room_id=? WHERE room_id=?", (order_source["room_id"], room_id))
     if identifier:
         connection.execute("INSERT INTO room_creations (submission_id,room_id,request_text) VALUES (?,?,?)", (identifier, room_id, request_text))
     save_topic_settings(connection, room_id, settings)
