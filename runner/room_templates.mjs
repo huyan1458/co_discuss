@@ -7,7 +7,7 @@ import { ADAPTER_PROFILES, DEFAULT_API_MAX_REQUESTS, MAX_API_MAX_REQUESTS, platf
 import { API_PROVIDERS } from './discussion_api.mjs';
 import { check_extra_directories } from './discussion_runner.mjs';
 import { atomic_json } from './files.mjs';
-import { HOST_ITEMS } from './host_permissions.mjs';
+import { DEFAULT_HOST_ROOM_LIMIT, HOST_ITEMS } from './host_permissions.mjs';
 import { t } from './i18n.mjs';
 import { SCHEDULER_PROVIDERS } from './scheduler.mjs';
 
@@ -83,13 +83,17 @@ function validate_template(template) {
   return { host: '', include_directories: false, ...template };
 }
 
-/** The reset state of the template library. A blank timestamp identifies the untouched built-in. */
+/**
+ * The reset state of the template library. A blank timestamp identifies the untouched built-in. Full host control is on
+ * by default (owner #30713, 2026-12-11): the host retries, switches models and reassigns by itself; the owner can untick it.
+ */
 export function builtin_room_templates() {
   return { default_id: BUILTIN_ID, templates: [{
     id: BUILTIN_ID, name: '默认', updated_at: '', members: [], host: '', include_directories: false,
     scheduler: { enabled: false, provider: '', model: '' }, image_generation: false, image_mode: 'api', video_generation: false, model_generation: false, drive: 'free',
     max_rounds: 0, max_minutes: 0, named_followup: false, goal_max_continues: 0, goal_max_minutes: 0,
-    goal_idle_seconds: 120, host_workflows: false, host_strategy: '', chain_rounds: DEFAULT_CHAIN_ROUNDS,
+    goal_idle_seconds: 120, host_workflows: true, host_permissions: { items: [...HOST_ITEMS], room_limit: DEFAULT_HOST_ROOM_LIMIT },
+    host_strategy: '', chain_rounds: DEFAULT_CHAIN_ROUNDS,
     api_max_requests: DEFAULT_API_MAX_REQUESTS,
   }] };
 }
@@ -115,6 +119,8 @@ function migrate_room_templates(home) {
       template.updated_at = new Date().toISOString();
     template[key] = value;
   }
+  // An older form saved only the single switch: that choice decides, not the built-in's full grant.
+  if (Object.hasOwn(preferences, 'host_workflows') && !Object.hasOwn(preferences, 'host_permissions')) delete template.host_permissions;
   return store;
 }
 

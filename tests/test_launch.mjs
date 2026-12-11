@@ -3104,6 +3104,16 @@ test('room templates roundtrip through HTTP, enforce an allowlist, and respect r
   assert.ok(!deleted.templates.some(item => item.id === local_only.body.template.id));
 });
 
+test('new installs grant full host control; a legacy switch alone keeps the owner\'s choice', async t => {
+  assert.deepEqual(host_permissions(builtin_room_templates().templates[0]).items,
+    ['execution', 'member_config', 'project_access', 'roster', 'pacing', 'workflows', 'create_rooms']);
+  const f = await fixture(t);
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'launch-settings.json'), JSON.stringify({ participants: {}, create_preferences: { host_workflows: false } }));
+  const migrated = (await request(f.site, '/api/local/settings', undefined, { 'X-CoDiscuss-Local': '1' })).body.room_templates[0];
+  assert.deepEqual(host_permissions(migrated).items, []);
+});
+
 test('room template migration pins legal legacy preferences once and repairs missing defaults', async t => {
   const f = await fixture(t);
   const legacy = { chain_rounds: 0, api_max_requests: 0, drive: 'goal', max_rounds: 6, max_minutes: 80, named_followup: true,
@@ -5236,12 +5246,26 @@ test('daily experience review activity counts recent owner actions on old chains
     const insert = db.prepare("INSERT INTO room_events(room_id,at,kind,data) VALUES (?,?,'dispatch.user_intervention',?)");
     for (const [room, at, operation] of [[config.room, from, 'retract'], [config.room, recent, 'stop'], [room_id, recent, 'rewind']])
       insert.run(room, Date.parse(at), JSON.stringify({ chain_id: old, operation }));
+    // The owner's short correction right after the host counts; the same words after a member's message do not, nor
+    // a relayed, withdrawn, rewound or guest message (only the owner's own words, as verified_owner_message).
+    const say = db.prepare("INSERT INTO messages(room_id,author,text,source,submission_id,created_at) VALUES (?,?,?,?,?,?)");
+    const said = (author, text, source = 'web') => say.run(config.room, author, text, source, randomUUID(), recent).lastInsertRowid;
+    for (const [author, text] of [['Codex', '方案如下'], ['用户', '没听懂，结论是啥'], ['用户', '没听懂']]) said(author, text);
+    said('Codex', '再来');
+    db.prepare("INSERT INTO message_relays(message_id,source_room_id,host) VALUES (?,?,?)").run(said('用户', '跑偏了'), room_id, 'MOSS');
+    for (const kind of ['retracted', 'rewound']) {
+      said('Codex', '再来');
+      db.prepare('INSERT INTO message_withdrawals VALUES (?,?,?)').run(said('用户', '直接回答'), kind, Date.parse(recent));
+    }
+    said('Codex', '再来');
+    said('用户', '没听懂', 'guest');
   } finally { db.close(); }
   const duty = { schedule: { timezone: 'UTC' } };
   const reports = [{ source: { kind: 'moss', cited: 'scheduled' }, created_at: from }];
   const context = await prepare_review_context(moss, duty, reports, new Date(through));
-  assert.deepEqual(context.activity, { new_chains: 0, interventions: 3, pinned_rooms: 0,
-    operations: { stop: 1, retract: 0, rewind: 0, redirect: 1, good: 1, bad: 0 }, min_new_chains: 3 });
+  assert.deepEqual(context.activity, { new_chains: 0, interventions: 4, pinned_rooms: 0,
+    operations: { stop: 1, retract: 0, rewind: 0, redirect: 1, good: 1, bad: 0, correction: 1 }, min_new_chains: 3 });
+  assert.equal(context.rooms.find(row => row.room_id === config.room).text_corrections.length, 1);
   const excluded = await prepare_review_context(moss, { ...duty, exclude_rooms: [config.room] }, reports, new Date(through));
   assert.equal(excluded.activity.interventions, 0);
   const denied = await request(f.site, '/api/dispatches?view=review-activity',

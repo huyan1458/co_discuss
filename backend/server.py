@@ -6950,7 +6950,34 @@ def dispatch_review_activity(connection, window):
         JOIN room_directory d ON d.room_id=a.room_id AND d.system_kind=''
         WHERE a.operation IN ('stop','retract','rewind','redirect','good','bad')
         GROUP BY a.room_id,a.operation""", (start, end))
-    return {"records": [dict(row) for row in rooms]}
+    return {"records": [dict(row) for row in rooms] + review_text_corrections(connection, window)}
+
+
+# The owner mostly corrects the host by saying so right after its answer, not with buttons (A_每日总结调查.md §3.1).
+REVIEW_CORRECTION_WORDS = ("没听懂", "听不懂", "看不懂", "结论是啥", "结论是什么", "跑偏", "直接回答", "答非所问", "过度设计")
+REVIEW_CORRECTION_MAX_CHARS = 120
+REVIEW_CORRECTION_IDS = 10
+
+
+def review_text_corrections(connection, window):
+    """Owner's short messages right after the room host's message that use a correction word, as `correction` rows
+    with the message ids for the daily review to read; a keyword match only, no model is called. Only the owner's own
+    words count, as in `verified_owner_message` (runner): no guest, relay, notice or withdrawn message."""
+    rows = connection.execute("""SELECT m.id,m.room_id,m.text FROM messages m
+        JOIN room_directory d ON d.room_id=m.room_id AND d.system_kind=''
+        WHERE m.author='用户' AND julianday(m.created_at)>julianday(?) AND julianday(m.created_at)<=julianday(?)
+            AND m.source NOT IN ('guest','system','external','notice')
+            AND NOT EXISTS(SELECT 1 FROM message_relays r WHERE r.message_id=m.id)
+            AND NOT EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=m.id)
+            AND length(m.text)<=? AND (SELECT p.author FROM messages p WHERE p.room_id=m.room_id AND p.id<m.id
+                ORDER BY p.id DESC LIMIT 1) IN (SELECT name FROM room_members WHERE room_id=m.room_id AND role='host')
+        ORDER BY m.id""", (*window, REVIEW_CORRECTION_MAX_CHARS)).fetchall()
+    found = collections.defaultdict(list)
+    for row in rows:
+        if any(word in row["text"] for word in REVIEW_CORRECTION_WORDS):
+            found[row["room_id"]].append(row["id"])
+    return [{"room_id": room_id, "operation": "correction", "count": len(ids), "message_ids": ids[-REVIEW_CORRECTION_IDS:]}
+            for room_id, ids in found.items()]
 
 
 def list_dispatch_chains(connection, after, room_id=None, window=(None, None)):

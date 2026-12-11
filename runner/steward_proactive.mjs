@@ -13,6 +13,9 @@ const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const POLL_MS = 5_000;
 const MAX_BATCH = 100;
 const SCHEDULE_GRACE_MS = 30 * 60_000;
+// A review MOSS failed to finish (e.g. its software ran out of quota, 12-09) is sent again once MOSS can run.
+const REVIEW_RETRY_GAP_MS = 30 * 60_000;
+const MAX_REVIEW_RETRIES = 3;
 const MAX_MUTES = 50;
 const MUTE_TEXT_LENGTH = 200;
 
@@ -129,7 +132,8 @@ const DEFAULT_REVIEW_LENSES = ['friction', 'smooth'];
 const REVIEW_LENSES = [...DEFAULT_REVIEW_LENSES, 'costly', 'used_rules'];
 const REVIEW_ROOM_LIMIT = 6;
 const REVIEW_MIN_NEW_CHAINS = 3;
-const REVIEW_ACTIVITY_TYPES = ['stop', 'retract', 'rewind', 'redirect', 'good', 'bad'];
+// `correction`: the owner's short reply to the host that says it went wrong (`review_text_corrections` on the site).
+const REVIEW_ACTIVITY_TYPES = ['stop', 'retract', 'rewind', 'redirect', 'good', 'bad', 'correction'];
 const ROOM_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const REVIEW_CONTEXT_MARKER = '\n\nreview_context: ';
 
@@ -196,12 +200,17 @@ const metric_order = (...keys) => (a, b) => keys.reduce((order, key) =>
 const empty_review_metrics = room_id => ({ room_id, interventions: 0, downvotes: 0, upvotes: 0, clean_chains: 0,
   max_tokens: null, max_elapsed_seconds: null, rule_dispatches: 0, rule_ids: [] });
 
-function review_metrics(chains, dispatches) {
+function review_metrics(chains, dispatches, corrections = []) {
   const rooms = new Map(), by_chain = new Map();
   const room = id => {
     if (!rooms.has(id)) rooms.set(id, empty_review_metrics(id));
     return rooms.get(id);
   };
+  for (const { room_id, count, message_ids } of corrections) {
+    const row = room(room_id);
+    row.interventions += count;
+    row.text_corrections = message_ids;
+  }
   for (const record of dispatches) {
     const row = room(record.room_id);
     if (record.feedback?.rating === 'bad') row.downvotes++;
@@ -249,14 +258,15 @@ function review_rankings(rows) {
 }
 
 /** Deterministic, round-robin selection, with pinned rooms outside the ordinary limit. */
-export function select_review_rooms(context, chains, dispatches) {
+export function select_review_rooms(context, chains, dispatches, activity = []) {
   const messages = review_records(dispatches, context);
-  const rooms = review_metrics(review_records(chains, context), messages);
+  const corrections = activity.filter(row => row.operation === 'correction' && !context.exclude_rooms?.includes(row.room_id));
+  const rooms = review_metrics(review_records(chains, context), messages, corrections);
   const pinned = new Set(context.pinned_rooms || []);
   const with_new_dispatch = new Set(messages.filter(row =>
     Date.parse(row.created_at) > (context.room_summaries?.[row.room_id] ?? 0)).map(row => row.room_id));
   for (const id of Object.keys(context.room_summaries || {})) {
-    if (!pinned.has(id) && !with_new_dispatch.has(id)) rooms.delete(id);
+    if (!pinned.has(id) && !with_new_dispatch.has(id) && !corrections.some(row => row.room_id === id)) rooms.delete(id);
   }
   const ranks = review_rankings([...rooms.values()]);
   const enabled = REVIEW_LENSES.filter(lens => context.lenses.includes(lens));
@@ -312,10 +322,10 @@ export async function prepare_review_context(config, duty, reports, now, manual 
   const context = review_context(duty, reports, now, manual);
   const [chains, dispatches, extra] = await Promise.all([
     dispatch_pages(config, context, 'chains'), dispatch_pages(config, context, 'messages'),
-    manual ? null : review_dispatch_page(config, context, 'review-activity'),
+    review_dispatch_page(config, context, 'review-activity'),
   ]);
-  return { ...context, ...(extra ? { activity: review_activity(context, chains, extra.records) } : {}), samples: { chains: chains.length, messages: dispatches.length },
-    rooms: select_review_rooms(context, chains, dispatches), pin_tokens: duty.pin_tokens || {} };
+  return { ...context, ...(!manual ? { activity: review_activity(context, chains, extra.records) } : {}), samples: { chains: chains.length, messages: dispatches.length },
+    rooms: select_review_rooms(context, chains, dispatches, extra.records), pin_tokens: duty.pin_tokens || {} };
 }
 
 function review_text(duty, context) { return duty.text + REVIEW_CONTEXT_MARKER + JSON.stringify(context); }
@@ -415,13 +425,13 @@ export function scheduled_duties(home, settings, now = new Date()) {
 }
 
 /** Only the daily review can catch up outside the ordinary grace window. Persist its stable date before sending. */
-async function run_review(path, state, duty, { config, now, send, log, home, prepare }) {
+async function run_review(path, state, duty, { config, now, send, log, home, prepare, inspect }) {
   const due = occurrence(duty.schedule, now, -1);
   const date = review_day(due, duty), changed_at = duty.schedule_changed_at || duty.created_at;
   if (changed_at && date < review_day(changed_at, duty)) return;
   state.scheduled ??= {};
   const previous = state.scheduled[duty.id] || {};
-  if (review_already_sent(previous, date, duty)) return;
+  if (review_already_sent(previous, date, duty)) return retry_review(path, state, duty, date, { config, now, send, log, home, prepare, inspect });
   const pending = previous.pending && (previous.pending_date || review_day(previous.pending, duty)) === date;
   const scheduled_for = pending ? previous.pending : due.toISOString();
   // Keep the old ISO-based submission for an in-flight slot written before date-based deduplication.
@@ -448,6 +458,9 @@ async function run_review(path, state, duty, { config, now, send, log, home, pre
     if (receipt.message?.id) {
       Object.assign(row, { last_run: scheduled_for, last_run_date: date,
         last_result: { ...result, status: 'sent', reason: null, message_id: receipt.message.id } });
+      delete row.retries;
+      delete row.retry_checked_at;
+      delete row.retry_pending;
       delete row.pending;
       delete row.pending_date;
       delete row.pending_text;
@@ -463,10 +476,10 @@ async function run_review(path, state, duty, { config, now, send, log, home, pre
   atomic_json(path, state);
 }
 
-async function run_scheduled(path, state, duties, { config, now, send, skip, log, home, prepare }) {
+async function run_scheduled(path, state, duties, { config, now, send, skip, log, home, prepare, inspect }) {
   for (const duty of duties.filter(item => item.schedule && !item.disabled)) {
     if (duty.id === EXPERIENCE_REVIEW_DUTY) {
-      await run_review(path, state, duty, { config, now, send, log, home, prepare });
+      await run_review(path, state, duty, { config, now, send, log, home, prepare, inspect });
       continue;
     }
     const due = occurrence(duty.schedule, now, -1);
@@ -488,6 +501,53 @@ async function run_scheduled(path, state, duties, { config, now, send, skip, log
     }
     atomic_json(path, state);
   }
+}
+
+/**
+ * Send the day's review again when MOSS's run of it failed without recording a report and MOSS is not held by a quota.
+ * The window starts at the last recorded review, so the new run also covers what the failed one would have read.
+ */
+async function retry_review(path, state, duty, date, { config, now, send, log, home, prepare, inspect }) {
+  const row = state.scheduled[duty.id];
+  const last = row?.last_result;
+  if (last?.status !== 'sent' || !last.message_id || row.last_run_date !== date || (row.retries || 0) >= MAX_REVIEW_RETRIES) return;
+  if (now - Date.parse(row.retry_checked_at || last.at) < REVIEW_RETRY_GAP_MS) return;
+  if (account_reports(home).some(report => report.source?.room_id === last.room_id && report.source?.message_id === last.message_id)) return;
+  row.retry_checked_at = now.toISOString();
+  atomic_json(path, state);
+  try {
+    // Persist the text before sending, as `run_review` does: a lost receipt resends the same submission, which the site
+    // answers with the message it already wrote instead of refusing a different text under the same id.
+    let pending = row.retry_pending;
+    if (!pending) {
+      if (!await inspect(config, last.message_id, now)) return;
+      const retries = (row.retries || 0) + 1;
+      const context = await prepare(config, duty, account_reports(home), now);
+      pending = row.retry_pending = { retries, id: `${duty.id}-${date}-retry-${retries}`, text: review_text(duty, context) };
+      atomic_json(path, state);
+    }
+    const receipt = await send(config, { duty, text: pending.text, slot: last.scheduled_for, id: pending.id });
+    if (!receipt.message?.id) return;
+    Object.assign(row, { retries: pending.retries,
+      last_result: { ...last, at: now.toISOString(), retry: pending.retries, message_id: receipt.message.id } });
+    delete row.retry_pending;
+  } catch (error) {
+    log(`MOSS daily review retry: ${error?.message ?? error}`);
+  }
+  atomic_json(path, state);
+}
+
+/**
+ * Whether MOSS's run of the review trigger `message_id` failed and MOSS can run it again: no quota hold, and nothing
+ * pending or running for it in this window (the program wakes a failed host once; a resend then would review twice).
+ */
+async function review_run_failed(config, message_id, now) {
+  const room = await api(config, '');
+  const requests = room.free?.requests || [];
+  const trigger = requests.filter(request => request.message_id === message_id);
+  const host = (room.free?.members || []).find(member => member.name === room.host);
+  const busy = requests.some(request => request.member === room.host && ['pending', 'delivering'].includes(request.status));
+  return trigger.length > 0 && trigger.every(request => request.status === 'failed') && !busy && !(host?.quota_until * 1000 > +now);
 }
 
 async function send_trigger(config, batch) {
@@ -513,14 +573,14 @@ export async function run_experience_review_now(config, duty, reviews) {
 }
 
 /** Sample the local site once for all rooms. Persist before sending so a lost receipt never wakes MOSS twice. */
-export async function steward_proactive_tick(home, config, settings, { now = new Date(), rooms = read_rooms, send = send_trigger, skip = (room, occurrence) => api(room, '/steward-schedule-skip', occurrence), log = console.error, prepare = prepare_review_context, current = () => settings } = {}) {
+export async function steward_proactive_tick(home, config, settings, { now = new Date(), rooms = read_rooms, send = send_trigger, skip = (room, occurrence) => api(room, '/steward-schedule-skip', occurrence), log = console.error, prepare = prepare_review_context, current = () => settings, inspect = review_run_failed } = {}) {
   const path = join(home, 'steward-proactive.json');
   const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
   const state = saved?.room === config?.room && saved ? saved : { room: config?.room, events: {}, scheduled: saved?.scheduled || {} };
   const snapshot = JSON.stringify(saved);
   const configured = launch_settings(home).schedule_timezone;
   const zone = effective_timezone(configured);
-  if (config) await run_scheduled(path, state, current().duties.map(duty => duty_timezone(duty, configured)), { config, now, send, skip, log, home, prepare });
+  if (config) await run_scheduled(path, state, current().duties.map(duty => duty_timezone(duty, configured)), { config, now, send, skip, log, home, prepare, inspect });
   const eligible = value => value.enabled && value.duties.some(item => !item.schedule);
   if (!config || !eligible(settings)) {
     if (!saved) return;
@@ -553,4 +613,4 @@ export async function steward_proactive_tick(home, config, settings, { now = new
   atomic_json(path, state);
 }
 
-export { POLL_MS as STEWARD_PROACTIVE_POLL_MS };
+export { POLL_MS as STEWARD_PROACTIVE_POLL_MS, review_run_failed };

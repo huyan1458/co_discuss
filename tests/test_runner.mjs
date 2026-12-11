@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { applicable_text, change_experience, admission_view, change_managed_experience, experience_entries_revision, experience_suggestions, experiences } from '../runner/host_experience.mjs';
 import { room_text, room_payload } from '../runner/room_text.mjs';
-import { EXPERIENCE_REVIEW_DUTY, occurrence, proactive_settings, read_review_context, review_context, review_preferences, review_records, select_review_rooms, scheduled_review_status, steward_proactive_tick } from '../runner/steward_proactive.mjs';
+import { EXPERIENCE_REVIEW_DUTY, occurrence, proactive_settings, read_review_context, review_context, review_preferences, review_records, review_run_failed, select_review_rooms, scheduled_review_status, steward_proactive_tick } from '../runner/steward_proactive.mjs';
 
 test('room-owned reasons carry source templates while replies and truncated text retain original content', () => {
   const reason = room_text('投递失败：{detail}', { detail: 'external error 原文' });
@@ -9821,6 +9821,68 @@ test('MOSS daily review catches up only the newest missed slot and leaves ordina
   await tick('2026-12-03T13:00:00Z');
   await tick('2026-12-03T22:00:00Z');
   assert.deepEqual(sent.map(row => row.id), ['host-experience-review-2026-12-03', 'host-experience-review-2026-12-04']);
+});
+
+test('MOSS daily review sends a failed run again once MOSS can run, at most three times, and not after a report', async t => {
+  const { home, tick, sent } = daily_review_fixture(t);
+  let failed = true;
+  const inspect = async () => failed;
+  await tick('2026-12-03T00:00:00Z', { inspect });
+  await tick('2026-12-03T00:10:00Z', { inspect });
+  assert.equal(sent.length, 1, 'waits before checking again');
+  await tick('2026-12-03T00:45:00Z', { inspect: async () => false });
+  assert.equal(sent.length, 1, 'MOSS is still on it, or held by a quota');
+  for (const clock of ['2026-12-03T01:20:00Z', '2026-12-03T02:00:00Z', '2026-12-03T02:40:00Z', '2026-12-03T03:20:00Z'])
+    await tick(clock, { inspect });
+  assert.deepEqual(sent.map(row => row.id).slice(1), ['host-experience-review-2026-12-03-retry-1',
+    'host-experience-review-2026-12-03-retry-2', 'host-experience-review-2026-12-03-retry-3']);
+  await tick('2026-12-04T00:00:00Z', { inspect });
+  assert.equal(sent.at(-1).id, 'host-experience-review-2026-12-04', 'the next day starts over');
+  const report = { source: { kind: 'moss', cited: 'scheduled', room_id: 'moss-test', message_id: sent.length }, created_at: '2026-12-04T00:20:00Z' };
+  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({ schedule_timezone: 'Asia/Shanghai', host_experience: { reviews: [report] } }));
+  await tick('2026-12-04T01:00:00Z', { inspect });
+  assert.equal(sent.at(-1).id, 'host-experience-review-2026-12-04', 'a recorded report is never sent again');
+
+});
+
+test('MOSS daily review resends a lost retry receipt with the same submission and text', async t => {
+  const { tick, sent } = daily_review_fixture(t);
+  await tick('2026-12-03T00:00:00Z');
+  const attempts = [];
+  let round = 0;
+  const prepare = async (_, entry, reports, now) => ({ ...review_context(entry, reports, now), rooms: [], round: ++round });
+  const lost = async (_, batch) => { attempts.push(batch); throw new Error('Lost receipt'); };
+  await tick('2026-12-03T00:40:00Z', { inspect: async () => true, prepare, send: lost });
+  await tick('2026-12-03T01:20:00Z', { inspect: async () => false, prepare });
+  assert.equal(sent.length, 2, 'the saved retry goes out without asking again');
+  assert.deepEqual([sent[1].id, sent[1].text], [attempts[0].id, attempts[0].text]);
+});
+
+test('MOSS review is sent again only when its run failed and MOSS is idle and not held by a quota', async t => {
+  let room = {};
+  const server = createServer((request, response) => response.end(JSON.stringify(room)));
+  await listen_local(server);
+  t.after(() => server.close());
+  const config = { site: `http://127.0.0.1:${server.address().port}`, room: 'moss', token: 'test' };
+  const now = new Date('2026-12-03T01:00:00Z');
+  const view = (requests, quota_until = 0) => ({ host: 'MOSS', free: { members: [{ name: 'MOSS', quota_until }], requests } });
+  const failed = { member: 'MOSS', message_id: 7, status: 'failed' };
+  room = view([failed]);
+  assert.equal(await review_run_failed(config, 7, now), true);
+  room = view([failed, { member: 'MOSS', message_id: 8, status: 'delivering' }]);
+  assert.equal(await review_run_failed(config, 7, now), false, 'woken again after its failure');
+  room = view([failed], Date.parse('2026-12-03T02:00:00Z') / 1000);
+  assert.equal(await review_run_failed(config, 7, now), false, 'held by a quota');
+  room = view([{ ...failed, status: 'cancelled' }]);
+  assert.equal(await review_run_failed(config, 7, now), false, 'stopped by the owner');
+});
+
+test('MOSS review selection counts the owner text corrections and hands MOSS their message ids', () => {
+  const context = review_context({ lenses: ['friction'], exclude_rooms: ['hidden'] }, [], new Date('2026-12-04T12:00:00Z'));
+  const activity = [{ room_id: 'r', operation: 'correction', count: 2, message_ids: [5, 6] },
+    { room_id: 'hidden', operation: 'correction', count: 9, message_ids: [7] }, { room_id: 'r', operation: 'stop', count: 4 }];
+  const [row, ...rest] = select_review_rooms(context, [], [], activity);
+  assert.deepEqual([row.room_id, row.interventions, row.text_corrections, rest.length], ['r', 2, [5, 6], 0]);
 });
 
 test('MOSS daily review skips low activity once per date without discarding the accumulated window', async t => {
