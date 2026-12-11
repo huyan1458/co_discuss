@@ -158,6 +158,7 @@
   "群窗口成员凭据不能与房主凭据混用": "Group window member and owner credentials cannot be combined.",
   "读取群窗口需要房主或管理员身份": "Only the owner or an administrator can read this group window.",
   "跨房只读须携带来源房间凭据": "A cross-room read requires the originating room credential.",
+  "订单房间不能跨房只读": "An order room cannot be read from another room.",
   "私信窗口已存在": "A Direct messages window already exists.",
   "system_kind 只能为空字符串、steward、steward_private 或 steward_group": "system_kind must be an empty string, steward, steward_private, or steward_group.",
   "私聊或群窗口须由唯一托管成员担任主持人": "The private or group window's sole managed member must be its host.",

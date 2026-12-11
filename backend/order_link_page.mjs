@@ -5,9 +5,10 @@
  *
  * The person enters the usage code the owner gave them; the page then shows what is left on it and their records, and
  * sends `POST <link>/api` with `{action: info|redeem|submit|followup|continue|status}` (answered by
- * runner/order_links.mjs through the relay). The job, the draft, the code (only when they choose to keep it), the
- * records and any request not yet confirmed stay in this browser; a request is retried under its own number, so it is
- * never taken twice. Results are shown as plain text only. No outside scripts, styles or fonts; every string in both
+ * runner/order_links.mjs through the relay). The job (title, intro, fields) stays in this browser. The code, the
+ * records, the draft and any request not yet confirmed stay there too only when the person chooses to keep the code;
+ * otherwise they live in this page and go when it is closed, so a shared computer shows the next person nothing. A
+ * request is retried under its own number, so it is never taken twice. Results are shown as plain text only. No outside scripts, styles or fonts; every string in both
  * languages.
  */
 
@@ -76,12 +77,13 @@ var TEXT = {
   code_hint: ["输入房主发给你的使用码", "Enter the usage code the owner gave you"],
   redeem: ["确定", "OK"],
   forget: ["换一个码", "Use another code"],
-  remember: ["在这个浏览器记住使用码", "Remember the code in this browser"],
+  remember: ["在这个浏览器记住使用码和记录", "Remember the code and records in this browser"],
   balance: ["剩余 {n} 次，{date} 到期。每次可追问 {f} 次。", "{n} use(s) left, expires {date}. Up to {f} follow-up(s) each time."],
   expired_code: ["这个使用码已过期，剩余次数已作废；记录保留 30 天，可以查看和下载。", "This usage code has expired and its remaining uses are void; the records are kept for 30 days and can be read and downloaded."],
   expired_on: ["已于 {date} 过期。", "Expired on {date}."],
   code_invalid: ["使用码不对，或已作废。", "The usage code is wrong or no longer valid."],
   too_many: ["错误次数太多，请 10 分钟后再试。", "Too many wrong attempts. Try again in 10 minutes."],
+  daily_limit: ["这个使用码今天没接或没做成的次数已满，明天再试。", "This usage code has had too many declined or failed requests today. Try again tomorrow."],
   need_code: ["先输入使用码。", "Enter a usage code first."],
   new_title: ["新需求", "New request"],
   submit: ["提交", "Submit"],
@@ -142,7 +144,11 @@ var parts = location.pathname.split("/");
 var api = "/o/" + parts[2] + "/" + parts[3] + "/api";
 // Kept under the token's hash, never the token itself: other pages on this address cannot read it back.
 var store_key = "", saved = {};
-function save() { if (store_key) try { localStorage.setItem(store_key, JSON.stringify(saved)); } catch (e) { /* Private mode: nothing kept. */ } }
+// Only the job unless the code is kept: the code, records, draft and unconfirmed request otherwise stay in this page.
+function save() {
+  if (!store_key) return;
+  try { localStorage.setItem(store_key, JSON.stringify(saved.code ? saved : { job: saved.job })); } catch (e) { /* Private mode: nothing kept. */ }
+}
 function open_store() {
   if (!window.crypto || !crypto.subtle) return Promise.resolve();
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts[3])).then(function (digest) {
@@ -383,6 +389,7 @@ function refused(answer) {
   if (error === "link_invalid") { link.invalid = true; return; }
   if (error === "code_invalid") { forget(); notice(tr("code_invalid"), "bad"); return "shown"; }
   if (error === "code_expired") { if (account) account.expired = true; return; }
+  if (error === "daily_limit") { link.blocked = tr("daily_limit"); return; }
   if (answer.status === 429 || error === "too_many_attempts") { notice(tr("too_many"), "bad"); return "shown"; }
   link.blocked = tr({ paused: "paused", busy: "busy", no_credits: "no_credits", invalid_input: "bad_input", unavailable: "unavailable", order_running: "in_progress",
     no_followups: "followup_none", not_delivered: "not_delivered", room_gone: "cannot_continue" }[error] || "error");

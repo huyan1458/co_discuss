@@ -29,9 +29,12 @@ const DAY_MS = 86_400_000;
 const CODE_DAYS_MAX = 365;
 const CODE_CREDITS_MAX = 1000;
 const CODE_BATCH_MAX = 100;
-// Wrong codes one link takes in the window before it stops checking codes for the rest of it (B2 §10.3).
+// Wrong codes one link takes in the window before it refuses further wrong ones outright; a right code still passes (B2 §0).
 const MISS_LIMIT = 10;
 const MISS_WINDOW_MS = 10 * 60_000;
+// Declined and failed turns one code may have in a day before it takes nothing new that day: they charge nothing, so this
+// alone stops endless probing of the screening and endless holding of the run slot (B2 §0, review #30948 item 3).
+const REFUSED_DAILY_LIMIT = 10;
 const NEVER = Number.MAX_SAFE_INTEGER;
 const LINK_ID = /^lnk_[a-f0-9]{16}$/;
 const CODE_ID = /^key_[a-f0-9]{16}$/;
@@ -317,7 +320,16 @@ function turns_of(db, order_id) {
 
 const parsed = text => { try { return text ? JSON.parse(text) : null; } catch { return null; } };
 
-function owner_order(db, row) {
+/**
+ * An order as the owner sees it. `bare` is the host's view (B2 §0, red line 3): states and counts only, never the person's
+ * text, the held result or the reasons drawn from them, nor the order room (which holds that text).
+ */
+function owner_order(db, row, bare = false) {
+  if (bare) return { order_id: row.order_id, link_id: row.link_id, code_id: row.code_id, ...(row.parent_order_id ? { parent_order_id: row.parent_order_id } : {}),
+    state: row.state, turn: row.turn_seq, charged: Boolean(row.charged), followups_left: row.followups_left,
+    waiting: ['review', 'held'].includes(row.state) ? (row.state === 'review' ? 'input' : 'result') : null,
+    ...(row.error_code ? { error_code: row.error_code } : {}), created_at: row.created_at, updated_at: row.updated_at,
+    turns: turns_of(db, row.order_id).map(turn => ({ seq: turn.seq, state: turn.state, created_at: turn.created_at, ...(turn.finished_at ? { finished_at: turn.finished_at } : {}) })) };
   return { order_id: row.order_id, link_id: row.link_id, code_id: row.code_id, ...(row.parent_order_id ? { parent_order_id: row.parent_order_id } : {}),
     state: row.state, turn: row.turn_seq, charged: Boolean(row.charged), followups_left: row.followups_left, room_id: row.room_id || null,
     waiting: ['review', 'held'].includes(row.state) ? (row.state === 'review' ? 'input' : 'result') : null,
@@ -333,7 +345,7 @@ export function order_list(home, ctx, body) {
     if (body.code_id !== undefined && !CODE_ID.test(body.code_id)) throw order_error('invalid_request', 400, '码编号无效');
     const rows = body.code_id ? db.prepare('SELECT * FROM orders WHERE link_id=? AND code_id=? ORDER BY created_at DESC').all(link.link_id, body.code_id)
       : db.prepare('SELECT * FROM orders WHERE link_id=? ORDER BY created_at DESC').all(link.link_id);
-    return { orders: rows.map(row => owner_order(db, row)) };
+    return { orders: rows.map(row => owner_order(db, row, Boolean(ctx.by_host))) };
   });
 }
 
@@ -357,10 +369,15 @@ export function order_settle(home, ctx, body) {
   return order_view(home, ctx, body);
 }
 
+const OWNER_ONLY = ['order-view', 'order-decide'];
+
 /** The owner's actions by name, for the web page (`/api/local/<name>`) and the CLI. */
 export async function owner_action(home, command, body, ctx) {
   const room_bound = !['order-link-list'].includes(command);
   if (room_bound && !ctx.room_id) throw order_error('invalid_request', 400, '须指定房间');
+  // The person's text and the brakes on it stay with the owner: a host reads outside text and may be steered by it.
+  if (ctx.by_host && OWNER_ONLY.includes(command))
+    throw order_error('owner_only', 403, '订单原文与接、不接、放行、退回只能由房主在网页或本机终端操作');
   if (command === 'order-link-check') { const { _snapshot, _base, ...checked } = await link_check(home, ctx); return checked; }
   if (command === 'order-link-create') return link_create(home, ctx, body);
   if (command === 'order-link-list') return link_list(home, ctx);
@@ -411,16 +428,17 @@ function records(db, link, code, now) {
 }
 
 /**
- * The code a request carries, checked against this link: refused after too many wrong codes on the link, a wrong or
- * revoked code reads the same, an expired one still opens its records.
+ * The code a request carries, checked against this link: a wrong or revoked code reads the same, and after too many of
+ * them on the link further wrong ones are refused outright; a right code always passes, so nobody can lock others out.
+ * An expired code still opens its records.
  */
 function code_of(db, link, value, now) {
-  db.prepare('DELETE FROM order_code_misses WHERE at<?').run(now - MISS_WINDOW_MS);
-  const { misses } = db.prepare('SELECT COUNT(*) AS misses FROM order_code_misses WHERE link_id=?').get(link.link_id);
-  if (misses >= MISS_LIMIT) return { refusal: reply(429, { error: 'too_many_attempts' }) };
   const code = normal_code(value);
   const row = code && db.prepare('SELECT * FROM order_codes WHERE code_hash=? AND link_id=?').get(sha256(code), link.link_id);
   if (!row || row.revoked_at) {
+    db.prepare('DELETE FROM order_code_misses WHERE at<?').run(now - MISS_WINDOW_MS);
+    const { misses } = db.prepare('SELECT COUNT(*) AS misses FROM order_code_misses WHERE link_id=?').get(link.link_id);
+    if (misses >= MISS_LIMIT) return { refusal: reply(429, { error: 'too_many_attempts' }) };
     db.prepare('INSERT INTO order_code_misses (link_id, at) VALUES (?,?)').run(link.link_id, now);
     return { refusal: reply(403, { error: 'code_invalid' }) };
   }
@@ -477,6 +495,14 @@ export async function link_call(home, token, payload, { now = Date.now(), judge 
   try { return await answer; } finally { in_flight.delete(link.link_id); }
 }
 
+/** Turns of this code declined or failed since the start of today, by this computer's clock. */
+function refused_today(db, code, now) {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  return db.prepare(`SELECT COUNT(*) AS n FROM order_turns t JOIN orders o ON o.order_id=t.order_id
+    WHERE o.code_id=? AND t.state IN ('declined','failed') AND COALESCE(t.finished_at, t.created_at)>=?`).get(code.code_id, day.getTime()).n;
+}
+
 /** What a turn's request already received under this request number, or a conflict when it carried something else. */
 function seen_request(db, link, code, request_id, input_hash) {
   const turn = db.prepare('SELECT * FROM order_turns WHERE request_id=?').get(request_id);
@@ -508,6 +534,7 @@ async function intake(home, link, code, action, payload, request_id, { now, judg
     const current = db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(code.code_id);
     if (current.revoked_at) return reply(403, { error: 'code_invalid' });
     if (current.expires_at <= now) return reply(403, { error: 'code_expired', ...records(db, link, current, now) });
+    if (refused_today(db, current, now) >= REFUSED_DAILY_LIMIT) return reply(429, { error: 'daily_limit' });
     if (action !== 'submit') {
       parent = db.prepare('SELECT * FROM orders WHERE order_id=? AND code_id=?').get(payload.order_id, code.code_id);
       if (!parent) return reply(404, { error: 'order_not_found' });

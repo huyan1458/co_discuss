@@ -65,7 +65,7 @@ from .external_members import external_api, guard_route as guard_external_route,
 from .external_members import checked_proposal, proposal_directory
 from .external_members import (GUEST_SERVICE_ACTIONS, add_guest_question_origin, guest_dispatch_held,
                                guest_display_names, guest_error, guest_guard,
-                               guest_origin, guest_owner_api, guest_path, guest_projection, room_protected)
+                               guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
 from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
@@ -9773,6 +9773,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         ).fetchone():
             raise PermissionError(Text("跨房只读须携带来源房间凭据"))
         target_room = self.group_window_room(parts)
+        # An order room holds outside text (the request, followups, held results): no other room's member reads it across
+        # rooms, the source room's host included (B2 §0, review #30948 item 1). Its owner reads it without a member credential.
+        if target_room and room_restricted(connection, target_room):
+            raise PermissionError(Text("订单房间不能跨房只读"))
         target_window = connection.execute("SELECT 1 FROM room_directory WHERE room_id=? AND system_kind IN ('steward_group','steward_private')",
                                            (target_room,)).fetchone()
         if not target_window:

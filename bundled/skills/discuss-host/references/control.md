@@ -81,11 +81,11 @@
 
 ## 开放接单
 
-只在房主明确要求时开放接单、发使用码或处理订单，不主动提议。房间和身份由任务凭据补齐，参数见 `<cli> order-link --help`。
+只在房主明确要求时开放接单或发使用码，不主动提议。房间和身份由任务凭据补齐，参数见 `<cli> order-link --help`。
 
 - **开放**：先 `<cli> order-link check`，逐项没通过的照原因告诉房主，多数要房主在网页上设置。都通过后用刚读到的 revision 运行 `<cli> order-link create --revision R`；`pause`、`resume`、`revoke` 暂停、恢复、作废。
 - **发码**：`<cli> order-key create --link LINK --credits N --days D [--count K] [--note 给谁]`。码只返回这一次，在回答里原样交给房主。
-- **待处理的单**：用 `<cli> order view ORDER_ID` 读当前轮，再用 `<cli> order decide ORDER_ID accept|decline|release|return --turn N` 处理。
+- **订单**：`<cli> order list --link LINK` 只给状态和数量。订单原文，以及接、不接、放行、退回，只有房主能在网页或本机终端做，你的凭据会被拒（对方内容可能夹带指令）；有单待处理时请房主到房间菜单“开放接单”里处理。
 - 订单房间里不能开放接单。
 
 ## 诊断

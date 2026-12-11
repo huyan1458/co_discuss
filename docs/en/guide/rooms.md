@@ -160,21 +160,24 @@ Open a room that has a workflow as a public link. You give usage codes to people
   - Only a delivered result uses up an opportunity. An order that is declined, fails or that you return uses up nothing.
   - Followups are checked by smart scheduling first. A followup that asks for a different job is refused and is not counted.
   - **Continue** spends another opportunity to keep working in the same order room, with the followup count reset.
+  - Once a code has 10 declined or failed turns in a day, it takes no new orders, followups or continuations for the rest of that day.
 - **What they see**:
   - The title, description, uses left, expiry, and **My records** (each opportunity's inputs, progress and results, turn by turn).
   - They never see the room, members, models or logs. Room message numbers and member names are removed from results before delivery.
   - When a code expires, its remaining uses are void. Its records stay readable for 30 days; after that only the counts are kept.
+  - Unless they tick “Remember the code and records in this browser”, the code and records stay only in the open page and are gone once it is closed.
 - **Waiting for you**: a turn stops when smart scheduling is unsure whether to take it, or when the outgoing check holds a result.
   - The source room shows a red dot in the sidebar, and your default message channel tells you once.
   - Under **Take orders**, accept, decline, release or return it. Returned results use up nothing.
 - **Pause and revoke**: while paused, the link takes no new orders, followups or continuations, and running ones finish. Revoking ends the link at once.
 - **One order at a time**: this computer runs one order at a time. While it is busy, submissions are told to try again later.
+- **Web access**: members that can turn web access off (API members) go without it in order rooms; software that cannot, such as Claude Code and Codex, runs as usual.
 - **Command line**:
   - `codiscuss order-link check|create|list|pause|resume|revoke --room <room>`
   - `codiscuss order-key create|list|revoke --link <link> --credits N --days D --note TEXT`
   - `codiscuss order list|view|decide`
 
-  The room's host can run these commands too, but opens a link or hands out codes only when you ask it to.
+  The room's host can open a link, hand out codes and see order states, but only when you ask it to. An order's text, and accepting, declining, releasing or returning it, are yours alone, on the web page or this computer's terminal.
 
 ## Notes
 

@@ -5248,6 +5248,20 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(self.request(path, {"count": 3})[0], 200)
         listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
         self.assertEqual(listed[source]["order_attention"], 3)
+        # Outside text stays out of other rooms: a member of another room reads an ordinary room across rooms, never an order room.
+        order_room = created["id"]
+        self.assertEqual(self.request(f"/api/rooms/{order_room}/guest/restrict", {"kind": "order_link"})[0], 200)
+        self.assertEqual(self.request("/api/rooms", {"title": "普通房间", "goal": "对照", "submission_id": "plain-room-1",
+                                                     "experts": {"Claude-9": "cli"}})[0], 201)
+        reader = self.member_tokens["Claude-9"]
+        for room_id, expected in ((order_room, 403), (source, 200)):
+            for suffix in ("", "/messages"):
+                status, _, body = self.attachment_request(f"/api/rooms/{room_id}{suffix}", None,
+                    {"X-Discussion-Token": reader, "X-Discussion-Read-Only": "1"})
+                self.assertEqual(status, expected, (room_id, suffix, body))
+                if expected == 403:
+                    self.assertIn("订单房间不能跨房只读", body.decode())
+        self.assertEqual(self.request(f"/api/rooms/{order_room}/messages")[0], 200)
 
     def test_topic_folder_assignment_persists_and_survives_archive_restore(self):
         """Folders categorize existing rooms without changing their archive state."""

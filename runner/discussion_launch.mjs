@@ -4610,7 +4610,7 @@ async function order_owner(home, input, { access_file, terminal }) {
   if (access_file) {
     const { config, room, guest } = await host_room(home, access_file, false, 'order-link');
     if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能开放接单')), { code: 'order_room', http_status: 403, details: {} });
-    return { config, view: room, room_id: config.room, site: config.site, token: config.token };
+    return { config, view: room, room_id: config.room, site: config.site, token: config.token, by_host: true };
   }
   if (!input.room_id) return {};
   if (terminal && !input.token) {

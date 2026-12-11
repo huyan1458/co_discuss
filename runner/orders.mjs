@@ -508,7 +508,8 @@ async function start_order_now(home, db, order, options) {
     order = db.prepare('SELECT * FROM orders WHERE order_id=?').get(order.order_id);
   } else if ((await room_call(order, '')).archived) await room_call(order, '/restore', { actor: '用户' });
   // Before any work arrives: the site keeps the room, and every run in it, in the conservative level for good.
-  // A link's order room also goes without web tools (B2 review F5): its input comes from someone the owner does not sign in.
+  // A link's order room also goes without web tools where the software can turn them off (B2 §0: Claude Code, Codex and the
+  // like cannot and run as usual): its input comes from someone the owner does not sign in.
   await room_call(order, '/guest/restrict', { kind: order.requester?.startsWith('link:') ? 'order_link' : 'order' });
   const posted = await room_call(order, '/messages', { author: '用户', submitted_by: '用户', kind: 'chat',
     text: turn_message(db, order, definition), submission_id: order.turn_seq ? `order-${order.order_id}-turn${turn_suffix(order)}` : `order-${order.order_id}-task` });

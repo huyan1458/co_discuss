@@ -13,7 +13,7 @@ import { MachineRelay } from '../backend/updates.mjs';
 import { save_entry_settings } from '../gateway/gateway.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { save_launch_settings } from '../runner/discussion_launch.mjs';
-import { answer_order_link, key_create, key_list, link_call, link_check, link_create, link_list, link_set, order_settle } from '../runner/order_links.mjs';
+import { answer_order_link, key_create, key_list, link_call, link_check, link_create, link_list, link_set, order_settle, owner_action } from '../runner/order_links.mjs';
 import { link_store, strip_room_refs, with_ledger } from '../runner/orders.mjs';
 import { save_machine_links } from '../runner/remote_launch.mjs';
 import { SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
@@ -138,6 +138,16 @@ test('only a delivery charges a code: declined, returned and failed runs do not,
   assert.deepEqual(records.orders.at(-1).turns.map(turn => [turn.state, turn.result?.document]), [['done', '定稿']]);
   // The person sees plain states only: no room, member or model.
   assert.equal(/room|Claude|session/.test(JSON.stringify(records)), false);
+
+  // The host sees states and counts only; the person's text and the brakes stay with the owner (B2 §0, red line 3).
+  const host = { room_id: 'roomsource01', by_host: true };
+  for (const [command, body] of [['order-view', { order_id: w.order_id }], ['order-decide', { order_id: x.order_id, turn: 0, decision: 'accept' }]])
+    await assert.rejects(owner_action(f.home, command, body, host), error => error.order_code === 'owner_only' && error.status === 403);
+  const listed = (await owner_action(f.home, 'order-list', { link_id: link.link_id }, host)).orders;
+  assert.equal(/要不要换数据库|定稿|第一版/.test(JSON.stringify(listed)), false);
+  assert.deepEqual(listed.find(item => item.order_id === w.order_id).turns.map(turn => turn.state), ['done']);
+  assert.equal(listed.some(item => 'room_id' in item), false);
+  assert.equal((await owner_action(f.home, 'order-view', { order_id: w.order_id }, room)).order.turns[0].result.document, '定稿');
 });
 
 test('followups: another job is turned away without spending one, used up they are refused, continuing resets them', async t => {
@@ -168,26 +178,41 @@ test('followups: another job is turned away without spending one, used up they a
   assert.equal(new Set(rows.map(row => row.room_id)).size, 1);
 });
 
-test('an expired code still opens its records; guessing codes is slowed down per link; a paused link takes nothing new', async t => {
+test('an expired code still opens its records; wrong codes are slowed down, a right one is not; a paused link takes nothing new', async t => {
   const f = fixture(t);
   const { link, token } = await open_link(f);
   const room = { room_id: 'roomsource01' };
-  const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 3, days: 1 });
-  const ask = (payload, value = code.code) => link_call(f.home, token, { code: value, ...payload }, { judge: judged('decline') });
+  const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 3, days: 3 });
+  const ask = (payload, value = code.code, now = Date.now()) => link_call(f.home, token, { code: value, ...payload }, { judge: judged('decline'), now });
   await ask({ action: 'submit', request_id: 'page-early', input: { request: '在吗' } });
+
+  // Declined and failed turns charge nothing, so a code takes ten a day and then nothing new until tomorrow (review #30948 item 3).
+  for (let index = 1; index < 9; index += 1) await ask({ action: 'submit', request_id: `page-again${index}`, input: { request: '在吗' } });
+  with_ledger(f.home, db => db.prepare(`INSERT INTO orders (order_id, request_id, definition_hash, input_hash, definition, input, revision, snapshot, site,
+    owner_token, state, outcome, created_at, updated_at, finished_at, link_id, code_id, followups_left, charged, turn_seq)
+    SELECT 'ord_00000000000000ff', 'failed-run', definition_hash, input_hash, definition, input, revision, snapshot, site, owner_token, 'failed', 'failed',
+    created_at, updated_at, finished_at, link_id, code_id, 0, 0, 0 FROM orders LIMIT 1`).run());
+  with_ledger(f.home, db => db.prepare(`INSERT INTO order_turns (turn_id, order_id, seq, request_id, input, input_hash, state, created_at, finished_at)
+    VALUES ('trn_00000000000000ff', 'ord_00000000000000ff', 0, 'failed-run', '{}', 'x', 'failed', ?, ?)`).run(Date.now(), Date.now()));
+  assert.deepEqual(await ask({ action: 'submit', request_id: 'page-limit', input: { request: '在吗' } }), { status: 429, body: { error: 'daily_limit' } });
+  assert.equal((await ask({ action: 'redeem' })).status, 200);
+  const tomorrow = new Date(); tomorrow.setHours(24, 0, 0, 0);
+  assert.equal((await ask({ action: 'submit', request_id: 'page-tomorrow', input: { request: '在吗' } }, code.code, tomorrow.getTime() + 1)).status, 200);
 
   await link_set(f.home, room, { link_id: link.link_id }, 'pause');
   assert.equal((await link_call(f.home, token, { action: 'info' })).body.paused, true);
   assert.deepEqual((await ask({ action: 'submit', request_id: 'page-paused', input: { request: '在吗' } })).body, { error: 'paused' });
   await link_set(f.home, room, { link_id: link.link_id }, 'resume');
 
+  // Wrong and revoked codes read the same; after ten in ten minutes wrong ones are refused outright, while the right code
+  // still passes: guessing gains nothing and nobody can lock the holders out (review #30948 item 2).
+  for (let index = 0; index < 10; index += 1) assert.deepEqual((await ask({ action: 'redeem' }, `WRONG${index}`)).body, { error: 'code_invalid' });
+  assert.deepEqual(await ask({ action: 'redeem' }, 'WRONG-AGAIN'), { status: 429, body: { error: 'too_many_attempts' } });
+  assert.equal((await ask({ action: 'redeem' })).status, 200);
+
   with_ledger(f.home, db => db.prepare('UPDATE order_codes SET expires_at=?').run(Date.now() - 1));
   const expired = await ask({ action: 'redeem' });
-  assert.deepEqual([expired.status, expired.body.error, expired.body.remaining, expired.body.orders.length], [403, 'code_expired', 0, 1]);
-
-  // Wrong and revoked codes read the same; ten wrong in ten minutes stop the link checking codes, the right one too.
-  for (let index = 0; index < 10; index += 1) assert.deepEqual((await ask({ action: 'redeem' }, `WRONG${index}`)).body, { error: 'code_invalid' });
-  assert.deepEqual(await ask({ action: 'redeem' }), { status: 429, body: { error: 'too_many_attempts' } });
+  assert.deepEqual([expired.status, expired.body.error, expired.body.remaining, expired.body.orders.length], [403, 'code_expired', 0, 11]);
   assert.deepEqual(await link_call(f.home, 'x'.repeat(43), { action: 'info' }), { status: 404, body: { error: 'link_invalid' } });
   await link_set(f.home, room, { link_id: link.link_id }, 'revoke');
   assert.deepEqual(await link_call(f.home, token, { action: 'info' }), { status: 404, body: { error: 'link_invalid' } });
