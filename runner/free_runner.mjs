@@ -299,10 +299,13 @@ export function protected_profile(profile, protection) {
 }
 
 /** Why a member that cannot use ordinary read-only access pauses in the conservative level. */
-export function protection_pause(profile, protection) {
+export function protection_pause(profile, protection, guest) {
   if (protection !== 'conservative' || !profile) return '';
   const { supported, reason } = managed_read_support(profile);
-  return supported ? '' : room_text('外部用户在场，保守档下无法按只读档运行，暂停接单：{reason}', { reason });
+  if (supported) return '';
+  return guest?.restricted === true
+    ? room_text('订单房间按保守档运行，当前软件无法按只读档运行，不能接单：{reason}', { reason })
+    : room_text('外部用户在场，保守档下无法按只读档运行，暂停接单：{reason}', { reason });
 }
 
 /** Never run a protected task with a read label when the adapter would start without its sandbox. */
@@ -1508,7 +1511,7 @@ export class FreeRoomRunner {
         && !pending_stops.has(member.name)
         && !member.pending.some(request => this.routing.has(request.id)) && !(member.held_until * 1000 > Date.now())
         // Paused while an external user is in a conservative room and its software cannot be confined.
-        && !protection_pause(this.config.participants[member.name], guest_protection(this.guest_state))
+        && !protection_pause(this.config.participants[member.name], guest_protection(this.guest_state), this.guest_state)
         // An external user is waiting to come in: nothing new starts until the site lets them in (API.md §2 item 1).
         && !this.guest_state?.hold_dispatch
         // Software kept for background reports still writes the session: stop it, and start once it closed.
@@ -1618,7 +1621,7 @@ export class FreeRoomRunner {
       // Members no longer draw with an image model of their own (drawing is the room's switch); an old report is cleared.
       const report = { rewind, ...(member.image_model ? { image_model: '' } : {}) };
       // Why it takes no work while an external user is in the room, shown in the right column; a site without it takes no report.
-      const pause = protection_pause(profile, guest_protection(this.guest_state));
+      const pause = protection_pause(profile, guest_protection(this.guest_state), this.guest_state);
       if (member.protection_pause !== undefined && member.protection_pause !== pause) report.protection_pause = pause;
       // The account its software draws on, so the room shows its quota before its first run (an older site lists no usage).
       const account = room?.free ? quota_account(profile) : '';
@@ -2253,7 +2256,7 @@ export class FreeRoomRunner {
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
     const protection = execution.restricted_origin ? 'conservative' : guest_level;
-    const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level);
+    const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level, latest_guest);
     if (paused) {
       // Reserved just before the external user came in: hand it back untouched, the start loop waits while it is paused.
       await this.timed_delivery_step(execution.id, 'release', () => api(this.config, `/executions/${execution.id}`, { action: 'release', reason: paused }));

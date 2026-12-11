@@ -12,6 +12,7 @@ import { ADAPTER_IDS, adapter_capabilities, lockdown_support } from '../runner/a
 import { createServer } from 'node:http';
 
 import { chat_task_files, free_task_files, FreeRoomRunner, protection_pause } from '../runner/free_runner.mjs';
+import { member_protection } from '../frontend/external-guests.js';
 import { guest_protection, guest_state_of, guest_withheld } from '../runner/host_permissions.mjs';
 import { site_command } from '../runner/site_deploy.mjs';
 
@@ -67,6 +68,22 @@ test('the conservative level uses ordinary managed read when available; the trus
   assert.match(protection_pause({ adapter: 'claude', project_access: 'own' }, 'conservative'), /暂停接单/);
   assert.equal(protection_pause({ adapter: 'codex_cli', project_access: 'full' }, 'trust'), '');
   assert.equal(protection_pause({ adapter: 'codex_cli', project_access: 'full' }, ''), '');
+});
+
+test('the right column shows an order room member that cannot run read-only as paused, with no external user present', () => {
+  const app = { name: 'Codex', access: 'runner', adapter: 'codex' };
+  const cli = { name: 'Claude', access: 'runner', adapter: 'claude' };
+  const order = { phase: 'none', restricted: true };
+  const held = member_protection(order, app, { participants: { Codex: { adapter: 'codex', project_access: 'write' } } });
+  assert.equal(held.paused, true);
+  assert.equal(held.order, true);
+  assert.ok(held.reason);
+  assert.deepEqual(member_protection(order, cli, { participants: { Claude: { adapter: 'claude', project_access: 'full' } } }), { paused: false, reason: '', order: true });
+  // Without the restriction and without an external user nothing is held; a visit still holds as before.
+  assert.equal(member_protection({ phase: 'none', restricted: false }, app, null), null);
+  assert.equal(member_protection({ phase: 'active', mode: 'conservative' }, app, null).order, false);
+  assert.equal(member_protection({ phase: 'active', mode: 'trust' }, app, null), null);
+  assert.equal(member_protection(order, { ...app, access: 'manual' }, null), null);
 });
 
 test('a conservative run is confined to reading the project in both the task file and the launch, and the setting stays', t => {

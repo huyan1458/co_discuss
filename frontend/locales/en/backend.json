@@ -1244,6 +1244,7 @@
   "已删除": "Deleted",
   "已在回收站，请先还原": "This file is in the recycle bin. Restore it first.",
   "外部用户在场，保守档下无法按只读档运行，暂停接单：{reason}": "An external user is present; this member cannot run in read-only mode under conservative protection and is paused: {reason}",
+  "订单房间按保守档运行，当前软件无法按只读档运行，不能接单：{reason}": "Order rooms run at the conservative level, and this member's software cannot run read-only, so it takes no work here: {reason}",
   "正文提到了 {mentions} 但未指定 --to（或 --detach），这样不会唤醒对方；要派活请补上 --to，仅作文本提及请去掉 @ 符号": "The message mentions {mentions} without --to (or --detach), which will not wake them. Add --to to dispatch, or drop the @ sign for a plain text reference.",
   "意图编号无效。": "Invalid intent ID.",
   "找不到提出这条意图的执行。": "Cannot find the execution that raised this intent.",

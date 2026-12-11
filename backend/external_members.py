@@ -868,6 +868,9 @@ def owner_api(connection, room_id, route, params, method, token, read_payload):
 # Browser guest visits share the external entry point, with a separate credential and route allowlist.
 GUEST_GET = frozenset((("session",), ("messages",), ("executions",), ("room",), ("private",),
                        ("files",), ("files", "content")))
+# Site-wide reads a member of a protected room still needs and that show no room: the CLI reads the attachment limit
+# before every upload.
+PROTECTED_MEMBER_GET = frozenset((("api", "attachment-limit"),))
 GUEST_INVITE_MS = 15 * 60 * 1000
 GUEST_MAX_SECONDS = 24 * 60 * 60
 GUEST_DEFAULT_SECONDS = 15 * 60
@@ -918,8 +921,10 @@ def guest_guard(connection, headers, parts, method):
     if not hashed:
         return
     sources = connection.execute("""SELECT v.room_id FROM room_guest_visits v JOIN room_members m ON m.room_id=v.room_id
-        WHERE m.token_hash=? AND v.ended_at IS NULL AND v.expires_at>?""", (hashed, guest_now())).fetchall()
-    if not sources:
+        WHERE m.token_hash=? AND v.ended_at IS NULL AND v.expires_at>?
+        UNION SELECT r.room_id FROM room_restrictions r JOIN room_members m ON m.room_id=r.room_id
+        WHERE m.token_hash=?""", (hashed, guest_now(), hashed)).fetchall()
+    if not sources or (method == "GET" and tuple(parts) in PROTECTED_MEMBER_GET):
         return
     target = parts[2] if parts[:2] == ["api", "rooms"] and len(parts) >= 3 else None
     if parts[:3] == EXTERNAL_PREFIX and len(parts) > 4:
@@ -956,6 +961,16 @@ def guest_phase(row, now):
 def guest_mode_active(connection, room_id):
     """Return whether a guest currently has access to the room."""
     return guest_phase(guest_current(connection, room_id), guest_now()) == "active"
+
+
+def room_restricted(connection, room_id):
+    """Return whether the room runs outside work (an order) and so stays in the conservative level for good."""
+    return connection.execute("SELECT 1 FROM room_restrictions WHERE room_id=?", (room_id,)).fetchone() is not None
+
+
+def room_protected(connection, room_id):
+    """Return whether outside input reaches the room now: a guest is in it, or it runs an order."""
+    return guest_mode_active(connection, room_id) or room_restricted(connection, room_id)
 
 
 def guest_dispatch_held(connection, room_id):
@@ -1219,7 +1234,7 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
         now = guest_now()
         row = guest_current(connection, room_id)
         if row is None or row["ended_at"] is not None or guest_phase(row, now) != "ended":
-            return guest_view(row, now)
+            return restriction_view(connection, room_id, guest_view(row, now))
     elif method != "POST" or len(route) != 1:
         raise guest_error()
     elif route == ["disconnect"]:
@@ -1230,7 +1245,7 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
         if not service:
             raise guest_error()
         require_owner(connection, room_id, token)
-    elif route[0] in ("invite", "protection", "extend", "admit", "revoke"):
+    elif route[0] in ("invite", "protection", "extend", "admit", "revoke", "restrict"):
         require_owner(connection, room_id, token)
     else:
         raise guest_error()
@@ -1238,8 +1253,10 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
     now = guest_now()
     row = guest_refresh(connection, room_id, now)
     if not route:
-        return guest_view(row, now)
+        return restriction_view(connection, room_id, guest_view(row, now))
     action = route[0]
+    if action == "restrict":
+        return guest_restrict(connection, room_id, payload, now)
     if action == "file-read":
         return guest_file_grant(connection, room_id, row, now, payload)
     if action == "disconnect":
@@ -1247,11 +1264,26 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
     if action == "revoke":
         return guest_revoke_invite(connection, row, now, payload)
     guest_change(connection, room_id, row, now, action, payload)
-    state = guest_view(guest_current(connection, room_id), now)
+    state = restriction_view(connection, room_id, guest_view(guest_current(connection, room_id), now))
     data = {"state": state}
     if action == "invite":
         data.update(invite_id=state["invite_id"], invite_expires_at=state["invite_expires_at"])
     return data
+
+
+def restriction_view(connection, room_id, view):
+    """Add whether the room runs an order: the runner then keeps every run in the conservative level."""
+    return {**view, "restricted": room_restricted(connection, room_id)}
+
+
+def guest_restrict(connection, room_id, payload, now):
+    """Mark the room as running an order. One way: the mark stays until the room is deleted."""
+    if payload.get("kind") != "order":
+        raise guest_error(ValueError, "invalid_input")
+    if connection.execute("INSERT OR IGNORE INTO room_restrictions(room_id,kind,created_at) VALUES (?,?,?)",
+                          (room_id, "order", now)).rowcount:
+        guest_event(connection, room_id, "room.restricted", {"kind": "order"})
+    return {"state": restriction_view(connection, room_id, guest_view(guest_current(connection, room_id), now))}
 
 
 def guest_event(connection, room_id, kind, data):

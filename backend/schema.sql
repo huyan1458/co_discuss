@@ -2538,6 +2538,13 @@ CREATE TABLE IF NOT EXISTS room_sites (
 CREATE INDEX IF NOT EXISTS room_sites_room ON room_sites(room_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS room_sites_status ON room_sites(status, expires_at);
 
+-- A room that runs outside work (an order): every run stays in the guest conservative level until the room is gone.
+CREATE TABLE IF NOT EXISTS room_restrictions (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS room_guest_visits (
     invite_id TEXT PRIMARY KEY,
     room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,

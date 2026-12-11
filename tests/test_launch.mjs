@@ -3978,6 +3978,13 @@ test('experience CLI checks source messages and refuses member management', asyn
     { env: { ...env, DISCUSS_ACCESS_FILE: '' }, encoding: 'utf8', windowsHide: true });
   assert.equal(owner.status, 0, owner.stderr);
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).host_experience.suggestions, []);
+  // Once the room runs an order, its messages may carry outside words: no suggestion cites them as the owner's.
+  await api(config, '/guest/restrict', { kind: 'order' }, config.token);
+  const later = await say('用户', config.token);
+  const refused = propose(later.message.id);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /订单房间里主持人不能执行 experience-propose|cannot run experience-propose in an order room/);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).host_experience.suggestions, []);
 });
 
 test('a merge leaves out candidates whose cited owner message was withdrawn after they were proposed', async t => {

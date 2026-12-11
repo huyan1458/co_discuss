@@ -173,7 +173,7 @@ function mask_match(text, index, length) {
   return `${from ? '…' : ''}${prefix}${masked}${suffix}${to < text.length ? '…' : ''}`.replace(/\s+/g, ' ');
 }
 
-function scan_text_spots(rel_path, content) {
+export function scan_text_spots(rel_path, content) {
   const spots = [];
   for (const { kind, pattern } of SENSITIVE_PATTERNS) {
     let count = 0;
@@ -773,7 +773,9 @@ async function refuse_publish_with_guest(conn, input, fetcher) {
     if (error.http_status === 404) return;
     throw new SiteCommandError(t('读取不到本房间的外部用户状态，暂不能发布网站；可先用 site stage 登记为待部署'), { code: 'guest_present', http_status: 403 });
   }
-  // An answer that is no State comes from a site without external users, as a 404 would.
+  // An answer that is no State comes from a site without external users, as a 404 would. An order room never publishes.
+  if (state?.restricted === true)
+    throw new SiteCommandError(t('订单房间里成员不能发布网站；请用 site stage 登记为待部署，由用户决定是否上线'), { code: 'guest_present', http_status: 403 });
   if (['waiting', 'active'].includes(state?.phase)) {
     throw new SiteCommandError(t('外部用户在场期间成员不能发布网站；请用 site stage 登记为待部署，由用户决定是否上线'), { code: 'guest_present', http_status: 403 });
   }

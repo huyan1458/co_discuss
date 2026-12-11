@@ -64,7 +64,7 @@ from .external_members import external_api, guard_route as guard_external_route,
 from .external_members import checked_proposal, proposal_directory
 from .external_members import (GUEST_SERVICE_ACTIONS, add_guest_question_origin, guest_dispatch_held,
                                guest_display_names, guest_error, guest_guard,
-                               guest_mode_active, guest_origin, guest_owner_api, guest_path, guest_projection)
+                               guest_origin, guest_owner_api, guest_path, guest_projection, room_protected)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
 from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
@@ -6009,7 +6009,7 @@ def post_host_relay(connection, host, target, payload, execution_id, *, bot_wind
     chain, origin = relay_provenance(connection, room_id, host["id"], execution_id, roots)
     if bot_window:
         if (source["system_kind"] != bot_mcp.KIND or not moss_bot_room_visible(connection, target)
-                or target in chain or guest_mode_active(connection, room_id)):
+                or target in chain or room_protected(connection, room_id)):
             raise PermissionError(Text("外部 Bot 只能向可见的协作房间主持人传话"))
         incoming.update(chain=[*chain, target], origin="report", limit=moss_relay_setting(connection.service_home))
         room = require_room(connection, target, enforce_limits=False)
@@ -10020,7 +10020,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             host = require_member(connection, room_id, self.headers.get(ACTING_MEMBER_HEADER))
             if host["role"] != "host":
                 raise PermissionError(Text("只有房主或当前主持人可以读取"))
-            if guest_mode_active(connection, room_id):
+            if room_protected(connection, room_id):
                 raise guest_error()
             body = self.read_payload()
             target = body.get("target_room_id")

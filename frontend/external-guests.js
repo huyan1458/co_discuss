@@ -214,11 +214,15 @@ export function guest_error(error) {
   return ERRORS[error?.code] || message || t("操作失败");
 }
 
-/** Whether a member is held back while the conservative mode holds, and why (API.md §2, PLAN §三). */
+/**
+ * Whether a member is held back while the conservative mode holds, and why (API.md §2, PLAN §三). An order room
+ * (`restricted`) holds it for the room's whole life, with no external user present; `order` says which case it is.
+ */
 export function member_protection(state, member, saved) {
-  if (state?.phase !== "active" || member?.access !== "runner") return null;
-  if (state.mode !== "conservative") return null;
+  if (member?.access !== "runner") return null;
+  const order = state?.restricted === true;
+  if (!order && (state?.phase !== "active" || state.mode !== "conservative")) return null;
   const profile = saved?.participants?.[member.name] || {};
   const reason = paused_reason(member.adapter || profile.adapter, profile);
-  return reason ? { paused: true, reason } : { paused: false, reason: "" };
+  return reason ? { paused: true, reason, order } : { paused: false, reason: "", order };
 }

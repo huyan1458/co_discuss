@@ -63,7 +63,9 @@ const unregistered = awaiting_member;
 function status_badge(member) {
   if (unregistered(member)) return { label: member.access === "external" ? t("待签到") : t("待注册"), color: "warning", present: false };
   if (member.status === "active" && protection_of(member)?.paused) {
-    return { label: t("暂停接单"), color: "warning", title: t("外部用户在场，保守保护下暂停接单：{reason}", { reason: protection_of(member).reason }), present: false };
+    const { order, reason } = protection_of(member);
+    return { label: t("暂停接单"), color: "warning", present: false,
+      title: order ? t("订单房间按保守档运行，暂停接单：{reason}", { reason }) : t("外部用户在场，保守保护下暂停接单：{reason}", { reason }) };
   }
   if (member.status === "active") return { label: STATUS_LABELS.active, color: "success", present: true };
   return { label: STATUS_LABELS[member.status] || member.status, color: "neutral", present: false };

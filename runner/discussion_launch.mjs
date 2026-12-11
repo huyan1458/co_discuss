@@ -2260,6 +2260,8 @@ async function submit_room_summary(home, { config, host, execution_id, room }, i
 /** Verify the host, current room and cited source before recording a suggestion. */
 export async function propose_experience(home, access_file, number, input) {
   const context = await host_room(home, access_file);
+  // A protected room's messages may carry outside words, which must not become lasting advice cited as the owner's.
+  if (context.protection) throw new Error(guest_refusal('experience-propose', context.guest));
   if (Object.hasOwn(input, 'summary_message_id') || Object.hasOwn(input, 'suggestions'))
     return submit_room_summary(home, context, input);
   const { config, host, execution_id } = context;
@@ -4677,8 +4679,10 @@ async function guest_state(config) {
   return guest_state_of(result);
 }
 
-/** What the host is told for a control withheld while an external user is in the room. */
-const guest_refusal = action => t('外部用户在场期间，主持人暂不能执行 {action}（房主的勾选保持不变，外部用户离开后恢复）；确有需要请让用户在电脑上操作', { action });
+/** What the host is told for a control withheld while an external user is in the room, or for good in an order room. */
+const guest_refusal = (action, guest) => guest?.restricted === true
+  ? t('订单房间里主持人不能执行 {action}；确有需要请让用户在电脑上操作', { action })
+  : t('外部用户在场期间，主持人暂不能执行 {action}（房主的勾选保持不变，外部用户离开后恢复）；确有需要请让用户在电脑上操作', { action });
 
 const IMAGE_ACTIONS = { generate: 'generate_image', edit: 'edit_image' };
 
@@ -6463,7 +6467,7 @@ export async function host_control(home, action, options, launch_options = {}) {
 
 async function run_host_control(home, action, options, launch_options, context) {
   const { config, roster, labels, host, execution_id, folder_id, max_rounds, protection, guest, restricted_report } = context;
-  if (protection && guest_withheld(action, options)) throw new Error(guest_refusal(action));
+  if (protection && guest_withheld(action, options)) throw new Error(guest_refusal(action, guest));
   const needed = (config.steward || config.steward_private || config.moss_window) && action === 'room-post' ? 'create_rooms' : HOST_ACTION_ITEMS[action];
   if (needed && !host_allowed(config, needed)) throw new Error(host_refusal(needed));
   if (options.body_file && ['create-room', 'room-post', 'channel-send'].includes(action)) {
@@ -6540,8 +6544,8 @@ async function record_host_action(ctx, action, options, result) {
  */
 export async function adopt_workflow(home, { access_file, draft_file, workflow_id, scope, project_id }) {
   if (!draft_file === !workflow_id) throw new Error('须提供 --draft 草稿文件或 --id 工作流库中的工作流 ID 之一；凭据用 --access-file 或 DISCUSS_ACCESS_FILE');
-  const { config, roster, host, protection } = await host_room(home, access_file);
-  if (protection) throw new Error(guest_refusal('workflow-adopt'));
+  const { config, roster, host, protection, guest } = await host_room(home, access_file);
+  if (protection) throw new Error(guest_refusal('workflow-adopt', guest));
   if (!host_allowed(config, 'workflows')) throw new Error(host_refusal('workflows'));
   if (scope && !['global', 'project'].includes(scope)) throw new Error('工作流作用域无效');
   const roots = library_projects(home, { room_id: config.room });
@@ -7502,8 +7506,8 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   }
   if (positionals[0] === 'workflow-promote') {
     const home = service_home();
-    const { config, protection } = await host_room(home, values['access-file'] || process.env.DISCUSS_ACCESS_FILE);
-    if (protection) throw new Error(guest_refusal('workflow-promote'));
+    const { config, protection, guest } = await host_room(home, values['access-file'] || process.env.DISCUSS_ACCESS_FILE);
+    if (protection) throw new Error(guest_refusal('workflow-promote', guest));
     if (!host_allowed(config, 'workflows')) throw new Error(host_refusal('workflows'));
     const result = workflows_command(home, { action: 'move', room_id: config.room, scope: 'project', project_id: values['project-id'], target_scope: 'global', id: values.id });
     return process.stdout.write(JSON.stringify(result) + '\n');

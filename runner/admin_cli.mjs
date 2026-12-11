@@ -102,6 +102,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
 `) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、安全清理或深度修理日志') + '\n'
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机订阅成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
+  + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
@@ -596,7 +597,9 @@ async function admin_media(call, data, [action], file) {
 const ORDER_POLL_MS = 3000;
 // The service ends an order after 30 minutes and then archives its room; the command waits a little longer.
 const ORDER_WAIT_MS = 40 * 60_000;
-const ORDER_USAGE = 'codiscuss admin orders run --definition-file FILE --input-file FILE --request-id ID --out FILE';
+const ORDER_USAGE = 'codiscuss admin orders run --definition-file FILE --input-file FILE --request-id ID --out FILE [--requester NAME] | orders decide ORDER_ID accept|decline';
+// Where an order rests: done, refused, or waiting for the owner's `orders decide` (same list as runner/orders.mjs).
+const ORDER_RESTING = ['succeeded', 'failed', 'declined', 'review', 'held'];
 
 /** Write the accepted result: an existing file with the same bytes counts as already written, a different one is kept. */
 function export_result(path, text, digest) {
@@ -617,6 +620,11 @@ function export_result(path, text, digest) {
  * Rerunning the same request ID with the same files finds the original order instead of starting another.
  */
 async function orders_command(call, [action, ...extra], values) {
+  if (action === 'decide' && extra.length === 2 && ['accept', 'decline'].includes(extra[1])) {
+    const { order } = await call('orders/decide', { order_id: extra[0], decision: extra[1] });
+    const { result: _result, ...data } = order;
+    return { ok: true, data };
+  }
   if (action !== 'run' || extra.length) throw new Error(t('用法：{usage}', { usage: ORDER_USAGE }));
   const read = (flag) => {
     try { return readFileSync(need(values[flag], `--${flag}`)); }
@@ -627,7 +635,8 @@ async function orders_command(call, [action, ...extra], values) {
   let definition;
   try { definition = parse_json_bytes(read('definition-file')); }
   catch (error) { if (error.errors) throw new Error(t('活的定义文件不是有效 JSON：{errors}', { errors: error.errors.map(item => `${item.path} ${item.rule}`).join('; ') })); throw error; }
-  const body = { definition, input_base64: read('input-file').toString('base64'), request_id: need(values['request-id'], '--request-id') };
+  const body = { definition, input_base64: read('input-file').toString('base64'), request_id: need(values['request-id'], '--request-id'),
+    ...(values.requester !== undefined ? { requester: values.requester } : {}) };
   const submit = async () => {
     const checked = await call('orders/check', body);
     return checked.order || (await call('orders/submit', { ...body, revision: checked.revision })).order;
@@ -637,13 +646,17 @@ async function orders_command(call, [action, ...extra], values) {
   try { order = await submit(); }
   catch (error) { if (error.code !== 'definition_changed') throw error; order = await submit(); }
   const deadline = Date.now() + ORDER_WAIT_MS;
-  while (!['succeeded', 'failed'].includes(order.state) && Date.now() < deadline) {
+  while (!ORDER_RESTING.includes(order.state) && Date.now() < deadline) {
     await wait(ORDER_POLL_MS);
     order = (await call('orders/status', { order_id: order.order_id })).order;
   }
   const { result, ...data } = order;
-  if (order.state !== 'succeeded') return { ok: false, data: ['succeeded', 'failed'].includes(order.state) ? data
-    : { ...data, note: t('订单仍在运行；稍后用同一命令（同一 --request-id 与文件）继续等待') } };
+  const notes = {
+    review: t('这一单要你决定接不接：codiscuss admin orders decide {id} accept|decline，之后用同一命令继续等待', { id: order.order_id }),
+    held: t('成品已扣下，等你核对：codiscuss admin orders decide {id} accept 放行，decline 作废；放行后用同一命令取回', { id: order.order_id }),
+  };
+  if (order.state !== 'succeeded') return { ok: false, data: ['failed', 'declined'].includes(order.state) ? data
+    : { ...data, note: notes[order.state] || t('订单仍在运行；稍后用同一命令（同一 --request-id 与文件）继续等待') } };
   return { ok: true, data: { ...data, out, export: export_result(out, result, order.result_sha256) } };
 }
 
@@ -664,7 +677,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     set: { type: 'string', multiple: true }, 'base-url': { type: 'string' }, file: { type: 'string' }, group: { type: 'string' },
     full: { type: 'boolean' }, config: { type: 'string' }, site: { type: 'string' }, source: { type: 'string' },
     room: { type: 'string' }, lines: { type: 'string' }, 'access-file': { type: 'string' },
-    'definition-file': { type: 'string' }, 'input-file': { type: 'string' }, 'request-id': { type: 'string' }, out: { type: 'string' },
+    'definition-file': { type: 'string' }, 'input-file': { type: 'string' }, 'request-id': { type: 'string' }, out: { type: 'string' }, requester: { type: 'string' },
   } });
   const [command, ...rest] = positionals;
   const data = data_home(values.data);

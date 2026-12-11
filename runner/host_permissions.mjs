@@ -74,11 +74,13 @@ export function host_permission_fields(permissions) {
  * The room's protection while an external user (a browser guest) is in it, from the site's guest state
  * (`GET /api/rooms/{room}/guest`, .dev/plans/临时外部用户/API.md §2): 'conservative' (every run of the room goes into the
  * protected level, members that cannot are paused), 'trust' (members keep the owner's settings) or '' when no external
- * user is in the room. Only an active visit counts; the site is the only source.
+ * user is in the room. Only an active visit counts; the site is the only source. A room running an order (`restricted`)
+ * stays in the conservative level from creation to deletion, with or without a visit.
  * @param {object} [state] The guest `State`.
  * @returns {'' | 'conservative' | 'trust'}
  */
 export function guest_protection(state) {
+  if (state?.restricted === true) return 'conservative';
   if (state?.phase !== 'active') return '';
   return state.mode === 'conservative' || state.mode === 'trust' ? state.mode : '';
 }

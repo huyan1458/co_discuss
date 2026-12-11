@@ -6342,7 +6342,7 @@ def copy_member_identity(connection, room_id, member, payload):
     source_id = payload["copy_from"]
     if type(source_id) is not int or source_id <= 0:
         raise ValueError(Text("须指定有效的来源成员编号。"))
-    if external_members.guest_mode_active(connection, room_id):
+    if external_members.room_protected(connection, room_id):
         raise PermissionError(Text("外部用户在场期间不能复制成员。"))
     source = connection.execute("""SELECT name,access FROM room_members
         WHERE room_id=? AND id=? AND status<>'removed'""", (room_id, source_id)).fetchone()

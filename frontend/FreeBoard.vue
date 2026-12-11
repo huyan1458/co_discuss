@@ -269,7 +269,7 @@ function member_status(member, state) {
   if (external_of(member) && external_of(member).expires_at && external_of(member).expires_at <= clock.value) return t('已到期：不能再领取请求或读取文件');
   if (member.status === "away") return t('已离开：不会被唤醒，可请回');
   const held = protection_of(member);
-  if (held?.paused) return t('暂停接单：外部用户在场，{reason}', { reason: held.reason });
+  if (held?.paused) return held.order ? t('暂停接单：订单房间按保守档运行，{reason}', { reason: held.reason }) : t('暂停接单：外部用户在场，{reason}', { reason: held.reason });
   if (unregistered(member)) return member.access === 'external' ? t('待签到') : t('待注册');
   const execution = member.execution;
   if (execution && LIVE.includes(execution.status)) return execution.stale ? t('等待接入程序续租') : t('正在处理');
