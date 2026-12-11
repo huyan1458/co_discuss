@@ -1,6 +1,6 @@
 {
   "name": "codiscuss",
-  "version": "0.6.48",
+  "version": "0.6.49",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
