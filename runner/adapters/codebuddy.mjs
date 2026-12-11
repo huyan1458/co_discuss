@@ -397,7 +397,12 @@ function recover_turn(record) {
   const entries = turn_log_entries(record, 'codebuddy_process');
   const result = entries.findLast(entry => entry.type === 'result');
   if (!result || result.session_id !== record.session_id) return unknown;
-  if (result.is_error) return { status: 'failed', exact: true };
+  if (result.is_error) {
+    const reason = entries.map(claude.events.note).filter(Boolean).at(-1) || result.result || result.subtype || 'error';
+    const details = failure_class(reason);
+    return { status: 'failed', exact: true,
+      ...(details.failure_class ? { reason: t('CodeBuddy 执行失败：{reason}', { reason }), ...details } : {}) };
+  }
   const text = entries.filter(entry => entry.type === 'assistant' && !entry.parent_tool_use_id).map(entry => claude.events.note(entry)).filter(Boolean).at(-1) || '';
   return { status: 'completed', exact: true, text, denied: entries.some(entry => entry.type === 'user'
     && (entry.message?.content || []).some(block => block.type === 'tool_result' && block.is_error && denial(block, new Map()))) };

@@ -616,7 +616,15 @@ function recover_turn(record) {
   if (results.length !== 1 || entries.at(-1) !== results[0] || !result || result.conversation_id !== record.session_id
     || entries.filter(entry => entry.event === 'init').length !== 1
     || entries.some(entry => (entry.event === 'init' || entry.conversation_id) && entry.conversation_id !== record.session_id)) return unknown;
-  if (result.status === 'ERROR') return { status: 'failed', exact: true };
+  if (result.status === 'ERROR') {
+    const error = typeof result.error === 'string' ? result.error : result.error?.message;
+    const observed_at = Date.parse(results[0].observed_at);
+    const details = agy_failure_class(error, Number.isFinite(observed_at) ? new Date(observed_at) : new Date());
+    return { status: 'failed', exact: true, ...(details.failure_class ? {
+      reason: `Antigravity CLI ERROR：${error}`, failure_class: details.failure_class,
+      ...(Number.isFinite(observed_at) && details.reset_at ? { resets: details.resets, reset_at: details.reset_at } : {}),
+    } : {}) };
+  }
   if (result.status !== 'SUCCESS') return unknown;
   const responses = new Map();
   let text = '';

@@ -1537,7 +1537,12 @@ function recover_turn(record) {
   const result = results[0];
   if (results.length !== 1 || entries.at(-1) !== result || result.session_id !== record.session_id
     || entries.some(entry => entry.session_id && entry.session_id !== record.session_id)) return unknown;
-  if (result.is_error === true) return { status: 'failed', exact: true };
+  if (result.is_error === true) {
+    const error = entries.map(claude_api_error).filter(Boolean).at(-1);
+    const details = error ? claude_failure_class(error) : {};
+    return { status: 'failed', exact: true,
+      ...(details.failure_class ? { reason: claude_error_reason(error), ...details } : {}) };
+  }
   if (result.is_error !== false || result.subtype !== 'success') return unknown;
   return { status: 'completed', exact: true, text: entries.map(events.note).filter(Boolean).at(-1) || '',
     denied: claude_denials(JSON.stringify(result)).length > 0 };

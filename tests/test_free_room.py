@@ -1592,17 +1592,82 @@ class SingleMemberTests(FreeRoomTests):
         third = self.reserve()[1]
         self.assertEqual([item["message_id"] for item in third["requests"]], [item["message_id"] for item in second["requests"]])
 
-    def test_expired_lease_fails_the_execution_and_rejects_its_answer(self):
-        """A runner that stopped renewing cannot leave a stale writer behind."""
-        self.say("一")
-        execution = self.reserve()[1]
+    def lapse_lease(self, execution_id):
+        """Push a lease far beyond the stall grace without sleeping."""
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            connection.execute("UPDATE member_executions SET created_at=unixepoch()-3600,lease_until=unixepoch()-3480 WHERE id=?", (execution["id"],))
-        self.assertEqual(self.answer(execution["id"])[0], 409)
+            connection.execute("UPDATE member_executions SET created_at=unixepoch()-3600,lease_until=unixepoch()-3480 WHERE id=?", (execution_id,))
+
+    def assert_late_lease_answer(self, execution_id):
+        """The original submission is idempotent, and a second answer is refused."""
+        submission_id = uuid.uuid4().hex
+        status, saved = self.answer(execution_id, submission_id=submission_id)
+        self.assertEqual(status, 201, saved)
+        status, duplicate = self.answer(execution_id, submission_id=submission_id)
+        self.assertEqual((status, duplicate["message"]["id"]), (200, saved["message"]["id"]))
+        self.assertEqual(self.answer(execution_id)[0], 409)
+        execution = self.request(f"{self.path}/executions/{execution_id}", token=self.owner)[1]
+        self.assertEqual(execution["status"], "completed")
+
+    def test_lease_answer_before_expiry_sweep_completes_once(self):
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        self.lapse_lease(execution_id)
+        self.assert_late_lease_answer(execution_id)
+
+    def test_lease_answer_after_expiry_sweep_completes_once(self):
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        self.lapse_lease(execution_id)
         inbox = self.request(f"{self.path}/inbox", token=self.owner)[1]
         self.assertEqual(inbox["executions"], [])
         self.assertEqual(self.request(self.path)[1]["free"]["requests"][0]["status"], "failed")
         self.assertEqual(self.request(self.path)[1]["free"]["members"][0]["execution"]["result"], "执行租约到期，接入程序未续租")
+        self.assert_late_lease_answer(execution_id)
+
+    def test_lease_answer_cannot_revive_work_stopped_after_expiry_sweep(self):
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        self.lapse_lease(execution_id)
+        self.request(f"{self.path}/inbox", token=self.owner)
+        member_id = self.request(self.path)[1]["free"]["members"][0]["id"]
+        self.assertEqual(self.request(f"{self.path}/members/{member_id}/interrupt", {}, self.owner)[0], 200)
+        self.assertEqual(self.answer(execution_id)[0], 409)
+
+    def test_lease_answer_cannot_reclaim_a_retried_execution(self):
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        self.lapse_lease(execution_id)
+        self.request(f"{self.path}/inbox", token=self.owner)
+        self.assertEqual(self.request(f"{self.path}/executions/{execution_id}", {"action": "retry"}, self.owner)[0], 200)
+        self.assertEqual(self.answer(execution_id)[0], 409)
+
+    def test_exact_failure_refines_lease_failure_without_waking_again(self):
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        self.lapse_lease(execution_id)
+        self.request(f"{self.path}/inbox", token=self.owner)
+        count = len(self.messages())
+        url = f"{self.path}/executions/{execution_id}"
+        report = {"action": "fail", "reason": "The provider does not support this region", "failure_class": "region_blocked"}
+        status, detail = self.request(url, report, self.owner)
+        self.assertEqual((status, detail["status"], detail["result"], detail["failure_class"]),
+                         (200, "failed", report["reason"], "region_blocked"))
+        self.assertEqual(self.request(url, report, self.owner)[0], 409)
+        self.assertEqual(len(self.messages()), count)
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        confirmed = [e["data"] for e in events if e["kind"] == "execution.failure_confirmed"]
+        self.assertEqual([(e["execution_id"], e["failure_class"]) for e in confirmed], [(execution_id, "region_blocked")])
+
+    def test_exact_failure_refines_an_unknown_restart_outcome_once(self):
+        """The runner's restart failure carries no class; later adapter evidence fills it in once, whatever the wording."""
+        self.say("一")
+        execution_id = self.reserve()[1]["id"]
+        url = f"{self.path}/executions/{execution_id}"
+        self.assertEqual(self.request(url, {"action": "fail", "reason": "重启后无法确认上次执行结果"}, self.owner)[0], 200)
+        report = {"action": "fail", "reason": "Sign-in expired", "failure_class": "auth"}
+        status, detail = self.request(url, report, self.owner)
+        self.assertEqual((status, detail["result"], detail["failure_class"]), (200, "Sign-in expired", "auth"))
+        self.assertEqual(self.request(url, {**report, "failure_class": "quota"}, self.owner)[0], 409)
 
     def test_site_stall_keeps_lapsed_leases_until_renewals_resume(self):
         """A stalled site lapses every lease at once: the execution survives, renews and answers once the site recovers."""
@@ -2768,14 +2833,21 @@ class MultiMemberTests(FreeRoomTests):
         # Queue an owner message while the quota-held host's pending notice keeps the room busy.
         queued = FreeRoomTests.say(self, "继续修", queue=True)
         self.assertEqual((queued[0], bool(queued[1].get("queued"))), (201, True), queued)
-        # Switch host to Claude: Codex's pending notice must be cancelled, unblocking the room and draining the queued message.
+        # Switch host to Claude: Codex's notice is cancelled and the same failure reaches Claude.
         claude_id = self.member_id("Claude")
         self.assertEqual(self.request(f"{self.path}/members/{claude_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
         after = self.request(self.path)[1]["free"]
         self.assertNotIn("Codex", after["queued_messages"]["busy_members"])
-        self.assertEqual(after["queued_messages"]["items"], [])
         codex_notices = [r for r in after["requests"] if r["member"] == "Codex" and r["purpose"] == "notice"]
         self.assertTrue(codex_notices and all(r["status"] == "cancelled" and r["cancel_reason"] == "rerouted" for r in codex_notices))
+        self.assertEqual([r["message_id"] for r in after["requests"] if r["member"] == "Claude" and r["purpose"] == "notice"
+                          and r["status"] == "pending"], [codex_notices[0]["message_id"]])
+        # The unnamed queued message waits for the whole room, so it follows the new host's failure notice.
+        self.assertEqual(len(after["queued_messages"]["items"]), 1)
+        notice_run = self.reserve_for("Claude")[1]
+        self.assertEqual(self.answer(notice_run["id"])[0], 201)
+        after = self.request(self.path)[1]["free"]
+        self.assertEqual(after["queued_messages"]["items"], [])
         self.assertTrue(any(r["member"] == "Claude" and r["purpose"] == "route" and r["status"] == "pending" for r in after["requests"]))
 
     def test_archive_voids_open_work(self):
@@ -4107,6 +4179,67 @@ class HostTests(HostRoomTests):
         self.assertEqual(free["halted_chains"], [])
         self.assertEqual(self.requests().count(("Claude", "handoff", "pending")), 1)
 
+    def test_failed_batch_settles_to_current_host_after_switch(self):
+        chain_id = FreeRoomTests.say(self, "开始")[1]["message"]["id"]
+        self.work("Claude", to=["Codex", "Antigravity"])
+        failing = self.reserve_for("Antigravity")[1]
+        batch_id = failing["requests"][0]["batch_id"]
+        self.request(f"{self.path}/executions/{failing['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        host_id = self.member_id("Codex")
+        codex = self.reserve_for("Codex")[1]
+        self.assertEqual(self.request(f"{self.path}/members/{host_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assertEqual(self.answer(codex["id"], token=self.codex, author="Codex")[0], 201)
+        self.assertNotIn(("Claude", "handoff", "pending"), self.requests())
+        self.assertEqual(self.requests().count(("Codex", "notice", "pending")), 1)
+        self.assertIn(f"#{batch_id} 派出的工作已结束", self.messages()[-1][1])
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        routed = [e["data"] for e in events if e["kind"] == "host.failure_handoff" and e["data"].get("key") == f"handoff:{batch_id}"]
+        self.assertEqual([(e["member_id"], e["chain_id"], e["outcome"]) for e in routed], [(host_id, chain_id, "queued")])
+
+    def test_an_answered_batch_settled_before_a_host_switch_reaches_the_new_host(self):
+        """A hand-back whose members all answered follows the host role like a failed one, once, and is not logged as a failure."""
+        FreeRoomTests.say(self, "开始")
+        self.work("Claude", to=["Codex"])
+        codex = self.work("Codex")
+        batch_id = codex["requests"][0]["batch_id"]
+        self.assertIn(("Claude", "handoff", "pending"), self.requests())
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Antigravity')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        pending = [(r["member"], r["message_id"]) for r in self.request(self.path)[1]["free"]["requests"]
+                   if r["purpose"] == "handoff" and r["status"] == "pending"]
+        self.assertEqual(pending, [("Antigravity", batch_id)])
+        outcome = self.reserve_for("Antigravity")[1]["requests"][0]["outcome"]
+        self.assertEqual([(item["member"], item["status"]) for item in outcome], [("Codex", "completed")])
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        self.assertEqual([e for e in events if e["kind"] == "host.failure_handoff"], [])
+
+    def test_unclaimed_failure_handoff_keeps_its_batch_when_host_switches_back(self):
+        chain_id = FreeRoomTests.say(self, "开始")[1]["message"]["id"]
+        self.work("Claude", to=["Codex"])
+        failing = self.reserve_for("Codex")[1]
+        batch_id = failing["requests"][0]["batch_id"]
+        self.request(f"{self.path}/executions/{failing['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        for host in ("Antigravity", "Claude"):
+            self.assertEqual(self.request(f"{self.path}/members/{self.member_id(host)}",
+                                          {"action": "role", "role": "host"}, self.owner)[0], 200)
+            pending = [r for r in self.request(self.path)[1]["free"]["requests"] if r["purpose"] == "handoff" and r["status"] == "pending"]
+            self.assertEqual([(r["member"], r["message_id"], r["chain_id"]) for r in pending], [(host, batch_id, chain_id)])
+        self.assertEqual(self.reserve_for("Claude")[1]["requests"][0]["outcome"][0]["execution_id"], failing["id"])
+
+    def test_switching_host_transfers_failure_merged_into_an_unclaimed_request(self):
+        FreeRoomTests.say(self, "给主持人的问题")
+        chain_id = self.say("问成员", to=["Codex"])[1]["message"]["id"]
+        failing = self.reserve_for("Codex")[1]["id"]
+        self.request(f"{self.path}/executions/{failing}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        self.assertNotIn(("Claude", "notice", "pending"), self.requests())
+        host_id = self.member_id("Antigravity")
+        self.assertEqual(self.request(f"{self.path}/members/{host_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        failure = [e["data"] for e in events if e["kind"] == "host.failure_handoff" and e["data"]["chain_id"] == chain_id]
+        self.assertEqual([e["outcome"] for e in failure], ["merged", "transferred"])
+        self.assertEqual(failure[1]["previous_request_id"], failure[0]["request_id"])
+        new = self.reserve_for("Antigravity")[1]["requests"]
+        self.assertIn(("notice", failure[0]["message_id"]), [(r["purpose"], r["message_id"]) for r in new])
+
     def test_owner_retries_a_failed_execution_once(self):
         """Retry puts the failed request back for the same member; the host, told of the failure, is told again when it ends."""
         FreeRoomTests.say(self, "重试")
@@ -4125,6 +4258,201 @@ class HostTests(HostRoomTests):
         self.work("Antigravity")
         self.assertIn("重试后已结束", self.messages()[-1][1])
         self.assertEqual(self.requests().count(("Claude", "notice", "pending")), 0, "the waiting hand-back reads it")
+
+    def test_retry_after_a_stop_hands_a_second_failure_back(self):
+        """A stop recorded on failed work is cleared by the owner's retry, so failing again still reaches the host."""
+        FreeRoomTests.say(self, "重试")
+        self.work("Claude", to=["Codex"])
+        failing = self.reserve_for("Codex")[1]
+        url = f"{self.path}/executions/{failing['id']}"
+        self.request(url, {"action": "fail", "reason": "投递失败"}, self.owner)
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}/interrupt", {}, self.owner)[0], 200)
+        self.assertEqual(self.request(url, {"action": "retry"}, self.owner)[0], 200)
+        mine = [r for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Codex"]
+        self.assertEqual([(r["status"], r["cancel_reason"]) for r in mine], [("pending", None)])
+        again = self.reserve_for("Codex")[1]
+        self.request(f"{self.path}/executions/{again['id']}", {"action": "fail", "reason": "投递失败"}, self.owner)
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        self.assertTrue(any(e["kind"] == "host.failure_handoff" and e["data"].get("key", "").startswith("retried:") for e in events))
+
+    def expired_dispatch(self, name):
+        """The host sends `name` off, whose lease then lapses and is swept: (user message, dispatch, execution)."""
+        user_id = FreeRoomTests.say(self, "开始")[1]["message"]["id"]
+        host_run = self.reserve_for("Claude")[1]
+        status, saved = self.request(f"{self.path}/messages", {"author": "Claude", "text": "派活", "source": "cli", "to": [name],
+                                                                "submission_id": uuid.uuid4().hex, "execution_id": host_run["id"]}, self.member)
+        self.assertEqual(status, 201, saved)
+        run = self.reserve_for(name)[1]
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE member_executions SET created_at=unixepoch()-3600,lease_until=unixepoch()-3480 WHERE id=?", (run["id"],))
+        self.request(f"{self.path}/inbox", token=self.owner)
+        self.assertEqual(self.request(f"{self.path}/executions/{run['id']}", token=self.owner)[1]["status"], "failed")
+        return user_id, saved["message"]["id"], run
+
+    def late_answer(self, name, run):
+        """The swept member's answer to its original execution."""
+        return self.request(f"{self.path}/messages", {"author": name, "text": "迟到", "source": "cli", "submission_id": uuid.uuid4().hex,
+                                                       "execution_id": run["id"]}, self.tokens[name])[0]
+
+    def test_late_answer_is_refused_after_stop_all_withdrawal_or_rewind(self):
+        """Each owner or host decision after the expiry sweep keeps the swept work from coming back."""
+        run = self.expired_dispatch("Codex")[2]
+        self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+        self.assertEqual(self.late_answer("Codex", run), 409)
+        dispatch, run = self.expired_dispatch("Antigravity")[1:]
+        self.assertEqual(self.request(f"{self.path}/dispatches/{dispatch}/withdraw", {}, self.owner)[0], 200)
+        self.assertEqual(self.late_answer("Antigravity", run), 409)
+        user_id, _, run = self.expired_dispatch("Codex")
+        plan = self.request(f"{self.path}/rewind?message_id={user_id}", token=self.owner)[1]
+        self.assertEqual(self.request(f"{self.path}/rewind", {"message_id": user_id, "revision": plan["revision"]}, self.owner)[0], 200)
+        self.assertEqual(self.late_answer("Codex", run), 409)
+
+    def test_a_stop_after_the_expiry_sweep_cancels_the_hand_back_left_for_it(self):
+        self.expired_dispatch("Codex")
+        self.assertIn(("Claude", "handoff", "pending"), self.requests())
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}/interrupt", {}, self.owner)[0], 200)
+        self.assertNotIn(("Claude", "handoff", "pending"), self.requests())
+
+    def test_stop_all_leaves_handled_failures_alone(self):
+        """Only failures the host has not taken in are marked; stopping twice records nothing new."""
+        FreeRoomTests.say(self, "开始")
+        self.work("Claude", to=["Codex"])
+        handled = self.reserve_for("Codex")[1]
+        self.request(f"{self.path}/executions/{handled['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        self.work("Claude", to=["Antigravity"])
+        open_run = self.reserve_for("Antigravity")[1]
+        self.request(f"{self.path}/executions/{open_run['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+
+        def reasons():
+            events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+            return [e["data"]["request_id"] for e in events if e["kind"] == "request.cancel_reason"]
+        for _ in range(2):
+            self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+            recorded = reasons()
+            self.assertNotIn(handled["requests"][0]["id"], recorded)
+            self.assertEqual(recorded.count(open_run["requests"][0]["id"]), 1)
+        mine = {r["member"]: r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["status"] == "failed"}
+        self.assertEqual(mine, {"Codex": None, "Antigravity": "user_stop"})
+
+    def test_stop_all_while_the_host_works_on_the_hand_back_marks_the_failure(self):
+        """A hand-back being worked on still carries an open failure; the stop keeps a late answer from waking the host again."""
+        run = self.expired_dispatch("Codex")[2]
+        self.reserve_for("Claude")
+        self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+        self.assertEqual(self.late_answer("Codex", run), 409)
+        self.assertEqual([item for item in self.requests() if item[0] == "Claude" and item[2] == "pending"], [])
+
+    def test_stopping_a_member_whose_failure_notice_waits_while_the_host_answered_other_work(self):
+        """A host answer does not take in a notice still queued behind it: stopping the member marks the failure."""
+        FreeRoomTests.say(self, "先忙这个")
+        host_run = self.reserve_for("Claude")[1]
+        FreeRoomTests.say(self, "直接问 Codex", to=["Codex"])
+        run = self.reserve_for("Codex")[1]
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE member_executions SET created_at=unixepoch()-3600,lease_until=unixepoch()-3480 WHERE id=?", (run["id"],))
+        self.request(f"{self.path}/inbox", token=self.owner)
+        self.assertIn(("Claude", "notice", "pending"), self.requests())
+        self.assertEqual(self.answer(host_run["id"])[0], 201)
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}/interrupt", {}, self.owner)[0], 200)
+        self.assertNotIn(("Claude", "notice", "pending"), self.requests())
+        self.assertEqual(self.late_answer("Codex", run), 409)
+
+    def test_stop_all_after_a_host_change_leaves_handled_failures_alone(self):
+        FreeRoomTests.say(self, "开始")
+        self.work("Claude", to=["Codex"])
+        failing = self.reserve_for("Codex")[1]
+        self.request(f"{self.path}/executions/{failing['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        self.work("Claude")
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Antigravity')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+        mine = [r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Codex"]
+        self.assertEqual(mine, [None])
+
+    def test_stop_all_marks_a_failure_whose_hand_back_failed_with_the_host(self):
+        """The host failing on the hand-back leaves the member's failure open until the host's own failure is taken in."""
+        run = self.expired_dispatch("Codex")[2]
+        host_run = self.reserve_for("Claude")[1]
+        self.request(f"{self.path}/executions/{host_run['id']}", {"action": "fail", "reason": "会话已结束"}, self.owner)
+        self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+        mine = [r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Codex"]
+        self.assertEqual(mine, ["user_stop"])
+        self.assertEqual(self.late_answer("Codex", run), 409)
+        self.assertEqual([item for item in self.requests() if item[0] == "Claude" and item[2] == "pending"], [])
+
+    def fail_host_twice(self, **report):
+        """The host fails, and so does its one wake-up to recover: the owner is told and nothing wakes again."""
+        FreeRoomTests.say(self, "交给主持人")
+        first = self.reserve_for("Claude")[1]
+        self.request(f"{self.path}/executions/{first['id']}", {"action": "fail", "reason": "会话已结束", **report}, self.owner)
+        if not report:
+            rescue = self.reserve_for("Claude")[1]
+            self.request(f"{self.path}/executions/{rescue['id']}", {"action": "fail", "reason": "再次失败"}, self.owner)
+        self.assertNotIn(("Claude", "notice", "pending"), self.requests())
+        return first
+
+    def assert_successor_told(self, first, successor):
+        notices = [r for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == successor and r["purpose"] == "notice"]
+        self.assertEqual([r["status"] for r in notices], ["pending"])
+        self.assertIn(f"前任主持人的执行 #{first['id']} 失败", self.messages()[-1][1])
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        told = [e["data"] for e in events if e["kind"] == "host.failure_handoff" and e["data"].get("key") == f"former_host_failed:{first['id']}"]
+        self.assertEqual([e["outcome"] for e in told], ["queued"])
+
+    def test_a_new_host_is_told_of_the_former_hosts_failed_recovery(self):
+        first = self.fail_host_twice()
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assert_successor_told(first, "Codex")
+
+    def test_stop_all_leaves_a_former_hosts_failure_the_successor_handled(self):
+        first = self.fail_host_twice()
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assert_successor_told(first, "Codex")
+        self.work("Codex")
+        self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
+        original = [r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Claude" and r["purpose"] == "route"]
+        self.assertEqual(original, [None])
+
+    def test_a_new_host_is_told_of_the_former_hosts_quota_failure(self):
+        first = self.fail_host_twice(failure_class="quota", resets="3pm")
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assert_successor_told(first, "Codex")
+
+    def pending_failure_for_host(self):
+        """Antigravity fails, leaving the host an unclaimed hand-back on a batch the successor took no part in."""
+        FreeRoomTests.say(self, "开始")
+        self.work("Claude", to=["Antigravity"])
+        failing = self.reserve_for("Antigravity")[1]
+        self.request(f"{self.path}/executions/{failing['id']}", {"action": "fail", "reason": "CLI 退出"}, self.owner)
+        self.assertIn(("Claude", "handoff", "pending"), self.requests())
+        return failing["requests"][0]["batch_id"]
+
+    def assert_departing_host_hands_over(self, action):
+        batch_id = self.pending_failure_for_host()
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Claude')}", {"action": action}, self.owner)[0], 200)
+        successor = self.request(self.path)[1]["host"]
+        self.assertNotIn(successor, ("Claude", "Antigravity"))
+        pending = [(r["member"], r["message_id"]) for r in self.request(self.path)[1]["free"]["requests"]
+                   if r["purpose"] == "handoff" and r["status"] == "pending"]
+        self.assertEqual(pending, [(successor, batch_id)])
+
+    def test_a_host_leaving_hands_its_unclaimed_failure_to_the_successor(self):
+        self.assert_departing_host_hands_over("away")
+
+    def test_a_removed_host_hands_its_unclaimed_failure_to_the_successor(self):
+        self.assert_departing_host_hands_over("remove")
+
+    def test_a_returning_host_gets_back_its_own_cancelled_hand_back(self):
+        batch_id = self.pending_failure_for_host()
+        claude_id = self.member_id("Claude")
+        self.assertEqual(self.request(f"{self.path}/members/{claude_id}", {"action": "away"}, self.owner)[0], 200)
+        self.member = uuid.uuid4().hex
+        self.assertEqual(self.request(f"{self.path}/members/{claude_id}", {"action": "active", "token": self.member}, self.owner)[0], 200)
+        self.assertEqual(self.request(f"{self.path}/members/{claude_id}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        pending = [(r["member"], r["message_id"]) for r in self.request(self.path)[1]["free"]["requests"]
+                   if r["purpose"] == "handoff" and r["status"] == "pending"]
+        self.assertEqual(pending, [("Claude", batch_id)])
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        self.assertEqual([e["data"]["outcome"] for e in events if e["kind"] == "host.failure_handoff"][-2:], ["transferred", "transferred"])
 
     def test_a_host_out_of_quota_tells_the_owner_instead_of_itself(self):
         """COVERAGE 4: quota stops without waking the host; region_blocked tells the owner and wakes the host at most once."""
@@ -4151,7 +4479,8 @@ class HostTests(HostRoomTests):
         self.request(f"{self.path}/executions/{wake_run['id']}", {
             "action": "fail", "reason": reason, "failure_class": "region_blocked"}, self.owner)
         self.assertNotIn(("Claude", "notice", "pending"), self.requests())
-        self.assertEqual(self.messages()[-1][1], region_notice)
+        self.assertIn("程序已停止自动唤醒", self.messages()[-1][1])
+        self.assertIn(reason, self.messages()[-1][1])
 
     def test_trace_follows_a_direct_member_failure_notice_to_the_host(self):
         """A failed direct request names the host notice without exposing the host's work to the failed member."""
@@ -4212,7 +4541,7 @@ class HostTests(HostRoomTests):
         self.request(f"{self.path}/executions/{failed['Antigravity']['id']}", {"action": "retry"}, self.owner)
         self.assertEqual(post("Antigravity")[0], 409, "a retried failure belongs to its new delivery")
 
-    def test_the_hosts_own_failure_wakes_it_once_and_a_failure_on_that_notice_wakes_nobody(self):
+    def test_the_hosts_own_failure_wakes_it_once_and_a_failure_on_that_notice_tells_the_owner(self):
         """A failed host is told so it can resubmit or retry; failing again on that notice does not loop."""
         FreeRoomTests.say(self, "交给主持人")
         first = self.reserve_for("Claude")[1]
@@ -4231,6 +4560,11 @@ class HostTests(HostRoomTests):
         self.assertEqual(status, 409, "a failed execution is not revived while the member has another live one")
         self.request(f"{self.path}/executions/{notice['id']}", {"action": "fail", "reason": "用量已达上限"}, self.owner)
         self.assertEqual([item for item in self.requests() if item == ("Claude", "notice", "pending")], [])
+        events = self.request(f"{self.path}/events", token=self.owner)[1]["events"]
+        owner_notice = next(e["data"] for e in events if e["kind"] == "host.failure_handoff" and e["data"]["outcome"] == "owner")
+        self.assertEqual((owner_notice["reason"], owner_notice["original_execution_id"], owner_notice["execution_id"]),
+                         ("recovery_failed", first["id"], notice["id"]))
+        self.assertEqual(owner_notice["message_id"], self.messages()[-1][0])
         status, saved = self.request(f"{self.path}/messages", {"author": "Claude", "text": "补交", "source": "cli",
                                                                 "submission_id": uuid.uuid4().hex, "execution_id": first["id"]}, self.member)
         self.assertEqual(status, 201, saved)
@@ -5430,6 +5764,18 @@ class GoalTests(HostRoomTests):
         self.assertEqual(status, 200, view)
         self.assertEqual(self.requests()[-1], ("Claude", "goal_continue", "pending"))
         return view
+
+    def test_a_host_change_leaves_a_goal_paused_by_the_hosts_failure_to_the_goal(self):
+        """The failed Goal wake-up belongs to the Goal: the successor is not woken to carry it on while it is paused."""
+        self.open_from_page()
+        wake = self.reserve_for("Claude")[1]
+        self.request(f"{self.path}/executions/{wake['id']}", {"action": "fail", "reason": "用量已达上限",
+                                                               "failure_class": "quota", "resets": "3pm"}, self.owner)
+        self.assertEqual(self.goal_write("continue")[0], 200)  # the runner's next continue finds the failure and pauses
+        self.assertEqual(self.goal()["goal"]["status"], "paused")
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assertEqual(self.goal()["goal"]["status"], "paused")
+        self.assertEqual([item for item in self.requests() if item[0] == "Codex" and item[2] == "pending"], [])
 
     def test_goal_continues_after_a_retry_the_host_ran_fails_again(self):
         """V16: a continue disarms the goal; the host's retry of a member re-arms it, so that retry failing again wakes the host."""

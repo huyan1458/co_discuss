@@ -54,6 +54,7 @@ RECENT_REQUESTS = 100
 STALL_GRACE_SECONDS = 60
 # With no renewal reaching the site at all for this long, the runner is taken as gone and lapsed leases fail anyway.
 STALL_CAP_SECONDS = 600
+LEASE_FAILURE_REASON = Text("执行租约到期，接入程序未续租")
 # When this process last took a renewal, and when renewals resumed after a gap; process start counts as both.
 renewal_clock = {"last": int(time.time()), "resumed": int(time.time())}
 ADOPT_REASON_LIMIT = 500
@@ -1351,7 +1352,7 @@ def room_event_log(connection, room_id, token, after=0, before=0):
 
 # Events about one member: its own row, requests, queue places and executions.
 MEMBER_EVENT_KINDS = ("member.joined", "member.changed", "request.created", "request.changed", "request.cancel_reason",
-                      "queue.added", "queue.removed", "execution.created", "execution.changed")
+                      "queue.added", "queue.removed", "execution.created", "execution.changed", "execution.failure_confirmed")
 
 
 def member_events(connection, room_id, token, member, events):
@@ -2291,10 +2292,11 @@ def check_answer(connection, room_id, member, payload):
         # failed since takes the answer as that one's late answer, which ends its hold.
         row = continuation_end(connection, row)
         execution_id = payload["execution_id"] = row["id"]
-    revived = revive_failed(connection, room_id, row) if row["status"] == "failed" else None
+    expired = row["status"] in ACTIVE and lease_expired(row["lease_until"], int(time.time()))
+    revived = revive_failed(connection, room_id, row) if row["status"] == "failed" or expired else None
     if revived:
         row = revived
-    elif row["status"] not in ACTIVE or lease_expired(row["lease_until"], int(time.time())):
+    elif row["status"] not in ACTIVE or expired:
         if row["status"] == "cancelled":
             # Kept apart from the transcript: the page shows it folded, and it marks the end of a turn the runner could not stop.
             connection.execute("INSERT OR IGNORE INTO late_answers (execution_id,room_id,text,created_at) VALUES (?,?,?,?)",
@@ -2391,8 +2393,8 @@ def insert_request(connection, room_id, member_id, message_id, chain_id, purpose
     """Queue one request; every request belongs to the chain its owner message started."""
     if purpose in ("ask", "all") and member_id == observer.seat_id(connection, room_id):
         purpose, batch_id = "observe", 0
-    connection.execute("""INSERT INTO member_requests (room_id,member_id,message_id,chain_id,batch_id,purpose,created_by,created_at)
-        VALUES (?,?,?,?,?,?,?,?)""", (room_id, member_id, message_id, chain_id, batch_id, purpose, created_by, int(time.time())))
+    return connection.execute("""INSERT INTO member_requests (room_id,member_id,message_id,chain_id,batch_id,purpose,created_by,created_at)
+        VALUES (?,?,?,?,?,?,?,?)""", (room_id, member_id, message_id, chain_id, batch_id, purpose, created_by, int(time.time()))).lastrowid
 
 
 def mention_prose(text):
@@ -2564,6 +2566,76 @@ def hold_dispatch(connection, room_id, host, message_id, names, chain_id, handof
                                                                               ensure_ascii=False), int(handoff), asked, reason))
 
 
+def failure_handoff_event(connection, room_id, outcome, **facts):
+    """Record the destination of failure work without putting message text into the event log."""
+    connection.execute("INSERT INTO room_events (room_id,at,kind,data) VALUES (?,?,'host.failure_handoff',?)",
+                       (room_id, int(time.time() * 1000), json.dumps({"outcome": outcome, **facts})))
+
+
+# A failed request (aliased r) nobody stopped, withdrew or rewound: its failure still asks for someone to act on it.
+LIVE_FAILURE_SQL = """(r.status='failed' AND NOT EXISTS(SELECT 1 FROM request_cancel_reasons c WHERE c.request_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=r.message_id OR w.message_id=r.chain_id)
+    AND NOT EXISTS(SELECT 1 FROM dispatch_withdrawals w WHERE w.message_id=r.message_id))"""
+# A live failure the host has not finished taking in, judged by the request carrying it rather than by read positions:
+# its batch is still open; its batch hand-back, or a notice about it (or the request that notice merged into), is still
+# pending or being worked on; or the host's execution carrying it failed and that host failure is itself still open.
+# A host failure is open while its successor's `former_host_failed` notice is carried as above, or, before any successor
+# was told, until that host completes an execution. A stop marks only open failures, so handled ones keep their history.
+CARRIER_LIVE = "('pending','delivering')"
+
+
+def merged_into_sql(wake):
+    """Request ids a notice (`wake`, a free_host_wakes alias) was merged into instead of getting its own request."""
+    return f"""(SELECT json_extract(e.data,'$.request_id') FROM room_events e WHERE e.room_id={wake}.room_id
+        AND e.kind='host.failure_handoff' AND json_extract(e.data,'$.outcome')='merged' AND json_extract(e.data,'$.message_id')={wake}.message_id)"""
+
+
+def host_failure_open_sql(execution, member):
+    """SQL: the host execution `execution` of `member` failed and nobody has taken that failure in yet."""
+    return f"""(EXISTS(SELECT 1 FROM free_host_wakes hw WHERE hw.room_id=r.room_id AND hw.key='host_failed:'||{execution}
+            AND NOT EXISTS(SELECT 1 FROM free_host_wakes fw WHERE fw.room_id=hw.room_id AND fw.key='former_host_failed:'||{execution})
+            AND NOT EXISTS(SELECT 1 FROM member_executions later WHERE later.member_id={member} AND later.id>{execution}
+                           AND later.status='completed'))
+        OR EXISTS(SELECT 1 FROM free_host_wakes fw WHERE fw.room_id=r.room_id AND fw.key='former_host_failed:'||{execution}
+            AND EXISTS(SELECT 1 FROM member_requests fn WHERE fn.room_id=fw.room_id AND fn.status IN {CARRIER_LIVE}
+                AND (fn.message_id=fw.message_id OR fn.id IN {merged_into_sql("fw")}))))"""
+
+
+def carrier_open_sql(carrier):
+    """SQL: the request `carrier` still holds the failure: pending, being worked on, or failed while its host's failure is open."""
+    return f"""({carrier}.status IN {CARRIER_LIVE}
+        OR {carrier}.status='failed' AND {host_failure_open_sql(f"{carrier}.execution_id", f"{carrier}.member_id")})"""
+
+
+OPEN_FAILURE_SQL = f"""({LIVE_FAILURE_SQL} AND (
+    EXISTS(SELECT 1 FROM free_batches b WHERE b.room_id=r.room_id AND b.batch_id=r.batch_id AND b.settled=0)
+    OR EXISTS(SELECT 1 FROM member_requests h WHERE h.room_id=r.room_id AND h.message_id=r.batch_id AND h.purpose='handoff'
+              AND {carrier_open_sql("h")})
+    OR EXISTS(SELECT 1 FROM free_host_wakes w WHERE w.room_id=r.room_id AND (
+            w.key IN ('failed:'||r.execution_id,'handoff:'||r.batch_id,'handoff_transfer:'||r.batch_id)
+            OR w.key GLOB 'retried:'||r.batch_id||':*' OR w.key GLOB 'sequence:*:'||r.batch_id||':*')
+        AND EXISTS(SELECT 1 FROM member_requests n WHERE n.room_id=w.room_id AND (n.message_id=w.message_id OR n.id IN {merged_into_sql("w")})
+            AND {carrier_open_sql("n")}))
+    OR {host_failure_open_sql("r.execution_id", "r.member_id")}))"""
+
+
+def failed_batch(connection, room_id, batch_id):
+    """A batch has an unresolved, still eligible failure to hand back."""
+    return connection.execute(f"""SELECT 1 FROM member_requests r WHERE r.room_id=? AND r.batch_id=?
+        AND NOT {DETACHED_SQL} AND {LIVE_FAILURE_SQL} LIMIT 1""", (room_id, batch_id)).fetchone() is not None
+
+
+def is_failure_wake(connection, room_id, key):
+    """Resolve failure notice keys, including legacy keys written before routing events existed."""
+    kind, _, source = key.partition(":")
+    if kind in ("failed", "host_failed", "former_host_failed"):
+        return connection.execute(f"SELECT 1 FROM member_requests r WHERE r.room_id=? AND r.execution_id=? AND {LIVE_FAILURE_SQL}",
+                                  (room_id, source)).fetchone() is not None
+    if kind == "sequence":
+        return failed_batch(connection, room_id, source.split(":")[1])
+    return kind in ("handoff", "retried", "handoff_transfer") and failed_batch(connection, room_id, source.split(":")[0])
+
+
 def wake_host(connection, room_id, chain_id, text, key):
     """Hand something the program noticed to the host once: a visible notice with a host request (`notice`) on it.
 
@@ -2574,13 +2646,23 @@ def wake_host(connection, room_id, chain_id, text, key):
     """
     host = connection.execute("SELECT id FROM room_members WHERE room_id=? AND role='host' AND status='active'", (room_id,)).fetchone()
     if not host or not chain_id or key.startswith(("continue:", "checkin:idle:", "mention:")) and out_of_rounds(connection, room_id, chain_id):
+        if is_failure_wake(connection, room_id, key):
+            failure_handoff_event(connection, room_id, "stopped", key=key, chain_id=chain_id,
+                                  reason="no_active_host" if not host else "no_chain")
         return False
     if connection.execute("SELECT 1 FROM free_host_wakes WHERE room_id=? AND key=?", (room_id, key)).fetchone():
         return False
     message_id = write_notice(connection, room_id, key, text)
     connection.execute("INSERT INTO free_host_wakes (room_id,key,chain_id,message_id) VALUES (?,?,?,?)", (room_id, key, chain_id, message_id))
-    if not connection.execute("SELECT 1 FROM member_requests WHERE member_id=? AND status='pending'", (host["id"],)).fetchone():
-        insert_request(connection, room_id, host["id"], message_id, chain_id, "notice", "system")
+    waiting = None
+    if batch := next_batch_filter(connection, host["id"]):
+        where, params = batch
+        waiting = connection.execute(f"SELECT id FROM member_requests WHERE member_id=? AND status='pending' AND {where} ORDER BY id LIMIT 1",
+                                     (host["id"], *params)).fetchone()
+    request_id = waiting["id"] if waiting else insert_request(connection, room_id, host["id"], message_id, chain_id, "notice", "system")
+    if is_failure_wake(connection, room_id, key):
+        failure_handoff_event(connection, room_id, "merged" if waiting else "queued", key=key, chain_id=chain_id,
+                              message_id=message_id, request_id=request_id, member_id=host["id"])
     return True
 
 
@@ -2655,21 +2737,36 @@ def wake_after_own_failure(connection, host, execution_id, requests, reason):
     A failed Goal wake-up is left to the Goal, which wakes again and counts failures in a row on its own.
     """
     marks = ",".join("?" * len(requests))
-    if connection.execute(f"SELECT 1 FROM member_requests WHERE id IN ({marks}) AND purpose='goal_continue'",
-                          [item["id"] for item in requests]).fetchone():
+    request_ids = [item["id"] for item in requests]
+    room_id, chain_id = host["room_id"], max(item["chain_id"] for item in requests)
+    if connection.execute(f"SELECT 1 FROM member_requests WHERE id IN ({marks}) AND purpose='goal_continue'", request_ids).fetchone():
+        failure_handoff_event(connection, room_id, "delegated", execution_id=execution_id, chain_id=chain_id, reason="goal")
         return
-    if connection.execute(f"SELECT 1 FROM free_host_wakes WHERE room_id=? AND key LIKE 'host_failed:%' AND message_id IN ({marks})",
-                          (host["room_id"], *[item["message_id"] for item in requests])).fetchone():
+    recovery = connection.execute(f"""SELECT w.key,w.message_id FROM free_host_wakes w WHERE w.room_id=? AND w.key LIKE 'host_failed:%'
+        AND (w.message_id IN ({marks}) OR EXISTS(SELECT 1 FROM room_events e WHERE e.room_id=w.room_id
+            AND e.kind='host.failure_handoff' AND json_extract(e.data,'$.message_id')=w.message_id
+            AND json_extract(e.data,'$.outcome')='merged' AND json_extract(e.data,'$.request_id') IN ({marks})))
+        ORDER BY w.message_id DESC LIMIT 1""", (room_id, *[item["message_id"] for item in requests], *request_ids)).fetchone()
+    if recovery:
+        original_id = int(recovery["key"].split(":")[1])
+        notice_id = tell_owner(connection, room_id, Text("主持人接手执行 #{original_id} 时再次失败（执行 #{execution_id}）：{reason}。程序已停止自动唤醒。处理失败原因后，可在失败卡片上重试原执行，或在另一位成员卡片上点“设为主持人”。",
+                              original_id=original_id, execution_id=execution_id, reason=str(reason)[:200]),
+                              f"host_recovery_failed:{execution_id}", chain_id)
+        if notice_id:
+            failure_handoff_event(connection, room_id, "owner", reason="recovery_failed", message_id=notice_id, chain_id=chain_id,
+                                  execution_id=execution_id, original_execution_id=original_id, recovery_notice_id=recovery["message_id"],
+                                  failure_class=failure_class_of(connection, execution_id))
         return
     messages = "、".join(f"#{item['message_id']}" for item in requests)
     if quota_failure(connection, execution_id):
         # A host out of quota cannot act on a reminder to retry itself: the owner is told instead, with the way out.
-        tell_owner(connection, host["room_id"], host_quota_text(connection, host, execution_id, messages), f"host_failed:{execution_id}",
-                   max(item["chain_id"] for item in requests))
+        notice_id = tell_owner(connection, room_id, host_quota_text(connection, host, execution_id, messages), f"host_failed:{execution_id}", chain_id)
+        if notice_id:
+            failure_handoff_event(connection, room_id, "owner", reason="quota", message_id=notice_id, execution_id=execution_id, chain_id=chain_id)
         return
     if failure_class_of(connection, execution_id) == "region_blocked":
         # Region blocks can be brief proxy blips: post the proxy notice for the owner and still wake the host once
-        # without asking it to check its session; if that wake fails too, line 2586 stops any further wake.
+        # without asking it to check its session; a second failure is handed to the owner.
         name = member_display_names(connection, host["room_id"]).get(host["name"], host["name"])
         wake_host(connection, host["room_id"], max(item["chain_id"] for item in requests),
                   Text("主持人 {name} 处理 {messages} 的执行 #{execution_id} 失败：{reason}。当前网络出口地区不被支持，请检查代理。程序已自动唤醒主持人再试一次：若网络已恢复，主持人可用 host-control retry --execution {execution_id} 重试或用 --execution {execution_id} 补交原回答（这条提醒本身不用回复，没有需要处理的就直接结束本次执行，不发消息）；若这次唤醒仍失败，请检查代理后重试，或在另一位成员卡片上点“设为主持人”换人。",
@@ -2696,12 +2793,9 @@ def tell_owner(connection, room_id, text, key, chain_id):
     """A visible system message for the owner alone: no member is woken, and a key already used writes nothing."""
     if connection.execute("SELECT 1 FROM free_host_wakes WHERE room_id=? AND key=?", (room_id, key)).fetchone():
         return
-    message_id = connection.execute("INSERT INTO messages(room_id,author,text,source,submission_id,created_at) VALUES(?,?,?,?,?,?)",
-                                    (room_id, NOTICE_AUTHOR, text, "notice", f"notice-{key}",
-                                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))).lastrowid
-    save_text(connection, "message", message_id, "text", text)
-    connection.execute("INSERT INTO message_details (message_id,kind,submitted_by) VALUES (?,?,?)", (message_id, "notice", NOTICE_AUTHOR))
+    message_id = write_notice(connection, room_id, key, text)
     connection.execute("INSERT INTO free_host_wakes (room_id,key,chain_id,message_id) VALUES (?,?,?,?)", (room_id, key, chain_id, message_id))
+    return message_id
 
 
 def remember_continue(connection, room_id, host, message_id, chain_id, payload):
@@ -2863,6 +2957,7 @@ def settle_batches(connection, room_id):
 
     Ends by waking a host that asked to continue once the room is idle.
     """
+    host = connection.execute("SELECT * FROM room_members WHERE room_id=? AND status='active' AND role='host'", (room_id,)).fetchone()
     for batch in connection.execute("SELECT * FROM free_batches WHERE room_id=? AND settled=0", (room_id,)).fetchall():
         statuses = [row[0] for row in connection.execute(f"""SELECT CASE WHEN {DETACHED_SQL} THEN 'completed' ELSE r.status END
                                                           FROM member_requests r WHERE r.room_id=? AND r.batch_id=?""",
@@ -2870,51 +2965,59 @@ def settle_batches(connection, room_id):
         if any(status not in TERMINAL for status in statuses):
             continue
         connection.execute("UPDATE free_batches SET settled=1 WHERE room_id=? AND batch_id=?", (room_id, batch["batch_id"]))
-        host = connection.execute("SELECT * FROM room_members WHERE id=? AND status='active' AND role='host'", (batch["host_id"],)).fetchone()
         sequence = connection.execute("SELECT * FROM free_sequences WHERE room_id=? AND batch_id=? AND status='running'",
                                       (room_id, batch["batch_id"])).fetchone()
         if sequence:
-            advance_sequence(connection, room_id, sequence, host, "completed" in statuses, "failed" in statuses)
+            advance_sequence(connection, room_id, sequence, host, "completed" in statuses, failed_batch(connection, room_id, batch["batch_id"]))
             continue
-        review =connection.execute("SELECT 1 FROM review_plans WHERE room_id=? AND (batch_id=? OR review_batch_id=?)", (room_id, batch["batch_id"], batch["batch_id"])).fetchone()
-        if not host or "completed" not in statuses and "failed" not in statuses:
-            # Without a host nobody carries on; a batch that was only stopped (or whose members left) respects that stop.
-            if "completed" not in statuses:
-                halt_chain(connection, room_id, batch["chain_id"], "all_failed")
-                if review and host:
-                    insert_request(connection, room_id, host["id"], batch["batch_id"], batch["chain_id"], "handoff", "host")
-            continue
-        if "failed" not in statuses and connection.execute(
-                "SELECT 1 FROM free_direct_batches WHERE room_id=? AND batch_id=?", (room_id, batch["batch_id"])).fetchone():
-            # The host said this answer goes straight to the user.
-            continue
-        # Every other answer and every failure comes back to the host, so it can carry on, retry, reassign or tell the user.
-        # The hand-back closes the round it belongs to, so it is never held back: the last round still gets its summary.
-        own = connection.execute("SELECT purpose FROM member_requests WHERE message_id=? AND member_id=?", (batch["batch_id"], host["id"])).fetchone()
-        if not own:
-            insert_request(connection, room_id, host["id"], batch["batch_id"], batch["chain_id"], "handoff", "host")
-            observer.record_handoff(connection, room_id, batch["batch_id"], batch["batch_id"])
-        elif own["purpose"] == "keep_working":
-            # The host went on working after this dispatch, on a request of its own on the same message: the hand-back
-            # reaches it as a notice, delivered once that work ends.
-            key = f"handoff:{batch['batch_id']}"
-            if wake_host(connection, room_id, batch["chain_id"], handoff_notice(connection, room_id, batch["batch_id"], False), key):
-                observer.notice_handoff(connection, room_id, batch["batch_id"], key)
-        elif "failed" not in statuses and reopen_review_handoff(connection, room_id, batch["batch_id"], host["id"]):
-            # A preauthorized review waits on this hand-back: the failure's hand-back was handled, so it opens once more
-            # now that every delivery succeeded, and the host can advance the review from it (K22).
-            observer.record_handoff(connection, room_id, batch["batch_id"], batch["batch_id"])
-            continue
-        else:
-            # The batch already came back once (it had failed) and the owner retried it: its new answers reach the host as a notice.
-            retried = connection.execute("SELECT MAX(id) FROM member_requests WHERE room_id=? AND batch_id=?", (room_id, batch["batch_id"])).fetchone()[0]
-            key = f"retried:{batch['batch_id']}:{retried}"
-            if wake_host(connection, room_id, batch["chain_id"], handoff_notice(connection, room_id, batch["batch_id"], True), key):
-                observer.notice_handoff(connection, room_id, batch["batch_id"], key)
+        hand_back_batch(connection, room_id, batch, host, statuses)
     summarize_groups(connection, room_id)
     advance_queues(connection, room_id)
     resume_host(connection, room_id)
     wake_for_mentions(connection, room_id)
+
+
+def hand_back_batch(connection, room_id, batch, host, statuses):
+    """Return a settled batch to the active host while keeping its original dispatch author."""
+    batch_id, chain_id = batch["batch_id"], batch["chain_id"]
+    failed = "failed" in statuses and failed_batch(connection, room_id, batch_id)
+    review = connection.execute("SELECT 1 FROM review_plans WHERE room_id=? AND (batch_id=? OR review_batch_id=?)",
+                                (room_id, batch_id, batch_id)).fetchone()
+    if not host or "completed" not in statuses and not failed:
+        if "completed" not in statuses:
+            halt_chain(connection, room_id, chain_id, "all_failed")
+            if review and host and host["id"] == batch["host_id"]:
+                insert_request(connection, room_id, host["id"], batch_id, chain_id, "handoff", "host")
+        if failed:
+            failure_handoff_event(connection, room_id, "stopped", batch_id=batch_id, chain_id=chain_id, reason="no_active_host")
+        return
+    if not failed and connection.execute("SELECT 1 FROM free_direct_batches WHERE room_id=? AND batch_id=?", (room_id, batch_id)).fetchone():
+        return  # The host said this answer goes straight to the user.
+    own = connection.execute("SELECT purpose FROM member_requests WHERE message_id=? AND member_id=?", (batch_id, host["id"])).fetchone()
+    if host["id"] != batch["host_id"] and (review or own and own["purpose"] not in ("handoff", "keep_working")):
+        if failed or not review:
+            # An original assignee already has a request on this message. A notice can anchor the separate hand-back.
+            key = f"handoff:{batch_id}"
+            if wake_host(connection, room_id, chain_id, handoff_notice(connection, room_id, batch_id, False), key):
+                observer.notice_handoff(connection, room_id, batch_id, key)
+    elif not own:
+        request_id = insert_request(connection, room_id, host["id"], batch_id, chain_id, "handoff", "host")
+        observer.record_handoff(connection, room_id, batch_id, batch_id)
+        if failed:
+            failure_handoff_event(connection, room_id, "queued", batch_id=batch_id, chain_id=chain_id,
+                                  message_id=batch_id, request_id=request_id, member_id=host["id"])
+    elif own["purpose"] == "keep_working":
+        key = f"handoff:{batch_id}"
+        if wake_host(connection, room_id, chain_id, handoff_notice(connection, room_id, batch_id, False), key):
+            observer.notice_handoff(connection, room_id, batch_id, key)
+    elif not failed and reopen_review_handoff(connection, room_id, batch_id, host["id"]):
+        observer.record_handoff(connection, room_id, batch_id, batch_id)
+    else:
+        # An owner retried after the first hand-back. Return the new outcome as a notice.
+        retried = connection.execute("SELECT MAX(id) FROM member_requests WHERE room_id=? AND batch_id=?", (room_id, batch_id)).fetchone()[0]
+        key = f"retried:{batch_id}:{retried}"
+        if wake_host(connection, room_id, chain_id, handoff_notice(connection, room_id, batch_id, True), key):
+            observer.notice_handoff(connection, room_id, batch_id, key)
 
 
 def summarize_groups(connection, room_id):
@@ -3764,7 +3867,7 @@ def expire_executions(connection, room_id):
         "SELECT id,lease_until FROM member_executions WHERE room_id=? AND status IN ('dispatched','started') AND lease_until<=?",
         (room_id, now)).fetchall() if lease_expired(row["lease_until"], now)]
     for row in stale:
-        finish_execution(connection, row["id"], "failed", Text("执行租约到期，接入程序未续租"), "failed")
+        finish_execution(connection, row["id"], "failed", LEASE_FAILURE_REASON, "failed")
     if stale:
         settle_batches(connection, room_id)
 
@@ -3834,6 +3937,100 @@ def hand_over_routes(connection, room_id, routes, departed_id):
             VALUES (?,?,?,?,?,'user',?)""", (room_id, host["id"], message_id, message_id, purpose, int(time.time())))
 
 
+# Notice keys that return finished work to the host: a batch coming back (also after a retry or a host change) or an
+# @everyone round to sum up. Unclaimed ones follow the host role like hand-back requests do.
+RETURN_WAKE_KINDS = ("handoff", "retried", "handoff_transfer", "group")
+
+
+def pending_handoffs(connection, room_id, host_id):
+    """The departing host's unclaimed returns: batch hand-backs (answered or failed), the notices returning finished work,
+    and failure notices, each marked `failed` when it carries a live failure."""
+    pending = connection.execute("""WITH waiting AS (
+        SELECT id,message_id,chain_id,purpose FROM member_requests WHERE room_id=? AND member_id=? AND status='pending'
+    ) SELECT r.id AS request_id,r.message_id,r.chain_id,r.purpose,'' AS key FROM waiting r WHERE r.purpose='handoff'
+    UNION SELECT r.id,w.message_id,w.chain_id,'notice',w.key FROM waiting r
+        JOIN free_host_wakes w ON w.room_id=? AND w.message_id=r.message_id WHERE r.purpose='notice'
+    UNION SELECT r.id,w.message_id,w.chain_id,'notice',w.key FROM waiting r
+        JOIN room_events e ON e.room_id=? AND e.kind='host.failure_handoff' AND json_extract(e.data,'$.outcome')='merged'
+            AND json_extract(e.data,'$.request_id')=r.id
+        JOIN free_host_wakes w ON w.room_id=e.room_id AND w.message_id=json_extract(e.data,'$.message_id')
+    ORDER BY request_id,message_id""", (room_id, host_id, room_id, room_id)).fetchall()
+    handoffs = []
+    for row in pending:
+        failed = (is_failure_wake(connection, room_id, row["key"]) if row["key"]
+                  else failed_batch(connection, room_id, review_batch_of(connection, row["message_id"]) or row["message_id"]))
+        if failed or not row["key"] or row["key"].partition(":")[0] in RETURN_WAKE_KINDS:
+            handoffs.append({**dict(row), "failed": failed})
+    return handoffs
+
+
+def hand_over_handoffs(connection, room_id, handoffs):
+    """Send unclaimed returns to the successor and retain the original chain and hand-back anchors.
+
+    Each goes once: a request is moved (or the successor's own earlier one reopened), or, when the successor already has
+    another request on that message, a `handoff_transfer` notice is written; failures are recorded as `host.failure_handoff`."""
+    if not handoffs:
+        return
+    host = connection.execute("SELECT id FROM room_members WHERE room_id=? AND role='host' AND status='active'", (room_id,)).fetchone()
+    for item in handoffs:
+        message_id, chain_id, purpose, key = (item[k] for k in ("message_id", "chain_id", "purpose", "key"))
+        facts = {"chain_id": chain_id, "message_id": message_id, "previous_request_id": item["request_id"]}
+
+        def record(outcome, **details):
+            if item["failed"]:
+                failure_handoff_event(connection, room_id, outcome, **facts, **details)
+        if not host:
+            record("stopped", reason="no_active_host")
+            continue
+        member_id = host["id"]
+        if key.startswith("host_failed:"):
+            # The former host's own failure reaches the successor through `hand_over_host_failures`.
+            continue
+        own = connection.execute("""SELECT r.id,r.purpose,r.status FROM member_requests r WHERE r.message_id=? AND r.member_id=?""",
+                                 (message_id, member_id)).fetchone()
+        if own and purpose == "handoff" and own["purpose"] != purpose:
+            batch_id = review_batch_of(connection, message_id) or message_id
+            wake_host(connection, room_id, chain_id, handoff_notice(connection, room_id, batch_id, False), f"handoff_transfer:{batch_id}")
+        elif not own:
+            request_id = insert_request(connection, room_id, member_id, message_id, chain_id, purpose, "host" if purpose == "handoff" else "system")
+            record("transferred", member_id=member_id, request_id=request_id)
+        elif own["status"] == "cancelled":
+            # A host coming back finds its own earlier carrier cancelled (moved away, left or removed): it is reopened.
+            connection.execute("DELETE FROM request_cancel_reasons WHERE request_id=?", (own["id"],))
+            connection.execute("UPDATE member_requests SET status='pending' WHERE id=?", (own["id"],))
+            record("transferred", member_id=member_id, request_id=own["id"])
+        else:
+            record("stopped", reason=f"own_request_{own['status']}", member_id=member_id, request_id=own["id"])
+
+
+def former_host_failures(connection, room_id, host_id):
+    """The departing host's own failed executions nobody acted on yet.
+
+    Not retried (a retry moves the requests off the execution), stopped, withdrawn or rewound, not a recovery attempt on a
+    notice about another of its failures, and not followed by a completed execution of its own (it had its chance then).
+    Work other hosts dispatched to it while it was a member already went back to them. A failed Goal wake-up or discussion
+    turn is left to the Goal or discussion, which resume under their own controls (as in `wake_after_own_failure`).
+    """
+    return connection.execute(f"""SELECT e.id,e.result,MAX(r.chain_id) AS chain_id FROM member_executions e
+        JOIN member_requests r ON r.execution_id=e.id
+        WHERE e.room_id=? AND e.member_id=? AND e.status='failed' AND {LIVE_FAILURE_SQL}
+        AND NOT (r.purpose='ask' AND r.created_by='host')
+        AND NOT EXISTS(SELECT 1 FROM member_requests g WHERE g.execution_id=e.id AND (g.purpose IN ('goal_continue','discuss_start','discuss_host')
+            OR EXISTS(SELECT 1 FROM session_requests s WHERE s.member_request_id=g.id)))
+        AND NOT EXISTS(SELECT 1 FROM free_host_wakes w WHERE w.room_id=e.room_id AND w.message_id=r.message_id AND w.key GLOB 'host_failed:*')
+        AND NOT EXISTS(SELECT 1 FROM member_executions later WHERE later.member_id=e.member_id AND later.id>e.id AND later.status='completed')
+        GROUP BY e.id ORDER BY e.id""", (room_id, host_id)).fetchall()
+
+
+def hand_over_host_failures(connection, room_id, failures):
+    """Tell the successor about each of the former host's unhandled failures once, on that failure's chain."""
+    # wake_host records where each one went, or why it stopped when there is no host; a key already used was told before.
+    for row in failures:
+        wake_host(connection, room_id, row["chain_id"], Text("前任主持人的执行 #{execution_id} 失败：{reason}。请查看原请求并处理还未完成的事项。",
+                                                             execution_id=row["id"], reason=str(row["result"])[:200]),
+                  f"former_host_failed:{row['id']}")
+
+
 def stop_member_work(connection, member_id, reason, cancel_reason, keep_pending=False, requeue=False):
     """Void a member's live execution and, unless `keep_pending`, every open request, so nothing restarts by itself.
 
@@ -3886,8 +4083,33 @@ def stop_room(connection, room_id, token):
     return free_view(connection, room_id)
 
 
+def stop_open_failures(connection, room_id, scope, params, reason):
+    """Mark the failures in `scope` (SQL on request r) the host has not taken in yet as stopped, so no late answer
+    revives them and no host change carries them on; a hand-back left with nothing else to return is cancelled too."""
+    rows = connection.execute(f"SELECT r.id,r.batch_id,r.execution_id FROM member_requests r WHERE r.room_id=? AND ({scope}) AND {OPEN_FAILURE_SQL}",
+                              (room_id, *params)).fetchall()
+    if not rows:
+        return
+    record_cancel_reasons(connection, f"id IN ({','.join('?' * len(rows))})", [row["id"] for row in rows], reason)
+    carriers = []
+    for batch_id in {row["batch_id"] for row in rows if row["batch_id"]}:
+        if not failed_batch(connection, room_id, batch_id) and not connection.execute(
+                "SELECT 1 FROM member_requests WHERE room_id=? AND batch_id=? AND status='completed'", (room_id, batch_id)).fetchone():
+            carriers.append(("message_id=? AND purpose='handoff'", batch_id))
+    for execution_id in {row["execution_id"] for row in rows}:
+        wake = connection.execute("SELECT message_id FROM free_host_wakes WHERE room_id=? AND key=?", (room_id, f"failed:{execution_id}")).fetchone()
+        if wake:
+            carriers.append(("message_id=? AND purpose='notice'", wake["message_id"]))
+    for where, value in carriers:
+        where = f"room_id=? AND {where} AND status='pending'"
+        record_cancel_reasons(connection, where, (room_id, value), reason)
+        connection.execute(f"UPDATE member_requests SET status='cancelled' WHERE {where}", (room_id, value))
+
+
 def stop_room_work(connection, room_id, reason, cancel_reason):
     """Void every live execution and open request of a room, e.g. when it is archived."""
+    # Before live executions end: a hand-back the host is working on still shows its failure as open.
+    stop_open_failures(connection, room_id, "1", (), cancel_reason)
     for row in connection.execute("SELECT id FROM member_executions WHERE room_id=? AND status IN ('dispatched','started')",
                                   (room_id,)).fetchall():
         finish_execution(connection, row["id"], "cancelled", reason, "cancelled", cancel_reason)
@@ -3948,7 +4170,7 @@ def withdraw_dispatch(connection, room_id, token, message_id, execution_id=None)
     live = connection.execute(f"""SELECT DISTINCT e.member_id FROM member_requests r JOIN member_executions e ON e.id=r.execution_id
         WHERE r.room_id=? AND {taken} AND e.status IN ('dispatched','started')""", (room_id, *batches, message_id)).fetchall()
     affected = bool(live) or connection.execute(f"""SELECT 1 FROM member_requests r
-        WHERE r.room_id=? AND {taken} AND r.status IN ('pending','delivering') LIMIT 1""",
+        WHERE r.room_id=? AND {taken} AND r.status IN ('pending','delivering','failed') LIMIT 1""",
                                                 (room_id, *batches, message_id)).fetchone() is not None
     redirect = dispatch_redirect_message(connection, host["id"], execution_id, message_id) if affected else None
     for row in live:
@@ -4748,7 +4970,9 @@ def execution_detail(connection, row):
     tag_request_relays(connection, row["room_id"], requests)
     tag_group_requests(connection, row["room_id"], requests)
     detail = public_execution(row)
-    bot_progress = connection.execute("SELECT * FROM bot_execution_progress WHERE execution_id=?", (row["id"],)).fetchone()
+    if row["status"] == "failed" and (failure_class := failure_class_of(connection, row["id"])):
+        detail["failure_class"] = failure_class
+    bot_progress =connection.execute("SELECT * FROM bot_execution_progress WHERE execution_id=?", (row["id"],)).fetchone()
     if bot_progress:
         detail["external_bot_progress"] = bot_progress_view(bot_progress)
     bot_activity = connection.execute("""SELECT updated_at FROM bot_turn_tickets
@@ -5495,6 +5719,8 @@ def execution_action(connection, room_id, execution_id, token, payload, member=N
         signed_out = failure_class_of(connection, execution_id) == "auth"
         retry_failed(connection, room_id, row)
         connection.execute("DELETE FROM execution_failures WHERE execution_id=?", (execution_id,))
+    elif action == "fail" and row["status"] == "failed" and payload.get("failure_class"):
+        confirm_late_failure(connection, room_id, row, payload)
     elif row["status"] not in ACTIVE:
         raise FileExistsError(Text("执行已结束"))
     elif action == "renew":
@@ -5624,6 +5850,25 @@ def record_failure_class(connection, room_id, execution_id, payload):
         VALUES (?,?,?,?,?,?)""", (execution_id, room_id, "quota", payload.get("resets", "")[:MAX_RESETS_TEXT], now, reset_at))
 
 
+def confirm_late_failure(connection, room_id, execution, payload):
+    """Refine a failure recorded without a class (a lapsed lease, an unknown outcome after a restart, any other unclassified
+    end) with the adapter's later evidence, without settling or waking the host twice.
+
+    Keyed on the missing class rather than the recorded wording, so neither side's text has to match the other's."""
+    execution_id = execution["id"]
+    if (failure_class_of(connection, execution_id)
+            or not connection.execute(f"SELECT 1 FROM member_requests r WHERE r.execution_id=? AND {LIVE_FAILURE_SQL} LIMIT 1",
+                                      (execution_id,)).fetchone()):
+        raise FileExistsError(Text("执行已结束"))
+    reason = incoming_text(payload.get("reason") or "执行失败", payload.get("reason_text"))
+    record_failure_class(connection, room_id, execution_id, payload)
+    connection.execute("UPDATE member_executions SET result=? WHERE id=?", (str(reason)[:MAX_EXECUTION_RESULT], execution_id))
+    save_text(connection, "execution", execution_id, "result", reason if len(reason) <= MAX_EXECUTION_RESULT else str(reason)[:MAX_EXECUTION_RESULT])
+    connection.execute("INSERT INTO room_events (room_id,at,kind,data) VALUES (?,?,'execution.failure_confirmed',?)",
+                       (room_id, int(time.time() * 1000), json.dumps({"execution_id": execution_id, "member_id": execution["member_id"],
+                                                                    "failure_class": payload["failure_class"]})))
+
+
 def retry_failed(connection, room_id, execution):
     """Owner retry of a failed execution: its requests go back to the same member's queue and the runner delivers them anew.
 
@@ -5645,7 +5890,10 @@ def retry_failed(connection, room_id, execution):
     now = int(time.time())
     connection.executemany("INSERT OR IGNORE INTO retried_requests (execution_id,request_id,retried_at) VALUES (?,?,?)",
                            [(execution["id"], request["id"], now) for request in requests])
-    connection.execute(f"UPDATE member_requests SET status='pending',execution_id=NULL WHERE id IN ({','.join('?' * len(requests))})",
+    marks = ",".join("?" * len(requests))
+    # A stop recorded on the failed requests no longer applies once the owner retries them.
+    connection.execute(f"DELETE FROM request_cancel_reasons WHERE request_id IN ({marks})", [request["id"] for request in requests])
+    connection.execute(f"UPDATE member_requests SET status='pending',execution_id=NULL WHERE id IN ({marks})",
                        [request["id"] for request in requests])
     reopen_batches(connection, room_id, requests)
     # Work handed out again under a goal: when it ends and the room is idle, the host is woken to carry on.
@@ -5653,7 +5901,7 @@ def retry_failed(connection, room_id, execution):
 
 
 def revive_failed(connection, room_id, execution):
-    """Take a late answer to an execution the runner failed, as long as nobody acted on that failure since.
+    """Take a late answer after a runner failure or lease expiry, including before the expiry sweep.
 
     The runner fails an execution when it sees the software's turn end with no answer; an answer arriving afterwards
     shows that judgement was wrong (e.g. the turn waited on a background agent). Its requests still marked failed and
@@ -5664,25 +5912,30 @@ def revive_failed(connection, room_id, execution):
         The live execution row, or None when the failure was already retried, was a discussion turn, or the member
         already has another live execution (one live execution per member).
     """
-    if execution["status"] != "failed":
+    if execution["paused_at"]:
         return None
     if observer.is_observation_answer(connection, execution["id"]) != (execution["member_id"] == observer.seat_id(connection, room_id)):
         return None
     if connection.execute("SELECT 1 FROM member_executions WHERE member_id=? AND id<>? AND status IN ('dispatched','started')",
                           (execution["member_id"], execution["id"])).fetchone():
         return None
-    if connection.execute("""SELECT 1 FROM member_requests r JOIN message_withdrawals w ON w.message_id=r.message_id
-        WHERE r.execution_id=?""", (execution["id"],)).fetchone():
+    if connection.execute("""SELECT 1 FROM member_requests r WHERE r.execution_id=? AND (
+        EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=r.message_id OR w.message_id=r.chain_id)
+        OR EXISTS(SELECT 1 FROM dispatch_withdrawals w WHERE w.message_id=r.message_id)
+        OR EXISTS(SELECT 1 FROM request_cancel_reasons c WHERE c.request_id=r.id))""", (execution["id"],)).fetchone():
         return None
-    requests = connection.execute(f"""SELECT id,batch_id,chain_id FROM member_requests r WHERE execution_id=? AND status='failed'
-        AND ({DETACHED_SQL} OR NOT EXISTS(SELECT 1 FROM session_requests s WHERE s.member_request_id=r.id))""", (execution["id"],)).fetchall()
+    status = "failed" if execution["status"] == "failed" else "delivering"
+    requests = connection.execute(f"""SELECT id,batch_id,chain_id FROM member_requests r WHERE execution_id=? AND status=?
+        AND ({DETACHED_SQL} OR NOT EXISTS(SELECT 1 FROM session_requests s WHERE s.member_request_id=r.id))""",
+                                  (execution["id"], status)).fetchall()
     if not requests:
         return None
-    connection.execute(f"UPDATE member_requests SET status='delivering' WHERE id IN ({','.join('?' * len(requests))})",
-                       [request["id"] for request in requests])
+    if status == "failed":
+        connection.execute(f"UPDATE member_requests SET status='delivering' WHERE id IN ({','.join('?' * len(requests))})",
+                           [request["id"] for request in requests])
     connection.execute("UPDATE member_executions SET status='started',lease_until=? WHERE id=?",
                        (int(time.time()) + LEASE_SECONDS, execution["id"]))
-    if not is_detached(connection, execution["id"]):
+    if status == "failed" and not is_detached(connection, execution["id"]):
         reopen_batches(connection, room_id, requests)
     return connection.execute("SELECT * FROM member_executions WHERE id=?", (execution["id"],)).fetchone()
 
@@ -5732,6 +5985,8 @@ def interrupt_member(connection, room_id, member_id, token, by_host=""):
                                      "member_id=? AND status='delivering' AND execution_id IN ("
                                      "SELECT id FROM member_executions WHERE member_id=? AND status IN ('dispatched','started'))",
                                      (member_id, member_id))
+    # The expiry sweep may have failed its work just before the stop reached the site.
+    stop_open_failures(connection, room_id, "r.execution_id=(SELECT MAX(id) FROM member_executions WHERE member_id=?)", (member_id,), "user_stop")
     stop_member_work(connection, member_id, reason, "user_stop", keep_pending=True)
     if not by_host:
         connection.execute("INSERT OR REPLACE INTO member_schedule_stops (member_id,stopped_at) VALUES (?,?)",
@@ -6647,10 +6902,12 @@ def member_action(connection, room_id, member_id, token, payload, *, return_view
             raise FileExistsError(Text("MOSS 窗口不能移除成员、让成员暂离或更换主持人。"))
     if member["access"] == "external" and action in ("role", "active", "adopt"):
         raise ValueError(Text("外部成员不能担任主持人或被请回；需要时重新邀请"))
-    routed = []
+    routed, handoffs, host_failures = [], [], []
     if action in ("away", "remove"):
         if member["role"] == "host":
             discussion.pause_session_for_host_change(connection, room_id)
+            handoffs = pending_handoffs(connection, room_id, member_id)
+            host_failures = former_host_failures(connection, room_id, member_id)
         else:
             discussion.session_member_change(connection, room_id, member, action)
         # Unnamed messages still waiting on a departing host move to its successor instead of being dropped.
@@ -6691,6 +6948,8 @@ def member_action(connection, room_id, member_id, token, payload, *, return_view
             old_host = connection.execute("SELECT id FROM room_members WHERE room_id=? AND role='host' AND id<>?", (room_id, member_id)).fetchone()
             if old_host:
                 routed = open_route_messages(connection, old_host["id"], pending_only=True)
+                handoffs = pending_handoffs(connection, room_id, old_host["id"])
+                host_failures = former_host_failures(connection, room_id, old_host["id"])
                 marks = ",".join("?" * len(HOST_ONLY_PENDING_PURPOSES))
                 where = f"member_id=? AND purpose IN ({marks}) AND status='pending'"
                 params = (old_host["id"], *HOST_ONLY_PENDING_PURPOSES)
@@ -6702,8 +6961,10 @@ def member_action(connection, room_id, member_id, token, payload, *, return_view
             pin_host(connection, room_id, old_host["id"] if old_host else None)
     else:
         raise ValueError(Text("action 须为 away、active、remove、role、adopt、adopt_failed 或 model_changed"))
-    settle_batches(connection, room_id)
     sync_participants(connection, room_id)
+    hand_over_handoffs(connection, room_id, handoffs)
+    hand_over_host_failures(connection, room_id, host_failures)
+    settle_batches(connection, room_id)
     hand_over_routes(connection, room_id, routed, member_id if action in ("away", "remove") else None)
     return free_view(connection, room_id) if return_view else None
 

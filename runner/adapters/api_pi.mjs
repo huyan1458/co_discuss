@@ -294,9 +294,12 @@ export function recover_turn(record) {
   const settled = endings[0];
   const last = entries.findLast(event => event.type === 'message_end' && event.message?.role === 'assistant')?.message;
   const outcomes = entries.filter(event => event.type === 'tool_execution_end').map(event => event.result?.details?.codiscuss);
+  const compaction = entries.findLast(event => event.type === 'compaction_end' && event.errorMessage);
+  if (compaction) return { status: 'failed', exact: true, failure_class: 'compaction_failed',
+    reason: room_text('会话上下文压缩失败（{reason}），下次执行将改用新会话；请缩短输入或拆分任务后重试', { reason: compaction.errorMessage }) };
   if (entries.some(event => event.type === 'codiscuss.pi_failure'
-    || (event.type === 'response' && event.success === false && event.command !== 'steer')
-    || (event.type === 'compaction_end' && event.errorMessage)) || outcomes.some(outcome => outcome?.fatal)) return { status: 'failed', exact: true };
+    || (event.type === 'response' && event.success === false && event.command !== 'steer'))
+    || outcomes.some(outcome => outcome?.fatal)) return { status: 'failed', exact: true };
   if (settled?.aborted !== false || last?.stopReason === 'aborted') return unknown;
   if (last?.stopReason === 'error') return { status: 'failed', exact: true };
   const text = outcomes.some(outcome => outcome?.terminal) || last?.stopReason === 'toolUse' ? '' : assistant_text(last);

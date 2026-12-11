@@ -734,7 +734,11 @@ async function recover_turn(record) {
   const unknown = { status: 'unknown', exact: false };
   if (record?.kind !== 'codex_turn' || !record.thread_id || !record.turn_id) return unknown;
   const file = record.rollout_path || session_path(record.thread_id);
-  return file ? log_scan('recover', file, { thread_id: record.thread_id, turn_id: record.turn_id }) : unknown;
+  if (!file) return unknown;
+  const { failure_info, ...outcome } = await log_scan('recover', file, { thread_id: record.thread_id, turn_id: record.turn_id });
+  if (!failure_info) return outcome;
+  const details = failure_class('', { failure_info });
+  return { ...outcome, ...(details.failure_class && failure_info.message ? { reason: failure_info.message, ...details } : {}) };
 }
 
 /** Read the last model call from a rollout shared by the CLI and desktop app. */

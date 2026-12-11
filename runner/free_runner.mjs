@@ -1324,7 +1324,6 @@ export class FreeRoomRunner {
     this.not_retryable = new Set();
     // Executions whose turn an adapter that cannot stop it saw end (`on_turn_end`); only a voided one's stop report reads it.
     this.turn_ended = new Set();
-    this.failure_classes = new Map();
     this.snapshots = new Map();
     this.session_observations = new Map();
     this.observing = new Map();
@@ -2393,7 +2392,8 @@ export class FreeRoomRunner {
         && (!resume || !task.expert_prompt_in_task || Boolean(task.steward_prompt_note || task.host_rule_note));
       if (task.scratch_created) this.store.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?,?)')
         .run(`scratch:${execution.id}`, JSON.stringify({ member: member.name, id: execution.id }));
-      this.store.db.prepare('DELETE FROM metadata WHERE key IN (?,?)').run(`recovery:${execution.id}`, `recovery-denied:${execution.id}`);
+      this.store.db.prepare('DELETE FROM metadata WHERE key IN (?,?,?)')
+        .run(`recovery:${execution.id}`, `recovery-denied:${execution.id}`, `failure-evidence:${execution.id}`);
       this.preparations.delete(execution.id);
       invoked = true;
       const current_snapshot = this.snapshots.get(execution.id);
@@ -2494,12 +2494,9 @@ export class FreeRoomRunner {
           if (!current()) return;
           if (not_started) this.not_started.add(live());
           if (!retryable) this.not_retryable.add(live());
-          // The adapter's classification goes to the site with the failure: `quota` holds the member until it resets,
-          // `auth` asks for signing in again, `output_truncated` states where the model's reply was cut.
-          if (FAILURE_CLASSES.includes(failure_class)) this.failure_classes.set(live(), { failure_class, ...(resets ? { resets: String(resets) } : {}),
-            ...(Number.isSafeInteger(reset_at) && reset_at > 0 ? { reset_at } : {}) });
           try {
             if (this.row(member.name)?.execution_id !== live()) return;
+            this.remember_failure(live(), error, { failure_class, resets, reset_at });
             const retry_binding = !isolated_session && (resume_session ? `network:${adapter.adapter}:${resume_session}` : not_started && network_binding);
             if (retry_binding) this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`retry-reason:${live()}`, retry_binding);
             this.save(member.name, { error });
@@ -2712,6 +2709,13 @@ export class FreeRoomRunner {
     const execution = active.get(row.execution_id);
     if (!execution) {
       if (await this.closing(member, row)) return;
+      if (row.execution_id && this.store.db.prepare('SELECT 1 FROM metadata WHERE key IN (?,?)')
+        .get(`failure-evidence:${row.execution_id}`, `recovery:${row.execution_id}`)) {
+        // Only refines a failure the site already recorded, so it must not keep the member from going idle.
+        try { await this.confirm_ended_failure(member.name, await api(this.config, `/executions/${row.execution_id}`)); }
+        catch (error) { this.log(`失败原因未补报：${error.message}`); }
+      }
+      this.forget_failure(row.execution_id);
       this.forget_owner(row.execution_id);
       this.activity.delete(row.execution_id);
       await this.report_segments(row.execution_id, true);
@@ -2744,7 +2748,10 @@ export class FreeRoomRunner {
     }
     if (this.delivering.has(execution.id)) return;
     // A restart between persisting and invoking cannot prove non-delivery, so it never resends.
-    if (row.status === 'delivering') return this.fail(member.name, execution.id, room_text("上次投递结果不明，未自动重发；请核对原会话后重新发送"));
+    if (row.status === 'delivering') {
+      if (this.failure_evidence(execution.id) || this.execution_record(`recovery:${execution.id}`)) return this.recover_orphan(member, row, execution);
+      return this.fail(member.name, execution.id, room_text("上次投递结果不明，未自动重发；请核对原会话后重新发送"));
+    }
     if (execution.paused_at) {
       // A paused turn ending is not a failure: the execution waits, renewed, for the owner's words.
       if (await this.hold_paused(member, row, execution)) return;
@@ -2818,13 +2825,12 @@ export class FreeRoomRunner {
       if (map.has(old)) { map.set(id, map.get(old)); map.delete(old); }
     }
     for (const set of [this.denied, this.not_started, this.not_retryable, this.turn_ended]) if (set.delete(old)) set.add(id);
-    if (this.failure_classes.has(old)) { this.failure_classes.set(id, this.failure_classes.get(old)); this.failure_classes.delete(old); }
     const snapshot = this.snapshots.get(old);
     const next = snapshot ? this.start_workspace(id, { member: snapshot.member, directory: snapshot.directory,
       project_access: snapshot.project_access, checkpoint_read_only: snapshot.checkpoint_read_only,
       detached: snapshot.detached, ...(snapshot.edited ? { edited: new Set() } : {}) },
     (snapshot.extras || []).map(item => item.directory), true) : this.watch_workspace(name, id);
-    for (const prefix of ['owner', 'delivery']) {
+    for (const prefix of ['owner', 'delivery', 'failure-evidence']) {
       const value = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`${prefix}:${old}`)?.value;
       if (!value) continue;
       this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`${prefix}:${id}`, value);
@@ -2980,7 +2986,8 @@ export class FreeRoomRunner {
    */
   async adopt_turn(name, source, execution, handle, steer) {
     await this.carry_on(name, source, execution.id);
-    for (const store of [this.exited, this.replies, this.failure_classes, this.refusal_hints]) store.delete(execution.id);
+    this.forget_failure(execution.id);
+    for (const store of [this.exited, this.replies, this.refusal_hints]) store.delete(execution.id);
     for (const store of [this.denied, this.not_started, this.not_retryable, this.turn_ended]) store.delete(execution.id);
     for (const [member, kept] of this.lingering) {
       kept.delete(handle);
@@ -3679,9 +3686,13 @@ export class FreeRoomRunner {
   async recover_orphan(member, row, execution) {
     const latest = await api(this.config, `/executions/${execution.id}`);
     if (!['dispatched', 'started'].includes(latest.status)) {
+      await this.confirm_ended_failure(member.name, latest);
+      this.forget_failure(execution.id);
       this.forget_owner(execution.id);
       return this.save(member.name, { status: 'idle', error: '' });
     }
+    const observed = this.failure_evidence(execution.id);
+    if (observed) return this.fail(member.name, execution.id, observed.reason);
     const submitted = ['accepted', 'rejected'].includes(latest.delivery?.last_submission?.outcome);
     // A follow-up the program opened is not resumed or failed across a restart: nothing it lost was asked for by anyone.
     if (!submitted && latest.requests?.length && latest.requests.every(item => PROGRAM_OPENED.includes(item.purpose))) {
@@ -3689,12 +3700,12 @@ export class FreeRoomRunner {
       return this.end_quiet(member.name, execution.id);
     }
     if (submitted) return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }));
-    let saved;
-    try { saved = JSON.parse(this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`recovery:${execution.id}`)?.value || 'null'); }
-    catch { /* Invalid or old local records cannot identify a turn. */ }
-    const result = !row.error && saved?.adapter === this.config.participants[member.name]?.adapter
-      ? await recover_turn(saved.adapter, saved.record) : { status: 'unknown' };
-    if (result.status === 'completed' && result.exact) {
+    const result = await this.recovered_turn(member.name, execution.id);
+    if (result.status === 'failed' && result.exact && result.reason) {
+      this.remember_failure(execution.id, result.reason, result);
+      return this.fail(member.name, execution.id, result.reason);
+    }
+    if (!row.error && result.status === 'completed' && result.exact) {
       this.replies.set(execution.id, result.text || '');
       if (result.denied
         || this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`recovery-denied:${execution.id}`)) this.denied.add(execution.id);
@@ -3710,6 +3721,44 @@ export class FreeRoomRunner {
     }
     if (!row.error && result.status !== 'failed' && await this.resume_after_restart(member, latest)) return;
     return this.fail(member.name, execution.id, RESTART_REASON);
+  }
+  /** Read only the adapter record tied to this delivery. */
+  async recovered_turn(name, execution_id) {
+    const saved = this.execution_record(`recovery:${execution_id}`);
+    return saved && saved.adapter === this.config.participants[name]?.adapter
+      ? recover_turn(saved.adapter, saved.record) : { status: 'unknown', exact: false };
+  }
+  /** Old local records may be incomplete; unusable evidence cannot identify an outcome. */
+  execution_record(key) {
+    try { return JSON.parse(this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value || 'null'); }
+    catch { return null; }
+  }
+  /** Persist the adapter's classification before sending it, bound to this execution only. */
+  remember_failure(id, reason, { failure_class, resets, reset_at }) {
+    if (!FAILURE_CLASSES.includes(failure_class)) return;
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`failure-evidence:${id}`, JSON.stringify({
+      reason, failure_class, ...(resets ? { resets: String(resets) } : {}),
+      ...(Number.isSafeInteger(reset_at) && reset_at > 0 ? { reset_at } : {}),
+    }));
+  }
+  failure_evidence(id) {
+    return this.execution_record(`failure-evidence:${id}`);
+  }
+  forget_failure(id) {
+    this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(`failure-evidence:${id}`);
+  }
+  /**
+   * Expiry may win the race with a classified failure; the site can still record the known cause. Best effort: the
+   * failure itself is already recorded, so an error here is logged and never holds up the tick.
+   */
+  async confirm_ended_failure(name, execution) {
+    if (execution.status !== 'failed' || execution.failure_class) return;
+    try {
+      const evidence = this.failure_evidence(execution.id) || await this.recovered_turn(name, execution.id);
+      if (evidence.reason && FAILURE_CLASSES.includes(evidence.failure_class)) {
+        await this.send_failure_report(execution.id, evidence.reason, evidence);
+      }
+    } catch (error) { this.log(`失败原因未补报：${error.message}`); }
   }
   /**
    * A turn a restart ended midway goes on once in its own session, told to check the workspace first, instead of
@@ -3846,12 +3895,9 @@ export class FreeRoomRunner {
     this.activity.delete(execution_id);
     this.not_started.delete(execution_id);
     this.not_retryable.delete(execution_id);
-    const failure_class = this.failure_classes.get(execution_id) || {};
-    this.failure_classes.delete(execution_id);
     await this.report_segments(execution_id, true);
-    let recorded = true;
-    try { await api(this.config, `/executions/${execution_id}`, { action: 'fail', reason, ...failure_class, diagnostics }); }
-    catch (error) { if (!/HTTP 409/.test(error.message)) throw error; recorded = false; }
+    const recorded = await this.send_failure_report(execution_id, reason, this.failure_evidence(execution_id), diagnostics);
+    this.forget_failure(execution_id);
     if (recorded && this.on_failed) {
       try { this.on_failed({ member: name, execution_id, reason, room: this.config.room, title: this.room_title || '' }); }
       catch (error) { this.log(`失败通知未记录：${error.message}`); }
@@ -3860,6 +3906,17 @@ export class FreeRoomRunner {
     if (!locally_stopped || this.row(name)?.execution_id === execution_id) this.save(name, { status: 'idle', error: reason });
     if (!locally_stopped) this.stop_member(name);
     this.forget_owner(execution_id);
+  }
+  /** Send the same execution-bound report again if transport failed; a conflict means its outcome already won. */
+  async send_failure_report(execution_id, reason, evidence, diagnostics) {
+    const { failure_class, resets, reset_at } = evidence || {};
+    try {
+      await api(this.config, `/executions/${execution_id}`, { action: 'fail', reason, failure_class, resets, reset_at, diagnostics });
+      return true;
+    } catch (error) {
+      if (!/HTTP 409/.test(error.message)) throw error;
+      return false;
+    }
   }
   /**
    * Hand the owner's pending interjections to the software running each execution, in order, through the steer handle

@@ -531,7 +531,7 @@ function turn_outcome(fd, event) {
     const error = event.error;
     return typeof error === 'object' && !Array.isArray(error)
       && [error.message, error.codex_error_info, error.codexErrorInfo].some(is_string)
-      ? { status: 'failed', exact: true } : unknown;
+      ? { status: 'failed', exact: true, failure_info: error } : unknown;
   }
   const text = rollout_answer(fd, event.last_agent_message);
   return text == null || typeof text === 'string' ? { status: 'completed', exact: true, text: text || '' } : unknown;

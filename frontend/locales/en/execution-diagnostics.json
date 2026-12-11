@@ -27,5 +27,13 @@
   "记录本次写入 {value1} 个文件": "Recorded writes to {value1} files in this run",
   "另有 {value1} 个文件未列出": "{value1} additional files omitted",
   "记录本次写入": "Write recorded in this run",
-  "只有快照变化": "Change observed in snapshot"
+  "只有快照变化": "Change observed in snapshot",
+  "执行 E{value1} 的失败原因确认为 {value2}": "Run E{value1}'s failure was confirmed as {value2}",
+  "失败交回排给主持人 {value1}：请求 R{value2}，挂在 #{value3}": "Failure hand-back queued for host {value1}: request R{value2}, under #{value3}",
+  "失败通知 #{value1} 并入主持人 {value2} 待处理的请求 R{value3}": "Failure notice #{value1} joined host {value2}'s pending request R{value3}",
+  "前任主持人未领的失败交回转给 {value1}：请求 R{value2}，挂在 #{value3}": "The previous host's unclaimed failure hand-back moved to {value1}: request R{value2}, under #{value3}",
+  "主持人执行 E{value1} 额度用尽，已提醒房主（#{value2}）": "Host run E{value1} ran out of quota; the owner was notified (#{value2})",
+  "主持人自救执行 E{value1} 又失败，不再自动唤醒，已提醒房主（#{value2}）": "The host's recovery run E{value1} also failed; automatic wake-ups stopped and the owner was notified (#{value2})",
+  "主持人执行 E{value1} 失败，交由 Goal 继续唤醒": "Host run E{value1} failed; the Goal will wake the host again",
+  "失败交回未送出：{value1}": "Failure hand-back not delivered: {value1}"
 }

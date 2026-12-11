@@ -179,7 +179,11 @@ function recover_turn(record) {
   const end = terminal[0];
   if (terminal.length !== 1 || entries.at(-1) !== end || end.type !== 'end' || end.sessionId !== record.session_id)
     return { status: 'unknown', exact: false };
-  if (end.stopReason !== 'end_turn' || end.error) return { status: 'failed', exact: true };
+  if (end.stopReason !== 'end_turn' || end.error) {
+    const reason = String(end.message || end.error?.message || end.error || '');
+    const details = grok_failure_class(reason);
+    return { status: 'failed', exact: true, ...(details.failure_class ? { reason, ...details } : {}) };
+  }
   const responses = new Map();
   for (const entry of entries) note(entry, responses);
   return { status: 'completed', exact: true, text: responses.get('text')?.trim() || '', denied: entries.some(is_refusal) };

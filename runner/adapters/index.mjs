@@ -56,7 +56,8 @@
  *     closed window or a refused operation: the runner then neither captures the last remark nor retries), `on_process(handle)` with `kill()` when it can stop (`handle.stop_on_shutdown = false` when only the owner's stop may
  *     run it, not the runner's shutdown), `on_output(path, line)` for its process log;
  *   - optional `recover_turn(record)` reads a delivery recorded by `task.on_recovery(record)` and returns
- *     `{status: 'completed'|'interrupted'|'failed'|'unknown', exact, text?, denied?}` without invoking software;
+ *     `{status: 'completed'|'interrupted'|'failed'|'unknown', exact, text?, denied?, reason?, failure_class?, resets?, reset_at?}`
+ *     without invoking software. Failure details use the same classification as `on_failure`;
  *   - optional `receipt(config, id)` for deliveries confirmed later (`status: 'sidecar_pending'`),
  *     `into_window(profile, binding)` (this delivery goes into the member's own open window), `cleanup(directory)`
  *     (remove what a deleted room left in the software) and `sweep(service_home, user_home)` (back up and remove retired

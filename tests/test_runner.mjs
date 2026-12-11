@@ -6440,6 +6440,7 @@ async function free_fixture(t) {
           response.writeHead(execution.status === 'completed' ? 409 : 503); response.end('{}'); return;
         }
         execution.status = 'failed'; execution.result = body.reason;
+        execution.failure_class = body.failure_class || '';
         const failed_request = execution.requests.find(item => item.purpose === 'discuss' && item.session_id);
         if (failed_request) state.pending = [{ id: 90, purpose: 'discuss_host', session_id: failed_request.session_id,
           cause_kind: 'request_failed', source_message_id: failed_request.message_id }];
@@ -9316,9 +9317,70 @@ test('restart recovery captures only the exact completed delivery and never rede
       assert.equal(f.state.posts[0].body.text, 'Recovered answer');
       assert.equal(f.state.posts[0].body.submission_id, `auto-capture-${execution.id}`);
     }
-    if (['failed-turn', 'unknown-error', 'old-turn', 'child-turn', 'conflict', 'wrong-session', 'legacy-retry'].includes(scenario)) assert.match(execution.result, /重启后无法确认上次执行结果/, scenario);
+    if (scenario === 'failed-turn') {
+      assert.equal(execution.result, codex[2].payload.error.message);
+      assert.equal(execution.failure_class, 'policy_blocked');
+    }
+    if (['unknown-error', 'old-turn', 'child-turn', 'conflict', 'wrong-session', 'legacy-retry'].includes(scenario)) assert.match(execution.result, /重启后无法确认上次执行结果/, scenario);
     if (['empty', 'denied', 'agy-denied'].includes(scenario)) assert.match(execution.result, /会话已结束，但未提交本次回答/, scenario);
   }
+});
+
+test('restart keeps an exact adapter failure even if its lease already expired', async t => {
+  for (const expired of [false, true]) {
+    await t.test(expired ? 'after lease expiry' : 'with a live lease', async t => {
+      const { config, store, state } = await free_fixture(t);
+      config.participants.Claude.adapter = 'antigravity_cli';
+      const path = join(config.directory, 'agy-result.log');
+      const reason = 'FAILED_PRECONDITION (code 400): User location is not supported for the API use.';
+      writeFileSync(path, [
+        { event: 'init', conversation_id: 'session-id' },
+        { event: 'result', result: { conversation_id: 'session-id', status: 'ERROR', error: reason } },
+      ].map(JSON.stringify).join('\n') + '\n');
+      let deliveries = 0;
+      const deliver = async (_config, _binding, task) => {
+        deliveries++;
+        task.on_binding('session-id');
+        task.on_recovery({ kind: 'agy_process', session_id: 'session-id', log_path: path, offset: 0 });
+        task.on_process(Object.assign(new EventEmitter(), { kill() {} }));
+        return { status: 'accepted' };
+      };
+      await new FreeRoomRunner(config, store, deliver).tick();
+      const execution = state.executions[0];
+      if (expired) Object.assign(execution, { status: 'failed', result: '执行租约到期，接入程序未续租' });
+      await new FreeRoomRunner(config, store, deliver).tick();
+      assert.equal(execution.status, 'failed');
+      assert.equal(execution.failure_class, 'region_blocked');
+      assert.match(execution.result, /User location is not supported/);
+      assert.equal(deliveries, 1);
+      assert.equal(state.posts?.length || 0, 0);
+    });
+  }
+});
+
+test('a classified failure survives a lost report and restart without another delivery', async t => {
+  const { config, store, state } = await free_fixture(t);
+  const reason = 'Sign-in expired';
+  let deliveries = 0, current_task;
+  const deliver = async (_config, _binding, task) => {
+    deliveries++;
+    current_task = task;
+    task.on_process(Object.assign(new EventEmitter(), { kill() {} }));
+    return { status: 'accepted' };
+  };
+  const runner = new FreeRoomRunner(config, store, deliver);
+  await runner.tick();
+  const execution = state.executions[0];
+  current_task.on_failure(reason, { failure_class: 'auth', retryable: false });
+  state.before_fail = () => false;
+  await assert.rejects(runner.tick(), /HTTP 503/);
+  state.before_fail = null;
+  await new FreeRoomRunner(config, store, deliver).tick();
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.result, reason);
+  assert.equal(execution.failure_class, 'auth');
+  assert.equal(deliveries, 1);
+  assert.equal(state.calls.filter(call => call === `POST /executions/${execution.id} fail`).length, 2);
 });
 
 test('host experience migrates a multiline preference once and preserves the legacy editor', () => {

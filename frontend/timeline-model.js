@@ -560,7 +560,7 @@ const MEMBER_STATUS = { active: t('在场'), away: t('暂离'), removed: t('移�
 const ROLES = { host: t('主持人'), member: t('成员') };
 /** The event's group, which colors its tag: message, request, execution, flow (batch, queue, chain), scheduler, room. */
 export const EVENT_GROUPS = { api: t('输入'), message: t('消息'), request: t('请求'), execution: t('执行'), batch: t('流转'), queue: t('流转'), chain: t('流转'),
-  scheduler: t('调度'), member: t('房间'), discussion: t('房间'), room: t('房间') };
+  host: t('流转'), scheduler: t('调度'), member: t('房间'), discussion: t('房间'), room: t('房间') };
 const OPEN_EXECUTIONS = new Set(["dispatched", "started"]);
 const OPEN_REQUESTS = new Set(["pending", "delivering"]);
 // Who sent a write, from the first product of its User-Agent.
@@ -593,6 +593,21 @@ function api_text(event) {
   return `${actor}（${client}${data.bridged ? t('·中转') : ""}）POST ${data.path}${action}${outcome}${text}`;
 }
 
+/** Where a failure's hand-back or notice went (`host.failure_handoff`), one whole sentence per outcome. */
+function failure_handoff_text(data, name) {
+  const who = name(data.member_id), place = data.message_id || data.batch_id;
+  switch (data.outcome) {
+    case "queued": return t('失败交回排给主持人 {value1}：请求 R{value2}，挂在 #{value3}', { value1: who, value2: data.request_id, value3: place });
+    case "merged": return t('失败通知 #{value1} 并入主持人 {value2} 待处理的请求 R{value3}', { value1: data.message_id, value2: who, value3: data.request_id });
+    case "transferred": return t('前任主持人未领的失败交回转给 {value1}：请求 R{value2}，挂在 #{value3}', { value1: who, value2: data.request_id, value3: place });
+    case "owner": return data.reason === "quota"
+      ? t('主持人执行 E{value1} 额度用尽，已提醒房主（#{value2}）', { value1: data.execution_id, value2: data.message_id })
+      : t('主持人自救执行 E{value1} 又失败，不再自动唤醒，已提醒房主（#{value2}）', { value1: data.execution_id, value2: data.message_id });
+    case "delegated": return t('主持人执行 E{value1} 失败，交由 Goal 继续唤醒', { value1: data.execution_id });
+    default: return t('失败交回未送出：{value1}', { value1: data.reason || data.outcome });
+  }
+}
+
 /** One line in plain words for an event; `name` turns a member id into a display name. */
 export function event_text(event, name) {
   const data = event.data, who = name(data.member_id);
@@ -614,6 +629,8 @@ export function event_text(event, name) {
     case "execution.retry": return data.stopped ? t('执行 E{value1} 停止自动重试', { value1: data.execution_id }) : t('执行 E{value1} 第 {value2} 次重试{value3}', { value1: data.execution_id, value2: data.attempt, value3: data.reason ? `：${data.reason}` : "" });
     case "execution.scheduled": return t('执行 E{value1} 是主持人自设定时（{value2}）到点后的定时回报', { value1: data.execution_id, value2: data.schedule || data.task_id });
     case "execution.followup": return t('执行 E{value1} 是执行 E{value2} 的续报（它留下的后台任务回报了）', { value1: data.execution_id, value2: data.source_id });
+    case "execution.failure_confirmed": return t('执行 E{value1} 的失败原因确认为 {value2}', { value1: data.execution_id, value2: data.failure_class });
+    case "host.failure_handoff": return failure_handoff_text(data, name);
     case "execution.late_answer": return t('执行 E{value1} 作废后迟到的回答：{value2}', { value1: data.execution_id, value2: data.text });
     case "batch.opened": return t('批次 #{value1} 开启（{value2} 派出，链 #{value3}）', { value1: data.batch_id, value2: name(data.host_id), value3: data.chain_id });
     case "batch.settled": return t('批次 #{value1} 已收齐', { value1: data.batch_id });
