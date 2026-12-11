@@ -101,6 +101,8 @@ export function host_model_rules(model_identity, role, overrides) {
  *   software can be followed when it fires, so the host's comes into the room (`'window'`: only a delivery into its open
  *   window; absent: none).
  * - `capabilities.local_skills`: whether the behaviour implements `skills()` to list locally installed skills.
+ * - `capabilities.web_off`: whether a run can be started without any web access (`no_web` in its API context), as a
+ *   private link's order room requires; software without it is not taken there.
  * - `capabilities.system_prompt`: where the member's own prompt can go into the software's system prompt: `session`
  *   (set when the runner starts a new session and kept by it after: Claude Code's snapshot, a Codex thread's developer
  *   instructions, the first system message of a Pi session, which a changed prompt only follows as an addendum the model
@@ -361,7 +363,7 @@ export const ADAPTER_PROFILES = {
     // the protocol: images are sent until the provider refuses them, then the model is remembered as text-only (api_pi.mjs).
     windows_command: 'codiscuss',
     capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
-      chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session' },
+      chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true },
   },
 };
 

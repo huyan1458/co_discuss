@@ -2262,6 +2262,10 @@ export class FreeRoomRunner {
       if (!read.supported) return this.fail(member.name, execution.id,
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
+    // A private link's order room: its runs go without web access, so only software that can turn it off runs there.
+    const no_web = latest_guest?.no_web === true;
+    if (no_web && !capabilities_of(adapter.adapter).web_off) return this.fail(member.name, execution.id,
+      room_text('经私有链接来的单不能联网，当前软件无法关闭联网'));
     const protection = execution.restricted_origin ? 'conservative' : guest_level;
     const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level, latest_guest);
     if (paused) {
@@ -2427,7 +2431,7 @@ export class FreeRoomRunner {
         } } : {}),
         api_context: { site: this.config.site, room: this.config.room, token: this.config.members[member.name].token,
           home: this.config.api_home, mode: 'free', role: this.config.steward || this.config.steward_private || group ? 'member' : member.role || 'member', execution_id: execution.id,
-          ...(isolated_report ? { restricted_group_report: true } : {}),
+          ...(isolated_report ? { restricted_group_report: true } : {}), ...(no_web ? { no_web: true } : {}),
           ...(this.config.steward ? { moss_experience_access: task.access_path } : {}),
           ...(member.role === 'host' && !group && !this.config.steward && !this.config.steward_private ? { experience_access: task.access_path } : {}),
           ...(!execution.restricted_group_report && (this.config.steward || this.config.steward_private || group) ? { channel_send_access: task.access_path } : {}),
@@ -4225,9 +4229,14 @@ export class FreeRoomRunner {
       return this.chat_report(chat.id, { action: 'fail', reason: room_text("这位成员的接入方式看不到它的输出，暂不支持私聊窗；可在它自己的窗口里对话") });
     }
     // A private chat is a run of this room too: it takes the room's protection now, as a room delivery does (#14633 item 7).
-    const protection = guest_protection(await this.read_guest_state());
+    const guest = await this.read_guest_state();
+    const protection = guest_protection(guest);
+    // A private link's order room: the chat goes without web access too, and only on software that can turn it off.
+    const no_web = guest?.no_web === true;
     const paused = group && !managed_read_support(profile).supported
-      ? t('当前 MOSS 软件无法按群窗口要求以只读档运行。') : protection_pause(profile, protection);
+      ? t('当前 MOSS 软件无法按群窗口要求以只读档运行。')
+      : no_web && !capabilities_of(profile.adapter).web_off ? room_text('经私有链接来的单不能联网，当前软件无法关闭联网')
+        : protection_pause(profile, protection);
     if (paused) return this.chat_report(chat.id, { action: 'fail', reason: paused });
     if (!await this.chat_report(chat.id, { action: 'start' })) return;
     if (chat.kind === 'compact') {
@@ -4261,7 +4270,7 @@ export class FreeRoomRunner {
           turn.downloading = false;
         }
         if (turn.stopping) return settle({ stopped: true });
-        await this.deliver_private_turn(member, chat, turn, { profile, binding, chat_key, protection, group, files }, { notes, settle });
+        await this.deliver_private_turn(member, chat, turn, { profile, binding, chat_key, protection, no_web, group, files }, { notes, settle });
       } catch (error) { settle({ error: error.message }); }
     };
     ended.then(async ({ error, stopped }) => {
@@ -4302,7 +4311,7 @@ export class FreeRoomRunner {
       ...model_environment(this.config, null), ...design_environment(this.config, null),
     }), room_title: this.room_title, chat: true, chat_history: history,
       api_context: { site: this.config.site, room: this.config.room, token: this.config.members[member.name].token,
-        home: this.config.api_home, mode: 'free', role: task.role,
+        home: this.config.api_home, mode: 'free', role: task.role, ...(settings.no_web ? { no_web: true } : {}),
         cwd: task.profile.cwd || this.config.cwd,
         ...(group ? { extra_directories: task.extra_directories } : {}),
         project_access: task.profile.project_access, ...(Number.isInteger(this.config.api_max_requests) ? { max_requests: this.config.api_max_requests } : {}) },

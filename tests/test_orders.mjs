@@ -15,7 +15,7 @@ import { DiscussionService } from '../runner/discussion_service.mjs';
 import { FreeRoomRunner } from '../runner/free_runner.mjs';
 import { resolve_locale, t as translate } from '../runner/i18n.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
-import { advance_orders, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_request, order_status, order_submit, result_spots } from '../runner/orders.mjs';
+import { advance_orders, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_link_ready, order_request, order_status, order_submit, result_spots } from '../runner/orders.mjs';
 import { decide_order_request, SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
 import { room_templates_command } from '../runner/room_templates.mjs';
 
@@ -101,8 +101,8 @@ async function review_code(site, room, token) {
  * The host answers its first task with this result file and, when sent the self-review, submits it again with the
  * code (`confirm: false` submits it again without the code). Nobody else does anything.
  */
-const host_answers = (text, { confirm = true, second = text } = {}) => async ({ member, count, upload, answer, token, room }) => {
-  if (member !== 'Claude') return;
+const host_answers = (text, { confirm = true, second = text, host = 'Claude' } = {}) => async ({ member, count, upload, answer, token, room }) => {
+  if (member !== host) return;
   if (count === 1) await answer({ attachment_ids: [await upload(text)] });
   else if (count === 2) {
     const code = await review_code(f_site(room), room, token);
@@ -444,6 +444,34 @@ test('without smart scheduling, an order for a requester waits for the owner and
   assert.deepEqual(judged.order.screening, { action: 'accept', bypass: 'unconfigured' });
 });
 
+test('a link order room goes without web tools; a result that removing room references empties is held with every reason', async t => {
+  const f = await fixture(t);
+  const base_url = 'https://api.openai.com/v1';
+  save_launch_settings(f.home, { participants: { OpenAI: { adapter: 'api', base_url, api_protocol: 'responses', model: 'gpt-6-luna', ...save_api_key(f.home, { base_url, api_key: 'test' }) } } });
+  const { template } = room_templates_command(f.home, { action: 'save', name: '链接订单', template: {
+    members: [{ name: 'OpenAI', mode: 'cli', adapter: 'api' }, { name: 'OpenAI-2', mode: 'cli', adapter: 'api' }], host: 'OpenAI' } });
+  const definition = { ...f.definition, template_id: template.id,
+    workflow: { id: 'decision-council', members: { contrarian: 'OpenAI-2', outsider: 'OpenAI-2', alternatives: 'OpenAI', executor: 'OpenAI-2' } } };
+  const body = { definition, input_base64: encode({ question: '要不要换数据库？' }), request_id: 'lnk_0123456789abcdef.page-0001', requester: 'link:lnk_0123456789abcdef' };
+  const { order } = await order_submit(f.home, { ...body, revision: order_check(f.home, body).revision }, { site: f.site });
+  assert.equal(order_decide(f.home, { order_id: order.order_id, decision: 'accept' }).order.state, 'starting');
+  // One field is only a citation, another carries a local path: the hold names both, so releasing it is not "just format".
+  const back = String.fromCharCode(92);
+  const only_refs = JSON.stringify({ recommendation: '（#19）', next_steps: [`参考 C:${back}Users${back}alice${back}notes.txt`] });
+  const { service: make } = stand_in(f.site, host_answers(only_refs, { host: 'OpenAI' }));
+  const service = make(f.home);
+  f.services.push(service);
+  await drive(service, () => ['held', 'succeeded', 'failed'].includes(order_status(f.home, order).order.state));
+  const held = order_status(f.home, order).order;
+  assert.equal(held.state, 'held');
+  assert.deepEqual(held.hold, { reason: 'sensitive', spots: [{ kind: 'local_path', count: 2 }], reasons: ['sensitive', 'stripped'],
+    errors: [{ path: '$.recommendation', rule: 'emptied' }] });
+  assert.deepEqual(held.output_check, { action: 'hold', reason: 'sensitive', stripped: 1, reasons: ['sensitive', 'stripped'] });
+  assert.equal(held.result, undefined);
+  const guest = await call(f.site, `/api/rooms/${ledger_row(f.home).room_id}/guest`, ledger_row(f.home).owner_token);
+  assert.deepEqual([(guest.data ?? guest).restricted, (guest.data ?? guest).no_web], [true, true]);
+});
+
 test('the result scan also finds a path written with JSON escapes', () => {
   const back = String.fromCharCode(92);
   const escaped = `{"recommendation":"${back}u0043:${back}${back}Users${back}${back}alice${back}${back}notes.txt","next_steps":[]}`;
@@ -466,4 +494,41 @@ test('the order judge uses the key saved for the chosen provider, as the group w
     assert.equal(judged.action, 'accept');
     assert.equal(judged.error, undefined);
   } finally { globalThis.fetch = original; }
+});
+
+test('a link order runs on metered API members only, checked when the link is made and again at each submission', async t => {
+  const f = await fixture(t);
+  const body = request_id => ({ definition: f.definition, input_base64: encode({ question: '先订阅还是买断？' }), request_id, requester: 'link:test' });
+  // Subscription members: the owner may run it, a link may not, and the refusal names every such member.
+  assert.ok(order_check(f.home, body('owner-cli')).revision);
+  const refused = error => error.order_code === 'subscription_member' && error.status === 409
+    && ['Claude', 'Codex'].every(name => error.details.missing.some(item => item.member === name && item.rule === 'metered_api'));
+  assert.throws(() => order_link_ready(f.home, f.definition), refused);
+  assert.throws(() => order_check(f.home, body('link-cli'), { link: true }), refused);
+
+  // The same template with API key members: ready as a link, and the owner's own order takes them too.
+  const base_url = 'https://api.openai.com/v1';
+  const api = { adapter: 'api', base_url, api_protocol: 'responses', model: 'gpt-6-luna', ...save_api_key(f.home, { base_url, api_key: 'test' }) };
+  save_launch_settings(f.home, { participants: { Codex: { adapter: 'codex_cli', executable: process.execPath },
+    Claude: { adapter: 'claude', executable: process.execPath }, OpenAI: api } });
+  const { template } = room_templates_command(f.home, { action: 'save', name: '链接订单', template: {
+    members: [{ name: 'OpenAI', mode: 'cli', adapter: 'api' }, { name: 'OpenAI-2', mode: 'cli', adapter: 'api' }], host: 'OpenAI' } });
+  const definition = { ...f.definition, template_id: template.id,
+    workflow: { id: 'decision-council', members: { contrarian: 'OpenAI-2', outsider: 'OpenAI-2', alternatives: 'OpenAI', executor: 'OpenAI-2' } } };
+  const api_body = request_id => ({ ...body(request_id), definition });
+  // Without smart scheduling and its key, no link is made (B2 §2): every order would wait for the owner.
+  assert.throws(() => order_link_ready(f.home, definition), error => error.order_code === 'scheduler_unconfigured');
+  save_launch_settings(f.home, { create_preferences: { scheduler: { enabled: true, provider: 'jev', model: 'test', mode: 'guided' } } });
+  save_api_key(f.home, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'test' });
+  const { revision } = order_link_ready(f.home, definition);
+  assert.equal(order_check(f.home, api_body('link-api'), { link: true }).revision, revision);
+  assert.equal(order_check(f.home, api_body('owner-api')).revision, revision);
+  const accepted = (await order_submit(f.home, { ...api_body('link-api'), revision }, { site: f.site, judge: judged_by(f.home, 'accept', 0.95), link: true })).order;
+  assert.equal(accepted.state, 'starting');
+
+  // The owner switches a member to a subscription after the link was made: the next link submission is refused.
+  room_templates_command(f.home, { action: 'save', id: template.id, name: '链接订单', template: {
+    members: [{ name: 'OpenAI', mode: 'cli', adapter: 'api' }, { name: 'OpenAI-2', mode: 'cli', adapter: 'api' }, { name: 'Claude', mode: 'cli', adapter: 'claude' }], host: 'Claude' } });
+  await assert.rejects(order_submit(f.home, { ...api_body('link-later'), revision }, { site: f.site, judge: judged_by(f.home, 'accept', 0.95), link: true }),
+    error => error.order_code === 'subscription_member');
 });

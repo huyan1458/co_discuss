@@ -1271,18 +1271,25 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
     return data
 
 
+# An order room: the owner's own order, or one that came through a private link, whose runs also go without web tools.
+RESTRICTION_KINDS = ("order", "order_link")
+
+
 def restriction_view(connection, room_id, view):
-    """Add whether the room runs an order: the runner then keeps every run in the conservative level."""
-    return {**view, "restricted": room_restricted(connection, room_id)}
+    """Add whether the room runs an order (the runner then keeps every run in the conservative level) and whether its
+    runs go without web tools (a link's order)."""
+    row = connection.execute("SELECT kind FROM room_restrictions WHERE room_id=?", (room_id,)).fetchone()
+    return {**view, "restricted": row is not None, **({"no_web": True} if row and row["kind"] == "order_link" else {})}
 
 
 def guest_restrict(connection, room_id, payload, now):
-    """Mark the room as running an order. One way: the mark stays until the room is deleted."""
-    if payload.get("kind") != "order":
+    """Mark the room as running an order. One way: the mark, and its kind, stay until the room is deleted."""
+    kind = payload.get("kind")
+    if kind not in RESTRICTION_KINDS:
         raise guest_error(ValueError, "invalid_input")
     if connection.execute("INSERT OR IGNORE INTO room_restrictions(room_id,kind,created_at) VALUES (?,?,?)",
-                          (room_id, "order", now)).rowcount:
-        guest_event(connection, room_id, "room.restricted", {"kind": "order"})
+                          (room_id, kind, now)).rowcount:
+        guest_event(connection, room_id, "room.restricted", {"kind": kind})
     return {"state": restriction_view(connection, room_id, guest_view(guest_current(connection, room_id), now))}
 
 

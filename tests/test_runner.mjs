@@ -1767,6 +1767,7 @@ async function fixture(t) {
       result = chat;
     } else if (route === '/discussion') result = { session: room.session, revision: 'session-revision' };
     else if (route === '/scheduler-routing' || route === '/scheduler-decisions') result = {};
+    else if (route === '/guest' && room.guest) result = room.guest;
     else { status = 404; result = { error: '未找到' }; }
     response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(result));
   });
@@ -6625,6 +6626,26 @@ test('MOSS restricted private requests actually start read-only or fail before c
   }
 });
 
+test('an order room from a private link runs API members without web tools and refuses software that cannot turn them off', async t => {
+  for (const [adapter, supported] of [['api', true], ['claude', false]]) {
+    await t.test(adapter, async t => {
+      const { state, store, config } = await free_fixture(t);
+      config.participants.Claude = { adapter, project_access: 'read', ...(adapter === 'api' ? { base_url: 'https://api.deepseek.com/v1', api_protocol: 'chat', model: 'deepseek-flash' } : {}) };
+      state.guest = { phase: 'none', restricted: true, no_web: true };
+      state.pending = [{ id: 1, message_id: 11, purpose: 'ask' }];
+      let delivery;
+      const runner = new FreeRoomRunner(config, store, async (profile, _binding, task) => { delivery = task; return { status: 'accepted' }; });
+      await runner.tick();
+      if (!supported) {
+        assert.equal(delivery, undefined);
+        assert.match(state.executions[0].result, /经私有链接来的单不能联网|without web access/);
+        return;
+      }
+      assert.equal(delivery?.api_context.no_web, true);
+    });
+  }
+});
+
 test('MOSS group report starts a read-only private session without seeing or replacing the owner session', async t => {
   const { state, store, config } = await free_fixture(t);
   config.steward_private = true;
@@ -8860,6 +8881,30 @@ test('a private chat line runs as a turn of the idle member session and reports 
   assert.match(task.prompt, /私聊[\s\S]*先说结论$/);
   assert.equal(read_wakeup_text(f.config.directory, 'chat-5'), task.prompt);
   assert.equal(f.executions.size, 0, 'a private chat is not a room execution');
+});
+
+test('a private chat in an order room from a private link goes without web tools, and only on software that can turn them off', async t => {
+  for (const [adapter, supported] of [['api', true], ['claude', false]]) {
+    await t.test(adapter, async t => {
+      const f = await fixture(t);
+      f.member.pending = [];
+      f.member.chats = [{ id: 5, text: '先说结论', status: 'pending' }];
+      f.room.guest = { phase: 'none', restricted: true, no_web: true };
+      f.config.participants.Codex = adapter === 'api'
+        ? { adapter, project_access: 'read', base_url: 'https://api.deepseek.com/v1', api_protocol: 'chat', model: 'deepseek-flash' }
+        : { adapter, executable: process.execPath, project_access: 'read' };
+      let delivered;
+      await new FreeRoomRunner(f.config, f.store, async (_profile, _binding, task) => { delivered = task; return { status: 'completed', reply: '好' }; }).tick();
+      for (let wait = 0; !f.calls.some(call => ['chat:fail', 'chat:reply'].includes(call)) && !delivered && wait < 100; wait++) await delay(20);
+      if (!supported) {
+        assert.equal(delivered, undefined);
+        assert.deepEqual(f.calls.filter(call => call.startsWith('chat:')), ['chat:fail']);
+        assert.match(f.member.chats[0].reason, /经私有链接来的单不能联网|without web access/);
+        return;
+      }
+      assert.equal(delivered?.api_context.no_web, true);
+    });
+  }
 });
 
 test('private chat attachments wait through both busy modes and go to the idle session from the cache', async t => {

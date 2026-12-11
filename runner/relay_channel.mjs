@@ -705,8 +705,8 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
         }
         if (frame.type === 'probe-reply' && frame.seq === outstanding_probe) { outstanding_probe = null; return; }
         if (typeof frame.type === 'string' && frame.type.startsWith('entry')) return entry(frame);
-        const bot_mcp = frame.type === 'bot_mcp';
-        if (typeof frame.id !== 'string' || (!bot_mcp && (frame.type !== 'request' || !frame.envelope))) return;
+        const bot_mcp = frame.type === 'bot_mcp', order_link = frame.type === 'order_link';
+        if (typeof frame.id !== 'string' || (!bot_mcp && !order_link && (frame.type !== 'request' || !frame.envelope))) return;
         // Disconnecting or re-pairing the website ends this connection at once, not at its next reconnect.
         const current = machine_links(home).sites[site];
         if (current?.token !== link.token || current?.private_key?.d !== link.private_key?.d) {
@@ -714,8 +714,10 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
           finish(opened, { kind: 'unpaired', code: 1000, initiator: 'local' });
           return socket.close(1000, 'unpaired');
         }
-        if (bot_mcp) {
-          const response = await answer_bot_mcp(home, frame);
+        if (bot_mcp || order_link) {
+          // A private order link's page (runner/order_links.mjs): its own frame, answered from the order ledger.
+          const response = bot_mcp ? await answer_bot_mcp(home, frame)
+            : await (await import('./order_links.mjs')).answer_order_link(home, frame);
           if (!finished && socket.readyState === WebSocket.OPEN) {
             const output = JSON.stringify(response);
             try {

@@ -6,6 +6,10 @@ const RELAY_WAIT_MS = 9000;
 const MAX_CONSECUTIVE_TIMEOUTS = 2;
 const CURRENT_CONNECTION = "current_machine_connection";
 const RELAY_MAX_WAIT_MS = 80000;
+// A private order link's request (runner/order_links.mjs): a submission waits for the computer's intake judgment.
+const ORDER_LINK_WAIT_MS = 60000;
+// Requests answered on their own frame, apart from the paired devices' signed envelopes.
+const ISOLATED_KINDS = ["bot_mcp", "order_link"];
 const RELAY_PROTOCOL = "codiscuss-relay";
 const RELAY_ROLES = ["machine", "device"];
 // The hosted accounts' entry traffic (backend/entry_worker.mjs): how long the computer may take to start an answer, and
@@ -52,6 +56,7 @@ export class MachineRelay {
     }
     if (request.method === "POST" && role === "request") return Response.json(await this.relay(await request.json()));
     if (request.method === "POST" && role === "bot_mcp") return this.bot_mcp(request);
+    if (request.method === "POST" && role === "order_link") return this.order_link(request);
     if (request.method === "POST" && role === "entry") return this.entry(request);
     if (request.method === "POST" && role === "cloud-share") {
       const token = request.headers.get("X-Cloud-Share-Token") || "";
@@ -109,7 +114,7 @@ export class MachineRelay {
   }
 
   /** Hand one request to the computer and wait for its answer; the outcome is unconfirmed when it does not come in time. */
-  relay({ id, envelope, wait, guest, bot_mcp }) {
+  relay({ id, envelope, wait, guest, bot_mcp, order_link }) {
     const machine = this.machine();
     if (!machine) {
       if (!this.reported_missing) console.warn(JSON.stringify({ event: "machine_unregistered", source: "device_request" }));
@@ -120,8 +125,9 @@ export class MachineRelay {
     return new Promise(resolve => {
       const limit = Number.isInteger(wait) ? Math.min(Math.max(wait, 1000), RELAY_MAX_WAIT_MS) : RELAY_WAIT_MS;
       const timer = setTimeout(() => this.request_timeout(machine, id), limit);
-      this.pending.set(id, { resolve, timer, guest, machine, bot_mcp: Boolean(bot_mcp), started: performance.now() });
-      try { machine.send(JSON.stringify(bot_mcp ? { type: "bot_mcp", id, ...bot_mcp } : { type: "request", id, envelope })); }
+      const isolated = bot_mcp ? "bot_mcp" : order_link ? "order_link" : null;
+      this.pending.set(id, { resolve, timer, guest, machine, isolated, started: performance.now() });
+      try { machine.send(JSON.stringify(isolated ? { type: isolated, id, ...(bot_mcp || order_link) } : { type: "request", id, envelope })); }
       catch { this.settle(id, { id, status: "offline" }); }
     });
   }
@@ -137,6 +143,24 @@ export class MachineRelay {
       return Response.json({ error: "bad_gateway" }, { status: 502 });
     return new Response([204, 205, 304].includes(status) ? null : body, { status,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  }
+
+  /**
+   * One request from a private order link's page (backend/entry_worker.mjs): `{token, payload}` goes to the computer on
+   * its own frame and the JSON answer comes back. Never retried here: an answer that does not come in time is
+   * `acceptance_unknown`, and the page repeats the same request number, which the computer answers once.
+   */
+  async order_link(request) {
+    if (!this.machine()) return Response.json({ error: "computer_offline" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    let token, payload;
+    try { ({ token, payload } = await request.json()); } catch { return Response.json({ error: "invalid_request" }, { status: 400 }); }
+    const result = await this.relay({ id: crypto.randomUUID(), wait: ORDER_LINK_WAIT_MS, order_link: { token, payload } });
+    if (result.status === "offline") return Response.json({ error: "computer_offline" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    if (result.status !== "done") return Response.json({ error: "acceptance_unknown" }, { status: 504, headers: { "Cache-Control": "no-store" } });
+    const { status, body } = result.response || {};
+    if (!Number.isInteger(status) || status < 200 || status > 599 || typeof body !== "string")
+      return Response.json({ error: "bad_gateway" }, { status: 502 });
+    return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   }
 
   /**
@@ -202,7 +226,7 @@ export class MachineRelay {
   request_timeout(socket, id) {
     const waiting = this.pending.get(id);
     if (waiting?.machine !== socket) return;
-    if (waiting.bot_mcp) return this.settle(id, { id, status: "unknown" });
+    if (waiting.isolated) return this.settle(id, { id, status: "unknown" });
     const state = socket.deserializeAttachment() ?? {};
     const timeouts = (state.timeouts || 0) + 1;
     this.settle(id, { id, status: "unknown", ...(state.probes ? { connection: state.connection,
@@ -291,10 +315,11 @@ export class MachineRelay {
       return;
     }
     if (typeof frame.type === "string" && frame.type.startsWith("entry-") && typeof frame.id === "string") this.entry_frame(frame);
-    else if (["response", "bot_mcp_result"].includes(frame.type) && typeof frame.id === "string") {
+    else if (["response", ...ISOLATED_KINDS.map(kind => `${kind}_result`)].includes(frame.type) && typeof frame.id === "string") {
       const waiting = this.pending.get(frame.id);
-      if (!waiting || waiting.bot_mcp !== (frame.type === "bot_mcp_result")) return;
-      if (!waiting.bot_mcp && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
+      // An answer only settles the kind of request it was sent for.
+      if (!waiting || (waiting.isolated ? `${waiting.isolated}_result` : "response") !== frame.type) return;
+      if (!waiting.isolated && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
       this.settle(frame.id, { id: frame.id, status: "done", response: frame.envelope,
         frame_bytes: message.length, roundtrip_ms: Math.round(performance.now() - waiting.started), machine_colo: socket.deserializeAttachment()?.colo || null });
     }

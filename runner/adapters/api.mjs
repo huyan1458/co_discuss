@@ -565,7 +565,8 @@ async function run_tool(context, call) {
   }
   if (is_command_tool(call.name)) return { result: await run_command(context.project, context.commands, args, context.signal) };
   if (is_image_tool(call.name)) return { result: await run_image_tool(context, call.name, args) };
-  if (is_web_tool(call.name)) return { result: await run_web_tool(call.name, args, context.signal, context.web_search_key) };
+  if (is_web_tool(call.name)) return { result: context.no_web ? { error: '本次任务不能联网' }
+    : await run_web_tool(call.name, args, context.signal, context.web_search_key) };
   if (Object.hasOwn(REPO_OPS, call.name)) return { result: await run_repo_tool(context, call.name, args) };
   if (call.name === 'submit_chat' && context.image) {
     const generated = context.generated_attachments;
