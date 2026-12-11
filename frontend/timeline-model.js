@@ -1,5 +1,19 @@
 import { t } from './i18n.js';
 import { USER_MEMBER, execution_stages, format_duration, realtime_model, timeline_segments } from '../runner/timeline_metrics.mjs';
+
+/** Readable label for an adapter failure class; unknown classes pass through. */
+export function failure_class_label(kind) {
+  const labels = {
+    quota: t("额度用尽"),
+    auth: t("鉴权失败"),
+    output_truncated: t("输出截断"),
+    compaction_failed: t("压缩失败"),
+    policy_blocked: t("策略拦截"),
+    region_blocked: t("地区受限"),
+  };
+  return labels[kind] || kind;
+}
+
 export { USER_MEMBER, execution_stages, format_duration, realtime_model, timeline_segments };
 /**
  * Layout for the execution timeline page, from the website's timeline read: rows nested by who dispatched whom, each
@@ -629,7 +643,7 @@ export function event_text(event, name) {
     case "execution.retry": return data.stopped ? t('执行 E{value1} 停止自动重试', { value1: data.execution_id }) : t('执行 E{value1} 第 {value2} 次重试{value3}', { value1: data.execution_id, value2: data.attempt, value3: data.reason ? `：${data.reason}` : "" });
     case "execution.scheduled": return t('执行 E{value1} 是主持人自设定时（{value2}）到点后的定时回报', { value1: data.execution_id, value2: data.schedule || data.task_id });
     case "execution.followup": return t('执行 E{value1} 是执行 E{value2} 的续报（它留下的后台任务回报了）', { value1: data.execution_id, value2: data.source_id });
-    case "execution.failure_confirmed": return t('执行 E{value1} 的失败原因确认为 {value2}', { value1: data.execution_id, value2: data.failure_class });
+    case "execution.failure_confirmed": return t('执行 E{value1} 的失败原因确认为 {value2}', { value1: data.execution_id, value2: failure_class_label(data.failure_class) });
     case "host.failure_handoff": return failure_handoff_text(data, name);
     case "execution.late_answer": return t('执行 E{value1} 作废后迟到的回答：{value2}', { value1: data.execution_id, value2: data.text });
     case "batch.opened": return t('批次 #{value1} 开启（{value2} 派出，链 #{value3}）', { value1: data.batch_id, value2: name(data.host_id), value3: data.chain_id });

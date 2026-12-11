@@ -116,7 +116,7 @@ const tz = computed(display_timezone);
 const enter = use_spring(1);
 const grow = use_spring(0);
 const task_count = use_spring(0);
-const unassisted_percent = use_spring(0);
+const brake_count = use_spring(0);
 const peak_members = use_spring(0);
 const execution_total = use_spring(0);
 const active_total = use_spring(0);
@@ -299,7 +299,9 @@ watch([tab, period_id, scope, source, tz], () => {
 }, { immediate: true, flush: "sync" });
 
 const overview = computed(() => report.value?.overview || null);
-const unassisted = computed(() => format_ratio(overview.value?.unassisted, overview.value?.ended));
+// Brakes: the owner's stops, retractions and rewinds, counted as they are (#30241); no share of ended tasks.
+const brake_total = (counts) => Number(counts?.stops || 0) + Number(counts?.withdrawals || 0) + Number(counts?.rewinds || 0);
+const brakes = computed(() => report.value?.time?.corrections || { stops: 0, withdrawals: 0, rewinds: 0 });
 const peak = computed(() => report.value?.time?.peak || { rooms: 0, at: null, members: 0, members_at: null });
 
 
@@ -336,7 +338,7 @@ watch(report, (data) => {
   if (!entered) { entered = true; enter.to(0); }
   if (regrow) { grow.jump(0); grow.to(1); regrow = false; }
   task_count.to(Number(data.overview?.initiated || 0));
-  unassisted_percent.to(unassisted.value.percent ?? 0);
+  brake_count.to(brake_total(brakes.value));
   peak_members.to(Number(peak.value.members || 0));
   execution_total.to(execution_seconds.value);
   active_total.to(active_seconds.value);
@@ -386,7 +388,6 @@ function change(now, before, phrase = (diff) => t("较上期 {diff}", { diff }))
 /** The four figures that open the page, each with its change against the previous period. */
 const figures = computed(() => {
   const before = previous.value || {};
-  const before_rate = format_ratio(before.unassisted, before.ended);
   const hours = execution_seconds.value / 3600;
   return [
     { key: "hours", label: t("AI 累计工作"), value: format_duration(execution_total.value.value),
@@ -395,10 +396,9 @@ const figures = computed(() => {
     { key: "tasks", label: t("推进的任务"), value: Math.round(task_count.value.value), change: change(overview.value?.initiated, before.initiated) },
     { key: "experts", label: t("最多同时在跑"), value: t("{count} 位", { count: Math.round(peak_members.value.value) }),
       note: t("{count} 个房间", { count: peak.value.rooms || 0 }), change: change(peak.value.members, before.peak_members) },
-    { key: "rate", label: t("不用再管"), value: unassisted.value.has_percent ? `${Math.round(unassisted_percent.value.value)}%` : unassisted.value.primary,
-      note: t("你插手了 {count} 次", { count: stepped_in.value }),
-      change: unassisted.value.has_percent && before_rate.has_percent && comparable.value
-        ? change(unassisted.value.percent, before_rate.percent, (diff) => t("较上期 {diff} 个百分点", { diff })) : null },
+    { key: "brakes", label: t("刹车"), value: Math.round(brake_count.value.value), fewer_better: true,
+      note: t("停止 {stops} · 撤回 {withdrawals} · 回退 {rewinds}", { stops: brakes.value.stops || 0, withdrawals: brakes.value.withdrawals || 0, rewinds: brakes.value.rewinds || 0 }),
+      change: change(brake_total(brakes.value), before.corrections ? brake_total(before.corrections) : null, (diff) => t("较上期 {diff} 次", { diff })) },
   ];
 });
 
@@ -736,7 +736,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", unpin_outside);
   document.removeEventListener("keydown", unpin_on_escape);
 });
-const stepped_in = computed(() => Math.max(0, Number(overview.value?.ended || 0) - Number(overview.value?.unassisted || 0)));
 
 /** Who an issue is about: software, model and effort, or the software alone. */
 function issue_who(params) {
@@ -1407,7 +1406,7 @@ async function copy_share_card() {
               <span class="analytics-figure-label">{{ figure.label }}</span>
               <strong class="analytics-figure-value">{{ figure.value }}</strong>
               <span class="analytics-figure-foot">
-                <span v-if="figure.change" class="analytics-change" :class="figure.change.diff > 0 ? 'is-up' : figure.change.diff < 0 ? 'is-down' : ''">{{ figure.change.text }}</span>
+                <span v-if="figure.change" class="analytics-change" :class="(figure.fewer_better ? -figure.change.diff : figure.change.diff) > 0 ? 'is-up' : (figure.fewer_better ? -figure.change.diff : figure.change.diff) < 0 ? 'is-down' : ''">{{ figure.change.text }}</span>
                 <span v-if="figure.note" class="analytics-dim">{{ figure.note }}</span>
               </span>
             </article>
@@ -1947,7 +1946,7 @@ async function copy_share_card() {
                 </div>
               </div>
               <div class="analytics-tiles">
-                <div class="is-neutral"><span>{{ t("免介入率") }}</span><strong>{{ unassisted.primary }}</strong><small>{{ t("{count} / {total} 个已结束任务", { count: overview.unassisted, total: overview.ended }) }}</small></div>
+                <div class="is-neutral"><span>{{ t("刹车") }}</span><strong>{{ brake_total(corrections) }}</strong><small>{{ t("停止、撤回、回退合计") }}</small></div>
                 <div><span>{{ t("停止与打断") }}</span><strong>{{ corrections.stops || 0 }}</strong></div>
                 <div><span>{{ t("撤回消息") }}</span><strong>{{ corrections.withdrawals || 0 }}</strong></div>
                 <div><span>{{ t("回退对话") }}</span><strong>{{ corrections.rewinds || 0 }}</strong><small>{{ t("影响 {count} 条请求", { count: corrections.affected_requests || 0 }) }}</small></div>

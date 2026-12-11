@@ -480,15 +480,26 @@ def actions(connection, start, end):
             "additions": {"interjections": extra}}
 
 
+def failure_counts(connection, start, end):
+    """Failed executions created in [start, end) in existing rooms (one failure card each), and how many of them
+    nobody has taken in yet, judged by the failure hand-off's own `OPEN_FAILURE_SQL`: a failure the host took over and
+    re-dispatched is not counted, and one the owner stopped is only a brake."""
+    from .free_room import OPEN_FAILURE_SQL  # free_room loads with the server, which imports this module
+    failures, unhandled = connection.execute(f"""SELECT count(*),
+            coalesce(sum(EXISTS(SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND {OPEN_FAILURE_SQL})),0)
+        FROM member_executions e JOIN room_directory d ON d.room_id=e.room_id AND d.system_kind=''
+        WHERE e.status='failed' AND e.created_at>=? AND e.created_at<?""", (start, end)).fetchone()
+    return {"failures": failures, "unhandled": unhandled}
+
+
 def host_summary(connection, params, now):
     """The three rows heading “主持人调度得怎样” for the last 7 and 30 days, counts only (#30182, #30183).
 
     Messages the owner sent and AI execution time as in the overview; stops, retractions and rewinds as in `actions`;
     failed executions (one failure card each) and how many of them nobody has taken in, judged by the failure hand-off's
-    own `OPEN_FAILURE_SQL`, so a failure the host took over and re-dispatched is not counted and one the owner stopped
-    is only a brake. Deleted rooms' sealed days add to the first two rows; failures count existing rooms only.
+    own `OPEN_FAILURE_SQL` (`failure_counts`). Deleted rooms' sealed days add to the first two rows; failures count
+    existing rooms only.
     """
-    from .free_room import OPEN_FAILURE_SQL  # free_room loads with the server, which imports this module
     rooms = tuple(r[0] for r in connection.execute("SELECT room_id FROM room_directory WHERE system_kind='' ORDER BY room_id"))
     requests = connection.execute(REQUESTS).fetchall()
     result = {}
@@ -499,13 +510,9 @@ def host_summary(connection, params, now):
         seconds = sum(max(0, min(end, r["finished_at"] or now, now) - max(start, r["created_at"]))
                       for r in connection.execute(EXECUTIONS, (end, start, start)))
         brakes = actions(connection, start, end)["corrections"]
-        failures, unhandled = connection.execute(f"""SELECT count(*),
-                coalesce(sum(EXISTS(SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND {OPEN_FAILURE_SQL})),0)
-            FROM member_executions e JOIN room_directory d ON d.room_id=e.room_id AND d.system_kind=''
-            WHERE e.status='failed' AND e.created_at>=? AND e.created_at<?""", (start, end)).fetchone()
         result[name] = {"initiated": initiated + sealed["initiated"], "execution_seconds": seconds + sealed["execution_seconds"],
                         **{key: brakes[key] + sealed[key] for key in ("stops", "withdrawals", "rewinds")},
-                        "failures": failures, "unhandled": unhandled}
+                        **failure_counts(connection, start, end)}
     return result
 
 
@@ -795,13 +802,17 @@ def snapshot(connection, params, cache, now):
     for group in activity.values():
         for name in group:
             group[name] += sealed[0][name]
+    # The brakes figure compares with the previous period's stops, retractions and rewinds.
+    earlier = actions(connection, previous, start)["corrections"]
+    earlier_brakes = {name: earlier[name] + prior[0][name] for name in ("stops", "withdrawals", "rewinds")}
     scope = {"mode": mode, "rooms": len(rooms), "sealed_rooms": retained, "included_rooms": len(rooms) + retained,
              "includes_archived": True, "sealed_day_tz": "UTC", "sealed_counts": SEALED_COUNTS,
              "sealed_distributions": SEALED_DISTRIBUTIONS,
-             "current_only": ["active_seconds", "folders", "rooms", "room_performance", "peak", "concurrency", "issues", "queue", "affected_requests", "members", "models", "workflows", "insights", "scheduler", "share_totals"]}
+             "current_only": ["active_seconds", "folders", "rooms", "room_performance", "peak", "concurrency", "issues", "queue", "affected_requests", "members", "models", "workflows", "insights", "scheduler", "share_totals", "failures"]}
     scheduler = scheduler_quality(connection, start, end, distribution)
     result = dict(range=dates, scope=scope,
                   share_totals=share_totals(connection, attempts, start, end),
+                  failures=failure_counts(connection, start, end),
                   overview=overview(facts, start, end, sealed), previous=overview(facts, previous, start, prior),
                   time={**time_stats(connection, requests, executions, (start, end), now, sealed), **activity},
                   members=members, models=models, workflows=workflow_stats(connection, attempts),
@@ -813,6 +824,7 @@ def snapshot(connection, params, cache, now):
     result["overview"]["daily"] = daily_overview(dates, facts, executions, sealed_days, now, (start, end))
     result["time"]["concurrency"]["unfinished"] = unfinished_series(attempts, start, end)
     result["previous"].update(previous_work(earlier_attempts, previous, start, now))
+    result["previous"]["corrections"] = earlier_brakes
     if len(cache) >= CACHE_ENTRIES:
         cache.clear()
     cache[key] = (monotonic() + CACHE_SECONDS, result)

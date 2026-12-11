@@ -324,6 +324,8 @@ class AnalyticsTests(HostRoomTests):
         summary = self.report("&dispatch=1")["dispatch_quality"]["summary"]
         for name in ("7d", "30d"):
             self.assertEqual((summary[name]["initiated"], summary[name]["failures"], summary[name]["unhandled"]), (2, 2, 1))
+        # The share image reads the same pair for the selected period.
+        self.assertEqual(self.report()["failures"], {"failures": 2, "unhandled": 1})
 
     def scheduler_record(self, db, target, decision, context, questions=()):
         """Write the persisted decision, context and per-question latency as the runner does."""
@@ -672,10 +674,15 @@ class AnalyticsTests(HostRoomTests):
                 db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                     SELECT room_id,id,?,'completed',?,?,'M' FROM room_members WHERE room_id=? AND name='Claude'""",
                            (label, now + offset, now + offset + duration, self.room["id"]))
+            # A retraction 25h ago belongs to the prior window's brakes, which the brakes figure compares with.
+            retracted = self.metric_message(db, self.room["id"], "2026-11-29T00:00:00+00:00", "user")
+            db.execute("INSERT INTO message_withdrawals VALUES(?,'retracted',?)", (retracted, now - 25 * 3600))
         with patch("backend.server.time.time", return_value=now):
             report = self.report("&range=24h")
         self.assertEqual(report["time"]["execution_seconds"], 240)
         self.assertEqual(report["previous"]["execution_seconds"], 120)
+        self.assertEqual((report["time"]["corrections"]["withdrawals"], report["previous"]["corrections"]),
+                         (0, {"stops": 0, "withdrawals": 1, "rewinds": 0}))
         self.assertEqual(len(report["time"]["concurrency"]["points"]), 24)
         self.assertEqual(report["time"]["concurrency"]["step"], 3600)
         days = report["overview"]["daily"]

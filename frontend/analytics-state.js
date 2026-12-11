@@ -1,7 +1,10 @@
 import { ref } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
+import { failure_class_label } from "./timeline-model.js";
 import { calendar_day, display_timezone, format_clock_time, format_datetime } from "./timezone.js";
+
+export { failure_class_label };
 
 const page_open = ref(false);
 
@@ -208,17 +211,6 @@ export function inline_ratio(numerator, denominator) {
 }
 
 /** Localized display label for an execution failure_class identifier. */
-export function failure_class_label(kind) {
-  const labels = {
-    quota: t("额度用尽"),
-    auth: t("鉴权失败"),
-    output_truncated: t("输出截断"),
-    compaction_failed: t("压缩失败"),
-    policy_blocked: t("策略拦截"),
-    region_blocked: t("地区受限"),
-  };
-  return labels[kind] || kind;
-}
 
 /** Adapter display name from the static adapter profile table (never branching on software names). */
 export function adapter_display_label(adapter) {

@@ -2,7 +2,7 @@
 /** Layout adapted from ai-wrapped (MIT, Copyright 2026 Albert-Lsk). See docs/THIRD_PARTY_NOTICES.md. */
 import archivo from "./analytics-fonts/archivo-black.woff2?inline";
 import jetbrains from "./analytics-fonts/jetbrains-mono.woff2?inline";
-import { format_duration, format_ratio, format_report_range } from "./analytics-state.js";
+import { format_duration, format_report_range } from "./analytics-state.js";
 import { t } from "./i18n.js";
 
 const WIDTH = 1080;
@@ -151,9 +151,10 @@ function main_cards(p, report, days) {
   p.text(t("同时在跑的专家"), 672, 533, 332, 34, PAPER);
   p.text(t("房间并发峰值 {count}", { count: peak.rooms || 0 }), 672, 595, 332, 24, PAPER);
   const overview = report.overview || {};
+  const brakes = { stops: 0, withdrawals: 0, rewinds: 0, ...report.time?.corrections };
   const cards = [
     [t("发起任务"), overview.initiated || 0, t("所选时段内"), CREAM],
-    [t("不用再管"), format_ratio(overview.unassisted, overview.ended).primary, t("占已结束任务"), GREEN],
+    [t("刹车"), brakes.stops + brakes.withdrawals + brakes.rewinds, t("停止 {stops} · 撤回 {withdrawals} · 回退 {rewinds}", brakes), GREEN],
     [t("交付文件与站点"), totals?.files_and_sites ?? "—", t("现存房间（含归档）"), PAPER],
   ];
   cards.forEach(([label, v, note, color], i) => {
@@ -185,8 +186,8 @@ function summary_cards(p, report) {
   p.text(t("所选时段内"), 76, 1640, 475, 24);
   p.label(t("任务跟进"), 76, 1738, 475, MUTED);
   const notes = [
-    t("无需再介入 {count} 个", { count: o.unassisted || 0 }),
-    t("有过介入 {count} 个", { count: (o.ended || 0) - (o.unassisted || 0) }),
+    t("失败 {count} 次", { count: report.failures?.failures || 0 }),
+    t("没人处理 {count} 次", { count: report.failures?.unhandled || 0 }),
   ];
   notes.forEach((note, i) => {
     p.pill(note, [76, 1790 + 62 * i, 380, 48], 24, INK, PAPER);
