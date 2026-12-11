@@ -3330,6 +3330,13 @@ test('Grok reports signed-out and incomplete streams without capturing an answer
   }
 });
 
+test('Grok reports a spent weekly usage limit as quota', async t => {
+  const message = 'Weekly usage limit reached. It resets in 4 days.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
+  const cli = fake_cli([{ type: 'error', message }], { exit_code: 1 });
+  const result = await (await grok_test_turn(t, cli.spawn_process)).outcome;
+  assert.equal(result.failure_class, 'quota');
+});
+
 test('Grok does not capture a reply after a rejected tool even when the CLI exits zero', async t => {
   const turn = await grok_test_turn(t, (file, args, options) => {
     const id = args[args.indexOf('--session-id') + 1];

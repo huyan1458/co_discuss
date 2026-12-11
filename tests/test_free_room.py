@@ -1621,7 +1621,7 @@ class SingleMemberTests(FreeRoomTests):
         inbox = self.request(f"{self.path}/inbox", token=self.owner)[1]
         self.assertEqual(inbox["executions"], [])
         self.assertEqual(self.request(self.path)[1]["free"]["requests"][0]["status"], "failed")
-        self.assertEqual(self.request(self.path)[1]["free"]["members"][0]["execution"]["result"], "执行租约到期，接入程序未续租")
+        self.assertEqual(self.request(self.path)[1]["free"]["members"][0]["execution"]["result"], free_room.LEASE_FAILURE_REASON)
         self.assert_late_lease_answer(execution_id)
 
     def test_lease_answer_cannot_revive_work_stopped_after_expiry_sweep(self):
@@ -4341,6 +4341,15 @@ class HostTests(HostRoomTests):
         self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
         self.assertEqual(self.late_answer("Codex", run), 409)
         self.assertEqual([item for item in self.requests() if item[0] == "Claude" and item[2] == "pending"], [])
+
+    def test_interrupting_the_host_on_a_hand_back_marks_the_failure_it_carried(self):
+        """#30417: stopping only the host still marks the member failure its voided hand-back carried."""
+        run = self.expired_dispatch("Codex")[2]
+        self.reserve_for("Claude")
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Claude')}/interrupt", {}, self.owner)[0], 200)
+        mine = [r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Codex"]
+        self.assertEqual(mine, ["user_stop"])
+        self.assertEqual(self.late_answer("Codex", run), 409)
 
     def test_stopping_a_member_whose_failure_notice_waits_while_the_host_answered_other_work(self):
         """A host answer does not take in a notice still queued behind it: stopping the member marks the failure."""

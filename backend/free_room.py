@@ -54,7 +54,7 @@ RECENT_REQUESTS = 100
 STALL_GRACE_SECONDS = 60
 # With no renewal reaching the site at all for this long, the runner is taken as gone and lapsed leases fail anyway.
 STALL_CAP_SECONDS = 600
-LEASE_FAILURE_REASON = Text("执行租约到期，接入程序未续租")
+LEASE_FAILURE_REASON = Text("执行租约到期，接入程序未续租；本机服务已超过 3 分钟没有回报这次执行，可能已停止、重启或连不上站点，请核对原会话后再决定是否重试")
 # When this process last took a renewal, and when renewals resumed after a gap; process start counts as both.
 renewal_clock = {"last": int(time.time()), "resumed": int(time.time())}
 ADOPT_REASON_LIMIT = 500
@@ -2607,15 +2607,20 @@ def carrier_open_sql(carrier):
         OR {carrier}.status='failed' AND {host_failure_open_sql(f"{carrier}.execution_id", f"{carrier}.member_id")})"""
 
 
-OPEN_FAILURE_SQL = f"""({LIVE_FAILURE_SQL} AND (
-    EXISTS(SELECT 1 FROM free_batches b WHERE b.room_id=r.room_id AND b.batch_id=r.batch_id AND b.settled=0)
-    OR EXISTS(SELECT 1 FROM member_requests h WHERE h.room_id=r.room_id AND h.message_id=r.batch_id AND h.purpose='handoff'
-              AND {carrier_open_sql("h")})
+def carried_failure_sql(carrier_condition):
+    """SQL: failure `r` has a batch hand-back, or a notice about it, whose request matches `carrier_condition` (alias c)."""
+    return f"""(EXISTS(SELECT 1 FROM member_requests c WHERE c.room_id=r.room_id AND c.message_id=r.batch_id AND c.purpose='handoff'
+              AND {carrier_condition})
     OR EXISTS(SELECT 1 FROM free_host_wakes w WHERE w.room_id=r.room_id AND (
             w.key IN ('failed:'||r.execution_id,'handoff:'||r.batch_id,'handoff_transfer:'||r.batch_id)
             OR w.key GLOB 'retried:'||r.batch_id||':*' OR w.key GLOB 'sequence:*:'||r.batch_id||':*')
-        AND EXISTS(SELECT 1 FROM member_requests n WHERE n.room_id=w.room_id AND (n.message_id=w.message_id OR n.id IN {merged_into_sql("w")})
-            AND {carrier_open_sql("n")}))
+        AND EXISTS(SELECT 1 FROM member_requests c WHERE c.room_id=w.room_id AND (c.message_id=w.message_id OR c.id IN {merged_into_sql("w")})
+            AND {carrier_condition})))"""
+
+
+OPEN_FAILURE_SQL = f"""({LIVE_FAILURE_SQL} AND (
+    EXISTS(SELECT 1 FROM free_batches b WHERE b.room_id=r.room_id AND b.batch_id=r.batch_id AND b.settled=0)
+    OR {carried_failure_sql(carrier_open_sql("c"))}
     OR {host_failure_open_sql("r.execution_id", "r.member_id")}))"""
 
 
@@ -5985,8 +5990,11 @@ def interrupt_member(connection, room_id, member_id, token, by_host=""):
                                      "member_id=? AND status='delivering' AND execution_id IN ("
                                      "SELECT id FROM member_executions WHERE member_id=? AND status IN ('dispatched','started'))",
                                      (member_id, member_id))
-    # The expiry sweep may have failed its work just before the stop reached the site.
-    stop_open_failures(connection, room_id, "r.execution_id=(SELECT MAX(id) FROM member_executions WHERE member_id=?)", (member_id,), "user_stop")
+    # The expiry sweep may have failed its work just before the stop reached the site. A host stopped while taking in a
+    # member's failure drops that failure too: once its hand-back is voided the failure is no longer open (#30417).
+    live = "SELECT id FROM member_executions WHERE member_id=? AND status IN ('dispatched','started')"
+    stop_open_failures(connection, room_id, f"""r.execution_id=(SELECT MAX(id) FROM member_executions WHERE member_id=?)
+        OR {carried_failure_sql(f"c.execution_id IN ({live})")}""", (member_id, member_id, member_id), "user_stop")
     stop_member_work(connection, member_id, reason, "user_stop", keep_pending=True)
     if not by_host:
         connection.execute("INSERT OR REPLACE INTO member_schedule_stops (member_id,stopped_at) VALUES (?,?)",

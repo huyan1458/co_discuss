@@ -103,7 +103,7 @@ const NETWORK_RETRY_SECONDS = [10, 30, 60];
 const UNSTOPPABLE_FOLLOW_MS = 15 * 60_000;
 // The failure classes an adapter may report (adapter contract `on_failure(reason, {failure_class, ...})`).
 const FAILURE_CLASSES = ['quota', 'auth', 'output_truncated', 'compaction_failed', 'policy_blocked', 'region_blocked'];
-const RESTART_REASON = room_text("重启后无法确认上次执行结果");
+const RESTART_REASON = room_text("重启后无法确认上次执行结果；本机服务重启打断了这次执行，也没能在原会话续跑，请核对原会话后再决定是否重试");
 // Recognize older versions' pending restart retries so upgrading cannot redeliver them.
 const RESTART_REASON_CODE = 'runner_restarted';
 const MAX_RETRY_REASON = 500;

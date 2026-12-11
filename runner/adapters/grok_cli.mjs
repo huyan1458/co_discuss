@@ -15,6 +15,8 @@ import { adapter_profile } from './profiles.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SIGNED_OUT = /\b(?:not signed in|not authenticated|authentication required)\b/i;
+// "Weekly usage limit reached. It resets in 4 days.: Buy credits …" (grok 2.0.13, 2026-12-10, execution 18991).
+const USAGE_LIMIT = /\busage limit reached\b/i;
 const STARTED = new Set(['thought', 'text', 'tool_call', 'usage']);
 const START_FLAGS = ['--no-leader', '--no-auto-update'];
 const NATIVE_TIMEOUT_MS = 45_000;
@@ -456,9 +458,13 @@ export const grok_cli = {
   failure_class: grok_failure_class,
 };
 
-/** Auth stays a sign-in failure. A headless approval refusal is finished and must not be delivered again. */
+/**
+ * Auth stays a sign-in failure; a spent usage limit is `quota` (its "resets in 4 days" names no moment, so no reset_at).
+ * A headless approval refusal is finished and must not be delivered again.
+ */
 function grok_failure_class(reason, state = {}) {
   if (SIGNED_OUT.test(reason) || /"http_status"\s*:\s*401\b/.test(reason)) return { failure_class: 'auth' };
+  if (USAGE_LIMIT.test(reason)) return { failure_class: 'quota' };
   if (state.permission_blocked) return { retryable: false };
   return {};
 }
