@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.47 (2026-12-10 17:33)
+
+- Fixed: the host now takes over when a member's run fails, and unhandled items move to the new host when you change hosts.
+- New: when you state a lasting preference, the host adds it to “Waiting for you” for you to select.
+- Changed: “How well the host dispatches” now lists message, interruption and failure counts for the last 7 and 30 days.
+
 ## 0.6.46 (2026-12-10 04:48)
 
 - Fixed: a Claude Code member with no chosen model kept its old model on resume instead of the software's current default.
