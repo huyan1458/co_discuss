@@ -171,6 +171,21 @@ Use owner as <target> for the administrator, or use a hosted account name. If ac
 
 To inspect a key, run `codiscuss admin key show <target> <id>`. To edit one, run `codiscuss admin key edit <target> <id> --key-file <file>` or pass `--base-url <address>`. At least one option is required. For both adding and editing, use `--key-file -` to read from standard input and keep the secret out of command-line arguments. To delete one, run `codiscuss admin key remove <target> <id>`.
 
+### Run a job with this computer's subscription members (`orders run`)
+
+Hand a fixed job to this computer's subscription members and get back one `result.json`:
+
+```powershell
+codiscuss admin orders run --definition-file .\decision.job.json --input-file .\input.json --request-id decision-001 --out .\result.json
+```
+
+- **The job definition** is a JSON file you maintain: `id` (the job's name), `template_id` (a saved room template that supplies the host and members), `workflow` (a workflow ID from your library, and which template member plays each card), and `input_fields` and `result_fields` (field names mapped to `string`, `integer`, `boolean` or `string[]`; every field is required and no others are allowed).
+- **How it runs**: each order gets a new room. The template's members each start a new session and follow the workflow in the order's own work folder. The host hands the result back as a `result.json` attachment, and the order succeeds only if its fields match. The room is then archived and the command writes the result to `--out`.
+- **One order at a time**: while one order is running, a new one is refused with the running order's ID. An order runs for at most 30 minutes, and its input and result are each limited to 64 KiB.
+- **Disconnecting or rerunning**: the order keeps running if the command is interrupted. Run it again with the same `--request-id` and files to keep waiting or to fetch the result again; the same ID with different input is refused.
+- **Member requirements**: every template member must be command-line software this computer starts, signed in with a subscription (not an API key member or a desktop app). Members with expert presets are not supported yet.
+- **Who can call it**: run it from your own terminal. The command refuses to run when it finds itself inside a room task, but this only prevents mistakes: any program running under your system account (including AI in a room) can read the admin panel key. To keep AI truly out, run it under another system account (such as an isolated hosted account).
+
 ## Things to keep in mind
 
 - **admin stop leaves hosted instances running:** codiscuss admin stop exits the panel, tray icon, sign-in entry, tunnel, and administrator service. Already running hosted-account instances continue. To stop one, run codiscuss admin account stop <name>.

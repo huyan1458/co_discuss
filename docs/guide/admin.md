@@ -171,6 +171,21 @@ Windows 可以从托盘打开面板。macOS 和 Linux 的命令行入口见下�
 
 查看密钥详情用 `codiscuss admin key show <对象> <编号>`。修改用 `codiscuss admin key edit <对象> <编号> --key-file <文件>` 或 `--base-url <地址>`，至少提供一项。添加和修改均可用 `--key-file -` 从标准输入读取，避免把密钥明文写在命令行里。删除用 `codiscuss admin key remove <对象> <编号>`。
 
+### 用本机订阅成员跑一单活（`orders run`）
+
+把一件固定的活交给本机的订阅成员自动做完，拿回一份 `result.json`：
+
+```powershell
+codiscuss admin orders run --definition-file .\decision.job.json --input-file .\input.json --request-id decision-001 --out .\result.json
+```
+
+- **活的定义**是你自己维护的 JSON 文件：`id`（活的名字）、`template_id`（已保存的房间模板，提供主持人和成员）、`workflow`（工作流库里的工作流 ID，以及每张卡片由模板里哪位成员担任）、`input_fields` 与 `result_fields`（字段名对应 `string`、`integer`、`boolean` 或 `string[]`，全部必填，不能多字段）。
+- **运行**：每单新建一个房间，用模板里的成员各开新会话，在这一单自己的工作目录里按工作流做；主持人把结果作为 `result.json` 附件交回，字段对得上才算成功。做完后房间自动存档，命令把结果写到 `--out`。
+- **一次只跑一单**：已有一单在跑时，新的一单直接被拒并给出正在跑的订单号。单次最长 30 分钟，输入和结果各不超过 64 KiB。
+- **断开或重跑**：命令中途断开不影响这一单，用同一 `--request-id` 和同样的文件重跑即可继续等待或再次取回结果；同一编号配了不同的输入会被拒。
+- **成员要求**：模板里的成员都须是本机直接启动的命令行软件、用订阅登录（不能是 API 密钥成员或桌面 App），暂不支持带专家预设的成员。
+- **谁能调用**：请在你自己的终端运行。命令发现自己在房间任务里运行时会拒绝，但这只防误用：和你同一个系统账号的程序（包括房间里的 AI）都能读到管理面板的钥匙。要让 AI 确实碰不到，须让它在另一个系统账号下运行（如隔离的托管账号）。
+
 ## 要注意什么
 
 - **`admin stop` 不停托管实例**：`codiscuss admin stop` 会彻底退出面板、托盘图标、登录入口、隧道和管理员共议服务，但已启动的托管账号实例照常运行；要停某个托管实例用 `codiscuss admin account stop <名>`。

@@ -45,6 +45,8 @@ const DESTRUCTION_RETRY_MS = 10 * 60_000;
 const DESTRUCTION_RETRIES_FILE = 'destruction-retries.json';
 const DESTRUCTION_RETRY_DAYS = 7;
 const POLL_MS = 2000;
+// How often the active order (if any) is advanced; with none it is one small SQLite read, or nothing without a ledger.
+const ORDER_POLL_MS = 3000;
 const ERROR_RETRY_MAX_MS = 60_000;
 const FILE_CONTENT_CHECK_MS = 60_000;
 // The service loop only checks which rooms are due; each room keeps its own interval, so a short loop costs no site requests.
@@ -622,7 +624,8 @@ export class DiscussionService {
     if (this.push) for (const site of new Set([...this.workers.values()].map(worker => worker.state.site).filter(Boolean))) this.watch(site);
     const checks = this.check_revisions();
     const proactive = this.check_steward_proactive();
-    if (wait) await Promise.all([checks, proactive]);
+    const orders = this.check_orders(wait);
+    if (wait) await Promise.all([checks, proactive, orders]);
     if (wait) await Promise.all([...this.workers.values()].map(worker => worker.busy));
     this.write_status();
   }
@@ -681,6 +684,18 @@ export class DiscussionService {
     })
       .catch(error => this.log(`MOSS: ${error.message}`)).finally(() => { this.steward_poll = null; });
     return this.steward_poll;
+  }
+  /**
+   * Advance the owner's active order (B1 first step) one step at a time, in this process only, so no CLI or panel
+   * process ever starts a model run. This service is already running, so the order's launch does not start another.
+   */
+  check_orders(wait = false) {
+    if (this.closed || this.order_poll || (!wait && Date.now() < (this.order_poll_at || 0))) return this.order_poll;
+    this.order_poll_at = Date.now() + ORDER_POLL_MS;
+    this.order_poll = import('./orders.mjs').then(({ advance_orders }) => advance_orders(this.home, {
+      log: message => this.log(message), launch_options: { start_service: async () => ({ running: true }) } }))
+      .catch(error => this.log(`orders: ${error.message}`)).finally(() => { this.order_poll = null; });
+    return this.order_poll;
   }
   /** Start one room's tick; a room asked again while busy ticks once more right after. */
   start(path, worker, options) {

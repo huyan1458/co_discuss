@@ -115,6 +115,8 @@ const SKILL_RECORD = 'skills-manifest.json';
 const HANDOVER_VARIABLE = 'CODISCUSS_PANEL_HANDOVER';
 const SESSION_COOKIE = 'codiscuss_panel';
 const BODY_LIMIT = 64 * 1024;
+// An order carries its definition and up to 64 KiB of input (base64 in JSON).
+const ORDER_BODY_LIMIT = 256 * 1024;
 const UPLOAD_LIMIT = 40 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 1500;
 // How long a restarted instance may take to answer again, and how often it is asked.
@@ -1024,7 +1026,7 @@ function panel_error(template, params = {}) {
 function error_body(error) {
   const error_text = error.error_text || { template: error.message, params: {} };
   return { error: error_text.template.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(error_text.params, name) ? String(error_text.params[name]) : match),
-    error_text };
+    error_text, ...(error.order_code ? { code: error.order_code, ...(error.details ? { details: error.details } : {}) } : {}) };
 }
 
 function send_json(response, status, value) {
@@ -1144,6 +1146,11 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       const { daemon_request } = await import('./room_daemons.mjs');
       const { action, room_id, id, lines, revision } = body;
       return daemon_request(data, { action, room_id, id, lines, revision }, { admin: true });
+    }
+    // Orders (B1 first step): the owner's own jobs on this computer; the resident service runs them.
+    if (section === 'orders' && method === 'POST' && parts.length === 2) {
+      const { order_request } = await import('./orders.mjs');
+      return order_request(data, name, body);
     }
     if (path === '/api/room-links/room-links' && method === 'POST') {
       const room = body.room;
@@ -1453,7 +1460,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
           return send_json(response, 403, error_body(panel_error('拒绝跨站请求')));
         }
         // A dropped skill arrives whole (its files in base64), so that one request may be large.
-        const body = request.method === 'POST' ? await read_body(request, url.pathname === '/api/skill-library' ? UPLOAD_LIMIT : BODY_LIMIT) : {};
+        const body = request.method === 'POST' ? await read_body(request, url.pathname === '/api/skill-library' ? UPLOAD_LIMIT : url.pathname.startsWith('/api/orders/') ? ORDER_BODY_LIMIT : BODY_LIMIT) : {};
         return send_json(response, 200, await api(request.method, url.pathname, body, url.searchParams.get('lang')));
       }
       const name = STATIC_FILES[url.pathname] || (url.pathname.startsWith('/icons/') && /^\/icons\/[\w.-]+$/.test(url.pathname) ? url.pathname.slice(1) : '');

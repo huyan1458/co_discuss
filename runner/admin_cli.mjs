@@ -15,7 +15,8 @@
  */
 import { checked_limit, checked_quota, checked_retention, checked_threshold } from './attachment_policy.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,7 @@ import { stop_tunnel } from './hosting_tunnel.mjs';
 import { launcher_path } from './launcher.mjs';
 import { running_elevated } from './os_users.mjs';
 import { resolve_locale, t } from './i18n.mjs';
+import { parse_json_bytes } from './order_fields.mjs';
 
 const STATE_FILE = 'admin-panel.json';
 const OWNER = 'owner';
@@ -99,6 +101,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
 结果以 JSON 输出。--data 指定管理员服务目录（默认 ~/.codiscuss）。
 `) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、安全清理或深度修理日志') + '\n'
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
+  + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机订阅成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
@@ -590,6 +593,60 @@ async function admin_media(call, data, [action], file) {
   return media_command(data, action, input);
 }
 
+const ORDER_POLL_MS = 3000;
+// The service ends an order after 30 minutes and then archives its room; the command waits a little longer.
+const ORDER_WAIT_MS = 40 * 60_000;
+const ORDER_USAGE = 'codiscuss admin orders run --definition-file FILE --input-file FILE --request-id ID --out FILE';
+
+/** Write the accepted result: an existing file with the same bytes counts as already written, a different one is kept. */
+function export_result(path, text, digest) {
+  const bytes = Buffer.from(text, 'utf8');
+  if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error(t('订单结果校验值不符，未写入'));
+  if (existsSync(path)) {
+    if (createHash('sha256').update(readFileSync(path)).digest('hex') === digest) return 'unchanged';
+    throw new Error(t('{path} 已存在且内容不同；结果仍保存在订单里，换一个 --out 重新运行同一命令即可取回', { path }));
+  }
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, bytes, { flag: 'wx' });
+  try { renameSync(temporary, path); } catch (error) { rmSync(temporary, { force: true }); throw error; }
+  return 'written';
+}
+
+/**
+ * Run one order (B1 first step): check, submit with the returned revision, wait for the end, write `result.json`.
+ * Rerunning the same request ID with the same files finds the original order instead of starting another.
+ */
+async function orders_command(call, [action, ...extra], values) {
+  if (action !== 'run' || extra.length) throw new Error(t('用法：{usage}', { usage: ORDER_USAGE }));
+  const read = (flag) => {
+    try { return readFileSync(need(values[flag], `--${flag}`)); }
+    catch (error) { if (error.code) throw new Error(t('无法读取 {flag} 指定的文件：{path}', { flag: `--${flag}`, path: values[flag] })); throw error; }
+  };
+  const out = resolve(need(values.out, '--out'));
+  if (!existsSync(dirname(out))) throw new Error(t('--out 的目录不存在：{path}', { path: dirname(out) }));
+  let definition;
+  try { definition = parse_json_bytes(read('definition-file')); }
+  catch (error) { if (error.errors) throw new Error(t('活的定义文件不是有效 JSON：{errors}', { errors: error.errors.map(item => `${item.path} ${item.rule}`).join('; ') })); throw error; }
+  const body = { definition, input_base64: read('input-file').toString('base64'), request_id: need(values['request-id'], '--request-id') };
+  const submit = async () => {
+    const checked = await call('orders/check', body);
+    return checked.order || (await call('orders/submit', { ...body, revision: checked.revision })).order;
+  };
+  let order;
+  // The revision only covers the moment between the two calls; a change in that moment is read again once.
+  try { order = await submit(); }
+  catch (error) { if (error.code !== 'definition_changed') throw error; order = await submit(); }
+  const deadline = Date.now() + ORDER_WAIT_MS;
+  while (!['succeeded', 'failed'].includes(order.state) && Date.now() < deadline) {
+    await wait(ORDER_POLL_MS);
+    order = (await call('orders/status', { order_id: order.order_id })).order;
+  }
+  const { result, ...data } = order;
+  if (order.state !== 'succeeded') return { ok: false, data: ['succeeded', 'failed'].includes(order.state) ? data
+    : { ...data, note: t('订单仍在运行；稍后用同一命令（同一 --request-id 与文件）继续等待') } };
+  return { ok: true, data: { ...data, out, export: export_result(out, result, order.result_sha256) } };
+}
+
 const same_path = (left, right) => process.platform === 'win32'
   ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right);
 
@@ -607,6 +664,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     set: { type: 'string', multiple: true }, 'base-url': { type: 'string' }, file: { type: 'string' }, group: { type: 'string' },
     full: { type: 'boolean' }, config: { type: 'string' }, site: { type: 'string' }, source: { type: 'string' },
     room: { type: 'string' }, lines: { type: 'string' }, 'access-file': { type: 'string' },
+    'definition-file': { type: 'string' }, 'input-file': { type: 'string' }, 'request-id': { type: 'string' }, out: { type: 'string' },
   } });
   const [command, ...rest] = positionals;
   const data = data_home(values.data);
@@ -636,7 +694,16 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     print(`${JSON.stringify(result, null, 2)}\n`);
     return result;
   }
+  // An order is the owner's own job: never started from inside a room task, whatever instance it belongs to.
+  if (command === 'orders' && (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))))
+    throw new Error(t('房间任务里不能运行订单命令，请在房主本人的终端运行'));
   const call = await with_elevation(await client(data), data);
+  if (command === 'orders') {
+    const result = await orders_command(call, rest, values);
+    print(`${JSON.stringify(result, null, 2)}\n`);
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  }
   if (command === 'daemon') {
     const [action, id, ...extra] = rest;
     if (extra.length || !((['list', 'stop-all'].includes(action) && !id) || (['logs', 'stop'].includes(action) && id)))
