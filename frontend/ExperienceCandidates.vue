@@ -105,6 +105,8 @@ async function submit() {
   const done = await act({ action: "merge", ids, entries_revision: data.value.entries_revision });
   sending.value = null;
   if (!done) return;
+  const left_out = ids.filter(id => candidates.value.some(item => item.id === id && item.source_withdrawn));
+  if (left_out.length) bridge.notify("warning", t("{count} 条候选的来源消息已撤回，未并入本批。", { count: left_out.length }));
 }
 const conflict_key = item => `${item.left_id}|${item.right_id}`;
 function chosen_side(item) {
@@ -177,6 +179,7 @@ defineExpose({ waiting_count });
               <span v-if="sources_of(item).length" class="experience-tag">{{ t("依据 {count} 处", { count: sources_of(item).length }) }}</span>
               <span v-if="item.expires_at" class="experience-tag">{{ t("到 {date}", { date: short_date(item.expires_at) }) }}</span>
               <span v-if="expires_soon(item)" class="experience-meta">{{ t("明天收起") }}</span>
+              <span v-if="item.source_withdrawn" class="experience-meta">{{ t("来源 #{id} 已撤回", { id: item.source_withdrawn }) }}</span>
             </div>
             <div class="experience-pending-tools">
               <UButton v-if="is_workflow(item)" size="sm" color="neutral" variant="outline" :label="t('查看草稿')" @click="emit('draft', item)" />

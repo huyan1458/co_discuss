@@ -542,7 +542,10 @@ function retry_batch(state, input, moss_configured, authorization = null) {
     else Object.assign(resolution, conflict_choices(previous, input.choices));
   }
   if (authorization) Object.assign(resolution, { authorization, retry_of: previous.id });
-  const result = submit_batch(state, { ids: previous.candidate_ids, entries_revision: input.entries_revision }, moss_configured, resolution, previous);
+  // Candidates found citing withdrawn owner words just before this retry stay out of it.
+  const ids = previous.candidate_ids.filter(row_id => !state.suggestions.find(row => row.id === row_id)?.source_withdrawn);
+  if (!ids.length) { previous.status = 'dismissed'; return previous; }
+  const result = submit_batch(state, { ids, entries_revision: input.entries_revision }, moss_configured, resolution, previous);
   previous.status = 'dismissed';
   return result;
 }
@@ -810,6 +813,15 @@ export function change_managed_experience(state, input, source, internal = false
   if (!source && action === 'select') {
     if (typeof input.selected !== 'boolean') throw new Error(t('请选择有效的经验候选。'));
     for (const row of selected_candidates(state, input)) row.selected = input.selected;
+    return;
+  }
+  // The owner withdrew the words a candidate cites after it was proposed: it leaves the batch, and its card says why.
+  if (action === 'exclude-withdrawn') {
+    if (!internal) throw new Error(t('未知的经验操作。'));
+    for (const { id: row_id, message_id } of Array.isArray(input.withdrawn) ? input.withdrawn : []) {
+      const row = state.suggestions.find(item => item.id === row_id && is_candidate(item) && !item.merge_id);
+      if (row && Number.isSafeInteger(message_id)) Object.assign(row, { selected: false, source_withdrawn: message_id });
+    }
     return;
   }
   if (action === 'room-summary' && source?.kind === 'host' && source.summary_message_id) {

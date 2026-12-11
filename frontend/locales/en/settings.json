@@ -1329,6 +1329,8 @@
   "放回": "Put back",
   "再提交": "Resubmit",
   "明天收起": "Tucked away tomorrow",
+  "来源 #{id} 已撤回": "Source #{id} withdrawn",
+  "{count} 条候选的来源消息已撤回，未并入本批。": "{count} candidate(s) cite a withdrawn message and were left out of this batch.",
   "已选": "Chosen",
   "原状：无对应规则": "Now: no matching rule",
   "改前": "Before",

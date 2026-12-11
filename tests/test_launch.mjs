@@ -3980,6 +3980,76 @@ test('experience CLI checks source messages and refuses member management', asyn
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).host_experience.suggestions, []);
 });
 
+test('a merge leaves out candidates whose cited owner message was withdrawn after they were proposed', async t => {
+  const { home, config, directory, access_file } = await host_management_fixture(t);
+  const run = (args, access = '') => spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', ...args],
+    { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access }, encoding: 'utf8', windowsHide: true });
+  const file = join(directory, 'experience.json');
+  const propose = async text => {
+    const { message } = await api(config, '/messages', { author: '用户', text, submission_id: randomUUID() });
+    writeFileSync(file, JSON.stringify({ kind: 'rule', text, situation: 'Protocol changes', why: `Owner asked at #${message.id}` }));
+    const result = run(['experience-propose', '--message', String(message.id), '--file', file], access_file);
+    assert.equal(result.status, 0, result.stderr);
+    return message.id;
+  };
+  const kept = 'From now on, show me the plan before protocol changes.';
+  await propose(kept);
+  const taken = await propose('From now on, run the full test suite.');
+  await api(config, '/messages/' + taken + '/retract', {});
+  const state = launch_settings(home).host_experience;
+  assert.deepEqual(state.suggestions.map(row => row.selected), [false, false]);
+  const ids = state.suggestions.map(row => row.id);
+  writeFileSync(file, JSON.stringify({ ids, entries_revision: experience_entries_revision(state) }));
+  const merged = run(['experience', 'merge', '--file', file]);
+  assert.equal(merged.status, 0, merged.stderr);
+  const after = launch_settings(home).host_experience;
+  assert.deepEqual(after.entries.map(row => row.text), [kept]);
+  const left = after.suggestions.find(row => row.id === ids[1]);
+  assert.deepEqual([left.merge_id, left.source_withdrawn, left.selected], [undefined, taken, false]);
+  // Merging that one candidate by its id is checked the same way; only the program marks a source withdrawn.
+  writeFileSync(file, JSON.stringify({ entries_revision: experience_entries_revision(after) }));
+  const single = run(['experience', 'merge', '--id', ids[1], '--file', file]);
+  assert.equal(single.status, 0, single.stderr);
+  assert.deepEqual(launch_settings(home).host_experience.entries.map(row => row.text), [kept]);
+  writeFileSync(file, JSON.stringify({ withdrawn: [{ id: ids[0], message_id: 1 }] }));
+  assert.match(run(['experience', 'exclude-withdrawn', '--file', file]).stderr, /未知的经验操作|Unknown experience/);
+});
+
+test('retrying a failed experience batch leaves out candidates whose owner message was withdrawn meanwhile', async t => {
+  const { home, site, input, options, config, directory, access_file } = await host_management_fixture(t);
+  const { deliver_experience_admission, steward_command } = await import('../runner/discussion_launch.mjs');
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(site).port) }));
+  save_launch_settings(home, { participants: input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(home, 'steward', { open: true }, options);
+  const file = join(directory, 'experience.json');
+  const { message } = await api(config, '/messages', { author: '用户', text: 'From now on, plan first.', submission_id: randomUUID() });
+  writeFileSync(file, JSON.stringify({ kind: 'rule', text: 'From now on, plan first.', why: `Owner asked at #${message.id}` }));
+  const proposed = spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', 'experience-propose', '--message', String(message.id), '--file', file],
+    { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access_file }, encoding: 'utf8', windowsHide: true });
+  assert.equal(proposed.status, 0, proposed.stderr);
+  const update = experience => save_launch_settings(home, { experience }).host_experience;
+  const state = update({ action: 'list' });
+  const [candidate] = state.suggestions;
+  update({ action: 'merge', ids: [candidate.id], entries_revision: experience_entries_revision(state) });
+  await deliver_experience_admission(home);
+  const moss = load_config(read_registry(home).find(path => load_config(path).room === room_id));
+  const host = (await api(moss, '')).free.members.find(row => row.role === 'host');
+  const run = await api(moss, '/executions', { member_id: host.id, client_id: randomUUID() });
+  await api(moss, `/executions/${run.id}`, { action: 'fail', reason: 'quota reached' });
+  await deliver_experience_admission(home);
+  const failed = update({ action: 'list' });
+  const job = failed.admissions.at(-1);
+  assert.equal(job.status, 'failed');
+  await api(config, '/messages/' + message.id + '/retract', {});
+  writeFileSync(file, JSON.stringify({ id: job.id, entries_revision: experience_entries_revision(failed) }));
+  const retried = spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', 'experience', 'retry-merge', '--file', file],
+    { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: '' }, encoding: 'utf8', windowsHide: true });
+  assert.equal(retried.status, 0, retried.stderr);
+  const after = update({ action: 'list' });
+  assert.deepEqual(after.admissions.filter(row => row.operation === 'merge').map(row => row.status), ['dismissed']);
+  assert.deepEqual([after.entries.length, after.suggestions[0].source_withdrawn], [0, message.id]);
+});
+
 test('room summary CLI binds the owner trigger and verified evidence to the active host', async t => {
   const { home, config, directory, access_file } = await host_management_fixture(t);
   const say = text => api(config, '/messages', { author: '用户', text, submission_id: randomUUID() });

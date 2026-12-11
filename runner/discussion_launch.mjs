@@ -1757,8 +1757,48 @@ function account_experiences(home, input) {
   return experience_view(home, save_launch_settings(home, { experience: input }).host_experience);
 }
 
+/**
+ * Candidates whose cited owner message was withdrawn after they were proposed, as `[{id, message_id}]`. Reads each
+ * source again with the room's owner credential; a room no longer registered here or a failed read does not count.
+ */
+async function withdrawn_sources(home, ids) {
+  const rows = account_experiences(home, { action: 'list' }).suggestions.filter(row => ids.includes(row.id));
+  const registry = read_registry(home);
+  const found = [];
+  for (const row of rows) {
+    for (const source of (row.sources || [row.source]).filter(item => item?.cited === 'user' && item.room_id && item.message_id)) {
+      const path = registry.find(item => registered_identity(item)?.room === source.room_id);
+      const config = path && configuration_snapshot(path).config;
+      if (!config) continue;
+      const withdrawn = await api(config, '/messages/' + source.message_id)
+        .then(message => Boolean(message.withdrawn), error => error.code === 'not_available');
+      if (withdrawn) { found.push({ id: row.id, message_id: source.message_id }); break; }
+    }
+  }
+  return found;
+}
+
+/** Check the sources of a batch about to be merged or retried; marks the withdrawn ones and returns the ids left. */
+async function exclude_withdrawn(home, ids) {
+  const withdrawn = await withdrawn_sources(home, ids);
+  if (withdrawn.length) write_admission(home, { action: 'exclude-withdrawn', withdrawn });
+  return ids.filter(id => !withdrawn.some(row => row.id === id));
+}
+
 /** Finish a room strategy confirmation without overwriting concurrent owner edits. */
 async function owner_experience(home, input) {
+  // A merge or its retry checks its sources once more: candidates citing withdrawn owner words leave the batch.
+  const requested = input.action === 'merge' ? input.ids ?? (input.id ? [input.id] : []) : null;
+  if (Array.isArray(requested) && requested.length) {
+    const ids = await exclude_withdrawn(home, requested);
+    if (!ids.length) return account_experiences(home, { action: 'list' });
+    const { id: _single, ...rest } = input;
+    input = { ...rest, ids };
+  }
+  if (input.action === 'retry-merge') {
+    const job = account_experiences(home, { action: 'list' }).admissions.find(row => row.id === input.id && row.operation === 'merge');
+    if (job) await exclude_withdrawn(home, job.candidate_ids);
+  }
   const result = account_experiences(home, input);
   if (!['accept', 'confirm'].includes(input.action)) return result;
   for (const job of result.admissions.filter(row => row.application_pending &&
@@ -2082,6 +2122,7 @@ async function moss_conflict(home, current, access, input) {
     return { job, candidates, entries_revision: view.entries_revision };
   }
   if (!await is_live_owner_request(current, access, requests, message_id)) throw confirmation_error();
+  await exclude_withdrawn(home, job.candidate_ids);
   const updated = write_admission(home, { action: 'conflict-retry', id: job.id, entries_revision: input.entries_revision,
     choices: input.choices, edits: input.edits, authorization: { room_id: current.config.room, message_id } });
   const next = admission_view(updated).admissions.find(row => row.operation === 'merge' && row.retry_of === job.id &&
