@@ -2331,10 +2331,8 @@ export class FreeRoomRunner {
       if (!read.supported) return this.fail(member.name, execution.id,
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
-    // A private link's order room: its runs go without web access, so only software that can turn it off runs there.
+    // A private link's order room: software that can turn web access off runs without it.
     const no_web = latest_guest?.no_web === true;
-    if (no_web && !capabilities_of(adapter.adapter).web_off) return this.fail(member.name, execution.id,
-      room_text('经私有链接来的单不能联网，当前软件无法关闭联网'));
     const protection = execution.restricted_origin ? 'conservative' : guest_level;
     const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level, latest_guest);
     if (paused) {
@@ -4303,12 +4301,11 @@ export class FreeRoomRunner {
     // A private chat is a run of this room too: it takes the room's protection now, as a room delivery does (#14633 item 7).
     const guest = await this.read_guest_state();
     const protection = guest_protection(guest);
-    // A private link's order room: the chat goes without web access too, and only on software that can turn it off.
+    // A private link's order room: the chat goes without web access too, where the software can turn it off.
     const no_web = guest?.no_web === true;
     const paused = group && !managed_read_support(profile).supported
       ? t('当前 MOSS 软件无法按群窗口要求以只读档运行。')
-      : no_web && !capabilities_of(profile.adapter).web_off ? room_text('经私有链接来的单不能联网，当前软件无法关闭联网')
-        : protection_pause(profile, protection);
+      : protection_pause(profile, protection);
     if (paused) return this.chat_report(chat.id, { action: 'fail', reason: paused });
     if (!await this.chat_report(chat.id, { action: 'start' })) return;
     if (chat.kind === 'compact') {

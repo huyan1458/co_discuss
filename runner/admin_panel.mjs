@@ -1149,15 +1149,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     }
     // Orders (B1 first step): the owner's own jobs on this computer; the resident service runs them.
     if (section === 'orders' && method === 'POST' && parts.length === 2) {
-      // Private links (B2): the address is the entry Worker's, with this computer's ID and the token shown once.
-      if (name.startsWith('link-')) {
-        const { link_request } = await import('./order_links.mjs');
-        const base = name === 'link-create' ? await order_link_base(data) : '';
-        const result = link_request(data, name, body);
-        if (!result.token) return result;
-        const { token, ...rest } = result;
-        return { ...rest, url: `${base}/o/${bound_site(data).machine}/${token}` };
-      }
+      // Order links (B2 §10): made from a room; the panel lists every link and can revoke one.
+      if (name.startsWith('link-')) return (await import('./order_links.mjs')).link_request(data, name, body);
       const { order_request } = await import('./orders.mjs');
       return order_request(data, name, body);
     }
@@ -1712,13 +1705,6 @@ async function join_relay(data, text) {
   const overview = await set_entry_way(data, 'relay', true);
   steps.push(t('已开启自建中转'));
   return { steps, entry: overview };
-}
-
-/** Where a private order link points: the entry Worker of the online site this computer is bound to. */
-async function order_link_base(data) {
-  const bound = bound_site(data);
-  if (!bound) throw panel_error('这台电脑还没有接入线上站点：先用接入码接入');
-  return (entry_settings(data).relay_url || await site_entry_url(bound.site)).replace(/\/+$/, '');
 }
 
 /** The entry Worker address an online site gives (`GET /api/entry`). */

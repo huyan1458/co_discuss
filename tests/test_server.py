@@ -5226,6 +5226,29 @@ class DiscussionTests(unittest.TestCase):
         self.assertFalse(self.request(base + "/pin", {"actor": "用户", "pinned": False})[1]["pinned"])
         self.assertTrue(self.request(base + "/archive", {"actor": "用户"})[1]["archived"])
 
+    def test_order_rooms_group_under_their_source_room_and_attention_is_owner_only(self):
+        """An order room records its source only for the source owner; the source's pending count is owner-set and listed."""
+        source = self.room["id"]
+        make = lambda token, submission: self.request("/api/rooms", {
+            "title": "接单房间", "goal": "处理订单", "submission_id": submission,
+            "order_source": {"room_id": source, "token": token}})
+        self.assertEqual(make("wrong-token", "order-room-bad-1")[0], 403)
+        self.assertEqual(self.request("/api/rooms", {"title": "x", "goal": "y", "order_source": {"room_id": "missingroom", "token": self.owner}})[0], 404)
+        self.assertEqual(self.request("/api/rooms", {"title": "x", "goal": "y", "order_source": {"room_id": source}})[0], 400)
+        status, created = make(self.owner, "order-room-ok-1")
+        self.assertEqual(status, 201, created)
+        self.assertEqual(make(self.owner, "order-room-ok-1")[0], 200)
+        listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
+        self.assertEqual((listed[created["id"]]["order_source_room_id"], listed[created["id"]]["order_attention"]), (source, 0))
+        self.assertIsNone(listed[source]["order_source_room_id"])
+        path = f"/api/rooms/{source}/order-attention"
+        self.assertEqual(self.request(path, {"count": 3}, token="")[0], 403)
+        for bad in (-1, 10001, "3", True, None):
+            self.assertEqual(self.request(path, {"count": bad})[0], 400)
+        self.assertEqual(self.request(path, {"count": 3})[0], 200)
+        listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
+        self.assertEqual(listed[source]["order_attention"], 3)
+
     def test_topic_folder_assignment_persists_and_survives_archive_restore(self):
         """Folders categorize existing rooms without changing their archive state."""
         for invalid_name in (None, 42, ["标题"], {}, "   ", "😀" * 41):

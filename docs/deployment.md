@@ -214,7 +214,7 @@ Windows PowerShell 使用 `New-Item -ItemType Directory -Force -Path .wrangler/d
 }
 ```
 
-绑定名 `DB` 保持不变；再按下文“中转”加入 `RELAY` 绑定。
+绑定名 `DB` 保持不变；再按下文“中转与入口”加入 `RELAY` 绑定。
 
 ### 初始化与部署
 
@@ -265,15 +265,11 @@ codiscuss health --site https://YOUR_PROJECT_NAME.pages.dev
 
 旧 `execution_deliveries` 表保留但不再读取，也不迁移；该表未部署到线上，仅有临时测试数据。保留旧表不代表支持混版运行。本机 Python 站点同样须先结束执行，再配套更新网站与 runner。
 
-### 中转
+### 中转与入口
 
-`deploy/updates.wrangler.jsonc` 是一个独立的 Worker，提供 Durable Object `MachineRelay`（在 Cloudflare 免费额度内）：线上网页经它读写已配对电脑上的房间并执行本机操作。线上站点必须部署中转，否则看不到任何房间。
+`deploy/updates.wrangler.jsonc` 是一个独立的 Worker，提供 Durable Object `MachineRelay`（在 Cloudflare 免费额度内）：线上网页经它读写已配对电脑上的房间并执行本机操作。线上站点必须部署中转，否则看不到任何房间。中转只经手密文。
 
-先部署 Worker，再在私有配置中绑定，然后重新部署 Pages：
-
-```sh
-npx wrangler deploy --config deploy/updates.wrangler.jsonc
-```
+先在私有配置中绑定：
 
 ```json
 "durable_objects": {
@@ -283,27 +279,28 @@ npx wrangler deploy --config deploy/updates.wrangler.jsonc
 }
 ```
 
-先部署 Worker 再部署 Pages：顺序反了，Pages 会因找不到绑定的脚本而部署失败。中转只经手密文。
-
-旧版还提供推送对象 `DiscussionUpdates`（绑定名 `UPDATES`），新版已删除：私有配置里有 `UPDATES` 绑定时，先删掉它并重新部署 Pages，再部署中转 Worker，否则 Worker 删除该对象时 Pages 会失去绑定。
-
-### 托管账号的入口（可选）
-
-开了托管管理、想让托管账号的使用者不用自有域名就能从外网登录时，再部署入口 Worker（在中转之后部署，它使用中转的 Durable Object）：
+然后一条命令完成全部部署：
 
 ```sh
+node scripts/deploy_online.mjs --config .wrangler/deploy/wrangler.jsonc
+```
+
+它按固定顺序执行（每次 wrangler 调用最多重试 5 次）：部署中转 Worker；生成入口配置并部署入口 Worker；把入口地址写回私有配置 `vars.ENTRY_URL`（已一致则不改）；最后部署 Pages。顺序不能反：Pages 找不到绑定的脚本会部署失败，入口 Worker 使用中转的 Durable Object，须在中转之后。配置里没有 `RELAY` 绑定时只部署 Pages。结束时打印入口 Worker 地址。
+
+入口 Worker 供托管账号的使用者不用自有域名就能从外网登录。它有自己的 `workers.dev` 地址（如 `https://codiscuss-entry.<账号子域>.workers.dev`），与线上站点不同源，托管账号的网页碰不到你已配对设备的密钥。写入 `ENTRY_URL` 后，线上站点会把它告诉来接入的托管电脑。不用托管时入口 Worker 也会一并部署，不影响其他功能。
+
+排查时可分步执行：
+
+```sh
+npx wrangler deploy --config deploy/updates.wrangler.jsonc
 node scripts/entry_config.mjs
 npx wrangler deploy --dry-run --config .wrangler/entry.json
 npx wrangler deploy --config .wrangler/entry.json
 ```
 
-入口配置从 `.wrangler/deploy/wrangler.jsonc` 复制 Pages 的 DB 绑定（必须含 database_id），写入私有的 `.wrangler/entry.json`。演练输出应列出同一个 DB 和中转 RELAY，演练不会上传。
+入口配置从 `.wrangler/deploy/wrangler.jsonc` 复制 Pages 的 DB 绑定（必须含 database_id），写入私有的 `.wrangler/entry.json`；演练输出应列出同一个 DB 和中转 RELAY，演练不会上传。再把入口地址手动写进私有配置的 `"vars": { "ENTRY_URL": "https://codiscuss-entry.<账号子域>.workers.dev" }`，最后部署 Pages。
 
-它有自己的 `workers.dev` 地址（如 `https://codiscuss-entry.<账号子域>.workers.dev`），与线上站点不同源，托管账号的网页碰不到你已配对设备的密钥。把这个地址写进私有配置的 `vars`，重新部署 Pages，线上站点就会把它告诉来接入的托管电脑：
-
-```json
-"vars": { "ENTRY_URL": "https://codiscuss-entry.<账号子域>.workers.dev" }
-```
+旧版还提供推送对象 `DiscussionUpdates`（绑定名 `UPDATES`），新版已删除：私有配置里有 `UPDATES` 绑定时，先删掉它并重新部署 Pages，再部署中转 Worker，否则 Worker 删除该对象时 Pages 会失去绑定。
 
 接入一台托管电脑：在你（部署线上站点的电脑）的管理面板“概览 → 本机 → 自建中转”点“生成接入码”，填部署配置路径与线上网站地址后生成（需已登录 wrangler；一次性，再生成会让未用过的作废）；把接入码发给托管电脑，在它的“概览 → 本机 → 自建中转”点“绑定”粘贴，再到“登录入口 → 托管账号入口”打开“自建中转”的开关，它会取得入口地址并启动所需服务（已开启的 Cloudflare 隧道不受影响，两者可同时使用；命令行 `codiscuss admin entry join 接入码` 一步完成这些）。托管账号默认就能邀请外部专家：开启 Cloudflare 隧道时经你的域名直连，否则由面板自动替账号绑定自建中转，都不需要接入码。面板给出的链接带电脑编号（`?m=…`），发给使用者即可。使用者的请求经入口 Worker 和中转到达这台电脑的登录入口，登录、会话与入口保护都在电脑上；Cloudflare 能看到这些往来内容（与 Cloudflare 隧道相同），每个页面的请求都计入 Workers 免费额度。
 

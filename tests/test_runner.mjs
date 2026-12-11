@@ -6657,7 +6657,7 @@ test('MOSS restricted private requests actually start read-only or fail before c
   }
 });
 
-test('an order room from a private link runs API members without web tools and refuses software that cannot turn them off', async t => {
+test('an order room from a private link runs API members without web tools and other software as it is', async t => {
   for (const [adapter, supported] of [['api', true], ['claude', false]]) {
     await t.test(adapter, async t => {
       const { state, store, config } = await free_fixture(t);
@@ -6667,12 +6667,8 @@ test('an order room from a private link runs API members without web tools and r
       let delivery;
       const runner = new FreeRoomRunner(config, store, async (profile, _binding, task) => { delivery = task; return { status: 'accepted' }; });
       await runner.tick();
-      if (!supported) {
-        assert.equal(delivery, undefined);
-        assert.match(state.executions[0].result, /经私有链接来的单不能联网|without web access/);
-        return;
-      }
-      assert.equal(delivery?.api_context.no_web, true);
+      assert.ok(delivery);
+      if (supported) assert.equal(delivery.api_context.no_web, true);
     });
   }
 });
@@ -8914,7 +8910,7 @@ test('a private chat line runs as a turn of the idle member session and reports 
   assert.equal(f.executions.size, 0, 'a private chat is not a room execution');
 });
 
-test('a private chat in an order room from a private link goes without web tools, and only on software that can turn them off', async t => {
+test('a private chat in an order room from a private link goes without web tools where the software can turn them off', async t => {
   for (const [adapter, supported] of [['api', true], ['claude', false]]) {
     await t.test(adapter, async t => {
       const f = await fixture(t);
@@ -8927,13 +8923,8 @@ test('a private chat in an order room from a private link goes without web tools
       let delivered;
       await new FreeRoomRunner(f.config, f.store, async (_profile, _binding, task) => { delivered = task; return { status: 'completed', reply: '好' }; }).tick();
       for (let wait = 0; !f.calls.some(call => ['chat:fail', 'chat:reply'].includes(call)) && !delivered && wait < 100; wait++) await delay(20);
-      if (!supported) {
-        assert.equal(delivered, undefined);
-        assert.deepEqual(f.calls.filter(call => call.startsWith('chat:')), ['chat:fail']);
-        assert.match(f.member.chats[0].reason, /经私有链接来的单不能联网|without web access/);
-        return;
-      }
-      assert.equal(delivered?.api_context.no_web, true);
+      assert.ok(delivered);
+      if (supported) assert.equal(delivered.api_context.no_web, true);
     });
   }
 });

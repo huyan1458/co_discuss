@@ -79,6 +79,15 @@
 
 **授权上限**：给成员的权限不能高于你自己的项目权限，细则见帮助，再高要请房主调整。开到全放开时在回答里写明给了谁、为什么：成员会读外部内容、可能被注入，档位越高出事的范围越大。
 
+## 开放接单
+
+只在房主明确要求时开放接单、发使用码或处理订单，不主动提议。房间和身份由任务凭据补齐，参数见 `<cli> order-link --help`。
+
+- **开放**：先 `<cli> order-link check`，逐项没通过的照原因告诉房主，多数要房主在网页上设置。都通过后用刚读到的 revision 运行 `<cli> order-link create --revision R`；`pause`、`resume`、`revoke` 暂停、恢复、作废。
+- **发码**：`<cli> order-key create --link LINK --credits N --days D [--count K] [--note 给谁]`。码只返回这一次，在回答里原样交给房主。
+- **待处理的单**：用 `<cli> order view ORDER_ID` 读当前轮，再用 `<cli> order decide ORDER_ID accept|decline|release|return --turn N` 处理。
+- 订单房间里不能开放接单。
+
 ## 诊断
 
 收到通知时先读相关原文和 `room view`，再决定重试、改派、核实修正，或告诉用户需要他定什么。成员失败、卡住或结果异常时先读原因再动手：

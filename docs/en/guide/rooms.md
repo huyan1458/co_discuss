@@ -138,6 +138,44 @@ When a parent room delegates work to a child room, the child host’s final answ
 
 A message from another room goes to this room's current host: an idle host takes it at once even while other members work; it queues only while the host is busy. The outgoing message shows whether it is queued, delivered or answered. Open it to read the original. Only a parent can interrupt a child. To set the “Linked-room message limit”, expand “Local room preferences” at the bottom of the new-room form or use “Collaboration settings” on the “Room” tab of a regular room registered on this computer (shared across all linked rooms on this computer; 0 or “Unlimited” means unlimited). The count resets when you speak in either room. The Parent and child rooms section shows these relationships even after a room is detached in the directory.
 
+### 7. Take orders with usage codes
+
+Open a room that has a workflow as a public link. You give usage codes to people; they enter a code on the link's page, describe what they need, submit, and get the result on the same page. Each order runs in a new order room under this room, with this room's members, host and workflow.
+
+- **Before you start**:
+  - The room's workflow is on, and every card has a member.
+  - The members are started by this computer. Members joined from their own window, manual members and desktop apps cannot take orders; members added from an expert preset can.
+  - This computer is bound to an online site, and the entry Worker was deployed with the site (see [Deployment](../deployment.md)).
+  - Smart scheduling and its key are set up in the new-room settings.
+- **Open the link**: room menu → **Take orders**.
+  - The checks are listed one by one first, and any that fail say why.
+  - Once they all pass, fill in the title and description (they default to the workflow's name and description) and how many followups each opportunity allows (0–10, default 3), then make the link.
+  - Making the link records the room's setup as it is then. Changing members or the workflow in the room afterwards does not affect the link; to use the new setup, revoke the link and make a new one.
+  - You can copy the link again later.
+- **Hand out codes**:
+  - Fill in the number of uses, the days the code is valid and a note (who it is for). You can make several codes at once.
+  - A code is shown only this once, so copy it to the person straight away.
+  - The code list shows only each code's last 4 characters, its note, the uses left and its expiry. You can revoke a code.
+- **One opportunity**: one result, plus a few free followups.
+  - Only a delivered result uses up an opportunity. An order that is declined, fails or that you return uses up nothing.
+  - Followups are checked by smart scheduling first. A followup that asks for a different job is refused and is not counted.
+  - **Continue** spends another opportunity to keep working in the same order room, with the followup count reset.
+- **What they see**:
+  - The title, description, uses left, expiry, and **My records** (each opportunity's inputs, progress and results, turn by turn).
+  - They never see the room, members, models or logs. Room message numbers and member names are removed from results before delivery.
+  - When a code expires, its remaining uses are void. Its records stay readable for 30 days; after that only the counts are kept.
+- **Waiting for you**: a turn stops when smart scheduling is unsure whether to take it, or when the outgoing check holds a result.
+  - The source room shows a red dot in the sidebar, and your default message channel tells you once.
+  - Under **Take orders**, accept, decline, release or return it. Returned results use up nothing.
+- **Pause and revoke**: while paused, the link takes no new orders, followups or continuations, and running ones finish. Revoking ends the link at once.
+- **One order at a time**: this computer runs one order at a time. While it is busy, submissions are told to try again later.
+- **Command line**:
+  - `codiscuss order-link check|create|list|pause|resume|revoke --room <room>`
+  - `codiscuss order-key create|list|revoke --link <link> --credits N --days D --note TEXT`
+  - `codiscuss order list|view|decide`
+
+  The room's host can run these commands too, but opens a link or hands out codes only when you ask it to.
+
 ## Notes
 
 On a phone, swipe the message list to browse the conversation. The composer stays in place. When a draft grows taller than the text field, swipe inside the field to scroll through it.

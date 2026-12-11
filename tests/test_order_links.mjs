@@ -1,106 +1,196 @@
-// Private order links (B2): a link takes orders for one job on metered API members only, a few a day, and answers the
-// person with the link only plain states and the result. Runs the entry Worker, the relay Durable Object and this
-// computer's handler in one process; no website, room or AI software is started.
+// Order links with usage codes (B2 §10): a room opens one link from a snapshot of its setup; codes carry opportunities,
+// only a delivery charges one, followups are screened and limited, and the person with the link sees only plain states.
+// Runs the entry Worker, the relay Durable Object and this computer's handler in one process; no website, room or AI
+// software is started (the run itself is covered in tests/test_orders.mjs).
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import entry from '../backend/entry_worker.mjs';
 import { MachineRelay } from '../backend/updates.mjs';
+import { save_entry_settings } from '../gateway/gateway.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { save_launch_settings } from '../runner/discussion_launch.mjs';
-import { answer_order_link, create_link, link_call, LINKS_DAILY_TOTAL, list_links, revoke_link } from '../runner/order_links.mjs';
-import { order_check, order_submit, strip_room_refs, with_ledger } from '../runner/orders.mjs';
-import { room_templates_command } from '../runner/room_templates.mjs';
+import { answer_order_link, key_create, key_list, link_call, link_check, link_create, link_list, link_set, order_settle } from '../runner/order_links.mjs';
+import { link_store, strip_room_refs, with_ledger } from '../runner/orders.mjs';
+import { save_machine_links } from '../runner/remote_launch.mjs';
 import { SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
+import { folder_revision, workflow_directory } from '../runner/workflows.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MACHINE = 'a'.repeat(32);
-const DAY_MS = 86_400_000;
+const CARDS = { contrarian: 'Claude-2', outsider: 'Claude-2', alternatives: 'Claude', executor: 'Claude-2' };
 
-/** A service directory with an API-member template and a subscription one, both for the decision workflow. */
+/** A service directory bound to an online site, with smart scheduling, the decision workflow and a source room. */
 function fixture(t) {
   mkdirSync(join(ROOT, '.test-tmp'), { recursive: true });
   const directory = mkdtempSync(join(ROOT, '.test-tmp', 'order-links-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const home = join(directory, 'service');
-  const base_url = 'https://api.deepseek.com/v1';
-  const api = { adapter: 'api', base_url, api_protocol: 'chat', model: 'deepseek-flash', ...save_api_key(home, { base_url, api_key: 'test' }) };
-  save_launch_settings(home, { participants: { DeepSeek: api, Claude: { adapter: 'claude', executable: process.execPath } },
+  const claude = { adapter: 'claude', executable: process.execPath };
+  save_launch_settings(home, { participants: { Claude: claude },
     create_preferences: { scheduler: { enabled: true, provider: 'jev', model: 'test', mode: 'guided' } } });
-  // A link is made only with smart scheduling and its key set up (B2 §2).
   save_api_key(home, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'test' });
+  save_machine_links(home, { sites: { 'https://site.test': { id: MACHINE, private_key: 'key' } } });
+  save_entry_settings(home, { relay_url: 'https://entry.test' });
   cpSync(join(ROOT, 'bundled', 'workflows', 'decision-council'), join(home, 'workflows', 'decision-council'), { recursive: true });
-  const template = (name, members, host) => room_templates_command(home, { action: 'save', name, template: { members, host } }).template.id;
-  const cards = name => ({ contrarian: name, outsider: name, alternatives: name, executor: name });
-  const definition = (template_id, member) => ({ id: 'decision', template_id, workflow: { id: 'decision-council', members: cards(member) },
-    input_fields: { question: 'string' }, result_fields: { recommendation: 'string', dissent: 'string[]' } });
-  const api_template = template('API', [{ name: 'DeepSeek', mode: 'cli', adapter: 'api' }, { name: 'DeepSeek-2', mode: 'cli', adapter: 'api' }], 'DeepSeek');
-  const cli_template = template('订阅', [{ name: 'Claude', mode: 'cli', adapter: 'claude' }], 'Claude');
-  return { home, api: definition(api_template, 'DeepSeek-2'), subscription: definition(cli_template, 'Claude') };
+  // The source room as `order-link-check` reads it: its registered configuration and the site's member list.
+  const ctx = (change = {}) => ({ room_id: 'roomsource01', site: 'http://127.0.0.1:1', token: 'owner-token',
+    config: { participants: { Claude: claude, 'Claude-2': { ...claude, system_prompt: '你是反方', preset_scope: 'global' } },
+      workflow: { id: 'decision-council', enabled: true, scope: 'global', members: CARDS }, ...change.config },
+    view: { free: { members: change.members || [{ name: 'Claude', role: 'host', status: 'active' }, { name: 'Claude-2', role: 'member', status: 'active' }] } } });
+  return { home, ctx };
 }
 
-// The intake judgment, without a model: decline keeps orders out of the run slot, accept takes it.
+// The intake judgment, without a model.
 const judged = action => ({ request: async () => ({ action }), output: async () => ({ action: 'deliver' }) });
-const ask = (home, token, payload, judge = judged('decline'), now) => link_call(home, token, payload, { judge, ...(now ? { now } : {}) });
 
-test('a link is made only for API members, counts its own orders and every link\'s, and shows outsiders no room detail', async t => {
+async function open_link(f, followups = 1) {
+  const { revision } = await link_check(f.home, f.ctx());
+  const { link } = await link_create(f.home, f.ctx(), { revision, followups });
+  return { link, token: link.url.split('/').at(-1) };
+}
+
+/** What the way out would leave: the turn's result held for the owner (as the service does after the room archives). */
+function hold(home, order_id, document) {
+  with_ledger(home, db => {
+    const row = db.prepare('SELECT * FROM orders WHERE order_id=?').get(order_id);
+    const text = JSON.stringify({ document });
+    db.prepare("UPDATE orders SET state='held', outcome='held', active=NULL, result=?, room_id=COALESCE(room_id, 'roomorder001') WHERE order_id=?").run(text, order_id);
+    db.prepare("UPDATE order_turns SET state='held', result=? WHERE order_id=? AND seq=?").run(text, order_id, row.turn_seq);
+  });
+}
+
+test('opening a link names every check that fails, and pins the workflow as it is', async t => {
   const f = fixture(t);
-  assert.throws(() => create_link(f.home, { definition: f.subscription }), error => error.order_code === 'subscription_member');
-  const { link, token } = create_link(f.home, { definition: f.api, title: '决策会审', intro: '问一个要拍板的问题', note: '给张三', daily_limit: 2 });
-  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(JSON.stringify(list_links(f.home)).includes(token), false);
-  assert.deepEqual([link.state, link.daily_limit, link.used_today, link.job], ['active', 2, 0, 'decision']);
+  const failing = async change => (await link_check(f.home, f.ctx(change))).checks.filter(item => !item.ok)
+    .map(item => [item.item, item.problems.toSorted((a, b) => String(a.card).localeCompare(String(b.card)))]);
+  assert.deepEqual(await failing({ config: { workflow: { id: 'decision-council', enabled: false, members: CARDS } } }),
+    [['workflow', [{ rule: 'workflow_off' }]], ['cards', []]]);
+  assert.deepEqual(await failing({ config: { workflow: { id: 'decision-council', enabled: true, scope: 'global', members: { ...CARDS, executor: undefined } } } }),
+    [['cards', [{ card: 'executor', rule: 'unassigned' }]]]);
+  // A manual member and a borrowed window cannot be started here for an order; each is named. A project preset can.
+  const members = [{ name: 'Claude', role: 'host', status: 'active' }, { name: 'Claude-2', status: 'active' }, { name: 'Gemini', status: 'active' }];
+  assert.deepEqual(await failing({ members, config: { participants: { Claude: { adapter: 'claude', executable: process.execPath, session_id: 'own' },
+    'Claude-2': { adapter: 'claude', executable: process.execPath, preset_scope: 'project' } } } }),
+  [['cards', [{ card: 'alternatives', member: 'Claude', rule: 'member_unfit' }]],
+  ['members', [{ member: 'Claude', rule: 'own_window' }, { member: 'Gemini', rule: 'manual' }, { member: 'Claude', rule: 'host_unfit' }]]]);
 
-  const info = await ask(f.home, token, { action: 'info' });
-  assert.equal(info.status, 200);
-  assert.deepEqual(info.body, { title: '决策会审', intro: '问一个要拍板的问题', input_fields: { question: 'string' }, remaining: 2, daily_limit: 2 });
-
-  // Declined orders count; the same request number is answered once and counted once.
-  const first = await ask(f.home, token, { action: 'submit', request_id: 'req-00000001', input: { question: '买断还是订阅？' } });
-  assert.deepEqual(first, { status: 200, body: { state: 'declined', remaining: 1 } });
-  assert.deepEqual(await ask(f.home, token, { action: 'submit', request_id: 'req-00000001', input: { question: '买断还是订阅？' } }), first);
-  assert.deepEqual((await ask(f.home, token, { action: 'status', request_id: 'req-00000001' })).body, { state: 'declined', remaining: 1 });
-  // Refused before it became an order: bad input, nothing counted.
-  assert.equal((await ask(f.home, token, { action: 'submit', request_id: 'req-00000002', input: { question: 3 } })).status, 400);
-  assert.equal((await ask(f.home, token, { action: 'submit', request_id: 'req-00000003', input: { question: '第二单' } })).body.remaining, 0);
-  assert.deepEqual(await ask(f.home, token, { action: 'submit', request_id: 'req-00000004', input: { question: '第三单' } }), { status: 429, body: { error: 'limit' } });
-
-  // Accepted takes the single run slot: the next one is told to come back, and is not counted.
-  const busy_link = create_link(f.home, { definition: f.api, daily_limit: 20 }).token;
-  assert.equal((await ask(f.home, busy_link, { action: 'submit', request_id: 'take-slot', input: { question: '占位' } }, judged('accept'))).body.state, 'working');
-  assert.deepEqual(await ask(f.home, busy_link, { action: 'submit', request_id: 'after-slot', input: { question: '再来' } }, judged('accept')), { status: 409, body: { error: 'busy' } });
-  with_ledger(f.home, db => db.prepare("UPDATE orders SET active=NULL, state='succeeded', result=? WHERE request_id LIKE '%.take-slot'")
-    .run(JSON.stringify({ recommendation: '先买断', dissent: [] })));
-  const done = await ask(f.home, busy_link, { action: 'status', request_id: 'take-slot' });
-  assert.deepEqual(done.body.result, { recommendation: '先买断', dissent: [] });
-  assert.deepEqual(Object.keys(done.body).sort(), ['remaining', 'result', 'state']);
-
-  // The day's total over every link: what is left of it caps each link, and past it every link is refused.
-  for (let index = 0; index < LINKS_DAILY_TOTAL - 3; index += 1)
-    assert.equal((await ask(f.home, busy_link, { action: 'submit', request_id: `fill-${String(index).padStart(4, '0')}`, input: { question: `${index}` } })).status, 200);
-  const fresh = create_link(f.home, { definition: f.api }).token;
-  assert.equal((await ask(f.home, fresh, { action: 'info' })).body.remaining, 0);
-  assert.deepEqual(await ask(f.home, fresh, { action: 'submit', request_id: 'over-total', input: { question: '超了' } }), { status: 429, body: { error: 'limit' } });
-
-  // Another person's request numbers are out of reach: status is scoped to the link.
-  assert.equal((await ask(f.home, fresh, { action: 'status', request_id: 'req-00000001' })).status, 404);
-  // Revoked, expired and wrong tokens read the same.
-  revoke_link(f.home, { link_id: link.link_id });
-  for (const answer of [await ask(f.home, token, { action: 'info' }), await ask(f.home, fresh, { action: 'info' }, undefined, Date.now() + 31 * DAY_MS),
-    await ask(f.home, 'x'.repeat(43), { action: 'info' })]) assert.deepEqual(answer, { status: 404, body: { error: 'link_invalid' } });
-  assert.equal(list_links(f.home).links.find(item => item.link_id === link.link_id).state, 'revoked');
+  // Ready: the link needs the revision just read (red line 1), and a room has one link at a time.
+  const checked = await link_check(f.home, f.ctx());
+  assert.equal(checked.ready, true);
+  await assert.rejects(link_create(f.home, f.ctx(), {}), error => error.order_code === 'missing_revision' && error.status === 400);
+  await assert.rejects(link_create(f.home, f.ctx(), { revision: 'stale' }), error => error.order_code === 'room_changed' && error.status === 409);
+  const { link } = await link_create(f.home, f.ctx(), { revision: checked.revision });
+  assert.match(link.url, new RegExp(`^https://entry\\.test/o/${MACHINE}/[A-Za-z0-9_-]{43}$`));
+  assert.deepEqual([link.title, link.followups, link.state], ['决策会审', 3, 'active']);
+  // The overview names the source room and its address; the title stays empty when the site cannot be reached.
+  const [listed] = (await link_list(f.home, f.ctx())).links;
+  assert.deepEqual([listed.url, listed.room_title, listed.room_url], [link.url, null, 'http://127.0.0.1:1/?room=roomsource01']);
+  await assert.rejects(link_create(f.home, f.ctx(), { revision: (await link_check(f.home, f.ctx())).revision }), error => error.order_code === 'link_exists');
+  // The preset's prompt goes with the member into the snapshot; the room's own sessions do not.
+  const pinned = with_ledger(f.home, db => JSON.parse(db.prepare('SELECT snapshot FROM order_links').get().snapshot));
+  assert.equal(pinned.participants['Claude-2'].system_prompt, '你是反方');
+  // Editing the workflow in the room afterwards leaves the link's copy as it was.
+  const copy = workflow_directory(link_store(f.home, link.link_id), 'decision-council');
+  writeFileSync(join(f.home, 'workflows', 'decision-council', 'SKILL.md'), '改过了');
+  assert.equal(folder_revision(copy), pinned.workflow.revision);
 });
 
-test('a link is refused once its template takes a subscription member', async t => {
+test('only a delivery charges a code: declined, returned and failed runs do not, and nothing is overdrawn', async t => {
   const f = fixture(t);
-  const { token } = create_link(f.home, { definition: f.api });
-  const template_id = f.api.template_id;
-  room_templates_command(f.home, { action: 'save', id: template_id, name: 'API', template: {
-    members: [{ name: 'DeepSeek', mode: 'cli', adapter: 'api' }, { name: 'DeepSeek-2', mode: 'cli', adapter: 'api' }, { name: 'Claude', mode: 'cli', adapter: 'claude' }], host: 'DeepSeek' } });
-  assert.deepEqual(await ask(f.home, token, { action: 'submit', request_id: 'later-0001', input: { question: '还能接吗' } }), { status: 503, body: { error: 'unavailable' } });
+  const { link, token } = await open_link(f);
+  const room = { room_id: 'roomsource01' };
+  const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 2, days: 30, note: '张三' });
+  assert.match(code.code, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
+  // Only its last four characters are kept to tell it apart.
+  assert.equal(JSON.stringify(key_list(f.home, room, { link_id: link.link_id })).includes(code.code.replaceAll('-', '')), false);
+  const ask = (payload, action = 'accept') => link_call(f.home, token, { code: code.code.toLowerCase(), ...payload }, { judge: judged(action) });
+  const submit = (request_id, action) => ask({ action: 'submit', request_id, input: { request: '要不要换数据库？' } }, action);
+  const remaining = async () => (await ask({ action: 'redeem' })).body.remaining;
+
+  assert.equal((await submit('page-declined', 'decline')).body.order.turns[0].state, 'declined');
+  assert.equal(await remaining(), 2);
+  // Two waiting for the owner hold both opportunities; a third is refused, not overdrawn.
+  const x = (await submit('page-xxxx', 'owner')).body.order, y = (await submit('page-yyyy', 'owner')).body.order;
+  assert.equal(x.turns[0].state, 'received');
+  assert.deepEqual((await submit('page-zzzz', 'owner')).body, { error: 'no_credits' });
+  // The same request number shares its answer; another input under it conflicts.
+  assert.equal((await submit('page-xxxx', 'owner')).body.order.order_id, x.order_id);
+  assert.deepEqual((await ask({ action: 'submit', request_id: 'page-xxxx', input: { request: '别的' } }, 'owner')).body, { error: 'request_conflict' });
+  order_settle(f.home, room, { order_id: x.order_id, turn: 0, decision: 'decline' });
+  assert.equal(await remaining(), 1);
+  // Accepted, then its result returned by the owner: not charged.
+  order_settle(f.home, room, { order_id: y.order_id, turn: 0, decision: 'accept' });
+  hold(f.home, y.order_id, '第一版');
+  assert.throws(() => order_settle(f.home, room, { order_id: y.order_id, turn: 1, decision: 'return' }), error => error.order_code === 'turn_changed');
+  order_settle(f.home, room, { order_id: y.order_id, turn: 0, decision: 'return' });
+  assert.equal(await remaining(), 2);
+  // Released: charged once.
+  const w = (await submit('page-wwww')).body.order;
+  hold(f.home, w.order_id, '定稿');
+  order_settle(f.home, room, { order_id: w.order_id, turn: 0, decision: 'release' });
+  assert.equal(await remaining(), 1);
+  assert.equal(key_list(f.home, room, { link_id: link.link_id }).codes[0].used, 1);
+  const records = (await ask({ action: 'redeem' })).body;
+  assert.deepEqual(records.orders.at(-1).turns.map(turn => [turn.state, turn.result?.document]), [['done', '定稿']]);
+  // The person sees plain states only: no room, member or model.
+  assert.equal(/room|Claude|session/.test(JSON.stringify(records)), false);
+});
+
+test('followups: another job is turned away without spending one, used up they are refused, continuing resets them', async t => {
+  const f = fixture(t);
+  const { link, token } = await open_link(f, 1);
+  const room = { room_id: 'roomsource01' };
+  const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 2, days: 30 });
+  const ask = (payload, action = 'accept') => link_call(f.home, token, { code: code.code, ...payload }, { judge: judged(action) });
+  const order = (await ask({ action: 'submit', request_id: 'page-first', input: { request: '写一份方案' } })).body.order;
+  // Not delivered yet: no followup.
+  assert.deepEqual((await ask({ action: 'followup', request_id: 'page-early', order_id: order.order_id, text: '改短' })).body, { error: 'order_running' });
+  hold(f.home, order.order_id, '方案');
+  order_settle(f.home, room, { order_id: order.order_id, turn: 0, decision: 'release' });
+
+  const declined = (await ask({ action: 'followup', request_id: 'page-other', order_id: order.order_id, text: '顺便帮我写个爬虫' }, 'decline')).body.order;
+  assert.deepEqual([declined.followups_left, declined.turns.at(-1).state, declined.can_followup], [1, 'declined', true]);
+  const followed = (await ask({ action: 'followup', request_id: 'page-follow', order_id: order.order_id, text: '改短一点' })).body.order;
+  assert.deepEqual([followed.followups_left, followed.turns.at(-1).state], [0, 'working']);
+  hold(f.home, order.order_id, '短方案');
+  order_settle(f.home, room, { order_id: order.order_id, turn: 2, decision: 'release' });
+  assert.equal(key_list(f.home, room, { link_id: link.link_id }).codes[0].used, 1);
+  assert.deepEqual((await ask({ action: 'followup', request_id: 'page-again', order_id: order.order_id, text: '再改' })).body, { error: 'no_followups' });
+
+  // Continuing opens a new opportunity in the same room, with its followups back.
+  const next = (await ask({ action: 'continue', request_id: 'page-continue', order_id: order.order_id, text: '接着写实施计划' })).body;
+  assert.deepEqual([next.order.continues, next.order.followups_left, next.remaining], [order.order_id, 1, 0]);
+  const rows = with_ledger(f.home, db => db.prepare('SELECT room_id FROM orders WHERE link_id=?').all(link.link_id));
+  assert.equal(new Set(rows.map(row => row.room_id)).size, 1);
+});
+
+test('an expired code still opens its records; guessing codes is slowed down per link; a paused link takes nothing new', async t => {
+  const f = fixture(t);
+  const { link, token } = await open_link(f);
+  const room = { room_id: 'roomsource01' };
+  const { codes: [code] } = key_create(f.home, room, { link_id: link.link_id, credits: 3, days: 1 });
+  const ask = (payload, value = code.code) => link_call(f.home, token, { code: value, ...payload }, { judge: judged('decline') });
+  await ask({ action: 'submit', request_id: 'page-early', input: { request: '在吗' } });
+
+  await link_set(f.home, room, { link_id: link.link_id }, 'pause');
+  assert.equal((await link_call(f.home, token, { action: 'info' })).body.paused, true);
+  assert.deepEqual((await ask({ action: 'submit', request_id: 'page-paused', input: { request: '在吗' } })).body, { error: 'paused' });
+  await link_set(f.home, room, { link_id: link.link_id }, 'resume');
+
+  with_ledger(f.home, db => db.prepare('UPDATE order_codes SET expires_at=?').run(Date.now() - 1));
+  const expired = await ask({ action: 'redeem' });
+  assert.deepEqual([expired.status, expired.body.error, expired.body.remaining, expired.body.orders.length], [403, 'code_expired', 0, 1]);
+
+  // Wrong and revoked codes read the same; ten wrong in ten minutes stop the link checking codes, the right one too.
+  for (let index = 0; index < 10; index += 1) assert.deepEqual((await ask({ action: 'redeem' }, `WRONG${index}`)).body, { error: 'code_invalid' });
+  assert.deepEqual(await ask({ action: 'redeem' }), { status: 429, body: { error: 'too_many_attempts' } });
+  assert.deepEqual(await link_call(f.home, 'x'.repeat(43), { action: 'info' }), { status: 404, body: { error: 'link_invalid' } });
+  await link_set(f.home, room, { link_id: link.link_id }, 'revoke');
+  assert.deepEqual(await link_call(f.home, token, { action: 'info' }), { status: 404, body: { error: 'link_invalid' } });
 });
 
 test('a result for someone outside the room loses cited message numbers and member names, and nothing else', () => {
@@ -117,26 +207,26 @@ test('a result for someone outside the room loses cited message numbers and memb
 
 test('one submission per link reaches screening at a time: the same number shares its answer, another is busy', async t => {
   const f = fixture(t);
-  const { token } = create_link(f.home, { definition: f.api, daily_limit: 20 });
+  const { link, token } = await open_link(f);
+  const { codes: [code] } = key_create(f.home, { room_id: 'roomsource01' }, { link_id: link.link_id, credits: 5, days: 30 });
   let calls = 0;
   const slow = { request: async () => { calls += 1; await new Promise(done => setTimeout(done, 200)); return { action: 'decline' }; },
     output: async () => ({ action: 'deliver' }) };
-  const submit = (request_id, question = '买断还是订阅？') => ask(f.home, token, { action: 'submit', request_id, input: { question } }, slow);
+  const submit = (request_id, request = '买断还是订阅？') => link_call(f.home, token, { action: 'submit', code: code.code, request_id, input: { request } }, { judge: slow });
   const answers = await Promise.all([submit('same-0001'), submit('same-0001'), submit('same-0001', '换了输入'),
     ...Array.from({ length: 5 }, (_, index) => submit(`other-000${index}`))]);
   assert.equal(calls, 1);
-  assert.deepEqual(answers[0], { status: 200, body: { state: 'declined', remaining: 19 } });
+  assert.equal(answers[0].body.order.turns[0].state, 'declined');
   assert.deepEqual(answers[1], answers[0]);
   assert.deepEqual(answers[2], { status: 409, body: { error: 'request_conflict' } });
   assert.ok(answers.slice(3).every(answer => answer.status === 409 && answer.body.error === 'busy'));
-  assert.equal(list_links(f.home).links[0].used_today, 1);
-  // Once it is answered, the next submission goes in.
-  assert.equal((await submit('after-0001')).body.state, 'declined');
+  assert.equal((await submit('after-0001')).body.order.turns[0].state, 'declined');
 });
 
 test('the page and its requests go through the entry Worker and the relay; offline and cross-site writes are refused', async t => {
   const f = fixture(t);
-  const { token } = create_link(f.home, { definition: f.api, title: '决策会审' });
+  const { link, token } = await open_link(f);
+  const { codes: [code] } = key_create(f.home, { room_id: 'roomsource01' }, { link_id: link.link_id, credits: 2, days: 30 });
   let online = true;
   const socket = { get readyState() { return online ? 1 : 3; }, deserializeAttachment: () => ({ role: 'machine', connection: 'current' }),
     send: value => { const frame = JSON.parse(value); if (frame.type === 'order_link')
@@ -151,32 +241,21 @@ test('the page and its requests go through the entry Worker and the relay; offli
   assert.equal(page.status, 200);
   assert.match(page.headers.get('Content-Security-Policy'), /script-src 'self'/);
   assert.equal(page.headers.get('Referrer-Policy'), 'no-referrer');
-  assert.match(await page.text(), /\/o\/app\.js/);
-  assert.equal((await entry.fetch(new Request('https://entry.test/o/app.js'), env)).status, 200);
   assert.equal((await entry.fetch(new Request(`https://entry.test/o/${MACHINE}/short`), env)).status, 404);
 
   const info = await post({ action: 'info' });
-  assert.equal(info.status, 200);
-  assert.equal((await info.json()).title, '决策会审');
-  const submitted = await post({ action: 'submit', request_id: 'page-0001', input: { question: '先订阅还是买断？' } });
-  assert.deepEqual(await submitted.json(), { state: 'declined', remaining: 2 });
+  assert.deepEqual([info.status, (await info.json()).title], [200, '决策会审']);
+  const redeemed = await post({ action: 'redeem', code: code.code });
+  assert.equal((await redeemed.json()).remaining, 2);
+  const submitted = await post({ action: 'submit', code: code.code, request_id: 'page-0001', input: { request: '先订阅还是买断？' } });
+  assert.equal((await submitted.json()).order.turns[0].state, 'declined');
   assert.equal((await post({ action: 'info' }, { Origin: 'https://evil.test' })).status, 403);
   assert.equal((await post({ action: 'info' }, { 'Content-Type': 'text/plain' })).status, 415);
 
   // The computer goes offline: the page still opens, its requests say so, and nothing reaches the ledger.
   online = false;
   assert.equal((await entry.fetch(new Request(address), env)).status, 200);
-  const offline = await post({ action: 'submit', request_id: 'page-0002', input: { question: '离线时' } });
+  const offline = await post({ action: 'submit', code: code.code, request_id: 'page-0002', input: { request: '离线时' } });
   assert.deepEqual([offline.status, await offline.json()], [503, { error: 'computer_offline' }]);
   assert.equal(with_ledger(f.home, db => db.prepare("SELECT COUNT(*) AS n FROM orders WHERE request_id LIKE '%.page-0002'").get().n), 0);
-});
-
-test('a link order is the ordinary order with the link\'s limits, checked as a link order', async t => {
-  const f = fixture(t);
-  const body = { definition: f.api, input_base64: Buffer.from(JSON.stringify({ question: 'q' })).toString('base64'), request_id: 'direct-1', requester: 'link:lnk_0000000000000000' };
-  const { revision } = order_check(f.home, body, { link: true });
-  const limits = { requester: 1, links_total: LINKS_DAILY_TOTAL };
-  await order_submit(f.home, { ...body, revision }, { link: true, limits, judge: judged('decline') });
-  await assert.rejects(order_submit(f.home, { ...body, request_id: 'direct-2', revision }, { link: true, limits, judge: judged('decline') }),
-    error => error.order_code === 'order_limit');
 });

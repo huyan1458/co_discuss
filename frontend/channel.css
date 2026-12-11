@@ -204,7 +204,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 .channel-room-attention[data-attention="running"] .channel-room-dot { --lamp: var(--status-running); }
 .channel-room-attention:is([data-attention="waiting_user"], [data-attention="awaiting"]) .channel-room-dot { --lamp: var(--status-waiting); }
 .channel-room-attention[data-attention="new"] .channel-room-dot { --lamp: var(--status-new); }
-.channel-room-attention[data-attention="failed"] .channel-room-dot { --lamp: var(--status-error); }
+.channel-room-attention:is([data-attention="failed"], [data-attention="order"]) .channel-room-dot { --lamp: var(--status-error); }
 .channel-room-attention[data-attention="quota"] .channel-room-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--status-idle); }
 .channel-room-attention[data-running]:not([data-attention="quota"]) .channel-room-dot,
 .is-primary > .pb-dot, .is-primary .pb-status-line .pb-dot, .analytics-live-dot.is-running { position: relative; animation: channel-room-breathe 2s ease-in-out infinite; }

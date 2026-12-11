@@ -214,7 +214,7 @@ Then fill in your resources:
 }
 ```
 
-Keep the binding name `DB`, then add the `RELAY` binding as described under "Relay" below.
+Keep the binding name `DB`, then add the `RELAY` binding as described under "Relay and entry" below.
 
 ### Initialize and Deploy
 
@@ -263,15 +263,11 @@ Upgrade the site and every connected runner together; the old delivery-name prot
 
 The unused `execution_deliveries` table is retained without migration. It was never deployed online and contains only temporary test data. Retaining it does not provide mixed-version compatibility. Local Python sites also require executions to end before updating the site and runner together.
 
-### Relay
+### Relay and entry
 
-`deploy/updates.wrangler.jsonc` is a separate Worker with the Durable Object `MachineRelay` (within Cloudflare's free tier): the hosted page reads and writes the paired computer's rooms and runs local operations through it. The hosted site requires the relay; without it no rooms are shown.
+`deploy/updates.wrangler.jsonc` is a separate Worker with the Durable Object `MachineRelay` (within Cloudflare's free tier): the hosted page reads and writes the paired computer's rooms and runs local operations through it. The hosted site requires the relay; without it no rooms are shown. The relay only handles ciphertext.
 
-Deploy the Worker, bind it in your private configuration, then redeploy Pages:
-
-```sh
-npx wrangler deploy --config deploy/updates.wrangler.jsonc
-```
+First add the binding to your private configuration:
 
 ```json
 "durable_objects": {
@@ -281,27 +277,28 @@ npx wrangler deploy --config deploy/updates.wrangler.jsonc
 }
 ```
 
-Deploy the Worker before Pages; in the other order the Pages deployment fails because the bound script does not exist. The relay only carries ciphertext.
-
-Older versions also had the live-update object `DiscussionUpdates` (binding `UPDATES`), now removed: if your private configuration binds `UPDATES`, remove it and redeploy Pages before deploying the relay Worker, or Pages loses its binding when the Worker deletes that object.
-
-### Entry for Hosted Accounts (Optional)
-
-If you use hosting and want hosted accounts' users to sign in from outside without your own domain, also deploy the entry Worker (after the relay, since it uses the relay's Durable Object):
+Then one command does the whole deployment:
 
 ```sh
+node scripts/deploy_online.mjs --config .wrangler/deploy/wrangler.jsonc
+```
+
+It runs in a fixed order (each wrangler call is retried up to 5 times): deploy the relay Worker; generate the entry config and deploy the entry Worker; write the entry address back to `vars.ENTRY_URL` in the private configuration (unchanged if already equal); finally deploy Pages. The order matters: Pages fails if the bound script is missing, and the entry Worker uses the relay's Durable Object, so it must come after the relay. If the configuration has no `RELAY` binding, only Pages is deployed. The entry Worker address is printed at the end.
+
+The entry Worker lets hosted accounts' users sign in from outside without your own domain. It gets its own `workers.dev` address (such as `https://codiscuss-entry.<account-subdomain>.workers.dev`), on a different origin from the online site, so hosted accounts' pages can't reach your paired devices' keys. Once `ENTRY_URL` is set, the online site hands it to hosted computers that connect. If you don't use hosting, the entry Worker is still deployed and harms nothing.
+
+To troubleshoot, run the steps one by one:
+
+```sh
+npx wrangler deploy --config deploy/updates.wrangler.jsonc
 node scripts/entry_config.mjs
 npx wrangler deploy --dry-run --config .wrangler/entry.json
 npx wrangler deploy --config .wrangler/entry.json
 ```
 
-The generator copies the Pages DB binding, including its required database_id, from `.wrangler/deploy/wrangler.jsonc` into the private `.wrangler/entry.json`. Check that the dry run lists the same DB and the RELAY binding before deploying.
+The generator copies the Pages DB binding, including its required database_id, from `.wrangler/deploy/wrangler.jsonc` into the private `.wrangler/entry.json`; the dry run should list the same DB and the RELAY binding, and uploads nothing. Then put the entry address in your private configuration as `"vars": { "ENTRY_URL": "https://codiscuss-entry.<account-subdomain>.workers.dev" }` and deploy Pages last.
 
-It gets its own `workers.dev` address (such as `https://codiscuss-entry.<account-subdomain>.workers.dev`), on a different origin from the online site, so hosted accounts' pages can't reach your paired devices' keys. Put this address in the `vars` of your private configuration and redeploy Pages; the online site then hands it to hosted computers that connect:
-
-```json
-"vars": { "ENTRY_URL": "https://codiscuss-entry.<account-subdomain>.workers.dev" }
-```
+The old version also provided a push object `DiscussionUpdates` (binding `UPDATES`), which is removed. If your private configuration still has an `UPDATES` binding, delete it and redeploy Pages first, then deploy the relay Worker; otherwise Pages loses the binding when the Worker drops the object.
 
 To connect a hosted computer: in the admin panel of your computer (the one that deployed the online site), go to **Overview → This computer → Self-hosted relay**, choose **Generate access code**, fill in the deployment config path and online site address, and generate it (wrangler must be signed in; the code is single-use, and generating a new one voids unused ones). Send it to the hosted computer, paste it under **Overview → This computer → Self-hosted relay → Bind** there, then turn on **Self-hosted relay** under **Sign-in entry → Hosted access**; it fetches the entry address and starts what it needs (an enabled Cloudflare Tunnel is unaffected and both can be on; `codiscuss admin entry join <code>` does all of this in one step). Hosted accounts can invite external experts by default: through your own domain when it is on, otherwise the panel binds each account to the online site for you; no access code is needed. The link the panel shows carries the computer's ID (`?m=…`); send it to the users. Their requests reach this computer's sign-in entry through the entry Worker and the relay, while sign-in, sessions and entry protection all stay on the computer. Cloudflare can see this traffic (as with a tunnel on your own domain), and every page request counts against the free Workers quota.
 

@@ -103,8 +103,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'
-  + t('  orders link create --definition-file FILE [--title 标题] [--intro 说明] [--note 备注] [--daily N] [--days N]  生成私有链接（成员须全是 API 成员；默认每天 3 单、有效 30 天）') + '\n'
-  + t('  orders link list  /  orders link revoke LINK_ID  列出链接与今天的用量；撤销链接') + '\n'
+  + t('  orders link list  /  orders link revoke LINK_ID  列出所有房间的接单链接；作废链接（开放接单在房间里做：codiscuss order-link）') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
@@ -600,7 +599,7 @@ const ORDER_POLL_MS = 3000;
 // The service ends an order after 30 minutes and then archives its room; the command waits a little longer.
 const ORDER_WAIT_MS = 40 * 60_000;
 const ORDER_USAGE = 'codiscuss admin orders run --definition-file FILE --input-file FILE --request-id ID --out FILE [--requester NAME] | orders decide ORDER_ID accept|decline'
-  + ' | orders link create --definition-file FILE [--title TEXT] [--intro TEXT] [--note TEXT] [--daily N] [--days N] | orders link list | orders link revoke LINK_ID';
+  + ' | orders link list | orders link revoke LINK_ID';
 // Where an order rests: done, refused, or waiting for the owner's `orders decide` (same list as runner/orders.mjs).
 const ORDER_RESTING = ['succeeded', 'failed', 'declined', 'review', 'held'];
 
@@ -618,21 +617,11 @@ function export_result(path, text, digest) {
   return 'written';
 }
 
-/** `orders link create|list|revoke`: the link's address is shown once, at creation. */
-async function order_link_command(call, [step, ...more], values) {
+/** `orders link list|revoke`: every room's order link; links are made from the room (`codiscuss order-link`). */
+async function order_link_command(call, [step, ...more]) {
   if (step === 'list' && !more.length) return call('orders/link-list', {});
   if (step === 'revoke' && more.length === 1) return call('orders/link-revoke', { link_id: more[0] });
-  if (step !== 'create' || more.length) throw new Error(t('用法：{usage}', { usage: ORDER_USAGE }));
-  let definition;
-  try { definition = parse_json_bytes(readFileSync(need(values['definition-file'], '--definition-file'))); }
-  catch (error) {
-    if (error.code) throw new Error(t('无法读取 {flag} 指定的文件：{path}', { flag: '--definition-file', path: values['definition-file'] }));
-    if (error.errors) throw new Error(t('活的定义文件不是有效 JSON：{errors}', { errors: error.errors.map(item => `${item.path} ${item.rule}`).join('; ') }));
-    throw error;
-  }
-  const flags = [['title', 'title'], ['intro', 'intro'], ['note', 'note'], ['daily_limit', 'daily'], ['days', 'days']];
-  const body = { definition, ...Object.fromEntries(flags.filter(([, flag]) => values[flag] !== undefined).map(([key, flag]) => [key, values[flag]])) };
-  return { ...await call('orders/link-create', body), notice: t('链接只显示这一次，请现在复制；丢了只能撤销后重新生成') };
+  throw new Error(t('用法：{usage}', { usage: ORDER_USAGE }));
 }
 
 /**
@@ -640,9 +629,8 @@ async function order_link_command(call, [step, ...more], values) {
  * Rerunning the same request ID with the same files finds the original order instead of starting another.
  */
 async function orders_command(call, [action, ...extra], values) {
-  // Private links (B2): made for one definition file, listed with today's use, revoked by ID.
-  if (action === 'link') return { ok: true, data: await order_link_command(call, extra, values) };
-  if (action === 'decide' && extra.length === 2 && ['accept', 'decline'].includes(extra[1])) {
+  if (action === 'link') return { ok: true, data: await order_link_command(call, extra) };
+  if (action === 'decide' && extra.length === 2 && ['accept', 'decline', 'release', 'return'].includes(extra[1])) {
     const { order } = await call('orders/decide', { order_id: extra[0], decision: extra[1] });
     const { result: _result, ...data } = order;
     return { ok: true, data };
@@ -700,7 +688,6 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     full: { type: 'boolean' }, config: { type: 'string' }, site: { type: 'string' }, source: { type: 'string' },
     room: { type: 'string' }, lines: { type: 'string' }, 'access-file': { type: 'string' },
     'definition-file': { type: 'string' }, 'input-file': { type: 'string' }, 'request-id': { type: 'string' }, out: { type: 'string' }, requester: { type: 'string' },
-    title: { type: 'string' }, intro: { type: 'string' }, note: { type: 'string' }, daily: { type: 'string' },
   } });
   const [command, ...rest] = positionals;
   const data = data_home(values.data);

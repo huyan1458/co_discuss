@@ -15,8 +15,10 @@ import { DiscussionService } from '../runner/discussion_service.mjs';
 import { FreeRoomRunner } from '../runner/free_runner.mjs';
 import { resolve_locale, t as translate } from '../runner/i18n.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
-import { advance_orders, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_link_ready, order_request, order_status, order_submit, result_spots } from '../runner/orders.mjs';
+import { advance_orders, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_request, order_status, order_submit, result_spots, link_store, with_ledger } from '../runner/orders.mjs';
 import { decide_order_request, SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
+import { key_create, link_call, order_settle } from '../runner/order_links.mjs';
+import { folder_revision, transfer_workflow, workflow_directory } from '../runner/workflows.mjs';
 import { room_templates_command } from '../runner/room_templates.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -84,8 +86,8 @@ function stand_in(site, act) {
     };
     const answer = fields => call(site, `/api/rooms/${room}/messages`, token, { body: { author: member, submitted_by: member, source: 'cli', kind: 'chat',
       text: '完成', execution_id, submission_id: randomUUID(), ...fields } });
-    await act({ member, count: counts[member], upload, answer, token, room, task_path: task.task_path });
-    return { status: 'accepted', session_id: `session-${delivered.length}` };
+    const own = await act({ member, count: counts[member], upload, answer, token, room, task_path: task.task_path, binding });
+    return { status: 'accepted', session_id: own?.session_id || `session-${delivered.length}` };
   }));
   return { delivered, service };
 }
@@ -496,39 +498,75 @@ test('the order judge uses the key saved for the chosen provider, as the group w
   } finally { globalThis.fetch = original; }
 });
 
-test('a link order runs on metered API members only, checked when the link is made and again at each submission', async t => {
+test('a link order is charged once on delivery; a followup restores the archived room and keeps its sessions and protection', async t => {
   const f = await fixture(t);
-  const body = request_id => ({ definition: f.definition, input_base64: encode({ question: '先订阅还是买断？' }), request_id, requester: 'link:test' });
-  // Subscription members: the owner may run it, a link may not, and the refusal names every such member.
-  assert.ok(order_check(f.home, body('owner-cli')).revision);
-  const refused = error => error.order_code === 'subscription_member' && error.status === 409
-    && ['Claude', 'Codex'].every(name => error.details.missing.some(item => item.member === name && item.rule === 'metered_api'));
-  assert.throws(() => order_link_ready(f.home, f.definition), refused);
-  assert.throws(() => order_check(f.home, body('link-cli'), { link: true }), refused);
+  // The room the link is opened from, on the same site: the order room is grouped under it.
+  const owner = randomUUID().replaceAll('-', '');
+  const source = await call(f.site, '/api/rooms', owner, { body: { title: '接单来源', goal: '', mode: 'free', submission_id: `source-${randomUUID()}`,
+    members: [{ name: 'Claude', adapter: 'claude', token: randomUUID().replaceAll('-', '') }] } });
+  // A link as `order-link-create` pins it: the room's members, host and card mapping, and the workflow copied beside the ledger.
+  const link_id = `lnk_${'b'.repeat(16)}`, token = 'T'.repeat(43), store = link_store(f.home, link_id);
+  transfer_workflow(f.home, store, 'decision-council', { move: false, overwrite: true });
+  const workflow = { id: 'decision-council', label: '决策会审', description: '', members: CARDS };
+  const snapshot = { host: 'Claude', participants: { Claude: { adapter: 'claude', executable: process.execPath }, Codex: { adapter: 'codex_cli', executable: process.execPath } },
+    workflow: { ...workflow, revision: folder_revision(workflow_directory(store, 'decision-council')) }, link_id, source: { room_id: source.id, token: owner } };
+  const definition = { id: 'decision-council', workflow, input_fields: { request: 'string' }, result_fields: { document: 'string' } };
+  with_ledger(f.home, db => db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at,
+    room_id, token, followups, snapshot, source_site, source_token, attention) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, 'x', JSON.stringify(definition),
+    '决策会审', '', '', 0, Date.now(), Number.MAX_SAFE_INTEGER, source.id, token, 1, JSON.stringify(snapshot), f.site, owner, 0));
+  const { codes: [code] } = key_create(f.home, { room_id: source.id }, { link_id, credits: 2, days: 30, note: '张三' });
+  const judge = { request: async () => ({ action: 'accept' }), output: async () => ({ action: 'deliver' }) };
+  const ask = payload => link_call(f.home, token, { code: code.code, ...payload }, { judge });
 
-  // The same template with API key members: ready as a link, and the owner's own order takes them too.
-  const base_url = 'https://api.openai.com/v1';
-  const api = { adapter: 'api', base_url, api_protocol: 'responses', model: 'gpt-6-luna', ...save_api_key(f.home, { base_url, api_key: 'test' }) };
-  save_launch_settings(f.home, { participants: { Codex: { adapter: 'codex_cli', executable: process.execPath },
-    Claude: { adapter: 'claude', executable: process.execPath }, OpenAI: api } });
-  const { template } = room_templates_command(f.home, { action: 'save', name: '链接订单', template: {
-    members: [{ name: 'OpenAI', mode: 'cli', adapter: 'api' }, { name: 'OpenAI-2', mode: 'cli', adapter: 'api' }], host: 'OpenAI' } });
-  const definition = { ...f.definition, template_id: template.id,
-    workflow: { id: 'decision-council', members: { contrarian: 'OpenAI-2', outsider: 'OpenAI-2', alternatives: 'OpenAI', executor: 'OpenAI-2' } } };
-  const api_body = request_id => ({ ...body(request_id), definition });
-  // Without smart scheduling and its key, no link is made (B2 §2): every order would wait for the owner.
-  assert.throws(() => order_link_ready(f.home, definition), error => error.order_code === 'scheduler_unconfigured');
-  save_launch_settings(f.home, { create_preferences: { scheduler: { enabled: true, provider: 'jev', model: 'test', mode: 'guided' } } });
-  save_api_key(f.home, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'test' });
-  const { revision } = order_link_ready(f.home, definition);
-  assert.equal(order_check(f.home, api_body('link-api'), { link: true }).revision, revision);
-  assert.equal(order_check(f.home, api_body('owner-api')).revision, revision);
-  const accepted = (await order_submit(f.home, { ...api_body('link-api'), revision }, { site: f.site, judge: judged_by(f.home, 'accept', 0.95), link: true })).order;
-  assert.equal(accepted.state, 'starting');
+  // The host answers every task with a result and every self-review with the code; its sessions are recorded.
+  const host_sessions = [];
+  const { service: make } = stand_in(f.site, async ({ member, count, upload, answer, token: member_token, room, binding }) => {
+    if (member !== 'Claude') return;
+    host_sessions.push(binding?.session_id || '');
+    if (count % 2) await answer({ attachment_ids: [await upload(JSON.stringify({ document: `第 ${count} 版` }))] });
+    else await answer({ text: `确认码 ${await review_code(f.site, room, member_token)}`, attachment_ids: [await upload(JSON.stringify({ document: `第 ${count} 版` }))] });
+    return { session_id: `host-${count}` };
+  });
+  const service = make(f.home);
+  f.services.push(service);
+  const row = () => with_ledger(f.home, db => db.prepare('SELECT * FROM orders WHERE link_id=?').get(link_id));
 
-  // The owner switches a member to a subscription after the link was made: the next link submission is refused.
-  room_templates_command(f.home, { action: 'save', id: template.id, name: '链接订单', template: {
-    members: [{ name: 'OpenAI', mode: 'cli', adapter: 'api' }, { name: 'OpenAI-2', mode: 'cli', adapter: 'api' }, { name: 'Claude', mode: 'cli', adapter: 'claude' }], host: 'Claude' } });
-  await assert.rejects(order_submit(f.home, { ...api_body('link-later'), revision }, { site: f.site, judge: judged_by(f.home, 'accept', 0.95), link: true }),
-    error => error.order_code === 'subscription_member');
+  const submitted = await ask({ action: 'submit', request_id: 'page-request-1', input: { request: '要不要换数据库？' } });
+  assert.equal(submitted.status, 200);
+  // Under way, the opportunity is set aside but not charged.
+  assert.deepEqual([submitted.body.remaining, row().charged], [1, 0]);
+  // Without smart scheduling in the service the way out holds the result: the source room shows one waiting, the owner releases it.
+  const attention = () => with_ledger(f.home, db => db.prepare('SELECT attention FROM order_links WHERE link_id=?').get(link_id).attention);
+  await drive(service, () => row().state === 'held' && attention() === 1);
+  const waiting = (await call(f.site, '/api/rooms', owner)).rooms.find(item => item.id === source.id);
+  assert.equal(waiting.order_attention, 1);
+  assert.equal(row().charged, 0);
+  order_settle(f.home, { room_id: source.id }, { order_id: row().order_id, turn: 0, decision: 'release' });
+  await drive(service, () => attention() === 0);
+  const delivered = row();
+  assert.deepEqual([delivered.charged, delivered.followups_left], [1, 1]);
+  const room = await call(f.site, `/api/rooms/${delivered.room_id}`, delivered.owner_token);
+  assert.equal(room.archived, true);
+  // The order room sits under its source room in the room list.
+  const listed = await call(f.site, '/api/rooms', owner);
+  assert.equal(listed.rooms.find(item => item.id === delivered.room_id).order_source_room_id, source.id);
+
+  // A followup restores the room, runs in the same sessions, charges nothing and archives the room again.
+  const followed = await ask({ action: 'followup', request_id: 'page-request-2', order_id: delivered.order_id, text: '把结论写短一点' });
+  assert.equal(followed.status, 200);
+  assert.equal(followed.body.order.followups_left, 0);
+  await drive(service, () => row().state === 'held' && row().turn_seq === 1);
+  order_settle(f.home, { room_id: source.id }, { order_id: row().order_id, turn: 1, decision: 'release' });
+  const after = row();
+  assert.equal(after.room_id, delivered.room_id);
+  assert.deepEqual(host_sessions, ['', 'host-1', 'host-2', 'host-3']);
+  assert.equal(with_ledger(f.home, db => db.prepare('SELECT used FROM order_codes WHERE code_id=?').get(code.code_id).used), 1);
+  const guest = await call(f.site, `/api/rooms/${after.room_id}/guest`, after.owner_token);
+  assert.deepEqual([(guest.data ?? guest).restricted, (guest.data ?? guest).no_web], [true, true]);
+  assert.equal((await call(f.site, `/api/rooms/${after.room_id}`, after.owner_token)).archived, true);
+  const records = await ask({ action: 'redeem' });
+  assert.deepEqual(records.body.orders[0].turns.map(turn => [turn.kind, turn.state, turn.result?.document]),
+    [['request', 'done', '第 2 版'], ['followup', 'done', '第 4 版']]);
+  // The followups are spent: another is refused and nothing is recorded.
+  assert.equal((await ask({ action: 'followup', request_id: 'page-request-3', order_id: after.order_id, text: '再改' })).body.error, 'no_followups');
 });

@@ -221,6 +221,9 @@ STEWARD_MEMBER_LIMIT = Text("平台主理人房间只能有一名成员，不能
 INVITED_COMMANDS = ("invited-list", "invited-join", "invited-trust", "invited-ai", "invited-pause", "invited-approve", "invited-refuse",
                     "invited-lend", "invited-leave", "invited-remove", "invited-room")
 SITE_COMMANDS = ("site-stage", "site-publish", "site-list", "site-diagnose", "site-renew", "site-rollback", "site-revoke")
+# Order-link commands run on the runner side; the site only routes them with the room owner's credential.
+ORDER_COMMANDS = ("order-link-check", "order-link-create", "order-link-list", "order-link-pause", "order-link-resume", "order-link-revoke",
+                  "order-key-create", "order-key-list", "order-key-revoke", "order-list", "order-view", "order-decide")
 ADMIN_OPERATIONS = ("rename", "archive", "restore", "delete", "auto-destroy", "auto-archive", "convert")
 WINDOW_SUMMARY_FIELDS = ("channel", "chat_id", "external_title", "alias", "member_count")
 WINDOW_MEMBER_LIMIT = 500
@@ -1039,6 +1042,11 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE room_directory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "system_kind" not in directory_columns:
                 connection.execute("ALTER TABLE room_directory ADD COLUMN system_kind TEXT NOT NULL DEFAULT ''")
+            # Order rooms opened from a room's public order link group under that source room, which shows the pending count.
+            if "order_source_room_id" not in directory_columns:
+                connection.execute("ALTER TABLE room_directory ADD COLUMN order_source_room_id TEXT")
+            if "order_attention" not in directory_columns:
+                connection.execute("ALTER TABLE room_directory ADD COLUMN order_attention INTEGER NOT NULL DEFAULT 0")
             connection.executemany("""UPDATE rooms SET title=? WHERE title=? AND id IN
                 (SELECT room_id FROM room_directory WHERE system_kind='steward_private')""",
                 (("MOSS 私信", "MOSS 私聊"), ("MOSS Direct messages", "MOSS private chat")))
@@ -1737,6 +1745,8 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
               "destroy_after_days": directory[row["id"]]["destroy_after_days"], "destroy_from": idle.get(row["id"], {}).get("destroy_from"),
               "destroy_blocked": idle.get(row["id"], {}).get("destroy_blocked", False),
               "archive_after_days": directory[row["id"]]["archive_after_days"],
+              "order_source_room_id": directory[row["id"]]["order_source_room_id"],
+              "order_attention": directory[row["id"]]["order_attention"],
               "archive_from": idle.get(row["id"], {}).get("archive_from"),
               "folder_id": assignments[row["id"]], "texts": room_display_texts(connection, dict(row), templates=templates.get(row["id"], {})),
               "share_link": links.get(row["id"]), **({"window": windows[row["id"]]} if row["id"] in windows else {}),
@@ -2492,6 +2502,21 @@ def convert_moss_room(connection, room):
     connection.execute("DELETE FROM moss_task_rooms WHERE room_id=?", (room["id"],))
     connection.execute("UPDATE room_directory SET detached=1,converted=1 WHERE room_id=?", (room["id"],))
     return require_room(connection, room["id"])
+
+
+ORDER_ATTENTION_MAX = 10000
+
+
+def set_order_attention(connection, room_id, token, payload):
+    """Owner-only: set how many order requests of a source room wait for the owner; returns the room."""
+    count = payload.get("count")
+    if type(count) is not int or not 0 <= count <= ORDER_ATTENTION_MAX:
+        raise ValueError(Text("count 须为 0 到 {limit} 的整数", limit=ORDER_ATTENTION_MAX))
+    begin_write(connection)
+    require_room(connection, room_id)
+    require_owner(connection, room_id, token)
+    connection.execute("UPDATE room_directory SET order_attention=? WHERE room_id=? AND order_attention<>?", (count, room_id, count))
+    return {"id": room_id, "order_attention": count}
 
 
 def manage_room(connection, room_id, action, payload, *, automatic_archive=False):
@@ -3355,6 +3380,14 @@ def update_window_meta(connection, room_id, action, payload):
     return {"window": read_window_meta(connection, room_id), "title": title}
 
 
+def order_source_value(value):
+    """Validate the optional `order_source` of a creation: the source room's id and its owner credential."""
+    if (not isinstance(value, dict) or set(value) != {"room_id", "token"}
+            or any(not isinstance(value[key], str) or not value[key] for key in ("room_id", "token"))):
+        raise ValueError(Text("order_source 须为含 room_id 与 token 的对象"))
+    return {"room_id": value["room_id"], "token": value["token"]}
+
+
 def create_room(connection, payload, control_token="", *, delegation=None, moss_created=False):
     """Create a credential-protected collaboration room, binding retries to the original credentials."""
     if payload.get("mode", "free") != "free":
@@ -3400,7 +3433,10 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         raise ValueError(Text('文件夹编号必须是文本或 null'))
     if system_kind and folder_id is not None:
         raise ValueError(Text('系统房间不参与目录管理或自动销毁'))
+    order_source = order_source_value(payload.get("order_source")) if "order_source" in payload else None
     request_text = creation_request(settings, limits)
+    if order_source:
+        request_text += ":order_source:" + order_source["room_id"]
     if strategy:
         request_text += ":host_strategy:" + json.dumps(strategy, ensure_ascii=False)
     request_text += ":access:" + token_hash(control_token) + ":" + json.dumps(
@@ -3433,6 +3469,9 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
             if previous["request_text"] not in (request_text, legacy_request_text):
                 raise FileExistsError(Text('该建房提交编号已被其他内容使用'))
             return {**require_room(connection, previous["room_id"]), "duplicate": True, "submission_id": identifier}
+    if order_source:
+        require_room(connection, order_source["room_id"])
+        require_owner(connection, order_source["room_id"], order_source["token"])
     if external_bot and connection.execute("SELECT 1 FROM moss_external_bots WHERE bot_id=?", (external_bot["bot_id"],)).fetchone():
         raise FileExistsError(Text("该外部 Bot 已绑定窗口"))
     if system_kind == "steward_group":
@@ -3471,6 +3510,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
                             delegation["source_message_id"] if delegation else None,
                             delegation["project_access"] if delegation else "write"))
     connection.execute("UPDATE room_folder_assignments SET folder_id=? WHERE room_id=?", (folder_id, room_id))
+    if order_source:
+        connection.execute("UPDATE room_directory SET order_source_room_id=? WHERE room_id=?", (order_source["room_id"], room_id))
     if identifier:
         connection.execute("INSERT INTO room_creations (submission_id,room_id,request_text) VALUES (?,?,?)", (identifier, room_id, request_text))
     save_topic_settings(connection, room_id, settings)
@@ -8900,7 +8941,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise LookupError(Text('本机入口不存在'))
             return self.handle_local_media_command(route[0], site)
         if method == "OPTIONS" and route in (["settings"], ["object-storage-settings"], ["launch"], ["wipe-histories"], ["room-models"], ["quota-refresh"], ["room-skills"], ["room-files"], ["room-daemons"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"], ["room-profiles"], ["room-restore"], ["room-fork"], ["models"], ["sessions"], ["api-key"], ["api-check"],
-                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["device-pairing"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS):
+                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["device-pairing"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS + ORDER_COMMANDS):
             return self.respond({"ok": True})
         if route in (["settings"], ["object-storage-settings"]) and method in ("GET", "POST"):
             command = route[0]
@@ -8950,6 +8991,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if self.entry_member_request():
                 raise PermissionError(Text('需要管理员登录'))
             command = "templates"
+        elif len(route) == 1 and route[0] in ORDER_COMMANDS and method == "POST":
+            if self.entry_member_request():
+                raise PermissionError(Text('需要管理员登录'))
+            command = route[0]
         elif route == ["wipe-histories"] and method == "POST":
             command = "wipe-histories"
         elif route in (["workflows"], ["room-workflow"], ["room-settings"]) and method == "POST":
@@ -8988,12 +9033,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if command == "room-media" and payload.get("page") is True and not self.can_open_local_files():
                 raise PermissionError(Text('仅限在本机管理员本地网页中打开本地文件'))
             payload.pop("_moss_owner", None)
-            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS:
+            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS + ORDER_COMMANDS:
                 payload.pop("access_file", None)
                 payload.update(site=site, entry="web")
             if command == "execution-details" and payload.get("wakeup_text") is True:
                 self.authorize_wakeup_text(payload)
-            if command in ("quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
+            if command in ("quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS + ORDER_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
                 with closing(connect_db(self.server.database)) as connection:
                     if (command in ("room-member-access", "room-member-model", "room-member-adapter", "room-settings")
                             and not self.headers.get("X-Discussion-Token") and not self.headers.get(ACTING_MEMBER_HEADER)
@@ -10601,6 +10646,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise PermissionError(Text("需要本房间的控制凭据"))
             begin_write(connection)
             require_owner(connection, room_id, token)
+        elif method == "POST" and parts[3:] == ["order-attention"]:
+            if self.headers.get(ACTING_MEMBER_HEADER):
+                raise PermissionError(Text("需要本房间的控制凭据"))
+            result = set_order_attention(connection, room_id, token, self.read_payload())
+            connection.commit()
+            return self.respond(result)
         elif method == "POST" and len(parts) == 4 and (parts[3] in DIRECTORY_OPERATIONS
                                                       or parts[3] in ADMIN_OPERATIONS and self.admin_session(connection)):
             pass

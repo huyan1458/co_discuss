@@ -4601,6 +4601,44 @@ async function room_cards(home, raw) {
 }
 
 /**
+ * Which room an order-link action (`order-link-*`, `order-key-*`, `order-*`, B2 §10.5) speaks for: the room whose host
+ * holds the task's access file; else the room named with its owner credential (the web page); else, from this
+ * computer's own terminal (`terminal`), the registered room by its ID. Without a room only the owner's overview
+ * (`order-link-list`) runs. An order room itself never opens a link.
+ */
+async function order_owner(home, input, { access_file, terminal }) {
+  if (access_file) {
+    const { config, room, guest } = await host_room(home, access_file, false, 'order-link');
+    if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能开放接单')), { code: 'order_room', http_status: 403, details: {} });
+    return { config, view: room, room_id: config.room, site: config.site, token: config.token };
+  }
+  if (!input.room_id) return {};
+  if (terminal && !input.token) {
+    const config = room_config_by_id(home, input.room_id);
+    if (!config) throw new Error(t('本机没有登记房间 {room}', { room: input.room_id }));
+    input = { ...input, site: config.site, token: config.token };
+  }
+  const { config, input: checked } = await member_room_context(home, input);
+  const view = await site_request(checked.site, `/api/rooms/${checked.room_id}`, checked.token);
+  if ((await guest_state(config))?.restricted) throw Object.assign(new Error(t('订单房间不能开放接单')), { code: 'order_room', http_status: 403, details: {} });
+  return { config, view, room_id: checked.room_id, site: checked.site, token: config.token };
+}
+
+// The owner's order-link actions (runner/order_links.mjs), the same names as the local web commands (backend/server.py).
+export const ORDER_LINK_COMMANDS = ['order-link-check', 'order-link-create', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-revoke',
+  'order-key-create', 'order-key-list', 'order-key-revoke', 'order-list', 'order-view', 'order-decide'];
+
+/** Run one order-link action for its room (see order_owner); refusals keep their stable code and HTTP status. */
+export async function order_command(home, command, input = {}, options = {}) {
+  const { owner_action } = await import('./order_links.mjs');
+  try { return await owner_action(home, command, input, await order_owner(home, input, options)); }
+  catch (error) {
+    if (error.order_code) Object.assign(error, { code: error.order_code, http_status: error.status, details: error.details || {} });
+    throw error;
+  }
+}
+
+/**
  * Bind a room's workflow, or end and resume it with the members it brought. Members are invited or brought back by the
  * usual member commands first; enabling only records which card each member plays, and a different workflow replaces
  * the binding (its members stay as ordinary members). `away` (and the older `disable`) sends its members away and ends
@@ -7748,6 +7786,8 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     overwrite_preset: values['overwrite-preset'] === true, replace_knowledge: values['replace-knowledge'] === true });
   else if (positionals[0] === 'workflows') result = await workflows_command(home, input || {}, values.remote || restricted);
   else if (positionals[0] === 'room-workflow' && input) result = await room_workflow(home, input);
+  else if (ORDER_LINK_COMMANDS.includes(positionals[0])) result = await order_command(home, positionals[0], input || {},
+    { access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE });
   else if (positionals[0] === 'room-settings' && input) result = await room_settings(home, input);
   else if (positionals[0] === 'api-key' && input) result = save_api_key(home, { base_url: input.base_url, api_key: input.api_key });
   else if (positionals[0] === 'object-storage-settings') {

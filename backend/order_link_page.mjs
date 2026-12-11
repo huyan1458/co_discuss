@@ -1,10 +1,14 @@
 /**
- * The page a private order link opens (B2), served by the entry Worker (backend/entry_worker.mjs) from its own address,
- * apart from the online site. It is drawn here, not by the computer, so it still opens while the computer is offline.
+ * The page a room's public order link opens (B2 §10), served by the entry Worker (backend/entry_worker.mjs) from its
+ * own address, apart from the online site. It is drawn here, not by the computer, so it still opens while the computer
+ * is offline.
  *
- * The page asks `POST <link>/api` with `{action: info|submit|status}` (answered by runner/order_links.mjs through the
- * relay), keeps the job, the draft, the pending request number and the last result in this browser, and shows the
- * result as plain text only. No outside scripts, styles or fonts; every string in both languages.
+ * The person enters the usage code the owner gave them; the page then shows what is left on it and their records, and
+ * sends `POST <link>/api` with `{action: info|redeem|submit|followup|continue|status}` (answered by
+ * runner/order_links.mjs through the relay). The job, the draft, the code (only when they choose to keep it), the
+ * records and any request not yet confirmed stay in this browser; a request is retried under its own number, so it is
+ * never taken twice. Results are shown as plain text only. No outside scripts, styles or fonts; every string in both
+ * languages.
  */
 
 export const ORDER_LINK_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
@@ -18,66 +22,116 @@ export const ORDER_LINK_HTML = `<!doctype html>
 <body><main>
 <header><h1 id="title">&nbsp;</h1><p id="intro"></p></header>
 <p id="notice" role="status">&nbsp;</p>
+<section id="code-box"><h2 id="code-title"></h2>
+<form id="code-form" novalidate><div class="row"><input id="code" autocomplete="off" spellcheck="false" maxlength="24">
+<button id="redeem" type="submit"></button><button id="forget" type="button" class="plain"></button></div>
+<label class="check"><input id="remember" type="checkbox"><span id="remember-text"></span></label></form>
+<p id="balance" class="muted">&nbsp;</p></section>
+<section id="new-box"><h2 id="new-title"></h2>
 <form id="form" novalidate><div id="fields"></div>
-<div class="actions"><button id="submit" type="submit" disabled></button><span id="reason"></span></div></form>
-<section id="progress" hidden><h2 id="progress-title"></h2><p id="progress-text"></p></section>
-<section id="result" hidden><h2 id="result-title"></h2><div id="result-fields"></div>
-<div class="actions"><button id="copy" type="button"></button><button id="download" type="button"></button></div></section>
+<div class="actions"><button id="submit" type="submit" disabled></button><span id="reason" class="muted"></span></div></form></section>
+<section id="records-box"><h2 id="records-title"></h2><div id="records"></div></section>
 </main><script src="/o/app.js"></script></body></html>`;
 
 export const ORDER_LINK_CSS = `*{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937;background:#f8fafc;line-height:1.6}
-main{max-width:40rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
-h1{font-size:1.35rem;margin:0 0 .25rem}h2{font-size:1.05rem;margin:0 0 .5rem}
+main{max-width:42rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+h1{font-size:1.35rem;margin:0 0 .25rem}h2{font-size:1.05rem;margin:0 0 .6rem}
 #intro{margin:0;color:#4b5563;white-space:pre-wrap}
 #notice{margin:1rem 0;padding:.55rem .8rem;border-radius:.5rem;background:#eef2ff;color:#3730a3;min-height:2.6rem}
-#notice.warn{background:#fff7ed;color:#9a3412}#notice.bad{background:#fef2f2;color:#991b1b}
+#notice.warn{background:#fff7ed;color:#9a3412}#notice.bad{background:#fef2f2;color:#991b1b}#notice.idle{background:transparent}
+section{margin-top:1.25rem;padding:1rem 1.1rem;border:1px solid #e2e8f0;border-radius:.6rem;background:#fff}
 label{display:block;font-weight:600;margin:.9rem 0 .3rem}
-textarea,input[type=number]{width:100%;font:inherit;padding:.5rem .6rem;border:1px solid #cbd5e1;border-radius:.45rem;background:#fff}
-textarea{min-height:6rem;resize:vertical}
+label.check{display:flex;gap:.4rem;align-items:center;font-weight:400;margin:.6rem 0 0;color:#4b5563;font-size:.9rem}
+textarea,input[type=number],#code{width:100%;font:inherit;padding:.5rem .6rem;border:1px solid #cbd5e1;border-radius:.45rem;background:#fff}
+#code{flex:1 1 14rem;width:auto;min-width:0;font-family:ui-monospace,monospace;letter-spacing:.05em;text-transform:uppercase}
+textarea{min-height:5.5rem;resize:vertical}
+textarea:disabled,input:disabled{background:#f1f5f9;color:#94a3b8}
+.row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .hint{font-weight:400;color:#6b7280;font-size:.85rem;margin-left:.4rem}
-.actions{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin-top:1rem}
-button{font:inherit;padding:.5rem 1.2rem;border-radius:.45rem;border:1px solid #4f46e5;background:#4f46e5;color:#fff;cursor:pointer}
+.muted{color:#6b7280;font-size:.9rem;margin:.6rem 0 0}
+.actions{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin-top:.9rem}
+button{font:inherit;padding:.45rem 1.1rem;border-radius:.45rem;border:1px solid #4f46e5;background:#4f46e5;color:#fff;cursor:pointer}
+button.plain{background:#fff;color:#4f46e5}
 button:disabled{background:#cbd5e1;border-color:#cbd5e1;color:#f8fafc;cursor:not-allowed}
-#copy,#download{background:#fff;color:#4f46e5}
-#reason{color:#6b7280;font-size:.9rem}
-section{margin-top:1.75rem;padding:1rem 1.1rem;border:1px solid #e2e8f0;border-radius:.6rem;background:#fff}
-.field{margin:.75rem 0}.field h3{font-size:.95rem;margin:0 0 .2rem;color:#374151}
-.value{margin:0;white-space:pre-wrap;word-break:break-word}ul.value{padding-left:1.2rem}
+.record{border-top:1px solid #e2e8f0;padding:.9rem 0 .2rem}.record:first-child{border-top:0;padding-top:0}
+.record-head{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;font-weight:600}
+.tag{font-size:.8rem;font-weight:500;padding:0 .5rem;border-radius:999px;background:#eef2ff;color:#3730a3}
+.tag.done{background:#ecfdf5;color:#065f46}.tag.stop{background:#f1f5f9;color:#475569}
+.turn{margin:.6rem 0 0;padding-left:.8rem;border-left:3px solid #e2e8f0}
+.turn h3{font-size:.85rem;margin:0;color:#6b7280;font-weight:600}
+.value{margin:.2rem 0 0;white-space:pre-wrap;word-break:break-word}ul.value{padding-left:1.2rem}
+.field{margin:.5rem 0}.field h4{font-size:.9rem;margin:0;color:#374151}
+.result{margin-top:.4rem;padding:.4rem .7rem;border-radius:.45rem;background:#f8fafc}
+.more{margin-top:.8rem;display:grid;gap:.45rem}
+@media (max-width:30rem){#notice{min-height:4.3rem}#balance{min-height:3.2em}#reason{flex-basis:100%;min-height:3.2em}}
 `;
 
 export const ORDER_LINK_JS = `(function () {
 "use strict";
 var ZH = /^zh\\b/i.test(navigator.language || "");
 var TEXT = {
-  submit: ["提交", "Submit"],
   loading: ["正在读取…", "Loading…"],
-  remaining: ["今天还可以提交 {n} 次。", "You can submit {n} more time(s) today."],
-  none_left: ["今天的次数用完了，明天再来。", "Today's submissions are used up. Come back tomorrow."],
-  offline: ["这台电脑现在不在线，暂时不能下单。请稍后再打开这个链接。", "The computer is offline, so new orders are not taken now. Open this link again later."],
-  offline_pending: ["电脑暂时离线，单子还在，电脑回来后会继续。", "The computer is offline for now. Your order is kept and will continue when it is back."],
+  code_title: ["使用码", "Usage code"],
+  code_hint: ["输入房主发给你的使用码", "Enter the usage code the owner gave you"],
+  redeem: ["确定", "OK"],
+  forget: ["换一个码", "Use another code"],
+  remember: ["在这个浏览器记住使用码", "Remember the code in this browser"],
+  balance: ["剩余 {n} 次，{date} 到期。每次可追问 {f} 次。", "{n} use(s) left, expires {date}. Up to {f} follow-up(s) each time."],
+  expired_code: ["这个使用码已过期，剩余次数已作废；记录保留 30 天，可以查看和下载。", "This usage code has expired and its remaining uses are void; the records are kept for 30 days and can be read and downloaded."],
+  expired_on: ["已于 {date} 过期。", "Expired on {date}."],
+  code_invalid: ["使用码不对，或已作废。", "The usage code is wrong or no longer valid."],
+  too_many: ["错误次数太多，请 10 分钟后再试。", "Too many wrong attempts. Try again in 10 minutes."],
+  need_code: ["先输入使用码。", "Enter a usage code first."],
+  new_title: ["新需求", "New request"],
+  submit: ["提交", "Submit"],
+  charge_hint: ["交付成功才扣 1 次；没做成或没接不扣。", "A use is taken only when delivery succeeds; nothing is taken if it is not done or not taken."],
+  records_title: ["我的记录", "My records"],
+  records_empty: ["输入使用码后，这里显示你提交过的需求和结果。", "Once you enter a usage code, your requests and results show here."],
+  no_records: ["还没有记录。", "No records yet."],
+  offline: ["这台电脑现在不在线，暂时不能提交。请稍后再打开这个链接。", "The computer is offline, so nothing can be submitted now. Open this link again later."],
+  offline_pending: ["电脑暂时离线，单子还在，电脑回来后会继续。", "The computer is offline for now. Your order is kept and continues when it is back."],
   invalid: ["这个链接已失效。", "This link is no longer valid."],
+  paused: ["房主暂停了接单，暂时不能提交、追问或继续，请稍后再来。", "The owner has paused orders; nothing can be submitted, followed up or continued for now. Please come back later."],
   unavailable: ["这份活暂时不能接。", "This job cannot be taken right now."],
-  busy: ["前面有一单在做，请过几分钟再提交。", "Another order is in progress. Please submit again in a few minutes."],
+  busy: ["前面有一单在做，请过几分钟再提交。", "Another order is in progress. Please try again in a few minutes."],
+  no_credits: ["这个使用码的次数用完了。", "This usage code has no uses left."],
+  in_progress: ["上一单还在做，做完再提交。", "Your last order is still in progress; submit again when it is done."],
   bad_input: ["输入不符合要求，请检查后再提交。", "The input does not meet the requirements. Check it and submit again."],
   required: ["请填写：{name}", "Please fill in: {name}"],
   integer: ["{name} 须为整数", "{name} must be a whole number"],
   unknown: ["没确认对方收到，正在用同一编号重试…", "Not confirmed as received; retrying with the same request number…"],
   unknown_stop: ["多次没确认对方收到。稍后重新打开页面，会用同一编号继续。", "Still not confirmed. Open the page again later; it continues with the same request number."],
   error: ["出错了，请稍后再试。", "Something went wrong. Please try again later."],
-  in_progress: ["这一单还在做，做完再提交下一单。", "This order is still in progress; submit the next one when it is done."],
   lines: ["每行一项", "One item per line"],
-  progress: ["进度", "Progress"],
+  request: ["需求", "Request"],
+  continued: ["继续", "Continue"],
+  followup_n: ["追问 {n}", "Follow-up {n}"],
   result: ["结果", "Result"],
-  copy: ["复制", "Copy"],
-  copied: ["已复制。", "Copied."],
-  download: ["下载 JSON", "Download JSON"],
   received: ["已收到，等待确认后开始做。", "Received. Work starts once it is confirmed."],
   working: ["正在做，通常需要几分钟。这个页面可以关掉，回来再看。", "In progress; this usually takes a few minutes. You can close this page and come back."],
   checking: ["结果在人工复核，复核后会出现在这里。", "The result is being reviewed and will appear here afterwards."],
-  done: ["完成。", "Done."],
-  declined: ["这一单没有接。", "This order was not taken."],
-  failed: ["这一单没有做成。", "This order could not be completed."]
+  done: ["完成", "Done"],
+  declined: ["没有接", "Not taken"],
+  short_received: ["已收到", "Received"],
+  short_working: ["在做", "In progress"],
+  short_checking: ["在复核", "Under review"],
+  declined_followup: ["这次追问和原需求不是同一件事，没有接；不占追问次数。", "This follow-up is not about the same job, so it was not taken; it does not count."],
+  failed: ["没有做成，不扣次数", "Not completed; no use was taken"],
+  short_failed: ["没做成", "Not completed"],
+  followup_box: ["追问（还剩 {n} 次）", "Follow up ({n} left)"],
+  followup_none: ["这一次的追问用完了；要接着做，点“继续”。", "No follow-ups left for this one; to keep going, use Continue."],
+  followup_wait: ["这一单做完后才能追问。", "You can follow up once this order is done."],
+  not_delivered: ["这一单没有交付，不能追问；可以点“继续”重新做。", "This one was not delivered, so it cannot be followed up; use Continue to try again."],
+  cannot_continue: ["这一单不能再继续了。", "This one cannot be continued any more."],
+  ask: ["追问", "Follow up"],
+  continue_box: ["继续：在原来的基础上接着做，交付成功扣 1 次，追问次数重新算。", "Continue: keep working on this; a use is taken when it is delivered, and follow-ups start over."],
+  continue_btn: ["继续", "Continue"],
+  empty_text: ["请先写下要追问或继续的内容。", "Write what you want to ask or continue with first."],
+  copy: ["复制", "Copy"],
+  copied: ["已复制。", "Copied."],
+  download: ["下载 JSON", "Download JSON"],
+  download_all: ["下载全部记录", "Download all records"]
 };
 function tr(key, params) {
   var text = TEXT[key][ZH ? 0 : 1];
@@ -86,7 +140,7 @@ function tr(key, params) {
 document.documentElement.lang = ZH ? "zh-CN" : "en";
 var parts = location.pathname.split("/");
 var api = "/o/" + parts[2] + "/" + parts[3] + "/api";
-// Kept under the token's hash, never the token itself: other pages on this address cannot read it back (B2 review F3).
+// Kept under the token's hash, never the token itself: other pages on this address cannot read it back.
 var store_key = "", saved = {};
 function save() { if (store_key) try { localStorage.setItem(store_key, JSON.stringify(saved)); } catch (e) { /* Private mode: nothing kept. */ } }
 function open_store() {
@@ -98,10 +152,14 @@ function open_store() {
   }).catch(function () { /* Nothing kept in this browser. */ });
 }
 var $ = function (id) { return document.getElementById(id); };
-var link = { online: null, invalid: false, remaining: null, blocked: "" };
+// The code is held here for this visit; it is written to the browser only when the person chooses to.
+var code = "";
+var link = { online: null, invalid: false, paused: false, followups: 3, blocked: "" };
+var account = null; // { remaining, expires_at, expired }
 var timer = null, delay = 15000, unknown_tries = 0;
+var ACTIVE = { received: 1, working: 1, checking: 1, held: 1 };
 
-function notice(text, level) { var node = $("notice"); node.textContent = text; node.className = level || ""; }
+function notice(text, level) { var node = $("notice"); node.textContent = text || "\\u00a0"; node.className = text ? level || "" : "idle"; }
 function new_id() {
   var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
   return Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
@@ -111,7 +169,13 @@ function call(payload) {
     .then(function (response) { return response.json().catch(function () { return {}; }).then(function (body) { return { status: response.status, body: body }; }); },
       function () { return { status: 0, body: {} }; });
 }
+function day(value) { var date = new Date(value); return isNaN(date) ? "" : date.toLocaleDateString(ZH ? "zh-CN" : "en"); }
+function normal_code(value) {
+  var plain = String(value || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+  return plain.match(/.{1,4}/g) ? plain.match(/.{1,4}/g).join("-") : "";
+}
 
+// ---- The job and its form ----
 function render_job() {
   var job = saved.job;
   document.title = job ? job.title : "CoDiscuss";
@@ -122,7 +186,7 @@ function render_job() {
   box.dataset.ready = "1";
   Object.keys(job.input_fields).forEach(function (name) {
     var type = job.input_fields[name], label = document.createElement("label"), input;
-    label.textContent = name; label.htmlFor = "f-" + name;
+    label.textContent = name === "request" ? tr("request") : name; label.htmlFor = "f-" + name;
     if (type === "string[]") { var hint = document.createElement("span"); hint.className = "hint"; hint.textContent = tr("lines"); label.appendChild(hint); }
     if (type === "boolean") { input = document.createElement("input"); input.type = "checkbox"; }
     else if (type === "integer") { input = document.createElement("input"); input.type = "number"; input.step = "1"; }
@@ -148,7 +212,7 @@ function read_input() {
     var type = saved.job.input_fields[name], node = $("f-" + name);
     if (type === "boolean") { input[name] = node.checked; return; }
     var value = node.value.trim();
-    if (!value) { problem = tr("required", { name: name }); return; }
+    if (!value) { problem = tr("required", { name: name === "request" ? tr("request") : name }); return; }
     if (type === "integer") { if (!/^-?\\d+$/.test(value)) problem = tr("integer", { name: name }); else input[name] = Number(value); }
     else if (type === "string[]") input[name] = value.split(/\\r?\\n/).map(function (line) { return line.trim(); }).filter(Boolean);
     else input[name] = node.value;
@@ -156,54 +220,180 @@ function read_input() {
   return problem ? { problem: problem } : { input: input };
 }
 
-function update_button() {
-  var reason = "";
-  if (link.invalid) reason = tr("invalid");
-  else if (!saved.job) reason = tr("loading");
-  else if (link.online === false) reason = tr("offline");
-  else if (saved.pending) reason = tr("in_progress");
-  else if (link.blocked) reason = link.blocked;
-  else if (link.remaining === 0) reason = tr("none_left");
+// ---- What may be done now, and why not ----
+function records() { return saved.records || []; }
+// An order's state is its latest turn's; it started with its first turn.
+// A follow-up judged to be another job leaves the order as it was, so it does not count.
+function order_state(order) {
+  var turns = (order.turns || []).filter(function (turn) { return !(turn.seq > 0 && turn.state === "declined"); });
+  return turns.length ? turns[turns.length - 1].state : "received";
+}
+function order_time(order) { return (order.turns && order.turns[0] && order.turns[0].created_at) || 0; }
+function running() { return records().some(function (order) { return ACTIVE[order_state(order)]; }) || Boolean(saved.pending); }
+function blocked_reason(uses) {
+  if (link.invalid) return tr("invalid");
+  if (link.online === false) return tr("offline");
+  if (!saved.job) return tr("loading");
+  if (!code || !account) return tr("need_code");
+  if (account.expired) return tr("expired_code");
+  if (link.paused) return tr("paused");
+  if (running()) return tr("in_progress");
+  if (uses && account.remaining <= 0) return tr("no_credits");
+  return "";
+}
+function update_controls() {
+  var reason = blocked_reason(true) || link.blocked;
   $("submit").disabled = Boolean(reason) || link.online !== true;
-  $("submit").title = reason;
-  $("reason").textContent = link.online === true || link.invalid ? reason : "";
+  $("submit").title = reason; $("reason").textContent = reason || tr("charge_hint");
+  $("redeem").disabled = link.invalid || Boolean(code) || !$("code").value.trim();
+  $("forget").disabled = !code;
+  $("code").disabled = Boolean(code);
+  $("remember").checked = Boolean(saved.code);
+  $("balance").textContent = !account ? "\\u00a0" : account.expired ? tr("expired_on", { date: day(account.expires_at) })
+    : tr("balance", { n: account.remaining, date: day(account.expires_at), f: link.followups });
+  render_records();
 }
 function show_state() {
   if (link.invalid) notice(tr("invalid"), "bad");
-  else if (link.online === false) notice(saved.pending ? tr("offline_pending") : tr("offline"), "warn");
+  else if (link.online === false) notice(running() ? tr("offline_pending") : tr("offline"), "warn");
+  else if (link.paused) notice(tr("paused"), "warn");
   else if (link.blocked) notice(link.blocked, "warn");
-  else if (link.remaining !== null) notice(link.remaining > 0 ? tr("remaining", { n: link.remaining }) : tr("none_left"), link.remaining > 0 ? "" : "warn");
-  update_button();
+  else if (account && account.expired) notice(tr("expired_code"), "warn");
+  else if (!code) notice(tr("code_hint"));
+  else notice("");
+  update_controls();
 }
 
-function show_progress(state) {
-  var box = $("progress");
-  if (!state) { box.hidden = true; return; }
-  box.hidden = false; $("progress-title").textContent = tr("progress"); $("progress-text").textContent = tr(state);
+// ---- Records ----
+function field_list(value) {
+  var holder = document.createElement("div");
+  // One field (the request, a follow-up's text, the delivered document) reads as its value alone.
+  if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1) value = value[Object.keys(value)[0]];
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    Object.keys(value).forEach(function (name) {
+      var field = document.createElement("div"), heading = document.createElement("h4");
+      field.className = "field"; heading.textContent = name; field.appendChild(heading);
+      field.appendChild(plain(value[name])); holder.appendChild(field);
+    });
+  } else holder.appendChild(plain(value));
+  return holder;
 }
-function show_result() {
-  var last = saved.last, box = $("result");
-  if (!last) { box.hidden = true; return; }
-  box.hidden = false; $("result-title").textContent = tr("result");
-  var holder = $("result-fields"); holder.textContent = "";
-  Object.keys(last).forEach(function (name) {
-    var field = document.createElement("div"), heading = document.createElement("h3"), value = last[name], body;
-    field.className = "field"; heading.textContent = name; field.appendChild(heading);
-    if (Array.isArray(value)) {
-      body = document.createElement("ul");
-      value.forEach(function (item) { var li = document.createElement("li"); li.textContent = String(item); body.appendChild(li); });
-    } else { body = document.createElement("p"); body.textContent = String(value); }
-    body.className = "value"; field.appendChild(body); holder.appendChild(field);
+function plain(value) {
+  var body;
+  if (Array.isArray(value)) {
+    body = document.createElement("ul");
+    value.forEach(function (item) { var li = document.createElement("li"); li.textContent = typeof item === "object" ? JSON.stringify(item) : String(item); body.appendChild(li); });
+  } else { body = document.createElement("p"); body.textContent = value === null || value === undefined ? "" : typeof value === "object" ? JSON.stringify(value, null, 2) : String(value); }
+  body.className = "value";
+  return body;
+}
+function button(text, handler, plain_style) {
+  var node = document.createElement("button"); node.type = "button"; node.textContent = text;
+  if (plain_style) node.className = "plain";
+  node.addEventListener("click", handler); return node;
+}
+function download(name, value) {
+  var url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+  var anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+}
+function turn_title(turn) {
+  return turn.seq > 0 ? tr("followup_n", { n: turn.seq }) : turn.kind === "continue" ? tr("continued") : tr("request");
+}
+// A short word for a state: the tag of a record and the heading of each of its turns.
+function short_state(state) {
+  if (state === "held" || state === "checking") return tr("short_checking");
+  if (state === "received" || state === "done" || state === "declined") return tr(state === "received" ? "short_received" : state);
+  return tr(state === "failed" ? "short_failed" : "short_working");
+}
+function turn_state(turn) {
+  return turn.state === "declined" && turn.seq > 0 ? tr("declined_followup") : short_state(turn.state);
+}
+function render_turn(turn) {
+  var box = document.createElement("div"), heading = document.createElement("h3");
+  box.className = "turn"; heading.textContent = turn_title(turn) + " · " + turn_state(turn); box.appendChild(heading);
+  box.appendChild(field_list(turn.input !== undefined ? turn.input : turn.text));
+  if (turn.result) {
+    var result = document.createElement("div"); result.className = "result";
+    var label = document.createElement("h4"); label.textContent = tr("result"); result.appendChild(label);
+    result.appendChild(field_list(turn.result));
+    var actions = document.createElement("div"); actions.className = "actions";
+    actions.appendChild(button(tr("copy"), function () { navigator.clipboard.writeText(JSON.stringify(turn.result, null, 2)).then(function () { notice(tr("copied")); }); }, true));
+    actions.appendChild(button(tr("download"), function () { download("result.json", turn.result); }, true));
+    result.appendChild(actions); box.appendChild(result);
+  }
+  return box;
+}
+function render_more(order) {
+  var more = document.createElement("div"); more.className = "more";
+  var live = ACTIVE[order_state(order)], left = Number(order.followups_left) || 0;
+  var follow_reason = (live && !link.invalid && link.online !== false ? tr("followup_wait") : "") || blocked_reason(false)
+    || (order.can_followup ? "" : left <= 0 ? tr("followup_none") : order_state(order) !== "done" ? tr("not_delivered") : tr("paused"));
+  var continue_reason = blocked_reason(true) || (order.can_continue ? "" : tr("cannot_continue"));
+  var label = document.createElement("label"); label.textContent = tr("followup_box", { n: left });
+  var text = document.createElement("textarea"); text.value = (saved.notes || {})[order.order_id] || "";
+  text.addEventListener("input", function () { saved.notes = saved.notes || {}; saved.notes[order.order_id] = text.value; save(); });
+  text.disabled = Boolean(follow_reason) && Boolean(continue_reason);
+  label.htmlFor = text.id = "t-" + order.order_id;
+  var actions = document.createElement("div"); actions.className = "actions";
+  var ask = button(tr("ask"), function () { send_more("followup", order, text.value); });
+  ask.disabled = Boolean(follow_reason); ask.title = follow_reason;
+  var go_on = button(tr("continue_btn"), function () { send_more("continue", order, text.value); }, true);
+  go_on.disabled = Boolean(continue_reason) || live; go_on.title = continue_reason;
+  var why = document.createElement("span"); why.className = "muted"; why.textContent = follow_reason || tr("continue_box");
+  actions.appendChild(ask); actions.appendChild(go_on); actions.appendChild(why);
+  more.appendChild(label); more.appendChild(text); more.appendChild(actions);
+  return more;
+}
+function render_records() {
+  var holder = $("records"); holder.textContent = "";
+  var list = records();
+  if (!code && !list.length) { holder.appendChild(plain(tr("records_empty"))); return; }
+  if (!list.length) { holder.appendChild(plain(tr("no_records"))); return; }
+  // Only the newest order of a chain takes follow-ups or a continue; the earlier ones are read only.
+  var continued = {};
+  list.forEach(function (order) { if (order.continues) continued[order.continues] = true; });
+  list.forEach(function (order) {
+    var box = document.createElement("article"), head = document.createElement("div"), tag = document.createElement("span");
+    box.className = "record"; head.className = "record-head";
+    var state = order_state(order);
+    head.appendChild(document.createTextNode(day(order_time(order))));
+    tag.className = "tag" + (state === "done" ? " done" : ACTIVE[state] ? "" : " stop");
+    tag.textContent = short_state(state);
+    head.appendChild(tag); box.appendChild(head);
+    // What is happening now, in a sentence, for the order still in progress or the one that ended without a result.
+    if (ACTIVE[state] || state === "failed") box.appendChild(plain(tr(state === "held" ? "checking" : TEXT[state] ? state : "working")));
+    (order.turns || []).forEach(function (turn) { box.appendChild(render_turn(turn)); });
+    if (!continued[order.order_id] && !(account && account.expired)) box.appendChild(render_more(order));
+    holder.appendChild(box);
   });
+  holder.appendChild(button(tr("download_all"), function () { download("records.json", list); }, true));
+}
+function newest_first(list) { return list.slice().sort(function (a, b) { return order_time(b) - order_time(a); }); }
+function keep_order(order) {
+  var list = records().filter(function (item) { return item.order_id !== order.order_id; });
+  list.unshift(order);
+  saved.records = newest_first(list); save();
 }
 
-function settle(view) {
-  if (view.state === "done") { saved.last = view.result || null; saved.pending = null; show_progress("done"); }
-  else if (view.state === "declined" || view.state === "failed") { saved.pending = null; show_progress(view.state); }
-  else { saved.pending.state = view.state; show_progress(view.state); }
-  if (typeof view.remaining === "number") link.remaining = view.remaining;
-  save(); show_result(); show_state();
-  if (saved.pending) schedule();
+// ---- Talking to the computer ----
+function refused(answer) {
+  var error = answer.body.error;
+  if (answer.status === 503 && error === "computer_offline") { link.online = false; return; }
+  if (error === "link_invalid") { link.invalid = true; return; }
+  if (error === "code_invalid") { forget(); notice(tr("code_invalid"), "bad"); return "shown"; }
+  if (error === "code_expired") { if (account) account.expired = true; return; }
+  if (answer.status === 429 || error === "too_many_attempts") { notice(tr("too_many"), "bad"); return "shown"; }
+  link.blocked = tr({ paused: "paused", busy: "busy", no_credits: "no_credits", invalid_input: "bad_input", unavailable: "unavailable", order_running: "in_progress",
+    no_followups: "followup_none", not_delivered: "not_delivered", room_gone: "cannot_continue" }[error] || "error");
+  if (error === "paused") { link.paused = true; link.blocked = ""; }
+}
+function settle(body) {
+  var order = body.order || body;
+  if (order && order.order_id) keep_order(order);
+  if (typeof body.remaining === "number" && account) account.remaining = body.remaining;
+  show_state();
+  if (running()) schedule();
 }
 function schedule() {
   clearTimeout(timer);
@@ -211,67 +401,96 @@ function schedule() {
   delay = Math.min(Math.round(delay * 1.5), 60000);
 }
 function poll() {
-  if (!saved.pending) return;
-  call({ action: "status", request_id: saved.pending.request_id }).then(function (answer) {
+  if (saved.pending) { send_pending(); return; }
+  var live = records().filter(function (order) { return ACTIVE[order_state(order)]; });
+  if (!live.length || !code) return;
+  call({ action: "status", code: code, order_id: live[0].order_id }).then(function (answer) {
     if (answer.status === 200) { link.online = true; settle(answer.body); return; }
-    if (answer.status === 404 && answer.body.error === "link_invalid") { link.invalid = true; show_state(); return; }
-    // The computer never took it (it went offline first): send it again under the same number.
-    if (answer.status === 404) { submit_pending(); return; }
-    if (answer.status === 503 && answer.body.error === "computer_offline") link.online = false;
-    show_state(); schedule();
+    if (refused(answer) !== "shown") show_state();
+    if (!link.invalid) schedule();
   });
 }
-
-function submit_pending() {
+function send_pending() {
   var pending = saved.pending;
-  call({ action: "submit", request_id: pending.request_id, input: pending.input }).then(function (answer) {
-    var error = answer.body.error;
-    if (answer.status === 200) { unknown_tries = 0; link.online = true; delay = 15000; settle(answer.body); return; }
+  if (!code) return;
+  call(Object.assign({}, pending.payload, { code: code })).then(function (answer) {
+    if (answer.status === 200) { unknown_tries = 0; link.online = true; delay = 15000; saved.pending = null; save(); settle(answer.body); return; }
     if (answer.status === 504 || answer.status === 0) {
       unknown_tries += 1;
-      if (unknown_tries <= 5) { notice(tr("unknown"), "warn"); setTimeout(submit_pending, 5000); }
-      else { notice(tr("unknown_stop"), "bad"); update_button(); }
+      if (unknown_tries <= 5) { notice(tr("unknown"), "warn"); setTimeout(send_pending, 5000); }
+      else { notice(tr("unknown_stop"), "bad"); update_controls(); }
       return;
     }
-    // Refused before it became an order: nothing was taken, the input stays in the form.
-    saved.pending = null; save(); show_progress(null);
-    if (answer.status === 503 && error === "computer_offline") link.online = false;
-    else if (answer.status === 404) link.invalid = true;
-    else if (answer.status === 429) link.remaining = 0;
-    else if (answer.status === 409 && error === "busy") link.blocked = tr("busy");
-    else if (answer.status === 503) link.blocked = tr("unavailable");
-    else if (answer.status === 400) link.blocked = tr("bad_input");
-    else link.blocked = tr("error");
-    show_state();
+    // Refused before it was taken: nothing was used, the text stays where it was typed.
+    saved.pending = null; save();
+    if (refused(answer) !== "shown") show_state();
   });
 }
+function send(action, payload) {
+  if (!code) return;
+  link.blocked = ""; unknown_tries = 0; delay = 15000;
+  payload.action = action; payload.request_id = new_id();
+  // Kept without the code, which is written to the browser only when the person chose to keep it; added when sent.
+  saved.pending = { payload: payload }; save(); update_controls(); send_pending();
+}
+function send_more(action, order, text) {
+  var value = String(text || "").trim();
+  if (!value) { notice(tr("empty_text"), "warn"); return; }
+  if (saved.notes) delete saved.notes[order.order_id];
+  send(action, { order_id: order.order_id, text: value });
+}
+function redeem(value) {
+  return call({ action: "redeem", code: value }).then(function (answer) {
+    var body = answer.body;
+    if (answer.status === 200 || (body.error === "code_expired" && body.orders)) {
+      code = value; link.online = true;
+      account = { remaining: Number(body.remaining) || 0, expires_at: body.expires_at, expired: Boolean(body.expired) || body.error === "code_expired" };
+      if ($("remember").checked) saved.code = value;
+      saved.records = newest_first(body.orders || []);
+      save(); show_state();
+      if (saved.pending) send_pending();
+      else if (running()) schedule();
+      return;
+    }
+    if (refused(answer) !== "shown") show_state();
+  });
+}
+function forget() {
+  code = ""; account = null; clearTimeout(timer);
+  delete saved.code; saved.records = []; save();
+  $("code").value = ""; show_state();
+}
 
+$("code-form").addEventListener("submit", function (event) {
+  event.preventDefault();
+  var value = normal_code($("code").value);
+  if (value) { $("code").value = value; redeem(value); }
+});
+$("code").addEventListener("input", update_controls);
+$("forget").addEventListener("click", forget);
+$("remember").addEventListener("change", function () {
+  if ($("remember").checked && code) saved.code = code; else delete saved.code;
+  save();
+});
 $("form").addEventListener("submit", function (event) {
   event.preventDefault();
   if ($("submit").disabled) return;
   var read = read_input();
   if (read.problem) { notice(read.problem, "warn"); return; }
-  link.blocked = ""; unknown_tries = 0;
-  saved.pending = { request_id: new_id(), input: read.input, state: "received" };
-  save(); show_progress("received"); update_button(); submit_pending();
-});
-$("copy").addEventListener("click", function () {
-  navigator.clipboard.writeText(JSON.stringify(saved.last, null, 2)).then(function () { notice(tr("copied")); });
-});
-$("download").addEventListener("click", function () {
-  var url = URL.createObjectURL(new Blob([JSON.stringify(saved.last, null, 2)], { type: "application/json" }));
-  var anchor = document.createElement("a"); anchor.href = url; anchor.download = "result.json"; anchor.click();
-  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  send("submit", { input: read.input });
 });
 
-$("submit").textContent = tr("submit"); $("copy").textContent = tr("copy"); $("download").textContent = tr("download");
-notice(tr("loading")); update_button();
+$("code-title").textContent = tr("code_title"); $("code").placeholder = "XXXX-XXXX-XXXX-XXXX"; $("code").setAttribute("aria-label", tr("code_hint"));
+$("redeem").textContent = tr("redeem"); $("forget").textContent = tr("forget"); $("remember-text").textContent = tr("remember");
+$("new-title").textContent = tr("new_title"); $("submit").textContent = tr("submit"); $("records-title").textContent = tr("records_title");
+notice(tr("loading")); update_controls();
 open_store().then(function () {
-render_job(); show_result(); show_progress(saved.pending ? saved.pending.state : null); update_button();
-return call({ action: "info" });
+  render_job(); update_controls();
+  return call({ action: "info" });
 }).then(function (answer) {
   if (answer.status === 200) {
-    link.online = true; link.remaining = answer.body.remaining;
+    link.online = true; link.paused = Boolean(answer.body.paused);
+    if (typeof answer.body.followups === "number") link.followups = answer.body.followups;
     var changed = !saved.job || JSON.stringify(saved.job.input_fields) !== JSON.stringify(answer.body.input_fields);
     saved.job = { title: answer.body.title, intro: answer.body.intro, input_fields: answer.body.input_fields };
     if (changed) { saved.draft = {}; $("fields").textContent = ""; delete $("fields").dataset.ready; }
@@ -279,10 +498,8 @@ return call({ action: "info" });
   } else if (answer.status === 404) link.invalid = true;
   else link.online = false;
   show_state();
-  // A pending order is asked for again under its own number: the computer answers the order it already has, or takes
-  // one that never reached it.
-  if (saved.pending && link.online) submit_pending();
-  else if (saved.pending) schedule();
+  // A kept code reads the records again; a request never confirmed goes again under its own number once it is read.
+  if (saved.code && !link.invalid) { $("code").value = saved.code; if (link.online) redeem(saved.code); }
 });
 })();
 `;
