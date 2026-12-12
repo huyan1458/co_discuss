@@ -4673,6 +4673,10 @@ const dock_observer = new ResizeObserver(([entry]) => {
   const card = entry.target.querySelector(".question-card");
   const float = card ? Math.ceil(card.getBoundingClientRect().bottom - entry.target.getBoundingClientRect().top) : 0;
   entry.target.style.setProperty("--channel-float-height", `${float}px`);
+  // The keyboard just capped the dock below its content: open on the draft's end and the send key, not on the files above.
+  if (entry.target.scrollHeight > entry.target.clientHeight && entry.target.contains(document.activeElement)) {
+    entry.target.scrollTop = entry.target.scrollHeight;
+  }
   const height = Math.ceil(entry.target.offsetHeight / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
   if (height === composer_height) return;
   composer_height = height;

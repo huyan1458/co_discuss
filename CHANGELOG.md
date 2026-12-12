@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.52 (2026-12-11 23:14)
+
+- Fixed: on a phone with the keyboard open, a composer holding attachments grew too tall and hid its latest lines and the send button.
+
 ## 0.6.50 (2026-12-11 09:43)
 
 - Fixed: after a Claude Code update, the quota table could not read Claude's usage limits.

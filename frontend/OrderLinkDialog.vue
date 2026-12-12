@@ -303,7 +303,7 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
             <fieldset class="order-new-step">
               <legend><span class="order-new-num">2</span>{{ t("工作流") }}</legend>
               <UPopover v-model:open="workflow_open" :content="{ align: 'start', side: 'bottom', sideOffset: 6 }">
-                <button type="button" class="order-new-workflow" :class="{ 'is-empty': !form.workflow }">
+                <button type="button" class="order-new-workflow" :class="{ 'is-empty': !form.workflow }" @mousedown.prevent>
                   <UIcon name="i-lucide-workflow" />
                   <span>{{ form.workflow ? form.workflow.label : t("选工作流（必选）") }}</span>
                   <UIcon name="i-lucide-chevron-down" />
@@ -330,7 +330,6 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
                     role="radio" :aria-checked="form.channel === item.value" :disabled="Boolean(item.reason)" @click="form.channel = item.value" />
                 </span>
               </div>
-              <small class="order-new-hint">{{ t("接口和机器人还不支持，下一批再做。") }}</small>
             </fieldset>
             <fieldset class="order-new-step">
               <legend><span class="order-new-num">5</span>{{ t("交付方式") }}</legend>

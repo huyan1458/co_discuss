@@ -619,7 +619,7 @@ const summary = computed(() => {
         <div class="create-workflow">
           <span id="create-workflow-label">{{ t("工作流") }}</span>
           <UPopover v-model:open="workflow_open" :content="{ align: 'start', sideOffset: 6 }" :ui="{ content: 'create-workflow-popover' }">
-            <button type="button" class="create-workflow-trigger" :class="{ 'is-empty': !chosen_workflow }" aria-labelledby="create-workflow-label" :disabled="!launchable"
+            <button type="button" class="create-workflow-trigger" :class="{ 'is-empty': !chosen_workflow }" aria-labelledby="create-workflow-label" :disabled="!launchable" @mousedown.prevent
               :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')">
               <UIcon :name="workflow_reading ? 'i-lucide-loader-circle' : 'i-lucide-network'" :class="{ 'animate-spin': workflow_reading }" />
               <span>{{ chosen_workflow ? chosen_workflow.label : t("不使用工作流") }}</span>

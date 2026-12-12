@@ -108,8 +108,10 @@ function protected_template(template) {
 
 <template>
   <div class="room-template-bar" :class="{ 'is-picker': picking }">
+    <!-- Safari does not focus a tapped button: focus would land on an enclosing dialog, which the open menu takes for focus
+      leaving it and closes, and the tap's click then opens it again (#31018). The trigger keeps focus where it is. -->
     <UPopover v-model:open="menu_open" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'channel-menu room-template-popover z-[100]' }">
-      <button type="button" class="room-template-trigger" :aria-label="t('房间模板')" :title="selected ? template_label(selected) : t('房间模板')">
+      <button type="button" class="room-template-trigger" @mousedown.prevent :aria-label="t('房间模板')" :title="selected ? template_label(selected) : t('房间模板')">
         <UIcon name="i-lucide-layout-template" />
           <UIcon v-if="selected && selected.id === default_id" name="i-lucide-star" class="room-template-star" />
         <span class="room-template-name">{{ selected ? template_label(selected) : t("房间模板") }}</span>

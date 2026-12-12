@@ -1063,6 +1063,11 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 /* The dock reserves the transcript's scrollbar gutters and the column repeats the message margins, so composer and card edges line up. */
 .channel-composer-dock { grid-column: 2; grid-row: 3; min-width: 0; overflow: hidden; scrollbar-gutter: stable both-edges; padding: 8px 0 12px; }
 .channel-composer-column { max-width: var(--channel-reading-width); margin: 0 auto; padding: 0 16px; }
+/* With the keyboard open a composer holding files can be taller than the fitted room; clipped, its latest lines and send
+   key sat below the edge where no swipe reached them (user #31024). The dock then stops at the room's height and scrolls. */
+:root[style*="--keyboard-viewport-height"] .channel-conversation { grid-template-rows: auto minmax(0, 1fr) minmax(0, auto); }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer-dock { overflow-y: auto; overscroll-behavior-y: contain; }
+:root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer { touch-action: pan-x pan-y pinch-zoom; }
 /* A share page keeps the composer in place, disabled, with the way to a room of one's own inside it. */
 .channel-share-composer :is(textarea, [data-slot="base"]) { cursor: not-allowed; opacity: .7; }
 /* A group window's box keeps the height of the writable box in the other MOSS windows (§12.2): same footer height. */
