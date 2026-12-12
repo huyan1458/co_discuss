@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.53 (2026-12-12 01:07)
+
+- Changed: Word, Excel and PowerPoint previews now have fit width, fit page and zoom, and pinch to zoom on a phone.
+- Changed: the queue above the composer now also lists requests waiting for a busy member.
+
 ## 0.6.52 (2026-12-11 23:14)
 
 - Fixed: on a phone with the keyboard open, a composer holding attachments grew too tall and hid its latest lines and the send button.
