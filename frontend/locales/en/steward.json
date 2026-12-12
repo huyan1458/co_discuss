@@ -1,4 +1,6 @@
 {
+  "关于经验：{text}": "About experience: {text}",
+  "移除经验注释": "Remove experience reference",
   "新开对话保留消息；清空对话会把本窗口的消息移入“旧对话”。": "Starting a new conversation keeps the messages here. Clearing moves them to Past conversations.",
   "再次确认清空": "Confirm clearing this conversation",
   "清空当前窗口的消息，开始新的 AI 会话。": "Clear the messages in this window and start a new AI session.",

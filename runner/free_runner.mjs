@@ -310,12 +310,12 @@ export function protected_profile(profile, protection) {
   return protection === 'conservative' && profile ? { ...profile, project_access: 'read' } : profile;
 }
 
-/** Why a member that cannot use ordinary read-only access pauses in the conservative level. */
+/**
+ * Why a member that cannot use ordinary read-only access pauses in the conservative level. Software that cannot shut out
+ * this computer's global instructions still takes service-room work (B2 §0.5).
+ */
 export function protection_pause(profile, protection, guest) {
-  if (guest?.service_room === true && profile && !capabilities_of(profile.adapter).service_room) {
-    return room_text('当前软件未通过服务房间的隔离检查，暂缓投递。');
-  }
-  if (protection !== 'conservative' || !profile) return '';
+  if (guest?.service_room === true || protection !== 'conservative' || !profile) return '';
   const { supported, reason } = managed_read_support(profile);
   if (supported) return '';
   return guest?.restricted === true
@@ -746,10 +746,11 @@ function task_window(config, requests) {
 /** Report the commands available to a seat under the room's current protection and directory grants. */
 function roster_commands(config, profile, project_access, protection) {
   if (!managed_project_access(profile, project_access)) return 'unknown';
-  const effective = { ...profile, project_access };
+  const service_commands = config.service_room === true && capabilities_of(profile.adapter).service_room;
+  const effective = { ...profile, project_access, service_room: service_commands };
   if (runs_read_commands(effective)) return 'sandbox';
   if (!runs_commands(effective, member_extra_directories(config, effective, protection))) return 'room';
-  return project_access === 'write' ? 'sandbox' : 'any';
+  return project_access === 'write' && !service_commands ? 'sandbox' : 'any';
 }
 
 /** Project only the fields a room host needs for choosing a member. */
@@ -821,7 +822,7 @@ export function free_task_files(config, member, execution, binding, { session = 
   steward_continuation = false, roster_runtime = null, host_rule_text, editable_text, retained_prompt_hash, model_observation, recent = '', room_changes = '', previous_access = '' } = {}) {
   if (config.steward || config.steward_private || config.moss_window) member = { ...member, role: 'member' };
   const service_room = config.service_room === true;
-  if (service_room || execution.restricted_origin) protection = 'conservative';
+  if (execution.restricted_origin) protection = 'conservative';
   const id = `free-${execution.id}`;
   const draft_directory = member_drafts(config, member.name);
   const scratch_directory = join(draft_directory, '.scratch', String(execution.id));
@@ -833,7 +834,7 @@ export function free_task_files(config, member, execution, binding, { session = 
   // While an external user is in a conservative room the run goes into the protected level, without rewriting the setting.
   const effective = effective_profile(config.participants[member.name], member.name, workflow);
   // A service room's own folder starts empty, so its members may write there; nothing else is in reach (B2 §0.5).
-  const profile = service_room ? { ...effective, cwd: config.cwd, project_access: 'write' }
+  const profile = service_room ? { ...effective, cwd: config.cwd, project_access: 'write', service_room: true }
     : execution.restricted_group_report ? { ...effective, cwd: scratch_directory, project_access: 'read' }
     : protected_profile(config.moss_window ? group_task_profile(config, execution, effective) : effective, protection);
   const moss_source_window = room?.project_access === 'write' ? room.source_window_id : '';
@@ -1194,7 +1195,8 @@ export function expert_prompt_delivery(prompt, profile, adapter, binding, inbox,
 
 /** Scope file arguments when a member cannot run arbitrary commands. */
 function file_scope(config, profile, { member_directory, draft_directory, knowledge_directory, extra_directories, access_path, readonly_knowledge, workflow_directory = '', image_artifacts = false }) {
-  if (!['read', 'write'].includes(profile.project_access) || (!config.moss_window && runs_commands(profile, extra_directories))) return {};
+  if (!['read', 'write'].includes(profile.project_access)
+      || (!config.service_room && !config.moss_window && runs_commands(profile, extra_directories))) return {};
   const directory = profile.cwd || config.cwd || '';
   const global_skills = join(homedir(), '.agents', 'skills');
   const bundled_skills = join(config.project, BUNDLED_SKILLS_DIR);
@@ -1688,7 +1690,7 @@ export class FreeRoomRunner {
     // A site from before external users answers this route with something that is no State (as a 404 would say).
     const state = guest_state_of(result);
     return this.config.service_room === true || state?.service_room === true
-      ? { phase: 'none', ...state, service_room: true, restricted: true, no_web: true } : state;
+      ? { phase: 'none', ...state, service_room: true, restricted: true, no_web: false } : state;
   }
   async sync_member_capabilities(inbox, room = this.room) {
     for (const member of inbox.members) {
@@ -2338,14 +2340,14 @@ export class FreeRoomRunner {
     // Read at every delivery, retry and resume: the room's protection now, not when the request was made.
     const latest_guest = await wait('guest_state', () => this.read_guest_state());
     const service_room = latest_guest?.service_room === true;
-    const guest_level = service_room ? 'conservative' : guest_protection(latest_guest);
+    const guest_level = service_room ? '' : guest_protection(latest_guest);
     if (execution.restricted_origin) {
       const read = managed_read_support(adapter);
       if (!read.supported) return this.fail(member.name, execution.id,
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
-    // A private link's order room: software that can turn web access off runs without it.
-    const no_web = service_room || latest_guest?.no_web === true;
+    // Only legacy private-link order rooms turn off web access.
+    const no_web = latest_guest?.no_web === true;
     const protection = execution.restricted_origin ? 'conservative' : guest_level;
     const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level, latest_guest);
     if (paused) {

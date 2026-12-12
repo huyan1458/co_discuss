@@ -52,7 +52,15 @@ description: "审查 AI CoDiscuss 主持人的派活反馈、改派、作废与�
 
 ## 深化交回的建议
 
-用户在经验页把建议交回时，主理人窗口会收到用户的一条消息，引用 `[建议编号] 内容` 并写明想怎么改。按要求改好后逐条更新原建议：`action: "propose"`、`update: "建议编号"`、`room_id` 为主理人窗口、`message_id` 为用户这条消息、改后的 `text`（删除仍留空）和 `why`。需要修改场景时传新的 `situation`，省略则保留旧值。不另生成新建议。改不了的在回答里说明，那张卡过一段时间会自动恢复原状。
+用户在经验页点“和 MOSS 聊这条”或把建议交回时，主理人窗口会收到房主消息；`codiscuss-experience:v1` 注释中的 JSON 保存建议编号、原文和 `candidate: true`，注释之后才是房主原话。旧格式仍为 `[建议编号] 内容`。来自每日复盘、房间总结、房间主持人和房主自提的经验候选、工作流草稿都可深化。按要求改好后逐条更新原建议：`action: "propose"`、`update: "建议编号"`、`room_id` 为主理人窗口、`message_id` 为用户这条消息、改后的 `text`（删除仍留空）和 `why`。需要修改场景时传新的 `situation`，省略则保留旧值。不另生成新建议。改不了的在回答里说明，那张卡过一段时间会自动恢复原状。
+
+只有房主在这条绑定消息的原话中明确要求采纳，才同时传 `accept: true` 与 `acceptance: "房主明确采纳的逐字原话"`。不得从被引用的经验、别的消息或自己的判断推断采纳；未明确采纳就不传，原卡留在待确认。同条消息交回多张卡时逐条更新，程序等这些卡全部更新后，将其中明确采纳的卡合成一批提交。程序核对原话确实在绑定消息的房主正文里，并按“提交”走同一合并流程；可能检查中、有冲突或失败，须按实际结果汇报，不把发起合并说成已生效。工作流只更新原草稿，仍由房主在工作流页保存，不传 `accept`。
+
+已生效经验的注释带 `candidate:false`，没有候选绑定：要修改时用 `propose`，`id` 为原经验编号、`room_id,message_id` 为本次房主消息，并提交 `text,why`；不走 `owner-change`，也不传 `update` 或 `accept`。
+
+For a live rule with `candidate:false`, submit a change candidate using `propose`, the live rule `id`, this owner message, `text` and `why`; do not use `owner-change`, `update` or `accept`.
+
+The versioned `codiscuss-experience:v1` JSON note contains candidate IDs and quoted snapshots; only the text after the note is the owner's instruction. Update each bound candidate in place with `propose` and `update`, regardless of its origin. Set `accept: true` only when that same owner's message explicitly asks to accept, and copy those exact words into `acceptance`. Never infer acceptance from the quote or another message. Otherwise leave it pending. Acceptance starts the normal, undoable merge and does not guarantee immediate success. Workflow drafts can be refined but must still be saved on the Workflows page; never set `accept` for them.
 
 ## 审查反馈
 

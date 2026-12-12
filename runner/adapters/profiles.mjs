@@ -89,6 +89,7 @@ export function host_model_rules(model_identity, role, overrides) {
  *   screenshot pasted into the software does; measured on Claude Code 2.1.325 and Codex CLI 0.163, 2026-11-14;
  *   `'configured'` for a model API, whose model may or may not read images: tried with them until its provider refuses, see `takes_images`); `access_env` (its process takes the credential file by environment); `enforces_read_only`
  *   (its sandbox enforces a read-only project); `confines_reads` (the read tier confines local reads to the allowed directories);
+ *   `write_confines_reads` (the writable service run also confines reads through its shell and other tools);
  *   `windows_sandbox_separate_user` (Windows sandbox commands cannot access the logged-in user's DPAPI secrets).
  *   `ripgrep` (bundles rg on Windows); `file_tools` (works on
  *   the project only through the runner's file tools, running no commands); `limits_directories` (a directory it may
@@ -236,7 +237,7 @@ export const ADAPTER_PROFILES = {
     windows_command: 'codiscuss',
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
-      limits_directories: true, confines_reads: true, system_prompt: 'session', local_skills: true, service_room: true,
+      limits_directories: true, confines_reads: true, write_confines_reads: false, system_prompt: 'session', local_skills: true, service_room: true,
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
       schedule_reports: 'window' },
     // The card shows only Claude's text between tool calls, not its thinking; without this rule it wrote one line per
@@ -479,7 +480,7 @@ export function lockdown_support(id, config = {}) {
 /** What an adapter can do; an unknown adapter can do nothing. */
 export function adapter_capabilities(id) {
   const profile = ADAPTER_PROFILES[id];
-  const group_defaults = { confines_reads: false };
+  const group_defaults = { confines_reads: false, write_confines_reads: false };
   const defaults = { ...group_defaults, local_skills: false, service_room: false };
   if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
   const capabilities = { ...defaults, ...profile.capabilities };

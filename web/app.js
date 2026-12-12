@@ -4407,54 +4407,63 @@ function room_with_intervention(room, { type, id, reason }) {
   const notes = room.intervention_notes;
   return { ...room, intervention_notes: { ...notes, [type]: { ...notes?.[type], [id]: reason } } };
 }
-/** Open MOSS's window with a rule quoted in the composer; the owner adds a line and sends it. Nothing is sent by itself. */
-async function chat_with_moss(text, raw = false) {
+/** Open MOSS with an experience note above the owner's draft; no message is sent on click. */
+async function chat_with_moss(item, raw = false) {
   await open_steward();
   if (!state.room || state.room.system_kind !== "steward") return;
-  // raw: the caller wrote the whole message (a merge conflict to talk through); else it quotes one rule.
-  const quoted = raw ? String(text || "") : t("关于这条经验：{text}", { text: String(text || "").replace(/\n+/g, " ") });
-  const current = element("message-input").value.trim();
-  fill_composer(current ? `${current}\n\n${quoted}\n` : `${quoted}\n`, state.attachment_drafts, state.reply_to ? { id: state.reply_to, label: element("reply-label").textContent } : null);
+  if (raw) {
+    const current = element("message-input").value.trim();
+    fill_composer(current ? `${current}\n\n${item}` : item, state.attachment_drafts, null);
+  } else {
+    pending_refine = { room_id: state.room.id, items: [{ id: item.id, text: item.text, candidate: false }], ids: [] };
+    publish_view();
+  }
   element("message-input").focus();
 }
 
-// Suggestions quoted into MOSS's composer: they turn 深化中 only once the owner sends that message, not on the click.
+// A note binds candidates only after the owner sends it; navigating away keeps it for this MOSS window.
 let pending_refine = null;
-/** Send daily-review suggestions back to MOSS: its window opens with them quoted; the owner adds how to change them and sends. */
+/** Attach candidates to the MOSS composer without mixing their snapshots into the owner's words. */
 async function refine_with_moss(items) {
   await open_steward();
   if (!state.room || state.room.system_kind !== "steward") return;
-  pending_refine = { room_id: state.room.id, ids: items.map(item => item.id) };
-  const quoted = items.map(item => t("> [{id}] {text}", { id: item.id, text: String(item.text || "").replace(/\n/g, " ") })).join("\n");
-  const request = t("请继续深化这几条经验建议，改完更新原来的建议：\n{items}\n\n我的想法：", { items: quoted });
-  // A draft the owner already had stays; the request goes below it.
-  const current = element("message-input").value.trim();
-  fill_composer(current ? `${current}\n\n${request}` : request, state.attachment_drafts, state.reply_to ? { id: state.reply_to, label: element("reply-label").textContent } : null);
+  pending_refine = { room_id: state.room.id, ids: items.map(item => item.id),
+    items: items.map(item => ({ id: item.id, text: item.remove ? item.before || item.previous || item.text : item.text, candidate: true })) };
+  publish_view();
   element("message-input").focus();
 }
 
-/** The suggestions a message being sent quotes from a pending send-back to MOSS. */
-function refine_targets(room_id, text) {
-  if (!pending_refine || pending_refine.room_id !== room_id) return [];
-  return pending_refine.ids.filter(id => text.includes(id));
+/** Remove one composer note, including its candidate binding, or clear all notes after sending. */
+function cancel_experience_reference(id) {
+  if (!pending_refine) return;
+  if (id) {
+    pending_refine.items = pending_refine.items.filter(item => item.id !== id);
+    pending_refine.ids = pending_refine.ids.filter(value => value !== id);
+  }
+  if (!id || !pending_refine.items.length) pending_refine = null;
+  publish_view();
 }
 
-/**
- * Send a send-back to MOSS through this computer in one step: it posts the message and marks the quoted suggestions
- * against it. A failure puts the text back in the composer to send again with the same submission.
- */
+/** The candidate ids attached to this room's composer, independent of the owner's wording. */
+function refine_targets(room_id) {
+  return pending_refine?.room_id === room_id ? pending_refine.ids : [];
+}
+
+/** Post and bind together; ambiguous retries reuse the first submission and keep the owner's draft recoverable. */
 async function send_refinement(payload, ids) {
-  const room_id = state.room.id;
-  // The same text sent again after a failure keeps its first submission, so a message that did arrive is not posted twice.
-  if (pending_refine.text !== payload.text) Object.assign(pending_refine, { text: payload.text, submission_id: payload.submission_id });
+  const room_id = state.room.id, reference = pending_refine;
+  if (reference.text !== payload.text) Object.assign(reference, { text: payload.text, submission_id: payload.submission_id });
   element("message-input").value = "";
+  cancel_experience_reference();
   cancel_reply();
   try {
-    await manage_experience({ action: "refine_send", ids, text: payload.text, submission_id: pending_refine.submission_id });
-    pending_refine = null;
+    await manage_experience({ action: "refine_send", ids, text: payload.text, submission_id: reference.submission_id });
     if (state.room?.id === room_id) await refresh_room({ quiet_history: true }).catch(() => {});
   } catch (error) {
-    if (state.room?.id === room_id && !element("message-input").value.trim()) fill_composer(payload.text, [], null);
+    if (state.room?.id === room_id && !element("message-input").value.trim() && !pending_refine) {
+      pending_refine = reference;
+      fill_composer(payload.text, [], null);
+    }
     notify("error", error.message);
   }
 }
@@ -4848,6 +4857,11 @@ function question_answer_preview(room_id, id, operation, body) {
 
 /** Put text, files and the reply (`{ id, label }` or null) in the composer as they are given. */
 function fill_composer(text, drafts, reply) {
+  const reference = state.room?.system_kind === "steward" && globalThis.window?.codiscuss_read_experience_reference?.(text);
+  if (reference) {
+    pending_refine = { room_id: state.room.id, items: reference.items, ids: reference.items.filter(item => item.candidate).map(item => item.id) };
+    text = reference.text;
+  }
   cancel_reply();
   if (reply) {
     state.reply_to = reply.id;
@@ -5158,6 +5172,10 @@ async function send_message(event, recipient) {
   // A send-back carries only text; with files it would go as an ordinary message and MOSS could not update the cards.
   if (refine_ids.length && drafts.length) { notify("warning", t("交回 MOSS 深化的消息不能带附件，请先移除附件再发送。")); return; }
   if (refine_ids.length) return send_refinement(payload, refine_ids);
+  if (pending_refine?.room_id === state.room.id) {
+    payload.text = window.codiscuss_quote_experiences(pending_refine.items, payload.text);
+    cancel_experience_reference();
+  }
   const preview = { id, author: payload.author, text: payload.text, created_at: new Date().toISOString(), attachment_start,
     files: drafts.map(file => ({ id: file.id, name: file.file.name, preview_url: file.preview_url, uploaded: Boolean(file.uploaded),
       content_type: file.file.type, size: file.file.size, width: file.width, height: file.height })) };
@@ -13414,7 +13432,7 @@ function view_snapshot() {
     upload_status: state.upload_status, sending_message: send_queue.some(job => job.room_id === state.room?.id), sending_previews, sending_preview: sending_previews[0] || null, queueing_previews: room_queueing_previews(), queue_reading: state.queue_reading, queue_taking: [...state.queue_taking],
     failed_sends: state.failed_sends.filter(job => job.room_id === state.room?.id).map((failed) => ({ id: failed.id, ...failed.preview })),
     mention_only: state.mention_only, host_only: state.host_only, authors: state.authors, card_kinds: state.card_kinds, query_options: state.query_options,
-    source_filter: state.mention_only || state.host_only || state.authors.length > 0 || state.card_kinds.length > 0, messages_loading: Boolean(state.messages_loading), opening: Boolean(state.opening), messages_failure: state.messages_failure || "", reply_to: state.reply_to, queued_taken: state.queued_taken, composer_restored: state.composer_restored,
+    source_filter: state.mention_only || state.host_only || state.authors.length > 0 || state.card_kinds.length > 0, messages_loading: Boolean(state.messages_loading), opening: Boolean(state.opening), messages_failure: state.messages_failure || "", reply_to: state.reply_to, experience_reference: pending_refine && pending_refine.room_id === state.room?.id ? pending_refine.items : [], queued_taken: state.queued_taken, composer_restored: state.composer_restored,
     has_earlier: Boolean(transcript?.has_earlier), loading_earlier: Boolean(transcript && earlier_read?.key === transcript.key),
     access: access_snapshot(), admin: admin_snapshot(), entry_account: state.entry_account || "",
     file_cache_scope: file_cache_scope(),
@@ -14631,7 +14649,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
-  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
+  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,
   rooms_read_seq: () => state.rooms_read_seq || 0 };

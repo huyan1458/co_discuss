@@ -215,11 +215,11 @@ export function guest_error(error) {
 }
 
 /**
- * Whether a member is held back while the conservative mode holds, and why (API.md §2, PLAN §三). An order room
- * (`restricted`) holds it for the room's whole life, with no external user present; `order` says which case it is.
+ * Whether a member is held back while the conservative mode holds. A legacy order room is conservative for its whole
+ * life. A writable service room still has restricted guest access but does not pause members based on read-only support.
  */
 export function member_protection(state, member, saved) {
-  if (member?.access !== "runner") return null;
+  if (member?.access !== "runner" || state?.service_room === true) return null;
   const order = state?.restricted === true;
   if (!order && (state?.phase !== "active" || state.mode !== "conservative")) return null;
   const profile = saved?.participants?.[member.name] || {};

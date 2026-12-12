@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.58 (2026-12-12 09:26)
+
+- Changed: after you choose “Discuss this with MOSS”, the quoted experience shows above the composer and can be removed; once sent, it sits folded above the message, and clicking it opens the experience page.
+
 ## 0.6.53 (2026-12-12 01:07)
 
 - Changed: Word, Excel and PowerPoint previews now have fit width, fit page and zoom, and pinch to zoom on a phone.

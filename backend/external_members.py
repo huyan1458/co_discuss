@@ -1284,7 +1284,7 @@ def restriction_view(connection, room_id, view):
     runs go without web tools (a link's order)."""
     row = connection.execute("SELECT kind FROM room_restrictions WHERE room_id=?", (room_id,)).fetchone()
     kind = row["kind"] if row else ""
-    return {**view, "restricted": row is not None, **({"no_web": True} if kind in ("order_link", "service_room") else {}),
+    return {**view, "restricted": row is not None, **({"no_web": True} if kind == "order_link" else {}),
             **({"service_room": True} if kind == "service_room" else {})}
 
 

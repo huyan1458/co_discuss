@@ -2566,3 +2566,8 @@ ol[data-slot="viewport"] { z-index: 2050; }
 .channel-split-drop { position: fixed; z-index: 40; pointer-events: none; display: grid; place-items: center; border: 2px dashed var(--ui-primary); border-radius: 8px; background: color-mix(in srgb, var(--ui-primary) 8%, transparent); }
 .channel-split-drop.is-over { border-style: solid; background: color-mix(in srgb, var(--ui-primary) 20%, transparent); }
 .channel-split-drop span { padding: 8px 14px; color: var(--ui-text); background: var(--ui-bg); border-radius: 6px; }
+
+.channel-experience-reference { color: var(--ui-text-muted); font-size: 13px; margin: 4px 0; }
+.channel-experience-reference > summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-experience-reference > button { display: block; color: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 0; cursor: pointer; }
+.channel-experience-draft > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

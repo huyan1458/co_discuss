@@ -1,7 +1,7 @@
 <script setup>
 /**
  * "已上架": one place to manage every service (B2 §0 "统一管理", "命名", "上架流程与交付方式"). Three tabs share one
- * service filter, always at the right of the tab row (on a phone, on its own row below the tabs): services (list a new one in steps 0–5, copy, pause, unlist), access codes (hand out by the
+ * service filter, always at the right of the tab row (on a phone shrunk to its icon, lit while a service is chosen): services (list a new one in steps 0–5, copy, pause, unlist), access codes (hand out by the
  * service's billing, filter by state, copy the whole code or the link with the code) and rooms (the rooms each code
  * opened, newest activity first; one opens the room to watch it, B2 §0.4). The dialog keeps one height so the tabs never move; whatever was read
  * before is shown at once and refreshed quietly.
@@ -61,9 +61,6 @@ const PROBLEMS = {
   project_preset: (item) => t("「{member}」用的是项目预设，服务房间在空目录里跑，用不了", item),
   project_files: (item) => t("「{member}」的软件不能在服务房间的空目录里工作", item),
   subscription_cli: (item) => t("「{member}」的接入方式不能进服务房间", item),
-  // The adapter does not declare `service_room` (B2 §0.5): it cannot shut out this computer's global instructions,
-  // memory, skills or MCP, so a visitor could read them.
-  service_room: (item) => t("「{member}」用的软件还不能进服务房间：关不掉本机的全局指令、记忆、技能或 MCP", item),
   unavailable: (item) => t("「{member}」现在用不了：{message}", { member: item.member, message: item.message || "" }),
   site_unbound: () => t("这台电脑还没有接入线上站点，对方打不开链接"),
 };
@@ -177,6 +174,15 @@ const check = ref(null);
 const checking = ref(false);
 const checks = computed(() => Object.keys(CHECKS).map((id) => ({ id, ...CHECKS[id], ...(check.value?.checks || []).find((item) => item.item === id) })));
 const ready = computed(() => Boolean(check.value?.ready));
+function isolation_hints(id) {
+  const members = check.value?.checks?.find(item => item.item === id)?.unisolated || [];
+  const global_context = members.flatMap(item => typeof item === "string" ? [item] : item.warnings.includes("global_context") ? [item.member] : []);
+  const outside_reads = members.filter(item => item.warnings?.includes("outside_reads")).map(item => item.member);
+  return [
+    global_context.length && t("无法屏蔽本机全局指令、记忆或技能的成员：{members}", { members: global_context.join(", ") }),
+    outside_reads.length && t("无法限制读取房间目录外文件的成员：{members}", { members: outside_reads.join(", ") }),
+  ].filter(Boolean);
+}
 // The computer refuses a time of use under a minute; such a form is not checked until it is fixed.
 // The workflow is optional (§0.2): without one the room is a general one, and the name cannot come from it.
 const create_reason = computed(() => !form.value.workflow && !form.value.title.trim() ? t("没选工作流时要填名称") : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
@@ -344,7 +350,8 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
             <!-- Same trigger and menu as the room template picker (RoomTemplateBar): as wide as its text, a floating menu, a check
                  before the chosen one. -->
             <USelect v-model="filter" :items="filter_items" icon="i-lucide-list-filter" size="sm" :content="{ align: 'end', sideOffset: 6 }"
-              :aria-label="t('按服务筛选')" :ui="{ base: 'order-filter-trigger', content: 'channel-select-menu order-filter-menu', itemTrailingIcon: 'hidden' }">
+              :aria-label="t('按服务筛选')" :title="filter === ALL ? t('按服务筛选') : link_of(filter)?.title"
+              :ui="{ base: ['order-filter-trigger', filter !== ALL && 'is-filtered'], value: 'order-filter-value', trailingIcon: 'order-filter-chevron', content: 'channel-select-menu order-filter-menu', itemTrailingIcon: 'hidden' }">
               <template #item-leading="{ item }"><span class="order-filter-check"><UIcon v-if="item.value === filter" name="i-lucide-check" /></span></template>
             </USelect>
             <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="loading" :aria-label="t('刷新')" :title="t('刷新')" @click="refresh" />
@@ -355,7 +362,7 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
           <div class="order-manage-actions">
             <UButton size="sm" color="primary" variant="soft" icon="i-lucide-plus" :label="t('上架服务')" @click="start_creating" />
           </div>
-          <p v-if="!shown_links.length" class="order-link-empty">{{ order_links_state.links ? t("还没有上架的服务。点“上架服务”，按 0–5 步填好就能上架。") : t("正在读取…") }}</p>
+          <p v-if="!shown_links.length" class="order-link-empty">{{ order_links_state.links ? t("暂无已上架的服务。") : t("正在读取…") }}</p>
           <article v-for="link in shown_links" :key="link.link_id" class="order-manage-card">
             <div class="order-manage-card-head">
               <strong>{{ link.title }}</strong>
@@ -470,7 +477,7 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
     </template>
   </UModal>
   <!-- Listing a service opens its own dialog, so the list behind keeps its size and place. -->
-  <UModal v-model:open="creating" :title="t('上架服务')" :description="t('按 0–5 步填好，检查都通过后上架。')"
+  <UModal v-model:open="creating" :title="t('上架服务')"
     :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal order-new-dialog', body: 'dialog-body order-new-body' }">
     <template #body>
       <section class="order-manage-new">
@@ -478,13 +485,14 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
           <legend><span class="order-new-num">0</span>{{ t("名称与描述") }}</legend>
           <div class="order-link-form">
             <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="form.workflow ? t('默认用工作流名称') : t('必填')" /></label>
-            <label class="order-link-field is-wide">{{ t("描述（对方会看到）") }}<UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="form.workflow ? t('默认用工作流说明') : t('可不填')" /></label>
+            <label class="order-link-field is-wide">{{ t("对外简介") }}<UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="form.workflow ? t('默认用工作流说明') : t('可不填')" /></label>
           </div>
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">1</span>{{ t("房间模板") }}</legend>
           <RoomTemplateBar v-model="form.template_id" />
-          <small class="order-new-hint">{{ t("对方每开一间房，成员和主持人都按这个模板来。") }}</small>
+          <small class="order-new-hint">{{ t("访客新建的房间按此模板配置成员与主持人。") }}</small>
+          <small v-for="hint in isolation_hints('template')" :key="hint" class="order-new-hint">{{ hint }}</small>
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">2</span>{{ t("工作流") }}</legend>
@@ -494,13 +502,14 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
               <button type="button" class="order-new-workflow-clear" @click="form.workflow = null; workflow_open = false"><UIcon name="i-lucide-x" />{{ t("不用工作流") }}</button>
             </template>
           </WorkflowSelect>
-          <small class="order-new-hint">{{ t("可选。选了，主持人按它引导房间；不选就是通用房间。") }}</small>
-          <small class="order-new-hint">{{ t("工作流内容成员可见，可能被访客问出") }}</small>
+          <small class="order-new-hint">{{ t("选填。主持人按所选工作流推进房间；未选择时为通用房间。") }}</small>
+          <small class="order-new-hint">{{ t("工作流内容对成员可见，存在被访客获取的风险。") }}</small>
+          <small v-for="hint in isolation_hints('workflow')" :key="hint" class="order-new-hint">{{ hint }}</small>
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">3</span>{{ t("给主持人的服务说明") }}</legend>
-          <UTextarea v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例如：只接室内效果图；预算不明的先问清；交付前自查一遍尺寸')" />
-          <small class="order-new-hint">{{ t("只放进这项服务的房间，不显示给对方。") }}</small>
+          <UTextarea v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例：仅承接室内效果图；预算未明确时先行确认；交付前核对尺寸')" />
+          <small class="order-new-hint">{{ t("仅用于本服务的房间，不对访客显示。") }}</small>
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">4</span>{{ t("上架方式") }}</legend>
@@ -527,7 +536,7 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
                 <LimitPicker :ref="(picker) => { span_pickers.limit = picker; }" inline :duration="form.timeout_minutes" :duration-label="t('单任务最长')" @update:duration="form.timeout_minutes = $event" />
               </div>
             </div>
-            <small class="order-new-hint">{{ form.mode === "time" ? t("可用时长在发使用码时定，从对方第一条消息起算，期间不限条数。") : t("条数在发使用码时定；对方每发一条消息扣一条，打招呼也算。") }}</small>
+            <small class="order-new-hint">{{ form.mode === "time" ? t("时长在发放使用码时设定，自访客首条消息起计，期间不限条数。") : t("条数在发放使用码时设定，访客每发送一条消息计一条（含问候）。") }}</small>
           </div>
         </fieldset>
         <ul class="order-link-checks">
@@ -537,7 +546,7 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
             <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="open_settings(item.target)" />
           </li>
         </ul>
-        <p class="order-link-note">{{ t("对方和房间之间的消息会经过 Cloudflare 中转，和远程访问一样。") }}</p>
+        <p class="order-link-note">{{ t("访客与房间之间的消息经 Cloudflare 中转，与远程访问相同。") }}</p>
         <div class="order-manage-actions">
           <UButton color="primary" size="sm" icon="i-lucide-link" :label="t('上架')" :loading="busy === 'create' || checking" :disabled="Boolean(create_reason)" :title="create_reason" @click="create_link" />
           <small v-if="create_reason" class="order-link-reason">{{ create_reason }}</small>
@@ -553,12 +562,17 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
 
 <style scoped>
 .order-manage { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; height: 100%; min-height: 0; }
-/* Tabs on the left, the filter and refresh on the right; on a phone the filter and refresh always take a row of their own
-   below the tabs, whatever the number of services. */
+/* Tabs on the left, the filter and refresh on the right, on one row at every width: on a phone the filter shrinks to its
+   icon and the tabs drop theirs, so no row is spent on a filter that is mostly "all services". */
 .order-manage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .order-manage-tabs { flex: 1 1 260px; min-width: 0; min-height: 40px; }
 .order-manage-tools { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; margin-inline-start: auto; }
-@media (max-width: 480px) { .order-manage-tools { flex-basis: 100%; } }
+@media (max-width: 480px) {
+  .order-manage-bar { flex-wrap: nowrap; gap: 4px; }
+  .order-manage-tabs { flex-basis: 0; }
+  .order-manage-tabs :deep([data-slot="leadingIcon"]) { display: none; }
+  .order-manage-tools { gap: 2px; }
+}
 /* Rows keep their full height when the panel overflows; a squeezed row let the wrapped status chips stick out above it. */
 .order-manage-panel { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
 .order-manage-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -635,7 +649,15 @@ html[data-theme^="channel"] .channel-folder-modal.order-new-dialog { max-width: 
 html[data-theme^="channel"] .order-new-dialog .order-new-body { flex: 1; min-height: 0; overflow: auto; }
 html[data-theme^="channel"] .order-filter-trigger { width: auto; max-width: 220px; height: 32px; border: 1px solid var(--ui-border); border-radius: 7px; background: transparent; box-shadow: none; color: var(--ui-text-toned); font-size: 12px; font-weight: 400; }
 html[data-theme^="channel"] .order-filter-trigger:hover, html[data-theme^="channel"] .order-filter-trigger[data-state="open"] { border-color: var(--ui-border-accented); background: var(--ui-bg-elevated); }
-html[data-theme^="channel"] .order-filter-menu { width: min(280px, calc(100vw - 16px)); min-width: 0; }
+html[data-theme^="channel"] .order-filter-trigger.is-filtered { border-color: color-mix(in srgb, var(--channel-accent) 60%, transparent); color: var(--channel-accent); }
+html[data-theme^="channel"] .order-filter-trigger.is-filtered [data-slot="leadingIcon"] { color: inherit; }
+/* As wide as the longest service name, not a fixed 280px panel around one short row. */
+html[data-theme^="channel"] .order-filter-menu { width: max-content; min-width: 140px; max-width: min(280px, calc(100vw - 16px)); }
+@media (max-width: 480px) {
+  html[data-theme^="channel"] .order-filter-trigger { justify-content: center; width: 32px; padding: 0; }
+  html[data-theme^="channel"] .order-filter-trigger [data-slot="leading"] { position: static; padding: 0; }
+  html[data-theme^="channel"] .order-filter-trigger .order-filter-value, html[data-theme^="channel"] .order-filter-trigger .order-filter-chevron { display: none; }
+}
 /* Rows as in the room template menu (RoomTemplateBar): 34px, check first, 7px in and between. */
 html[data-theme^="channel"] .order-filter-menu [data-slot="item"] { min-height: 34px; margin: 0; padding: 0 7px; gap: 7px; }
 html[data-theme^="channel"] .order-filter-menu [data-state="checked"] { color: var(--ui-text-highlighted); font-weight: 600; }

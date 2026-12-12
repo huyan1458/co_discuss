@@ -268,14 +268,13 @@ const COMMAND_HOOK_SETTINGS = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 
   command: `"${process.execPath.replaceAll('\\', '/')}" "${fileURLToPath(new URL('./claude_lockdown_hook.mjs', import.meta.url)).replaceAll('\\', '/')}"` }] }] } });
 
 const SERVICE_ROOM_SETTINGS = JSON.stringify({
-  ...JSON.parse(COMMAND_HOOK_SETTINGS),
   disableClaudeAiConnectors: true,
-  permissions: { blockReadsOutsideWorkingDirectories: true },
+  permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true },
 });
 
 /**
- * A service turn admits the room and its explicitly granted read-only files, without discovering owner settings. The
- * room's own folder is writable with Claude's edit tools; writes anywhere else stay refused (no allow rule, no prompt).
+ * A writable service turn keeps the owner's startup customizations off and scopes Claude's native file tools.
+ * Shell commands and web tools are available. The file-tool rules do not sandbox programs launched in the shell.
  */
 function claude_service_permissions(config, task) {
   const skills = task.skill_directories || [];
@@ -283,13 +282,10 @@ function claude_service_permissions(config, task) {
   const scope = { ...task, extra_directories: [], knowledge_directory: '' };
   const [, ...deny_edits] = edit_denial(scope, skills, '');
   const room = claude_rule_path(project_directory(config));
-  const commands = TASK_SUBCOMMANDS.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
-    [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
-  // Safe mode also disables the explicit command hook. Restricted mode keeps it active.
-  return ['--restricted', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
+  return ['--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
     '--settings', SERVICE_ROOM_SETTINGS, '--permission-mode', 'default', '--permission-prompts', 'none',
-    '--tools', 'Read,Glob,Grep,Write,Edit,Bash,PowerShell', '--add-dir', ...granted,
-    '--allowedTools', ...commands, `Edit(${claude_rule_path(task.draft_directory)}/**)`, `Edit(${room}/**)`, `Write(${room}/**)`,
+    '--add-dir', ...granted,
+    '--allowedTools', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch', `Edit(${claude_rule_path(task.draft_directory)}/**)`, `Edit(${room}/**)`, `Write(${room}/**)`,
     '--disallowedTools', 'mcp__*', `Read(${claude_rule_path(task.access_path)})`, ...deny_edits];
 }
 

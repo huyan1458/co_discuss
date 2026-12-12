@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import { account_projects, account_space, create_or_restore_account_project, draft_folder, hide_account_projects, listed_account_projects } from './account_space.mjs';
 import { request_share_job, sharing_available } from './share_service.mjs';
 import { atomic_json } from './files.mjs';
+import { quote_experiences, read_experience_reference } from './experience_reference.mjs';
 import { read_wakeup_text } from './wakeup_text.mjs';
 import { MODEL_CACHE_MS, model_catalog_key, model_catalog_reader, unknown_model } from './model_catalog.mjs';
 export { unknown_model } from './model_catalog.mjs';
@@ -1845,11 +1846,23 @@ export async function refine_send(home, input) {
   const current = await registered_steward(home, launch_settings(home).steward?.room_id);
   if (!current) throw new Error(t('请先配置 MOSS。'));
   const text = String(input.text || '').trim(), submission = String(input.submission_id || '');
-  const ids = Array.isArray(input.ids) ? input.ids.filter(id => text.includes(id)) : [];
-  if (!ids.length || !/^[\w-]{8,80}$/.test(submission)) throw new Error(t('深化须引用你在主理人窗口交回建议的那条消息。'));
+  const ids = Array.isArray(input.ids) ? [...new Set(input.ids)] : [];
+  if (!text || !ids.length || !/^[\w-]{8,80}$/.test(submission)) throw new Error(t('深化须引用你在主理人窗口交回建议的那条消息。'));
+  const previous = (await api(current.config, '/messages?submission_id=' + encodeURIComponent(submission))).messages?.[0];
+  if (previous) {
+    const reference = read_experience_reference(previous.text);
+    if (previous.withdrawn || (reference ? reference.text !== text ||
+        reference.items.length !== ids.length || !reference.items.every(item => item.candidate && ids.includes(item.id)) : previous.text !== text))
+      throw new Error(t('深化须引用你在主理人窗口交回建议的那条消息。'));
+    return { ...account_experiences(home, { action: 'list' }), message_id: previous.id, room_id: current.config.room };
+  }
+  const suggestions = account_experiences(home, { action: 'list' }).suggestions;
+  const items = ids.map(id => suggestions.find(item => item.id === id));
+  if (items.some(item => !item)) throw new Error(t('请选择有效的经验候选。'));
+  const quoted = quote_experiences(items.map(item => ({ id: item.id, text: item.remove ? item.before || item.previous || item.text : item.text, candidate: true })), text);
   account_experiences(home, { action: 'refine', ids, submission });
   try {
-    const result = await api(current.config, '/messages', { author: '用户', submitted_by: '用户', kind: 'chat', text, submission_id: submission });
+    const result = await api(current.config, '/messages', { author: '用户', submitted_by: '用户', kind: 'chat', text: quoted, submission_id: submission });
     return { ...account_experiences(home, { action: 'list' }), message_id: result.message?.id ?? result.message_id, room_id: current.config.room };
   } catch (error) {
     if (error.status) account_experiences(home, { action: 'unrefine', ids, submission });
@@ -1861,6 +1874,7 @@ const verified_source = Symbol();
 const internal_admission = Symbol();
 const review_policy = Symbol();
 const reviewed_pins = Symbol();
+const refinement_binding = Symbol();
 
 /** Read schedule state from the same duty list MOSS manages. */
 function experience_duty(settings) {
@@ -2021,7 +2035,10 @@ export async function moss_experience(home, access_file, input) {
     const { pin_tokens: _tokens, ...public_context } = context;
     return { ...data, ...records, review_context: public_context };
   }
-  if (input.action !== 'record') verify_review_suggestion(settings, input, snapshot);
+  if (input.accept && input.update == null) throw new Error(t('直接采纳须引用绑定的交回消息及房主采纳原话。'));
+  if (input.action === 'propose' && input.update == null && input.room_id === current.config.room)
+    return moss_quoted_rule(home, current, access, input);
+  if (input.action !== 'record' && input.update == null) verify_review_suggestion(settings, input, snapshot);
   const room_id = input.room_id, number = Number(input.message_id);
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(room_id || '') || !Number.isSafeInteger(number) || number < 1 ||
       Object.hasOwn(input, 'excerpt') || Object.hasOwn(input, 'source'))
@@ -2044,9 +2061,20 @@ export async function moss_experience(home, access_file, input) {
     const message = await api(current.config, '/messages/' + number, undefined, access.token);
     // The message must be the very one that sent this suggestion back this time (bound by its submission before posting).
     const waiting = account_experiences(home, { action: 'list' }).suggestions.find(item => item.id === input.update);
-    if (!String(message.text || '').includes(String(input.update)) || waiting?.status !== 'refining' || !waiting.refine_submission || waiting.refine_submission !== message.submission_id)
+    const reference = read_experience_reference(message.text);
+    const quoted = reference ? reference.items.some(item => item.candidate && item.id === input.update)
+      : String(message.text || '').includes(String(input.update));
+    if (!quoted || !verified_owner_message(message) || message.withdrawn || waiting?.status !== 'refining' ||
+        !waiting.refine_submission || waiting.refine_submission !== message.submission_id)
       throw new Error(t('深化须引用你在主理人窗口交回建议的那条消息。'));
-    return save_experience_review(home, current.config, message, number, input, 'moss', { extra, snapshot });
+    if (input.accept === true) {
+      const words = reference?.text ?? message.text;
+      if (waiting.kind === 'workflow' || typeof input.acceptance !== 'string' || !input.acceptance.trim() || !words.includes(input.acceptance))
+        throw new Error(t('直接采纳须引用绑定的交回消息及房主采纳原话。'));
+      await exclude_withdrawn(home, [input.update]);
+    }
+    return save_experience_review(home, current.config, message, number, input, 'moss', { extra, snapshot,
+      binding: { id: input.update, submission: message.submission_id, accept: input.accept === true } });
   }
   const read = tail => site_request(current.config.site, '/api/rooms/' + room_id + tail, access.token, undefined, opts);
   const room = await read('');
@@ -2080,6 +2108,17 @@ async function is_live_owner_request(current, access, requests, message_id) {
     !message.submission_id?.startsWith('experience-admission-') && !message.texts?.template?.startsWith('steward_');
 }
 
+/** A live-rule note asks MOSS for a change candidate; it never grants a direct ledger write. */
+async function moss_quoted_rule(home, current, access, input) {
+  const number = Number(input.message_id);
+  const message = await api(current.config, '/messages/' + number, undefined, access.token);
+  const reference = read_experience_reference(message.text);
+  if (!reference?.items.some(item => !item.candidate && item.id === input.id) || input.kind === 'workflow' ||
+      !await is_live_owner_request(current, access, live_moss_requests(current, access), number))
+    throw new Error(t('带经验注释的消息请用 propose 提交候选或 update 深化原卡。'));
+  return save_experience_review(home, current.config, message, number, input, 'moss', { owner_quote: true });
+}
+
 const MOSS_OWNER_OPERATIONS = ['add', 'edit', 'enable', 'disable', 'remove', 'expiry'];
 
 /**
@@ -2092,6 +2131,9 @@ async function moss_owner_change(home, current, access, input) {
     throw Object.assign(new Error(t('直接改经验须引用主理人主窗口本次收到的房主消息。')), {
       http_status: 403, code: 'owner_experience_message_required',
     });
+  const message = await api(current.config, '/messages/' + message_id, undefined, access.token);
+  if (read_experience_reference(message.text))
+    throw new Error(t('带经验注释的消息请用 propose 提交候选或 update 深化原卡。'));
   const { operation, id, text } = input;
   if (!MOSS_OWNER_OPERATIONS.includes(operation)) throw new Error(t('未知的经验操作。'));
   const has_expiry = Object.hasOwn(input, 'expires_at');
@@ -2283,10 +2325,10 @@ function verified_message_source(message, config, number, kind, input = {}) {
   const scheduled = kind === 'moss' && input.action === 'record' && message.texts?.template === 'steward_scheduled';
   if (message.withdrawn || !(owner || message.host_dispatch || scheduled))
     throw new Error(t('建议须引用本房间的用户消息或派活记录。'));
-  return { kind, room_id: config.room, message_id: number, cited: owner ? 'user' : scheduled ? 'scheduled' : 'dispatch', project: config.cwd || '', excerpt: [...String(message.text || '')].slice(0, 200).join('') };
+  return { kind, room_id: config.room, message_id: number, cited: owner ? 'user' : scheduled ? 'scheduled' : 'dispatch', project: config.cwd || '', excerpt: [...(read_experience_reference(message.text)?.text ?? String(message.text || ''))].slice(0, 200).join('') };
 }
 
-function save_experience_review(home, config, message, number, input, kind, { execution_id = null, extra = [], review_id = null, snapshot = null, usage = null } = {}) {
+function save_experience_review(home, config, message, number, input, kind, { execution_id = null, extra = [], review_id = null, snapshot = null, usage = null, binding = null, owner_quote = false } = {}) {
   const context = input.action === 'record' ? read_review_context(message) : null;
   const source = { ...verified_message_source(message, config, number, kind, input),
     ...(context ? { manual: context.manual, from: context.from, to: context.to, ...(context.samples ? { samples: context.samples } : {}),
@@ -2296,10 +2338,21 @@ function save_experience_review(home, config, message, number, input, kind, { ex
   const { extra_sources: _unchecked, ...fields } = input;
   const experience = { ...fields, action: input.action === 'record' ? 'record' : 'propose', ...(extra.length ? { extra_sources: extra } : {}) };
   save_launch_settings(home, { experience, [verified_source]: source,
-    ...(kind === 'moss' && input.action !== 'record' ? { [review_policy]: { input, snapshot, source, extra } } : {}), [reviewed_pins]: context?.pin_tokens });
+    ...(binding ? { [refinement_binding]: binding } : {}),
+    ...(kind === 'moss' && input.action !== 'record' && !binding && !owner_quote ? { [review_policy]: { input, snapshot, source, extra } } : {}), [reviewed_pins]: context?.pin_tokens });
   return { proposed: input.action !== 'record', recorded: input.action === 'record', url: config.site ? config.site + '/?page=experience' : undefined };
 }
 
+
+/** A multi-card owner message produces one merge after all its cards have been updated. */
+function merge_refined_candidates(settings, binding) {
+  const state = settings.host_experience;
+  if (binding.accept) state.suggestions.find(row => row.id === binding.id).refinement_accept = binding.submission;
+  if (state.suggestions.some(row => row.status === 'refining' && row.refine_submission === binding.submission)) return;
+  const ids = state.suggestions.filter(row => row.refinement_accept === binding.submission && !row.merge_id).map(row => row.id);
+  if (ids.length) change_managed_experience(state, { action: 'merge', ids, entries_revision: admission_view(state).entries_revision },
+    undefined, false, Boolean(settings.steward?.adapter));
+}
 
 export function save_launch_settings(home, input, steward_patch = null, update_strategies = null) {
   const patch = {};
@@ -2344,9 +2397,16 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
         verify_review_suggestion(previous, input[review_policy].input, input[review_policy].snapshot);
         verify_review_evidence(previous, input[review_policy]);
       }
+      const binding = input[refinement_binding];
+      if (binding) {
+        const row = active_suggestions(settings.host_experience).find(item => item.id === binding.id);
+        if (row?.status !== 'refining' || row.refine_submission !== binding.submission || row.merge_id || row.source_withdrawn)
+          throw new Error(t('深化须引用你在主理人窗口交回建议的那条消息。'));
+      }
       // Section headings of the organized rules follow the workspace language, not the runner's system locale.
       if (input.experience) with_channel_locale(home, () => change_managed_experience(settings.host_experience, input.experience, input[verified_source],
         input[internal_admission] === true, Boolean(settings.steward?.adapter)));
+      if (binding) merge_refined_candidates(settings, binding);
       if (input[reviewed_pins]) clear_reviewed_pins(settings, input[reviewed_pins]);
       if (expired || input.experience?.action !== 'list') settings.host_experience.revision = (settings.host_experience.revision || 0) + 1;
     }

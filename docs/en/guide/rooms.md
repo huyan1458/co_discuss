@@ -140,9 +140,9 @@ A message from another room goes to this room's current host: an idle host takes
 
 ### 7. List a service
 
-Open **Listed** in the sidebar and choose **List service**. Enter a name and description, choose a room template, and optionally choose a workflow and add instructions for the host. The available listing channel is the website. Choose a time or message allowance and list the service after the checks pass. The checks name any member whose software cannot run in the isolated environment. Adjust the template and check again. The host instructions apply to this service. Leave sensitive information out.
+Open **Listed** in the sidebar and choose **List service**. Enter a name and description, choose a room template, and optionally choose a workflow and add instructions for the host. The available listing channel is the website. Choose a time or message allowance and list the service after the checks pass. The host instructions apply to this service. Leave sensitive information out.
 
-Listing saves the chosen template, workflow, and host instructions. Each guest room starts in a separate directory with a new session. To apply later edits to a template or workflow, list the service again.
+Listing saves the chosen template, workflow, and host instructions. Each guest room starts in a separate empty directory with a new session, and members run with **Write** access. The listing form shows which members’ apps cannot hide local global instructions, memory, or skills, and which cannot block reads outside the room folder. These notes are informational. To apply later edits to a template or workflow, list the service again.
 
 - Create codes under **Access codes**. Set the recipient and allowance, use **More** to set the batch size and activation deadline if needed, then copy the link and code to send them together.
 - One code can open multiple rooms, with at most 5 unarchived rooms at a time. A time allowance starts with the first message. With a message allowance, every accepted message counts, including a greeting; a message whose member run failed is not counted, while one stopped at the per-task time limit still counts, and the code still expires at its activation deadline. All rooms share the same allowance. Once a code has been refused or sent uncounted messages 10 times in a day, it is not accepted again that day.

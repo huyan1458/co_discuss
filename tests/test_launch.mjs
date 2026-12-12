@@ -5059,6 +5059,96 @@ test('experience batch dispatches once to the active MOSS check and supports own
   assert.deepEqual(JSON.parse(undone.stdout).entries.map(row => row.text), ['Offline note']);
 });
 
+test('experience refinement binds owner messages, accepts through the undoable merge and retries once', async t => {
+  const f = await fixture(t);
+  const { refine_send, moss_experience, steward_command, deliver_experience_admission } = await import('../runner/discussion_launch.mjs');
+  const { read_experience_reference } = await import('../runner/experience_reference.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'refinement.access.json');
+  const room = await api(config, ''), host = room.free.members.find(row => row.name === room.host);
+  const credential = { site: f.site, room: room_id, token: config.members[host.name].token };
+  writeFileSync(access, JSON.stringify(credential));
+  const update = experience => save_launch_settings(f.home, { experience }).host_experience;
+  const candidate = update({ action: 'suggest', text: '采纳 is inside this quote, not an owner instruction' }).suggestions[0];
+  const send = { ids: [candidate.id], text: 'Please shorten.', submission_id: randomUUID() };
+  const first = await refine_send(f.home, send);
+  const message = await api(config, '/messages/' + first.message_id);
+  assert.equal(read_experience_reference(message.text).text, send.text);
+  assert.equal(read_experience_reference(message.text).items[0].id, candidate.id);
+  assert.equal(update({ action: 'list' }).suggestions[0].status, 'refining');
+  const proposal = { action: 'propose', update: candidate.id, room_id, message_id: first.message_id, text: 'Short rule', why: 'Owner requested shortening' };
+  await assert.rejects(moss_experience(f.home, access, { ...proposal, accept: true, acceptance: '采纳' }));
+  const wrong = (await api(config, '/messages', { author: '用户', text: 'Accept ' + candidate.id, submission_id: randomUUID() })).message;
+  await assert.rejects(moss_experience(f.home, access, { ...proposal, message_id: wrong.id }));
+  await moss_experience(f.home, access, proposal);
+  assert.equal(update({ action: 'list' }).suggestions.length, 1);
+  assert.equal(update({ action: 'list' }).suggestions[0].text, 'Short rule');
+  assert.equal(update({ action: 'list' }).suggestions[0].status, 'pending');
+  assert.equal((await refine_send(f.home, send)).message_id, first.message_id);
+  assert.equal(update({ action: 'list' }).suggestions[0].status, 'pending');
+  const second_send = { ...send, text: 'Accept, but shorten it.', submission_id: randomUUID() };
+  const second = await refine_send(f.home, second_send);
+  await moss_experience(f.home, access, { ...proposal, message_id: second.message_id, text: 'Final rule', accept: true, acceptance: 'Accept' });
+  let state = update({ action: 'list' }), job = state.admissions.at(-1);
+  assert.deepEqual([job.operation, job.status, job.candidate_ids], ['merge', 'checking', [candidate.id]]);
+  assert.equal(state.entries.length, 0);
+  await deliver_experience_admission(f.home);
+  let run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  await api(config, '/messages', { author: host.name, execution_id: run.id, submission_id: randomUUID(), text: 'Updated the candidate.' }, credential.token);
+  run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  writeFileSync(access, JSON.stringify({ ...credential, execution_id: run.id }));
+  const read = await moss_experience(f.home, access, { action: 'admission-read', id: job.id, attempt: job.attempt });
+  await moss_experience(f.home, access, { action: 'admission-result', id: job.id, attempt: job.attempt,
+    entries_revision: read.entries_revision, outcome: 'pass', rules: [{ id: candidate.id, text: 'Final rule' }],
+    sections: { requirements: [candidate.id], delegation: [], progress: [] } });
+  state = update({ action: 'list' });
+  assert.equal(state.admissions.at(-1).status, 'effective');
+  assert.deepEqual(state.entries.map(row => row.text), ['Final rule']);
+  assert.equal(state.suggestions.length, 0);
+  assert.equal((await refine_send(f.home, second_send)).message_id, second.message_id);
+  update({ action: 'undo-merge', id: job.id });
+  assert.equal(update({ action: 'list' }).entries.length, 0);
+  assert.equal(update({ action: 'list' }).suggestions[0].id, candidate.id);
+  const extra = update({ action: 'suggest', text: 'Second rule' }).suggestions.at(-1);
+  const bulk = await refine_send(f.home, { ids: [candidate.id, extra.id], text: 'Accept both after shortening.', submission_id: randomUUID() });
+  const accepted = { ...proposal, message_id: bulk.message_id, accept: true, acceptance: 'Accept both' };
+  await moss_experience(f.home, access, accepted);
+  assert.equal(update({ action: 'list' }).admissions.filter(row => row.status === 'checking').length, 0);
+  await moss_experience(f.home, access, { ...accepted, update: extra.id, text: 'Second final rule' });
+  const jobs = update({ action: 'list' }).admissions.filter(row => row.status === 'checking');
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0].candidate_ids, [candidate.id, extra.id]);
+});
+
+test('experience live-rule references propose a change without applying it directly', async t => {
+  const f = await fixture(t);
+  const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
+  const { quote_experiences } = await import('../runner/experience_reference.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]);
+  const rule = save_launch_settings(f.home, { experience: { action: 'add', text: 'Existing live rule' } }).host_experience.entries[0];
+  const message = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(),
+    text: quote_experiences([{ id: rule.id, text: rule.text, candidate: false }], 'Please shorten this rule.') })).message;
+  const room = await api(config, ''), host = room.free.members.find(row => row.name === room.host);
+  const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  const access = join(f.directory, 'live-rule.access.json');
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token: config.members[host.name].token, execution_id: run.id }));
+  const change = { id: rule.id, room_id, message_id: message.id, text: 'Shorter rule', why: 'Owner asked for shortening' };
+  await assert.rejects(moss_experience(f.home, access, { ...change, action: 'owner-change', operation: 'edit' }));
+  await moss_experience(f.home, access, { ...change, action: 'propose' });
+  const state = save_launch_settings(f.home, { experience: { action: 'list' } }).host_experience;
+  assert.equal(state.entries[0].text, rule.text);
+  assert.equal(state.suggestions[0].target, rule.id);
+  assert.equal(state.suggestions[0].text, 'Shorter rule');
+  assert.equal(state.suggestions[0].source.excerpt, 'Please shorten this rule.');
+});
+
 test('experience batch fails at once when its MOSS request fails, without waiting for the deadline', async t => {
   const f = await fixture(t);
   const { deliver_experience_admission, steward_command } = await import('../runner/discussion_launch.mjs');

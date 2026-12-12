@@ -6,7 +6,6 @@
   "服务房间的单次执行已达到时限": "The service room execution reached its time limit.",
   "项目文件夹标记必须是布尔值": "Project folder flags must be Boolean values.",
   "服务房间必须使用自己的项目文件夹": "A service room must use its own project folder.",
-  "当前软件未通过服务房间的隔离检查，暂缓投递。": "This software is not approved for isolated service rooms. Delivery is paused.",
   "该账号未启用此命令行软件": "This command-line program is not enabled for this account",
   "程序副本复制失败：{detail}": "Failed to copy the program: {detail}",
   "软件清单必须是适配器编号数组": "The program list must be an array of adapter IDs",

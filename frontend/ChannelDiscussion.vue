@@ -104,6 +104,7 @@ import UTooltip from "@nuxt/ui/components/Tooltip.vue";
 import { animate, motion, useSpring, useTransform } from "motion-v";
 import FlipDigit from "./FlipDigit.vue";
 import { locale, t } from './i18n.js';
+import { read_experience_reference } from "../runner/experience_reference.mjs";
 import { experience_status, experience_with_admission } from "./experience-status.js";
 import ExternalMemberDialog from "./ExternalMemberDialog.vue";
 import { declined, awaiting_member, copy_seat_link as copy_seat } from "./external-members.js";
@@ -5011,13 +5012,15 @@ function message_card(message) {
   const waits = waits_for_host(message);
   const expanded = expanded_answers.value.has(message.id);
   const preview = answer_preview(message);
-  const body_html = preview?.html ?? message.rendered_text;
+  const reference = message.author === "用户" ? read_experience_reference(message.text) : null;
+  const body_html = reference ? bridge.render_room_markdown(reference.text) : preview?.html ?? message.rendered_text;
   // A folded excerpt runs the visuals it keeps too; one cut by the fold shows its top (user 2026-11-27, #14284).
   const visuals = message.visual_blocks;
   // Images drawn in the text belong to it: left out of the list below, even when a folded preview has cut them off.
   const inline_ids = message.inline_images || [];
   const card = {
     message, identity_version: view.value.admin?.identity_version, narrow: narrow.value, reading: reader.state.message_id === message.id,
+    experience_reference: reference?.items || [],
     attachments: inline_ids.length ? message.attachments.filter((file) => !inline_ids.includes(file.id)) : message.attachments, body_html, visuals,
     can_branch: can_branch(message), can_take_back: can_take_back(message), can_retract: can_retract(message), retracting: retracting_id.value === message.id, private_chat: has_private_chat(message),
     editing: edited, editing_plan: edited && editing.value.plan, editing_error: edited && editing.value.error, editing_pending: edited && is_running("rewind_and_send"),
@@ -5926,6 +5929,10 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <div class="channel-message-provenance channel-message-facts"><RequestStatus v-if="card.badges?.length" :badges="card.badges" @locate="(id) => locate({ id })" /><time :title="format_datetime(message.created_at)">{{ short_clock_time(message.created_at) }}</time><UButton :label="`#${message.id}`" color="neutral" variant="link" size="xs" :aria-label="t('查看原文 #{value1}', { value1: message.id })" class="channel-message-id" @click="emit('detail', message.id)" /></div>
             </div>
             <UButton v-if="message.reply_to" :label="t('回复 #{value1}', { value1: message.reply_to })" icon="i-lucide-corner-up-left" variant="link" color="neutral" size="xs" class="channel-message-reference" :aria-label="t('回复 #{value1} 查看原文', { value1: message.reply_to })" @click="emit('detail', message.reply_to)" />
+            <details v-if="card.experience_reference.length" class="channel-experience-reference">
+              <summary>{{ t("关于经验：{text}", { text: card.experience_reference.map(item => item.text).join(" · ") }) }}</summary>
+              <button v-for="item in card.experience_reference" :key="item.id" type="button" @click="open_experience(item.id)">{{ item.text }}</button>
+            </details>
             <details v-if="message.kind === 'receipt'" class="channel-receipt">
               <summary :aria-label="t('查看运行回执 #{value1}', { value1: message.id })">{{ t('运行回执详情') }}</summary>
               <div class="channel-message-text markdown-body" v-html="message.rendered_text"></div>
@@ -6322,6 +6329,10 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <GuestPresence variant="bar" />
           <div v-for="unregistered_member in unregistered_members" :key="unregistered_member.name" class="channel-reply-draft channel-queue-hint"><UIcon name="i-lucide-user-round-x" /><span>{{ unregistered_member.access === 'external' ? t('{value1} 待签到：把邀请链接发给对方', { value1: bridge.display_name(unregistered_member.name) }) : t('{value1} 待注册：在其会话中粘贴启动指令', { value1: bridge.display_name(unregistered_member.name) }) }}</span><UButton v-if="view.access?.can_manage && unregistered_member.access === 'external'" :label="t('邀请详情')" size="xs" color="neutral" variant="ghost" @click="pending_seat = unregistered_member; pending_seat_open = true" /><UButton v-if="view.access?.can_manage && unregistered_member.access === 'external'" :icon="launch_copied === unregistered_member.name ? 'i-lucide-check' : 'i-lucide-copy'"  aria-live="polite" size="xs" color="neutral" variant="ghost" class="channel-launch-copy" @click="copy_seat_link(unregistered_member)"><span class="channel-launch-copy-label"><span :class="{ 'is-hidden': launch_copied === unregistered_member.name }">{{ t('复制邀请链接') }}</span><span :class="{ 'is-hidden': launch_copied !== unregistered_member.name }">{{ t('已复制') }}</span></span></UButton><UButton v-if="view.access?.can_manage && unregistered_member.access !== 'external'" :icon="launch_copied === unregistered_member.name ? 'i-lucide-check' : 'i-lucide-copy'"  aria-live="polite" size="xs" color="neutral" variant="ghost" class="channel-launch-copy" @click="copy_launch(unregistered_member.name)"><span class="channel-launch-copy-label"><span :class="{ 'is-hidden': launch_copied === unregistered_member.name }">{{ t('复制启动指令') }}</span><span :class="{ 'is-hidden': launch_copied !== unregistered_member.name }">{{ t('已复制') }}</span></span></UButton></div>
           <div v-if="queue_hint" class="channel-reply-draft channel-queue-hint"><UIcon name="i-lucide-clock" /><span>{{ queue_hint }}</span><UButton v-if="is_manual_member(speaking_member) && view.access?.can_manage" :icon="launch_copied === speaking_member.name ? 'i-lucide-check' : 'i-lucide-copy'"  aria-live="polite" size="xs" color="neutral" variant="ghost" class="channel-launch-copy" @click="copy_launch(speaking_member.name)"><span class="channel-launch-copy-label"><span :class="{ 'is-hidden': launch_copied === speaking_member.name }">{{ t('复制启动指令') }}</span><span :class="{ 'is-hidden': launch_copied !== speaking_member.name }">{{ t('已复制') }}</span></span></UButton></div>
+          <div v-for="item in view.experience_reference" :key="item.id" class="channel-reply-draft channel-experience-draft">
+            <UIcon name="i-lucide-lightbulb" /><span>{{ t("关于经验：{text}", { text: item.text }) }}</span>
+            <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="t('移除经验注释')" @click="bridge.cancel_experience_reference(item.id)" />
+          </div>
           <div v-if="view.reply_to" class="channel-reply-draft"><UIcon name="i-lucide-corner-up-left" /><span>{{ t('回复 #{value1}', { value1: view.reply_to }) }}</span><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="t('取消回复')" @click="act('cancel_reply')" /></div>
         </template>
         <div v-if="mention_mirror" ref="mirror" class="channel-editor channel-editor-mirror" aria-hidden="true" v-html="mention_mirror"></div>

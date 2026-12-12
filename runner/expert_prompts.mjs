@@ -236,8 +236,9 @@ export function external_task_text({ name, messages, requests = [], cli, access_
  */
 export function runs_commands(config, extra_directories = []) {
   const access = config.project_access;
+  const capabilities = adapter_capabilities(config.adapter);
   return ['own', 'auto', 'full'].includes(access) || (access === 'write'
-    && Boolean(adapter_capabilities(config.adapter).sandbox_commands)
+    && Boolean(capabilities.sandbox_commands || (config.service_room && capabilities.service_room))
     && Boolean(config.cwd || config.workdir || extra_directories.some(item => item.access === 'write')));
 }
 

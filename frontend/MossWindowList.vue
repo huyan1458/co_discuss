@@ -1,6 +1,7 @@
 <script>
 import { reactive, watch as watch_cache } from "vue";
 import { load_moss_local, moss_local, moss_scope_state } from "./moss.js";
+import { EXPERIENCE_REFERENCE_PREFIX, read_experience_reference } from "../runner/experience_reference.mjs";
 import { create_latest_guard } from "./latest-guard.js";
 
 // What the list shows is kept for the page's life and read as soon as the site opens (`preload_moss_windows`), so
@@ -23,8 +24,11 @@ async function load_excerpt(bridge, room) {
   const read = excerpt_reads.next(room_id);
   reading_excerpts.set(room_id, latest);
   try {
-    const message = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/messages/${latest}?limit=${EXCERPT_CHARS}`);
-    if (excerpt_reads.is_current(read, room_id)) excerpts[room_id] = { id: latest, text: String(message.text || "").replace(/[#>*_`~[\]]+/g, "").replace(/\s+/g, " ").trim() };
+    let message = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/messages/${latest}?limit=${EXCERPT_CHARS}`);
+    if (message.text?.startsWith(EXPERIENCE_REFERENCE_PREFIX))
+      message = await bridge.request(`/api/rooms/${encodeURIComponent(room_id)}/messages/${latest}`);
+    const text = read_experience_reference(message.text)?.text ?? message.text;
+    if (excerpt_reads.is_current(read, room_id)) excerpts[room_id] = { id: latest, text: String(text || "").slice(0, EXCERPT_CHARS).replace(/[#>*_`~[\]]+/g, "").replace(/\s+/g, " ").trim() };
   } catch { /* Keep the last readable excerpt and retry at the next refresh. */ }
   finally { if (excerpt_reads.is_current(read, room_id)) reading_excerpts.delete(room_id); }
 }

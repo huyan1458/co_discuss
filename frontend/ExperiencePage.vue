@@ -257,7 +257,7 @@ const long_text = text => String(text || "").split("\n").length > FOLDED_LINES |
 function row_menu(row) {
   return [[{ label: t("编辑"), icon: "i-lucide-pencil", onSelect: () => start(row) },
     { label: t("期限"), icon: "i-lucide-calendar-clock", onSelect: () => start_expiry(row) },
-    ...(review.value.configured ? [{ label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", onSelect: () => bridge.chat_with_moss(row.text) }] : []),
+    ...(review.value.configured ? [{ label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", onSelect: () => bridge.chat_with_moss(row) }] : []),
     ...(!row.distilled ? [{ label: t("沉淀"), icon: "i-lucide-gem", onSelect: () => change("distill", row.id) }] : []),
     { label: t("删除"), icon: "i-lucide-trash-2", color: "error", onSelect: () => { removing.value = row; } }]];
 }
@@ -426,7 +426,7 @@ const diffs = computed(() => Object.fromEntries(data.value.suggestions.filter(it
 function more_menu(item) {
   const list = [];
   if (!item.remove && item.kind !== "workflow") list.push({ label: daily(item) ? t("改后应用") : t("改后采纳"), icon: "i-lucide-pencil", onSelect: () => { opened.value[item.id] = true; edits.value[item.id] = item.text; } });
-  if (daily(item)) list.push({ label: t("和 MOSS 继续聊"), icon: "i-lucide-message-circle", onSelect: () => refine([item]) });
+  if (item.stage !== "intent" && item.kind !== "room_strategy") list.push({ label: t("和 MOSS 继续聊"), icon: "i-lucide-message-circle", onSelect: () => refine([item]) });
   list.push({ label: daily(item) ? t("忽略") : t("拒绝"), icon: "i-lucide-x", onSelect: () => change(daily(item) ? "dismiss" : "reject", item.id) });
   return [list];
 }

@@ -1,3 +1,6 @@
+import { quote_experiences, read_experience_reference } from "../runner/experience_reference.mjs";
+window.codiscuss_quote_experiences = quote_experiences;
+window.codiscuss_read_experience_reference = read_experience_reference;
 import { createApp } from "vue";
 import ui from "@nuxt/ui/vue-plugin";
 import "./order/order-mode.js";

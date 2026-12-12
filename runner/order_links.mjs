@@ -55,16 +55,19 @@ function link_base(home) {
   return site ? { base: site.replace(/\/+$/, ''), machine: link.id } : null;
 }
 
-/** One member's settings as an order room would start them, or what keeps it from taking orders. */
+/**
+ * One member's settings as an order room would start them. Isolation gaps are informational in the listing form.
+ */
 function member_problem(defaults, name, choice) {
   let profile;
   try { profile = participant_profile(name, defaults, { entry: 'web', participants: { [name]: choice } }, false); }
   catch (error) { return { problem: { rule: 'unavailable', message: error.message } }; }
-  const rule = !adapter_capabilities(profile.adapter).service_room ? 'service_room' : null;
   // Pinned, so an order starts the very software checked here even if the saved defaults change meanwhile.
   const safe_fields = ['adapter', 'model', 'effort', 'service_tier', 'executable'];
-  return rule ? { problem: { rule } } : { profile: Object.fromEntries(safe_fields.filter(key => profile[key] !== undefined)
-    .map(key => [key, profile[key]])) };
+  const capabilities = adapter_capabilities(profile.adapter);
+  const warnings = [!capabilities.service_room && 'global_context', !capabilities.write_confines_reads && 'outside_reads'].filter(Boolean);
+  return { profile: Object.fromEntries(safe_fields.filter(key => profile[key] !== undefined).map(key => [key, profile[key]])),
+    ...(warnings.length ? { unisolated: { member: name, warnings } } : {}) };
 }
 
 /**
@@ -99,25 +102,25 @@ function service_workflow(home, ref, ctx) {
 function service_members(home, template, workflow) {
   const defaults = Object.fromEntries(Object.entries(launch_settings(home).participants || {})
     .map(([name, profile]) => { const { session_id: _session, source_thread_id: _thread, ...rest } = profile || {}; return [name, rest]; }));
-  const participants = {}, cards = {}, people = [], card_problems = [];
+  const participants = {}, cards = {}, people = [], card_problems = [], unisolated = { template: [], workflow: [] };
   for (const { name, mode, ...choice } of template.members) {
     if (mode !== 'cli') { people.push({ member: name, rule: 'manual' }); continue; }
-    const { problem, profile } = member_problem(defaults, name, choice);
+    const { problem, profile, unisolated: member_warnings } = member_problem(defaults, name, choice);
     if (problem) people.push({ member: name, ...problem });
-    else participants[name] = profile;
+    else { participants[name] = profile; if (member_warnings) unisolated.template.push(member_warnings); }
   }
   const taken = new Set(template.members.map(member => member.name));
   for (const agent of workflow?.agents || []) {
     if (!card_platform_ready(home, agent.name)) { card_problems.push({ card: agent.card, member: agent.name, rule: 'card_unready' }); continue; }
     const name = taken.has(agent.name) ? free_instance(agent.name, taken) : agent.name;
     taken.add(name);
-    const { problem, profile } = member_problem(defaults, name, card_profile(home, agent));
+    const { problem, profile, unisolated: member_warnings } = member_problem(defaults, name, card_profile(home, agent));
     if (problem) card_problems.push({ card: agent.card, member: name, ...problem });
-    else { participants[name] = profile; cards[agent.card] = name; }
+    else { participants[name] = profile; cards[agent.card] = name; if (member_warnings) unisolated.workflow.push(member_warnings); }
   }
   const host = template.host || template.members.find(member => member.mode === 'cli')?.name || Object.values(cards)[0] || '';
   if (!host) people.push({ rule: 'no_host' });
-  return { host, participants, cards, people, card_problems };
+  return { host, participants, cards, people, card_problems, unisolated };
 }
 
 /** How the service delivers: a number of opportunities with followups, or a stretch of time from a code's first use. */
@@ -157,12 +160,13 @@ export async function link_check(home, ctx, body = {}) {
   const template_id = body.template_id || library.default_id;
   const template = library.templates.find(item => item.id === template_id);
   const flow = service_workflow(home, body.workflow, ctx);
-  const people = template ? service_members(home, template, flow.workflow) : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {} };
+  const people = template ? service_members(home, template, flow.workflow) : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {}, unisolated: { template: [], workflow: [] } };
   const base = link_base(home);
   const workflow_problems = [...flow.problems, ...people.card_problems];
   const checks = [
-    { item: 'template', ok: !people.people.length, problems: people.people },
-    { item: 'workflow', ok: !workflow_problems.length, problems: workflow_problems },
+    // `unisolated` lists advisory warnings. Only `problems` affect whether a service can be listed.
+    { item: 'template', ok: !people.people.length, problems: people.people, unisolated: people.unisolated.template },
+    { item: 'workflow', ok: !workflow_problems.length, problems: workflow_problems, unisolated: people.unisolated.workflow },
     { item: 'site', ok: Boolean(base), problems: base ? [] : [{ rule: 'site_unbound' }] },
   ];
   const strategy = service_strategy(brief);

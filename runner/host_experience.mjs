@@ -155,7 +155,7 @@ function answer_suggestion(state, action, id, input) {
     return;
   }
   if (action === 'refine') {
-    if (intent || suggestion.source?.kind !== 'moss') throw new Error(t('只有每日复盘的建议可以交给 MOSS 继续深化。'));
+    if (intent || suggestion.kind === 'room_strategy') throw new Error(t('只能将经验候选或工作流草稿交给 MOSS 深化。'));
     // The same send-back sent again (an unanswered first try) changes nothing once bound or already answered by MOSS.
     if (input.submission && (stored.refine_submission === input.submission || (stored.refined_by || []).includes(input.submission) ||
         (suggestion.status === 'refining' && stored.refine_submission))) return;
@@ -236,7 +236,9 @@ function propose(state, input, source, current) {
     complete: stage === 'intent' && input.complete === true, workflow: kind !== 'workflow' ? null : typeof input.workflow === 'string' ? input.workflow : previous?.workflow ?? null,
     source: previous?.source || source, sources: previous ? merged_sources(previous, sources) : sources,
     execution_id: previous?.execution_id ?? source.execution_id ?? null, review_id: previous?.review_id ?? source.review_id ?? null,
-    created_at: previous?.created_at || now(), ...summary_fields, ...details,
+    created_at: previous?.created_at || now(),
+    ...(input.update != null ? Object.fromEntries(['summary_message_id', 'evidence_count', 'room_id', 'workflow_action', 'expires_at']
+      .filter(key => previous[key] !== undefined).map(key => [key, previous[key]])) : {}), ...summary_fields, ...details,
     ...(input.update != null ? { refined_at: now(), refined_by: [...(previous.refined_by || []), previous.refine_submission].filter(Boolean) } : {}) };
   if (previous) state.suggestions[state.suggestions.indexOf(previous)] = suggestion;
   else state.suggestions.push(suggestion);

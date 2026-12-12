@@ -104,7 +104,13 @@ test('listing a service names ineligible members and pins the template, workflow
     Codex: { adapter: 'codex_cli', executable: process.execPath } } });
   const unsafe = room_templates_command(f.home, { action: 'save', name: '未通过隔离', template: {
     members: [{ name: 'Claude', mode: 'cli' }, { name: 'Codex', mode: 'cli' }], host: 'Claude' } }).template;
-  assert.deepEqual(await failing({ template_id: unsafe.id }), [['template', [{ member: 'Codex', rule: 'service_room' }]]]);
+  // Software that cannot shut out this computer's global instructions still passes, named for the form's note (B2 §0.5).
+  assert.deepEqual(await failing({ template_id: unsafe.id }), []);
+  const open = (await link_check(f.home, f.ctx(), f.service({ template_id: unsafe.id }))).checks.find(item => item.item === 'template');
+  assert.deepEqual(open.unisolated, [
+    { member: 'Claude', warnings: ['outside_reads'] },
+    { member: 'Codex', warnings: ['global_context', 'outside_reads'] },
+  ]);
   // Only the website for now; a delivery has to make sense.
   await assert.rejects(link_check(f.home, f.ctx(), f.service({ channel: 'bot' })), error => error.order_code === 'channel_unsupported' && error.status === 400);
   for (const delivery of [{ mode: 'time', timeout_minutes: 0 }, { mode: 'time', timeout_minutes: 1441 }, { mode: 'later' }])

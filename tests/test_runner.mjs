@@ -9741,6 +9741,37 @@ const add_candidate = (state, input) => {
   return state.suggestions.at(-1);
 };
 
+test('experience refinement updates candidates from owners, hosts and room summaries in place', () => {
+  const state = experiences({});
+  change_managed_experience(state, { action: 'suggest', text: 'Owner draft' });
+  const host = { kind: 'host', room_id: 'room', message_id: 1 };
+  change_managed_experience(state, { action: 'propose', text: 'Host draft', why: 'See #1' }, host);
+  change_managed_experience(state, { action: 'propose', text: 'Summary draft', why: 'See #2' },
+    { ...host, message_id: 2, summary_message_id: 3 });
+  for (const original of [...state.suggestions]) {
+    change_managed_experience(state, { action: 'refine', id: original.id, submission: 'refinement-1' });
+    assert.equal(state.suggestions.find(row => row.id === original.id).status, 'refining');
+    change_managed_experience(state, { action: 'propose', update: original.id, text: 'Refined', why: 'Owner requested revision #4' },
+      { kind: 'moss', room_id: 'moss', message_id: 4 });
+    const updated = state.suggestions.find(row => row.id === original.id);
+    assert.equal(updated.text, 'Refined');
+    assert.equal(updated.status, 'pending');
+    assert.deepEqual(updated.source, original.source);
+    assert.equal(updated.summary_message_id, original.summary_message_id);
+  }
+  assert.equal(state.suggestions.length, 3);
+  assert.equal(state.entries.length, 0);
+});
+
+test('experience reference separates owner words from snapshots and preserves legacy text', async () => {
+  const { quote_experiences, read_experience_reference } = await import('../runner/experience_reference.mjs');
+  const items = [{ id: 'rule-1', text: '采纳 \n --> <script> "quoted"', candidate: true }];
+  const text = quote_experiences(items, 'Accept after shortening.');
+  assert.deepEqual(read_experience_reference(text), { items, text: 'Accept after shortening.' });
+  assert.equal(read_experience_reference('关于这条经验：old text'), null);
+  assert.equal(read_experience_reference('<!--codiscuss-experience:v1\n{}\n-->\n\nwords'), null);
+});
+
 test('experience batch holds candidates, merges the full ledger once and restores it on undo', () => {
   const state = experiences({});
   const old = change_managed_experience(state, { action: 'add', text: 'Review changes' });

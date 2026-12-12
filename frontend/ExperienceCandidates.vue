@@ -30,7 +30,7 @@ const is_workflow = item => item.kind === "workflow";
 const candidates = computed(() => (data.value.suggestions || []).filter(item => item.stage !== "intent" && !item.merge_id && !item.decided_at));
 const chosen = item => picked.value[item.id] ?? Boolean(item.selected);
 const shown = computed(() => candidates.value.filter(item => props.workflowsOnly ? is_workflow(item) : true));
-const chosen_ids = computed(() => candidates.value.filter(item => !is_workflow(item) && chosen(item)).map(item => item.id));
+const chosen_ids = computed(() => candidates.value.filter(item => !is_workflow(item) && item.status !== "refining" && chosen(item)).map(item => item.id));
 const mergeable = computed(() => candidates.value.some(item => !is_workflow(item)));
 
 // One group per source: a MOSS review, a room summary, the owner's own suggestions, or ideas from a room.
@@ -76,7 +76,7 @@ async function toggle(item) {
   else { const { [item.id]: _, ...rest } = picked.value; picked.value = rest; }
 }
 const menu = item => [[
-  { label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", onSelect: () => bridge.chat_with_moss(item.text || item.before || "") },
+  { label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", disabled: item.status === "refining", onSelect: () => bridge.refine_with_moss([item]).catch(error => bridge.notify("error", error.message)) },
   { label: t("不要了"), icon: "i-lucide-x", onSelect: () => act({ action: "reject", id: item.id }) },
 ]];
 
@@ -176,6 +176,7 @@ defineExpose({ waiting_count });
           <div class="experience-admission-foot">
             <div class="experience-tags">
               <span class="experience-tag">{{ is_workflow(item) ? t("工作流") : op_label(item) }}</span>
+              <span v-if="item.status === 'refining'" class="experience-tag">{{ t("深化中") }}</span>
               <span v-if="sources_of(item).length" class="experience-tag">{{ t("依据 {count} 处", { count: sources_of(item).length }) }}</span>
               <span v-if="item.expires_at" class="experience-tag">{{ t("到 {date}", { date: short_date(item.expires_at) }) }}</span>
               <span v-if="expires_soon(item)" class="experience-meta">{{ t("明天收起") }}</span>
@@ -184,7 +185,7 @@ defineExpose({ waiting_count });
             <div class="experience-pending-tools">
               <UButton v-if="is_workflow(item)" size="sm" color="neutral" variant="outline" :label="t('查看草稿')" @click="emit('draft', item)" />
               <UButton v-else size="sm" :color="chosen(item) ? 'primary' : 'neutral'" :variant="chosen(item) ? 'soft' : 'outline'" :icon="chosen(item) ? 'i-lucide-check' : undefined"
-                :class="{ 'is-chosen': chosen(item) }" :label="chosen(item) ? t('已选') : t('采纳')" :aria-pressed="chosen(item)" @click="toggle(item)" />
+                :class="{ 'is-chosen': chosen(item) }" :label="chosen(item) ? t('已选') : t('采纳')" :aria-pressed="chosen(item)" :disabled="item.status === 'refining'" @click="toggle(item)" />
               <UDropdownMenu :items="menu(item)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
                 <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('更多操作')" :title="t('更多操作')" />
               </UDropdownMenu>

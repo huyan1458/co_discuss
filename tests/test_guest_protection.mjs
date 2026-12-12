@@ -69,6 +69,7 @@ test('the conservative level uses ordinary managed read when available; the trus
   assert.match(protection_pause({ adapter: 'claude', project_access: 'own' }, 'conservative'), /暂停接单/);
   assert.equal(protection_pause({ adapter: 'codex_cli', project_access: 'full' }, 'trust'), '');
   assert.equal(protection_pause({ adapter: 'codex_cli', project_access: 'full' }, ''), '');
+  assert.equal(protection_pause({ adapter: 'grok_cli', project_access: 'write' }, 'conservative', { service_room: true }), '');
 });
 
 test('the right column shows an order room member that cannot run read-only as paused, with no external user present', () => {
@@ -85,6 +86,7 @@ test('the right column shows an order room member that cannot run read-only as p
   assert.equal(member_protection({ phase: 'active', mode: 'conservative' }, app, null).order, false);
   assert.equal(member_protection({ phase: 'active', mode: 'trust' }, app, null), null);
   assert.equal(member_protection(order, { ...app, access: 'manual' }, null), null);
+  assert.equal(member_protection({ ...order, service_room: true }, app, null), null);
 });
 
 test('a conservative run is confined to reading the project in both the task file and the launch, and the setting stays', t => {
@@ -109,6 +111,23 @@ test('a conservative run is confined to reading the project in both the task fil
   const trusted = free_task_files(config, { name: 'Claude', role: 'member' }, execution(2), {}, { protection: 'trust' });
   assert.equal(trusted.profile.project_access, 'write');
   assert.ok(JSON.parse(readFileSync(trusted.access_path, 'utf8')).file_scope.write.includes(project));
+});
+
+test('a service room starts Claude with an isolated writable directory and normal commands and web tools', t => {
+  const { config, project } = fixture(t);
+  config.service_room = true;
+  const task = free_task_files(config, { name: 'Claude', role: 'member' }, execution(1), {});
+  const written = JSON.parse(readFileSync(task.task_path, 'utf8'));
+  assert.equal(written.cwd, project);
+  assert.equal(written.project_access, 'write');
+  assert.equal(written.protection, undefined);
+  assert.match(written.instructions, /不限制你运行其他命令/);
+  const args = claude_permissions(task.profile, task);
+  assert.ok(args.includes('--safe-mode') && !args.includes('--tools'));
+  assert.ok(['Bash', 'PowerShell', 'WebFetch', 'WebSearch'].every(tool => args.includes(tool)));
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true);
+  assert.equal(settings.hooks, undefined);
 });
 
 test('a conservative model API run keeps native Pi read access without project writes', t => {
