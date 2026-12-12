@@ -1,9 +1,9 @@
 <script setup>
 /**
- * "已上架": one place to manage every service (B2 §0 "统一管理", "命名", "上架流程与交付方式"). A service filter on top is
- * shared by three tabs: services (list a new one in steps 0–5, copy, pause, unlist), access codes (hand out by the
+ * "已上架": one place to manage every service (B2 §0 "统一管理", "命名", "上架流程与交付方式"). Three tabs share one
+ * service filter, always at the right of the tab row (on a phone, on its own row below the tabs): services (list a new one in steps 0–5, copy, pause, unlist), access codes (hand out by the
  * service's billing, filter by state, copy the whole code or the link with the code) and rooms (the rooms each code
- * opened, newest activity first; one opens the room to watch it, B2 §0.4). The dialog keeps one height so the filter and the tabs never move; whatever was read
+ * opened, newest activity first; one opens the room to watch it, B2 §0.4). The dialog keeps one height so the tabs never move; whatever was read
  * before is shown at once and refreshed quietly.
  */
 import { computed, inject, nextTick, ref, watch } from "vue";
@@ -334,10 +334,17 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
     <template #body>
       <div class="order-manage" :aria-busy="loading">
         <div class="order-manage-bar">
-          <div class="order-manage-filter"><USelect v-model="filter" :items="filter_items" size="sm" class="w-full" :aria-label="t('按服务筛选')" /></div>
-          <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="loading" :aria-label="t('刷新')" :title="t('刷新')" @click="refresh" />
+          <UTabs v-model="tab" :items="tab_items" :content="false" variant="pill" color="neutral" size="sm" class="order-manage-tabs" :aria-label="t('已上架的服务')" />
+          <div class="order-manage-tools">
+            <!-- Same trigger and menu as the room template picker (RoomTemplateBar): as wide as its text, a floating menu, a check
+                 before the chosen one. -->
+            <USelect v-model="filter" :items="filter_items" icon="i-lucide-list-filter" size="sm" :content="{ align: 'end', sideOffset: 6 }"
+              :aria-label="t('按服务筛选')" :ui="{ base: 'order-filter-trigger', content: 'channel-select-menu order-filter-menu', itemTrailingIcon: 'hidden' }">
+              <template #item-leading="{ item }"><span class="order-filter-check"><UIcon v-if="item.value === filter" name="i-lucide-check" /></span></template>
+            </USelect>
+            <UButton icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="loading" :aria-label="t('刷新')" :title="t('刷新')" @click="refresh" />
+          </div>
         </div>
-        <UTabs v-model="tab" :items="tab_items" :content="false" variant="pill" color="neutral" size="sm" class="order-manage-tabs" :aria-label="t('已上架的服务')" />
 
         <div v-if="tab === 'links'" class="order-manage-panel">
           <div class="order-manage-actions">
@@ -541,10 +548,13 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
 </template>
 
 <style scoped>
-.order-manage { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 10px; height: 100%; min-height: 0; }
-.order-manage-bar { display: flex; align-items: center; gap: 6px; }
-.order-manage-filter { flex: 1; min-width: 0; }
-.order-manage-tabs { min-height: 40px; }
+.order-manage { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; height: 100%; min-height: 0; }
+/* Tabs on the left, the filter and refresh on the right; on a phone the filter and refresh always take a row of their own
+   below the tabs, whatever the number of services. */
+.order-manage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.order-manage-tabs { flex: 1 1 260px; min-width: 0; min-height: 40px; }
+.order-manage-tools { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; margin-inline-start: auto; }
+@media (max-width: 480px) { .order-manage-tools { flex-basis: 100%; } }
 /* Rows keep their full height when the panel overflows; a squeezed row let the wrapped status chips stick out above it. */
 .order-manage-panel { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
 .order-manage-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -623,4 +633,9 @@ html[data-theme^="channel"] .channel-folder-modal.order-manage-dialog { max-widt
 html[data-theme^="channel"] .order-manage-dialog .order-manage-body { flex: 1; min-height: 0; overflow: hidden; }
 html[data-theme^="channel"] .channel-folder-modal.order-new-dialog { max-width: 760px; max-height: calc(100dvh - 2rem); display: flex; flex-direction: column; }
 html[data-theme^="channel"] .order-new-dialog .order-new-body { flex: 1; min-height: 0; overflow: auto; }
+html[data-theme^="channel"] .order-filter-trigger { width: auto; max-width: 220px; height: 32px; border: 1px solid var(--ui-border); border-radius: 7px; background: transparent; box-shadow: none; color: var(--ui-text-toned); font-size: 12px; font-weight: 400; }
+html[data-theme^="channel"] .order-filter-trigger:hover, html[data-theme^="channel"] .order-filter-trigger[data-state="open"] { border-color: var(--ui-border-accented); background: var(--ui-bg-elevated); }
+html[data-theme^="channel"] .order-filter-menu { width: min(280px, calc(100vw - 16px)); min-width: 0; }
+html[data-theme^="channel"] .order-filter-menu [data-state="checked"] { color: var(--ui-text-highlighted); font-weight: 600; }
+.order-filter-check { display: grid; flex: none; place-items: center; width: 14px; color: var(--channel-accent); }
 </style>

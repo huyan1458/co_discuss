@@ -4630,7 +4630,7 @@ async function order_owner(home, input, { access_file, terminal }) {
 
 // The owner's order-link actions (runner/order_links.mjs), the same names as the local web commands (backend/server.py).
 export const ORDER_LINK_COMMANDS = ['order-link-check', 'order-link-create', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-revoke',
-  'order-key-create', 'order-key-list', 'order-key-revoke', 'order-list', 'order-view', 'order-decide'];
+  'order-key-create', 'order-key-list', 'order-key-revoke', 'order-room-list', 'order-list', 'order-view', 'order-decide'];
 
 /** Run one order-link action for its room (see order_owner); refusals keep their stable code and HTTP status. */
 export async function order_command(home, command, input = {}, options = {}) {
