@@ -15,7 +15,7 @@ import { DiscussionService } from '../runner/discussion_service.mjs';
 import { FreeRoomRunner } from '../runner/free_runner.mjs';
 import { resolve_locale, t as translate } from '../runner/i18n.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
-import { advance_orders, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_request, order_status, order_submit, result_spots, link_store, with_ledger } from '../runner/orders.mjs';
+import { advance_orders, attention_file, IDLE_GRACE_MS, ORDER_DAILY_LIMIT, order_check, order_decide, order_judge, order_request, order_status, order_submit, result_spots, link_store, with_ledger } from '../runner/orders.mjs';
 import { decide_order_request, SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
 import { key_create, link_call, order_settle } from '../runner/order_links.mjs';
 import { folder_revision, transfer_workflow, workflow_directory } from '../runner/workflows.mjs';
@@ -503,21 +503,17 @@ test('the order judge uses the key saved for the chosen provider, as the group w
 
 test('a link order is charged once on delivery; a followup restores the archived room and keeps its sessions and protection', async t => {
   const f = await fixture(t);
-  // The room the link is opened from, on the same site: it shows the orders waiting; the order room goes in the order folder.
-  const owner = randomUUID().replaceAll('-', '');
-  const source = await call(f.site, '/api/rooms', owner, { body: { title: '接单来源', goal: '', mode: 'free', submission_id: `source-${randomUUID()}`,
-    members: [{ name: 'Claude', adapter: 'claude', token: randomUUID().replaceAll('-', '') }] } });
-  // A link as `order-link-create` pins it: the room's members, host and card mapping, and the workflow copied beside the ledger.
+  // A service as `order-link-create` pins it: members, host, card mapping and the note for the host, and the workflow copied beside the ledger.
   const link_id = `lnk_${'b'.repeat(16)}`, token = 'T'.repeat(43), store = link_store(f.home, link_id);
   transfer_workflow(f.home, store, 'decision-council', { move: false, overwrite: true });
   const workflow = { id: 'decision-council', label: '决策会审', description: '', members: CARDS };
   const snapshot = { host: 'Claude', participants: { Claude: { adapter: 'claude', executable: process.execPath }, Codex: { adapter: 'codex_cli', executable: process.execPath } },
-    workflow: { ...workflow, revision: folder_revision(workflow_directory(store, 'decision-council')) }, link_id, source: { room_id: source.id, token: owner } };
+    host_strategy: '服务说明：只回答数据库选型', workflow: { ...workflow, revision: folder_revision(workflow_directory(store, 'decision-council')) }, link_id };
   const definition = { id: 'decision-council', workflow, input_fields: { request: 'string' }, result_fields: { document: 'string' } };
   with_ledger(f.home, db => db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at,
     room_id, token, followups, snapshot, source_site, source_token, attention) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, 'x', JSON.stringify(definition),
-    '决策会审', '', '', 0, Date.now(), Number.MAX_SAFE_INTEGER, source.id, token, 1, JSON.stringify(snapshot), f.site, owner, 0));
-  const { codes: [code] } = key_create(f.home, { room_id: source.id }, { link_id, credits: 2, days: 30, note: '张三' });
+    '决策会审', '', '', 0, Date.now(), Number.MAX_SAFE_INTEGER, null, token, 1, JSON.stringify(snapshot), f.site, null, 0));
+  const { codes: [code] } = key_create(f.home, {}, { link_id, credits: 2, days: 30, note: '张三' });
   const judge = { request: async () => ({ action: 'accept' }), output: async () => ({ action: 'deliver' }) };
   const ask = payload => link_call(f.home, token, { code: code.code, ...payload }, { judge });
 
@@ -538,18 +534,19 @@ test('a link order is charged once on delivery; a followup restores the archived
   assert.equal(submitted.status, 200);
   // Under way, the opportunity is set aside but not charged.
   assert.deepEqual([submitted.body.remaining, row().charged], [1, 0]);
-  // Without smart scheduling in the service the way out holds the result: the source room shows one waiting, the owner releases it.
-  const attention = () => with_ledger(f.home, db => db.prepare('SELECT attention FROM order_links WHERE link_id=?').get(link_id).attention);
-  await drive(service, () => row().state === 'held' && attention() === 1);
-  const waiting = (await call(f.site, '/api/rooms', owner)).rooms.find(item => item.id === source.id);
-  assert.equal(waiting.order_attention, 1);
+  // Without smart scheduling in the service the way out holds the result: the local site reads one waiting, the owner releases it.
+  const waiting = () => { try { return JSON.parse(readFileSync(attention_file(f.home), 'utf8')).waiting; } catch { return null; } };
+  await drive(service, () => row().state === 'held' && waiting() === 1);
   assert.equal(row().charged, 0);
-  order_settle(f.home, { room_id: source.id }, { order_id: row().order_id, turn: 0, decision: 'release' });
-  await drive(service, () => attention() === 0);
+  order_settle(f.home, {}, { order_id: row().order_id, turn: 0, decision: 'release' });
+  await drive(service, () => waiting() === 0);
   const delivered = row();
   assert.deepEqual([delivered.charged, delivered.followups_left], [1, 1]);
-  const listed = await call(f.site, '/api/rooms', owner);
+  const listed = await call(f.site, '/api/rooms', delivered.owner_token);
   const order_room = listed.rooms.find(item => item.id === delivered.room_id);
+  // The service note reached the order room as its strategy for the host.
+  const opened = await call(f.site, `/api/rooms/${delivered.room_id}`, delivered.owner_token);
+  assert.equal((opened.room ?? opened).host_strategy, '服务说明：只回答数据库选型');
   assert.deepEqual([order_room.archived, order_room.archive_after_days], [false, 1]);
   assert.equal(order_room.folder_id, listed.folders.find(folder => folder.system_kind === 'orders').id);
   // A day later the room has archived itself; a followup restores it, runs in the same sessions and charges nothing.
@@ -562,18 +559,48 @@ test('a link order is charged once on delivery; a followup restores the archived
   assert.equal(followed.status, 200);
   assert.equal(followed.body.order.followups_left, 0);
   await drive(service, () => row().state === 'held' && row().turn_seq === 1);
-  order_settle(f.home, { room_id: source.id }, { order_id: row().order_id, turn: 1, decision: 'release' });
+  order_settle(f.home, {}, { order_id: row().order_id, turn: 1, decision: 'release' });
   const after = row();
   assert.equal(after.room_id, delivered.room_id);
   assert.deepEqual(host_sessions, ['', 'host-1', 'host-2', 'host-3']);
   assert.equal(with_ledger(f.home, db => db.prepare('SELECT used FROM order_codes WHERE code_id=?').get(code.code_id).used), 1);
   const guest = await call(f.site, `/api/rooms/${after.room_id}/guest`, after.owner_token);
   assert.deepEqual([(guest.data ?? guest).restricted, (guest.data ?? guest).no_web], [true, true]);
-  const again = (await call(f.site, '/api/rooms', owner)).rooms.find(item => item.id === after.room_id);
+  const again = (await call(f.site, '/api/rooms', after.owner_token)).rooms.find(item => item.id === after.room_id);
   assert.deepEqual([again.archived, again.archive_after_days], [false, 1]);
   const records = await ask({ action: 'redeem' });
   assert.deepEqual(records.body.orders[0].turns.map(turn => [turn.kind, turn.state, turn.result?.document]),
     [['request', 'done', '第 2 版'], ['followup', 'done', '第 4 版']]);
   // The followups are spent: another is refused and nothing is recorded.
   assert.equal((await ask({ action: 'followup', request_id: 'page-request-3', order_id: after.order_id, text: '再改' })).body.error, 'no_followups');
+});
+
+test('a code by time starts when its first order runs, not while the owner decides on it', async t => {
+  const f = await fixture(t);
+  const link_id = `lnk_${'c'.repeat(16)}`, token = 'U'.repeat(43), store = link_store(f.home, link_id);
+  transfer_workflow(f.home, store, 'decision-council', { move: false, overwrite: true });
+  const workflow = { id: 'decision-council', label: '决策会审', description: '', members: CARDS };
+  const snapshot = { host: 'Claude', participants: { Claude: { adapter: 'claude', executable: process.execPath }, Codex: { adapter: 'codex_cli', executable: process.execPath } },
+    timeout_minutes: 10, workflow: { ...workflow, revision: folder_revision(workflow_directory(store, 'decision-council')) }, link_id };
+  const definition = { id: 'decision-council', workflow, input_fields: { request: 'string' }, result_fields: { document: 'string' } };
+  with_ledger(f.home, db => db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at,
+    room_id, token, followups, snapshot, source_site, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, 'z', JSON.stringify(definition),
+    '决策会审', '', '', 0, Date.now(), Number.MAX_SAFE_INTEGER, null, token, 0, JSON.stringify(snapshot), f.site,
+    JSON.stringify({ mode: 'time', minutes: 60, timeout_minutes: 10 })));
+  const { codes: [code] } = key_create(f.home, {}, { link_id, days: 3 });
+  const unsure = { request: async () => ({ action: 'owner' }), output: async () => ({ action: 'deliver' }) };
+  const order = (await link_call(f.home, token, { action: 'submit', code: code.code, request_id: 'page-time-1', input: { request: '要不要换数据库？' } },
+    { judge: unsure })).body.order;
+  const clock = () => with_ledger(f.home, db => db.prepare('SELECT started_at, expires_at FROM order_codes WHERE code_id=?').get(code.code_id));
+  assert.equal(clock().started_at, null);
+  const accepted = Date.now();
+  order_settle(f.home, {}, { order_id: order.order_id, turn: 0, decision: 'accept' });
+  const { service: make } = stand_in(f.site, async () => {});
+  const service = make(f.home);
+  f.services.push(service);
+  const row = () => with_ledger(f.home, db => db.prepare('SELECT state FROM orders WHERE order_id=?').get(order.order_id));
+  await drive(service, () => row().state === 'running');
+  const { started_at, expires_at } = clock();
+  assert.ok(started_at >= accepted, 'the time starts once the turn runs');
+  assert.equal(expires_at, started_at + 60 * 60_000);
 });

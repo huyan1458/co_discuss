@@ -81,6 +81,15 @@ var TEXT = {
   balance: ["剩余 {n} 次，{date} 到期。每次可追问 {f} 次。", "{n} use(s) left, expires {date}. Up to {f} follow-up(s) each time."],
   expired_code: ["这个使用码已过期，剩余次数已作废；记录保留 30 天，可以查看和下载。", "This access code has expired and its remaining uses are void; the records are kept for 30 days and can be read and downloaded."],
   expired_on: ["已于 {date} 过期。", "Expired on {date}."],
+  balance_time_new: ["使用时间 {span}，第一单运行起算，须在 {date} 前开始用。单个任务最长 {limit}。", "{span} of use from when your first order starts running; start by {date}. Each task runs at most {limit}."],
+  balance_time: ["剩余使用时间 {span}，{date} 结束。单个任务最长 {limit}。", "{span} of use left, ending {date}. Each task runs at most {limit}."],
+  expired_time: ["使用时间已于 {date} 结束。", "Your time of use ended {date}."],
+  finishing: ["使用时间已到，正在完成最后一单。", "Your time is up; the last order is being finished."],
+  span_days: ["{d} 天 {h} 小时", "{d} d {h} h"],
+  span_hours: ["{h} 小时 {m} 分钟", "{h} h {m} min"],
+  span_minutes: ["{m} 分钟", "{m} min"],
+  span_day: ["{d} 天", "{d} d"],
+  span_hour: ["{h} 小时", "{h} h"],
   code_invalid: ["使用码不对，或已作废。", "The access code is wrong or no longer valid."],
   too_many: ["错误次数太多，请 10 分钟后再试。", "Too many wrong attempts. Try again in 10 minutes."],
   daily_limit: ["这个使用码今天没接或没做成的次数已满，明天再试。", "This access code has had too many declined or failed requests today. Try again tomorrow."],
@@ -88,6 +97,7 @@ var TEXT = {
   new_title: ["新需求", "New request"],
   submit: ["提交", "Submit"],
   charge_hint: ["交付成功才扣 1 次；没做成或没接不扣。", "A use is taken only when delivery succeeds; nothing is taken if it is not done or not taken."],
+  charge_hint_time: ["使用时间内生成和追问不限次数，一次只做一单。", "Unlimited requests and follow-ups while your time lasts, one at a time."],
   records_title: ["我的记录", "My records"],
   records_empty: ["输入使用码后，这里显示你提交过的需求和结果。", "Once you enter an access code, your requests and results show here."],
   no_records: ["还没有记录。", "No records yet."],
@@ -122,6 +132,7 @@ var TEXT = {
   failed: ["没有做成，不扣次数", "Not completed; no use was taken"],
   short_failed: ["没做成", "Not completed"],
   followup_box: ["追问（还剩 {n} 次）", "Follow up ({n} left)"],
+  followup_box_time: ["追问（使用时间内不限次数）", "Follow up (unlimited while your time lasts)"],
   followup_none: ["这一次的追问用完了；要接着做，点“继续”。", "No follow-ups left for this one; to keep going, use Continue."],
   followup_wait: ["这一单做完后才能追问。", "You can follow up once this order is done."],
   not_delivered: ["这一单没有交付，不能追问；可以点“继续”重新做。", "This one was not delivered, so it cannot be followed up; use Continue to try again."],
@@ -129,6 +140,7 @@ var TEXT = {
   ask: ["追问", "Follow up"],
   continue_box: ["继续：在原来的基础上接着做，交付成功扣 1 次，追问次数重新算。", "Continue: keep working on this; a use is taken when it is delivered, and follow-ups start over."],
   continue_btn: ["继续", "Continue"],
+  continue_box_time: ["继续：在原来的基础上接着做，使用时间内不另外计次。", "Continue: keep working on this; it costs nothing extra while your time lasts."],
   empty_text: ["请先写下要追问或继续的内容。", "Write what you want to ask or continue with first."],
   copy: ["复制", "Copy"],
   copied: ["已复制。", "Copied."],
@@ -160,8 +172,8 @@ function open_store() {
 var $ = function (id) { return document.getElementById(id); };
 // The code is held here for this visit; it is written to the browser only when the person chooses to.
 var code = "";
-var link = { online: null, invalid: false, paused: false, followups: 3, blocked: "" };
-var account = null; // { remaining, expires_at, expired }
+var link = { online: null, invalid: false, paused: false, followups: 3, delivery: null, blocked: "" };
+var account = null; // { mode, remaining, minutes, started_at, timeout_minutes, finishing, expires_at, expired }
 var timer = null, delay = 15000, unknown_tries = 0;
 var ACTIVE = { received: 1, working: 1, checking: 1, held: 1 };
 
@@ -176,6 +188,18 @@ function call(payload) {
       function () { return { status: 0, body: {} }; });
 }
 function day(value) { var date = new Date(value); return isNaN(date) ? "" : date.toLocaleDateString(ZH ? "zh-CN" : "en"); }
+function moment(value) {
+  var date = new Date(value);
+  return isNaN(date) ? "" : date.toLocaleString(ZH ? "zh-CN" : "en", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+// A stretch of minutes in the two largest units.
+function span(minutes) {
+  var total = Math.max(0, Math.ceil(Number(minutes) || 0)), d = Math.floor(total / 1440), h = Math.floor(total % 1440 / 60), m = total % 60;
+  if (d) return h ? tr("span_days", { d: d, h: h }) : tr("span_day", { d: d });
+  return h ? (m ? tr("span_hours", { h: h, m: m }) : tr("span_hour", { h: h })) : tr("span_minutes", { m: m });
+}
+// A service by time: the code carries minutes of use from its first request instead of a number of uses (B2 §0).
+function by_time() { return account ? account.mode === "time" : Boolean(link.delivery && link.delivery.mode === "time"); }
 function normal_code(value) {
   var plain = String(value || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
   return plain.match(/.{1,4}/g) ? plain.match(/.{1,4}/g).join("-") : "";
@@ -241,22 +265,30 @@ function blocked_reason(uses) {
   if (link.online === false) return tr("offline");
   if (!saved.job) return tr("loading");
   if (!code || !account) return tr("need_code");
-  if (account.expired) return tr("expired_code");
+  if (account.expired) return account.finishing ? tr("finishing") : tr("expired_code");
   if (link.paused) return tr("paused");
   if (running()) return tr("in_progress");
-  if (uses && account.remaining <= 0) return tr("no_credits");
+  if (uses && !by_time() && account.remaining <= 0) return tr("no_credits");
   return "";
+}
+function balance_text() {
+  if (!account) return "\\u00a0";
+  if (account.mode !== "time") return account.expired ? tr("expired_on", { date: day(account.expires_at) })
+    : tr("balance", { n: account.remaining, date: day(account.expires_at), f: link.followups });
+  var limit = span(account.timeout_minutes || (link.delivery && link.delivery.timeout_minutes));
+  if (account.expired) return tr(account.started_at ? "expired_time" : "expired_on", { date: moment(account.expires_at) });
+  if (!account.started_at) return tr("balance_time_new", { span: span(account.minutes), date: day(account.expires_at), limit: limit });
+  return tr("balance_time", { span: span((account.expires_at - Date.now()) / 60000), date: moment(account.expires_at), limit: limit });
 }
 function update_controls() {
   var reason = blocked_reason(true) || link.blocked;
   $("submit").disabled = Boolean(reason) || link.online !== true;
-  $("submit").title = reason; $("reason").textContent = reason || tr("charge_hint");
+  $("submit").title = reason; $("reason").textContent = reason || tr(by_time() ? "charge_hint_time" : "charge_hint");
   $("redeem").disabled = link.invalid || Boolean(code) || !$("code").value.trim();
   $("forget").disabled = !code;
   $("code").disabled = Boolean(code);
   $("remember").checked = Boolean(saved.code);
-  $("balance").textContent = !account ? "\\u00a0" : account.expired ? tr("expired_on", { date: day(account.expires_at) })
-    : tr("balance", { n: account.remaining, date: day(account.expires_at), f: link.followups });
+  $("balance").textContent = balance_text();
   render_records();
 }
 function show_state() {
@@ -264,7 +296,7 @@ function show_state() {
   else if (link.online === false) notice(running() ? tr("offline_pending") : tr("offline"), "warn");
   else if (link.paused) notice(tr("paused"), "warn");
   else if (link.blocked) notice(link.blocked, "warn");
-  else if (account && account.expired) notice(tr("expired_code"), "warn");
+  else if (account && account.expired) notice(account.finishing ? tr("finishing") : tr("expired_code"), "warn");
   else if (!code) notice(tr("code_hint"));
   else notice("");
   update_controls();
@@ -332,11 +364,11 @@ function render_turn(turn) {
 }
 function render_more(order) {
   var more = document.createElement("div"); more.className = "more";
-  var live = ACTIVE[order_state(order)], left = Number(order.followups_left) || 0;
+  var live = ACTIVE[order_state(order)], left = Number(order.followups_left) || 0, unlimited = by_time();
   var follow_reason = (live && !link.invalid && link.online !== false ? tr("followup_wait") : "") || blocked_reason(false)
-    || (order.can_followup ? "" : left <= 0 ? tr("followup_none") : order_state(order) !== "done" ? tr("not_delivered") : tr("paused"));
+    || (order.can_followup ? "" : !unlimited && left <= 0 ? tr("followup_none") : order_state(order) !== "done" ? tr("not_delivered") : tr("paused"));
   var continue_reason = blocked_reason(true) || (order.can_continue ? "" : tr("cannot_continue"));
-  var label = document.createElement("label"); label.textContent = tr("followup_box", { n: left });
+  var label = document.createElement("label"); label.textContent = unlimited ? tr("followup_box_time") : tr("followup_box", { n: left });
   var text = document.createElement("textarea"); text.value = (saved.notes || {})[order.order_id] || "";
   text.addEventListener("input", function () { saved.notes = saved.notes || {}; saved.notes[order.order_id] = text.value; save(); });
   text.disabled = Boolean(follow_reason) && Boolean(continue_reason);
@@ -346,7 +378,7 @@ function render_more(order) {
   ask.disabled = Boolean(follow_reason); ask.title = follow_reason;
   var go_on = button(tr("continue_btn"), function () { send_more("continue", order, text.value); }, true);
   go_on.disabled = Boolean(continue_reason) || live; go_on.title = continue_reason;
-  var why = document.createElement("span"); why.className = "muted"; why.textContent = follow_reason || tr("continue_box");
+  var why = document.createElement("span"); why.className = "muted"; why.textContent = follow_reason || tr(unlimited ? "continue_box_time" : "continue_box");
   actions.appendChild(ask); actions.appendChild(go_on); actions.appendChild(why);
   more.appendChild(label); more.appendChild(text); more.appendChild(actions);
   return more;
@@ -356,9 +388,6 @@ function render_records() {
   var list = records();
   if (!code && !list.length) { holder.appendChild(plain(tr("records_empty"))); return; }
   if (!list.length) { holder.appendChild(plain(tr("no_records"))); return; }
-  // Only the newest order of a chain takes follow-ups or a continue; the earlier ones are read only.
-  var continued = {};
-  list.forEach(function (order) { if (order.continues) continued[order.continues] = true; });
   list.forEach(function (order) {
     var box = document.createElement("article"), head = document.createElement("div"), tag = document.createElement("span");
     box.className = "record"; head.className = "record-head";
@@ -370,7 +399,8 @@ function render_records() {
     // What is happening now, in a sentence, for the order still in progress or the one that ended without a result.
     if (ACTIVE[state] || state === "failed") box.appendChild(plain(tr(state === "held" ? "checking" : TEXT[state] ? state : "working")));
     (order.turns || []).forEach(function (turn) { box.appendChild(render_turn(turn)); });
-    if (!continued[order.order_id] && !(account && account.expired)) box.appendChild(render_more(order));
+    // Every record can be continued from (B2 §0 #31004); the computer says which may still follow up or continue.
+    if (!(account && account.expired)) box.appendChild(render_more(order));
     holder.appendChild(box);
   });
   holder.appendChild(button(tr("download_all"), function () { download("records.json", list); }, true));
@@ -388,7 +418,12 @@ function refused(answer) {
   if (answer.status === 503 && error === "computer_offline") { link.online = false; return; }
   if (error === "link_invalid") { link.invalid = true; return; }
   if (error === "code_invalid") { forget(); notice(tr("code_invalid"), "bad"); return "shown"; }
-  if (error === "code_expired") { if (account) account.expired = true; return; }
+  if (error === "code_expired") {
+    // Time ran out: the records still come, so the last order's result arrives while it is finishing.
+    if (account) { account.expired = true; account.finishing = Boolean(answer.body.finishing); }
+    if (answer.body.orders) { saved.records = newest_first(answer.body.orders); save(); }
+    return;
+  }
   if (error === "daily_limit") { link.blocked = tr("daily_limit"); return; }
   if (answer.status === 429 || error === "too_many_attempts") { notice(tr("too_many"), "bad"); return "shown"; }
   link.blocked = tr({ paused: "paused", busy: "busy", no_credits: "no_credits", invalid_input: "bad_input", unavailable: "unavailable", order_running: "in_progress",
@@ -399,6 +434,8 @@ function settle(body) {
   var order = body.order || body;
   if (order && order.order_id) keep_order(order);
   if (typeof body.remaining === "number" && account) account.remaining = body.remaining;
+  // A code by time starts counting on its first request: read it again for when its time ends.
+  if (account && account.mode === "time" && !account.started_at && code) redeem(code);
   show_state();
   if (running()) schedule();
 }
@@ -451,7 +488,9 @@ function redeem(value) {
     var body = answer.body;
     if (answer.status === 200 || (body.error === "code_expired" && body.orders)) {
       code = value; link.online = true;
-      account = { remaining: Number(body.remaining) || 0, expires_at: body.expires_at, expired: Boolean(body.expired) || body.error === "code_expired" };
+      account = { mode: body.mode || "count", remaining: Number(body.remaining) || 0, minutes: body.minutes || 0, started_at: body.started_at || null,
+        timeout_minutes: body.timeout_minutes || null, finishing: Boolean(body.finishing), expires_at: body.expires_at,
+        expired: Boolean(body.expired) || body.error === "code_expired" };
       if ($("remember").checked) saved.code = value;
       saved.records = newest_first(body.orders || []);
       save(); show_state();
@@ -498,6 +537,7 @@ open_store().then(function () {
   if (answer.status === 200) {
     link.online = true; link.paused = Boolean(answer.body.paused);
     if (typeof answer.body.followups === "number") link.followups = answer.body.followups;
+    if (answer.body.delivery) link.delivery = answer.body.delivery;
     var changed = !saved.job || JSON.stringify(saved.job.input_fields) !== JSON.stringify(answer.body.input_fields);
     saved.job = { title: answer.body.title, intro: answer.body.intro, input_fields: answer.body.input_fields };
     if (changed) { saved.draft = {}; $("fields").textContent = ""; delete $("fields").dataset.ready; }

@@ -1042,9 +1042,6 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE room_directory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "system_kind" not in directory_columns:
                 connection.execute("ALTER TABLE room_directory ADD COLUMN system_kind TEXT NOT NULL DEFAULT ''")
-            # A source room shows how many orders through its public link wait for the owner.
-            if "order_attention" not in directory_columns:
-                connection.execute("ALTER TABLE room_directory ADD COLUMN order_attention INTEGER NOT NULL DEFAULT 0")
             connection.executemany("""UPDATE rooms SET title=? WHERE title=? AND id IN
                 (SELECT room_id FROM room_directory WHERE system_kind='steward_private')""",
                 (("MOSS 私信", "MOSS 私聊"), ("MOSS Direct messages", "MOSS private chat")))
@@ -1753,7 +1750,6 @@ def list_rooms(connection, params=None, *, include_group_windows=False, exclude_
               "destroy_after_days": directory[row["id"]]["destroy_after_days"], "destroy_from": idle.get(row["id"], {}).get("destroy_from"),
               "destroy_blocked": idle.get(row["id"], {}).get("destroy_blocked", False),
               "archive_after_days": directory[row["id"]]["archive_after_days"],
-              "order_attention": directory[row["id"]]["order_attention"],
               "archive_from": idle.get(row["id"], {}).get("archive_from"),
               "folder_id": assignments[row["id"]], "texts": room_display_texts(connection, dict(row), templates=templates.get(row["id"], {})),
               "share_link": links.get(row["id"]), **({"window": windows[row["id"]]} if row["id"] in windows else {}),
@@ -2522,19 +2518,15 @@ def convert_moss_room(connection, room):
     return require_room(connection, room["id"])
 
 
-ORDER_ATTENTION_MAX = 10000
-
-
-def set_order_attention(connection, room_id, token, payload):
-    """Owner-only: set how many order requests of a source room wait for the owner; returns the room."""
-    count = payload.get("count")
-    if type(count) is not int or not 0 <= count <= ORDER_ATTENTION_MAX:
-        raise ValueError(Text("count 须为 0 到 {limit} 的整数", limit=ORDER_ATTENTION_MAX))
-    begin_write(connection)
-    require_room(connection, room_id)
-    require_owner(connection, room_id, token)
-    connection.execute("UPDATE room_directory SET order_attention=? WHERE room_id=? AND order_attention<>?", (count, room_id, count))
-    return {"id": room_id, "order_attention": count}
+def order_waiting(service_home):
+    """How many orders wait for the owner, as this computer's runner last wrote it (B2 §10.5a); 0 when it cannot say."""
+    if not service_home:
+        return 0
+    try:
+        count = json.loads((service_home / "orders" / "attention.json").read_text(encoding="utf-8")).get("waiting")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return count if type(count) is int and count >= 0 else 0
 
 
 def manage_room(connection, room_id, action, payload, *, automatic_archive=False):
@@ -3398,14 +3390,6 @@ def update_window_meta(connection, room_id, action, payload):
     return {"window": read_window_meta(connection, room_id), "title": title}
 
 
-def order_source_value(value):
-    """Validate the optional `order_source` of a creation: the source room's id and its owner credential."""
-    if (not isinstance(value, dict) or set(value) != {"room_id", "token"}
-            or any(not isinstance(value[key], str) or not value[key] for key in ("room_id", "token"))):
-        raise ValueError(Text("order_source 须为含 room_id 与 token 的对象"))
-    return {"room_id": value["room_id"], "token": value["token"]}
-
-
 def create_room(connection, payload, control_token="", *, delegation=None, moss_created=False):
     """Create a credential-protected collaboration room, binding retries to the original credentials."""
     if payload.get("mode", "free") != "free":
@@ -3451,10 +3435,12 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         raise ValueError(Text('文件夹编号必须是文本或 null'))
     if system_kind and folder_id is not None:
         raise ValueError(Text('系统房间不参与目录管理或自动销毁'))
-    order_source = order_source_value(payload.get("order_source")) if "order_source" in payload else None
+    order_folder = payload.get("order_folder", False)
+    if not isinstance(order_folder, bool):
+        raise ValueError(Text("order_folder 必须是布尔值"))
     request_text = creation_request(settings, limits)
-    if order_source:
-        request_text += ":order_source:" + order_source["room_id"]
+    if order_folder:
+        request_text += ":order_folder"
     if strategy:
         request_text += ":host_strategy:" + json.dumps(strategy, ensure_ascii=False)
     request_text += ":access:" + token_hash(control_token) + ":" + json.dumps(
@@ -3487,9 +3473,6 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
             if previous["request_text"] not in (request_text, legacy_request_text):
                 raise FileExistsError(Text('该建房提交编号已被其他内容使用'))
             return {**require_room(connection, previous["room_id"]), "duplicate": True, "submission_id": identifier}
-    if order_source:
-        require_room(connection, order_source["room_id"])
-        require_owner(connection, order_source["room_id"], order_source["token"])
     if external_bot and connection.execute("SELECT 1 FROM moss_external_bots WHERE bot_id=?", (external_bot["bot_id"],)).fetchone():
         raise FileExistsError(Text("该外部 Bot 已绑定窗口"))
     if system_kind == "steward_group":
@@ -3508,7 +3491,7 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         if delegation and folder_id is not None and folder_id != moss_topic_folder(connection):
             raise ValueError(Text("群窗口只能在专用工作区创建委托任务房间"))
         folder_id = moss_topic_folder(connection, create=True)
-    elif order_source:
+    elif order_folder:
         # An order room is a passing instance: it goes in the one order folder, as delegated rooms go in theirs.
         folder_id = order_topic_folder(connection, create=True)
     elif folder_id is not None and connection.execute("SELECT 1 FROM topic_folders WHERE id=?", (folder_id,)).fetchone() is None:
@@ -10231,6 +10214,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                            "quotas": account_quotas(connection) if site_manager else {},
                            "quota_pins": quota_pins(connection) if site_manager else None,
                            "quota_plans": quota_plans(connection) if site_manager else None,
+                           # The count on "Listed" in the sidebar: orders waiting for the owner's decision.
+                           "order_waiting": order_waiting(self.server.service_home) if site_manager else 0,
                            "destructions": list_destructions(connection),
                            **object_storage_limits(connection, self.server.database, limit)}
                 readable = self.readable_rooms(connection)
@@ -10669,12 +10654,6 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise PermissionError(Text("需要本房间的控制凭据"))
             begin_write(connection)
             require_owner(connection, room_id, token)
-        elif method == "POST" and parts[3:] == ["order-attention"]:
-            if self.headers.get(ACTING_MEMBER_HEADER):
-                raise PermissionError(Text("需要本房间的控制凭据"))
-            result = set_order_attention(connection, room_id, token, self.read_payload())
-            connection.commit()
-            return self.respond(result)
         elif method == "POST" and len(parts) == 4 and (parts[3] in DIRECTORY_OPERATIONS
                                                       or parts[3] in ADMIN_OPERATIONS and self.admin_session(connection)):
             pass

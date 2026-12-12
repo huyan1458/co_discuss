@@ -48,12 +48,11 @@ const STATES = { active: ["is-green", t("上架中")], paused: ["is-gray", t("�
       <div v-for="link in links || []" :key="link.link_id" class="panel-row orders-row">
         <UIcon name="i-lucide-link-2" class="orders-icon" />
         <div class="orders-text">
-          <strong>{{ link.room_title || link.title }}<small v-if="link.workflow && link.workflow !== link.title">{{ link.workflow }}</small><span class="panel-tag" :class="STATES[link.state]?.[0] || 'is-gray'">{{ STATES[link.state]?.[1] || link.state }}</span><span v-if="link.waiting" class="panel-tag is-red">{{ t("{count} 张待处理", { count: link.waiting }) }}</span></strong>
+          <strong>{{ link.title }}<small v-if="link.workflow && link.workflow !== link.title">{{ link.workflow }}</small><span class="panel-tag" :class="STATES[link.state]?.[0] || 'is-gray'">{{ STATES[link.state]?.[1] || link.state }}</span><span v-if="link.waiting" class="panel-tag is-red">{{ t("{count} 张待处理", { count: link.waiting }) }}</span></strong>
           <small>{{ t("{codes} 个可用码 · {orders} 单 · {time} 上架", { codes: link.codes ?? 0, orders: link.orders ?? 0, time: format_datetime(link.created_at) }) }}</small>
           <small class="orders-url">{{ link.url }}</small>
         </div>
         <button type="button" class="panel-icon-button" :disabled="!link.url" :title="t('复制链接')" :aria-label="t('复制链接')" @click="copy(link.url)"><UIcon name="i-lucide-copy" /></button>
-        <a class="panel-icon-button" :class="{ 'is-disabled': !link.room_url }" :href="link.room_url || undefined" :aria-disabled="!link.room_url" target="_blank" rel="noopener" :title="t('打开来源房间')" :aria-label="t('打开来源房间')"><UIcon name="i-lucide-external-link" /></a>
         <button type="button" class="panel-icon-button" :disabled="link.state === 'revoked' || revoking[link.link_id]" :title="link.state === 'revoked' ? t('已下架') : t('下架')" :aria-label="t('下架')" @click="revoke(link)"><UIcon name="i-lucide-link-2-off" /></button>
       </div>
     </div>

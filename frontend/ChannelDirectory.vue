@@ -145,9 +145,6 @@ function row_attention(room) {
   const entry = live_entry(room);
   if (is_open && open_room_error.value) return { kind: "failed", label: t("执行失败"), running: false };
   const running = room_running(room) || (entry.attention === "running" && !is_open);
-  // Orders waiting for the owner's decision through this room's link: a red dot until decided (B2 §10.5).
-  const orders_waiting = Number(entry.order_attention ?? room.order_attention) || 0;
-  if (orders_waiting > 0) return { kind: "order", label: t("{count} 张订单待你处理", { count: orders_waiting }), running };
   if (running) return { kind: "running", label: t("进行中"), running: true };
   const own = room_attention(entry, false);
   const asks = own?.kind === "running" || (own?.kind === "failed" && failure_dismissed(entry))
@@ -680,21 +677,18 @@ function job_action(op, job) {
 }
 watch(shares_open, open => { if (open) act("share_job_refresh"); });
 watch(() => shared_rooms.value.length + jobs.value.length, count => { if (!count) shares_open.value = false; });
-// "已上架" (B2 §0 "统一管理", "命名"): always under "已发布", with the number of orders waiting for the owner; a room's waiting
-// orders also light its row.
+// "已上架" (B2 §0 "统一管理", "命名"): always under "已发布", with the number of orders waiting for the owner, as the owner's
+// room listing reports it (B2 §10.5a).
 const orders_open = ref(false);
-const order_waiting = computed(() => project_rooms.value.reduce((sum, room) => sum + (Number(room.order_attention) || 0), 0));
+const order_waiting = computed(() => Number(view.value.order_waiting) || 0);
 const order_links_ready = computed(() => !view.value.room_source?.computer || Boolean(view.value.room_source?.remote));
 watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here yet. */ }); }, { immediate: true });
 // A newly waiting order is announced once in the corner; the red dot stays until it is decided.
-watch(() => project_rooms.value.map((room) => [room.id, Number(room.order_attention) || 0]), (now, before) => {
-  if (!before) return;
-  const previous = new Map(before);
-  // Only a rise on a room already listed: the first read of the directory announces nothing.
-  const raised = now.find(([id, count]) => previous.has(id) && count > previous.get(id));
-  if (raised) bridge.notify("info", t("「{room}」有订单等你处理", { room: rooms_by_id.value.get(raised[0])?.title || raised[0] }));
+watch(order_waiting, (now, before) => {
+  // Only a rise after the first read: opening the page announces nothing.
+  if (before !== undefined && now > before) bridge.notify("info", t("{count} 张订单待你处理", { count: now }));
 });
-/** "去设置" from a failed check of a room picked for a new link: the room's settings, or Settings for the online site. */
+/** "去设置" from a failed check when listing a service: the new-room panel, the workflow page or Settings (ChannelWorkspace). */
 function order_settings({ room, target }) {
   emit("manage", { room: room ? current_room(room) : null, action: "order_settings", target });
 }

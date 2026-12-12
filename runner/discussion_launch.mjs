@@ -84,7 +84,7 @@ export function next_instance(platform, taken) {
 }
 
 /** A free name from a used one, as the website numbers copies: Codex → Codex-2, Codex-review → Codex-review2. */
-function free_instance(name, taken) {
+export function free_instance(name, taken) {
   if (!name.includes('-')) return next_instance(name, taken);
   for (let number = 2; ; number++) if (!taken.has(`${name}${number}`)) return `${name}${number}`;
 }
@@ -4061,7 +4061,7 @@ function create_launch_room(input, config, record, options) {
 }
 
 /** Resolve project roots from a registered room, saved project or the local creation form. */
-function library_projects(home, input, restricted = false) {
+export function library_projects(home, input, restricted = false) {
   const config = input.room_id ? room_config_by_id(home, input.room_id) : null;
   if (restricted && (input.cwd || input.extra_directories?.length)) throw new Error('此请求须使用项目编号或房间编号');
   const selected = input.project_id || input.target_project_id;
@@ -4603,8 +4603,8 @@ async function room_cards(home, raw) {
 /**
  * Which room an order-link action (`order-link-*`, `order-key-*`, `order-*`, B2 §10.5) speaks for: the room whose host
  * holds the task's access file; else the room named with its owner credential (the web page); else, from this
- * computer's own terminal (`terminal`), the registered room by its ID. Without a room only the owner's overview
- * (`order-link-list`) runs. An order room itself never opens a link.
+ * computer's own terminal (`terminal`), the registered room by its ID. Without a room the owner acts on every service.
+ * An order room itself never lists a service.
  */
 async function order_owner(home, input, { access_file, terminal }) {
   if (access_file) {
@@ -4612,7 +4612,8 @@ async function order_owner(home, input, { access_file, terminal }) {
     if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能上架服务')), { code: 'order_room', http_status: 403, details: {} });
     return { config, view: room, room_id: config.room, site: config.site, token: config.token, by_host: true };
   }
-  if (!input.room_id) return {};
+  // The owner's management page lists services without a room; order rooms then go to the site it speaks for.
+  if (!input.room_id) return input.site ? { site: input.site } : {};
   if (terminal && !input.token) {
     const config = room_config_by_id(home, input.room_id);
     if (!config) throw new Error(t('本机没有登记房间 {room}', { room: input.room_id }));
@@ -5175,12 +5176,21 @@ function workflow_library(home) {
 }
 
 /** Whether a card's platform can start here: saved software settings, or an API with a saved key. */
-function card_platform_ready(home, name) {
+export function card_platform_ready(home, name) {
   const platform = platform_of(name || '');
   if (!platform) return false;
   const saved = launch_settings(home).participants[platform];
   const location = adapter_profile(saved?.adapter)?.location;
   return Boolean(saved ? (location ? saved[location] : saved.adapter === 'api') : card_api_profile(home, platform));
+}
+
+/** The settings a workflow card's member starts with: the card's own over the official API card's, if one is saved. */
+export function card_profile(home, agent) {
+  const api = card_api_profile(home, platform_of(agent.name));
+  const card = Object.fromEntries(['project_access', 'model', 'effort', 'service_tier'].filter(field => agent[field]).map(field => [field, agent[field]]));
+  // An API member has no command line, so a card asking for more than writing gets the most it allows.
+  if (api && card.project_access && !access_levels('api').includes(card.project_access)) card.project_access = 'write';
+  return { ...api, ...card };
 }
 
 /**
@@ -5198,12 +5208,7 @@ async function join_workflow_cards(home, config, roster, workflow, members, card
     if (current?.status === 'away') { await room_member(home, { ...owner, action: 'rejoin', name: current.name }); continue; }
     const taken = new Set([...roster.map(member => member.name), ...Object.values(next)]);
     const name = taken.has(agent.name) ? free_instance(agent.name, taken) : agent.name;
-    const api = card_api_profile(home, platform_of(agent.name));
-    const card = Object.fromEntries(['project_access', 'model', 'effort', 'service_tier'].filter(field => agent[field]).map(field => [field, agent[field]]));
-    // An API member has no command line, so a card asking for more than writing gets the most it allows.
-    if (api && card.project_access && !access_levels('api').includes(card.project_access)) card.project_access = 'write';
-    const profile = { ...api, ...card };
-    const joined = await room_member(home, { ...owner, action: 'add', name, participants: { [name]: profile } });
+    const joined = await room_member(home, { ...owner, action: 'add', name, participants: { [name]: card_profile(home, agent) } });
     next[agent.card] = joined.member;
     if (agent.label) labels[joined.member] = agent.label;
     if (agent.description) descriptions[joined.member] = agent.description;

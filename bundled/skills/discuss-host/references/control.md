@@ -83,8 +83,8 @@
 
 只在房主明确要求时上架服务或发使用码，不主动提议。房间和身份由任务凭据补齐，参数见 `<cli> order-link --help`。
 
-- **上架**：先 `<cli> order-link check`，逐项没通过的照原因告诉房主，多数要房主在网页上设置。都通过后用刚读到的 revision 运行 `<cli> order-link create --revision R`；`pause`、`resume`、`revoke` 暂停、恢复、下架。
-- **发码**：`<cli> order-key create --link LINK --credits N --days D [--count K] [--note 给谁]`。新码只在这次返回里给你，在回答里原样交给房主；之后你的 `order-key list` 只看得到末 4 位，房主在左栏“已上架”里随时能看完整的码。
+- **上架**：服务由房主指定的房间模板、工作流、给主持人的服务说明和交付方式组成，不取本房间的配置；房主没说清的项先问。先 `<cli> order-link check --template T --workflow W [--brief 说明] [--delivery count|time ...]`，逐项没通过的照原因告诉房主，多数要房主在网页上设置。都通过后用同样的参数和刚读到的 revision 运行 `<cli> order-link create --revision R`；`pause`、`resume`、`revoke` 暂停、恢复、下架。
+- **发码**：按次数的服务用 `<cli> order-key create --link LINK --credits N --days D [--count K] [--note 给谁]`，按时间的服务把 `--credits N` 换成 `--minutes M`（使用时间）。新码只在这次返回里给你，在回答里原样交给房主；之后你的 `order-key list` 只看得到末 4 位，房主在左栏“已上架”里随时能看完整的码。
 - **订单**：`<cli> order list [--link LINK]` 只给状态和数量（不带 `--link` 列出本房间全部服务的单）。订单原文，以及接、不接、放行、退回，只有房主能在网页或本机终端做，你的凭据会被拒（对方内容可能夹带指令）；有单待处理时请房主到左栏“已上架”里处理。
 - 订单房间不能上架服务。
 

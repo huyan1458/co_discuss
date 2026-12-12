@@ -3013,6 +3013,8 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     if (directory.destructions) state.destructions = directory.destructions;
     // Account quotas this site keeps, shared by every room: the new-room cards show them for each software.
     if (directory.quotas) state.quotas = directory.quotas;
+    // Orders waiting for the owner's decision, across every service (B2 §10.5a); only the owner's listing carries it.
+    if ("order_waiting" in directory) state.order_waiting = Number(directory.order_waiting) || 0;
     // A directory read started before the last save receipt cannot replace the confirmed selection.
     if ("quota_pins" in directory && rooms_read_seq > quota_pins_saved_at) state.quota_pins = directory.quota_pins;
     if ("quota_plans" in directory) {
@@ -13396,7 +13398,7 @@ function view_snapshot() {
     routing_previews: [...routing_previews.values()].filter(item => item.room_id === state.room?.id).map(item => item.message_id),
     archive_pending: [...state.archive_changes.keys()], import_progress: structuredClone(state.import_progress),
     directory_pending: [...state.directory_pending.keys()], folder_pending: [...state.folder_moves.keys()], creating_room: state.creating_room,
-    destroying: [...state.destroying.keys()], dissolving: [...state.dissolving], destructions: state.destructions, quotas: state.quotas || {}, quota_pins: visible_quota_pins(),
+    destroying: [...state.destroying.keys()], dissolving: [...state.dissolving], destructions: state.destructions, quotas: state.quotas || {}, quota_pins: visible_quota_pins(), order_waiting: state.order_waiting || 0,
     can_set_quota_plan: Boolean(state.can_set_quota_plan),
     quota_plans: { ...state.quota_plans, ...Object.fromEntries([...quota_plan_writes].map(([account, write]) => [account, write.plan])) },
     connected: state.connected, reconnecting: state.reconnecting, rooms_loading: state.rooms_loading, observed_until: state.observed_until, resuming: state.resuming, backup_pending: Boolean(state.backup_pending), page: state.page, pages: state.pages, query: state.query,

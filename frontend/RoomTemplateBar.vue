@@ -1,16 +1,22 @@
 <script setup>
-/** The new-room header's selector groups applying, managing and saving room templates. */
+/**
+ * The new-room header's selector groups applying, managing and saving room templates. Given `modelValue` it only picks a
+ * template (listing a service, B2 §0): the choice is emitted instead of applied to the new-room form, without the tools.
+ */
 import { computed, inject, ref } from "vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import RoomTemplateDialog from "./RoomTemplateDialog.vue";
 import { t } from "./i18n.js";
 
+const props = defineProps({ modelValue: { type: String, default: undefined } });
+const emit = defineEmits(["update:modelValue"]);
 const { view, bridge } = inject("discussion");
+const picking = computed(() => props.modelValue !== undefined);
 const NAME_MAX = 60;
 
 const templates = computed(() => view.value.launch.room_templates || []);
 const default_id = computed(() => view.value.launch.default_room_template_id || "");
-const active_id = computed(() => view.value.active_room_template_id || "");
+const active_id = computed(() => picking.value ? props.modelValue || default_id.value : view.value.active_room_template_id || "");
 const can_manage = computed(() => view.value.launch.available || view.value.launch.remote);
 const directory = computed(() => view.value.launch.workspace?.cwd || "");
 
@@ -28,6 +34,7 @@ const selected = computed(() => active.value || templates.value.find(template =>
 const update_label = computed(() => active.value ? t("用当前表单更新「{name}」", { name: template_label(active.value) }) : "");
 
 function apply(template) {
+  if (picking.value) { emit("update:modelValue", template.id); menu_open.value = false; return; }
   if (bridge.apply_room_template(template.id)) menu_open.value = false;
   else bridge.notify("error", t("找不到模板「{name}」，可能已被删除", { name: template.name }));
 }
@@ -100,7 +107,7 @@ function protected_template(template) {
 </script>
 
 <template>
-  <div class="room-template-bar">
+  <div class="room-template-bar" :class="{ 'is-picker': picking }">
     <UPopover v-model:open="menu_open" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'channel-menu room-template-popover z-[100]' }">
       <button type="button" class="room-template-trigger" :aria-label="t('房间模板')" :title="selected ? template_label(selected) : t('房间模板')">
         <UIcon name="i-lucide-layout-template" />
@@ -116,7 +123,7 @@ function protected_template(template) {
               <span class="room-template-name">{{ template_label(template) }}</span>
             </button>
             <span v-if="busy[template.id]" class="room-template-loading"><UIcon name="i-lucide-loader-circle" class="animate-spin" /></span>
-            <div class="room-template-tools" :class="{ 'is-busy': busy[template.id] }">
+            <div v-if="!picking" class="room-template-tools" :class="{ 'is-busy': busy[template.id] }">
               <span :title="template.id === default_id ? t('当前默认模板') : t('设为默认')" :class="{ 'is-default': template.id === default_id }">
                 <button type="button" :aria-label="template.id === default_id ? t('当前默认模板') : t('设为默认')" :disabled="!can_manage || busy[template.id] || template.id === default_id" @click="make_default(template)">
                   <UIcon name="i-lucide-star" mode="svg" :class="{ 'room-template-star': template.id === default_id }" />
@@ -131,7 +138,7 @@ function protected_template(template) {
             </div>
           </div>
         </div>
-        <div class="room-template-save">
+        <div v-if="!picking" class="room-template-save">
           <button v-if="active" type="button" :title="update_label" :disabled="!can_manage || busy[active.id]" @click="overwrite(active)">
             <UIcon name="i-lucide-save" /><span class="room-template-name">{{ update_label }}</span>
           </button>
@@ -141,7 +148,7 @@ function protected_template(template) {
         </div>
       </template>
     </UPopover>
-    <RoomTemplateDialog v-model:open="saving_open" source="create" :directory="directory" start_new />
+    <RoomTemplateDialog v-if="!picking" v-model:open="saving_open" source="create" :directory="directory" start_new />
     <ConfirmDialog :open="Boolean(renaming)" v-model:value="rename_value" :title="t('重命名模板')" :input-label="t('模板名称')" :error="rename_error" :confirm-label="t('保存')"
       @update:open="!$event && (renaming = null, rename_value = null)" @confirm="confirm_rename" />
     <ConfirmDialog :open="Boolean(deleting)" :title="t('删除模板')" :description="deleting ? t('删除模板「{name}」？已建的房间不受影响。', { name: template_label(deleting) }) : ''" :confirm-label="t('删除')" danger
@@ -151,6 +158,9 @@ function protected_template(template) {
 
 <style scoped>
 .room-template-bar { position: absolute; inset-block-start: 20px; inset-inline-end: 52px; max-width: min(220px, 42%); }
+.room-template-bar.is-picker { position: static; max-width: none; }
+.is-picker .room-template-trigger { width: 100%; height: 32px; }
+.is-picker .room-template-trigger > .room-template-name { flex: 1; text-align: left; }
 .room-template-trigger { display: flex; align-items: center; gap: 5px; height: 28px; max-width: 100%; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: 7px; color: var(--ui-text-toned); font-size: 12px; }
 .room-template-trigger:hover, .room-template-trigger[data-state="open"] { border-color: var(--ui-border-accented); background: var(--ui-bg-elevated); }
 .room-template-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -140,42 +140,55 @@ A message from another room goes to this room's current host: an idle host takes
 
 ### 7. List a service with access codes
 
-List a room that has a workflow as a service and get a public link for it. You give access codes to people; they enter a code on the link's page, describe what they need, submit, and get the result on the same page. Orders run with this room's members, host and workflow. Every service, access code and order is managed in one place: **Listed** in the sidebar.
+List a service from a room template and a workflow, and get a public link for it. You give access codes to people; they enter a code on the link's page, describe what they need, submit, and get the result on the same page. Every service, access code and order is managed in one place: **Listed** in the sidebar.
 
 - **Before you start**:
-  - The room's workflow is on, and every card has a member.
-  - The members are started by this computer. Members joined from their own window, manual members and desktop apps cannot work on service orders; members added from an expert preset can.
+  - The template's members are started by this computer. Manual members cannot work on service orders; members added from an expert preset can.
+  - The software or key of each card in the workflow is set up on this computer.
   - This computer is bound to an online site, and the entry Worker was deployed with the site (see [Deployment](../deployment.md)).
   - Smart scheduling and its key are set up in the new-room settings.
-- **List it**: sidebar **Listed** → **List a service**, then under **Room to use as the setup** pick a room with a workflow (rooms without one are greyed out with the reason).
-  - The checks are listed one by one first, and any that fail say why.
-  - Once they all pass, fill in the title and description (they default to the workflow's name and description) and how many followups each opportunity allows (0–10, default 3), then click **Generate link**.
-  - Listing records the room's setup as it is then. Changing members or the workflow in the room afterwards does not affect the service; to use the new setup, unlist it and list it again.
-  - You can copy the link again later.
+- **List it**: sidebar **Listed** → **List a service**, then fill in, in order:
+  1. A name and description (they see these; they default to the workflow's name and description).
+  2. A room template: the order rooms' members and host come from it. If the template names no host, its first member hosts; if it has no members, the first card's member does.
+  3. A workflow (required): each card adds a member, as when you pick a workflow for a new room.
+  4. A service note for the host: what the job covers and what to watch for. It goes only to the host of this service's order rooms, is not shown on their page, and does not change your usual host. The template's own room strategy is not carried into order rooms. The host is told not to repeat the note to them, but a followup could still draw it out, so keep anything that must not leak out of it.
+  5. Where to list it: only **Website** for now; **API** and **Bot** are greyed out, not supported yet.
+  6. How it delivers:
+     - **By count**: set **Follow-ups per use** (0–10, default 3).
+     - **By time**: set the **Time of use** (the default for new codes) and the **Timeout** (the longest one task may run, default 30 minutes).
+
+  The checks are listed one by one first, and any that fail say why. Once they all pass, list it. Listing records the template, workflow and note as they are then; editing the template or workflow afterwards does not affect the service. To use the new setup, unlist it and list it again. One computer can list several services, and you can copy a link again later.
 - **Hand out access codes**:
-  - Fill in the number of uses, the days the code is valid and a note (who it is for). You can make several codes at once.
-  - Codes are kept on this computer. You can see and copy one under **Access codes** at any time, or use **Copy link with code** to send both together. If a code is lost or sent to the wrong person, revoke it.
-  - The code list can be filtered by **Available**, **Used up**, **Expired** and **Invalidated**, and shows each code's note, uses left, expiry and last use.
-- **One opportunity**: one result, plus a few free followups.
+  - For a service by count: fill in the number of uses, the days it is valid and a note (who it is for).
+  - For a service by time: fill in the time of use, the days it is valid and a note. The time of use runs from when their first order starts running, not while it waits for you; the valid days are how long they have to start.
+  - You can make several codes at once. Codes are kept on this computer. You can see and copy one under **Access codes** at any time, or use **Copy link with code** to send both together. If a code is lost or sent to the wrong person, revoke it.
+  - The code list can be filtered by **Available**, **Used up**, **Expired** and **Invalidated**, and shows each code's note, uses or time left, expiry and last use.
+- **By count**: one opportunity is one result, plus a few free followups.
   - Only a delivered result uses up an opportunity. An order that is declined, fails or that you return uses up nothing.
   - Followups are checked by smart scheduling first. A followup that asks for a different job is refused and is not counted.
   - **Continue** spends another opportunity to keep working in the same order room, with the followup count reset.
-  - Once a code has 10 declined or failed turns in a day, it takes no new orders, followups or continuations for the rest of that day.
+- **By time**: while the time of use lasts, results, followups and continuations are not counted. Orders still run one at a time, and followups are still checked by smart scheduling first.
+  - When the time is up, the turn under way finishes and is delivered; after that the records can only be read.
+  - A task that runs past the timeout fails.
+- **Daily limit**: once a code has 10 declined or failed turns in a day, it takes no new orders, followups or continuations for the rest of that day.
 - **What they see**:
-  - The title, description, uses left, expiry, and **My records** (each opportunity's inputs, progress and results, turn by turn).
+  - The title, description, and **My records** (each opportunity's inputs, progress and results, turn by turn). Every record can be continued.
+  - A service by count also shows the uses left and the expiry; a service by time shows the time left and the longest one task may run.
+  - When the time is up but the last order is still running, the page says it is finishing the last order.
   - They never see the room, members, models or logs. Room message numbers and member names are removed from results before delivery.
-  - When a code expires, its remaining uses are void. Its records stay readable for 30 days; after that only the counts are kept.
+  - Once a code expires it can no longer be used. Its records stay readable for 30 days; after that only the counts are kept.
   - Unless they tick “Remember the code and records in this browser”, the code and records stay only in the open page and are gone once it is closed.
 - **Waiting for you**: a turn stops when smart scheduling is unsure whether to take it, or when the outgoing check holds a result.
   - **Listed** in the sidebar shows how many wait for you, and your default message channel tells you once.
   - **Listed** then opens on its **Orders** tab with these first; accept, decline, release or return each on its row. Returned results use up nothing.
-- **Order rooms**: each order gets a new room in the **Service orders** folder in the sidebar. After delivery, a room archives itself once it has been idle for a day; a followup or continuation restores it and carries on in the same sessions.
+- **Order rooms**: each order gets a new room in the **Service orders** folder in the sidebar, with the members and host from the service's template and workflow. After delivery, a room archives itself once it has been idle for a day; a followup or continuation restores it and carries on in the same sessions.
 - **Pause and unlist**: while a service is paused it takes no new orders, followups or continuations, and running ones finish; resuming brings it back. **Unlist** ends the link at once.
 - **One order at a time**: this computer runs one order at a time. While it is busy, submissions are told to try again later.
 - **Web access**: members that can turn web access off (API members) go without it in order rooms; software that cannot, such as Claude Code and Codex, runs as usual.
 - **Command line** (the commands keep their `order-*` names):
-  - `codiscuss order-link check|create|list|pause|resume|revoke --room <room>`: check, list, show, pause, resume or unlist
-  - `codiscuss order-key create|list|revoke --link <service> --credits N --days D --note TEXT` (`list` without `--link` lists them all)
+  - `codiscuss order-link check|create --template <template> --workflow <workflow> [--project <project>] [--brief TEXT] [--delivery count|time] [--followups N] [--minutes M] [--timeout-minutes M]`: check and list. Listing needs the `--revision` the check returned. For a project's workflow, give the project ID with `--project`.
+  - `codiscuss order-link list|pause|resume|revoke [--link <service>]`: show, pause, resume or unlist.
+  - `codiscuss order-key create|list|revoke --link <service> (--credits N | --minutes M) --days D --note TEXT` (`list` without `--link` lists them all)
   - `codiscuss order list|view|decide` (`list` without `--link` lists them all)
 
   The room's host can list a service, hand out codes and see order states, but only when you ask it to. Full codes, an order's text, and accepting, declining, releasing or returning it, are yours alone, on the web page or this computer's terminal.

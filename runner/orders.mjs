@@ -22,6 +22,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ADAPTER_PROFILES, adapter_capabilities, AI_PLATFORMS } from './adapters/profiles.mjs';
 import { launch_discussion, launch_settings, participant_profile } from './discussion_launch.mjs';
 import { saved_api_keys } from './discussion_api.mjs';
+import { atomic_json } from './files.mjs';
 import { decide_order_output, decide_order_request, SCHEDULER_PROVIDERS, validate_scheduler } from './scheduler.mjs';
 import { SHARE_HOME_FOLDERS } from './share_shared.mjs';
 import { scan_text_spots } from './site_deploy.mjs';
@@ -32,6 +33,8 @@ import { read_room_templates } from './room_templates.mjs';
 import { assert_workflow_enabled, folder_revision, get_workflow, transfer_workflow, workflow_cards, workflow_directory } from './workflows.mjs';
 
 export const RUN_LIMIT_MS = 30 * 60_000;
+/** How long one turn may run: a service by time sets its own timeout (B2 §0 #31004), everything else the usual half hour. */
+const run_limit = order => (JSON.parse(order.snapshot).timeout_minutes || 0) * 60_000 || RUN_LIMIT_MS;
 // A room with nothing queued or running for this long, and no accepted result, has stopped working on the order.
 export const IDLE_GRACE_MS = 90_000;
 const RESULT_FILE = 'result.json';
@@ -87,10 +90,13 @@ function open_ledger(home) {
   // A link per room (B2 §10.3): the token is kept so the owner can copy it again; the room's setup is pinned in `snapshot`.
   const link_columns = new Set(db.prepare('PRAGMA table_info(order_links)').all().map(column => column.name));
   for (const [name, type] of [['room_id', 'TEXT'], ['token', 'TEXT'], ['followups', 'INTEGER'], ['snapshot', 'TEXT'], ['paused_at', 'INTEGER'],
-    ['source_site', 'TEXT'], ['source_token', 'TEXT'], ['attention', 'INTEGER']]) if (!link_columns.has(name)) db.exec(`ALTER TABLE order_links ADD COLUMN ${name} ${type}`);
+    ['source_site', 'TEXT'], ['source_token', 'TEXT'], ['attention', 'INTEGER'],
+    // How a service delivers and its note for the host (B2 §0 #31004); a service made before is by count.
+    ['delivery', 'TEXT'], ['brief', 'TEXT']]) if (!link_columns.has(name)) db.exec(`ALTER TABLE order_links ADD COLUMN ${name} ${type}`);
   // The first links, one definition file each, were test links: they end with this upgrade.
   if (!link_columns.has('room_id')) db.prepare('UPDATE order_links SET revoked_at=? WHERE revoked_at IS NULL').run(Date.now());
-  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS order_links_room ON order_links(room_id) WHERE revoked_at IS NULL AND room_id IS NOT NULL;
+  // A service is no longer one per room (B2 §0 #31004): it is made from a template and a workflow.
+  db.exec(`DROP INDEX IF EXISTS order_links_room;
     CREATE UNIQUE INDEX IF NOT EXISTS order_links_token ON order_links(token) WHERE token IS NOT NULL;
     CREATE TABLE IF NOT EXISTS order_codes (code_id TEXT PRIMARY KEY, link_id TEXT NOT NULL, code_hash TEXT NOT NULL UNIQUE, code_tail TEXT NOT NULL,
       note TEXT NOT NULL, credits INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
@@ -100,7 +106,10 @@ function open_ledger(home) {
       created_at INTEGER NOT NULL, finished_at INTEGER, UNIQUE (order_id, seq));
     CREATE TABLE IF NOT EXISTS order_code_misses (link_id TEXT NOT NULL, at INTEGER NOT NULL);`);
   // The code itself, so the owner can read and copy it again (B2 §0 unified management); codes made before stay tail-only.
-  if (!db.prepare('PRAGMA table_info(order_codes)').all().some(column => column.name === 'code')) db.exec('ALTER TABLE order_codes ADD COLUMN code TEXT');
+  const code_columns = new Set(db.prepare('PRAGMA table_info(order_codes)').all().map(column => column.name));
+  // The code itself, then a code by time: its time of use and when its first order started it (B2 §0 #31004).
+  for (const [name, type] of [['code', 'TEXT'], ['minutes', 'INTEGER'], ['started_at', 'INTEGER']])
+    if (!code_columns.has(name)) db.exec(`ALTER TABLE order_codes ADD COLUMN ${name} ${type}`);
   return db;
 }
 
@@ -404,7 +413,7 @@ export function order_request(home, action, body) {
   throw order_error('invalid_request', 404, '接口不存在');
 }
 
-function local_site(home) {
+export function local_site(home) {
   try { return `http://127.0.0.1:${JSON.parse(readFileSync(join(home, 'local-settings.json'), 'utf8')).port || 8765}`; }
   catch { return 'http://127.0.0.1:8765'; }
 }
@@ -501,8 +510,8 @@ async function start_order_now(home, db, order, options) {
         participants: snapshot.participants, workflow: { id: snapshot.workflow.id, scope: 'project', project_id, members: snapshot.workflow.members },
         room: { title: t('订单 {id} · {order}', { id: definition.id, order: order.order_id }), goal: '', user_request: '', mode: 'free',
           host: snapshot.host, experts: Object.fromEntries(names.map(name => [name, 'cli'])), members: names, submission_id: `order-${order.order_id}`,
-          // A link's order room goes in the order folder; the site checks the source owner's credential (B2 §0).
-          ...(snapshot.source ? { order_source: snapshot.source } : {}) } },
+          // A service's order room goes in the order folder, with the service note for its host as the room's strategy (B2 §0).
+          ...(snapshot.link_id ? { order_folder: true } : {}), ...(snapshot.host_strategy ? { host_strategy: snapshot.host_strategy } : {}) } },
       options.launch_options || {});
     } catch (error) {
       if (error.launch?.stage === 'not_started') return conclude(db, order, 'failed', 'launch_failed', [{ path: 'launch', rule: 'failed', message: error.message }]);
@@ -521,6 +530,17 @@ async function start_order_now(home, db, order, options) {
   if (!Number.isSafeInteger(message_id)) throw new Error('task message receipt has no message ID');
   update_order(db, order.order_id, { first_message_id: message_id, state: 'running' });
   db.prepare('UPDATE order_turns SET message_id=? WHERE order_id=? AND seq=?').run(message_id, order.order_id, order.turn_seq);
+  start_code_clock(db, order, Date.now());
+}
+
+/**
+ * A code by time starts when its first order actually runs (B2 §0, review #31009 item 3): time the owner takes over a
+ * waiting order is not taken from the person. Its time of use then ends that many minutes later.
+ */
+function start_code_clock(db, order, now) {
+  if (!order.code_id) return;
+  db.prepare('UPDATE order_codes SET started_at=?, expires_at=? + minutes * 60000 WHERE code_id=? AND minutes IS NOT NULL AND started_at IS NULL')
+    .run(now, now, order.code_id);
 }
 
 /** Write the current turn's state (and result) on its row; an order without turns (the owner's own) has none. */
@@ -710,7 +730,7 @@ async function deliver_or_hold(home, db, order, definition, candidate, text, jud
  */
 async function watch_order(home, db, order, now, judge = order_judge) {
   const snapshot = JSON.parse(order.snapshot), definition = JSON.parse(order.definition);
-  if (now - (order.started_at || order.created_at) > RUN_LIMIT_MS) return conclude(db, order, 'failed', 'execution_timeout');
+  if (now - (order.started_at || order.created_at) > run_limit(order)) return conclude(db, order, 'failed', 'execution_timeout');
   const view = await room_call(order, '');
   if (view.archived) return conclude(db, order, 'failed', 'room_stopped');
   if (!order.review_message_id) {
@@ -785,28 +805,28 @@ export async function advance_orders(home, options = {}) {
 const RECORD_KEEP_MS = 30 * 86_400_000;
 const WAITING_STATES = ['review', 'held'];
 
+/** Where the local site reads how many orders wait for the owner (the count on “Listed” in the sidebar). */
+export const attention_file = home => join(home, 'orders', 'attention.json');
+
 /**
- * Show each link's source room how many of its orders wait for the owner (the red dot in the room list), and tell the
- * owner once per waiting turn on the default message channel (B2 §10.5). A failed write is tried on the next poll.
+ * Leave the number of orders waiting for the owner where the local site reads it, and tell the owner once per waiting
+ * turn on the default message channel (B2 §10.5a). A failed notice is tried on the next poll.
  */
 async function sync_attention(home, db, options) {
-  const links = db.prepare('SELECT * FROM order_links WHERE room_id IS NOT NULL AND (revoked_at IS NULL OR attention>0)').all();
-  for (const link of links) {
-    const waiting = db.prepare(`SELECT order_id, turn_seq, state FROM orders WHERE link_id=? AND state IN ('review','held')`).all(link.link_id);
+  const waiting = db.prepare(`SELECT o.order_id, o.turn_seq, o.state, o.room_id, o.site, l.link_id, l.title FROM orders o
+    JOIN order_links l ON l.link_id=o.link_id WHERE o.state IN ('review','held')`).all();
+  let saved = null;
+  try { saved = JSON.parse(readFileSync(attention_file(home), 'utf8')).waiting; } catch {}
+  if (saved !== waiting.length) atomic_json(attention_file(home), { waiting: waiting.length });
+  if (!waiting.length) return;
+  const { send_notice } = await import('./channels.mjs');
+  for (const item of waiting) {
     try {
-      if (waiting.length !== (link.attention || 0)) {
-        const response = await site_fetch(`${link.source_site}/api/rooms/${link.room_id}/order-attention`, { method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': link.source_token }, body: JSON.stringify({ count: waiting.length }),
-          redirect: 'error', signal: AbortSignal.timeout(SITE_TIMEOUT_MS) });
-        if (response.ok) db.prepare('UPDATE order_links SET attention=? WHERE link_id=?').run(waiting.length, link.link_id);
-      }
-      if (!waiting.length) continue;
-      const { send_notice } = await import('./channels.mjs');
-      for (const item of waiting) await with_channel_locale(home, () => send_notice(home, { key: `order-wait:${item.order_id}:${item.turn_seq}:${item.state}`,
-        room: { site: link.source_site, room: link.room_id, title: link.title },
-        paragraphs: [item.state === 'review' ? t('服务「{title}」有一单拿不准接不接，等你处理：到左栏“已上架”里接或不接。', { title: link.title })
-          : t('服务「{title}」有一单的成品被出口检查扣下，等你处理：到左栏“已上架”里放行或退回。', { title: link.title })] }));
-    } catch (error) { options.log?.(`order link ${link.link_id}: ${error.message}`); }
+      await with_channel_locale(home, () => send_notice(home, { key: `order-wait:${item.order_id}:${item.turn_seq}:${item.state}`,
+        room: { site: item.site, room: item.room_id || '', title: item.title },
+        paragraphs: [item.state === 'review' ? t('服务「{title}」有一单拿不准接不接，等你处理：到左栏“已上架”里接或不接。', { title: item.title })
+          : t('服务「{title}」有一单的成品被出口检查扣下，等你处理：到左栏“已上架”里放行或退回。', { title: item.title })] }));
+    } catch (error) { options.log?.(`order link ${item.link_id}: ${error.message}`); }
   }
 }
 
@@ -823,7 +843,7 @@ function forget_expired(db, now) {
 async function advance_one(home, db, order, now, options) {
   try {
     if (order.state === 'starting') {
-      if (now - (order.started_at || order.created_at) <= RUN_LIMIT_MS) await start_order(home, db, order, options);
+      if (now - (order.started_at || order.created_at) <= run_limit(order)) await start_order(home, db, order, options);
       else {
         // A room the launch made without our knowing its ID is still archived, not left behind.
         const room_id = order.room_id || journal_room(home, order);

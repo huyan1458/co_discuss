@@ -34,8 +34,8 @@ from backend.entry_guard import browser_cookie_name, proof
 from backend.object_storage import (DEFAULT_RETENTION_DAYS, QUOTA_NAME, SETTINGS_NAME, ManagedStorageOffline,
                                     StorageUnavailable, configured_storage)
 from backend.server import (ATTACHMENT_POLICY, DiscussionServer, HttpReadConnections, attachment_path, page_host,
-                            connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments, require_room,
-                            sweep_attachments, thumbnail_path)
+                            connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments, order_waiting,
+                            require_room, sweep_attachments, thumbnail_path)
 from backend.texts import Text, incoming_text, load_texts, save_text
 
 
@@ -5252,36 +5252,34 @@ class DiscussionTests(unittest.TestCase):
         self.assertFalse(self.request(base + "/pin", {"actor": "用户", "pinned": False})[1]["pinned"])
         self.assertTrue(self.request(base + "/archive", {"actor": "用户"})[1]["archived"])
 
-    def test_order_rooms_go_in_the_order_folder_and_attention_is_owner_only(self):
-        """An order room needs the source owner's credential and goes in the one order folder; the source's pending count is owner-set."""
+    def test_order_rooms_go_in_the_order_folder_and_the_waiting_count_is_owner_only(self):
+        """An order room goes in the one order folder; the owner's room list says how many orders the runner left waiting."""
         source = self.room["id"]
-        make = lambda token, submission: self.request("/api/rooms", {
-            "title": "接单房间", "goal": "处理订单", "submission_id": submission,
-            "order_source": {"room_id": source, "token": token}})
-        self.assertEqual(make("wrong-token", "order-room-bad-1")[0], 403)
-        self.assertEqual(self.request("/api/rooms", {"title": "x", "goal": "y", "order_source": {"room_id": "missingroom", "token": self.owner}})[0], 404)
-        self.assertEqual(self.request("/api/rooms", {"title": "x", "goal": "y", "order_source": {"room_id": source}})[0], 400)
-        status, created = make(self.owner, "order-room-ok-1")
+        make = lambda submission: self.request("/api/rooms", {
+            "title": "订单房间", "goal": "处理订单", "submission_id": submission, "order_folder": True})
+        self.assertEqual(self.request("/api/rooms", {"title": "x", "goal": "y", "order_folder": "yes"})[0], 400)
+        status, created = make("order-room-ok-1")
         self.assertEqual(status, 201, created)
-        self.assertEqual(make(self.owner, "order-room-ok-1")[0], 200)
+        self.assertEqual(make("order-room-ok-1")[0], 200)
         directory = self.request("/api/rooms")[1]
         listed = {room["id"]: room for room in directory["rooms"]}
         folders = [folder for folder in directory["folders"] if folder["system_kind"] == "orders"]
         self.assertEqual([(folder["name"], folder["directories"]) for folder in folders], [("服务订单", [])])
-        self.assertEqual((listed[created["id"]]["folder_id"], listed[created["id"]]["order_attention"]), (folders[0]["id"], 0))
+        self.assertEqual(listed[created["id"]]["folder_id"], folders[0]["id"])
         self.assertIsNone(listed[source]["folder_id"])
         # A second order room joins the same folder.
-        second = self.request("/api/rooms", {"title": "接单房间", "goal": "处理订单", "submission_id": "order-room-ok-2",
-                                             "order_source": {"room_id": source, "token": self.owner}})[1]["id"]
+        second = make("order-room-ok-2")[1]["id"]
         listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
         self.assertEqual(listed[second]["folder_id"], folders[0]["id"])
-        path = f"/api/rooms/{source}/order-attention"
-        self.assertEqual(self.request(path, {"count": 3}, token="")[0], 403)
-        for bad in (-1, 10001, "3", True, None):
-            self.assertEqual(self.request(path, {"count": bad})[0], 400)
-        self.assertEqual(self.request(path, {"count": 3})[0], 200)
-        listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
-        self.assertEqual(listed[source]["order_attention"], 3)
+        # The count comes from the runner's file and only the site manager's listing carries it.
+        self.assertEqual(directory["order_waiting"], 0)
+        home = Path(tempfile.mkdtemp(dir=self.database.parent))
+        self.assertEqual(order_waiting(home), 0)
+        (home / "orders").mkdir()
+        (home / "orders" / "attention.json").write_text('{"waiting": 3}', encoding="utf-8")
+        self.assertEqual((order_waiting(home), order_waiting(None)), (3, 0))
+        (home / "orders" / "attention.json").write_text('{"waiting": "3"}', encoding="utf-8")
+        self.assertEqual(order_waiting(home), 0)
         # Outside text stays out of other rooms: a member of another room reads an ordinary room across rooms, never an order room.
         order_room = created["id"]
         self.assertEqual(self.request(f"/api/rooms/{order_room}/guest/restrict", {"kind": "order_link"})[0], 200)

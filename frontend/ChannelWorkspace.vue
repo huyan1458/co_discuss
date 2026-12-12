@@ -606,11 +606,13 @@ function manage_room({ room, action, job, target }) {
 }
 
 /**
- * "去设置" from a failed order-link check: the room's own settings sit in its right rail (opened as a drawer when the
- * rail is not inline); whether the computer reaches the online site is under Settings.
+ * "去设置" from a failed check when listing a service: the template's members and the scheduler are set in the new-room
+ * panel, the workflow on the workflow page, and whether the computer reaches the online site under Settings.
  */
 function order_settings(room, target) {
   if (target === "remote") return open_settings();
+  if (target === "workflows") { open_workflows(); workflow_library.open_overview(); return; }
+  if (target === "create") return create_channel(null);
   if (room?.id) choose_room(room.id);
   if (!rail_inline.value) info_open.value = true;
   else rail_collapsed.value = false;
