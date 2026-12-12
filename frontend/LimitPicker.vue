@@ -3,10 +3,12 @@ import { t } from "./i18n.js";
 // What the first wheel counts by default: a discussion's rounds.
 const ROUND_COUNT = { label: t("轮次上限"), unit: t("轮"), noun: t("轮次"), group: t("讨论轮次和时长") };
 
-/** Format a minute count as hours and remaining minutes for the form and its summary. */
-export function format_duration(minutes) {
-  const hours = Math.floor(minutes / 60), remainder = minutes % 60;
-  return [hours && t('{count} 小时', { count: hours }), remainder && t('{count} 分钟', { count: remainder })].filter(Boolean).join(" ") || t("0 分钟");
+/** Format a minute count as hours and remaining minutes (whole days first with `days`) for the form and its summary. */
+export function format_duration(minutes, { days = false } = {}) {
+  const whole_days = days ? Math.floor(minutes / 1440) : 0, rest = minutes - whole_days * 1440;
+  const hours = Math.floor(rest / 60), remainder = rest % 60;
+  return [whole_days && t('{count} 天', { count: whole_days }), hours && t('{count} 小时', { count: hours }), remainder && t('{count} 分钟', { count: remainder })]
+    .filter(Boolean).join(" ") || t("0 分钟");
 }
 </script>
 
@@ -16,13 +18,17 @@ import { computed, onBeforeUnmount, reactive, watch } from "vue";
 // append: only the round count, to add rounds to a running discussion (never unlimited).
 // count: what the first wheel counts; discussions count rounds, a goal counts its automatic wake-ups.
 // clock: a time of day "HH:MM" instead of limits, with hour and minute wheels (daily schedules).
+// duration: a stretch of minutes (at least one) with hour and minute wheels, and a day wheel with durationDays; shown inline.
 const props = defineProps({ rounds: { type: Number, default: 3 }, minutes: { type: Number, default: 0 }, append: Boolean,
   count: { type: Object, default: () => ROUND_COUNT }, clock: { type: String, default: null }, clockLabel: { type: String, default: "" }, disabled: Boolean,
   // inline: show the clock wheels in place, without the field heading, trigger or popover (the parent decides when).
-  inline: Boolean });
+  inline: Boolean, duration: { type: Number, default: null }, durationDays: Boolean, durationLabel: { type: String, default: "" } });
 const count_text = props.count || ROUND_COUNT;
-const emit = defineEmits(["update:rounds", "update:minutes", "update:clock"]);
+const emit = defineEmits(["update:rounds", "update:minutes", "update:clock", "update:duration"]);
 const clock_mode = props.clock != null;
+const duration_mode = props.duration != null;
+// A duration with days runs to 30 days 23:59; without, to 24 hours like a discussion's time limit.
+const SPAN_DAYS_MAX = 30;
 const ROW_HEIGHT = 32;
 const ROW_ANGLE = Math.PI / 7;
 const WHEEL_RADIUS = ROW_HEIGHT / ROW_ANGLE;
@@ -43,6 +49,7 @@ const fields = reactive([
   { key: "rounds", label: count_text.label, selected: 3, unlimited: false, open: false },
   { key: "minutes", label: t("时长上限"), selected: 60, unlimited: false, open: false },
   { key: "clock", label: props.clockLabel || t("时间"), selected: 0, unlimited: false, open: false },
+  { key: "span", label: props.durationLabel || t("时长"), selected: 1, unlimited: false, open: false },
 ]);
 const wheels = reactive([
   { key: "rounds", field: "rounds", label: count_text.label, unit: count_text.unit, min: 1, max: 100, initial: 3 },
@@ -51,6 +58,11 @@ const wheels = reactive([
   ...(clock_mode ? [
     { key: "clock-hour", field: "clock", label: t("小时"), unit: t("时"), min: 0, max: 23, initial: 0, pad: true },
     { key: "clock-minute", field: "clock", label: t("分钟"), unit: t("分"), min: 0, max: 59, initial: 0, pad: true },
+  ] : []),
+  ...(duration_mode ? [
+    ...(props.durationDays ? [{ key: "span-day", field: "span", label: t("天"), unit: t("天"), min: 0, max: SPAN_DAYS_MAX, initial: 0 }] : []),
+    { key: "span-hour", field: "span", label: t("小时"), unit: t("小时"), min: 0, max: props.durationDays ? 23 : 24, initial: 0 },
+    { key: "span-minute", field: "span", label: t("分钟"), unit: t("分钟"), min: 0, max: 59, initial: 1 },
   ] : []),
 ].map((wheel) => ({ ...wheel, x: wheel.initial, v: 0, selected: wheel.initial,
   editing: false, draft: String(wheel.initial), target: null, hand: null, pointer: null })));
@@ -64,6 +76,9 @@ const field_label = (field) => props.append ? t("追加轮数") : field.label;
 const field_wheels = (field) => wheels.filter((wheel) => wheel.field === field.key);
 const wheel_field = (wheel) => fields.find((field) => field.key === wheel.field);
 const field_text = (field) => field.key === "clock" ? clock_text() : field.key === "rounds" ? `${field.selected} ${count_text.unit}` : format_duration(field.selected);
+const inline_field = duration_mode ? fields[3] : fields[2];
+const span_wheel = (unit) => wheels.find((wheel) => wheel.key === `span-${unit}`);
+const span_total = () => (span_wheel("day")?.selected || 0) * 1440 + span_wheel("hour").selected * 60 + span_wheel("minute").selected;
 const spring = (distance, velocity, frequency) => -((2 * Math.PI * frequency) ** 2) * distance - 4 * Math.PI * frequency * velocity;
 
 /** Load a finite value into one column without leaving residual motion. */
@@ -78,6 +93,14 @@ function sync_minutes() {
   const hours = wheels[1], minutes = wheels[2];
   minutes.min = hours.selected === 0 ? 1 : 0;
   minutes.max = hours.selected === 24 ? 0 : 59;
+  if (minutes.selected < minutes.min || minutes.selected > minutes.max) load_value(minutes, minutes.selected);
+}
+
+/** A duration never reaches zero: with every other wheel at 0 the minutes start at 1; 24 hours is the top without days. */
+function sync_span() {
+  const days = span_wheel("day"), hours = span_wheel("hour"), minutes = span_wheel("minute");
+  minutes.min = !(days?.selected) && hours.selected === 0 ? 1 : 0;
+  minutes.max = !days && hours.selected === 24 ? 0 : 59;
   if (minutes.selected < minutes.min || minutes.selected > minutes.max) load_value(minutes, minutes.selected);
 }
 
@@ -160,6 +183,12 @@ function publish(wheel) {
   wheel.selected = next;
   wheel.draft = String(next);
   if (field.key === "minutes") sync_minutes();
+  if (field.key === "span") {
+    sync_span();
+    field.selected = span_total();
+    emit("update:duration", field.selected);
+    return;
+  }
   if (field.key === "clock") {
     field.selected = wheels[3].selected * 60 + wheels[4].selected;
     emit("update:clock", clock_text());
@@ -324,14 +353,23 @@ watch(() => props.clock, (value) => {
   load_value(wheels[4], Number(match[2]));
   fields[2].selected = wheels[3].selected * 60 + wheels[4].selected;
 }, { immediate: true });
+watch(() => props.duration, (value) => {
+  if (!duration_mode || value === fields[3].selected) return;
+  const total = clamp(Math.round(Number(value) || 1), props.durationDays ? SPAN_DAYS_MAX * 1440 + 1439 : 1440, 1);
+  if (props.durationDays) load_value(span_wheel("day"), Math.floor(total / 1440));
+  load_value(span_wheel("hour"), Math.floor((props.durationDays ? total % 1440 : total) / 60));
+  sync_span();
+  load_value(span_wheel("minute"), total % 60);
+  fields[3].selected = total;
+}, { immediate: true });
 onBeforeUnmount(() => cancelAnimationFrame(frame_id));
 defineExpose({ settle });
 </script>
 
 <template>
-  <div v-if="inline" class="limit-editor is-inline" role="group" :aria-label="fields[2].label">
+  <div v-if="inline" class="limit-editor is-inline" role="group" :aria-label="inline_field.label">
     <div class="limit-columns">
-    <div v-for="wheel in field_wheels(fields[2])" :key="wheel.key" class="limit-track" :class="{ 'is-editing': wheel.editing }"
+    <div v-for="wheel in field_wheels(inline_field)" :key="wheel.key" class="limit-track" :class="{ 'is-editing': wheel.editing }"
         @keydown="keydown(wheel, $event)" @wheel.prevent="scroll(wheel, $event)"
         @pointerdown="grab(wheel, $event)" @pointermove="drag(wheel, $event)"
         @pointerup="release(wheel, $event)" @pointercancel="release(wheel, $event)" @lostpointercapture="release(wheel, $event)">

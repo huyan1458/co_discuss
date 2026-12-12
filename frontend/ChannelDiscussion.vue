@@ -1048,6 +1048,8 @@ function visible_pending_requests(requests, predicate) {
     return !hidden;
   });
 }
+// Requests waiting for a busy member, repeated read-only at the foot of the composer's queue tray (#31057).
+const member_queue = computed(() => free_queued.value.filter((card) => card.compact_queue && card.id.startsWith("queued-")));
 const free_queued = computed(() => {
   // A share page is frozen in time: a request pending when it was made would say "waking" forever.
   if (room.value.archived || view.value.query || view.value.share) return [];
@@ -6260,7 +6262,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <QuestionCard v-if="room.free?.questions?.length" :questions="room.free.questions" />
       <!-- The queue tray stays tucked behind the box's top edge, not in the float above: detached, it read as a
            second box over the messages (user #15911). -->
-      <QueuedMessages v-if="room.free?.queued_messages" :queue="room.free.queued_messages" :room-id="room.id" />
+      <QueuedMessages v-if="room.free?.queued_messages" :queue="room.free.queued_messages" :room-id="room.id" :member-queue="member_queue" />
       <div class="composer-card-anchor">
         <ComposerModeSwitch v-if="media_controls" variant="rail" class="composer-media-rail" :model-value="composer_mode" :image-status="media_mode_status('image')" :video-status="media_mode_status('video')" @update:model-value="select_composer_mode" />
         <UChatPrompt ref="prompt" v-model="text" :submit-on-enter="ENTER_SENDS" :enterkeyhint="ENTER_SENDS ? 'send' : 'enter'" :autofocus="false" :rows="1" :maxrows="EDITOR_MAX_ROWS" :placeholder="composer_placeholder" :aria-label="t('留言正文')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :aria-expanded="!!mention_context" :aria-controls="mention_context ? 'channel-mention-list' : undefined" :aria-activedescendant="mention_context && mention_active ? `channel-mention-${mention_options.indexOf(mention_active)}` : undefined" variant="outline" color="neutral" class="channel-composer" :class="{ 'has-mentions': mention_mirror, 'is-media-mode': composer_mode !== 'text' }" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }" @submit="send">

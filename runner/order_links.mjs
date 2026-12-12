@@ -157,10 +157,10 @@ function delivery_of(body) {
     return { mode, followups };
   }
   if (mode !== 'time') throw order_error('invalid_request', 400, '交付方式须为 count 或 time');
-  const minutes = whole(value.minutes, undefined, 1, USE_MINUTES_MAX), timeout_minutes = whole(value.timeout_minutes, TIMEOUT_DEFAULT, 1, TIMEOUT_MAX);
-  if (!minutes) throw order_error('invalid_request', 400, '使用时间须为 1–{max} 分钟的整数', { max: USE_MINUTES_MAX });
-  if (timeout_minutes === null) throw order_error('invalid_request', 400, '超时时间须为 1–{max} 分钟的整数', { max: TIMEOUT_MAX });
-  return { mode, minutes, timeout_minutes };
+  // By time, the service sets only how long one task may run; each code carries its own time of use (B2 §0 #31045).
+  const timeout_minutes = whole(value.timeout_minutes, TIMEOUT_DEFAULT, 1, TIMEOUT_MAX);
+  if (timeout_minutes === null) throw order_error('invalid_request', 400, '单任务最长须为 1–{max} 分钟的整数', { max: TIMEOUT_MAX });
+  return { mode, timeout_minutes };
 }
 
 /** Where the service is offered: only the website for now (B2 §0 #31004: the API and bots are listed, greyed out). */
@@ -212,7 +212,12 @@ export async function link_check(home, ctx, body = {}) {
 
 // ---- The owner's links ----
 
-const delivery_view = row => row.delivery ? JSON.parse(row.delivery) : { mode: 'count', followups: row.followups ?? 0 };
+/** How a service delivers; a time of use stored on services listed before #31045 is no longer the service's and is dropped. */
+function delivery_view(row) {
+  if (!row.delivery) return { mode: 'count', followups: row.followups ?? 0 };
+  const { minutes: _old, ...delivery } = JSON.parse(row.delivery);
+  return delivery;
+}
 
 /** What the owner sees of a link, with its address: the token is kept so the owner can copy the address again. */
 async function link_view(home, row, base) {
@@ -343,8 +348,8 @@ function code_view(db, row, now, reveal = false) {
 }
 
 /**
- * What one code of this service carries: a number of opportunities, or (a service by time) minutes of use, by default the
- * service's. Either way `days` is how long it stays valid; a code by time must start within them.
+ * What one code of this service carries: a number of opportunities, or (a service by time) its minutes of use, which only
+ * the code sets. Either way `days` is how long it stays valid; a code by time must start within them.
  */
 function code_terms(link, body) {
   const by_time = delivery_view(link).mode === 'time';
@@ -352,7 +357,7 @@ function code_terms(link, body) {
   if (!days) throw order_error('invalid_request', 400, '有效天数须为 1–{max} 的整数', { max: CODE_DAYS_MAX });
   if (by_time) {
     if (body.credits !== undefined) throw order_error('invalid_request', 400, '按时间交付的服务发码时填使用时间，不填次数');
-    const minutes = whole(body.minutes, delivery_view(link).minutes, 1, USE_MINUTES_MAX);
+    const minutes = whole(body.minutes, undefined, 1, USE_MINUTES_MAX);
     if (!minutes) throw order_error('invalid_request', 400, '使用时间须为 1–{max} 分钟的整数', { max: USE_MINUTES_MAX });
     return { days, credits: 0, minutes };
   }
@@ -741,14 +746,14 @@ export async function answer_order_link(home, frame, options = {}) {
 // ---- Command line: codiscuss order-link | order-key | order ----
 
 const CLI_USAGE = {
-  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--followups N] [--minutes M] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--link LINK]',
+  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--followups N] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--link LINK]',
   'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--credits N | --minutes M] [--days D] [--note TEXT]',
   order: 'codiscuss order list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
 
 /** A service's setup as the flags give it: template, workflow (a project's with --project), note and delivery. */
 function cli_service(values) {
-  const delivery = values.delivery === 'time' ? { mode: 'time', minutes: values.minutes, timeout_minutes: values['timeout-minutes'] }
+  const delivery = values.delivery === 'time' ? { mode: 'time', timeout_minutes: values['timeout-minutes'] }
     : { mode: values.delivery || 'count', followups: values.followups };
   return { ...(values.template ? { template_id: values.template } : {}), delivery,
     ...(values.workflow ? { workflow: { id: values.workflow, scope: values.project ? 'project' : 'global', ...(values.project ? { project_id: values.project } : {}) } } : {}),

@@ -1552,5 +1552,6 @@
   "，只显示最近部分": ", showing only the latest part",
   "刷新": "Refresh",
   "暂无输出": "No output yet",
-  "读取日志失败": "Could not read log"
+  "读取日志失败": "Could not read log",
+  "{count} 天": "{count} days"
 }

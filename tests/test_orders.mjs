@@ -586,8 +586,8 @@ test('a code by time starts when its first order runs, not while the owner decid
   with_ledger(f.home, db => db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at,
     room_id, token, followups, snapshot, source_site, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, 'z', JSON.stringify(definition),
     '决策会审', '', '', 0, Date.now(), Number.MAX_SAFE_INTEGER, null, token, 0, JSON.stringify(snapshot), f.site,
-    JSON.stringify({ mode: 'time', minutes: 60, timeout_minutes: 10 })));
-  const { codes: [code] } = key_create(f.home, {}, { link_id, days: 3 });
+    JSON.stringify({ mode: 'time', timeout_minutes: 10 })));
+  const { codes: [code] } = key_create(f.home, {}, { link_id, minutes: 60, days: 3 });
   const unsure = { request: async () => ({ action: 'owner' }), output: async () => ({ action: 'deliver' }) };
   const order = (await link_call(f.home, token, { action: 'submit', code: code.code, request_id: 'page-time-1', input: { request: '要不要换数据库？' } },
     { judge: unsure })).body.order;

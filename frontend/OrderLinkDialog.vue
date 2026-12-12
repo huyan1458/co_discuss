@@ -6,7 +6,7 @@
  * owner's decisions on the row). The dialog keeps one height so the filter and the tabs never move; whatever was read
  * before is shown at once and refreshed quietly.
  */
-import { computed, inject, ref, watch } from "vue";
+import { computed, inject, nextTick, ref, watch } from "vue";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
@@ -14,6 +14,7 @@ import { keep_link, load_order_detail, load_order_links, order_command, order_li
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import LimitPicker, { format_duration } from "./LimitPicker.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
 import WorkflowPicker from "./WorkflowPicker.vue";
 
@@ -26,10 +27,15 @@ const FOLLOWUPS_MAX = 10;
 const CODES_MAX = 50;
 const BRIEF_MAX = 2000;
 const TIMEOUT_DEFAULT = 30;
-const TIMEOUT_MAX = 1440;
+// How long a time code lasts from its first order (§0 "按时间的填写位置"): presets, or custom wheels; the last choice is kept here.
+const SPAN_PRESETS = [{ value: 60, label: t("1 小时") }, { value: 180, label: t("3 小时") }, { value: 1440, label: t("1 天") },
+  { value: 10080, label: t("7 天") }, { value: 43200, label: t("30 天") }];
+// A code's amount (§0 "使用码标签"): presets by the service's delivery, or custom; the last choice per delivery is kept here.
+const AMOUNT_PRESETS = { time: SPAN_PRESETS, count: [1, 3, 5, 10].map((value) => ({ value, label: t("{count} 次", { count: value }) })) };
+const AMOUNT_DEFAULT = { time: 1440, count: 3 };
+const AMOUNT_STORE = "codiscuss-order-code-amount";
+const FRESH_MS = 4000;
 const CHECK_DELAY_MS = 400;
-// Time of use is typed with a unit and sent in minutes.
-const UNITS = { minute: 1, hour: 60, day: 1440 };
 const CHECKS = {
   template: { label: t("模板里的成员都能由本机直接启动"), target: "create" },
   workflow: { label: t("工作流已启用，每张卡片的成员都能用"), target: "workflows" },
@@ -76,9 +82,27 @@ const busy = ref("");
 const loading = ref(false);
 const creating = ref(false);
 const blank_form = () => ({ title: "", intro: "", template_id: "", workflow: null, brief: "", channel: "site", mode: "count", followups: 3,
-  use: 1, use_unit: "day", timeout_minutes: TIMEOUT_DEFAULT });
+  timeout_minutes: TIMEOUT_DEFAULT });
 const form = ref(blank_form());
-const key_form = ref({ link_id: "", count: 1, credits: 3, use: 1, use_unit: "day", days: 30, note: "" });
+function stored_amounts() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(AMOUNT_STORE) || "null"); } catch { /* Nothing kept in this browser. */ }
+  const read = (mode) => {
+    const item = saved?.[mode], value = Number(item?.value);
+    return value >= 1 ? { choice: item.choice === "custom" ? "custom" : value, value } : { choice: AMOUNT_DEFAULT[mode], value: AMOUNT_DEFAULT[mode] };
+  };
+  return { time: read("time"), count: read("count") };
+}
+const amounts = ref(stored_amounts());
+const key_form = ref({ link_id: "", count: 1, days: 30, note: "" });
+const key_open = ref(false);
+const key_more = ref(false);
+// The codes just made: on top, lit for a moment, and copyable together when there are several.
+const fresh = ref([]);
+let fresh_timer = null;
+function keep_amounts() {
+  try { localStorage.setItem(AMOUNT_STORE, JSON.stringify(amounts.value)); } catch { /* Private mode. */ }
+}
 const qr_link = ref("");
 const revoking_link = ref(null);
 const revoking_code = ref(null);
@@ -112,25 +136,36 @@ const workflow_candidates = computed(() => picker_candidates(workflow_library.al
   ? [...workflow_library.all_project.value, ...workflow_library.all_global.value] : workflow_library.global_workflows.value));
 const workflow_listed = computed(() => Boolean(workflow_library.all_list.value));
 const workflow_open = ref(false);
-const unit_items = computed(() => [{ label: t("分钟"), value: "minute" }, { label: t("小时"), value: "hour" }, { label: t("天"), value: "day" }]);
-const minutes_of = (value, unit) => Math.round((Number(value) || 0) * UNITS[unit]);
+// Time rows (#31037): a value that opens its wheels in place, one row open at a time; an open wheel settles before sending.
+const span_open = ref("");
+const span_pickers = {};
+const span_text = (minutes) => format_duration(minutes, { days: true });
+async function toggle_span(key, event) {
+  if (span_open.value) span_pickers[span_open.value]?.settle();
+  span_open.value = span_open.value === key ? "" : key;
+  if (!span_open.value) return;
+  await nextTick();
+  event?.target?.closest(".order-span")?.scrollIntoView({ block: "nearest" });
+}
+function settle_spans() {
+  for (const picker of Object.values(span_pickers)) picker?.settle();
+}
 function choose_workflow(item) {
   form.value.workflow = { id: item.id, scope: item.scope || "global", ...(item.scope === "project" ? { project_id: item.project_id } : {}), label: item.label };
   workflow_open.value = false;
 }
 // What the check and the listing are made of; the revision binds the two (red line 1).
 const setup = computed(() => {
-  const { template_id, workflow, brief, channel, mode, followups, use, use_unit, timeout_minutes } = form.value;
+  const { template_id, workflow, brief, channel, mode, followups, timeout_minutes } = form.value;
   return { ...(template_id ? { template_id } : {}), workflow: workflow ? { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}) } : null,
-    brief, channel, delivery: mode === "time" ? { mode, minutes: minutes_of(use, use_unit), timeout_minutes: Number(timeout_minutes) || TIMEOUT_DEFAULT } : { mode, followups: Number(followups) || 0 } };
+    brief, channel, delivery: mode === "time" ? { mode, timeout_minutes } : { mode, followups: Number(followups) || 0 } };
 });
 const check = ref(null);
 const checking = ref(false);
 const checks = computed(() => Object.keys(CHECKS).map((id) => ({ id, ...CHECKS[id], ...(check.value?.checks || []).find((item) => item.item === id) })));
 const ready = computed(() => Boolean(check.value?.ready));
 // The computer refuses a time of use under a minute; such a form is not checked until it is fixed.
-const delivery_ok = computed(() => form.value.mode !== "time" || (setup.value.delivery.minutes >= 1 && setup.value.delivery.timeout_minutes <= TIMEOUT_MAX));
-const create_reason = computed(() => !form.value.workflow ? t("先选工作流") : !delivery_ok.value ? t("使用时间至少 1 分钟，超时时间最多 {max} 分钟", { max: TIMEOUT_MAX }) : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
+const create_reason = computed(() => !form.value.workflow ? t("先选工作流") : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
 let check_timer = null, check_serial = 0;
 /** Check the setup as it is now; a later edit makes an earlier answer stale, so only the latest is kept. */
 async function run_check() {
@@ -145,13 +180,12 @@ async function run_check() {
 watch(setup, () => {
   if (!creating.value) return;
   clearTimeout(check_timer);
-  if (!delivery_ok.value) return;
   check_timer = setTimeout(run_check, CHECK_DELAY_MS);
 }, { deep: true });
 function start_creating() {
-  creating.value = !creating.value;
-  form.value = blank_form(); check.value = null;
-  if (creating.value) { workflow_library.load_all(); run_check(); }
+  creating.value = true;
+  form.value = blank_form(); check.value = null; span_open.value = "";
+  workflow_library.load_all(); run_check();
 }
 
 // ---- Reading and acting ----
@@ -182,6 +216,7 @@ async function run(key, work) {
   } finally { busy.value = ""; }
 }
 function create_link() {
+  settle_spans();
   return run("create", async () => {
     const { title, intro } = form.value;
     const result = await order_command(bridge, "order-link-create", "", { ...setup.value, revision: check.value.revision, title, intro });
@@ -199,20 +234,53 @@ function set_link_state(link, action) {
     bridge.notify("info", { pause: t("服务已暂停，对方暂时不能提交、追问或继续"), resume: t("服务已恢复"), revoke: t("服务已下架") }[action]);
   });
 }
-const key_link = computed(() => link_of(key_form.value.link_id) || (links.value.length === 1 ? links.value[0] : null));
+// The service follows the filter on top; only "all services" with several of them asks in the form.
+const key_asks_service = computed(() => filter.value === ALL && links.value.length > 1);
+const key_link = computed(() => filter.value !== ALL ? link_of(filter.value) : links.value.length === 1 ? links.value[0] : link_of(key_form.value.link_id));
 const key_reason = computed(() => !links.value.length ? t("先上架一项服务") : !key_link.value ? t("先选服务") : "");
 const key_link_items = computed(() => links.value.map((link) => ({ label: link.title, value: link.link_id })));
 // A code carries what its service delivers: a number of uses, or a time of use from its first request.
 const key_by_time = computed(() => key_link.value?.delivery?.mode === "time");
+const amount = computed(() => amounts.value[key_by_time.value ? "time" : "count"]);
+const amount_text = computed(() => key_by_time.value ? span_text(amount.value.value) : t("{count} 次", { count: amount.value.value }));
+const key_result = computed(() => key_by_time.value
+  ? t("{count} 个码，对方 {days} 天内开始用，可用 {span}", { count: key_form.value.count || 0, days: key_form.value.days || 0, span: amount_text.value })
+  : t("{count} 个码，每个 {amount}，{days} 天内有效", { count: key_form.value.count || 0, days: key_form.value.days || 0, amount: amount_text.value }));
+function pick_amount(choice) {
+  settle_spans();
+  amount.value.choice = choice;
+  if (choice !== "custom") amount.value.value = choice;
+  keep_amounts();
+}
+function set_amount(value) {
+  amount.value.value = Math.max(1, Math.round(Number(value) || 1));
+  keep_amounts();
+}
+function open_key_form() {
+  key_open.value = !key_open.value;
+  key_more.value = false;
+  if (key_open.value) fresh.value = [];
+}
 function create_codes() {
+  settle_spans();
   return run("codes", async () => {
-    const { count, credits, use, use_unit, days, note } = key_form.value;
-    const terms = key_by_time.value ? { minutes: minutes_of(use, use_unit) } : { credits };
+    const { count, days, note } = key_form.value;
+    const terms = key_by_time.value ? { minutes: amount.value.value } : { credits: amount.value.value };
     const result = await order_command(bridge, "order-key-create", "", { link_id: key_link.value.link_id, count, days, note, ...terms });
     code_filter.value = ALL;
     await load_order_detail(bridge);
-    bridge.notify("info", t("已生成 {count} 个使用码", { count: (result.codes || []).length }));
+    key_open.value = false;
+    fresh.value = (result.codes || []).map((code) => code.code_id);
+    clearTimeout(fresh_timer);
+    fresh_timer = setTimeout(() => { fresh_lit.value = false; }, FRESH_MS);
+    fresh_lit.value = true;
+    bridge.notify("info", t("已生成 {count} 个使用码", { count: fresh.value.length }));
   });
+}
+const fresh_lit = ref(false);
+const fresh_codes = computed(() => fresh.value.map(code_of).filter(Boolean));
+function copy_fresh() {
+  copy(fresh_codes.value.map(link_with_code).join("\n"), t("已复制 {count} 个链接和使用码", { count: fresh_codes.value.length }));
 }
 function revoke_code(code) {
   return run(`code:${code.code_id}`, async () => {
@@ -238,19 +306,13 @@ function open_settings(target) {
   emit("update:open", false);
   emit("settings", { room: null, target });
 }
-// "1 天 2 小时": a stretch of minutes in its two largest units.
-function span_text(minutes) {
-  const total = Math.max(0, Math.round(Number(minutes) || 0)), days = Math.floor(total / 1440), hours = Math.floor(total % 1440 / 60), rest = total % 60;
-  if (days) return hours ? t("{days} 天 {hours} 小时", { days, hours }) : t("{days} 天", { days });
-  return hours ? (rest ? t("{hours} 小时 {minutes} 分钟", { hours, minutes: rest }) : t("{hours} 小时", { hours })) : t("{minutes} 分钟", { minutes: rest });
-}
 const delivery_text = (delivery) => delivery?.mode === "time"
-  ? t("按时间：每个码用 {span}，单个任务最长 {limit}", { span: span_text(delivery.minutes), limit: span_text(delivery.timeout_minutes) })
+  ? t("按时间：单任务最长 {limit}", { limit: span_text(delivery.timeout_minutes) })
   : t("按次数：每次可追问 {count} 次", { count: delivery?.followups ?? 0 });
 function code_terms_text(code) {
   if (code.mode !== "time") return t("剩余 {left}/{total} 次 · {time} 到期 · 最近使用 {used}", { left: code.remaining, total: code.credits, time: time_text(code.expires_at), used: time_text(code.last_used_at) });
-  if (!code.started_at) return t("使用时间 {span}，第一单开始运行时起算 · 须在 {time} 前开始用", { span: span_text(code.minutes), time: time_text(code.expires_at) });
-  return t("使用时间 {span} · {time} 结束 · 最近使用 {used}", { span: span_text(code.minutes), time: time_text(code.expires_at), used: time_text(code.last_used_at) });
+  if (!code.started_at) return t("可用 {span}，还没开始用，须在 {time} 前开始", { span: span_text(code.minutes), time: time_text(code.expires_at) });
+  return t("可用 {span}，{time} 结束 · 最近使用 {used}", { span: span_text(code.minutes), time: time_text(code.expires_at), used: time_text(code.last_used_at) });
 }
 
 const time_text = (value) => value ? format_datetime(value, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
@@ -285,83 +347,8 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 
         <div v-if="tab === 'links'" class="order-manage-panel">
           <div class="order-manage-actions">
-            <UButton size="sm" color="primary" variant="soft" :icon="creating ? 'i-lucide-x' : 'i-lucide-plus'" :label="creating ? t('取消') : t('上架服务')" @click="start_creating" />
+            <UButton size="sm" color="primary" variant="soft" icon="i-lucide-plus" :label="t('上架服务')" @click="start_creating" />
           </div>
-          <section v-if="creating" class="order-manage-new">
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">0</span>{{ t("名称与描述") }}</legend>
-              <div class="order-link-form">
-                <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="t('默认用工作流名称')" /></label>
-                <label class="order-link-field is-wide">{{ t("描述（对方会看到）") }}<UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="t('默认用工作流说明')" /></label>
-              </div>
-            </fieldset>
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">1</span>{{ t("房间模板") }}</legend>
-              <RoomTemplateBar v-model="form.template_id" />
-              <small class="order-new-hint">{{ t("每张订单开一个新房间，成员和主持人按这个模板来。") }}</small>
-            </fieldset>
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">2</span>{{ t("工作流") }}</legend>
-              <UPopover v-model:open="workflow_open" :content="{ align: 'start', side: 'bottom', sideOffset: 6 }">
-                <button type="button" class="order-new-workflow" :class="{ 'is-empty': !form.workflow }" @mousedown.prevent>
-                  <UIcon name="i-lucide-workflow" />
-                  <span>{{ form.workflow ? form.workflow.label : t("选工作流（必选）") }}</span>
-                  <UIcon name="i-lucide-chevron-down" />
-                </button>
-                <template #content>
-                  <div class="order-new-workflow-panel">
-                    <WorkflowPicker v-if="workflow_candidates.length || !workflow_listed" :items="workflow_candidates" :loading="!workflow_candidates.length && !workflow_listed"
-                      :selected="form.workflow ? workflow_key(form.workflow) : ''" max-height="min(46vh, 330px)" @pick="choose_workflow" />
-                    <p v-else class="order-link-empty">{{ t("还没有可用的工作流。可在左栏“工作流”页新建或导入。") }}</p>
-                  </div>
-                </template>
-              </UPopover>
-            </fieldset>
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">3</span>{{ t("给主持人的服务说明") }}</legend>
-              <UTextarea v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例如：只接室内效果图；预算不明的先问清；交付前自查一遍尺寸')" />
-              <small class="order-new-hint">{{ t("只放进这项服务的订单房间，不显示在对方页面上。") }}</small>
-            </fieldset>
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">4</span>{{ t("上架方式") }}</legend>
-              <div class="order-new-choices" role="radiogroup" :aria-label="t('上架方式')">
-                <span v-for="item in CHANNELS" :key="item.value" :title="item.reason || ''">
-                  <UButton size="sm" color="neutral" :variant="form.channel === item.value ? 'solid' : 'outline'" :icon="item.icon" :label="item.label"
-                    role="radio" :aria-checked="form.channel === item.value" :disabled="Boolean(item.reason)" @click="form.channel = item.value" />
-                </span>
-              </div>
-            </fieldset>
-            <fieldset class="order-new-step">
-              <legend><span class="order-new-num">5</span>{{ t("交付方式") }}</legend>
-              <div class="order-new-choices" role="radiogroup" :aria-label="t('交付方式')">
-                <UButton size="sm" color="neutral" :variant="form.mode === 'count' ? 'solid' : 'outline'" icon="i-lucide-hash" :label="t('按次数')" role="radio" :aria-checked="form.mode === 'count'" @click="form.mode = 'count'" />
-                <UButton size="sm" color="neutral" :variant="form.mode === 'time' ? 'solid' : 'outline'" icon="i-lucide-timer" :label="t('按时间')" role="radio" :aria-checked="form.mode === 'time'" @click="form.mode = 'time'" />
-              </div>
-              <div class="order-link-form order-new-delivery">
-                <template v-if="form.mode === 'count'">
-                  <label class="order-link-field">{{ t("每次可追问几次") }}<UInput v-model.number="form.followups" type="number" :min="0" :max="FOLLOWUPS_MAX" /></label>
-                  <small class="order-new-hint">{{ t("一个码按次数下单，交付成功才扣一次；每次下单后可免费追问。") }}</small>
-                </template>
-                <template v-else>
-                  <label class="order-link-field">{{ t("使用时间") }}<span class="order-new-span"><UInput v-model.number="form.use" type="number" :min="1" /><USelect v-model="form.use_unit" :items="unit_items" size="sm" class="order-new-unit" /></span></label>
-                  <label class="order-link-field">{{ t("超时时间（分钟）") }}<UInput v-model.number="form.timeout_minutes" type="number" :min="1" :max="TIMEOUT_MAX" /></label>
-                  <small class="order-new-hint">{{ t("从第一单开始运行时起算；期间生成和追问不限次数，一次只跑一单。超时时间是单个任务最长跑多久。") }}</small>
-                </template>
-              </div>
-            </fieldset>
-            <ul class="order-link-checks">
-              <li v-for="item in checks" :key="item.id">
-                <UIcon :name="!check ? 'i-lucide-circle-dashed' : item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" class="order-link-check-icon" :class="{ 'is-ok': check && item.ok, 'is-bad': check && !item.ok }" />
-                <span class="order-link-check-text"><strong>{{ item.label }}</strong><small v-if="check && !item.ok">{{ (item.problems || []).map(problem_text).join("；") }}</small></span>
-                <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="open_settings(item.target)" />
-              </li>
-            </ul>
-            <p class="order-link-note">{{ t("对方提交的内容和交付的结果会经过 Cloudflare 中转，和远程访问一样。") }}</p>
-            <div class="order-manage-actions">
-              <UButton color="primary" size="sm" icon="i-lucide-link" :label="t('上架')" :loading="busy === 'create' || checking" :disabled="Boolean(create_reason)" :title="create_reason" @click="create_link" />
-              <small v-if="create_reason" class="order-link-reason">{{ create_reason }}</small>
-            </div>
-          </section>
           <p v-if="!shown_links.length" class="order-link-empty">{{ order_links_state.links ? t("还没有上架的服务。点“上架服务”，按 0–5 步填好就能上架。") : t("正在读取…") }}</p>
           <article v-for="link in shown_links" :key="link.link_id" class="order-manage-card">
             <div class="order-manage-card-head">
@@ -381,35 +368,66 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
             <div class="order-manage-actions">
               <UButton size="xs" color="neutral" variant="soft" :icon="link.state === 'paused' ? 'i-lucide-play' : 'i-lucide-pause'" :label="link.state === 'paused' ? t('恢复服务') : t('暂停服务')"
                 :loading="busy === `pause:${link.link_id}` || busy === `resume:${link.link_id}`" @click="set_link_state(link, link.state === 'paused' ? 'resume' : 'pause')" />
-              <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-key-round" :label="t('发使用码')" @click="key_form.link_id = link.link_id; tab = 'codes'" />
+              <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-key-round" :label="t('发使用码')" @click="filter = link.link_id; tab = 'codes'; key_open = true; key_more = false" />
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-link-2-off" :label="t('下架')" @click="revoking_link = link" />
             </div>
           </article>
         </div>
 
         <div v-else-if="tab === 'codes'" class="order-manage-panel">
-          <form class="order-link-form order-link-key-form" @submit.prevent="create_codes">
-            <label class="order-link-field is-wide">{{ t("给哪项服务") }}<USelect :model-value="key_link?.link_id" :items="key_link_items" :placeholder="t('选服务')" size="sm" :disabled="!links.length" @update:model-value="key_form.link_id = $event" /></label>
-            <label class="order-link-field">{{ t("生成几个") }}<UInput v-model.number="key_form.count" type="number" :min="1" :max="CODES_MAX" :disabled="!links.length" /></label>
-            <label v-if="key_by_time" class="order-link-field">{{ t("使用时间") }}<span class="order-new-span"><UInput v-model.number="key_form.use" type="number" :min="1" /><USelect v-model="key_form.use_unit" :items="unit_items" size="sm" class="order-new-unit" /></span></label>
-            <label v-else class="order-link-field">{{ t("每个几次") }}<UInput v-model.number="key_form.credits" type="number" :min="1" :disabled="!links.length" /></label>
-            <label class="order-link-field" :title="key_by_time ? t('须在这段天数内开始用；开始后按使用时间结束') : ''">{{ t("有效天数") }}<UInput v-model.number="key_form.days" type="number" :min="1" :disabled="!links.length" /></label>
-            <label class="order-link-field">{{ t("备注（给了谁）") }}<UInput v-model="key_form.note" :maxlength="80" :disabled="!links.length" /></label>
-            <UButton type="submit" size="sm" color="primary" variant="soft" icon="i-lucide-key-round" :label="t('发使用码')" :loading="busy === 'codes'" :disabled="Boolean(key_reason)" :title="key_reason" class="order-link-key-submit" />
+          <div class="order-key-bar">
+            <div class="order-manage-chips" role="group" :aria-label="t('按状态筛选')">
+              <UButton v-for="item in code_filter_items" :key="item.value" size="xs" color="neutral" :variant="code_filter === item.value ? 'solid' : 'ghost'" @click="code_filter = item.value">{{ item.label }} {{ item.count }}</UButton>
+            </div>
+            <span :title="links.length ? '' : t('先上架一项服务')">
+              <UButton size="sm" color="primary" :variant="key_open ? 'solid' : 'soft'" :icon="key_open ? 'i-lucide-x' : 'i-lucide-key-round'" :label="t('发使用码')" :aria-expanded="key_open" :disabled="!links.length" @click="open_key_form" />
+            </span>
+          </div>
+          <form v-if="key_open" class="order-key-new" @submit.prevent="create_codes">
+            <label v-if="key_asks_service" class="order-link-field">{{ t("给哪项服务") }}<USelect :model-value="key_link?.link_id" :items="key_link_items" :placeholder="t('选服务')" size="sm" @update:model-value="key_form.link_id = $event" /></label>
+            <div class="order-key-main">
+              <label class="order-link-field">{{ t("给谁") }}<UInput v-model="key_form.note" :maxlength="80" :placeholder="t('可不填')" /></label>
+              <div class="order-link-field">{{ key_by_time ? t("可用时长") : t("每个几次") }}
+                <div class="order-new-choices" role="radiogroup" :aria-label="key_by_time ? t('可用时长') : t('每个几次')">
+                  <UButton v-for="preset in AMOUNT_PRESETS[key_by_time ? 'time' : 'count']" :key="preset.value" size="sm" color="neutral" :variant="amount.choice === preset.value ? 'solid' : 'outline'" :label="preset.label"
+                    role="radio" :aria-checked="amount.choice === preset.value" @click="pick_amount(preset.value)" />
+                  <UButton size="sm" color="neutral" :variant="amount.choice === 'custom' ? 'solid' : 'outline'" icon="i-lucide-sliders-horizontal" :label="t('自定义')"
+                    role="radio" :aria-checked="amount.choice === 'custom'" @click="pick_amount('custom')" />
+                </div>
+              </div>
+            </div>
+            <div v-if="amount.choice === 'custom' && key_by_time" class="order-span-wheel is-wide">
+              <LimitPicker :ref="(picker) => { span_pickers.key = picker; }" inline :duration="amount.value" duration-days :duration-label="t('可用时长')" @update:duration="set_amount" />
+            </div>
+            <label v-else-if="amount.choice === 'custom'" class="order-link-field order-key-custom">{{ t("自定义次数") }}
+              <UInput :model-value="amount.value" type="number" :min="1" @update:model-value="set_amount"><template #trailing><span class="order-days-unit">{{ t("次") }}</span></template></UInput>
+            </label>
+            <button type="button" class="order-key-more" :aria-expanded="key_more" @click="key_more = !key_more">
+              <UIcon :name="key_more ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("更多") }}
+            </button>
+            <div v-if="key_more" class="order-key-extra">
+              <label class="order-link-field">{{ t("生成几个") }}<UInput v-model.number="key_form.count" type="number" :min="1" :max="CODES_MAX" /></label>
+              <label class="order-link-field">{{ key_by_time ? t("激活期限") : t("有效天数") }}<UInput v-model.number="key_form.days" type="number" :min="1"><template #trailing><span class="order-days-unit">{{ key_by_time ? t("天内") : t("天") }}</span></template></UInput></label>
+            </div>
+            <div class="order-key-submit">
+              <UButton type="submit" size="sm" color="primary" icon="i-lucide-key-round" :label="t('生成')" :loading="busy === 'codes'" :disabled="Boolean(key_reason)" :title="key_reason" />
+              <small class="order-new-hint">{{ key_result }}</small>
+            </div>
           </form>
-          <div class="order-manage-chips" role="group" :aria-label="t('按状态筛选')">
-            <UButton v-for="item in code_filter_items" :key="item.value" size="xs" color="neutral" :variant="code_filter === item.value ? 'solid' : 'ghost'" @click="code_filter = item.value">{{ item.label }} {{ item.count }}</UButton>
+          <div v-if="fresh_codes.length > 1" class="order-key-fresh">
+            <small>{{ t("刚生成 {count} 个使用码", { count: fresh_codes.length }) }}</small>
+            <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('复制全部')" :disabled="fresh_codes.some((code) => !link_of(code.link_id)?.url)" @click="copy_fresh" />
           </div>
           <p v-if="!shown_codes.length" class="order-link-empty">{{ !order_links_state.codes ? t("正在读取…") : all_codes.length ? t("没有这个状态的使用码。") : links.length ? t("还没有使用码。") : t("上架服务后可以发使用码。") }}</p>
           <ul class="order-link-list">
-            <li v-for="code in shown_codes" :key="code.code_id" class="order-link-row">
+            <li v-for="code in shown_codes" :key="code.code_id" class="order-link-row" :class="{ 'is-fresh': fresh_lit && fresh.includes(code.code_id) }">
               <span class="order-link-row-main">
-                <strong><code class="order-link-code">{{ code.code || `…${code.tail}` }}</code><UBadge size="sm" variant="soft" :color="CODE_STATES[code_state(code)]?.[0] || 'neutral'">{{ CODE_STATES[code_state(code)]?.[1] || code.state }}</UBadge></strong>
-                <small>{{ code.note || t("未备注") }}<template v-if="filter === 'all'"> · {{ link_title(code.link_id) }}</template></small>
+                <strong>{{ code.note || t("未备注") }}<UBadge size="sm" variant="soft" :color="CODE_STATES[code_state(code)]?.[0] || 'neutral'">{{ CODE_STATES[code_state(code)]?.[1] || code.state }}</UBadge></strong>
+                <small><code class="order-link-code">{{ code.code || `…${code.tail}` }}</code> · {{ link_title(code.link_id) }}</small>
                 <small>{{ code_terms_text(code) }}</small>
               </span>
+              <span class="order-link-copy" :title="copy_reason(code) || (link_of(code.link_id)?.url ? '' : t('服务已下架'))"><UButton size="xs" color="primary" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link_of(code.link_id)?.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
               <span class="order-link-copy" :title="copy_reason(code) || t('复制使用码')"><UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-copy" :aria-label="t('复制使用码')" :disabled="!code.code" @click="copy(code.code, t('已复制使用码'))" /></span>
-              <span class="order-link-copy" :title="copy_reason(code) || (link_of(code.link_id)?.url ? '' : t('服务已下架'))"><UButton size="xs" color="neutral" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link_of(code.link_id)?.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ban" :aria-label="t('作废使用码')" :title="code.state === 'revoked' ? t('已作废') : t('作废使用码')" :disabled="code.state === 'revoked' || busy === `code:${code.code_id}`" @click="revoking_code = code" />
             </li>
           </ul>
@@ -438,6 +456,94 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
       </div>
     </template>
   </UModal>
+  <!-- Listing a service opens its own dialog, so the list behind keeps its size and place. -->
+  <UModal v-model:open="creating" :title="t('上架服务')" :description="t('按 0–5 步填好，检查都通过后上架。')"
+    :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal order-new-dialog', body: 'dialog-body order-new-body' }">
+    <template #body>
+      <section class="order-manage-new">
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">0</span>{{ t("名称与描述") }}</legend>
+          <div class="order-link-form">
+            <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="t('默认用工作流名称')" /></label>
+            <label class="order-link-field is-wide">{{ t("描述（对方会看到）") }}<UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="t('默认用工作流说明')" /></label>
+          </div>
+        </fieldset>
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">1</span>{{ t("房间模板") }}</legend>
+          <RoomTemplateBar v-model="form.template_id" />
+          <small class="order-new-hint">{{ t("每张订单开一个新房间，成员和主持人按这个模板来。") }}</small>
+        </fieldset>
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">2</span>{{ t("工作流") }}</legend>
+          <UPopover v-model:open="workflow_open" :content="{ align: 'start', side: 'bottom', sideOffset: 6 }">
+            <button type="button" class="order-new-workflow" :class="{ 'is-empty': !form.workflow }" @mousedown.prevent>
+              <UIcon name="i-lucide-workflow" />
+              <span>{{ form.workflow ? form.workflow.label : t("选工作流（必选）") }}</span>
+              <UIcon name="i-lucide-chevron-down" />
+            </button>
+            <template #content>
+              <div class="order-new-workflow-panel">
+                <WorkflowPicker v-if="workflow_candidates.length || !workflow_listed" :items="workflow_candidates" :loading="!workflow_candidates.length && !workflow_listed"
+                  :selected="form.workflow ? workflow_key(form.workflow) : ''" max-height="min(46vh, 330px)" @pick="choose_workflow" />
+                <p v-else class="order-link-empty">{{ t("还没有可用的工作流。可在左栏“工作流”页新建或导入。") }}</p>
+              </div>
+            </template>
+          </UPopover>
+        </fieldset>
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">3</span>{{ t("给主持人的服务说明") }}</legend>
+          <UTextarea v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例如：只接室内效果图；预算不明的先问清；交付前自查一遍尺寸')" />
+          <small class="order-new-hint">{{ t("只放进这项服务的订单房间，不显示在对方页面上。") }}</small>
+        </fieldset>
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">4</span>{{ t("上架方式") }}</legend>
+          <div class="order-new-choices" role="radiogroup" :aria-label="t('上架方式')">
+            <span v-for="item in CHANNELS" :key="item.value" :title="item.reason || ''">
+              <UButton size="sm" color="neutral" :variant="form.channel === item.value ? 'solid' : 'outline'" :icon="item.icon" :label="item.label"
+                role="radio" :aria-checked="form.channel === item.value" :disabled="Boolean(item.reason)" @click="form.channel = item.value" />
+            </span>
+          </div>
+        </fieldset>
+        <fieldset class="order-new-step">
+          <legend><span class="order-new-num">5</span>{{ t("交付方式") }}</legend>
+          <div class="order-new-choices" role="radiogroup" :aria-label="t('交付方式')">
+            <UButton size="sm" color="neutral" :variant="form.mode === 'count' ? 'solid' : 'outline'" icon="i-lucide-hash" :label="t('按次数')" role="radio" :aria-checked="form.mode === 'count'" @click="form.mode = 'count'" />
+            <UButton size="sm" color="neutral" :variant="form.mode === 'time' ? 'solid' : 'outline'" icon="i-lucide-timer" :label="t('按时间')" role="radio" :aria-checked="form.mode === 'time'" @click="form.mode = 'time'" />
+          </div>
+          <div class="order-link-form order-new-delivery">
+            <template v-if="form.mode === 'count'">
+              <label class="order-link-field">{{ t("每次可追问几次") }}<UInput v-model.number="form.followups" type="number" :min="0" :max="FOLLOWUPS_MAX" /></label>
+              <small class="order-new-hint">{{ t("交付成功才扣一次；每次下单后可免费追问。") }}</small>
+            </template>
+            <template v-else>
+              <div class="order-spans">
+                <div class="order-span">
+                  <span>{{ t("单任务最长") }}</span>
+                  <button type="button" class="order-span-value" :class="{ 'is-open': span_open === 'limit' }" :aria-expanded="span_open === 'limit'" @click="toggle_span('limit', $event)">{{ span_text(form.timeout_minutes) }}</button>
+                </div>
+                <div v-if="span_open === 'limit'" class="order-span-wheel">
+                  <LimitPicker :ref="(picker) => { span_pickers.limit = picker; }" inline :duration="form.timeout_minutes" :duration-label="t('单任务最长')" @update:duration="form.timeout_minutes = $event" />
+                </div>
+              </div>
+              <small class="order-new-hint">{{ t("可用时长在发使用码时定；期间不限次数，一次只跑一单。") }}</small>
+            </template>
+          </div>
+        </fieldset>
+        <ul class="order-link-checks">
+          <li v-for="item in checks" :key="item.id">
+            <UIcon :name="!check ? 'i-lucide-circle-dashed' : item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" class="order-link-check-icon" :class="{ 'is-ok': check && item.ok, 'is-bad': check && !item.ok }" />
+            <span class="order-link-check-text"><strong>{{ item.label }}</strong><small v-if="check && !item.ok">{{ (item.problems || []).map(problem_text).join("；") }}</small></span>
+            <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="open_settings(item.target)" />
+          </li>
+        </ul>
+        <p class="order-link-note">{{ t("对方提交的内容和交付的结果会经过 Cloudflare 中转，和远程访问一样。") }}</p>
+        <div class="order-manage-actions">
+          <UButton color="primary" size="sm" icon="i-lucide-link" :label="t('上架')" :loading="busy === 'create' || checking" :disabled="Boolean(create_reason)" :title="create_reason" @click="create_link" />
+          <small v-if="create_reason" class="order-link-reason">{{ create_reason }}</small>
+        </div>
+      </section>
+    </template>
+  </UModal>
   <ConfirmDialog :open="Boolean(revoking_link)" :title="t('下架这项服务')" :description="t('下架后服务链接立即失效，对方不能再提交或追问；已经接下的单照常做完。之后可以重新上架，生成新链接。')"
     :confirm-label="t('下架')" danger @update:open="(value) => { if (!value) revoking_link = null; }" @confirm="set_link_state(revoking_link, 'revoke')" />
   <ConfirmDialog :open="Boolean(revoking_code)" :title="t('作废使用码 …{tail}', { tail: revoking_code?.tail || '' })" :description="t('作废后这个码不能再提交、追问或继续；它已有的记录保留。')"
@@ -449,9 +555,10 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 .order-manage-bar { display: flex; align-items: center; gap: 6px; }
 .order-manage-filter { flex: 1; min-width: 0; }
 .order-manage-tabs { min-height: 40px; }
-.order-manage-panel { display: grid; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
+/* Rows keep their full height when the panel overflows; a squeezed row let the wrapped status chips stick out above it. */
+.order-manage-panel { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
 .order-manage-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.order-manage-new { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.order-manage-new { display: grid; gap: 10px; }
 .order-manage-card { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .order-manage-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
 .order-manage-meta { color: var(--ui-text-muted); font-size: 12px; }
@@ -469,7 +576,16 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 .order-link-url input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg-muted); font-size: 12px; }
 .order-link-qr { width: 168px; padding: 8px; border-radius: 8px; background: #fff; }
 .order-link-form { display: grid; grid-template-columns: 1fr 160px; gap: 10px; }
-.order-link-key-form { grid-template-columns: minmax(0, 96px) minmax(0, 150px) minmax(0, 96px) 1fr auto; align-items: end; }
+.order-key-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.order-key-new { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.order-key-main { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 10px; align-items: start; }
+.order-key-custom { max-width: 160px; }
+.order-key-more { display: inline-flex; align-items: center; gap: 4px; justify-self: start; color: var(--ui-text-muted); font-size: 12px; }
+.order-key-extra { display: grid; grid-template-columns: repeat(2, minmax(0, 140px)); gap: 10px; }
+.order-key-submit { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.order-key-fresh { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ui-text-muted); font-size: 12px; }
+.order-link-row.is-fresh { background: color-mix(in srgb, var(--channel-accent) 10%, transparent); transition: background-color .6s; }
+.order-days-unit { color: var(--ui-text-muted); font-size: 12px; }
 .order-new-step { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--ui-border); }
 .order-new-step legend { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 0; font-size: 13px; font-weight: 600; }
 .order-new-num { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ui-bg-accented); font-size: 12px; font-weight: 600; }
@@ -477,9 +593,14 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 .order-new-choices { display: flex; gap: 6px; flex-wrap: wrap; }
 .order-new-delivery { align-items: end; }
 .order-new-delivery .order-new-hint { grid-column: 1 / -1; }
-.order-new-span { display: flex; gap: 6px; }
-.order-new-span > :first-child { flex: 1; min-width: 0; }
-.order-new-unit { width: 76px; flex: none; }
+.order-spans { display: grid; grid-column: 1 / -1; border: 1px solid var(--ui-border); border-radius: 8px; }
+.order-spans > .order-span + .order-span-wheel, .order-spans > * + .order-span { border-top: 1px solid var(--ui-border); }
+.order-spans > .order-span { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 60px; padding: 6px 12px; font-size: 13px; }
+.order-span-value { padding: 2px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 8%, transparent); color: var(--ui-text-highlighted); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }
+.order-span-value.is-open { color: var(--channel-accent); }
+.order-span-value.is-field { display: flex; align-items: center; height: 40px; padding: 0 10px; font-size: 14px; font-weight: 500; }
+.order-span-wheel { padding: 0 12px 8px; }
+.order-span-wheel.is-wide { grid-column: 1 / -1; padding: 0; }
 .order-new-workflow { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg); font-size: 13px; text-align: left; }
 .order-new-workflow > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .order-new-workflow.is-empty { color: var(--ui-text-muted); }
@@ -499,8 +620,8 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 .order-link-decide { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .order-link-decide small { flex: 1 1 auto; }
 @media (max-width: 640px) {
-  .order-link-form, .order-link-key-form { grid-template-columns: 1fr 1fr; }
-  .order-link-key-submit { grid-column: 1 / -1; justify-self: start; }
+  .order-link-form { grid-template-columns: 1fr 1fr; }
+  .order-key-main { grid-template-columns: minmax(0, 1fr); }
   .order-link-row { flex-wrap: wrap; }
   .order-link-row-main { flex-basis: 100%; }
   .order-link-decide small { flex-basis: 100%; }
@@ -511,4 +632,6 @@ const current_turn = (order) => (order.turns || []).find((turn) => waiting_decis
 /* One height for every tab and state: the filter and the tabs stay where they are; the panel below scrolls. */
 html[data-theme^="channel"] .channel-folder-modal.order-manage-dialog { max-width: 760px; height: min(760px, calc(100dvh - 2rem)); display: flex; flex-direction: column; }
 html[data-theme^="channel"] .order-manage-dialog .order-manage-body { flex: 1; min-height: 0; overflow: hidden; }
+html[data-theme^="channel"] .channel-folder-modal.order-new-dialog { max-width: 760px; max-height: calc(100dvh - 2rem); display: flex; flex-direction: column; }
+html[data-theme^="channel"] .order-new-dialog .order-new-body { flex: 1; min-height: 0; overflow: auto; }
 </style>

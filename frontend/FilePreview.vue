@@ -56,6 +56,7 @@ const FONT_SCALE_MIN = 0.5;
 const FONT_SCALE_MAX = 2;
 const FONT_SCALE_STEP = 0.1;
 const font_scale = ref(read_font_scale());
+const status_zoom = ref(null);
 
 function read_font_scale() {
   let saved = NaN;
@@ -2016,7 +2017,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="office_kind">
           <div v-if="tab.media_error" class="project-editor-state"><UIcon name="i-lucide-circle-alert" /><p>{{ tab.media_error }}</p><UButton :label="t('重试')" color="neutral" variant="outline" class="pb-action" size="sm" @click="load(tab)" /></div>
-          <OfficeViewer v-else-if="tab.media" :key="tab.id + ':' + tab.request" :kind="office_kind" :url="tab.media.url" :range="tab.media.range || null" :relay-fallback="tab.media.relay_fallback || null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null" :cloud-loading="Boolean(tab.loaded_via_cloud)" :retry="tab.attachment && !tab.archive ? () => load(tab) : null" :scale="font_scale" @status="attachment_preview_status" />
+          <OfficeViewer v-else-if="tab.media" :key="tab.id + ':' + tab.request" :kind="office_kind" :url="tab.media.url" :range="tab.media.range || null" :relay-fallback="tab.media.relay_fallback || null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null" :cloud-loading="Boolean(tab.loaded_via_cloud)" :retry="tab.attachment && !tab.archive ? () => load(tab) : null" :scale="font_scale" :zoom-target="status_zoom" @status="attachment_preview_status" />
           <PreviewLoading v-else :label="tab.media_progress ? t('正在经电脑读取… {value1}%', { value1: Math.round(tab.media_progress * 100) }) : t('正在打开…')" :progress="tab.media_progress || 0" />
         </template>
         <template v-else-if="document_kind === 'zip'">
@@ -2082,6 +2083,8 @@ onBeforeUnmount(() => {
       <footer class="project-editor-status" :class="{ 'is-html-page': format === 'html' && !source && !showing_source }">
         <span v-if="preview?.modified_at" class="project-editor-modified" :title="preview.modified_at">{{ t('修改于 {value1}', { value1: modified_time(preview.modified_at) }) }}</span>
         <span class="project-editor-status-spacer"></span>
+        <!-- The PDF preview puts its zoom here, out of the way of the pages (user 2026-12-12, #31034). -->
+        <span ref="status_zoom" class="project-editor-status-zoom"></span>
         <template v-if="preview?.text != null">
           <span>{{ t('{value1} 行', { value1: line_count }) }}</span><span class="project-editor-encoding">{{ encoding_label }}</span>
         </template>
@@ -2219,6 +2222,7 @@ onBeforeUnmount(() => {
 .project-editor-status { display: flex; align-items: center; gap: 16px; flex-shrink: 0; height: 26px; padding: 0 14px; font-size: 11.5px; color: var(--ui-text-muted);
   background: var(--ui-bg-elevated); border-top: 1px solid var(--ui-border); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
 .project-editor-status-spacer { flex: 1; }
+.project-editor-status-zoom { display: contents; }
 
 /* Folded window: stuck to the screen's right edge by default, below the room header, like a mini-program's floating window. */
 /* The corner a swipe can fold the window into; drawn above the window, never taking a touch. */

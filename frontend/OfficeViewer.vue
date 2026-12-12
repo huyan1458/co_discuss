@@ -7,18 +7,19 @@
  * file's bytes load together, and the loading animation covers the content while it lays out at its real size.
  * `url` is a stream address of the computer's website, an attachment's address, or a Blob URL read through the relay.
  */
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import { attach_pinch_zoom } from "./pinch-zoom.js";
 import { read_preview_bytes } from "./file-preview.js";
 import { t } from './i18n.js';
 
 // `scale` is the preview's size step for Word and Excel (1 = Word fitted to the width, Excel at its normal size).
+// `zoomTarget` is the element in the preview's status row that receives the PDF zoom controls.
 // `range` ({ length, read(begin, end) }) reads a PDF piece by piece instead of from `url` whole: the pages first shown
 // need only their own parts, so a large PDF through the relay opens without waiting for all of it (2026-11-26).
 const props = defineProps({ kind: { type: String, required: true }, url: { type: String, required: true }, scale: { type: Number, default: 1 },
   range: { type: Object, default: null }, relayFallback: { type: Function, default: null }, cloudLoad: { type: Function, default: null },
-  cloudLoading: { type: Boolean, default: false }, retry: { type: Function, default: null } });
+  cloudLoading: { type: Boolean, default: false }, retry: { type: Function, default: null }, zoomTarget: { type: Object, default: null } });
 const emit = defineEmits(["status"]);
 const MODULES = { docx: "/office/docx.js", sheet: "/office/xlsx.js", slides: "/office/pptx.js", pdf: "/pdfjs/pdf.min.mjs" };
 const LABELS = { docx: t('正在排版 Word 文档…'), sheet: t('正在读取表格…'), slides: t('正在绘制幻灯片…'), pdf: t('正在打开 PDF…') };
@@ -30,20 +31,37 @@ const DOCX_STYLE = "html,body{margin:0;background:#e9ebef}.docx-wrapper{backgrou
 const SHEET_STYLE = "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><style>body{margin:0;font:13px/1.45 system-ui,sans-serif;color:#1f2328;background:#fff}"
   + "table{border-collapse:collapse}td,th{border:1px solid #d0d7de;padding:3px 8px;white-space:nowrap;vertical-align:top}"
   + "tr:first-child td{background:#f6f8fa;font-weight:600;position:sticky;top:0}</style>";
-// PDF pages are drawn at most this sharp, and a page wider than the window is drawn to fit it.
+// PDF pages are drawn at most this sharp. The zoom works like a PDF reader's (user 2026-12-12, #31031): 100% is the
+// printed size (PDF points to CSS pixels), it opens fitted to the width, and Ctrl + wheel steps through the levels.
 const PDF_MAX_PIXEL_RATIO = 2;
-const PDF_MAX_SCALE = 2;
 const PDF_GUTTER = 24;
+const PDF_CSS_UNITS = 96 / 72;
+const PDF_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const PDF_ZOOM_MIN = PDF_ZOOM_STEPS[0];
+const PDF_ZOOM_MAX = PDF_ZOOM_STEPS.at(-1);
+// Wheel movement per zoom step: one notch of a mouse wheel, or a short trackpad pinch.
+const PDF_WHEEL_STEP = 50;
+// Pages are first stretched to the new zoom and drawn sharp once zooming has paused this long.
+const PDF_REDRAW_DELAY = 150;
 // The size PDF.js asks a ranged PDF for at a time: each ask is one trip through the relay, so it is large.
 const PDF_RANGE_CHUNK_BYTES = 512 * 1024;
 // The longest side of a drawn page: iOS leaves a larger canvas blank.
 const PDF_MAX_CANVAS_SIDE = 4096;
-// PDF and slides have no size steps, so two fingers zoom them, up to this many times their fitted size.
+// Slides have no size steps, so two fingers zoom them, up to this many times their fitted size.
 const MAX_PINCH_ZOOM = 4;
 const state = ref("loading"), error = ref(""), sheets = ref([]), sheet = ref(0);
 const root = ref(null), docx_frame = ref(null), sheet_frame = ref(null), slides_host = ref(null), pdf_host = ref(null), frame_loaded = ref(false);
 let viewer = null, pdf_task = null, pdf_document = null, page_observer = null, resize_observer = null, version = 0;
 let sheet_worker = null, cancel_sheet = null, pinch_zoom = 1, slides_fit = 1, detach_pinch = null;
+// `pdf_fit` is "width" or "page" while the zoom follows the window, null once a level is chosen.
+const pdf_zoom = ref(1), pdf_fit = ref("width");
+let pdf_first = null, redraw_timer = 0, wheel_delta = 0;
+const zoom_items = computed(() => [
+  [["width", t('适合宽度')], ["page", t('适合页面')]].map(([fit, label]) => ({ label, type: "checkbox", checked: pdf_fit.value === fit,
+    onSelect: () => set_pdf_zoom(fit_zoom(fit), fit) })),
+  PDF_ZOOM_STEPS.map((step) => ({ label: `${step * 100}%`, type: "checkbox", checked: !pdf_fit.value && pdf_zoom.value === step,
+    onSelect: () => set_pdf_zoom(step) })),
+]);
 
 /** The file's bytes, for the renderers that take them rather than a URL. */
 async function file_bytes() {
@@ -105,11 +123,11 @@ async function show_docx(module, data, run) {
 
 /** Draw one PDF page at the current zoom once it scrolls near the view; the old picture stays until the new one is ready. */
 async function draw_pdf_page(canvas) {
-  const zoom = String(pinch_zoom);
+  const zoom = String(pdf_zoom.value);
   if (canvas.dataset.drawn === zoom) return;
   canvas.dataset.drawn = zoom;
   const page = await pdf_document.getPage(Number(canvas.dataset.page));
-  const viewport = page.getViewport({ scale: Number(canvas.dataset.scale) * pinch_zoom });
+  const viewport = page.getViewport({ scale: PDF_CSS_UNITS * Number(zoom) });
   const ratio = Math.min(window.devicePixelRatio || 1, PDF_MAX_PIXEL_RATIO, PDF_MAX_CANVAS_SIDE / Math.max(viewport.width, viewport.height));
   const drawing = document.createElement("canvas");
   drawing.width = Math.floor(viewport.width * ratio);
@@ -123,18 +141,60 @@ async function draw_pdf_page(canvas) {
 
 /** Give a PDF page its size on screen at the current zoom. */
 function size_pdf_page(canvas) {
-  canvas.style.width = `${Math.floor(Number(canvas.dataset.width) * pinch_zoom)}px`;
-  canvas.style.height = `${Math.floor(Number(canvas.dataset.height) * pinch_zoom)}px`;
+  canvas.style.width = `${Math.floor(Number(canvas.dataset.width) * pdf_zoom.value)}px`;
+  canvas.style.height = `${Math.floor(Number(canvas.dataset.height) * pdf_zoom.value)}px`;
 }
 
-/** Lay the PDF out at a new zoom; observing the pages again redraws those near the view. */
-function zoom_pdf(zoom) {
-  pinch_zoom = zoom;
-  for (const canvas of pdf_host.value.querySelectorAll("canvas")) {
-    size_pdf_page(canvas);
-    page_observer.unobserve(canvas);
-    page_observer.observe(canvas);
+/** The zoom at which the first page fills the window's width, or fits in it whole. */
+function fit_zoom(fit) {
+  const host = pdf_host.value, width = (host.clientWidth - PDF_GUTTER) / pdf_first.width;
+  const zoom = fit === "page" ? Math.min(width, (host.clientHeight - PDF_GUTTER) / pdf_first.height) : width;
+  return Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, zoom));
+}
+
+/** The next zoom level up (`direction` 1) or down (-1) from the current zoom. */
+function step_zoom(direction) {
+  const zoom = pdf_zoom.value;
+  return direction > 0 ? PDF_ZOOM_STEPS.find((step) => step > zoom + 0.001) ?? PDF_ZOOM_MAX
+    : PDF_ZOOM_STEPS.findLast((step) => step < zoom - 0.001) ?? PDF_ZOOM_MIN;
+}
+
+/**
+ * Lay the PDF out at a new zoom, keeping the spot under `anchor` (client coordinates; the middle of the view by default)
+ * in place. Pages are stretched at once and redrawn sharp when zooming pauses.
+ */
+function set_pdf_zoom(zoom, fit = null, anchor = null) {
+  const host = pdf_host.value;
+  pdf_fit.value = fit;
+  zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, zoom));
+  if (!host || zoom === pdf_zoom.value) return;
+  const box = host.getBoundingClientRect(), pages = [...host.querySelectorAll("canvas")];
+  const x = anchor?.x ?? box.left + host.clientWidth / 2, y = anchor?.y ?? box.top + host.clientHeight / 2;
+  const page = pages.find((canvas) => canvas.getBoundingClientRect().bottom >= y) || pages.at(-1);
+  const before = page?.getBoundingClientRect();
+  pdf_zoom.value = zoom;
+  for (const canvas of pages) size_pdf_page(canvas);
+  if (page) {
+    const after = page.getBoundingClientRect();
+    host.scrollLeft += after.left + (x - before.left) * after.width / before.width - x;
+    host.scrollTop += after.top + (y - before.top) * after.height / before.height - y;
   }
+  clearTimeout(redraw_timer);
+  redraw_timer = setTimeout(() => {
+    // Observing the pages again redraws those near the view.
+    for (const canvas of pages) { page_observer?.unobserve(canvas); page_observer?.observe(canvas); }
+  }, PDF_REDRAW_DELAY);
+}
+
+/** Ctrl + wheel (and a trackpad pinch, which browsers report the same way) steps the PDF zoom instead of the page's. */
+function wheel_pdf(event) {
+  if (!event.ctrlKey || state.value !== "ready") return;
+  event.preventDefault();
+  wheel_delta += event.deltaY;
+  if (Math.abs(wheel_delta) < PDF_WHEEL_STEP) return;
+  const direction = wheel_delta < 0 ? 1 : -1;
+  wheel_delta = 0;
+  set_pdf_zoom(step_zoom(direction), null, { x: event.clientX, y: event.clientY });
 }
 
 /** Have the deck viewer draw its slides at a new zoom, relative to the size it fitted them to. */
@@ -152,7 +212,7 @@ function pinch_scroller() {
   return [...slides_host.value.querySelectorAll("*")].find((item) => /auto|scroll/.test(getComputedStyle(item).overflowY)) || null;
 }
 
-/** Lay out every PDF page at the window's width; each is drawn as it comes into view, the first shown at once. */
+/** Lay out every PDF page at the current zoom (first fitted to the window); each is drawn as it comes into view, the first shown at once. */
 async function show_pdf(module, data, run) {
   module.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
   pdf_task = module.getDocument({ ...(props.range ? pdf_range_source(module) : { data }), cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/",
@@ -160,15 +220,21 @@ async function show_pdf(module, data, run) {
   pdf_document = await pdf_task.promise;
   if (run !== version) return;
   await nextTick();
-  const host = pdf_host.value, width = Math.max(200, host.clientWidth - PDF_GUTTER);
+  const host = pdf_host.value;
   page_observer = new IntersectionObserver(entries => {
     for (const entry of entries) if (entry.isIntersecting) draw_pdf_page(entry.target).catch(() => {});
   }, { root: host, rootMargin: "600px 0px" });
   for (let number = 1; number <= pdf_document.numPages && run === version; number++) {
-    const base = (await pdf_document.getPage(number)).getViewport({ scale: 1 });
-    const scale = Math.min(width / base.width, PDF_MAX_SCALE);
+    const base = (await pdf_document.getPage(number)).getViewport({ scale: PDF_CSS_UNITS });
+    if (number === 1) {
+      pdf_first = { width: base.width, height: base.height };
+      if (pdf_fit.value) pdf_zoom.value = fit_zoom(pdf_fit.value);
+      // While the zoom follows the window, docking, undocking or resizing it refits the pages.
+      resize_observer = new ResizeObserver(() => pdf_first && pdf_fit.value && set_pdf_zoom(fit_zoom(pdf_fit.value), pdf_fit.value));
+      resize_observer.observe(host);
+    }
     const canvas = document.createElement("canvas");
-    Object.assign(canvas.dataset, { page: String(number), scale: String(scale), width: String(base.width * scale), height: String(base.height * scale) });
+    Object.assign(canvas.dataset, { page: String(number), width: String(base.width), height: String(base.height) });
     size_pdf_page(canvas);
     host.append(canvas);
     page_observer.observe(canvas);
@@ -203,7 +269,8 @@ function release() {
   pdf_task?.destroy().catch(() => {});
   page_observer?.disconnect();
   resize_observer?.disconnect();
-  viewer = pdf_task = pdf_document = page_observer = resize_observer = null;
+  viewer = pdf_task = pdf_document = page_observer = resize_observer = pdf_first = null;
+  clearTimeout(redraw_timer);
   pinch_zoom = 1;
   pdf_host.value?.replaceChildren();
 }
@@ -239,8 +306,9 @@ watch(state, status => emit("status", status), { immediate: true });
 watch(() => [props.kind, props.url, props.range, props.relayFallback], render, { immediate: true });
 watch(() => props.scale, () => (props.kind === "docx" ? fit_docx() : scale_sheet()));
 onMounted(() => {
-  detach_pinch = attach_pinch_zoom(root.value, { scroller: pinch_scroller, get_zoom: () => pinch_zoom, max_zoom: MAX_PINCH_ZOOM,
-    set_zoom: (zoom) => (props.kind === "pdf" ? zoom_pdf(zoom) : zoom_slides(zoom)) });
+  detach_pinch = attach_pinch_zoom(root.value, props.kind === "pdf"
+    ? { scroller: pinch_scroller, get_zoom: () => pdf_zoom.value, min_zoom: PDF_ZOOM_MIN, max_zoom: PDF_ZOOM_MAX, set_zoom: (zoom) => set_pdf_zoom(zoom) }
+    : { scroller: pinch_scroller, get_zoom: () => pinch_zoom, max_zoom: MAX_PINCH_ZOOM, set_zoom: zoom_slides });
 });
 onBeforeUnmount(() => { version++; detach_pinch?.(); release(); });
 </script>
@@ -262,7 +330,14 @@ onBeforeUnmount(() => { version++; detach_pinch?.(); release(); });
       </div>
       <iframe v-if="sheets.length" ref="sheet_frame" :key="sheet" class="office-viewer-frame" sandbox="allow-same-origin" referrerpolicy="no-referrer" :srcdoc="SHEET_STYLE + (sheets[sheet]?.html || '')" :title="t('表格预览')" @load="scale_sheet(); state = 'ready'"></iframe>
     </template>
-    <div v-else-if="kind === 'pdf'" ref="pdf_host" class="office-viewer-pages" tabindex="0" :aria-label="t('PDF 页面')"></div>
+    <div v-else-if="kind === 'pdf'" ref="pdf_host" class="office-viewer-pages" tabindex="0" :aria-label="t('PDF 页面')" @wheel="wheel_pdf"></div>
+    <Teleport v-if="kind === 'pdf' && state === 'ready' && zoomTarget" :to="zoomTarget"><span class="office-viewer-zoom">
+      <UButton icon="i-lucide-zoom-out" color="neutral" variant="ghost" size="xs" :title="t('缩小页面')" :aria-label="t('缩小页面')" :disabled="pdf_zoom <= PDF_ZOOM_MIN" @click="set_pdf_zoom(step_zoom(-1))" />
+      <UDropdownMenu :items="zoom_items" :content="{ side: 'top', sideOffset: 6 }" :ui="{ content: 'channel-menu' }">
+        <UButton class="office-viewer-zoom-value" color="neutral" variant="ghost" size="xs" :label="`${Math.round(pdf_zoom * 100)}%`" :title="t('显示比例')" :aria-label="t('显示比例')" />
+      </UDropdownMenu>
+      <UButton icon="i-lucide-zoom-in" color="neutral" variant="ghost" size="xs" :title="t('放大页面')" :aria-label="t('放大页面')" :disabled="pdf_zoom >= PDF_ZOOM_MAX" @click="set_pdf_zoom(step_zoom(1))" />
+    </span></Teleport>
     <div v-else ref="slides_host" class="office-viewer-slides"></div>
     <Transition name="office-viewer-fade">
       <PreviewLoading v-if="state === 'loading'" class="office-viewer-cover" :cloud="cloudLoading" :label="cloudLoading ? t('正在通过云盘加速打开…') : LABELS[kind]" />
@@ -277,7 +352,11 @@ onBeforeUnmount(() => { version++; detach_pinch?.(); release(); });
 .office-viewer-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
 .office-viewer-slides { flex: 1; width: 100%; min-height: 0; }
 /* Pages center with auto margins: centering by the flex container would cut off the left of a page zoomed wider than the window. */
-.office-viewer-pages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; min-height: 0; padding: 12px; overflow: auto; background: #e9ebef; }
+.office-viewer-pages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; min-height: 0; padding: 12px; overflow: auto; scrollbar-gutter: stable; background: #e9ebef; }
+/* Sits in the preview's 26px status row, so the buttons are trimmed to its height. */
+.office-viewer-zoom { display: flex; align-items: center; gap: 0; height: 22px; }
+.office-viewer-zoom :deep(button) { height: 22px; padding-block: 0; font-size: 11.5px; }
+.office-viewer-zoom-value { justify-content: center; min-width: 48px; font-variant-numeric: tabular-nums; }
 .office-viewer-pages :deep(canvas) { flex-shrink: 0; margin-inline: auto; background: #fff; box-shadow: 0 2px 10px rgb(0 0 0 / .15); }
 .office-viewer-cover { position: absolute; inset: 0; z-index: 1; background: var(--ui-bg); }
 .office-viewer-failed { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 24px; color: var(--ui-text-muted); font-size: 13px; }

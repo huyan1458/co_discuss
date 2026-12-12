@@ -85,7 +85,7 @@ test('listing a service names every check that fails, and pins the template, wor
   assert.deepEqual(await failing({ template_id: template.id }), [['template', [{ member: 'Codex', rule: 'manual' }]]]);
   // Only the website for now; a delivery has to make sense.
   await assert.rejects(link_check(f.home, f.ctx(), f.service({ channel: 'bot' })), error => error.order_code === 'channel_unsupported' && error.status === 400);
-  for (const delivery of [{ mode: 'time' }, { mode: 'time', minutes: 60, timeout_minutes: 0 }, { mode: 'count', followups: 11 }, { mode: 'later' }])
+  for (const delivery of [{ mode: 'time', timeout_minutes: 0 }, { mode: 'time', timeout_minutes: 1441 }, { mode: 'count', followups: 11 }, { mode: 'later' }])
     await assert.rejects(link_check(f.home, f.ctx(), f.service({ delivery })), error => error.status === 400, JSON.stringify(delivery));
 
   // Ready: the template's host, and one member per card named as the new-room panel adds them.
@@ -134,11 +134,16 @@ test('a host lists only with a global workflow or one from its own room\'s proje
 
 test('a service by time: a code runs from its first order, takes followups and continuations freely, and finishes the turn under way', async t => {
   const f = fixture(t);
+  // The service sets only how long one task may run; a time of use is the code's alone.
   const { link, token } = await open_link(f, 0, { mode: 'time', minutes: 60, timeout_minutes: 10 });
-  assert.deepEqual([link.delivery, link.followups], [{ mode: 'time', minutes: 60, timeout_minutes: 10 }, null]);
+  assert.deepEqual([link.delivery, link.followups], [{ mode: 'time', timeout_minutes: 10 }, null]);
   assert.equal(with_ledger(f.home, db => JSON.parse(db.prepare('SELECT snapshot FROM order_links').get().snapshot)).timeout_minutes, 10);
-  assert.throws(() => key_create(f.home, ROOM, { link_id: link.link_id, credits: 2, days: 3 }), error => error.status === 400);
-  const { codes: [code] } = key_create(f.home, ROOM, { link_id: link.link_id, days: 3 });
+  // A service listed before that still stores a default time of use: it is ignored, and a code still has to name its own.
+  with_ledger(f.home, db => db.prepare('UPDATE order_links SET delivery=?').run(JSON.stringify({ mode: 'time', minutes: 60, timeout_minutes: 10 })));
+  assert.deepEqual((await link_list(f.home, ROOM)).links[0].delivery, { mode: 'time', timeout_minutes: 10 });
+  for (const terms of [{ days: 3 }, { credits: 2, minutes: 60, days: 3 }])
+    assert.throws(() => key_create(f.home, ROOM, { link_id: link.link_id, ...terms }), error => error.status === 400, JSON.stringify(terms));
+  const { codes: [code] } = key_create(f.home, ROOM, { link_id: link.link_id, minutes: 60, days: 3 });
   assert.deepEqual([code.mode, code.minutes, code.started_at, code.remaining], ['time', 60, null, null]);
   assert.deepEqual((await link_call(f.home, token, { action: 'info' })).body.delivery, link.delivery);
   const ask = (payload, action = 'accept') => link_call(f.home, token, { code: code.code, ...payload }, { judge: judged(action) });

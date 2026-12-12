@@ -8,7 +8,8 @@ import UploadPercent from "./UploadPercent.vue";
  * each can be sent at once, deleted, edited in the composer or dragged into another order; a stop pauses the queue.
  * A mouse drags a row at once; a finger holds it first, so a swipe still scrolls the list.
  */
-const props = defineProps({ queue: { type: Object, required: true }, roomId: { type: String, required: true } });
+// memberQueue: requests already sent and handed to a busy member, shown read-only under the owner's messages (#31057).
+const props = defineProps({ queue: { type: Object, required: true }, roomId: { type: String, required: true }, memberQueue: { type: Array, default: () => [] } });
 const { bridge, view, act } = inject("discussion");
 const PREVIEW_DELAY_MS = 700;
 const LONG_PRESS_MS = 350;
@@ -86,7 +87,7 @@ function rise_tray(height_before) {
 const pending_rows = computed(() => view.value.queueing_previews.map(card => ({
   card, upload: card.files.find(file => !file.uploaded),
 })));
-watch(() => items.value.length + pending_rows.value.length, (count, before) => {
+watch(() => items.value.length + pending_rows.value.length + props.memberQueue.length, (count, before) => {
   if (count <= before) return;
   const height_before = list.value?.offsetHeight || 0;
   nextTick(() => rise_tray(height_before));
@@ -213,7 +214,7 @@ onBeforeUnmount(() => { release(); tray_rise?.cancel(); });
 </script>
 
 <template>
-  <div v-if="items.length || pending_rows.length" ref="list" class="queued-messages" :class="{ 'is-dragging': drag }" role="list" :aria-label="t('排队消息')" @touchmove="hold_scroll">
+  <div v-if="items.length || pending_rows.length || memberQueue.length" ref="list" class="queued-messages" :class="{ 'is-dragging': drag }" role="list" :aria-label="t('排队消息')" @touchmove="hold_scroll">
     <div v-if="queue.paused" class="queued-row queued-paused-row">
       <UIcon name="i-lucide-pause" class="queued-leading" />
       <span class="queued-text">{{ t('已暂停排队：你停止了运行') }}</span>
@@ -270,6 +271,10 @@ onBeforeUnmount(() => { release(); tray_rise?.cancel(); });
         <template v-else>{{ t('发送中…') }}</template>
       </span>
     </div>
+    <div v-for="card in memberQueue" :key="card.id" role="listitem" class="queued-row queued-member-row">
+      <span class="queued-leading" aria-hidden="true"><UIcon name="i-lucide-clock" /></span>
+      <span class="queued-text">{{ t('{member} 排队中：做完当前这件后接 #{message}', { member: bridge.display_name(card.author), message: card.request_message_id }) }}</span>
+    </div>
   </div>
 </template>
 
@@ -309,7 +314,8 @@ onBeforeUnmount(() => { release(); tray_rise?.cancel(); });
   .queued-send-now :deep([data-slot="label"]) { display: none; }
 }
 .queued-sending-status { padding: 0 8px; font-size: 12px; color: var(--ui-text-dimmed); }
-.queued-paused-row { cursor: default; }
+.queued-paused-row, .queued-member-row { cursor: default; }
+.queued-member-row .queued-text { color: var(--ui-text-muted); }
 .queued-paused-row .queued-text { color: var(--ui-text-muted); }
 .queued-move { transition: transform .16s ease; }
 /* Rows appear at once (a new one takes the sending row's place) and fold away when they leave. */

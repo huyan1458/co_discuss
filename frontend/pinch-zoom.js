@@ -15,12 +15,13 @@ function finger_pair([first, second]) {
  * @param {HTMLElement} element Receives the touches.
  * @param {object} options
  * @param {() => HTMLElement | null} options.scroller The element that scrolls the content; null while there is nothing to zoom.
- * @param {() => number} options.get_zoom The current zoom, 1 being the fitted size.
+ * @param {() => number} options.get_zoom The current zoom, 1 being the fitted size unless `min_zoom` says otherwise.
  * @param {(zoom: number) => void | Promise<void>} options.set_zoom Lays the content out at this zoom.
  * @param {number} options.max_zoom The largest zoom.
+ * @param {number} [options.min_zoom] The smallest zoom, 1 by default.
  * @returns {() => void} Removes the gesture.
  */
-export function attach_pinch_zoom(element, { scroller, get_zoom, set_zoom, max_zoom }) {
+export function attach_pinch_zoom(element, { scroller, get_zoom, set_zoom, max_zoom, min_zoom = 1 }) {
   let pinch = null, applying = null;
   const fingers = (event) => [...event.touches].filter((touch) => element.contains(touch.target));
   const clear_scale = (target) => { target.style.transform = target.style.transformOrigin = target.style.willChange = ""; };
@@ -40,7 +41,7 @@ export function attach_pinch_zoom(element, { scroller, get_zoom, set_zoom, max_z
     if (event.cancelable) event.preventDefault();
     const touches = fingers(event);
     if (touches.length < 2) return;
-    pinch.to = Math.min(max_zoom, Math.max(1, pinch.from * finger_pair(touches).spread / pinch.spread));
+    pinch.to = Math.min(max_zoom, Math.max(min_zoom, pinch.from * finger_pair(touches).spread / pinch.spread));
     pinch.target.style.willChange = "transform";
     pinch.target.style.transform = `scale(${pinch.to / pinch.from})`;
   }

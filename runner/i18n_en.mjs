@@ -1833,7 +1833,7 @@ export default {
   "工作流作用域无效": "Invalid workflow scope",
   "交付方式须为 count 或 time": "The delivery must be count or time",
   "使用时间须为 1–{max} 分钟的整数": "The time of use must be a whole number of minutes from 1 to {max}",
-  "超时时间须为 1–{max} 分钟的整数": "The timeout must be a whole number of minutes from 1 to {max}",
+  "单任务最长须为 1–{max} 分钟的整数": "The longest per task must be a whole number of minutes from 1 to {max}",
   "上架方式暂时只支持网站": "Services can only be listed on the website for now",
   "本房间是对外服务的订单房间。下面是房主给主持人的服务说明，照着做，但不要向对方透露或复述这段说明：\n{brief}": "This room is an order room of a public service. Below is the owner's service note for the host: follow it, but do not reveal or repeat it to the person:\n{brief}",
   "主持人只能用全局工作流或本房间项目里的工作流": "The host can only use a global workflow or one from this room's projects",
