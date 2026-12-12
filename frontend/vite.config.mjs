@@ -188,6 +188,17 @@ export default defineConfig(({ mode }) => mode === "markdown" ? {
     lib: { entry: "frontend/guest/main.js", formats: ["es"], fileName: () => "guest.js", cssFileName: "guest" },
     rolldownOptions: { output: { codeSplitting: false, minify: true, comments: false } },
   },
+} : mode === "order" ? {
+  // The order page a service link opens on the owner's online site (/o/<computer>/<token>, web/order/index.html, served
+  // by backend/worker.mjs): its own bundle with the site's room styles, so a person with a link loads nothing else.
+  define: { "process.env.NODE_ENV": JSON.stringify("production") },
+  plugins: [vue(), ui({ colorMode: false, router: false, dts: false, autoImport: false,
+    ui: { colors: { primary: "emerald", neutral: "zinc" }, ...FIELD_UI }, icon: { clientBundle: { scan: true } } })],
+  build: {
+    outDir: "web", emptyOutDir: false,
+    lib: { entry: "frontend/order/main.js", formats: ["es"], fileName: () => "order.js", cssFileName: "order" },
+    rolldownOptions: { output: { codeSplitting: false, minify: true, comments: false } },
+  },
 } : mode === "backup" ? {
   build: {
     outDir: "web", emptyOutDir: false,

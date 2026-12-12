@@ -287,6 +287,8 @@ It runs in a fixed order (each wrangler call is retried up to 5 times): deploy t
 
 The entry Worker lets hosted accounts' users sign in from outside without your own domain. It gets its own `workers.dev` address (such as `https://codiscuss-entry.<account-subdomain>.workers.dev`), on a different origin from the online site, so hosted accounts' pages can't reach your paired devices' keys. Once `ENTRY_URL` is set, the online site hands it to hosted computers that connect. If you don't use hosting, the entry Worker is still deployed and harms nothing.
 
+Service links (the order pages of **Listed**, `/o/<computer-id>/<token>`) are served by the online site itself, not the entry Worker: the page is a static page from the web build, and its requests go to your computer through the relay; the online site keeps no orders or access codes. It therefore needs the `RELAY` binding in the configuration. A link means only its computer ID and token, not the site's domain.
+
 To troubleshoot, run the steps one by one:
 
 ```sh

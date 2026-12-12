@@ -146,7 +146,7 @@ export class MachineRelay {
   }
 
   /**
-   * One request from a private order link's page (backend/entry_worker.mjs): `{token, payload}` goes to the computer on
+   * One request from a private order link's page (the online site, backend/worker.mjs): `{token, payload}` goes to the computer on
    * its own frame and the JSON answer comes back. Never retried here: an answer that does not come in time is
    * `acceptance_unknown`, and the page repeats the same request number, which the computer answers once.
    */

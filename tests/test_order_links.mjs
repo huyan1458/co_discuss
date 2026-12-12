@@ -10,8 +10,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import entry from '../backend/entry_worker.mjs';
+import site from '../backend/worker.mjs';
 import { MachineRelay } from '../backend/updates.mjs';
-import { save_entry_settings } from '../gateway/gateway.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { save_launch_settings } from '../runner/discussion_launch.mjs';
 import { t as translate } from '../runner/i18n.mjs';
@@ -40,7 +40,6 @@ function fixture(t) {
     create_preferences: { scheduler: { enabled: true, provider: 'jev', model: 'test', mode: 'guided' } } });
   save_api_key(home, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'test' });
   save_machine_links(home, { sites: { 'https://site.test': { id: MACHINE, private_key: 'key' } } });
-  save_entry_settings(home, { relay_url: 'https://entry.test' });
   cpSync(join(ROOT, 'bundled', 'workflows', 'decision-council'), join(home, 'workflows', 'decision-council'), { recursive: true });
   // Every card played by the one software set up here.
   const agents = join(home, 'workflows', 'decision-council', 'agents');
@@ -99,7 +98,7 @@ test('listing a service names every check that fails, and pins the template, wor
   await assert.rejects(link_create(f.home, f.ctx(), { ...f.service({ brief: '别的说明' }), revision: checked.revision }),
     error => error.order_code === 'setup_changed' && error.status === 409);
   const { link } = await link_create(f.home, f.ctx(), { ...f.service(), revision: checked.revision });
-  assert.match(link.url, new RegExp(`^https://entry\\.test/o/${MACHINE}/[A-Za-z0-9_-]{43}$`));
+  assert.match(link.url, new RegExp(`^https://site\\.test/o/${MACHINE}/[A-Za-z0-9_-]{43}$`));
   assert.deepEqual([link.title, link.followups, link.state, link.delivery, link.channel, link.template_name, link.brief, link.room_id],
     ['决策会审', 3, 'active', { mode: 'count', followups: 3 }, 'site', '决策', '只回答取舍问题', 'roomsource01']);
   // Services are not one per room: the same setup can be listed again.
@@ -356,7 +355,7 @@ test('one submission per link reaches screening at a time: the same number share
   assert.equal((await submit('after-0001')).body.order.turns[0].state, 'declined');
 });
 
-test('the page and its requests go through the entry Worker and the relay; offline and cross-site writes are refused', async t => {
+test('the page and its requests go through the online site and the relay; offline and cross-site writes are refused', async t => {
   const f = fixture(t);
   const { link, token } = await open_link(f);
   const { codes: [code] } = key_create(f.home, { room_id: 'roomsource01' }, { link_id: link.link_id, credits: 2, days: 30 });
@@ -365,16 +364,23 @@ test('the page and its requests go through the entry Worker and the relay; offli
     send: value => { const frame = JSON.parse(value); if (frame.type === 'order_link')
       answer_order_link(f.home, frame, { judge: judged('decline') }).then(answer => relay.webSocketMessage(socket, JSON.stringify(answer))); } };
   const relay = new MachineRelay({ storage: { kv: { get: () => 'current' } }, getWebSockets: role => role === 'machine' ? [socket] : [] });
-  const env = { RELAY: { idFromName: id => id, get: () => ({ fetch: (url, init) => relay.fetch(new Request(url, init)) }) } };
-  const address = `https://entry.test/o/${MACHINE}/${token}`;
-  const post = (payload, headers = {}) => entry.fetch(new Request(`${address}/api`, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'https://entry.test', ...headers }, body: JSON.stringify(payload) }), env);
+  // The page is the web build's static order page, as it is; it finds the computer and token in its own address.
+  const ASSETS = { fetch: async request => new URL(request.url).pathname === '/order/' ? new Response('<main id="order"></main>') : new Response(null, { status: 404 }) };
+  const env = { ASSETS, RELAY: { idFromName: id => id, get: () => ({ fetch: (url, init) => relay.fetch(new Request(url, init)) }) } };
+  const address = `https://site.test/o/${MACHINE}/${token}`;
+  const post = (payload, headers = {}) => site.fetch(new Request(`${address}/api`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://site.test', ...headers }, body: JSON.stringify(payload) }), env);
 
-  const page = await entry.fetch(new Request(address), env);
-  assert.equal(page.status, 200);
-  assert.match(page.headers.get('Content-Security-Policy'), /script-src 'self'/);
+  const page = await site.fetch(new Request(address), env);
+  assert.deepEqual([page.status, await page.text()], [200, '<main id="order"></main>']);
+  assert.equal(page.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  // The whole policy, so a later change cannot loosen it unnoticed (review #31085).
+  assert.equal(page.headers.get('Content-Security-Policy'), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+    + "img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   assert.equal(page.headers.get('Referrer-Policy'), 'no-referrer');
-  assert.equal((await entry.fetch(new Request(`https://entry.test/o/${MACHINE}/short`), env)).status, 404);
+  assert.equal((await site.fetch(new Request(`https://site.test/o/${MACHINE}/short`), env)).status, 404);
+  // The entry Worker no longer serves order links.
+  assert.equal((await entry.fetch(new Request(`https://entry.test/o/${MACHINE}/${token}`), env)).status, 404);
 
   const info = await post({ action: 'info' });
   assert.deepEqual([info.status, (await info.json()).title], [200, '决策会审']);
@@ -384,10 +390,14 @@ test('the page and its requests go through the entry Worker and the relay; offli
   assert.equal((await submitted.json()).order.turns[0].state, 'declined');
   assert.equal((await post({ action: 'info' }, { Origin: 'https://evil.test' })).status, 403);
   assert.equal((await post({ action: 'info' }, { 'Content-Type': 'text/plain' })).status, 415);
+  // The site cannot read where the computer's relay is: the page is told the computer is offline, with its fixed headers.
+  const unreadable = await site.fetch(new Request(`${address}/api`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"info"}' }),
+    { ...env, DB: { prepare: () => { throw new Error('D1 down'); } } });
+  assert.deepEqual([unreadable.status, await unreadable.json(), unreadable.headers.get('X-Content-Type-Options')], [503, { error: 'computer_offline' }, 'nosniff']);
 
   // The computer goes offline: the page still opens, its requests say so, and nothing reaches the ledger.
   online = false;
-  assert.equal((await entry.fetch(new Request(address), env)).status, 200);
+  assert.equal((await site.fetch(new Request(address), env)).status, 200);
   const offline = await post({ action: 'submit', code: code.code, request_id: 'page-0002', input: { request: '离线时' } });
   assert.deepEqual([offline.status, await offline.json()], [503, { error: 'computer_offline' }]);
   assert.equal(with_ledger(f.home, db => db.prepare("SELECT COUNT(*) AS n FROM orders WHERE request_id LIKE '%.page-0002'").get().n), 0);

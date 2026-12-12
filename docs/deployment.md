@@ -289,6 +289,8 @@ node scripts/deploy_online.mjs --config .wrangler/deploy/wrangler.jsonc
 
 入口 Worker 供托管账号的使用者不用自有域名就能从外网登录。它有自己的 `workers.dev` 地址（如 `https://codiscuss-entry.<账号子域>.workers.dev`），与线上站点不同源，托管账号的网页碰不到你已配对设备的密钥。写入 `ENTRY_URL` 后，线上站点会把它告诉来接入的托管电脑。不用托管时入口 Worker 也会一并部署，不影响其他功能。
 
+服务链接（“已上架”的下单页，`/o/<电脑编号>/<令牌>`）由线上站点自己提供，不经入口 Worker：页面是网页构建出的静态页，对方的请求经中转转给你的电脑，线上站点不保存订单和使用码。所以它需要配置里有 `RELAY` 绑定；链接只认电脑编号和令牌，与站点域名无关。
+
 排查时可分步执行：
 
 ```sh

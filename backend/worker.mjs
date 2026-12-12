@@ -703,12 +703,57 @@ async function handle_bot_mcp(request, env, path) {
     body: JSON.stringify({ bot_id: match[2], authorization, payload }) });
 }
 
+// A private order link (B2 §0): /o/<computer>/<token> opens the order page, and its requests go below it to /api.
+const ORDER_LINK = /^\/o\/([0-9a-f]{32})\/([A-Za-z0-9_-]{43})(\/api)?\/?$/;
+const ORDER_LINK_BODY_BYTES = 96 * 1024;
+// The token is in the address: no referrer, no index, no framing. Scripts only from this site; Vue and Markdown set styles.
+const ORDER_LINK_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow",
+  "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" };
+export const ORDER_LINK_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+  + "img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * Serve a private order link: the page is the web build's static `order/index.html`, which reads the computer and token
+ * from its own address (nothing is injected), so it opens while the computer is offline. The page's requests go to the
+ * computer as an isolated relay call (`order_link`, answered by runner/order_links.mjs); this site keeps no orders or
+ * codes. Writes come only from this site's own pages.
+ */
+async function handle_order_link(request, env, url) {
+  const match = ORDER_LINK.exec(url.pathname);
+  if (!match) return new Response(null, { status: 404, headers: ORDER_LINK_HEADERS });
+  const [, machine, token, api] = match;
+  if (!api) {
+    if (request.method !== "GET") return new Response(null, { status: 405, headers: { ...ORDER_LINK_HEADERS, Allow: "GET" } });
+    const page = await env.ASSETS.fetch(new Request(new URL("/order/", url)));
+    if (!page.ok) return new Response(null, { status: 404, headers: ORDER_LINK_HEADERS });
+    return new Response(page.body, { headers: { ...ORDER_LINK_HEADERS, "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": ORDER_LINK_CSP } });
+  }
+  const failed = (status, error, extra = {}) => Response.json({ error }, { status, headers: { ...ORDER_LINK_HEADERS, ...extra } });
+  if (request.method !== "POST") return failed(405, "method_not_allowed", { Allow: "POST" });
+  const origin = request.headers.get("Origin");
+  if (origin !== null && origin !== url.origin) return failed(403, "origin_not_allowed");
+  if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) return failed(415, "invalid_request");
+  if (Number(request.headers.get("Content-Length") || 0) > ORDER_LINK_BODY_BYTES) return failed(413, "too_large");
+  let payload;
+  try { payload = await read_payload(request, ORDER_LINK_BODY_BYTES); }
+  catch (error) { return error.status === 413 ? failed(413, "too_large") : failed(400, "invalid_request"); }
+  if (!env.RELAY) return failed(503, "computer_offline");
+  // The page knows offline, not this site's own trouble reading where the computer's relay is.
+  let relay;
+  try { relay = await machine_relay(env, machine); } catch { return failed(503, "computer_offline"); }
+  const answer = await relay.fetch("https://relay.internal/", { method: "POST",
+    headers: { "X-Relay-Role": "order_link", "Content-Type": "application/json" }, body: JSON.stringify({ token, payload }) });
+  return new Response(answer.body, { status: answer.status, headers: { ...ORDER_LINK_HEADERS, "Content-Type": "application/json" } });
+}
+
 async function fetch_request(request, env) {
   const url = new URL(request.url);
   const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
   try {
     if (parts[0] === "api" && parts[1] === "cloud-share") return await handle_public_cloud_share(request, env, url.pathname);
     if (parts[0] === "api" && parts[1] === "bot-mcp") return await handle_bot_mcp(request, env, url.pathname);
+    if (parts[0] === "o") return await handle_order_link(request, env, url);
     if (url.pathname === "/robots.txt") return respond("User-agent: *\nAllow: /\n", 200, true);
     if (parts[0] !== "api") return env.ASSETS.fetch(request);
     if (!["GET", "POST"].includes(request.method)) return new Response(null, { status: 501 });

@@ -14,10 +14,8 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { entry_settings } from '../gateway/gateway.mjs';
 import { adapter_capabilities } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
-import { site_fetch } from './entry_client.mjs';
 import { t } from './i18n.mjs';
 import { canonical_json, ORDER_BYTES, read_fields } from './order_fields.mjs';
 import { link_store, local_site, member_rule, order_decide, order_error, order_judge, order_scheduler, RUN_LIMIT_MS, sha256, with_ledger, write_transaction } from './orders.mjs';
@@ -70,18 +68,13 @@ function text_field(body, name, fallback = '') {
 
 // ---- Snapshot and checks ----
 
-/** Where this computer's links point: the entry Worker of the online site it is bound to, and its ID there. */
-async function link_base(home) {
+/**
+ * Where this computer's links point: the online site it is bound to, and its ID there (B2 §0). Only the computer and the
+ * token mean anything in a link; nothing depends on the site's domain.
+ */
+function link_base(home) {
   const [site, link] = Object.entries(machine_links(home).sites || {}).find(([, item]) => item?.id && item?.private_key && !item.queue_only) || [];
-  if (!site) return null;
-  let base = entry_settings(home).relay_url || '';
-  if (!base) {
-    try {
-      const answer = await site_fetch(`${site}/api/entry`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
-      base = (await answer.json().catch(() => ({}))).entry_url || '';
-    } catch { base = ''; }
-  }
-  return base ? { base: base.replace(/\/+$/, ''), machine: link.id } : null;
+  return site ? { base: site.replace(/\/+$/, ''), machine: link.id } : null;
 }
 
 /** One member's settings as an order room would start them, or what keeps it from taking orders. */
@@ -191,7 +184,7 @@ export async function link_check(home, ctx, body = {}) {
   const people = template ? service_members(home, template, flow.workflow) : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {} };
   let scheduler = null;
   try { scheduler = order_scheduler(home); } catch {}
-  const base = await link_base(home);
+  const base = link_base(home);
   const workflow_problems = [...flow.problems, ...people.card_problems];
   const checks = [
     { item: 'template', ok: !people.people.length, problems: people.people },
@@ -221,7 +214,7 @@ function delivery_view(row) {
 
 /** What the owner sees of a link, with its address: the token is kept so the owner can copy the address again. */
 async function link_view(home, row, base) {
-  base ??= await link_base(home);
+  base ??= link_base(home);
   const counts = with_ledger(home, db => ({
     codes: db.prepare('SELECT COUNT(*) AS n FROM order_codes WHERE link_id=? AND revoked_at IS NULL').get(row.link_id).n,
     orders: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE link_id=?').get(row.link_id).n,
@@ -268,7 +261,7 @@ export async function link_list(home, ctx) {
   const rows = with_ledger(home, db => ctx.room_id
     ? db.prepare('SELECT * FROM order_links WHERE room_id=? AND snapshot IS NOT NULL ORDER BY created_at DESC').all(ctx.room_id)
     : db.prepare('SELECT * FROM order_links WHERE snapshot IS NOT NULL ORDER BY created_at DESC').all());
-  const base = await link_base(home);
+  const base = link_base(home);
   return { links: await Promise.all(rows.map(row => link_view(home, row, base))) };
 }
 

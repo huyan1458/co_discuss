@@ -1,6 +1,5 @@
 import { read_relay_region, relay_in_region } from "./worker.mjs";
 import { RELAY_HOSTED_CLOUD_SHARE, cloud_share_not_found } from "./cloud_share_routes.mjs";
-import { ORDER_LINK_CSP, ORDER_LINK_CSS, ORDER_LINK_HTML, ORDER_LINK_JS } from "./order_link_page.mjs";
 /**
  * The hosted accounts' sign-in entry over the online relay: a Worker on a workers.dev address of its own that hands each
  * request to a computer's relay (backend/updates.mjs, `MachineRelay`), which passes it to that computer's sign-in entry
@@ -83,47 +82,6 @@ async function fetch_cloud_share(request, env, path) {
   } });
 }
 
-// A private order link (B2): /o/<computer>/<token>, its page's API below it, and the page's own script and style.
-const ORDER_LINK = /^\/o\/([0-9a-f]{32})\/([A-Za-z0-9_-]{43})(\/api)?\/?$/;
-const ORDER_LINK_BODY_BYTES = 96 * 1024;
-// The token is in the address: no referrer, no index, no framing.
-const ORDER_LINK_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow",
-  "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" };
-
-/**
- * Serve a private order link: the page and its files from here (they open while the computer is offline), and the
- * page's requests to the computer as an isolated relay call. Writes come only from this address's own page.
- */
-async function fetch_order_link(request, env, url) {
-  if (url.pathname === "/o/app.js" || url.pathname === "/o/app.css") {
-    const script = url.pathname.endsWith(".js");
-    return new Response(script ? ORDER_LINK_JS : ORDER_LINK_CSS, { headers: { ...ORDER_LINK_HEADERS,
-      "Content-Type": script ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8", "Cache-Control": "public, max-age=300" } });
-  }
-  const match = ORDER_LINK.exec(url.pathname);
-  if (!match) return new Response(null, { status: 404, headers: ORDER_LINK_HEADERS });
-  const [, machine, token, api] = match;
-  if (!api) {
-    if (request.method !== "GET") return new Response(null, { status: 405, headers: { ...ORDER_LINK_HEADERS, Allow: "GET" } });
-    return new Response(ORDER_LINK_HTML, { headers: { ...ORDER_LINK_HEADERS, "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": ORDER_LINK_CSP } });
-  }
-  if (request.method !== "POST") return new Response(null, { status: 405, headers: { ...ORDER_LINK_HEADERS, Allow: "POST" } });
-  const origin = request.headers.get("Origin");
-  if (origin !== null && origin !== url.origin) return Response.json({ error: "origin_not_allowed" }, { status: 403, headers: ORDER_LINK_HEADERS });
-  if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) return Response.json({ error: "invalid_request" }, { status: 415, headers: ORDER_LINK_HEADERS });
-  if (Number(request.headers.get("Content-Length") || 0) > ORDER_LINK_BODY_BYTES) return Response.json({ error: "too_large" }, { status: 413, headers: ORDER_LINK_HEADERS });
-  const text = await request.text();
-  if (text.length > ORDER_LINK_BODY_BYTES) return Response.json({ error: "too_large" }, { status: 413, headers: ORDER_LINK_HEADERS });
-  let payload;
-  try { payload = JSON.parse(text); } catch { return Response.json({ error: "invalid_request" }, { status: 400, headers: ORDER_LINK_HEADERS }); }
-  if (!env.RELAY) return Response.json({ error: "computer_offline" }, { status: 503, headers: ORDER_LINK_HEADERS });
-  const relay = await entry_relay(env, machine);
-  const answer = await relay.fetch("https://relay.internal/", { method: "POST", headers: { "X-Relay-Role": "order_link", "Content-Type": "application/json" },
-    body: JSON.stringify({ token, payload }) });
-  return new Response(answer.body, { status: answer.status, headers: { ...ORDER_LINK_HEADERS, "Content-Type": "application/json" } });
-}
-
 export default {
   async fetch(request, env) {
     try { return await forward_entry(request, env); }
@@ -136,7 +94,6 @@ export default {
 
 async function forward_entry(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/o/")) return fetch_order_link(request, env, url);
     if (url.pathname === "/cloud-share" || url.pathname.startsWith("/cloud-share/"))
       return fetch_cloud_share(request, env, url.pathname);
     // Whether a computer is connected, for its owner's panel: `/_codiscuss/status?machine=<id>`.

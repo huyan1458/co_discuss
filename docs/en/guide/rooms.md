@@ -145,7 +145,7 @@ List a service from a room template and a workflow, and get a public link for it
 - **Before you start**:
   - The template's members are started by this computer. Manual members cannot work on service orders; members added from an expert preset can.
   - The software or key of each card in the workflow is set up on this computer.
-  - This computer is bound to an online site, and the entry Worker was deployed with the site (see [Deployment](../deployment.md)).
+  - This computer is bound to an online site that was deployed with the relay (see [Deployment](../deployment.md)). Service links are on that site, such as `https://<your-site>.pages.dev/o/<computer-id>/<token>`.
   - Smart scheduling and its key are set up in the new-room settings.
 - **List it**: sidebar **Listed** → **List a service**, then fill in, in order:
   1. A name and description (they see these; they default to the workflow's name and description).
@@ -173,7 +173,7 @@ List a service from a room template and a workflow, and get a public link for it
   - A task that runs past **Longest per task** fails.
 - **Daily limit**: once a code has 10 declined or failed turns in a day, it takes no new orders, followups or continuations for the rest of that day.
 - **What they see**:
-  - The title, description, and **My records** (each opportunity's inputs, progress and results, turn by turn). Every record can be continued.
+  - The page looks like a room: **My records** on the left, where one record is a request with its follow-ups and continuations, and each can be followed up or continued; the chosen record in the middle, where the request and each follow-up are a message, work in progress shows only its state and the time used, and the result is a Markdown message they can copy or download. A new request starts from **New request** at the top left, which opens with the service's title and description. It works on desktop and phone, in Chinese or English after the browser's language.
   - A service by count also shows the uses left and the expiry; a service by time shows the time left and the longest one task may run.
   - When the time is up but the last order is still running, the page says it is finishing the last order.
   - They never see the room, members, models or logs. Room message numbers and member names are removed from results before delivery.

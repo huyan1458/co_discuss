@@ -74,14 +74,14 @@ test("a pinned release uses its own backend and assets and removes stale output"
   }
 });
 
-test("only API routes invoke the Function", async (test_case) => {
+test("only API routes and order links invoke the Function", async (test_case) => {
   const { root, source } = await release_fixture(test_case);
   const output = await build_pages(source, root);
   const routes = JSON.parse(await readFile(join(output, "_routes.json"), "utf8"));
   const matches = (pattern, path) => pattern.endsWith("*") ? path.startsWith(pattern.slice(0, -1)) : path === pattern;
   const invokes = (path) => routes.include.some((rule) => matches(rule, path)) && !routes.exclude.some((rule) => matches(rule, path));
-  for (const path of ["/api", "/api/admin", "/api/machines/m/relay"]) assert.ok(invokes(path), path);
-  for (const path of ["/", "/index.html", "/app.js", "/modern.css", "/icons/user.svg", "/robots.txt", "/missing", "/apiary", "/r/room"]) assert.equal(invokes(path), false, path);
+  for (const path of ["/api", "/api/admin", "/api/machines/m/relay", `/o/${"a".repeat(32)}/token`]) assert.ok(invokes(path), path);
+  for (const path of ["/", "/index.html", "/app.js", "/modern.css", "/icons/user.svg", "/robots.txt", "/missing", "/apiary", "/r/room", "/order/", "/ok"]) assert.equal(invokes(path), false, path);
   assert.deepEqual((await readFile(join(output, "robots.txt"), "utf8")).split(/\r?\n/), ["User-agent: *", "Allow: /", ""]);
   assert.match(await readFile(join(output, "404.html"), "utf8"), /页面不存在/);
 });
