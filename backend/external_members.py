@@ -1312,12 +1312,11 @@ def service_room_action(connection, room_id, action, payload, now):
         return {**state, "connected": connected}
     if not connected:
         raise guest_error(LookupError, "room_not_found")
-    paused = payload.get("paused", False)
-    limited = payload.get("limited", False)
-    if type(paused) is not bool or type(limited) is not bool:
+    paused, limited, unlisted = (payload.get(key, False) for key in ("paused", "limited", "unlisted"))
+    if type(paused) is not bool or type(limited) is not bool or type(unlisted) is not bool:
         raise guest_error(ValueError, "invalid_input")
-    refusal = "too_many_attempts" if limited else "paused" if paused else None
-    message = {key: value for key, value in payload.items() if key not in ("paused", "limited", "since")}
+    refusal = "unlisted" if unlisted else "too_many_attempts" if limited else "paused" if paused else None
+    message = {key: value for key, value in payload.items() if key not in ("paused", "limited", "unlisted", "since")}
     message_id = guest_post(connection, room_id, visit, message, service=True, refusal=refusal)
     return {"message": guest_message_by_id(connection, room_id, message_id, visit),
             "room": service_rooms.room_view(connection, room_id, now),

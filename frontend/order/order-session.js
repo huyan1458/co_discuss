@@ -34,6 +34,7 @@ const new_id = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) 
 
 const REFUSALS = {
   paused: () => t("服务方暂停了这项服务，暂时不能新开房间或发消息，记录可以查看。"),
+  unlisted: () => t("这项服务已下架，只能查看已有记录"),
   code_exhausted: () => t("这个使用码的条数用完了，记录可以查看。"),
   code_expired: () => t("这个使用码的时间到了，记录可以查看。"),
   room_not_found: () => t("找不到这间房间。"),
@@ -45,7 +46,8 @@ const refusal_text = (error) => (REFUSALS[error] || (() => t("出错了，请稍
 /** The page's state for one link: the service, the code, its rooms, what was read of each, and what may be sent now. */
 export function create_order_session(address) {
   const api = address ? `/o/${address.machine}/${address.token}/api` : "";
-  const link = reactive({ online: null, invalid: !address, paused: false, mode: "" });
+  // `unlisted`: the owner took the service down; its codes still read their rooms but open and send nothing (B2 §0.2).
+  const link = reactive({ online: null, invalid: !address, paused: false, unlisted: false, mode: "" });
   const job = shallowRef(null), quota = shallowRef(null), rooms = shallowRef([]);
   // What was read of each room: `{ room, messages, executions, earlier }`, by room id; and the sends under way.
   const details = shallowRef(new Map()), sending = shallowRef(new Map());
@@ -76,10 +78,12 @@ export function create_order_session(address) {
     } catch { return { status: 0, body: {} }; }
   }
 
-  /** Take what every answer carries: the code's quota (its clock calibrates the countdown) and whether the service is paused. */
+  /** Take what every answer carries: the code's quota (its clock calibrates the countdown) and whether the service is paused
+   * or unlisted (an unlisted service's quota may still read "active"). */
   function take(body) {
     link.online = true;
     if ("paused" in body) link.paused = Boolean(body.paused);
+    if ("unlisted" in body) link.unlisted = Boolean(body.unlisted);
     if (body.quota) {
       quota.value = body.quota;
       if (body.quota.server_time) clock.value = { server: body.quota.server_time, local: Date.now() };
@@ -104,6 +108,7 @@ export function create_order_session(address) {
     if (error === "code_invalid") { forget(); code_error.value = t("使用码不对，或已作废。"); return; }
     if (answer.status === 429 || error === "too_many_attempts") { code_error.value = t("错误次数太多，请 10 分钟后再试。"); return; }
     if (error === "paused") link.paused = true;
+    if (error === "unlisted") link.unlisted = true;
     if (error === "code_exhausted" || error === "code_expired") quota.value = { ...quota.value, state: "read_only", reason: error };
     notice.value = refusal_text(error);
   }
@@ -116,6 +121,7 @@ export function create_order_session(address) {
     if (link.invalid) return t("这个链接已失效，服务可能已下架。");
     if (link.online === false) return t("这台电脑现在不在线，暂时不能发消息。请稍后再打开这个链接。");
     if (!code.value) return t("先输入使用码。");
+    if (link.unlisted) return REFUSALS.unlisted();
     if (link.paused) return REFUSALS.paused();
     if (read_only.value) return quota.value.reason === "code_exhausted" ? REFUSALS.code_exhausted() : REFUSALS.code_expired();
     if (room_id && !rooms.value.some((room) => room.id === room_id)) return REFUSALS.room_not_found();
@@ -254,7 +260,7 @@ export function create_order_session(address) {
     if (!address) return;
     const answer = await call({ action: "info" });
     if (answer.status === 200) {
-      link.online = answer.body.online !== false; link.paused = Boolean(answer.body.paused); link.mode = answer.body.delivery?.mode || "";
+      link.online = answer.body.online !== false; link.paused = Boolean(answer.body.paused); link.unlisted = Boolean(answer.body.unlisted); link.mode = answer.body.delivery?.mode || "";
       job.value = { title: answer.body.title, intro: answer.body.intro || "" };
       save();
     } else if (answer.status === 404) link.invalid = true;
@@ -275,7 +281,8 @@ export function quota_line(session, room, format_minutes) {
   const quota = session.quota.value;
   if (!quota) return "";
   let line;
-  if (session.link.paused) line = t("服务已暂停，只能查看");
+  if (session.link.unlisted) line = t("服务已下架，只能查看");
+  else if (session.link.paused) line = t("服务已暂停，只能查看");
   else if (quota.state === "read_only") line = quota.reason === "code_exhausted" ? t("条数已用完，只能查看") : t("时间已到，只能查看");
   else if (quota.mode === "count") line = t("还可发 {count} 条", { count: quota.remaining ?? 0 });
   else if (!quota.started_at) line = t("可用 {span}，从第一条消息起算", { span: format_minutes(Math.ceil((quota.remaining || 0) / 60)) });

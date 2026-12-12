@@ -51,7 +51,7 @@ async function site_call(row, route, options) {
   if (response.ok && result.ok) return result.data;
   const error = response.status === 404 ? 'room_not_found' : { submission_conflict: 'request_conflict', guest_ended: 'room_not_found',
     guest_forbidden: 'room_not_found' }[result.code] || result.code;
-  if (!['room_not_found', 'code_expired', 'code_exhausted', 'request_conflict', 'invalid_input', 'paused', 'too_many_attempts'].includes(error))
+  if (!['room_not_found', 'code_expired', 'code_exhausted', 'request_conflict', 'invalid_input', 'paused', 'unlisted', 'too_many_attempts'].includes(error))
     throw new Error('Service room API failed');
   const status = error === 'room_not_found' ? 404 : error === 'too_many_attempts' ? 429 : response.status;
   throw Object.assign(new Error(error), { service_response: reply(status, { error, ...(result.quota ? { quota: result.quota } : {}) }) });
@@ -138,6 +138,8 @@ async function open_room(home, link, code, request_id, options) {
     }
   }
   const { rooms, quota, usage } = await list_rooms(home, code, options);
+  // An unlisted service's codes only read the rooms they already have (B2 §0.2, owner #31151).
+  if (link.revoked_at) return reply(403, { error: 'unlisted', quota });
   if (over_limit(options, usage)) return reply(429, { error: 'too_many_attempts' });
   if (link.paused_at) return reply(403, { error: 'paused', quota });
   if (quota.state === 'read_only') return reply(403, { error: quota.reason, quota });
@@ -174,13 +176,13 @@ async function scoped_room(home, link, code, payload, options) {
   if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
   const { usage } = await site_call(row, 'state', { ...options, body: state_body(options) });
   const body = { text: payload.text, mentions: payload.mentions, submission_id: payload.request_id, paused: Boolean(link.paused_at),
-    limited: over_limit(options, usage) };
+    limited: over_limit(options, usage), unlisted: Boolean(link.revoked_at) };
   return reply(200, await site_call(row, 'message', { ...options, body }));
 }
 
 export async function service_room_call(home, link, code, payload, options) {
   try {
-    return await with_channel_locale(home, async () => {
+    const result = await with_channel_locale(home, async () => {
       if (payload.action === 'room-create') {
         if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
         return open_room(home, link, code, payload.request_id, options);
@@ -198,6 +200,8 @@ export async function service_room_call(home, link, code, payload, options) {
       }
       return reply(200, { ...listed, paused: Boolean(link.paused_at) });
     });
+    if (link.revoked_at && result.status === 200) result.body.unlisted = true;
+    return result;
   } catch (error) {
     if (!error.service_response) options.on_error?.(error);
     return error.service_response || (['message', 'room-create', 'redeem'].includes(payload.action)
@@ -223,7 +227,7 @@ export async function service_code_usage(home, code) {
   const state_from_room = states[0];
   const quota = state_from_room?.quota;
   if (!quota) return code;
-  const state = code.state === 'revoked' ? 'revoked' : quota.reason === 'code_expired' ? 'expired'
+  const state = ['revoked', 'invalid'].includes(code.state) ? code.state : quota.reason === 'code_expired' ? 'expired'
     : quota.reason === 'code_exhausted' ? 'spent' : 'active';
   return { ...code, state, rooms: states.length, started_at: quota.started_at, ...(quota.ends_at ? { expires_at: quota.ends_at } : {}),
     ...(quota.mode === 'count' ? { used: state_from_room.usage.used, remaining: quota.remaining } : { remaining_seconds: quota.remaining }),

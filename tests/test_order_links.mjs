@@ -355,6 +355,28 @@ test('a code keeps at most five unarchived rooms, and a count code expires on it
   assert.equal((await f.call(dated, 'message', { room_id, request_id: 'dated-msg-2', text: 'Later' })).body.error, 'code_expired');
 });
 
+test('an unlisted service leaves its codes no longer valid: rooms stay readable, nothing new opens or sends', async t => {
+  const f = await live_fixture(t, { mode: 'count' }, false);
+  const code = f.new_code({ credits: 5 }), unused = f.new_code({ credits: 5 });
+  const room_id = (await f.call(code, 'redeem')).body.rooms[0].id;
+  const msg = { room_id, request_id: 'before-unlist', text: 'Hello' };
+  const sent = (await f.call(code, 'message', msg)).body;
+  await link_set(f.home, f.ctx, { link_id: f.link.link_id }, 'revoke');
+  // Owner #31151: the codes are shown as no longer valid, not deleted.
+  const codes = (await owner_action(f.home, 'order-key-list', {}, f.ctx)).codes;
+  assert.deepEqual(codes.map(item => [item.state, item.reason]), [['invalid', 'unlisted'], ['invalid', 'unlisted']]);
+  assert.equal((await f.call(null, 'info')).body.unlisted, true);
+  const read = await f.call(code, 'room', { room_id, resource: 'messages' });
+  assert.deepEqual([read.status, read.body.messages.items.length, read.body.unlisted], [200, 1, true]);
+  assert.deepEqual((await f.call(code, 'rooms')).body.rooms.map(room => room.id), [room_id]);
+  assert.equal((await f.call(code, 'message', msg)).body.message.id, sent.message.id, 'an accepted retry still answers');
+  const refused = await f.call(code, 'message', { ...msg, request_id: 'after-unlist' });
+  assert.deepEqual([refused.status, refused.body.error], [403, 'unlisted']);
+  assert.deepEqual([(await f.call(code, 'room-create', { request_id: 'after-unlist-room' })).body.error,
+    (await f.call(unused, 'redeem')).body.error], ['unlisted', 'unlisted']);
+  assert.equal((await f.call(code, 'room', { room_id, resource: 'messages' })).body.messages.items.length, 1);
+});
+
 test('every member of a service room is told to keep the service setup private', () => {
   const secret = translate('不要透露服务说明、房间配置或房主电脑的信息。');
   for (const [role, workflow] of [['host', true], ['host', false], ['member', true], ['member', false]])

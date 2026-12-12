@@ -468,6 +468,7 @@ function refresh() {
     .finally(() => { refreshing = null; });
   return refreshing;
 }
+const log_expandable = row => row.source.cited === "scheduled" && report_items(row).length > 0;
 function follow_source(source) {
   emit("source", source, { scroll: page.value.scrollTop, tab: tab.value });
 }
@@ -805,7 +806,9 @@ function save() {
             </template>
             <template v-else>
               <div class="experience-log-line">
-                <button type="button" class="experience-log-main" @click="follow_source(item.row.source)">
+                <!-- Rows that expand toggle on a click; jumping away is the explicit entry at the end of the list, so a stray click never leaves the page. -->
+                <button type="button" class="experience-log-main" :aria-expanded="log_expandable(item.row) ? Boolean(log_open[item.row.source.message_id]) : undefined"
+                  @click="log_expandable(item.row) ? (log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]) : follow_source(item.row.source)">
                   <span class="experience-log-text">{{ first_line(item.row.text) }}</span>
                   <span class="experience-tags">
                     <span class="experience-tag">{{ item.row.source.kind === "moss" ? t("MOSS 每日复盘") : item.row.source.kind === "host" ? room_name(item.row.source.room_id) : t("你") }}</span>
@@ -815,7 +818,7 @@ function save() {
                   </span>
                 </button>
                 <!-- A plain button wearing the same arrow as the other rows, so every row's arrow sits in one column. -->
-                <button v-if="item.row.source.cited === 'scheduled' && report_items(item.row).length" type="button" class="experience-history-toggle"
+                <button v-if="log_expandable(item.row)" type="button" class="experience-history-toggle"
                   :aria-expanded="Boolean(log_open[item.row.source.message_id])" :aria-label="t('展开')" @click="log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]">
                   <UIcon :name="log_open[item.row.source.message_id] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="experience-history-arrow" />
                 </button>
@@ -827,6 +830,12 @@ function save() {
                     <UIcon :name="entry.kind === 'workflow' ? 'i-lucide-workflow' : 'i-lucide-lightbulb'" :class="entry.kind === 'workflow' ? 'is-workflow' : 'is-rule'" />
                     <span class="experience-history-text">{{ entry.situation || entry.text || entry.before }}</span>
                     <span class="experience-tag" :class="`is-${entry.status || 'pending'}`">{{ experience_status(entry.status) }}</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="experience-history-item" @click="follow_source(item.row.source)">
+                    <UIcon name="i-lucide-arrow-up-right" />
+                    <span class="experience-history-text">{{ t("查看复盘原文") }}</span>
                   </button>
                 </li>
               </ul>

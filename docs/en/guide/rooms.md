@@ -147,7 +147,7 @@ Listing saves the chosen template, workflow, and host instructions. Each guest r
 - Create codes under **Access codes**. Set the recipient and allowance, use **More** to set the batch size and activation deadline if needed, then copy the link and code to send them together.
 - One code can open multiple rooms, with at most 5 unarchived rooms at a time. A time allowance starts with the first message. With a message allowance, every accepted message counts, including a greeting; a message whose member run failed is not counted, while one stopped at the per-task time limit still counts, and the code still expires at its activation deadline. All rooms share the same allowance. Once a code has been refused or sent uncounted messages 10 times in a day, it is not accepted again that day.
 - One service room can run at a time by default. Work in other rooms queues. Rooms archive after one idle day and reopen the next time the guest sends a message. Once the time allowance runs out, a turn already in progress can finish. History remains available for 30 days after expiry.
-- **Rooms** shows each code’s rooms, usage, and recent activity. Select a room to observe it. Pausing prevents guests from opening rooms or sending messages and keeps existing rooms readable. Unlisting disables the guest link.
+- **Rooms** shows each code’s rooms, usage, and recent activity. Select a room to observe it. Pausing prevents guests from opening rooms or sending messages and keeps existing rooms readable. After unlisting, no new codes can be issued, the service’s codes show as no longer valid, and guests can only view their existing rooms; they cannot open rooms or send messages.
 
 The CLI uses the same checks and permissions as the website.
 

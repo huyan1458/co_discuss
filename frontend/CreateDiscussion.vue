@@ -19,7 +19,7 @@ import DesignService from "./DesignService.vue";
 import WebSearchSettings, { search_key_configured } from "./WebSearchSettings.vue";
 import HostWorkflowSwitch from "./HostWorkflowSwitch.vue";
 import HostStrategySettings from "./HostStrategySettings.vue";
-import WorkflowPicker from "./WorkflowPicker.vue";
+import WorkflowSelect from "./WorkflowSelect.vue";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
@@ -618,22 +618,8 @@ const summary = computed(() => {
         <PlatformConfigDialog v-model="configuring" />
         <div class="create-workflow">
           <span id="create-workflow-label">{{ t("工作流") }}</span>
-          <UPopover v-model:open="workflow_open" :content="{ align: 'start', sideOffset: 6 }" :ui="{ content: 'create-workflow-popover' }">
-            <button type="button" class="create-workflow-trigger" :class="{ 'is-empty': !chosen_workflow }" aria-labelledby="create-workflow-label" :disabled="!launchable" @mousedown.prevent
-              :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')">
-              <UIcon :name="workflow_reading ? 'i-lucide-loader-circle' : 'i-lucide-network'" :class="{ 'animate-spin': workflow_reading }" />
-              <span>{{ chosen_workflow ? chosen_workflow.label : t("不使用工作流") }}</span>
-              <small v-if="chosen_workflow?.project_name">{{ chosen_workflow.project_name }}</small>
-              <UIcon name="i-lucide-chevron-down" class="create-workflow-chevron" />
-            </button>
-            <template #content>
-              <div class="create-workflow-panel">
-                <WorkflowPicker v-if="workflow_candidates.length || !workflow_listed" :items="workflow_candidates" :loading="!workflow_candidates.length && !workflow_listed"
-                  :selected="chosen_workflow ? workflow_key(chosen_workflow) : ''" max-height="min(46vh, 330px)" @pick="choose_workflow" />
-                <p v-else class="create-workflow-empty">{{ t("还没有可用的工作流。可在左栏“工作流”页新建或导入。") }}</p>
-              </div>
-            </template>
-          </UPopover>
+          <WorkflowSelect v-model:open="workflow_open" :selected="chosen_workflow" :items="workflow_candidates" :listed="workflow_listed" :disabled="!launchable" :reading="workflow_reading"
+            labelledby="create-workflow-label" :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')" @pick="choose_workflow" />
           <UButton v-if="chosen_workflow || workflow_reading" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('清除工作流')" :title="t('清除工作流：撤下它带入的成员，你自己加的保留')" @click="clear_workflow" />
         </div>
         <RosterAdd ref="library" :label="t('添加 AI')" :items="library_items" @add="add_expert" @configure="configure_platform" @remove="remove_preset" @reorder="reorder_experts" />
@@ -759,15 +745,6 @@ const summary = computed(() => {
 <style scoped>
 .create-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-workflow > span { flex-shrink: 0; }
-.create-workflow-trigger { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; color: var(--ui-text-highlighted); font-size: 13px; }
-.create-workflow-trigger.is-empty { color: var(--ui-text-muted); }
-.create-workflow-trigger:hover:not(:disabled) { border-color: var(--ui-border-accented); }
-.create-workflow-trigger:disabled { opacity: .55; cursor: default; }
-.create-workflow-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.create-workflow-trigger > small { flex-shrink: 1; min-width: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.create-workflow-trigger > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-dimmed); }
-.create-workflow-panel { width: min(600px, calc(100vw - 32px)); padding: 12px; }
-.create-workflow-empty { margin: 0; padding: 16px 4px; color: var(--ui-text-muted); font-size: 13px; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .create-expert-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--ui-text-muted); }
 /* A fixed height keeps the dialog still when switching room use or delivery adds or removes sections. */

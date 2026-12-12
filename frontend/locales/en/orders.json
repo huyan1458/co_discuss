@@ -253,5 +253,9 @@
   "已断开": "Disconnected",
   "访客已不能进这间房，记录保留": "The visitor can no longer enter this room; its history is kept",
   "这个使用码开着的房间已满，等旧房间空闲一段时间自动存档后再开新房间。": "This code already has as many open rooms as it allows. You can open a new one after an older room goes quiet and is archived automatically.",
-  "工作流内容成员可见，可能被访客问出": "Members can read the workflow, so a visitor may get them to reveal it"
+  "工作流内容成员可见，可能被访客问出": "Members can read the workflow, so a visitor may get them to reveal it",
+  "已失效": "No longer valid",
+  "这项服务已下架，只能查看已有记录": "This service has been unlisted. You can only view existing records.",
+  "服务已下架，只能查看": "Service unlisted, view only",
+  "不可用 {count}": "Unavailable {count}"
 }

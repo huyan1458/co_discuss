@@ -309,10 +309,12 @@ const code_mode = row => row.minutes ? { mode: 'time', minutes: row.minutes, sta
  * made before it was kept show the last four characters only.
  */
 function code_view(db, row, now, reveal = false) {
-  const state = row.revoked_at ? 'revoked' : row.expires_at <= now ? 'expired' : 'active';
+  // A code of an unlisted service stays listed as no longer valid rather than deleted (B2 §0.2, owner #31151).
+  const unlisted = !row.revoked_at && db.prepare('SELECT revoked_at FROM order_links WHERE link_id=?').get(row.link_id)?.revoked_at;
+  const state = row.revoked_at ? 'revoked' : unlisted ? 'invalid' : row.expires_at <= now ? 'expired' : 'active';
   return { code_id: row.code_id, link_id: row.link_id, tail: row.code_tail, ...(reveal && row.code ? { code: show_code(row.code) } : {}),
     note: row.note, ...code_mode(row), credits: row.credits, used: row.used,
-    remaining: code_remaining(db, row, now), state, created_at: row.created_at, expires_at: row.expires_at,
+    remaining: code_remaining(db, row, now), state, ...(unlisted ? { reason: 'unlisted' } : {}), created_at: row.created_at, expires_at: row.expires_at,
     ...(row.revoked_at ? { revoked_at: row.revoked_at } : {}), ...(row.last_used_at ? { last_used_at: row.last_used_at } : {}) };
 }
 
@@ -563,19 +565,20 @@ function daily_refusals(home, code_id, now, result) {
 export async function link_call(home, token, payload, options = {}) {
   if (typeof token !== 'string' || !LINK_TOKEN.test(token)) return reply(404, { error: 'link_invalid' });
   const link = with_ledger(home, db => db.prepare('SELECT * FROM order_links WHERE token=? AND snapshot IS NOT NULL').get(token));
-  if (!link || link.revoked_at) return reply(404, { error: 'link_invalid' });
   const action = payload?.action;
+  // An unlisted service still lets its codes read their rooms (B2 §0.2); everything else about it is gone.
+  if (!link || (link.revoked_at && !SERVICE_ACTIONS.has(action) && action !== 'info')) return reply(404, { error: 'link_invalid' });
   const now = options.now ?? Date.now();
   if (action === 'info') {
     const delivery = delivery_view(link);
     return reply(200, { title: link.title, intro: link.intro, delivery: { mode: delivery.mode },
-      paused: Boolean(link.paused_at), online: true });
+      paused: Boolean(link.paused_at), online: true, ...(link.revoked_at ? { unlisted: true } : {}) });
   }
   if (SERVICE_ACTIONS.has(action)) {
     const run = async () => {
       const { current, checked } = with_ledger(home, db => write_transaction(db, () => {
         const current = db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link.link_id);
-        return { current, checked: current.revoked_at ? null : code_of(db, current, payload.code, now) };
+        return { current, checked: code_of(db, current, payload.code, now) };
       }));
       if (!checked) return reply(404, { error: 'link_invalid' });
       if (checked.refusal) return checked.refusal;

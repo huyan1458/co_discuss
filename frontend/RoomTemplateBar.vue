@@ -110,7 +110,8 @@ function protected_template(template) {
   <div class="room-template-bar" :class="{ 'is-picker': picking }">
     <!-- Safari does not focus a tapped button: focus would land on an enclosing dialog, which the open menu takes for focus
       leaving it and closes, and the tap's click then opens it again (#31018). The trigger keeps focus where it is. -->
-    <UPopover v-model:open="menu_open" :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'channel-menu room-template-popover z-[100]' }">
+    <!-- The compact bar (new room panel) opens its menu at its end; the full-row picker opens it as wide as itself, below its start. -->
+    <UPopover v-model:open="menu_open" :content="{ align: picking ? 'start' : 'end', sideOffset: 6 }" :ui="{ content: picking ? 'channel-menu room-template-popover is-picker z-[100]' : 'channel-menu room-template-popover z-[100]' }">
       <button type="button" class="room-template-trigger" @mousedown.prevent :aria-label="t('房间模板')" :title="selected ? template_label(selected) : t('房间模板')">
         <UIcon name="i-lucide-layout-template" />
           <UIcon v-if="selected && selected.id === default_id" name="i-lucide-star" class="room-template-star" />
@@ -168,6 +169,7 @@ function protected_template(template) {
 .room-template-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .room-template-star { color: light-dark(#9a6700, #e0b44a); }
 .room-template-row .room-template-star { fill: currentColor; }
+:global(.room-template-popover.is-picker) { width: var(--reka-popover-trigger-width); max-width: calc(100vw - 16px); }
 :global(.room-template-popover) { display: flex; flex-direction: column; width: min(280px, calc(100vw - 16px)); min-width: 0 !important; max-height: min(360px, var(--reka-popover-content-available-height)); padding: 4px; font-size: 12px; }
 .room-template-list { min-height: 0; overflow-y: auto; }
 .room-template-row { position: relative; display: flex; align-items: center; min-height: 34px; border-radius: 6px; }

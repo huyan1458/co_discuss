@@ -12,11 +12,11 @@ import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
 import { keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
 import { picker_candidates } from "./workflow-categories.js";
-import { use_workflow_library, workflow_key } from "./workflow-library.js";
+import { use_workflow_library } from "./workflow-library.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import LimitPicker, { format_duration } from "./LimitPicker.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
-import WorkflowPicker from "./WorkflowPicker.vue";
+import WorkflowSelect from "./WorkflowSelect.vue";
 
 const props = defineProps({ open: Boolean });
 const emit = defineEmits(["update:open", "settings"]);
@@ -68,7 +68,7 @@ const PROBLEMS = {
   site_unbound: () => t("这台电脑还没有接入线上站点，对方打不开链接"),
 };
 const problem_text = (item) => PROBLEMS[item.rule]?.(item) || item.message || item.rule;
-const CODE_STATES = { active: ["success", t("可用")], spent: ["neutral", t("已用完")], expired: ["neutral", t("已过期")], revoked: ["neutral", t("已作废")] };
+const CODE_STATES = { active: ["success", t("可用")], spent: ["neutral", t("已用完")], expired: ["neutral", t("已过期")], invalid: ["neutral", t("已失效")], revoked: ["neutral", t("已作废")] };
 const code_state = (code) => code.state === "active" && code.mode !== "time" && code.remaining <= 0 ? "spent" : code.state;
 // A service room's state in the owner's list (`order-room-list`, B2 §0.4): working, queued behind the one that works,
 // idle, or archived after a quiet spell.
@@ -113,6 +113,11 @@ const link_title = (link_id) => link_of(link_id)?.title || t("已下架的服务
 const in_filter = (item) => filter.value === ALL || item.link_id === filter.value;
 const shown_links = computed(() => links.value.filter(in_filter));
 const all_codes = computed(() => (order_links_state.codes || []).filter(in_filter));
+// Under "全部" the usable codes come first; spent, expired, unlisted and revoked ones sit in one folded group at the bottom.
+const unusable_open = ref(false);
+const code_groups = computed(() => code_filter.value !== ALL ? [{ key: "shown", codes: shown_codes.value }]
+  : [{ key: "usable", codes: shown_codes.value.filter((code) => code_state(code) === "active") },
+    { key: "unusable", codes: shown_codes.value.filter((code) => code_state(code) !== "active"), folding: true }]);
 const shown_codes = computed(() => all_codes.value.filter((code) => code_filter.value === ALL || code_state(code) === code_filter.value));
 const code_of = (code_id) => (order_links_state.codes || []).find((code) => code.code_id === code_id) || null;
 // The rooms each code opened, grouped under the code; the code with the latest activity first, its rooms likewise.
@@ -135,7 +140,7 @@ const tab_items = computed(() => [
   { label: t("使用码"), value: "codes", icon: "i-lucide-key-round", badge: all_codes.value.length || undefined },
   { label: t("房间"), value: "rooms", icon: "i-lucide-messages-square", badge: working_rooms.value || undefined },
 ]);
-const code_filter_items = computed(() => [ALL, "active", "spent", "expired", "revoked"].map((value) => ({ value,
+const code_filter_items = computed(() => [ALL, "active", "spent", "expired", "invalid", "revoked"].map((value) => ({ value,
   label: value === ALL ? t("全部") : CODE_STATES[value][1], count: value === ALL ? all_codes.value.length : all_codes.value.filter((code) => code_state(code) === value).length })));
 
 // ---- Listing a new service: name, template, workflow, note for the host, channel, delivery ----
@@ -419,18 +424,26 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
             <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('复制全部')" :disabled="fresh_codes.some((code) => !link_of(code.link_id)?.url)" @click="copy_fresh" />
           </div>
           <p v-if="!shown_codes.length" class="order-link-empty">{{ !order_links_state.codes ? t("正在读取…") : all_codes.length ? t("没有这个状态的使用码。") : links.length ? t("还没有使用码。") : t("上架服务后可以发使用码。") }}</p>
-          <ul class="order-link-list">
-            <li v-for="code in shown_codes" :key="code.code_id" class="order-link-row" :class="{ 'is-fresh': fresh_lit && fresh.includes(code.code_id) }">
+          <template v-for="group in code_groups" :key="group.key">
+          <button v-if="group.folding && group.codes.length" type="button" class="order-key-more order-code-fold" :aria-expanded="unusable_open" @click="unusable_open = !unusable_open">
+            <UIcon :name="unusable_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("不可用 {count}", { count: group.codes.length }) }}
+          </button>
+          <ul v-if="!group.folding || unusable_open" class="order-link-list">
+            <li v-for="code in group.codes" :key="code.code_id" class="order-link-row" :class="{ 'is-fresh': fresh_lit && fresh.includes(code.code_id) }">
               <span class="order-link-row-main">
                 <strong>{{ code.note || t("未备注") }}<UBadge size="sm" variant="soft" :color="CODE_STATES[code_state(code)]?.[0] || 'neutral'">{{ CODE_STATES[code_state(code)]?.[1] || code.state }}</UBadge></strong>
                 <small><code class="order-link-code">{{ code.code || `…${code.tail}` }}</code> · {{ link_title(code.link_id) }}</small>
                 <small>{{ code_terms_text(code) }}</small>
+                <!-- A code of an unlisted service stays, read-only for its visitor (B2 §0.2); nothing more to send or revoke. A revoked
+                     code has nothing to send either. -->
+                <small v-if="code.state === 'invalid'">{{ t("服务已下架") }}</small>
               </span>
-              <span class="order-link-copy" :title="copy_reason(code) || (link_of(code.link_id)?.url ? '' : t('服务已下架'))"><UButton size="xs" color="primary" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link_of(code.link_id)?.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
+              <span v-if="code.state !== 'invalid' && code.state !== 'revoked'" class="order-link-copy" :title="copy_reason(code) || (link_of(code.link_id)?.url ? '' : t('服务已下架'))"><UButton size="xs" color="primary" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link_of(code.link_id)?.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
               <span class="order-link-copy" :title="copy_reason(code) || t('复制使用码')"><UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-copy" :aria-label="t('复制使用码')" :disabled="!code.code" @click="copy(code.code, t('已复制使用码'))" /></span>
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-ban" :aria-label="t('作废使用码')" :title="code.state === 'revoked' ? t('已作废') : t('作废使用码')" :disabled="code.state === 'revoked' || busy === `code:${code.code_id}`" @click="revoking_code = code" />
+              <UButton v-if="code.state !== 'invalid'" size="xs" color="neutral" variant="ghost" icon="i-lucide-ban" :aria-label="t('作废使用码')" :title="code.state === 'revoked' ? t('已作废') : t('作废使用码')" :disabled="code.state === 'revoked' || busy === `code:${code.code_id}`" @click="revoking_code = code" />
             </li>
           </ul>
+          </template>
         </div>
 
         <div v-else class="order-manage-panel">
@@ -475,21 +488,12 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">2</span>{{ t("工作流") }}</legend>
-          <UPopover v-model:open="workflow_open" :content="{ align: 'start', side: 'bottom', sideOffset: 6 }">
-            <button type="button" class="order-new-workflow" :class="{ 'is-empty': !form.workflow }" @mousedown.prevent>
-              <UIcon name="i-lucide-workflow" />
-              <span>{{ form.workflow ? form.workflow.label : t("不用工作流（通用房间）") }}</span>
-              <UIcon name="i-lucide-chevron-down" />
-            </button>
-            <template #content>
-              <div class="order-new-workflow-panel">
-                <button v-if="form.workflow" type="button" class="order-new-workflow-clear" @click="form.workflow = null; workflow_open = false"><UIcon name="i-lucide-x" />{{ t("不用工作流") }}</button>
-                <WorkflowPicker v-if="workflow_candidates.length || !workflow_listed" :items="workflow_candidates" :loading="!workflow_candidates.length && !workflow_listed"
-                  :selected="form.workflow ? workflow_key(form.workflow) : ''" max-height="min(46vh, 330px)" @pick="choose_workflow" />
-                <p v-else class="order-link-empty">{{ t("还没有可用的工作流。可在左栏“工作流”页新建或导入。") }}</p>
-              </div>
+          <WorkflowSelect v-model:open="workflow_open" wide :selected="form.workflow" :items="workflow_candidates" :listed="workflow_listed" :empty-label="t('不用工作流（通用房间）')"
+            @pick="choose_workflow">
+            <template v-if="form.workflow" #panel-top>
+              <button type="button" class="order-new-workflow-clear" @click="form.workflow = null; workflow_open = false"><UIcon name="i-lucide-x" />{{ t("不用工作流") }}</button>
             </template>
-          </UPopover>
+          </WorkflowSelect>
           <small class="order-new-hint">{{ t("可选。选了，主持人按它引导房间；不选就是通用房间。") }}</small>
           <small class="order-new-hint">{{ t("工作流内容成员可见，可能被访客问出") }}</small>
         </fieldset>
@@ -601,10 +605,6 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
 .order-span-value.is-field { display: flex; align-items: center; height: 40px; padding: 0 10px; font-size: 14px; font-weight: 500; }
 .order-span-wheel { padding: 0 12px 8px; }
 .order-span-wheel.is-wide { grid-column: 1 / -1; padding: 0; }
-.order-new-workflow { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg); font-size: 13px; text-align: left; }
-.order-new-workflow > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.order-new-workflow.is-empty { color: var(--ui-text-muted); }
-.order-new-workflow-panel { width: min(640px, calc(100vw - 2rem)); padding: 10px; }
 .order-link-field { display: grid; gap: 4px; font-size: 12px; color: var(--ui-text-muted); }
 .order-link-field.is-wide { grid-column: 1 / -1; }
 .order-link-note, .order-link-empty { margin: 0; }
@@ -636,6 +636,8 @@ html[data-theme^="channel"] .order-new-dialog .order-new-body { flex: 1; min-hei
 html[data-theme^="channel"] .order-filter-trigger { width: auto; max-width: 220px; height: 32px; border: 1px solid var(--ui-border); border-radius: 7px; background: transparent; box-shadow: none; color: var(--ui-text-toned); font-size: 12px; font-weight: 400; }
 html[data-theme^="channel"] .order-filter-trigger:hover, html[data-theme^="channel"] .order-filter-trigger[data-state="open"] { border-color: var(--ui-border-accented); background: var(--ui-bg-elevated); }
 html[data-theme^="channel"] .order-filter-menu { width: min(280px, calc(100vw - 16px)); min-width: 0; }
+/* Rows as in the room template menu (RoomTemplateBar): 34px, check first, 7px in and between. */
+html[data-theme^="channel"] .order-filter-menu [data-slot="item"] { min-height: 34px; margin: 0; padding: 0 7px; gap: 7px; }
 html[data-theme^="channel"] .order-filter-menu [data-state="checked"] { color: var(--ui-text-highlighted); font-weight: 600; }
 .order-filter-check { display: grid; flex: none; place-items: center; width: 14px; color: var(--channel-accent); }
 </style>

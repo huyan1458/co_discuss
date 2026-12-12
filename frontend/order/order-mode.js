@@ -14,7 +14,7 @@ function start(address) {
   const ready = session.start();
   // Anything shown changed: web/app.js reads the room list and the open room again.
   const changed = () => document.dispatchEvent(new Event("discuss:order-changed"));
-  watch([session.rooms, session.details, session.job, () => session.link.paused, () => session.link.online], changed);
+  watch([session.rooms, session.details, session.job, () => session.link.paused, () => session.link.unlisted, () => session.link.online], changed);
   window.discuss_order = { ready, answer: (path) => guest_answer(session, path), first_room: () => session.rooms.value[0]?.id || "",
     title: () => session.job.value?.title || "" };
   return { session, ready };

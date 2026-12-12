@@ -38,8 +38,9 @@ async function redeem() {
         </span>
       </label>
       <UCheckbox :model-value="remember" :label="t('在这个浏览器记住使用码和记录')" @update:model-value="session.set_remember" />
-      <p class="order-gate-note" :class="{ 'is-warning': code_error || link.online === false || link.paused }" role="status">
+      <p class="order-gate-note" :class="{ 'is-warning': code_error || link.online === false || link.paused || link.unlisted }" role="status">
         {{ code_error || (link.online === false ? t("这台电脑现在不在线，暂时不能提交。请稍后再打开这个链接。")
+          : link.unlisted ? t("这项服务已下架，只能查看已有记录")
           : link.paused ? t("房主暂停了这项服务，暂时不能提交、追问或继续，请稍后再来。") : t("输入房主发给你的使用码")) }}
       </p>
     </form>
