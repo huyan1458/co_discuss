@@ -137,6 +137,23 @@ ${script}</script>
   } };
 }
 
+/**
+ * The order page a service link opens on the owner's online site (/o/<computer>/<token>, served by backend/worker.mjs):
+ * the site's own page in order mode (frontend/order/order-mode.js). Its CSP allows no inline script, so the copy drops
+ * the touch-zoom script and loads the workspace script itself (app.js adds it only when it may run inline-free code).
+ */
+function order_page() {
+  return { name: "order-page", async closeBundle() {
+    const source = readFileSync("web/index.html", "utf8");
+    const html = source.replace(/\n  <!-- Tablets lay out[\s\S]*?\}\)\(\);<\/script>/, "")
+      .replace('<meta name="description"', '<meta name="robots" content="noindex, nofollow">\n  <meta name="referrer" content="no-referrer">\n  <meta name="description"')
+      .replace(/  <!-- app\.js adds the workspace script[^\n]*\n  <link rel="modulepreload" href="\/modern\.js">/, '  <script type="module" id="modern-script" src="/modern.js"></script>');
+    if (/<script>/.test(html) || !html.includes('id="modern-script"')) throw new Error("web/index.html 的写法变了，请更新 order_page");
+    await mkdir("web/order", { recursive: true });
+    await writeFile("web/order/index.html", html);
+  } };
+}
+
 export default defineConfig(({ mode }) => mode === "markdown" ? {
   plugins: [pdf_assets(), katex_assets()],
   build: {
@@ -188,17 +205,6 @@ export default defineConfig(({ mode }) => mode === "markdown" ? {
     lib: { entry: "frontend/guest/main.js", formats: ["es"], fileName: () => "guest.js", cssFileName: "guest" },
     rolldownOptions: { output: { codeSplitting: false, minify: true, comments: false } },
   },
-} : mode === "order" ? {
-  // The order page a service link opens on the owner's online site (/o/<computer>/<token>, web/order/index.html, served
-  // by backend/worker.mjs): its own bundle with the site's room styles, so a person with a link loads nothing else.
-  define: { "process.env.NODE_ENV": JSON.stringify("production") },
-  plugins: [vue(), ui({ colorMode: false, router: false, dts: false, autoImport: false,
-    ui: { colors: { primary: "emerald", neutral: "zinc" }, ...FIELD_UI }, icon: { clientBundle: { scan: true } } })],
-  build: {
-    outDir: "web", emptyOutDir: false,
-    lib: { entry: "frontend/order/main.js", formats: ["es"], fileName: () => "order.js", cssFileName: "order" },
-    rolldownOptions: { output: { codeSplitting: false, minify: true, comments: false } },
-  },
 } : mode === "backup" ? {
   build: {
     outDir: "web", emptyOutDir: false,
@@ -216,7 +222,7 @@ export default defineConfig(({ mode }) => mode === "markdown" ? {
     __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version),
     __CHANGELOG__: JSON.stringify(read_changelog()) },
   // The Video.js players are custom elements, which Vue leaves to the browser.
-  plugins: [join_page(), videojs_single_locale(), vue({ template: { compilerOptions: { isCustomElement: (tag) => VIDEOJS_ELEMENTS.has(tag) } } }), ui({
+  plugins: [join_page(), order_page(), videojs_single_locale(), vue({ template: { compilerOptions: { isCustomElement: (tag) => VIDEOJS_ELEMENTS.has(tag) } } }), ui({
     colorMode: false,
     router: false,
     dts: false,

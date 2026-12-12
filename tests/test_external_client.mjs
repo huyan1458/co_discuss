@@ -11,6 +11,7 @@ import { gzipSync } from 'node:zlib';
 
 import { free_task_files } from '../runner/free_runner.mjs';
 import { external_task_text, TASK_SUBCOMMANDS } from '../runner/expert_prompts.mjs';
+import { task_extra_commands } from '../runner/adapters/common.mjs';
 import { agy_denial, antigravity_cli } from '../runner/adapters/antigravity_cli.mjs';
 import { allowed_command } from '../runner/adapters/claude_lockdown_hook.mjs';
 import { APPROVAL_TIMEOUT_MS, external_main, fingerprint_of, invite_proof, invited_command, key_id_of, member_api, MEMBER_API, parse_invite, poll_record, proxy_request,
@@ -633,10 +634,14 @@ test('only a settled record can be deleted, and deleting removes its key and run
 });
 
 test('the external task text points the AI at repo and its own access file', () => {
-  assert.ok(TASK_SUBCOMMANDS.includes('repo'));
+  // repo is allowed only to a task carrying an external access context, not to every task.
+  assert.ok(!TASK_SUBCOMMANDS.includes('repo'));
+  assert.ok(task_extra_commands({ api_context: { external_access: {} } }).includes('repo'));
+  assert.ok(!task_extra_commands({}).includes('repo'));
   const { prompt } = external_task_text({ name: 'Claude-ext', messages: '#40', cli: 'codiscuss', access_file: '/x/a.json', task_path: '/x/t.json', confined: true,
     draft_directory: '/x/drafts', directories: [{ root: 0, name: 'app' }] });
-  assert.match(prompt, /codiscuss repo grep 关键词 --root 序号 --access-file \/x\/a\.json/);
+  // It names how to find files on the other computer with its own access file: list a directory, or search.
+  assert.match(prompt, /codiscuss repo ls 目录 --root 序号 --access-file \/x\/a\.json 或 repo grep/);
   assert.match(prompt, /0 app/);
   const discuss = external_task_text({ name: 'Claude-ext', messages: '#40', cli: 'codiscuss', access_file: '/x/a.json', task_path: '/x/t.json', confined: true, draft_directory: '/x/drafts' });
   assert.doesNotMatch(discuss.prompt, /repo read/);

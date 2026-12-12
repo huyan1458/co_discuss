@@ -2299,6 +2299,8 @@ def check_answer(connection, room_id, member, payload):
         # failed since takes the answer as that one's late answer, which ends its hold.
         row = continuation_end(connection, row)
         execution_id = payload["execution_id"] = row["id"]
+    if row["status"] in ACTIVE and expire_service_execution(connection, room_id, execution_id):
+        row = connection.execute("SELECT * FROM member_executions WHERE id=?", (execution_id,)).fetchone()
     expired = row["status"] in ACTIVE and lease_expired(row["lease_until"], int(time.time()))
     revived = revive_failed(connection, room_id, row) if row["status"] == "failed" or expired else None
     if revived:
@@ -3900,8 +3902,22 @@ def lease_expired(lease_until, now):
     return flowing and now - max(renewal_clock["resumed"], lease_until) >= STALL_GRACE_SECONDS
 
 
+def expire_service_execution(connection, room_id, execution_id=None):
+    """Cancel service runs once their per-execution deadline is reached."""
+    from .service_rooms import overdue
+
+    runs = [row["id"] for row in overdue(connection, room_id, int(time.time()))
+            if execution_id is None or execution_id == row["id"]]
+    for run in runs:
+        finish_execution(connection, run, "cancelled", Text("服务房间的单次执行已达到时限"), "cancelled")
+    if runs:
+        settle_batches(connection, room_id)
+    return bool(runs)
+
+
 def expire_executions(connection, room_id):
     """Fail executions whose lease lapsed; their requests stay visible as failed, never silently retried."""
+    expire_service_execution(connection, room_id)
     now = int(time.time())
     stale = [row for row in connection.execute(
         "SELECT id,lease_until FROM member_executions WHERE room_id=? AND status IN ('dispatched','started') AND lease_until<=?",
@@ -4292,7 +4308,11 @@ def fire_host_checkin(connection, room_id):
 
 def inbox_needs_maintenance(connection, room_id):
     """Check maintenance deadlines without taking a writer lock for an ordinary inbox read."""
+    from .service_rooms import overdue
+
     now = int(time.time())
+    if overdue(connection, room_id, now):
+        return True
     earliest = connection.execute("""SELECT MIN(lease_until) FROM member_executions
         WHERE room_id=? AND status IN ('dispatched','started') AND lease_until<=?""", (room_id, now)).fetchone()[0]
     if earliest is not None and lease_expired(earliest, now):
@@ -4393,6 +4413,9 @@ def inbox_view(connection, room_id):
         WHERE member_id IN (SELECT value FROM json_each(?)) AND status IN ('pending','running') ORDER BY id""",
         [row["id"] for row in rows], "member_id")
     from .private_chat import chat_files
+    from .service_rooms import available_rooms, binding
+
+    service_queued = binding(connection, room_id) and room_id not in available_rooms(connection)
 
     selected = observer.seat_id(connection, room_id)
     for row in rows:
@@ -4412,7 +4435,7 @@ def inbox_view(connection, room_id):
                 chat["attachments"] = files
             if item["kind"] != "message":
                 chat["kind"] = item["kind"]
-        pending = pending_requests(connection, row["id"])
+        pending = [] if service_queued else pending_requests(connection, row["id"])
         (members if row["access"] == "runner" else observers).append({**member_view, "pending": pending})
     # Pending interjections ride along so the runner hands them to the running software at its next check.
     # `continues`: the answered execution whose software turn this one carries on (keep_working); the runner moves it over.
@@ -4685,6 +4708,9 @@ def reserve_execution(connection, room_id, token, payload):
                                 (room_id, payload.get("member_id"))).fetchone()
     if not member:
         raise LookupError(Text("成员不存在、已离开或为手动接入"))
+    from .service_rooms import check_dispatch as check_service_dispatch
+
+    check_service_dispatch(connection, room_id, now)
     if payload.get("follows") is not None:
         return open_followup(connection, room_id, member, payload)
     if payload.get("scheduled") is not None:
@@ -5766,7 +5792,9 @@ def execution_action(connection, room_id, execution_id, token, payload, member=N
     elif row["status"] not in ACTIVE:
         raise FileExistsError(Text("执行已结束"))
     elif action == "renew":
-        # No time limit on one execution: it runs while the runner keeps renewing.
+        if expire_service_execution(connection, room_id, execution_id):
+            connection.commit()
+            raise FileExistsError(Text("服务房间的单次执行已达到时限"))
         if lease_expired(row["lease_until"], now):
             raise FileExistsError(Text("执行租约已到期，不能续租"))
         record_renewal(now)

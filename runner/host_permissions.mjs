@@ -49,8 +49,9 @@ export function normalize_host_permissions(value, legacy_flag = false) {
   return { items: HOST_ITEMS.filter(item => listed.includes(item)), room_limit };
 }
 
-/** A room configuration's host permissions. */
-export const host_permissions = config => normalize_host_permissions(config?.host_permissions, config?.host_workflows === true);
+/** A room configuration's host permissions; a service room's host has none, whatever the template said (B2 §0.5). */
+export const host_permissions = config => config?.service_room === true ? normalize_host_permissions({ items: [] })
+  : normalize_host_permissions(config?.host_permissions, config?.host_workflows === true);
 
 /** Whether the owner lets this room's host do what `item` covers. */
 export const host_allowed = (config, item) => host_permissions(config).items.includes(item);

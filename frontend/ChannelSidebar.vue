@@ -8,9 +8,11 @@ import { use_analytics_page } from "./analytics-state.js";
 import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
 import { is_unread, mark_read } from "./room-seen.js";
 import { t } from "./i18n.js";
+import { order_mode } from "./order/order-mode.js";
+import OrderRecords from "./order/OrderRecords.vue";
 
 /** The room sidebar, shared by the docked desktop column and the tablet and phone drawer. */
-const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "invited", "analytics", "experience", "settings"]);
+const emit = defineEmits(["order-forget", "order-create", "select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "invited", "analytics", "experience", "settings"]);
 const { view, bridge, field } = inject("discussion");
 const author = field("author-select");
 const { page_open: analytics_open } = use_analytics_page();
@@ -127,6 +129,9 @@ const account_status = computed(() => {
       <span class="channel-brand-text"><strong>{{ t("共议") }}</strong><span class="channel-brand-meta">CoDiscuss <button type="button" class="channel-version" :title="t('查看更新日志')" :aria-label="t('查看更新日志')" @click="open_changelog">v{{ app_version }}<i v-if="changelog_unread" class="channel-version-unread" :title="t('有未读的更新日志')" /><UIcon name="i-lucide-chevron-right" aria-hidden="true" /></button></span></span>
       <ChangelogDialog v-model:open="changelog_open" :version="app_version" />
     </header>
+    <!-- An order page (order/order-mode.js): “新需求” and the person's records only, nothing else of the site. -->
+    <OrderRecords v-if="order_mode" :session="order_mode.session" :active="view.room?.id || ''" @select="emit('select', $event)" @create="emit('order-create')" @forget="emit('order-forget')" />
+    <template v-else>
     <!-- One column of equal rows, icon then label, as Claude's sidebar (user #15318): no row is a button-shaped block. -->
     <nav class="channel-fixed-tools" :aria-label="t('常用入口')">
       <button type="button" class="channel-nav-item channel-nav-create" :disabled="view.directory_pending.includes('create-room')" @click="emit('create', null)"><span class="channel-nav-create-icon" aria-hidden="true"><UIcon name="i-lucide-plus" /></span><span>{{ t("新建房间") }}</span></button>
@@ -153,6 +158,7 @@ const account_status = computed(() => {
     <UTooltip v-if="!view.connected" :text="t('重新连接')"><UButton icon="i-lucide-refresh-cw" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('重新连接网站')" :loading="view.reconnecting" @click="bridge.reconnect()" /></UTooltip>
     <UTooltip :text="t('设置')"><UButton icon="i-lucide-settings-2" color="neutral" variant="ghost" size="sm" class="channel-icon-button" :aria-label="t('设置')" @click="emit('settings')" /></UTooltip>
   </footer>
+    </template>
   </aside>
 </template>
 

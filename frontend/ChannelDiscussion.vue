@@ -110,6 +110,8 @@ import { declined, awaiting_member, copy_seat_link as copy_seat } from "./extern
 import GuestPresence from "./GuestPresence.vue";
 import { member_protection, use_guest_state } from "./external-guests.js";
 import RequestStatus from "./RequestStatus.vue";
+import { order_mode } from "./order/order-mode.js";
+import OrderComposer from "./order/OrderComposer.vue";
 import { delegation_state, moss_avatar, moss_bot_name, moss_local, moss_running, moss_window_name, report_state_label, report_tone } from "./moss.js";
 
 const pending_seat = ref(null), pending_seat_open = ref(false);
@@ -3165,8 +3167,8 @@ const settled_window = stable_computed(() => {
 });
 
 const render_window = computed(() => gesture_window.value?.range ?? settled_window.value);
-const top_topic_visible = computed(() => gesture_window.value?.topic
-  ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0));
+const top_topic_visible = computed(() => !order_mode && (gesture_window.value?.topic
+  ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0)));
 const drawn_rewinds = computed(() => gesture_window.value?.rewinds ?? rewound_runs.value);
 const drawn_notices = computed(() => gesture_window.value?.notices ?? notice_runs.value);
 const drawn_checkins = computed(() => gesture_window.value?.checkins ?? quiet_checkins.value);
@@ -4216,7 +4218,8 @@ function open_jump_group(requested, host) {
 
 // A share page's reader starts from how the room began, not from its latest message.
 let share_opened = false;
-watch(() => Boolean(view.value.share && view.value.messages.length && !view.value.messages_loading), (ready) => {
+// A visitor page follows its latest message like a room.
+watch(() => Boolean(view.value.share && !order_mode && view.value.messages.length && !view.value.messages_loading), (ready) => {
   if (!ready || share_opened) return;
   share_opened = true;
   follow_tail.value = false;
@@ -6180,7 +6183,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
     <div v-if="!view.resuming && transcript_messages.length && (!follow_tail || send_clipped)" class="channel-latest-anchor">
       <UButton icon="i-lucide-arrow-down" color="neutral" variant="outline" :aria-label="t('回到最新消息')" :title="follow_tail && !send_clipped ? t('已在最新消息') : t('回到最新消息')" :disabled="follow_tail && !send_clipped" class="channel-latest-button" @click="return_to_latest" />
     </div>
-    <div ref="composer_dock" class="channel-composer-dock"><div v-if="composer_blocked" class="channel-composer-column channel-share-composer" :class="{ 'is-group-window': is_group_window }">
+    <div ref="composer_dock" class="channel-composer-dock"><OrderComposer v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><div v-else-if="composer_blocked" class="channel-composer-column channel-share-composer" :class="{ 'is-group-window': is_group_window }">
       <UChatPrompt model-value="" disabled :autofocus="false" :rows="1" :placeholder="view.share ? t('这是只读分享，不能在这里发消息') : view.destroying.includes(view.room?.id) ? t('房间正在销毁，不能再发消息') : room?.archived ? t('房间已存档；恢复后才能继续协作') : t('MOSS 群窗口已关闭。')" :aria-label="t('留言正文')" variant="outline" color="neutral" class="channel-composer" :ui="{ base: 'channel-editor', footer: 'channel-composer-footer' }">
         <template #footer>
           <template v-if="view.share">

@@ -1150,7 +1150,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // Orders (B1 first step): the owner's own jobs on this computer; the resident service runs them.
     if (section === 'orders' && method === 'POST' && parts.length === 2) {
       // Order links (B2 §10): made from a room; the panel lists every link and can revoke one.
-      if (name.startsWith('link-')) return (await import('./order_links.mjs')).link_request(data, name, body);
+      if (name.startsWith('link-') || name === 'room-list') return (await import('./order_links.mjs')).link_request(data, name, body);
       const { order_request } = await import('./orders.mjs');
       return order_request(data, name, body);
     }

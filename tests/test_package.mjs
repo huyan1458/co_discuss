@@ -237,7 +237,7 @@ test('npm tarball installs outside the checkout and launches both entries with p
     }
     for (const path of ['web/pdfjs/wasm/quickjs-eval.js', 'web/pdfjs/wasm/quickjs-eval.wasm',
       'docs/images/channel-preview.jpg']) assert(!files.includes(path), path);
-    for (const path of ['web/join.html', 'web/guest/index.html', 'web/guest.js', 'web/guest.css', 'web/order/index.html', 'web/order.js', 'web/order.css']) assert(files.includes(path), path);
+    for (const path of ['web/join.html', 'web/guest/index.html', 'web/guest.js', 'web/guest.css', 'web/order/index.html']) assert(files.includes(path), path);
     for (const path of ['web/office/pptx.js', 'web/office/model.js', 'web/video-compress.js', 'web/katex/katex.min.css',
       'web/pdfjs/pdf.min.mjs', 'web/pdfjs/pdf.worker.min.mjs', 'web/pdfjs/wasm/openjpeg.wasm',
       'web/pdfjs/wasm/openjpeg_nowasm_fallback.js', 'web/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',

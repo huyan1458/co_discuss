@@ -4,7 +4,10 @@ const t = (source, params) => window.codiscuss_i18n ? window.codiscuss_i18n.t(so
 /** Show text the server sent in the page language: `payload` is its `{ template, params }`, `fallback` the Chinese. */
 const server_text = (payload, fallback) => (payload?.template ? t(payload.template, payload.params) : fallback);
 // A shared room page (made by share_room) carries its one room here: every read is answered from it and nothing is written.
-const SHARE = window.CODISCUSS_SHARE || null;
+// A visitor page (/o/<machine>/<token>, frontend/order/order-mode.js) works the same way: its reads are answered from the
+// visitor's rooms on the owner's computer, so the page is the room interface without the site's other entries; its messages
+// are sent by the visitor's own box, never by the room code here.
+const SHARE = window.CODISCUSS_SHARE || (/^\/o\//.test(location.pathname) ? { order: true, title: "", room_id: "", responses: {} } : null);
 // BEGIN generated share core (runner/share_shared.mjs)
 // While a share page is being assembled, the raw answers of its reads, by route.
 const SHARE_READ_CONCURRENCY = 6;
@@ -7590,6 +7593,9 @@ function device_store(mode, use) {
 
 /** This browser's signing key, created once and never exportable; its id is the first 32 hex digits of SHA-256 of the public key. */
 function device_identity() {
+  // A share or visitor page never holds a device key, whatever its content asks for. (Tests run this function alone,
+  // without the page's globals.)
+  if (typeof SHARE !== "undefined" && SHARE) return Promise.reject(Object.assign(new Error(t('分享页面不包含这部分内容')), { preflight: true }));
   device_identity_promise ||= (async () => {
     let saved = await device_store("readonly", store => store.get("device")).catch(() => null);
     if (!saved) {
@@ -13259,6 +13265,7 @@ function end_resuming() {
 
 /** Initialize forms and the shared discussion controller. */
 async function initialize() {
+  if (SHARE?.order) return initialize_order();
   if (SHARE) return initialize_share();
   const modern = element("modern-root");
   if (modern) {
@@ -13604,6 +13611,32 @@ async function initialize_share() {
   publish_view();
 }
 
+/** Open a visitor page: the code's rooms are the rooms; each change read from the computer reads the room again. */
+async function initialize_order() {
+  render_identities();
+  bind_delegated_actions();
+  Object.assign(state.admin, { loaded: true, local: false, devices: false, logged_in: false, registered: true });
+  const order = window.discuss_order;
+  // A room that did not exist when the list was read (after the code, or a new room) is opened with the list again.
+  order.open = async (room_id) => {
+    const directory = await request_json("/api/rooms");
+    state.rooms = directory.rooms;
+    set_folder_directory(directory);
+    await select_room(room_id);
+  };
+  try {
+    await order.ready;
+    await order.open(order.first_room());
+  } catch (error) { notify("error", error.message); }
+  set_connection(true);
+  state.rooms_loading = false;
+  publish_view();
+  document.addEventListener("discuss:order-changed", () => {
+    document.title = t("{title} · CoDiscuss", { title: order.title() || t("服务") });
+    refresh_room();
+  });
+}
+
 /** Every message a share page carries, in order, gathered from its recorded history batches. */
 function share_messages() {
   if (!share_messages.all) {
@@ -13615,6 +13648,11 @@ function share_messages() {
 
 /** Answer a shared room page's reads from what it carries; it has nothing to write to. */
 function share_answer(path, payload, localize) {
+  if (SHARE.order && payload === undefined) {
+    const body = window.discuss_order?.answer(path.replace(/^(\/api\/rooms(?:\/[^/?]+)?)\?.*$/, "$1"));
+    if (body === undefined) return Promise.reject(Object.assign(new Error(t('这个页面不包含这部分内容')), { preflight: true, status: 404 }));
+    return Promise.resolve(localize(structuredClone(body)));
+  }
   if (payload !== undefined) return Promise.reject(Object.assign(new Error(t('这是只读的分享页面，不能修改房间')), { preflight: true, status: 403 }));
   let body = SHARE.responses[path];
   const base = `/api/rooms/${SHARE.room_id}`;

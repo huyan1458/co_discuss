@@ -65,7 +65,7 @@ from .external_members import external_api, guard_route as guard_external_route,
 from .external_members import checked_proposal, proposal_directory
 from .external_members import (GUEST_SERVICE_ACTIONS, add_guest_question_origin, guest_dispatch_held,
                                guest_display_names, guest_error, guest_guard,
-                               guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
+                               guest_now, guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
 from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
@@ -75,7 +75,7 @@ from .free_room import review_ready, advance_review, late_answer, execution_chan
 from .free_room import proposal_action, proposal_projection, proposal_row, save_execution_proposal
 from .free_room import checked_sequence, continue_sequence, sequence_view
 from .windows_thumbnail import encode_preview
-from . import cloud_drive, cloud_shares, moss_delegation, moss_results, moss_window_messages, observer, questions
+from . import cloud_drive, cloud_shares, moss_delegation, moss_results, moss_window_messages, observer, questions, service_rooms
 from .room_search import run_search
 from .runner_room_revision import add_triggers, fingerprint as runner_room_fingerprint, install as install_runner_room_revision
 from .visual_fences import FENCE, QUOTE, fold_message_visuals
@@ -223,7 +223,7 @@ INVITED_COMMANDS = ("invited-list", "invited-join", "invited-trust", "invited-ai
 SITE_COMMANDS = ("site-stage", "site-publish", "site-list", "site-diagnose", "site-renew", "site-rollback", "site-revoke")
 # Order-link commands run on the runner side; the site only routes them with the room owner's credential.
 ORDER_COMMANDS = ("order-link-check", "order-link-create", "order-link-list", "order-link-pause", "order-link-resume", "order-link-revoke",
-                  "order-key-create", "order-key-list", "order-key-revoke", "order-list", "order-view", "order-decide")
+                  "order-key-create", "order-key-list", "order-key-revoke", "order-room-list", "order-list", "order-view", "order-decide")
 ADMIN_OPERATIONS = ("rename", "archive", "restore", "delete", "auto-destroy", "auto-archive", "convert")
 WINDOW_SUMMARY_FIELDS = ("channel", "chat_id", "external_title", "alias", "member_count")
 WINDOW_MEMBER_LIMIT = 500
@@ -1060,6 +1060,13 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE topic_folders ADD COLUMN system_kind TEXT NOT NULL DEFAULT ''")
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS moss_topic_folder ON topic_folders(system_kind) WHERE system_kind='moss'")
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS orders_topic_folder ON topic_folders(system_kind) WHERE system_kind='orders'")
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS service_topic_folder ON topic_folders(system_kind) WHERE system_kind='service_rooms'")
+            # A code's waiting time came after the first service rooms of 0.6.55 development.
+            service_code_columns = {row[1] for row in connection.execute("PRAGMA table_info(service_guest_codes)")}
+            if "queued_ms" not in service_code_columns:
+                connection.execute("ALTER TABLE service_guest_codes ADD COLUMN queued_ms INTEGER NOT NULL DEFAULT 0")
+            if "queued_since" not in service_code_columns:
+                connection.execute("ALTER TABLE service_guest_codes ADD COLUMN queued_since INTEGER")
             # The order folder was first named "接单"; it is "服务订单" now (B2 §0 naming). A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='服务订单' WHERE system_kind='orders' AND name='接单'")
             # Order rooms of 0.6.49 sat under their source room; they move to the order folder once (B2 §0 unified management).
@@ -2329,6 +2336,17 @@ def order_topic_folder(connection, *, create=False):
     return folder_id
 
 
+def service_topic_folder(connection):
+    """Return the single folder for service rooms, creating it within the room write."""
+    existing = connection.execute("SELECT id FROM topic_folders WHERE system_kind='service_rooms'").fetchone()
+    if existing:
+        return existing["id"]
+    folder_id = uuid.uuid4().hex
+    connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
+        SELECT ?,?,COALESCE(MAX(position),0)+1,'service_rooms' FROM topic_folders""", (folder_id, "服务房间"))
+    return folder_id
+
+
 def same_path_key(path):
     """Compare paths as Windows does: without case, separator style or a trailing separator."""
     return path.replace("\\", "/").rstrip("/").lower()
@@ -2516,17 +2534,6 @@ def convert_moss_room(connection, room):
     connection.execute("DELETE FROM moss_task_rooms WHERE room_id=?", (room["id"],))
     connection.execute("UPDATE room_directory SET detached=1,converted=1 WHERE room_id=?", (room["id"],))
     return require_room(connection, room["id"])
-
-
-def order_waiting(service_home):
-    """How many orders wait for the owner, as this computer's runner last wrote it (B2 §10.5a); 0 when it cannot say."""
-    if not service_home:
-        return 0
-    try:
-        count = json.loads((service_home / "orders" / "attention.json").read_text(encoding="utf-8")).get("waiting")
-    except (OSError, ValueError, AttributeError):
-        return 0
-    return count if type(count) is int and count >= 0 else 0
 
 
 def manage_room(connection, room_id, action, payload, *, automatic_archive=False):
@@ -3436,11 +3443,16 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if system_kind and folder_id is not None:
         raise ValueError(Text('系统房间不参与目录管理或自动销毁'))
     order_folder = payload.get("order_folder", False)
-    if not isinstance(order_folder, bool):
-        raise ValueError(Text("order_folder 必须是布尔值"))
+    service_folder = payload.get("service_folder", False)
+    if not isinstance(order_folder, bool) or not isinstance(service_folder, bool):
+        raise ValueError(Text("项目文件夹标记必须是布尔值"))
     request_text = creation_request(settings, limits)
     if order_folder:
         request_text += ":order_folder"
+    if service_folder:
+        if system_kind or order_folder or folder_id is not None:
+            raise ValueError(Text("服务房间必须使用自己的项目文件夹"))
+        request_text += ":service_folder"
     if strategy:
         request_text += ":host_strategy:" + json.dumps(strategy, ensure_ascii=False)
     request_text += ":access:" + token_hash(control_token) + ":" + json.dumps(
@@ -3494,11 +3506,17 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     elif order_folder:
         # An order room is a passing instance: it goes in the one order folder, as delegated rooms go in theirs.
         folder_id = order_topic_folder(connection, create=True)
+    elif service_folder:
+        folder_id = service_topic_folder(connection)
     elif folder_id is not None and connection.execute("SELECT 1 FROM topic_folders WHERE id=?", (folder_id,)).fetchone() is None:
         raise ValueError(Text('文件夹不存在'))
     room_id = uuid.uuid4().hex[:12]
     connection.execute("INSERT INTO rooms (id,title,goal,created_at,host_strategy) VALUES (?,?,?,?,?)",
                        (room_id, settings["title"], settings["goal"], utc_now(), strategy))
+    if service_folder:
+        connection.execute("INSERT INTO room_restrictions(room_id,kind,created_at) VALUES (?,'service_room',?)",
+                           (room_id, guest_now()))
+        connection.execute("UPDATE room_directory SET archive_after_days=? WHERE room_id=?", (service_rooms.AUTO_ARCHIVE_DAYS, room_id))
     if system_kind:
         connection.execute("UPDATE room_directory SET system_kind=?,position=0 WHERE room_id=?", (system_kind, room_id))
     if window:
@@ -10214,8 +10232,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                            "quotas": account_quotas(connection) if site_manager else {},
                            "quota_pins": quota_pins(connection) if site_manager else None,
                            "quota_plans": quota_plans(connection) if site_manager else None,
-                           # The count on "Listed" in the sidebar: orders waiting for the owner's decision.
-                           "order_waiting": order_waiting(self.server.service_home) if site_manager else 0,
+                           # Keep the existing wire key for the "Listed" sidebar badge.
+                           "order_waiting": service_rooms.active_count(connection) if site_manager else 0,
                            "destructions": list_destructions(connection),
                            **object_storage_limits(connection, self.server.database, limit)}
                 readable = self.readable_rooms(connection)
@@ -10224,6 +10242,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                     listing.update(rooms=[room for room in listing["rooms"] if room["id"] in readable], folders=[], last_room="",
                                    destructions=[item for item in listing["destructions"] if item["room_id"] in readable],
                                    login_required=not readable)
+                if reading_language(self.headers.get("Accept-Language", "")) == "en":
+                    for folder in listing["folders"]:
+                        if folder["system_kind"] == "service_rooms" and folder["name"] == "服务房间":
+                            folder["name"] = "Service rooms"
                 return self.respond(listing)
             payload = self.read_payload()
             token = self.headers.get("X-Discussion-Token", "")
@@ -11742,6 +11764,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         data = guest_owner_api(connection, parts[2], route, method, token, payload=payload, service=service,
                                acting_token=self.headers.get(ACTING_MEMBER_HEADER, ""))
         connection.commit()
+        if route == ["service-message"]:
+            self.server.hub.notify_update(parts[2])
         return self.respond({"ok": True, "data": data})
 
     def handle_guest_projection(self, connection, parts, params, method):

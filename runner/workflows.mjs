@@ -1134,6 +1134,11 @@ export function preview_workflow(input, validate_card, known_platform) {
  */
 export function room_workflow_store(home, config, binding = config.workflow) {
   if (binding?.scope !== 'project') return home;
+  if (config.service_room && config.service_workflow_project) {
+    const path = config.service_workflow_project;
+    const project_id = createHash('sha256').update(resolve(path).toLowerCase()).digest('hex').slice(0, 16);
+    if (binding.project_id === project_id) return { service_home: home, project_id, project_dir: path, readonly: true };
+  }
   const roots = [config.cwd, ...(config.extra_directories || [])];
   for (const item of roots) {
     const path = typeof item === 'string' ? item : item?.path;

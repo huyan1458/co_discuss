@@ -104,7 +104,15 @@ function open_ledger(home) {
     CREATE TABLE IF NOT EXISTS order_turns (turn_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, seq INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE,
       input TEXT, input_hash TEXT NOT NULL, screening TEXT, state TEXT NOT NULL, result TEXT, result_sha256 TEXT, message_id INTEGER,
       created_at INTEGER NOT NULL, finished_at INTEGER, UNIQUE (order_id, seq));
-    CREATE TABLE IF NOT EXISTS order_code_misses (link_id TEXT NOT NULL, at INTEGER NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS order_code_misses (link_id TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS order_service_rooms (
+      code_id TEXT NOT NULL, request_id TEXT NOT NULL, launch_id TEXT NOT NULL UNIQUE, site TEXT NOT NULL,
+      owner_token TEXT NOT NULL, guest_token TEXT NOT NULL, room_id TEXT UNIQUE, bound INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(code_id,request_id)
+    );
+    CREATE TABLE IF NOT EXISTS service_code_refusals (
+      code_id TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(code_id,day)
+    );`);
   // The code itself, so the owner can read and copy it again (B2 §0 unified management); codes made before stay tail-only.
   const code_columns = new Set(db.prepare('PRAGMA table_info(order_codes)').all().map(column => column.name));
   // The code itself, then a code by time: its time of use and when its first order started it (B2 §0 #31004).
@@ -407,7 +415,12 @@ export function order_status(home, body) {
 /** The panel's entry: `check`, `submit`, `status` and `decide`, all for the owner on this computer only. */
 export function order_request(home, action, body) {
   if (action === 'check') return order_check(home, body);
-  if (action === 'submit') return order_submit(home, body);
+  if (action === 'submit') {
+    const fields = accepted_fields(body);
+    const found = with_ledger(home, db => existing(db, body.request_id, fields.definition_hash, fields.input_hash));
+    if (found) return { order: found };
+    throw order_error('order_intake_closed', 410, '原订单入口已停止接收新请求');
+  }
   if (action === 'status') return order_status(home, body);
   if (action === 'decide') return order_decide(home, body);
   throw order_error('invalid_request', 404, '接口不存在');
@@ -832,11 +845,12 @@ async function sync_attention(home, db, options) {
 
 /** Thirty days after a code expires, its orders keep only their counts: inputs, results and followups go (B2 §10.3). */
 function forget_expired(db, now) {
-  const codes = `SELECT code_id FROM order_codes WHERE expires_at<?`;
+  const codes = `SELECT c.code_id FROM order_codes c LEFT JOIN order_links l USING(link_id) WHERE c.expires_at<?
+    AND COALESCE(json_extract(l.snapshot,'$.service_room'),0)=0`;
   db.prepare(`UPDATE order_turns SET input=NULL, result=NULL WHERE (input IS NOT NULL OR result IS NOT NULL)
     AND order_id IN (SELECT order_id FROM orders WHERE code_id IN (${codes}))`).run(now - RECORD_KEEP_MS);
   db.prepare(`UPDATE orders SET input='{}', result=NULL WHERE (result IS NOT NULL OR input<>'{}') AND code_id IN (${codes})`).run(now - RECORD_KEEP_MS);
-  db.prepare(`UPDATE order_codes SET code=NULL WHERE code IS NOT NULL AND expires_at<?`).run(now - RECORD_KEEP_MS);
+  db.prepare(`UPDATE order_codes SET code=NULL WHERE code IS NOT NULL AND code_id IN (${codes})`).run(now - RECORD_KEEP_MS);
 }
 
 /** One step of the active order. */

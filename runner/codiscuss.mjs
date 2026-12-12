@@ -236,7 +236,7 @@ async function main(args = process.argv.slice(2)) {
   const [command] = args;
   if (command === 'patch' && (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))))
     throw new Error(t('房间成员不能应用或撤销补丁，请使用 codiscuss execution proposal 查看提案。'));
-  if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n  ' + t('daemon  管理房间后台服务') + '\n  ' + t('order-link / order-key / order  上架服务、发使用码、处理订单（房主，或经房主同意的主持人）') + '\n');
+  if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n  ' + t('daemon  管理房间后台服务') + '\n  ' + t('order-link / order-key / order  上架服务、发使用码、查看服务房间') + '\n');
   if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   const access = bound_access_guard(args);
   await moss_window_guard(args);

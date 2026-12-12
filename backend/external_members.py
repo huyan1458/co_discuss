@@ -16,7 +16,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import free_room
+from . import free_room, service_rooms
 from .identity import AI_PLATFORMS, JOINED_NICKNAMES, MAX_ROOM_AGENTS, PLATFORM_NICKNAMES, is_ai
 from .runtime import begin_write, require_owner, token_hash
 from .texts import Text, save_text, text_payload
@@ -876,7 +876,8 @@ GUEST_MAX_SECONDS = 24 * 60 * 60
 GUEST_DEFAULT_SECONDS = 15 * 60
 GUEST_MAX_MESSAGE = 32_000
 GUEST_MODES = ("conservative", "trust")
-GUEST_SERVICE_ACTIONS = frozenset(("redeem", "activate", "expire", "file-read"))
+SERVICE_ROOM_ACTIONS = frozenset(("service-bind", "service-state", "service-message"))
+GUEST_SERVICE_ACTIONS = frozenset(("redeem", "activate", "expire", "file-read")) | SERVICE_ROOM_ACTIONS
 GUEST_DISCONNECT_REASONS = {"owner": "disconnected", "host": "disconnected_by_host"}
 
 
@@ -915,6 +916,7 @@ def guest_guard(connection, headers, parts, method):
     visit = connection.execute("SELECT * FROM room_guest_visits WHERE token_hash=?", (hashed,)).fetchone() if hashed else None
     if visit or guest_path(parts):
         if (not visit or not guest_path(parts) or parts[3] != visit["room_id"]
+                or method == "POST" and service_rooms.binding(connection, visit["room_id"])
                 or headers.get(BRIDGE_HEADER) is not None or not guest_route_allowed(method, parts[5:])):
             raise guest_error()
         return
@@ -1255,6 +1257,8 @@ def guest_owner_api(connection, room_id, route, method, token, *, payload=None, 
     if not route:
         return restriction_view(connection, room_id, guest_view(row, now))
     action = route[0]
+    if action in SERVICE_ROOM_ACTIONS:
+        return service_room_action(connection, room_id, action, payload, now)
     if action == "restrict":
         return guest_restrict(connection, room_id, payload, now)
     if action == "file-read":
@@ -1279,7 +1283,85 @@ def restriction_view(connection, room_id, view):
     """Add whether the room runs an order (the runner then keeps every run in the conservative level) and whether its
     runs go without web tools (a link's order)."""
     row = connection.execute("SELECT kind FROM room_restrictions WHERE room_id=?", (room_id,)).fetchone()
-    return {**view, "restricted": row is not None, **({"no_web": True} if row and row["kind"] == "order_link" else {})}
+    kind = row["kind"] if row else ""
+    return {**view, "restricted": row is not None, **({"no_web": True} if kind in ("order_link", "service_room") else {}),
+            **({"service_room": True} if kind == "service_room" else {})}
+
+
+def service_room_action(connection, room_id, action, payload, now):
+    """Use an owner-only service ingress, with guest visibility and provenance."""
+    if not isinstance(payload, dict):
+        raise guest_error(ValueError, "invalid_input")
+    if action == "service-bind":
+        bind_service_guest(connection, room_id, payload, now)
+    binding = service_rooms.binding(connection, room_id)
+    if not binding:
+        raise guest_error(LookupError, "room_not_found")
+    visit = connection.execute("SELECT * FROM room_guest_visits WHERE guest_id=?", (binding["guest_id"],)).fetchone()
+    service_rooms.sync_queue(connection, binding["code_id"], now)
+    code = service_rooms.code_for_room(connection, room_id)
+    since = payload.get("since")
+    if since is not None and type(since) is not int:
+        raise guest_error(ValueError, "invalid_input")
+    usage = {"used": service_rooms.used_messages(connection, code["code_id"]), "last_used_at": code["last_used_at"],
+             **({"free_today": service_rooms.free_messages(connection, code["code_id"], since)} if since is not None else {})}
+    state = {"room": service_rooms.room_view(connection, room_id, now), "quota": service_rooms.quota_view(connection, code, now),
+             "usage": usage}
+    connected = guest_phase(visit, now) == "active"
+    if action in ("service-bind", "service-state"):
+        return {**state, "connected": connected}
+    if not connected:
+        raise guest_error(LookupError, "room_not_found")
+    paused = payload.get("paused", False)
+    limited = payload.get("limited", False)
+    if type(paused) is not bool or type(limited) is not bool:
+        raise guest_error(ValueError, "invalid_input")
+    refusal = "too_many_attempts" if limited else "paused" if paused else None
+    message = {key: value for key, value in payload.items() if key not in ("paused", "limited", "since")}
+    message_id = guest_post(connection, room_id, visit, message, service=True, refusal=refusal)
+    return {"message": guest_message_by_id(connection, room_id, message_id, visit),
+            "room": service_rooms.room_view(connection, room_id, now),
+            "quota": service_rooms.quota_view(connection, service_rooms.code_for_room(connection, room_id), now)}
+
+
+def bind_service_guest(connection, room_id, payload, now):
+    """Bind one temporary guest and a shared code before accepting any work."""
+    code_id, hashed = payload.get("code_id"), payload.get("token_hash")
+    minutes, credits, deadline = (payload.get(key) for key in ("minutes", "credits", "activates_by"))
+    timeout, label = payload.get("timeout_minutes"), payload.get("label")
+    if (not isinstance(code_id, str) or not re.fullmatch(r"key_[a-f0-9]{16}", code_id)
+            or not isinstance(hashed, str) or not re.fullmatch(r"[a-f0-9]{64}", hashed)
+            or type(credits) is not int or not 0 <= credits <= 1000 or (minutes is None and not credits)
+            or type(deadline) is not int
+            or minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 525600)
+            or timeout is not None and (type(timeout) is not int or not 1 <= timeout <= 1440)
+            or not isinstance(label, str) or not 0 < len(label) <= 40):
+        raise guest_error(ValueError, "invalid_input")
+    existing = service_rooms.binding(connection, room_id)
+    if existing:
+        visit = connection.execute("SELECT token_hash FROM room_guest_visits WHERE guest_id=?", (existing["guest_id"],)).fetchone()
+        if existing["code_id"] != code_id or not visit or not hmac.compare_digest(visit["token_hash"], hashed):
+            raise guest_error(FileExistsError, "request_conflict")
+        return
+    if (guest_current(connection, room_id) or not connection.execute(
+            "SELECT 1 FROM room_restrictions WHERE room_id=? AND kind='service_room'", (room_id,)).fetchone()):
+        raise guest_error()
+    connection.execute("INSERT OR IGNORE INTO service_guest_codes(code_id,activates_by,minutes,credits) VALUES (?,?,?,?)",
+                       (code_id, deadline, minutes, credits))
+    code = connection.execute("SELECT * FROM service_guest_codes WHERE code_id=?", (code_id,)).fetchone()
+    quota = service_rooms.quota_view(connection, code, now)
+    if quota["state"] != "active":
+        raise guest_error(code=quota["reason"], quota=quota)
+    expires = (quota["ends_at"] or max(now, deadline)) + service_rooms.HISTORY_MS
+    guest_id, invite_id = os.urandom(16).hex(), os.urandom(16).hex()
+    connection.execute("""INSERT INTO room_guest_visits(invite_id,room_id,guest_id,token_hash,label,scope,private_chat,
+        requested_mode,duration_seconds,created_at,invite_expires_at,joined_at,expires_at)
+        VALUES (?,?,?,?,?,'chat',0,'conservative',?,?,?,?,?)""",
+                       (invite_id, room_id, guest_id, hashed, label,
+                        (expires - now) // 1000, now, now, now, expires))
+    connection.execute("INSERT INTO service_guest_rooms(room_id,code_id,guest_id,timeout_minutes) VALUES (?,?,?,?)",
+                       (room_id, code_id, guest_id, timeout))
+    guest_event(connection, room_id, "room.restricted", {"kind": "service_room"})
 
 
 def guest_restrict(connection, room_id, payload, now):
@@ -1379,9 +1461,11 @@ def guest_message_view(connection, room_id, row, visit):
     author = origin["label"] if origin else free_room.member_display_names(connection, room_id).get(row["author"], row["author"])
     kind = "guest" if origin else "owner" if row["author"] == "用户" else "system" if row["source"] == "system" else "member"
     withdrawn = bool(row["withdrawn"])
-    return {"id": row["id"], "author_label": author, "author_kind": kind, "text": "" if withdrawn else row["text"],
+    return {"id": row["id"], "author_label": author, "author_kind": kind, **({"member_id": row["author"]} if kind == "member" else {}),
+            "text": "" if withdrawn else row["text"],
             "created_at": int(datetime.fromisoformat(row["created_at"]).timestamp() * 1000), "withdrawn": withdrawn,
             "can_withdraw": bool(origin and origin["guest_id"] == visit["guest_id"] and not withdrawn
+                                 and not service_rooms.binding(connection, room_id)
                                  and guest_withdrawable(connection, row["id"])), "origin": origin}
 
 
@@ -1393,8 +1477,12 @@ def guest_message_by_id(connection, room_id, message_id, visit):
     return guest_message_view(connection, room_id, row, visit)
 
 
-def guest_post(connection, room_id, visit, payload):
+def guest_post(connection, room_id, visit, payload, *, service=False, refusal=None):
     """Append one guest message and its requests without granting owner authority."""
+    if not isinstance(payload, dict):
+        raise guest_error(ValueError, "invalid_input")
+    if not service and service_rooms.binding(connection, room_id):
+        raise guest_error()
     text, mentions = payload.get("text"), payload.get("mentions", [])
     if (set(payload) - {"text", "mentions", "submission_id"} or not isinstance(text, str)
             or not 0 < len(text.strip()) <= GUEST_MAX_MESSAGE or text.lstrip().startswith("/")
@@ -1411,6 +1499,13 @@ def guest_post(connection, room_id, visit, payload):
         if earlier["text"] != text or earlier["mentions"] != targets:
             raise guest_error(FileExistsError, "submission_conflict")
         return earlier["id"]
+    if service:
+        now = guest_now()
+        if refusal:
+            raise guest_error(code=refusal, quota=service_rooms.quota_view(
+                connection, service_rooms.code_for_room(connection, room_id), now))
+        service_rooms.refresh_slot(connection, room_id, now)
+        service_rooms.record_message(connection, room_id, now)
     archived = connection.execute("SELECT archived FROM room_directory WHERE room_id=?", (room_id,)).fetchone()
     if archived and archived[0]:
         raise guest_error()
@@ -1425,6 +1520,8 @@ def guest_post(connection, room_id, visit, payload):
                        (message_id, visit["label"]))
     for member_id, purpose in pairs:
         free_room.insert_request(connection, room_id, member_id, message_id, message_id, purpose, "guest")
+    if service:
+        service_rooms.sync_queue(connection, service_rooms.binding(connection, room_id)["code_id"], guest_now())
     return message_id
 
 

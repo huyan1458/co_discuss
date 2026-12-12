@@ -1,0 +1,231 @@
+/** Service link ingress. Room credentials stay in the local ledger and the website enforces quota. */
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { launch_discussion } from './discussion_launch.mjs';
+import { site_fetch } from './entry_client.mjs';
+import { t, with_channel_locale } from './i18n.mjs';
+import { link_store, local_site, sha256, with_ledger, write_transaction } from './orders.mjs';
+import { folder_revision, workflow_directory } from './workflows.mjs';
+
+export const SERVICE_ACTIONS = new Set(['redeem', 'rooms', 'room-create', 'room', 'message']);
+const REQUEST_ID = /^[A-Za-z0-9_-]{8,40}$/;
+const FIRST_ROOM = '$first';
+const API_TIMEOUT_MS = 15_000;
+// A code is refused for the day once its refusals (wrong code aside) and its uncharged messages reach this (B2 §0.3).
+export const REFUSED_DAILY_LIMIT = 10;
+// Rooms one code may keep unarchived at once (B2 §0.3, Fable #31126); more wait for an old one to archive.
+export const ROOMS_PER_CODE = 5;
+const gates = new Map();
+
+export const reply = (status, body) => ({ status, body });
+
+/** Order authorization changes and mutating relay requests for one link on this computer. */
+export async function service_gate(home, link_id, work) {
+  const key = `${home}/${link_id}`;
+  const prior = gates.get(key) || Promise.resolve();
+  const result = prior.then(work);
+  const tail = result.catch(() => {});
+  gates.set(key, tail);
+  try { return await result; } finally { if (gates.get(key) === tail) gates.delete(key); }
+}
+
+function initial_quota(code, now) {
+  const expired = code.expires_at <= now;
+  return { mode: code.minutes ? 'time' : 'count', state: expired ? 'read_only' : 'active',
+    remaining: expired ? 0 : code.minutes ? code.minutes * 60 : code.credits,
+    started_at: null, ends_at: null, server_time: now, ...(expired ? { reason: 'code_expired' } : {}) };
+}
+
+async function site_call(row, route, options) {
+  const { body, guest = false, fetch_site = site_fetch } = options;
+  const base = guest ? '/api/external/rooms/' : '/api/rooms/';
+  const path = guest ? `/guest/${route}` : `/guest/service-${route}`;
+  const response = await fetch_site(`${row.site}${base}${encodeURIComponent(row.room_id)}${path}`, {
+    method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': guest ? row.guest_token : row.owner_token },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const result = await response.json();
+  if (response.ok && result.ok) return result.data;
+  const error = response.status === 404 ? 'room_not_found' : { submission_conflict: 'request_conflict', guest_ended: 'room_not_found',
+    guest_forbidden: 'room_not_found' }[result.code] || result.code;
+  if (!['room_not_found', 'code_expired', 'code_exhausted', 'request_conflict', 'invalid_input', 'paused', 'too_many_attempts'].includes(error))
+    throw new Error('Service room API failed');
+  const status = error === 'room_not_found' ? 404 : error === 'too_many_attempts' ? 429 : response.status;
+  throw Object.assign(new Error(error), { service_response: reply(status, { error, ...(result.quota ? { quota: result.quota } : {}) }) });
+}
+
+/** The state request body: `since` (the day's start) makes the site count the code's uncharged messages that day. */
+const state_body = options => (options.since === undefined ? {} : { since: options.since });
+/** Whether the code reached its daily limit, counting the refusals this computer saw and the site's uncharged messages. */
+const over_limit = (options, usage) => (options.refusals || 0) + (usage?.free_today || 0) >= REFUSED_DAILY_LIMIT;
+
+function room_rows(home, code_id) {
+  return with_ledger(home, db => db.prepare('SELECT * FROM order_service_rooms WHERE code_id=? AND bound=1 ORDER BY rowid').all(code_id));
+}
+
+async function room_states(home, code, options) {
+  const rows = room_rows(home, code.code_id);
+  const states = await Promise.all(rows.map(async row => {
+    try { return await site_call(row, 'state', { ...options, body: state_body(options) }); }
+    catch (error) { if (error.service_response?.status === 404) return null; throw error; }
+  }));
+  return states.filter(Boolean);
+}
+
+async function list_rooms(home, code, options) {
+  const states = await room_states(home, code, options);
+  return { rooms: states.filter(state => state.connected).map(state => state.room),
+    quota: states[0]?.quota ?? initial_quota(code, options.now), usage: states[0]?.usage };
+}
+
+function reserve_room(home, link, code, request_id) {
+  return with_ledger(home, db => write_transaction(db, () => {
+    const read = db.prepare('SELECT * FROM order_service_rooms WHERE code_id=? AND request_id=?');
+    const existing = read.get(code.code_id, request_id);
+    if (existing) return existing;
+    db.prepare(`INSERT INTO order_service_rooms (code_id,request_id,launch_id,site,owner_token,guest_token)
+      VALUES (?,?,?,?,?,?)`).run(code.code_id, request_id, randomUUID(), link.source_site || local_site(home),
+      randomBytes(32).toString('base64url'), randomBytes(32).toString('base64url'));
+    return read.get(code.code_id, request_id);
+  }));
+}
+
+async function make_room(home, row, link, code, options) {
+  const snapshot = JSON.parse(link.snapshot);
+  if (!snapshot.service_room) return reply(403, { error: 'service_unavailable' });
+  if (!row.room_id) row = await launch_room(home, row, link, snapshot, options);
+  const state = await site_call(row, 'bind', { ...options, body: { code_id: code.code_id, token_hash: sha256(row.guest_token),
+    label: t('访客'), activates_by: code.expires_at, minutes: code.minutes,
+    credits: code.credits, timeout_minutes: snapshot.timeout_minutes } });
+  mark_bound(home, row.launch_id);
+  return state.connected ? reply(200, { room: state.room, quota: state.quota, paused: Boolean(link.paused_at) })
+    : reply(404, { error: 'room_not_found' });
+}
+
+async function launch_room(home, row, link, snapshot, options) {
+  const cwd = join(home, 'orders', 'service-rooms', row.launch_id);
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const store = snapshot.workflow ? link_store(home, link.link_id) : null;
+  if (store && folder_revision(workflow_directory(store, snapshot.workflow.id), true) !== snapshot.workflow.revision)
+    throw new Error('The pinned service workflow changed');
+  const names = Object.keys(snapshot.participants);
+  const room = { title: link.title, mode: 'free', host: snapshot.host, members: names,
+    experts: Object.fromEntries(names.map(name => [name, 'cli'])), submission_id: `service-${row.launch_id}`,
+    host_strategy: snapshot.host_strategy, service_folder: true };
+  const workflow = store ? { id: snapshot.workflow.id, scope: 'project', project_id: store.project_id, members: snapshot.workflow.members } : undefined;
+  const launched = await (options.launch || launch_discussion)(home, { site: row.site, entry: 'web', cwd, token: row.owner_token,
+    participants: snapshot.participants, project_access: 'write', room, workflow }, { ...options.launch_options,
+    service_room: true, service_workflow_project: store?.project_dir });
+  const room_id = launched.room?.id || launched.room_id;
+  if (!room_id) throw new Error('Service room launch did not return a room ID');
+  with_ledger(home, db => db.prepare('UPDATE order_service_rooms SET room_id=? WHERE launch_id=?').run(room_id, row.launch_id));
+  return { ...row, room_id };
+}
+
+async function open_room(home, link, code, request_id, options) {
+  const existing = with_ledger(home, db => db.prepare('SELECT * FROM order_service_rooms WHERE code_id=? AND request_id=?').get(code.code_id, request_id));
+  if (existing?.room_id) {
+    try {
+      const state = await site_call(existing, 'state', { ...options, body: {} });
+      if (!existing.bound) mark_bound(home, existing.launch_id);
+      return state.connected ? reply(200, { room: state.room, quota: state.quota, paused: Boolean(link.paused_at) })
+        : reply(404, { error: 'room_not_found' });
+    } catch (error) {
+      if (existing.bound || error.service_response?.status !== 404) throw error;
+    }
+  }
+  const { rooms, quota, usage } = await list_rooms(home, code, options);
+  if (over_limit(options, usage)) return reply(429, { error: 'too_many_attempts' });
+  if (link.paused_at) return reply(403, { error: 'paused', quota });
+  if (quota.state === 'read_only') return reply(403, { error: quota.reason, quota });
+  if (rooms.filter(room => !room.archived).length >= ROOMS_PER_CODE) return reply(403, { error: 'room_limit', quota });
+  return make_room(home, existing || reserve_room(home, link, code, request_id), link, code, options);
+}
+
+function mark_bound(home, launch_id) {
+  with_ledger(home, db => db.prepare('UPDATE order_service_rooms SET bound=1 WHERE launch_id=?').run(launch_id));
+}
+
+async function read_room(row, payload, options) {
+  const resource = payload.resource ?? 'room';
+  if (!['room', 'messages', 'executions'].includes(resource)) return reply(400, { error: 'invalid_request' });
+  const params = new URLSearchParams();
+  for (const field of ['after', 'before', 'limit']) {
+    if (payload[field] === undefined) continue;
+    if (!Number.isSafeInteger(payload[field]) || payload[field] < (field === 'after' ? 0 : 1) || (field === 'limit' && payload[field] > 100))
+      return reply(400, { error: 'invalid_request' });
+    params.set(field, payload[field]);
+  }
+  const state = await site_call(row, 'state', { ...options, body: {} });
+  if (!state.connected) return reply(404, { error: 'room_not_found' });
+  const data = await site_call(row, params.size ? `${resource}?${params}` : resource, { ...options, guest: true });
+  return reply(200, { [resource]: resource === 'room' ? { ...state.room, members: data.members } : data, quota: state.quota });
+}
+
+async function scoped_room(home, link, code, payload, options) {
+  if (typeof payload.room_id !== 'string') return reply(404, { error: 'room_not_found' });
+  const row = with_ledger(home, db => db.prepare('SELECT * FROM order_service_rooms WHERE code_id=? AND room_id=? AND bound=1')
+    .get(code.code_id, payload.room_id));
+  if (!row) return reply(404, { error: 'room_not_found' });
+  if (payload.action === 'room') return read_room(row, payload, options);
+  if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
+  const { usage } = await site_call(row, 'state', { ...options, body: state_body(options) });
+  const body = { text: payload.text, mentions: payload.mentions, submission_id: payload.request_id, paused: Boolean(link.paused_at),
+    limited: over_limit(options, usage) };
+  return reply(200, await site_call(row, 'message', { ...options, body }));
+}
+
+export async function service_room_call(home, link, code, payload, options) {
+  try {
+    return await with_channel_locale(home, async () => {
+      if (payload.action === 'room-create') {
+        if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
+        return open_room(home, link, code, payload.request_id, options);
+      }
+      if (payload.action === 'room' || payload.action === 'message') {
+        const result = await scoped_room(home, link, code, payload, options);
+        if (result.status === 200) result.body.paused = Boolean(link.paused_at);
+        return result;
+      }
+      const listed = await list_rooms(home, code, options);
+      if (payload.action === 'redeem' && !listed.rooms.length && !room_rows(home, code.code_id).length) {
+        const result = await open_room(home, link, code, FIRST_ROOM, options);
+        if (result.status !== 200) return result;
+        return reply(200, { rooms: [result.body.room], quota: result.body.quota, paused: result.body.paused });
+      }
+      return reply(200, { ...listed, paused: Boolean(link.paused_at) });
+    });
+  } catch (error) {
+    if (!error.service_response) options.on_error?.(error);
+    return error.service_response || (['message', 'room-create', 'redeem'].includes(payload.action)
+      ? reply(504, { error: 'acceptance_unknown' }) : reply(503, { error: 'computer_offline' }));
+  }
+}
+
+/** Administrative list with each code's usage and room pointers, never relay credentials. */
+export async function service_room_list(home, codes, { by_host, options = {} } = {}) {
+  const groups = await Promise.all(codes.map(async code => {
+    const states = await room_states(home, code, options);
+    return states.map(({ room, quota, connected }) => ({ ...room, room_id: room.id, code_id: code.code_id, link_id: code.link_id,
+      code_tail: code.code_tail, note: code.note, connected, quota,
+      state: room.archived ? 'archived' : room.state === 'running' ? 'working' : room.state }));
+  }));
+  const rooms = groups.flat().sort((left, right) => right.last_activity_at - left.last_activity_at);
+  const active = rooms.filter(room => ['working', 'queued'].includes(room.state)).length;
+  return { active, total: rooms.length, ...(by_host ? {} : { rooms }) };
+}
+
+export async function service_code_usage(home, code) {
+  const states = await room_states(home, code, {});
+  const state_from_room = states[0];
+  const quota = state_from_room?.quota;
+  if (!quota) return code;
+  const state = code.state === 'revoked' ? 'revoked' : quota.reason === 'code_expired' ? 'expired'
+    : quota.reason === 'code_exhausted' ? 'spent' : 'active';
+  return { ...code, state, rooms: states.length, started_at: quota.started_at, ...(quota.ends_at ? { expires_at: quota.ends_at } : {}),
+    ...(quota.mode === 'count' ? { used: state_from_room.usage.used, remaining: quota.remaining } : { remaining_seconds: quota.remaining }),
+    last_used_at: state_from_room.usage.last_used_at || code.last_used_at };
+}

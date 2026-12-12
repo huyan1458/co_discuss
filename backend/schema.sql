@@ -2560,6 +2560,28 @@ CREATE TABLE IF NOT EXISTS room_restrictions (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS service_guest_codes (
+    code_id TEXT PRIMARY KEY,
+    activates_by INTEGER NOT NULL,
+    minutes INTEGER,
+    credits INTEGER NOT NULL,
+    started_at INTEGER,
+    last_used_at INTEGER,
+    -- Waiting for a working slot does not use a time of use: closed intervals, and the open one's start.
+    queued_ms INTEGER NOT NULL DEFAULT 0,
+    queued_since INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS service_guest_rooms (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    code_id TEXT NOT NULL REFERENCES service_guest_codes(code_id),
+    guest_id TEXT NOT NULL UNIQUE,
+    timeout_minutes INTEGER,
+    occupied_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS service_guest_rooms_code ON service_guest_rooms(code_id);
+
 CREATE TABLE IF NOT EXISTS room_guest_visits (
     invite_id TEXT PRIMARY KEY,
     room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,

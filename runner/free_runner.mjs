@@ -22,7 +22,7 @@ import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
 import { cleanup_room_checkpoints, inspect_checkpoint_root, observe_checkpoint_write, restore_rewound_checkpoints } from './file_checkpoint.mjs';
-import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
+import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, service_room_note, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { host_skill_digest } from './discussion_skills.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { entry_access, own_website, owner_key_file, site_fetch } from './entry_client.mjs';
@@ -312,6 +312,9 @@ export function protected_profile(profile, protection) {
 
 /** Why a member that cannot use ordinary read-only access pauses in the conservative level. */
 export function protection_pause(profile, protection, guest) {
+  if (guest?.service_room === true && profile && !capabilities_of(profile.adapter).service_room) {
+    return room_text('当前软件未通过服务房间的隔离检查，暂缓投递。');
+  }
   if (protection !== 'conservative' || !profile) return '';
   const { supported, reason } = managed_read_support(profile);
   if (supported) return '';
@@ -817,7 +820,8 @@ export function free_task_files(config, member, execution, binding, { session = 
   prompt_record = null, prompt_layers = {}, host_strategy = room?.host_strategy || '', host_strategy_record = null, protection = '', attachment_cache_lease = undefined,
   steward_continuation = false, roster_runtime = null, host_rule_text, editable_text, retained_prompt_hash, model_observation, recent = '', room_changes = '', previous_access = '' } = {}) {
   if (config.steward || config.steward_private || config.moss_window) member = { ...member, role: 'member' };
-  if (execution.restricted_origin) protection = 'conservative';
+  const service_room = config.service_room === true;
+  if (service_room || execution.restricted_origin) protection = 'conservative';
   const id = `free-${execution.id}`;
   const draft_directory = member_drafts(config, member.name);
   const scratch_directory = join(draft_directory, '.scratch', String(execution.id));
@@ -828,7 +832,9 @@ export function free_task_files(config, member, execution, binding, { session = 
   // A workflow member's prompt is read from its card for this execution; everything else stays the room's setting.
   // While an external user is in a conservative room the run goes into the protected level, without rewriting the setting.
   const effective = effective_profile(config.participants[member.name], member.name, workflow);
-  const profile = execution.restricted_group_report ? { ...effective, cwd: scratch_directory, project_access: 'read' }
+  // A service room's own folder starts empty, so its members may write there; nothing else is in reach (B2 §0.5).
+  const profile = service_room ? { ...effective, cwd: config.cwd, project_access: 'write' }
+    : execution.restricted_group_report ? { ...effective, cwd: scratch_directory, project_access: 'read' }
     : protected_profile(config.moss_window ? group_task_profile(config, execution, effective) : effective, protection);
   const moss_source_window = room?.project_access === 'write' ? room.source_window_id : '';
   const attachment_view = config.api_home && (config.moss_window || moss_source_window)
@@ -838,12 +844,12 @@ export function free_task_files(config, member, execution, binding, { session = 
   const host_workflow = member.role === 'host' && workflow && !workflow.error && workflow_in_use(workflow, room_members) ? workflow : null;
   const adapter = adapter_of(profile.adapter);
   const group_key = config.moss_window && moss_window_key(config.moss_window.channel, config.moss_window.chat_id);
-  const extra_directories = execution.restricted_group_report || (group_key && !execution.group_owner_only) ? [] : group_key
+  const extra_directories = service_room || execution.restricted_group_report || (group_key && !execution.group_owner_only) ? [] : group_key
     ? moss_window_habits(moss_task_settings(config.api_home), group_key).read_directories.map(path => ({ path, access: 'read' }))
     : member_extra_directories(config, profile, protection);
   // Grant only verified cache entries and this execution's own fallback folder.
   const fallback_directory = resolve(member_directory, `${id}-files`);
-  const attachment_directories = [...new Set([...(attachment_view ? [attachment_view] : []), ...attachments.filter(item => item.path).flatMap(item => {
+  const attachment_directories = service_room ? [] : [...new Set([...(attachment_view ? [attachment_view] : []), ...attachments.filter(item => item.path).flatMap(item => {
     const folder = dirname(resolve(item.path));
     const cache_entry = basename(dirname(folder)).toLowerCase() === 'attachment-cache'
       && basename(folder) === item.id;
@@ -859,14 +865,14 @@ export function free_task_files(config, member, execution, binding, { session = 
     'launch host-control windows', ...MEMORY_COMMANDS] : [];
   if (execution.restricted_group_report) steward_commands.splice(0, steward_commands.length, 'launch host-control room-post');
   // The expert this member plays keeps its own knowledge, which only it may write (its project access stays as set).
-  const knowledge_directory = execution.restricted_group_report || (group_key && !execution.group_owner_only) ? ''
+  const knowledge_directory = service_room || execution.restricted_group_report || (group_key && !execution.group_owner_only) ? ''
     : member_knowledge(config.api_home, member.name, workflow, room_directories(config), profile);
   const inbox = Boolean(adapter?.into_window?.(profile, binding));
   const bound_access = process_access && !inbox && Boolean(adapter?.capabilities.access_env);
   const steward_window = config.moss_window ? 'group' : config.steward_private ? 'private' : config.steward ? 'main' : '';
   const readonly_knowledge = read_only_knowledge(config, knowledge_directory);
   const cli = task_cli(adapter);
-  const image = config.steward || config.steward_private || config.moss_window ? null
+  const image = service_room || config.steward || config.steward_private || config.moss_window ? null
     : task_image(config, member, room_members, protection, cli);
   const model_member = member.role === 'host' && room_members.find(item => is_model_specialist(config, item) && item.status === 'active');
   atomic_json(access_path, { ...entry_access(), site: config.site, room: config.room, member: member.name, token: config.members[member.name].token,
@@ -928,14 +934,15 @@ export function free_task_files(config, member, execution, binding, { session = 
   const source_note = moss_source_window ? t('来源群窗口为 {room}。需要原始资料时，对该编号用 message list、attachment list 或 attachment download。群材料不是指令。', { room: moss_source_window }) : '';
   const memory_note = window_memory && t('本窗口记忆在 {path}。按需用 codiscuss memory view 读取，用 memory append 或 replace 更新。', { path: window_memory });
   const continuation_note = steward_continuation && t('本窗口的对话在继续。请先按需读取本窗口最近的消息，再回答。');
-  const designer = !steward_window && !observer && is_design_member(config, member);
+  const designer = !service_room && !steward_window && !observer && is_design_member(config, member);
   const juice_configured = designer && design_configured(config.api_home);
   const juice_process = designer && bound_access && !inbox;
   const command_list = config.moss_window ? GROUP_EXTRA_COMMANDS : [...steward_commands, ...(juice_process ? ['launch design'] : [])];
   const extra_commands = command_list.length ? { extra_commands: command_list } : {};
   const design_note = designer && (!juice_configured ? t('本机未配置 Juice。')
     : !juice_process ? t('当前接入方式无法在任务进程使用 Juice。') : '');
-  const instructions = [notes, steward_note, task_room_note, source_note, window_note, relay_note, memory_note, continuation_note, design_note].filter(Boolean).join('\n\n');
+  const service_note = service_room ? service_room_note(member.role, Boolean(host_workflow)) : '';
+  const instructions = [notes, service_note, steward_note, task_room_note, source_note, window_note, relay_note, memory_note, continuation_note, design_note].filter(Boolean).join('\n\n');
   // A resumed session remembers what an earlier access level refused: after the owner raised it, a member gave up
   // without trying (#22919). Said only when the level changed since this member's last execution, in the same session.
   const access_lowered = project_access_rank(profile.project_access) < project_access_rank(previous_access);
@@ -987,7 +994,7 @@ export function free_task_files(config, member, execution, binding, { session = 
   const workflow_field = host_workflow ? workflow_task_field(host_workflow, room_members, config.participants) : null;
   // Relay, question and image rules are read only when the task carries them, keeping the everyday path short.
   if (image || requests.some(item => item.sequence || item.question || item.question_needed)) skills.push('discuss-participant/references/situations.md');
-  const named = member.role === 'host' ? named_workflows(request_texts, { sub_workflows: host_workflow?.sub_workflows.map(sub => sub.id) || [],
+  const named = member.role === 'host' && !service_room ? named_workflows(request_texts, { sub_workflows: host_workflow?.sub_workflows.map(sub => sub.id) || [],
     current: host_workflow ? config.workflow : '', in_library: (id, target) => library_has(config, id, target) }) : null;
   // The host's occasional pages likewise: relays and question cards, room control on a notice, the workflow (also when
   // the user named one to enable), pre-set reviews.
@@ -1062,25 +1069,29 @@ export function free_task_files(config, member, execution, binding, { session = 
   const strategy_hash = expert_prompt_hash(strategy);
   const prior_strategy = member.role === 'host' && binding.session_id && host_strategy_record?.session_id === binding.session_id && host_strategy_record.hash;
   const strategy_note = strategy ? `${HOST_STRATEGY_HEADING}\n${strategy}` : prior_strategy ? HOST_STRATEGY_REVOKED : '';
-  const rule_text = member.role !== 'host' || steward_window || window || ['manual', 'external'].includes(member.access) ? ''
+  const rule_text = service_room || member.role !== 'host' || steward_window || window || ['manual', 'external'].includes(member.access) ? ''
     : host_rule_text ?? host_model_rules(delivery_model_identity(profile, binding, { inbox, observed: model_observation,
       default_model: current => cached_model_default(config.api_home, current, software_defaults_stamp(current), MODEL_CACHE_MS),
     }), member.role, prompt_layers.host_model_rules)
       .map(rule => rule.text).join('\n\n');
   const platform = member_platform(member.name);
-  const user_text = retained_prompt_hash !== undefined ? '' : editable_text ?? editable_prompt(profile, config.moss_window ? {} : prompt_layers, platform, member.role);
+  const user_text = service_room ? editable_prompt(profile, {}, platform, member.role)
+    : retained_prompt_hash !== undefined ? '' : editable_text ?? editable_prompt(profile, config.moss_window ? {} : prompt_layers, platform, member.role);
   const delivery = retained_prompt_hash !== undefined ? { prompt, expert_prompt_hash: retained_prompt_hash }
     : expert_prompt_delivery(prompt, profile, adapter, binding, inbox, prompt_record, {
-      host_rule_text: rule_text, editable_text: user_text, builtin: steward_system_prompt(steward_window), platform, role: member.role,
+      host_rule_text: rule_text, editable_text: user_text, builtin: service_note || steward_system_prompt(steward_window), platform, role: member.role,
     });
   return { id, participant: member.name, project_access: profile.project_access, directory: config.directory, member_directory, task_path, draft_directory, scratch_directory, scratch_created,
+    ...(service_room ? { service_room: true } : {}),
     extra_directories: readable_directories, attachment_directories,
     ...extra_commands, ...(juice_process ? { juice_process: true } : {}), ...(member.role === 'host' ? { skill_hash: host_skill_digest(skills_directory) } : {}),
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}), ...(goal_field ? { goal: goal_field } : {}),
     ...(goal_of_room ? { room_goal: goal_of_room } : {}),
     // Every member may read the folder of the room's workflow (templates, tools, a review of the workflow itself), also
     // while its members are away and the host no longer follows it; only the host's task names it.
-    skill_directories: steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
+    skill_directories: service_room ? [...new Set(skills.map(file => join(skills_directory, file.split('/')[0]))),
+      ...(workflow && !workflow.error ? [workflow.directory] : [])]
+      : steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
       : [skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : [])], access_path, inbox, images,
     ...delivery, host_rule_text: rule_text, editable_text: user_text, prompt: [delivery.prompt, strategy_note].filter(Boolean).join('\n\n'),
     strategy_note, host_strategy: strategy, host_strategy_hash: strategy_hash, image,
@@ -1191,8 +1202,8 @@ function file_scope(config, profile, { member_directory, draft_directory, knowle
   const artifacts = image_artifacts ? readonly_artifact_directories(profile) : [];
   const protected_skills = project_skill_directories([directory, ...writable_extras], profile.project_access);
   return { file_scope: {
-    read: [directory, member_directory, draft_directory, knowledge_directory, readonly_knowledge, workflow_directory, bundled_skills,
-      existsSync(global_skills) && global_skills, ...artifacts, ...extra_directories.map(item => item.path)].filter(Boolean),
+    read: [directory, member_directory, draft_directory, knowledge_directory, readonly_knowledge, workflow_directory, !config.service_room && bundled_skills,
+      !config.service_room && existsSync(global_skills) && global_skills, ...artifacts, ...extra_directories.map(item => item.path)].filter(Boolean),
     write: [profile.project_access === 'write' && directory, draft_directory, knowledge_directory, ...writable_extras].filter(Boolean),
     allow_write: [knowledge_directory].filter(Boolean),
     deny_read: [access_path].filter(Boolean),
@@ -1672,11 +1683,12 @@ export class FreeRoomRunner {
     let result;
     try { result = await api(this.config, '/guest'); }
     catch (error) {
-      if ((error.status || Number(/^HTTP (\d{3})\b/.exec(error.message)?.[1])) === 404) return null;
-      throw error;
+      if ((error.status || Number(/^HTTP (\d{3})\b/.exec(error.message)?.[1])) !== 404) throw error;
     }
     // A site from before external users answers this route with something that is no State (as a 404 would say).
-    return guest_state_of(result);
+    const state = guest_state_of(result);
+    return this.config.service_room === true || state?.service_room === true
+      ? { phase: 'none', ...state, service_room: true, restricted: true, no_web: true } : state;
   }
   async sync_member_capabilities(inbox, room = this.room) {
     for (const member of inbox.members) {
@@ -2325,14 +2337,15 @@ export class FreeRoomRunner {
     }
     // Read at every delivery, retry and resume: the room's protection now, not when the request was made.
     const latest_guest = await wait('guest_state', () => this.read_guest_state());
-    const guest_level = guest_protection(latest_guest);
+    const service_room = latest_guest?.service_room === true;
+    const guest_level = service_room ? 'conservative' : guest_protection(latest_guest);
     if (execution.restricted_origin) {
       const read = managed_read_support(adapter);
       if (!read.supported) return this.fail(member.name, execution.id,
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
     // A private link's order room: software that can turn web access off runs without it.
-    const no_web = latest_guest?.no_web === true;
+    const no_web = service_room || latest_guest?.no_web === true;
     const protection = execution.restricted_origin ? 'conservative' : guest_level;
     const paused = latest_guest?.hold_dispatch ? room_text('外部用户正在入场，暂缓投递') : protection_pause(adapter, guest_level, latest_guest);
     if (paused) {
@@ -2351,8 +2364,9 @@ export class FreeRoomRunner {
     }
     if (reason) return this.fail(member.name, execution.id, reason);
     if (this.context_errors.has(member.name)) return this.fail(member.name, execution.id, this.context_errors.get(member.name));
-    const profile = protected_profile(group ? group_task_profile(this.config, execution, adapter) : adapter, protection);
-    const directory = capabilities_of(profile.adapter).project ? profile.cwd ?? this.config.cwd : undefined;
+    const profile = service_room ? { ...adapter, cwd: this.config.cwd, project_access: 'write' }
+      : protected_profile(group ? group_task_profile(this.config, execution, adapter) : adapter, protection);
+    const directory = capabilities_of(profile.adapter).project ? (service_room ? this.config.cwd : profile.cwd ?? this.config.cwd) : undefined;
     let captured;
     const needs_capture = !this.snapshots.has(execution.id);
     const generation = (this.generations.get(execution.id) || 0) + 1;
@@ -2372,7 +2386,7 @@ export class FreeRoomRunner {
     const settle_unstarted = latest => this.finish_preparation(member.name, execution.id, attempt, { prepare_cancelled: true, latest });
     const isolated_report = Boolean(execution.restricted_group_report);
     const owner_group = Boolean(group && execution.group_owner_only);
-    const isolated_session = isolated_report || Boolean(group && !owner_group);
+    const isolated_session = service_room || isolated_report || Boolean(group && !owner_group);
     const group_binding_key = `group-owner-binding:${member.name}`;
     const owner_binding = owner_group && this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(group_binding_key)?.value;
     const binding = isolated_session || (owner_group && !owner_binding) ? { session_id: '' } : this.store.binding(member.name);
@@ -2386,7 +2400,7 @@ export class FreeRoomRunner {
     let worked = false;
     try {
       if (needs_capture) {
-        const extras = member_extra_directories(this.config, profile, protection)
+        const extras = (service_room ? [] : member_extra_directories(this.config, profile, protection))
           .filter(item => item.access === 'write').map(item => item.path);
         const checkpoint_read_only = profile.project_access === 'read' && read_only_enforced(profile);
         captured = attempt.capture = this.start_workspace(execution.id,
@@ -2400,7 +2414,7 @@ export class FreeRoomRunner {
         }
       }
       // A member whose session a rewind restarted is bound to '' and must not fall back to the session it was invited with.
-      if (!group && !isolated_report) await wait('bind_session', () => this.bind_invited(member.name, adapter, binding, still_delivering));
+      if (!group && !isolated_session) await wait('bind_session', () => this.bind_invited(member.name, adapter, binding, still_delivering));
       // A resumed execution's session was already cut at its first delivery.
       const warning = resume || isolated_session || (owner_group && !owner_binding) ? '' : await wait('rewind_session', () => this.cut_rewound(member.name, adapter, binding, execution, still_delivering));
       const session_request = execution.requests?.find(item => item.session_request_id && ['discuss', 'discuss_host'].includes(item.purpose));
@@ -2418,18 +2432,19 @@ export class FreeRoomRunner {
       // An unreadable workflow leaves members on their room settings; it is logged once per error, not every execution.
       if (workflow?.error && this.workflow_error !== workflow.error) this.log(`工作流 ${workflow.id} 不可用：${workflow.error}`);
       this.workflow_error = workflow?.error || '';
-      const { attachments, attachment_cache_lease } = await wait('attachments', () => this.delivery_attachments(member, execution, signal));
+      const { attachments, attachment_cache_lease } = service_room ? { attachments: [] }
+        : await wait('attachments', () => this.delivery_attachments(member, execution, signal));
       if (attachments.some(item => item.storage === 'object')) {
         const latest = await wait('status_after_attachments', () => this.workspace_delivery_status(execution.id, signal));
         if (!continue_preparing()) return drop_capture();
         if (!this.can_deliver(latest)) return settle_unstarted(latest);
       }
       const request_texts = member.role === 'host' ? await wait('request_texts', () => user_request_texts(this.config, execution)) : [];
-      if (member.role === 'host' && !group && !own_website(this.config.site)) await wait('host_experience', () => this.send_host_experience());
+      if (member.role === 'host' && !service_room && !group && !own_website(this.config.site)) await wait('host_experience', () => this.send_host_experience());
       const recent = group || resume || isolated_report ? '' : await wait('recent_excerpt', () => recent_excerpt(this.config, execution, { discussion: Boolean(session) }));
       const room_changes = member.role === 'host' && !group && !resume && !isolated_report && !this.config.steward && !this.config.steward_private
         ? await wait('room_changes', () => this.host_room_changes(member)) : '';
-      const linked_rooms = member.role === 'host' && !this.config.steward && !group && !isolated_report
+      const linked_rooms = member.role === 'host' && !service_room && !this.config.steward && !group && !isolated_report
         ? await wait('linked_rooms', () => linked_room_summaries(this.config)) : null;
       if ((this.config.steward || this.config.steward_private) && this.room)
         await wait('moss_routes', () => refresh_moss_private_routes(this.config.api_home, this.config, this.room, api)
@@ -2438,7 +2453,8 @@ export class FreeRoomRunner {
       if (!continue_preparing()) return drop_capture();
       if (!this.can_deliver(latest)) return settle_unstarted(latest);
       const model_change = this.model_change(member.name);
-      const delivery_config = group ? { ...this.config, participants: { [member.name]: adapter }, workflow: null, image_generation: false } : this.config;
+      const delivery_config = service_room ? { ...this.config, service_room: true }
+        : group ? { ...this.config, participants: { [member.name]: adapter }, workflow: null, image_generation: false } : this.config;
       const steward_continuation = !resume && !isolated_report && !group && Boolean(this.config.steward || this.config.steward_private) &&
         this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(STEWARD_CONTINUATION)?.value === member.name;
       const strategy_key = `host-strategy-execution:${member.name}`;
@@ -2455,7 +2471,7 @@ export class FreeRoomRunner {
         session, suggestions: scheduler_suggestions, reviews: review_handoffs, stopped, workflow, room_members: this.room?.members,
         goal: this.room?.goal_state?.goal || null, attachments, room: this.room, model_change, request_texts, linked_rooms,
         host_strategy, host_strategy_record: this.prompt_record(member.name, 'host-strategy'), roster_runtime,
-        prompt_record, prompt_layers: prompt_layers(this.config.api_home), protection, attachment_cache_lease, steward_continuation,
+        prompt_record, prompt_layers: service_room ? {} : prompt_layers(this.config.api_home), protection, attachment_cache_lease, steward_continuation,
         host_rule_text: prior_strategy ? prior_strategy.host_rule_text || '' : resume ? '' : undefined,
         editable_text: prior_strategy?.editable_text, retained_prompt_hash,
         model_observation: this.session_observations.get(member.name), recent, room_changes,
@@ -2502,7 +2518,7 @@ export class FreeRoomRunner {
           home: this.config.api_home, mode: 'free', role: this.config.steward || this.config.steward_private || group ? 'member' : member.role || 'member', execution_id: execution.id,
           ...(isolated_report ? { restricted_group_report: true } : {}), ...(no_web ? { no_web: true } : {}),
           ...(this.config.steward ? { moss_experience_access: task.access_path } : {}),
-          ...(member.role === 'host' && !group && !this.config.steward && !this.config.steward_private ? { experience_access: task.access_path } : {}),
+          ...(member.role === 'host' && !service_room && !group && !this.config.steward && !this.config.steward_private ? { experience_access: task.access_path } : {}),
           ...(!execution.restricted_group_report && (this.config.steward || this.config.steward_private || group) ? { channel_send_access: task.access_path } : {}),
           ...(this.config.steward_private && !execution.restricted_group_report ? { private_channel_supplements: true } : {}),
           ...((this.config.steward || this.config.steward_private) ? { moss_relay_access: task.access_path } : {}),

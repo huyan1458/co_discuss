@@ -236,7 +236,7 @@ export const ADAPTER_PROFILES = {
     windows_command: 'codiscuss',
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
-      limits_directories: true, confines_reads: true, system_prompt: 'session', local_skills: true,
+      limits_directories: true, confines_reads: true, system_prompt: 'session', local_skills: true, service_room: true,
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
       schedule_reports: 'window' },
     // The card shows only Claude's text between tool calls, not its thinking; without this rule it wrote one line per
@@ -480,7 +480,7 @@ export function lockdown_support(id, config = {}) {
 export function adapter_capabilities(id) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false };
-  const defaults = { ...group_defaults, local_skills: false };
+  const defaults = { ...group_defaults, local_skills: false, service_room: false };
   if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
   const capabilities = { ...defaults, ...profile.capabilities };
   return profile.sandbox_needs_desktop && no_desktop()

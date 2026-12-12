@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import ui from "@nuxt/ui/vue-plugin";
+import "./order/order-mode.js";
 import App from "./App.vue";
 import { i18n_plugin } from "./i18n.js";
 import { keep_reading } from "./scroll-anchor.js";

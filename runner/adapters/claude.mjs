@@ -237,6 +237,7 @@ function claude_skill_directories(user_home = homedir()) {
 
 /** Build headless permissions from the project tier; read/write admit only the room's codiscuss shell commands. */
 export function claude_permissions(config, task, user_home = homedir()) {
+  if (task.service_room) return claude_service_permissions(config, task);
   const extras = task.extra_directories || [];
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
   const { project_access } = config;
@@ -265,6 +266,32 @@ export function claude_permissions(config, task, user_home = homedir()) {
 /** Install the shell guard that also checks Claude?s built-in read-only commands. */
 const COMMAND_HOOK_SETTINGS = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command',
   command: `"${process.execPath.replaceAll('\\', '/')}" "${fileURLToPath(new URL('./claude_lockdown_hook.mjs', import.meta.url)).replaceAll('\\', '/')}"` }] }] } });
+
+const SERVICE_ROOM_SETTINGS = JSON.stringify({
+  ...JSON.parse(COMMAND_HOOK_SETTINGS),
+  disableClaudeAiConnectors: true,
+  permissions: { blockReadsOutsideWorkingDirectories: true },
+});
+
+/**
+ * A service turn admits the room and its explicitly granted read-only files, without discovering owner settings. The
+ * room's own folder is writable with Claude's edit tools; writes anywhere else stay refused (no allow rule, no prompt).
+ */
+function claude_service_permissions(config, task) {
+  const skills = task.skill_directories || [];
+  const granted = [...new Set([task.member_directory, task.draft_directory, ...skills].filter(Boolean))];
+  const scope = { ...task, extra_directories: [], knowledge_directory: '' };
+  const [, ...deny_edits] = edit_denial(scope, skills, '');
+  const room = claude_rule_path(project_directory(config));
+  const commands = TASK_SUBCOMMANDS.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
+    [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
+  // Safe mode also disables the explicit command hook. Restricted mode keeps it active.
+  return ['--restricted', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
+    '--settings', SERVICE_ROOM_SETTINGS, '--permission-mode', 'default', '--permission-prompts', 'none',
+    '--tools', 'Read,Glob,Grep,Write,Edit,Bash,PowerShell', '--add-dir', ...granted,
+    '--allowedTools', ...commands, `Edit(${claude_rule_path(task.draft_directory)}/**)`, `Edit(${room}/**)`, `Write(${room}/**)`,
+    '--disallowedTools', 'mcp__*', `Read(${claude_rule_path(task.access_path)})`, ...deny_edits];
+}
 
 /**
  * Skill folders (the shared skills and an enabled workflow) are read, never edited, and so are the room's project
@@ -1173,7 +1200,8 @@ function launch_model(config, resuming, env, home) {
 
 /** Use one official Claude process per turn and resume the persisted session, or post into the member's open window. */
 async function deliver(config, binding, task, spawn_process = spawn, user_home, options = {}) {
-  const window = held_window(config, binding);
+  if (task.service_room) binding = {};
+  const window = task.service_room ? null : held_window(config, binding);
   // Only a task written for the window names its credential file; a background process gets it through its environment.
   if (window?.inbox && task.inbox) return inbox_delivery(config, window, task, options);
   binding = adopted_fork(config, binding, Boolean(window));
@@ -1189,6 +1217,7 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
   const system = task.system_text ? ['--append-system-prompt', task.system_text] : [];
   const persisted = await persisted_claude_env();
   const launch_env = standalone_claude_env(process.env, () => persisted);
+  if (task.service_room) launch_env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   const model = launch_model(config, Boolean(binding.session_id || binding.fork), launch_env, user_home);
   // Keep read/write lockdown and the existing full bypass unchanged. The runner must explicitly offer an owner channel.
   const approval_enabled = task.chat && config.project_access === 'auto' && typeof task.on_approval === 'function';

@@ -677,17 +677,12 @@ function job_action(op, job) {
 }
 watch(shares_open, open => { if (open) act("share_job_refresh"); });
 watch(() => shared_rooms.value.length + jobs.value.length, count => { if (!count) shares_open.value = false; });
-// "已上架" (B2 §0 "统一管理", "命名"): always under "已发布", with the number of orders waiting for the owner, as the owner's
-// room listing reports it (B2 §10.5a).
+// "已上架" (B2 §0.2): always under "已发布", with the number of service rooms active now (working or queued), as the
+// owner's room listing reports it; nothing waits for the owner any more.
 const orders_open = ref(false);
-const order_waiting = computed(() => Number(view.value.order_waiting) || 0);
+const order_active = computed(() => Number(view.value.order_waiting) || 0);
 const order_links_ready = computed(() => !view.value.room_source?.computer || Boolean(view.value.room_source?.remote));
 watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here yet. */ }); }, { immediate: true });
-// A newly waiting order is announced once in the corner; the red dot stays until it is decided.
-watch(order_waiting, (now, before) => {
-  // Only a rise after the first read: opening the page announces nothing.
-  if (before !== undefined && now > before) bridge.notify("info", t("{count} 张订单待你处理", { count: now }));
-});
 /** "去设置" from a failed check when listing a service: the new-room panel, the workflow page or Settings (ChannelWorkspace). */
 function order_settings({ room, target }) {
   emit("manage", { room: room ? current_room(room) : null, action: "order_settings", target });
@@ -925,8 +920,8 @@ function unread_descendants(room) {
     <UButton v-show="rooms_open" icon="i-lucide-archive" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="emit('archives')"><span class="channel-archive-label">{{ t("已存档") }}</span><small v-if="archived_count" class="channel-archive-count">{{ archived_count }}</small></UButton>
     <UButton v-show="rooms_open && (shared_rooms.length || jobs.length)" :icon="active_job ? 'i-lucide-loader-circle' : 'i-lucide-share-2'" :ui="{ leadingIcon: active_job ? 'animate-spin' : '' }" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="shares_open = true"><span class="channel-archive-label">{{ t("已分享") }}</span><small class="channel-archive-count">{{ share_badge }}</small></UButton>
     <SitesPanel :visible="rooms_open" />
-    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count" :title="t('{count} 张订单待你处理', { count: order_waiting })">{{ order_waiting }}</small><small v-if="order_waiting" class="channel-room-attention" data-attention="order"><span class="channel-room-dot" aria-hidden="true" /></small></UButton>
-    <OrderLinkDialog v-model:open="orders_open" :waiting="order_waiting" @settings="order_settings" />
+    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count" :title="t('{count} 间服务房间正在活动', { count: order_active })">{{ order_active }}</small></UButton>
+    <OrderLinkDialog v-model:open="orders_open" @settings="order_settings" />
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"
       :description="t('将移除任务和 MOSS 图标，解除任务绑定。若房间来自群委托，进行中的委托会取消，群窗口不再续传或接收自动回报。消息和历史关联保留，此操作不可撤销。')"
       :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal' }">

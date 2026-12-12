@@ -104,6 +104,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'
   + t('  orders link list  /  orders link revoke LINK_ID  列出所有已上架的服务；下架（上架在左栏“已上架”里做，或用 codiscuss order-link）') + '\n'
+  + t('  orders rooms  查看服务房间及共用额度') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
@@ -598,8 +599,8 @@ async function admin_media(call, data, [action], file) {
 const ORDER_POLL_MS = 3000;
 // The service ends an order after 30 minutes and then archives its room; the command waits a little longer.
 const ORDER_WAIT_MS = 40 * 60_000;
-const ORDER_USAGE = 'codiscuss admin orders run --definition-file FILE --input-file FILE --request-id ID --out FILE [--requester NAME] | orders decide ORDER_ID accept|decline'
-  + ' | orders link list | orders link revoke LINK_ID';
+const ORDER_USAGE = 'codiscuss admin orders rooms | orders link list | orders link revoke LINK_ID'
+  + ' | orders decide ORDER_ID accept|decline | orders run --definition-file FILE --input-file FILE --request-id ID --out FILE';
 // Where an order rests: done, refused, or waiting for the owner's `orders decide` (same list as runner/orders.mjs).
 const ORDER_RESTING = ['succeeded', 'failed', 'declined', 'review', 'held'];
 
@@ -630,6 +631,7 @@ async function order_link_command(call, [step, ...more]) {
  */
 async function orders_command(call, [action, ...extra], values) {
   if (action === 'link') return { ok: true, data: await order_link_command(call, extra) };
+  if (action === 'rooms' && !extra.length) return { ok: true, data: await call('orders/room-list', {}) };
   if (action === 'decide' && extra.length === 2 && ['accept', 'decline', 'release', 'return'].includes(extra[1])) {
     const { order } = await call('orders/decide', { order_id: extra[0], decision: extra[1] });
     const { result: _result, ...data } = order;

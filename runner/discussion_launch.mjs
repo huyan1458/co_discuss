@@ -2715,7 +2715,7 @@ function woken_member(member) { return typeof member === 'string' || !member.acc
 function free_launch_config(home, input, room, directory, options) {
   const group = room.system_kind === 'steward_group';
   const private_window = room.system_kind === 'steward_private';
-  const defaults = room.system_kind === 'steward' || room.system_kind === 'steward_bot' || private_window || group || input.steward_task
+  const defaults = options.service_room || room.system_kind === 'steward' || room.system_kind === 'steward_bot' || private_window || group || input.steward_task
     ? {} : options.defaults || launch_settings(home).participants;
   const names = room.members.filter(woken_member).map(member => typeof member === 'string' ? member : member.name);
   const participants = Object.fromEntries(names.map(name => [name, participant_profile(name, defaults, input, false)]));
@@ -2723,9 +2723,11 @@ function free_launch_config(home, input, room, directory, options) {
   const members = launch_members(input, names, options);
   // A workflow chosen at creation is written with the members, so the first wake already carries it.
   const workflow = input.workflow ? bind_room_workflow({}, { ...input.workflow, enabled: true }).workflow : undefined;
-  if (workflow) check_launch_workflow(home, input, workflow, names);
+  const service = options.service_room ? { service_room: true, service_workflow_project: options.service_workflow_project } : {};
+  if (workflow) check_launch_workflow(home, { ...input, ...service }, workflow, names);
   return validate_config({ site: input.site, room: room.id || 'preview', token: options.token, mode: 'free', participants, members, api_home: home,
     scheduler: input.scheduler || undefined, cwd: input.cwd, extra_directories: input.extra_directories, project_access: input.project_access || undefined, workflow,
+    ...service,
     ...(room.system_kind === 'steward' ? { steward: true, steward_skills: input.steward_skills || [] } : {}),
     ...(private_window ? { steward_private: true, steward_skills: input.steward_skills || [] } : {}),
     ...(group ? { moss_window: { ...room.window, title: room.title, channel_label: options.group_channel_label,
@@ -4609,7 +4611,8 @@ async function room_cards(home, raw) {
 async function order_owner(home, input, { access_file, terminal }) {
   if (access_file) {
     const { config, room, guest } = await host_room(home, access_file, false, 'order-link');
-    if (guest?.restricted) throw Object.assign(new Error(t('订单房间不能上架服务')), { code: 'order_room', http_status: 403, details: {} });
+    if (guest?.restricted || config.service_room === true)
+      throw Object.assign(new Error(t('服务房间不能上架服务或发使用码')), { code: 'order_room', http_status: 403, details: {} });
     return { config, view: room, room_id: config.room, site: config.site, token: config.token, by_host: true };
   }
   // The owner's management page lists services without a room; order rooms then go to the site it speaks for.
@@ -4621,7 +4624,7 @@ async function order_owner(home, input, { access_file, terminal }) {
   }
   const { config, input: checked } = await member_room_context(home, input);
   const view = await site_request(checked.site, `/api/rooms/${checked.room_id}`, checked.token);
-  if ((await guest_state(config))?.restricted) throw Object.assign(new Error(t('订单房间不能上架服务')), { code: 'order_room', http_status: 403, details: {} });
+  if ((await guest_state(config))?.restricted) throw Object.assign(new Error(t('服务房间不能上架服务或发使用码')), { code: 'order_room', http_status: 403, details: {} });
   return { config, view, room_id: checked.room_id, site: checked.site, token: config.token };
 }
 
@@ -6535,6 +6538,8 @@ const HOST_CONTROLS = {
 export async function host_control(home, action, options, launch_options = {}) {
   if (!Object.hasOwn(HOST_CONTROLS, action || '')) throw new Error(`操作须为 ${Object.keys(HOST_CONTROLS).join('、')} 之一`);
   const context = await host_room(home, options.access_file, true, action);
+  // A service room's host takes a guest's words: no room control at all, not even reading the owner's other rooms (B2 §0.5).
+  if (context.config.service_room === true) throw new Error(t('服务房间的主持人不能使用房间控制命令'));
   const steward = context.config.steward || context.config.steward_private;
   if (steward ? !STEWARD_HOST_CONTROLS.has(action) || context.config.steward_private && action === 'duty'
     : ['archive-room', 'duty', 'folders'].includes(action) || action === 'windows' && !context.config.moss_window) {

@@ -44,7 +44,8 @@ test('the host’s withheld controls are refused, reads and the kept controls ar
 });
 
 test('managed read eligibility includes Codex CLI but not apps, adopted projects or incompatible DPAPI setups', () => {
-  const eligible = adapter_capabilities('codex_cli').no_sandbox ? ['antigravity_cli', 'api', 'claude'] : ['antigravity_cli', 'api', 'claude', 'codex_cli'];
+  // CodeBuddy's read tier confines shell reads with its lockdown hook (2026-12-03), so it reads as managed as Claude does.
+  const eligible = adapter_capabilities('codex_cli').no_sandbox ? ['antigravity_cli', 'api', 'claude', 'codebuddy'] : ['antigravity_cli', 'api', 'claude', 'codebuddy', 'codex_cli'];
   for (const id of [...ADAPTER_IDS, 'unknown']) {
     const support = lockdown_support(id);
     assert.equal(support.supported, eligible.includes(id), id);
