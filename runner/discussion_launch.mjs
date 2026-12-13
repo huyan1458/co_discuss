@@ -253,6 +253,7 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch experience-moss --file JSON
         ${t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。')}
         ${t('房主在主理人主窗口要求增改经验时，用 owner-change 带本次房主消息编号 message_id 和 operation（add|edit|enable|disable|remove|expiry）、id、text、expires_at 直接修改。')}
+        ${t('房主在主理人主窗口明确要求采纳待确认的经验候选时，用 accept 带 ids、本次房主消息编号 message_id 和其中采纳的逐字原话 acceptance，等同房主在经验页勾选“采纳”后点“提交”；返回 check 时在本轮接着用其 id、attempt 做 admission-read 与 admission-result 完成合并检查。')}
       codiscuss launch prompts [list [--builtin] | get program|host|平台 | set program|host|平台 --file FILE]
       codiscuss launch prompts preview [host --model MODEL [--platform PLATFORM] | member --platform PLATFORM]
       codiscuss launch machine-link --file FILE
@@ -1875,6 +1876,8 @@ const internal_admission = Symbol();
 const review_policy = Symbol();
 const reviewed_pins = Symbol();
 const refinement_binding = Symbol();
+// The MOSS execution that accepted a batch checks it in the same turn, so no second request is queued for it.
+const accepting_turn = Symbol();
 
 /** Read schedule state from the same duty list MOSS manages. */
 function experience_duty(settings) {
@@ -2017,6 +2020,7 @@ export async function moss_experience(home, access_file, input) {
   if (['admission-read', 'admission-result'].includes(input.action)) return moss_admission(home, current, access, input);
   if (['conflict-read', 'conflict-retry'].includes(input.action)) return moss_conflict(home, current, access, input);
   if (input.action === 'owner-change') return moss_owner_change(home, current, access, input);
+  if (input.action === 'accept') return moss_accept(home, current, access, input);
   const settings = launch_settings(home);
   const report_id = input.action === 'record' && input.room_id === current.config.room ? input.message_id : input.review_id;
   const review = await current_review(current.config, access, report_id == null ? null : Number(report_id));
@@ -2084,6 +2088,33 @@ export async function moss_experience(home, access_file, input) {
   const project = path ? configuration_snapshot(path).config.cwd : '';
   return save_experience_review(home, { room: room_id, cwd: project, site: current.config.site }, message, number, input, 'moss',
     { extra, review_id: review?.id ?? null, snapshot });
+}
+
+/**
+ * Accept pending candidates for the owner, the same as ticking 采纳 and pressing 提交 on the Experience page.
+ *
+ * Args:
+ *   input: `{ids, message_id, acceptance}`; `message_id` is the owner's message MOSS is answering now in its own window,
+ *     and `acceptance` the owner's exact words in it asking to accept.
+ *
+ * Returns:
+ *   The experience state; while the batch is checking, `check: {id, attempt}` lets this same turn run admission-read
+ *   and admission-result instead of waiting for another request.
+ */
+async function moss_accept(home, current, access, input) {
+  const number = Number(input.message_id);
+  const message = await is_live_owner_request(current, access, live_moss_requests(current, access), number)
+    ? await api(current.config, '/messages/' + number, undefined, access.token) : null;
+  const words = message ? read_experience_reference(message.text)?.text ?? message.text : '';
+  if (!message || typeof input.acceptance !== 'string' || !input.acceptance.trim() || !words.includes(input.acceptance))
+    throw Object.assign(new Error(t('采纳须引用你正在回复的房主消息及其中明确采纳的原话。')), { http_status: 403, code: 'owner_acceptance_required' });
+  const requested = input.ids ?? (input.id ? [input.id] : []);
+  const ids = Array.isArray(requested) && requested.length ? await exclude_withdrawn(home, requested) : requested;
+  if (Array.isArray(ids) && !ids.length) return account_experiences(home, { action: 'list' });
+  const revision = account_experiences(home, { action: 'list' }).entries_revision;
+  const state = save_launch_settings(home, { experience: { action: 'merge', ids, entries_revision: revision }, [accepting_turn]: access.execution_id }).host_experience;
+  const job = admission_view(state).admissions.at(-1);
+  return { ...experience_view(home, state), ...(job?.status === 'checking' ? { check: { id: job.id, attempt: job.attempt } } : {}) };
 }
 
 function write_admission(home, input) {
@@ -2178,8 +2209,9 @@ async function moss_admission(home, current, access, input) {
     throw new Error(t('这次经验检查已失效，请重新读取。'));
   const requests = live_moss_requests(current, access);
   if (!requests.length) throw new Error(t('只能由主理人主窗口的本次检查回交。'));
-  const messages = await Promise.all(requests.map(row => api(current.config, '/messages/' + row.message_id)));
-  if (!messages.some(row => row.submission_id === 'experience-admission-' + job.attempt))
+  const own_turn = experiences(launch_settings(home)).admissions?.find(row => row.id === job.id)?.in_turn === access.execution_id;
+  const messages = own_turn ? [] : await Promise.all(requests.map(row => api(current.config, '/messages/' + row.message_id)));
+  if (!own_turn && !messages.some(row => row.submission_id === 'experience-admission-' + job.attempt))
     throw new Error(t('只能由主理人主窗口的本次检查回交。'));
   if (input.action === 'admission-read') {
     const state = experiences(launch_settings(home));
@@ -2407,6 +2439,11 @@ export function save_launch_settings(home, input, steward_patch = null, update_s
       if (input.experience) with_channel_locale(home, () => change_managed_experience(settings.host_experience, input.experience, input[verified_source],
         input[internal_admission] === true, Boolean(settings.steward?.adapter)));
       if (binding) merge_refined_candidates(settings, binding);
+      if (input[accepting_turn]) {
+        const job = settings.host_experience.admissions?.at(-1);
+        if (job?.operation === 'merge' && job.status === 'checking' && !job.submitted_at)
+          Object.assign(job, { submitted_at: new Date().toISOString(), in_turn: input[accepting_turn] });
+      }
       if (input[reviewed_pins]) clear_reviewed_pins(settings, input[reviewed_pins]);
       if (expired || input.experience?.action !== 'list') settings.host_experience.revision = (settings.host_experience.revision || 0) + 1;
     }

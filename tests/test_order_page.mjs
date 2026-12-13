@@ -96,3 +96,65 @@ test('visitor page keeps the code and room list under the token hash when asked,
   first.forget();
   assert.deepEqual(Object.keys(only_entry(store)), ['job']);
 });
+
+test('visitor attachments go in 64 KiB parts, three at a time, resend what the computer lacks, and ride on the message', async t => {
+  const saved_fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = saved_fetch; });
+  const size = 64 * 1024 * 4 + 100, total = 5;
+  const parts = new Map(), sent = [];
+  let in_flight = 0, most = 0, dropped = false, posted = null;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.action === 'info') return Response.json({ title: '产品周报', intro: '', delivery: { mode: 'count' }, paused: false, online: true });
+    if (body.action === 'redeem') return Response.json({ rooms: [room('r1', '房间')], quota, paused: false });
+    if (body.action === 'message') { posted = body; return Response.json({ message: { id: 9 }, room: room('r1', '房间'), quota, paused: false }); }
+    assert.equal(body.action, 'upload');
+    in_flight += 1; most = Math.max(most, in_flight);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    in_flight -= 1;
+    const bytes = Buffer.from(body.data, 'base64');
+    assert(bytes.length <= 64 * 1024);
+    assert.equal(body.total, total); assert.equal(body.size, size);
+    sent.push(body.index);
+    // The first arrival of part 1 is lost on the way: the computer answers that it still lacks it.
+    if (body.index === 1 && !dropped) dropped = true; else parts.set(body.index, bytes);
+    const missing = [...Array(total).keys()].filter(index => !parts.has(index));
+    return Response.json(missing.length ? { received: total - missing.length, missing } : { attachment: { id: 'att_1', file_name: body.file_name, size } });
+  };
+  const session = create_order_session(address);
+  await session.start();
+  await session.redeem(CODE);
+  assert.equal(session.add_files('r1', [new File([new Uint8Array(size)], '资料.pdf')]), '');
+  assert.match(session.add_files('r1', [new File([new Uint8Array(21 * 1024 * 1024)], '大.zip')]), /20 MiB/);
+  while (session.uploads.r1[0].state === 'uploading') await new Promise(resolve => setTimeout(resolve, 5));
+  const [file] = session.uploads.r1;
+  assert.equal(file.state, 'done'); assert.equal(file.id, 'att_1');
+  assert(most <= 3, `at most three parts at once, saw ${most}`);
+  assert.equal(sent.filter(index => index === 1).length, 2);
+  assert.equal(await session.post('r1', ''), true);
+  assert.deepEqual(posted.attachment_ids, ['att_1']);
+  assert.equal(posted.text, '');
+  assert.equal(session.uploads.r1, undefined);
+  session.forget();
+});
+
+test('choosing the language already shown carries no code over a reload, and another code drops a carried one', async t => {
+  browser(t);
+  const tab = new Map();
+  const saved_session = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => tab.has(key) ? tab.get(key) : null, setItem: (key, value) => tab.set(key, String(value)), removeItem: key => tab.delete(key) } });
+  t.after(() => { if (saved_session) Object.defineProperty(globalThis, 'sessionStorage', saved_session); else delete globalThis.sessionStorage; });
+  const session = create_order_session(address);
+  await session.start();
+  assert(await session.redeem(CODE));
+  const carried = `${token_key}:reload`;
+  // The page shows Chinese here (no language runtime under Node): choosing it again reloads nothing and keeps nothing.
+  session.switch_locale('zh-CN');
+  assert(!tab.has(carried));
+  // Choosing English carries the code over the reload; "换一个码" before the reload takes it out again.
+  session.switch_locale('en');
+  assert(tab.get(carried)?.includes(CODE));
+  session.forget();
+  assert(!tab.has(carried));
+});

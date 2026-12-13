@@ -19,7 +19,10 @@ const DICTIONARIES = { en: Object.assign({}, ...Object.values(english_files)) };
 /** The saved choice, else Chinese for Chinese browsers and English for everyone else. */
 function detect_locale() {
   let saved = "";
-  try { saved = localStorage.getItem(STORAGE_KEY) || ""; } catch { /* storage blocked: fall back to the browser */ }
+  // On a visitor page (`/o/…`) its choice for this tab only (set_page_locale) comes before one kept in the browser; the
+  // owner's own pages on the same site never read it.
+  const visitor_page = typeof location !== "undefined" && /^\/o\//.test(location.pathname);
+  try { saved = (visitor_page && sessionStorage.getItem(STORAGE_KEY)) || localStorage.getItem(STORAGE_KEY) || ""; } catch { /* storage blocked: fall back to the browser */ }
   if (SUPPORTED_LOCALES.some((item) => item.code === saved)) return saved;
   const preferred = (navigator.languages && navigator.languages[0]) || navigator.language || "";
   return /^zh\b/i.test(preferred) ? SOURCE_LOCALE : "en";
@@ -46,6 +49,26 @@ export function set_locale(code) {
   if (!SUPPORTED_LOCALES.some((item) => item.code === code) || code === locale) return;
   try { localStorage.setItem(STORAGE_KEY, code); localStorage.setItem(STORAGE_KEY + ".pending", code); } catch { /* storage blocked: the choice lasts this page only */ }
   location.reload();
+}
+
+/**
+ * A visitor page's language switch (B2 §0.6a item 4): kept in the browser only when the visitor keeps the code, else for
+ * this tab alone, then the page reloads in the new language.
+ */
+export function set_page_locale(code, keep) {
+  if (!SUPPORTED_LOCALES.some((item) => item.code === code) || code === locale) return;
+  try {
+    if (keep) { localStorage.setItem(STORAGE_KEY, code); sessionStorage.removeItem(STORAGE_KEY); } else sessionStorage.setItem(STORAGE_KEY, code);
+  } catch { /* storage blocked: the page stays in its language */ }
+  location.reload();
+}
+
+/** Keep a visitor's tab-only language choice in the browser once the visitor keeps the code. */
+export function keep_page_locale() {
+  try {
+    const chosen = sessionStorage.getItem(STORAGE_KEY);
+    if (chosen) { localStorage.setItem(STORAGE_KEY, chosen); sessionStorage.removeItem(STORAGE_KEY); }
+  } catch { /* storage blocked */ }
 }
 
 /** Seed a paired computer once, then update it only after an explicit language switch. */

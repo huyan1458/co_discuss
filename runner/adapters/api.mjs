@@ -133,6 +133,7 @@ function role_tools(context) {
   if (context.moss_experience_access) tools.push(tool('moss_experience', t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
     t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。') + ' ' +
     t('房主在主理人主窗口要求增改经验时，用 owner-change 带本次房主消息编号 message_id 和 operation（add|edit|enable|disable|remove|expiry）、id、text、expires_at 直接修改。'),
+    t('房主在主理人主窗口明确要求采纳待确认的经验候选时，用 accept 带 ids、本次房主消息编号 message_id 和其中采纳的逐字原话 acceptance，等同房主在经验页勾选“采纳”后点“提交”；返回 check 时在本轮接着用其 id、attempt 做 admission-read 与 admission-result 完成合并检查。'),
     { action: TEXT, operation: TEXT, expires_at: { type: ['string', 'null'] }, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
       attempt: TEXT, entries_revision: TEXT, outcome: TEXT, merge_into: TEXT, reason: TEXT,
       choices: { type: 'array', items: { type: 'object', properties: { left_id: TEXT, right_id: TEXT, keep_id: TEXT } } },

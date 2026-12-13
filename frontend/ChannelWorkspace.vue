@@ -45,26 +45,25 @@ import RoomWelcome from "./RoomWelcome.vue";
 import { busy } from "./member-actions.js";
 import { t } from "./i18n.js";
 import { order_mode } from "./order/order-mode.js";
-import OrderGate from "./order/OrderGate.vue";
-import { quota_line } from "./order/order-session.js";
+import { quota_line, quota_low } from "./order/order-session.js";
+import OrderRail from "./order/OrderRail.vue";
 import { format_duration } from "./LimitPicker.vue";
 
 const { view, bridge, field, act, is_running } = inject("discussion");
 const room = computed(() => view.value.room);
 // A share page: one room, read only, with its messages and executions and nothing that would change it.
 const share = computed(() => view.value.share);
-// A visitor page (order/order-mode.js, B2 §0.6): the room interface with the code's rooms as the room list; no tabs, side
-// panel or other entries of the site, and the code is asked for in the middle column first.
-const order_started = ref(!order_mode);
-const order_gate = computed(() => Boolean(order_mode && (order_mode.session.link.invalid || !order_started.value || !order_mode.session.code.value)));
+// A visitor page (order/order-mode.js, B2 §0.6): the room interface with the code's rooms as the room list; no tabs or
+// other entries of the site. Before a code App.vue shows the entry page alone and keeps this shell hidden.
+const order_gate = computed(() => Boolean(order_mode?.gated.value));
 // The balance line counts down on the computer's clock; a minute is fine enough for it.
 const order_tick = ref(0);
+const order_low = computed(() => { order_tick.value; return Boolean(order_mode) && !order_gate.value && quota_low(order_mode.session); });
 const order_balance = computed(() => {
   order_tick.value;
   return order_mode ? quota_line(order_mode.session, order_mode.session.rooms.value.find((item) => item.id === view.value.room?.id), (minutes) => format_duration(minutes, { days: true })) : "";
 });
 if (order_mode) {
-  order_mode.ready.finally(() => { order_started.value = true; });
   const tick = setInterval(() => { order_tick.value += 1; }, 30_000);
   onBeforeUnmount(() => clearInterval(tick));
   // Past the code (the gate closes as it is accepted), the latest room opens; the room shown is the one kept read.
@@ -217,10 +216,10 @@ const nav_docked = computed(() => rail_inline.value && !nav_collapsed.value);
 // The rail and channel tools stay in place without a room so the layout never jumps; room-only controls are disabled.
 // A file preview docked beside the messages takes the rail's place until it closes; the rail's own setting is kept.
 // A split view takes the rail's width too: the rail folds while it lasts (its own setting is kept) and opens as a drawer.
-const show_rail = computed(() => !order_mode && (invited_page.value || !workflow_page.value && !analytics_page.value && !experience_page.value && !steward_setup.value && view.value.tab === "discussion") && !rail_collapsed.value && !file_preview.dock_width && !split_tab.value);
+const show_rail = computed(() => (order_mode ? Boolean(room.value) : (invited_page.value || !workflow_page.value && !analytics_page.value && !experience_page.value && !steward_setup.value && view.value.tab === "discussion")) && !rail_collapsed.value && !file_preview.dock_width && !split_tab.value);
 const message_tools = computed(() => Boolean(room.value) && messages_on_screen.value);
 const rail_toggles = computed(() => rail_inline.value && !file_preview.dock_width && !split_tab.value);
-const info_label = computed(() => rail_toggles.value && (invited_page.value || view.value.tab === "discussion") ? (rail_collapsed.value ? t("展开房间概览") : t("收起房间概览")) : steward_room.value ? t("派出的工作") : t("讨论进度"));
+const info_label = computed(() => rail_toggles.value && (order_mode || invited_page.value || view.value.tab === "discussion") ? (rail_collapsed.value ? t("展开房间概览") : t("收起房间概览")) : steward_room.value ? t("派出的工作") : t("讨论进度"));
 const LIVE_EXECUTION = ["dispatched", "started"];
 const STATUS_AVATARS = 4;
 /** Who is working right now, or why the idle room wants the user; lamp colour always matches the label. */
@@ -918,7 +917,7 @@ function save_layout() {
 
 /** Toggle the inline overview rail on wide discussion views; otherwise open channel details. */
 function toggle_info() {
-  if (rail_toggles.value && (invited_page.value || view.value.tab === "discussion")) rail_collapsed.value = !rail_collapsed.value;
+  if (rail_toggles.value && (order_mode || invited_page.value || view.value.tab === "discussion")) rail_collapsed.value = !rail_collapsed.value;
   else info_open.value = true;
 }
 
@@ -1053,7 +1052,7 @@ function resize_nav_by_key(event) {
           <template v-else>
             <div class="channel-title"><div class="channel-title-copy"><h1 :title="room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title">{{ room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title || t('共议') }}</h1></div><UBadge v-if="room?.archived" color="neutral" variant="subtle" size="sm">{{ t("已存档") }}</UBadge></div>
           </template>
-          <span v-if="order_mode" class="channel-header-context">{{ order_gate ? t("凭使用码进入") : order_balance }}</span>
+          <span v-if="order_mode" class="channel-header-context order-header-balance" :class="{ 'is-low': order_low }">{{ order_balance }}</span>
           <span v-else-if="room && !middle_page && !steward_room" class="channel-header-context">{{ tabs.find((item) => item.value === view.tab)?.label }}<span>·</span>{{ t("{count} 条记录", { count: room.message_count }) }}<template v-if="created_label"><span>·</span><time :datetime="room.created_at" :title="format_datetime(room.created_at, { hour12: false })">{{ created_label }}</time></template><template v-if="busy_label"><span>·</span><span :title="t('房间忙碌的累计时间：成员执行时段合并计算，不含空闲与等待')">{{ busy_label }}</span></template></span>
           <span v-else-if="group_header_context && !middle_page && !moss_tabs" class="channel-header-context"><template v-if="group_header_context.chat_id">{{ group_header_context.chat_id }}</template><template v-if="group_header_context.chat_id && group_header_context.count"><span>·</span></template><template v-if="group_header_context.count">{{ t("{count} 人", { count: group_header_context.count }) }}</template></span>
           <span v-else-if="creating_preview && !middle_page" class="channel-header-context">{{ t("消息") }}<span>·</span>{{ t("正在创建") }}</span>
@@ -1069,7 +1068,8 @@ function resize_nav_by_key(event) {
             <!-- 保存归属 and 保存 act on the whole workflow, so on a desktop they sit here, before the SKILL.md toggle (#16186). -->
             <WorkflowSaveControls v-if="workflow_page && !workflow_overview && !workflow_stacked && (workflow_draft || workflow_loading)" />
           </div>
-          <UTooltip v-if="!order_mode && !workflow_page && !analytics_page && !experience_page && !steward_setup" :text="info_label"><UButton icon="i-lucide-panel-right" color="neutral" variant="ghost" size="sm" class="channel-icon-button channel-panel-toggle channel-info-button" :aria-label="info_label" :disabled="!room && !invited_page && !(rail_inline && view.tab === 'discussion')" :aria-expanded="rail_toggles && (invited_page || view.tab === 'discussion') ? show_rail : info_open" @click="toggle_info" /></UTooltip>
+          <UTooltip v-if="order_mode" :text="info_label"><UButton icon="i-lucide-panel-right" color="neutral" variant="ghost" size="sm" class="channel-icon-button channel-panel-toggle channel-info-button" :aria-label="info_label" :disabled="!room" :aria-expanded="rail_toggles ? show_rail : info_open" @click="toggle_info" /></UTooltip>
+          <UTooltip v-else-if="!workflow_page && !analytics_page && !experience_page && !steward_setup" :text="info_label"><UButton icon="i-lucide-panel-right" color="neutral" variant="ghost" size="sm" class="channel-icon-button channel-panel-toggle channel-info-button" :aria-label="info_label" :disabled="!room && !invited_page && !(rail_inline && view.tab === 'discussion')" :aria-expanded="rail_toggles && (invited_page || view.tab === 'discussion') ? show_rail : info_open" @click="toggle_info" /></UTooltip>
         </header>
         <div v-if="split_tab" class="channel-tabbar channel-split-tabbar">
           <div class="channel-pane-tabs is-main" @pointerdown.capture="start_tab_drag" @mousedown.capture="hold_tab_press">
@@ -1128,7 +1128,6 @@ function resize_nav_by_key(event) {
         </template>
         <StewardSettings choosing :key="steward_setup_window" :window="steward_setup_window" />
       </div></div></div>
-      <div v-else-if="order_gate" class="channel-body"><OrderGate :session="order_mode.session" :started="order_started" /></div>
       <div v-else-if="room" v-show="!middle_page" ref="room_body" class="channel-body" :class="{ 'channel-body-discussion': view.tab === 'discussion' && !split_tab, 'is-moss': steward_room }">
         <div ref="split_content" class="channel-content" :class="{ 'channel-split': split_tab }">
           <template v-if="split_tab">
@@ -1223,8 +1222,8 @@ function resize_nav_by_key(event) {
       </template>
     </UModal>
     <div v-if="show_rail" class="channel-rail-resizer" role="separator" tabindex="0" :aria-label="t('调整右侧栏宽度')" aria-orientation="vertical" aria-controls="channel-member-rail" :aria-valuemin="RAIL_MIN" :aria-valuemax="RAIL_MAX" :aria-valuenow="rail_width" :aria-valuetext="t('{count} 像素', { count: rail_width })" :title="t('拖动调整右侧栏宽度，也可使用左右方向键')" @pointerdown="start_rail_resize" @pointermove="resize_rail" @pointerup="finish_rail_resize" @pointercancel="finish_rail_resize" @lostpointercapture="finish_rail_resize" @keydown="resize_rail_by_key"></div>
-    <aside v-if="show_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
-      <section class="channel-rail-board"><InvitedRoomRail v-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
+    <aside v-if="show_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share && !order_mode ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
+      <section class="channel-rail-board"><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><InvitedRoomRail v-else-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
         <div v-else-if="creating_preview" class="progress-board is-docked free-board"><header class="pb-header"><strong>{{ t("房间") }}</strong><span class="pb-mode">{{ creating_preview.host_name ? t('{value1} 主持', { value1: creating_preview.host_name }) : t('无主持人') }}</span></header>
           <section class="pb-status is-primary" :aria-label="t('房间状态')"><div class="pb-status-line"><span class="pb-dot"></span><button type="button" disabled class="pb-status-trigger" :title="creating_preview.detail"><strong role="status">{{ t("正在创建") }}</strong><UIcon name="i-lucide-chevron-down" /></button><UButton :label="t('全部停止')" size="xs" color="error" variant="soft" class="pb-primary-slot" disabled><template #leading><span class="pb-stop-glyph" aria-hidden="true"></span></template></UButton></div></section>
           <section class="pb-section" :aria-label="t('发言顺序')"><h4>{{ t('发言顺序') }}</h4><ul class="pb-members">
@@ -1241,8 +1240,8 @@ function resize_nav_by_key(event) {
     <USlideover v-model:open="nav_open" side="left" :title="t('房间导航')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-navigation-drawer' }">
       <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :experience-open="experience_page" @experience="open_experience" @analytics="open_analytics" @settings="open_settings" /></template>
     </USlideover>
-    <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', body: 'progress-drawer-body' }">
-      <template #body><InvitedRoomRail v-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
+    <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', body: 'progress-drawer-body' }">
+      <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
     </USlideover>
     <USlideover v-model:open="moss_windows_open" side="bottom" :title="t('MOSS 的窗口')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-moss-windows-drawer' }">
       <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings()" /></template>

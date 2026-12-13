@@ -26,7 +26,10 @@ function message(room_id, item, members) {
   const source = item.author_kind === "guest" ? "guest" : item.author_kind === "system" ? "system" : item.author_kind === "owner" ? "user" : "cli";
   return { id: item.id, room_id, author, text: item.text || "", created_at: iso(item.created_at), kind: "chat", source, submitted_by: author,
     author_label: item.author_label, summary: "", withdrawn: item.withdrawn ? "retracted" : "", reply_to: null, execution_id: null,
-    request_message_id: null, layout_after: null, layout_at: null };
+    request_message_id: null, layout_after: null, layout_at: null,
+    // Files the visitor sent, as names and sizes only: the page neither shows nor downloads them (B2 §0.6a item 2).
+    attachments: (item.attachments || []).map((file) => ({ id: file.id, room_id, message_id: item.id, file_name: file.file_name, size: file.size,
+      content_type: file.content_type || "application/octet-stream", cleared_at: null })) };
 }
 
 /** The members' live work as the site's working cards; a room waiting its turn says so on its state line. */

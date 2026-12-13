@@ -1597,6 +1597,16 @@ html[data-theme^="channel"] .advanced-fields { border-color: #414957; }
   .channel-member-rail, .channel-rail-resizer { display: none; }
   .channel-header-context { display: none; }
 }
+/* A visitor's balance stays in the header at every width (B2 §0.6a); the room's name truncates before it. */
+.channel-header .channel-header-context.order-header-balance { display: block; flex-shrink: 0; max-width: 60%; text-overflow: ellipsis; }
+.order-header-balance.is-low { color: var(--status-waiting, #e5a50a); }
+@media (max-width: 700px) {
+  /* Phone: the balance takes its own column in the title row, after the name; the name truncates first. */
+  .channel-header:has(.order-header-balance) { grid-template-columns: 36px minmax(0, 1fr) auto auto 36px; }
+  .channel-header .channel-header-context.order-header-balance { grid-column: 3; grid-row: 1; max-width: 46vw; padding-left: 8px; margin-left: 0; }
+  .channel-header:has(.order-header-balance) .channel-header-actions { grid-column: 4; }
+  .channel-header:has(.order-header-balance) .channel-info-button { grid-column: 5; }
+}
 @media (max-width: 980px) {
   .channel-workspace-heading { padding-inline: 14px; }
   .channel-header { padding-inline: 16px; gap: 8px; }

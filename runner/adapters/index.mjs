@@ -91,6 +91,7 @@ import { vision_profile } from './api_pi.mjs';
 export { close_log_worker } from './log_worker.mjs';
 export { execution_marker, project_skill_directories };
 export { adapter_capabilities as capabilities_of, lockdown_support };
+export { member_default_label, member_platform, PLATFORM_NICKNAMES, platform_label } from './profiles.mjs';
 
 /** Whether a member's delivery takes images, counting models this service directory found refusing them. */
 export function takes_images(profile, service_home = '') {

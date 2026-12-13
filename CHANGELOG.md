@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.62 (2026-12-13 01:28)
+
+- New: click an image thumbnail in the composer or on the welcome page to preview it larger.
+- Changed: when your message has already been steered into a member's running turn, the queue now says “Added to the current run” instead of “Waiting”.
+
 ## 0.6.58 (2026-12-12 09:26)
 
 - Changed: after you choose “Discuss this with MOSS”, the quoted experience shows above the composer and can be removed; once sent, it sits folded above the message, and clicking it opens the experience page.

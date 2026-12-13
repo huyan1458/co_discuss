@@ -7,7 +7,9 @@ const ROUND_COUNT = { label: t("轮次上限"), unit: t("轮"), noun: t("轮次"
 export function format_duration(minutes, { days = false } = {}) {
   const whole_days = days ? Math.floor(minutes / 1440) : 0, rest = minutes - whole_days * 1440;
   const hours = Math.floor(rest / 60), remainder = rest % 60;
-  return [whole_days && t('{count} 天', { count: whole_days }), hours && t('{count} 小时', { count: hours }), remainder && t('{count} 分钟', { count: remainder })]
+  // English has no plural rule in t(): a count of one takes its own entry ("1 day", not "1 days").
+  const unit = (count, one, many) => count && (count === 1 ? t(one) : t(many, { count }));
+  return [unit(whole_days, '1 天', '{count} 天'), unit(hours, '1 小时', '{count} 小时'), unit(remainder, '1 分钟', '{count} 分钟')]
     .filter(Boolean).join(" ") || t("0 分钟");
 }
 </script>

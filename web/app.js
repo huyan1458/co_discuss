@@ -589,7 +589,7 @@ if (SHARE && Number.isFinite(Date.parse(SHARE.exported_at))) {
   Date.now = () => exported_at + (performance.now() - opened_at) / 1000;
 }
 // index.html carries the Chinese tab title; it follows the page language here.
-document.title = SHARE ? t("{title} · CoDiscuss", { title: SHARE.title }) : t("共议 · CoDiscuss");
+document.title = SHARE && !SHARE.order ? t("{title} · CoDiscuss", { title: SHARE.title }) : t("共议 · CoDiscuss");
 
 const REFRESH_INTERVAL_MS = 60000;
 const FALLBACK_REFRESH_INTERVAL_MS = 12000;
@@ -6599,6 +6599,8 @@ function attachment_markup(files = []) {
   if (!files.length) return "";
   return `<div class="message-attachments">${files.map(file => {
     if (file.cleared_at) return cleared_attachment_markup(file);
+    // A visitor page names its files and nothing more: no preview, no download (B2 §0.6a item 2).
+    if (SHARE?.order) return `<div class="attachment-file"><span class="attachment-file-main">${attachment_file_icon(file.file_name)}<span class="attachment-name"><span title="${escape_html(file.file_name)}">${escape_html(file.file_name)}</span><small>${attachment_kind(file.file_name)[0]} · ${attachment_size(file.size)}</small></span></span></div>`;
     if (file.storage === "object") return object_attachment_markup(file);
     const url = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`;
     const name = escape_html(file.file_name);
@@ -11024,7 +11026,8 @@ function participant_speed_tier(name, room, saved) {
   if (!room || saved?.room_id !== room.id || room.members?.find(member => member.name === name)?.access !== "runner") return "";
   const profile = saved.participants?.[name];
   if (!window.discuss_backup?.adapter_profile(profile?.adapter)?.service_tiers?.length) return "";
-  const tier = profile.service_tier || profile.actual_service_tier || profile.default_service_tier;
+  // A change not yet run with shows what was chosen: "default" follows the software, not the tier the last run used.
+  const tier = profile.service_tier || (profile.model_pending ? "" : profile.actual_service_tier) || profile.default_service_tier;
   return tier === "priority" || tier === "ultrafast" ? tier : "";
 }
 
@@ -13649,8 +13652,11 @@ async function initialize_order() {
   set_connection(true);
   state.rooms_loading = false;
   publish_view();
+  // The tab carries the service's name; it is known once the service is read, before any change is announced.
+  const name_tab = () => { document.title = t("{title} · CoDiscuss", { title: order.title() || t("服务") }); };
+  name_tab();
   document.addEventListener("discuss:order-changed", () => {
-    document.title = t("{title} · CoDiscuss", { title: order.title() || t("服务") });
+    name_tab();
     refresh_room();
   });
 }

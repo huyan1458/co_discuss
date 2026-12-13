@@ -3,13 +3,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { attachment_limit } from './attachment_policy.mjs';
 import { launch_discussion } from './discussion_launch.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { t, with_channel_locale } from './i18n.mjs';
 import { link_store, local_site, sha256, with_ledger, write_transaction } from './orders.mjs';
+import { collect_upload_parts, sweep_uploads, UPLOAD_GRID_BYTES, upload_store } from './relay_channel.mjs';
 import { folder_revision, workflow_directory } from './workflows.mjs';
 
-export const SERVICE_ACTIONS = new Set(['redeem', 'rooms', 'room-create', 'room', 'message']);
+export const SERVICE_ACTIONS = new Set(['redeem', 'rooms', 'room-create', 'room', 'message', 'upload']);
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,40}$/;
 const FIRST_ROOM = '$first';
 const API_TIMEOUT_MS = 15_000;
@@ -18,6 +20,17 @@ export const REFUSED_DAILY_LIMIT = 10;
 // Rooms one code may keep unarchived at once (B2 §0.3, Fable #31126); more wait for an old one to archive.
 export const ROOMS_PER_CODE = 5;
 const gates = new Map();
+// A guest's file (B2 §0.6a step 2): sent in parts of at most 64 KiB raw (the page's 96 KiB request limit), each file at
+// most 20 MiB (and the owner's attachment limit), a few unfinished at once per room. A code's files uploaded today
+// (counted by the site) and those still arriving here (their full size) share one daily limit.
+export const SERVICE_FILE_BYTES = 20 * 1024 * 1024;
+const SERVICE_DAILY_BYTES = 100 * 1024 * 1024;
+const UPLOAD_ID = /^[A-Za-z0-9_-]{16,80}$/;
+const OPEN_UPLOADS_PER_ROOM = 5;
+const UPLOAD_TIMEOUT_MS = 60_000;
+const UPLOAD_ERRORS = new Set(['room_not_found', 'too_large', 'upload_limit', 'paused', 'unlisted', 'too_many_attempts',
+  'code_expired', 'code_exhausted', 'storage_full']);
+const guest_uploads = upload_store();
 
 export const reply = (status, body) => ({ status, body });
 
@@ -182,11 +195,69 @@ async function scoped_room(home, link, code, payload, options) {
     .get(code.code_id, payload.room_id));
   if (!row) return reply(404, { error: 'room_not_found' });
   if (payload.action === 'room') return read_room(row, payload, options);
+  if (payload.action === 'upload') return upload_part(home, row, link, payload, options);
   if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
   const { usage } = await site_call(row, 'state', { ...options, body: state_body(options) });
   const body = { text: payload.text, mentions: payload.mentions, submission_id: payload.request_id, paused: Boolean(link.paused_at),
-    limited: over_limit(options, usage), unlisted: Boolean(link.revoked_at) };
+    limited: over_limit(options, usage), unlisted: Boolean(link.revoked_at),
+    ...(payload.attachment_ids === undefined ? {} : { attachment_ids: payload.attachment_ids }) };
   return reply(200, await site_call(row, 'message', { ...options, body }));
+}
+
+/** The unfinished uploads here whose scope starts with `prefix` (a code's, or one of its rooms'). */
+const open_uploads = prefix => [...guest_uploads.open.values()].filter(item => item.scope.startsWith(prefix));
+
+/**
+ * Take one part of a guest's file for its room. Every part is refused as a message would be (unlisted, over the day's
+ * refusals, paused, the code read-only), and then all the code's unfinished files are dropped. A file not seen before
+ * must also fit the size, the room's unfinished count and the code's daily bytes; it expires ten minutes after its
+ * first part. Once whole it goes to the site as the guest's attachment, which checks again and counts the day's bytes.
+ */
+async function upload_part(home, row, link, payload, options) {
+  const { upload_id, file_name } = payload;
+  if (typeof upload_id !== 'string' || !UPLOAD_ID.test(upload_id) || typeof file_name !== 'string' || !file_name.trim()
+      || file_name.length > 255) return reply(400, { error: 'invalid_request' });
+  const max_size = Math.min(attachment_limit(home) * 1024 * 1024, SERVICE_FILE_BYTES);
+  const code_scope = `${row.code_id}/`, room_scope = `${code_scope}${row.room_id}/`;
+  const state = await site_call(row, 'state', { ...options, body: state_body(options) });
+  const refusal = !state.connected ? 'room_not_found' : link.revoked_at ? 'unlisted' : over_limit(options, state.usage)
+    ? 'too_many_attempts' : link.paused_at ? 'paused' : state.quota.state === 'read_only' ? state.quota.reason : '';
+  if (refusal) {
+    for (const [id, item] of guest_uploads.open) if (item.scope.startsWith(code_scope)) guest_uploads.open.delete(id);
+    if (refusal === 'room_not_found') return reply(404, { error: refusal });
+    return reply(refusal === 'too_many_attempts' ? 429 : 403, { error: refusal, quota: state.quota });
+  }
+  sweep_uploads(guest_uploads, options.now);
+  if (!guest_uploads.open.has(upload_id) && !guest_uploads.finished.has(upload_id)) {
+    if (!Number.isSafeInteger(payload.size) || payload.size < 0) return reply(400, { error: 'invalid_request' });
+    if (payload.size > max_size) return reply(413, { error: 'too_large' });
+    if (open_uploads(room_scope).length >= OPEN_UPLOADS_PER_ROOM) return reply(429, { error: 'too_many_uploads' });
+    const arriving = open_uploads(code_scope).reduce((sum, item) => sum + item.size, 0);
+    if ((state.usage?.uploaded_today || 0) + arriving + payload.size > SERVICE_DAILY_BYTES) return reply(403, { error: 'upload_limit' });
+  }
+  const part = { id: upload_id, index: payload.index, total: payload.total, size: payload.size, data: payload.data };
+  const result = await collect_upload_parts(guest_uploads, part, { scope: `${room_scope}${file_name}`, max_size,
+    part_max: UPLOAD_GRID_BYTES, fixed_expiry: true, now: options.now,
+    hand_over: bytes => hand_over_upload(row, link, upload_id, file_name, bytes, options) });
+  return !result || result.body?.incomplete ? reply(400, { error: 'invalid_request' }) : result;
+}
+
+/** Give a guest's whole file to the site as the guest's attachment of this room; only its public fields come back. */
+async function hand_over_upload(row, link, upload_id, file_name, bytes, options) {
+  const { fetch_site = site_fetch } = options;
+  const params = new URLSearchParams({ file_name, submission_id: `guest-upload-${upload_id}`, since: String(options.since ?? 0),
+    ...(link.paused_at ? { paused: '1' } : {}), ...(link.revoked_at ? { unlisted: '1' } : {}) });
+  const response = await fetch_site(`${row.site}/api/rooms/${encodeURIComponent(row.room_id)}/guest/service-upload?${params}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS), body: bytes,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Discussion-Token': row.owner_token },
+  });
+  const result = await response.json().catch(() => ({}));
+  if (response.ok && result.ok) return reply(200, { attachment: result.data.attachment });
+  const error = result.code === 'guest_forbidden' ? 'room_not_found' : result.code === 'invalid_input' ? 'invalid_request' : result.code;
+  if (error === 'invalid_request') return reply(400, { error });
+  if (!UPLOAD_ERRORS.has(error)) throw new Error('Service room upload failed');
+  const status = { room_not_found: 404, too_large: 413, too_many_attempts: 429, storage_full: 507 }[error] || 403;
+  return reply(status, { error, ...(result.quota ? { quota: result.quota } : {}) });
 }
 
 export async function service_room_call(home, link, code, payload, options) {
@@ -196,7 +267,7 @@ export async function service_room_call(home, link, code, payload, options) {
         if (typeof payload.request_id !== 'string' || !REQUEST_ID.test(payload.request_id)) return reply(400, { error: 'invalid_request' });
         return open_room(home, link, code, payload.request_id, options);
       }
-      if (payload.action === 'room' || payload.action === 'message') {
+      if (payload.action === 'room' || payload.action === 'message' || payload.action === 'upload') {
         const result = await scoped_room(home, link, code, payload, options);
         if (result.status === 200) result.body.paused = Boolean(link.paused_at);
         return result;

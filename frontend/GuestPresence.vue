@@ -15,13 +15,31 @@ import { t } from "./i18n.js";
 const props = defineProps({ variant: { type: String, default: "rail" } });
 const { view, bridge } = inject("discussion");
 const room_id = computed(() => view.value.room?.id);
-const { state, left_ms, operations } = use_guest_state(bridge, () => (view.value.access?.can_manage && !view.value.share ? room_id.value : ""));
+const { state, now, left_ms, operations } = use_guest_state(bridge, () => (view.value.access?.can_manage && !view.value.share ? room_id.value : ""));
 const phase = computed(() => state.value?.phase || "none");
 const guest = computed(() => state.value?.guest || null);
 const name = computed(() => guest.value?.label || t("外部用户"));
 // The last two minutes turn the countdown to a warning, as on the guest's own page.
 const ENDING_MS = 2 * 60_000;
-const ending = computed(() => phase.value === "active" && left_ms.value <= ENDING_MS);
+// A service room's visit lasts as long as its code's quota (B2 §0.5): time left from the first message (queueing not
+// counted) or messages left, with no protection to switch and nothing to extend; the visit's own deadline is not shown.
+const service = computed(() => state.value?.service_room === true);
+const quota = computed(() => state.value?.quota || null);
+const quota_left_ms = computed(() => {
+  const value = quota.value;
+  if (!value || value.mode !== "time") return null;
+  if (value.state !== "active") return 0;
+  return value.ends_at ? value.ends_at - now.value : value.remaining * 1000;
+});
+const left_text = computed(() => {
+  if (!service.value) return clock_label(left_ms.value);
+  if (quota.value?.mode === "count") {
+    const count = quota.value.state === "active" ? quota.value.remaining : 0;
+    return count === 1 ? t("1 条") : t("{count} 条", { count });
+  }
+  return quota_left_ms.value === null ? "—" : clock_label(quota_left_ms.value);
+});
+const ending = computed(() => phase.value === "active" && (service.value ? quota_left_ms.value !== null && quota_left_ms.value <= ENDING_MS : left_ms.value <= ENDING_MS));
 const shown = computed(() => ["invited", "waiting", "active"].includes(phase.value));
 const scope_text = computed(() => [SCOPES.find((item) => item.value === guest.value?.scope)?.label,
   guest.value?.private_chat ? t("私聊只读开放") : t("私聊未开放")].filter(Boolean).join(" · "));
@@ -65,9 +83,10 @@ async function regenerate() {
 }
 onUnmounted(() => clearTimeout(copy_timer));
 // The bar's wording per mode says plainly what holds: trust holds nothing back.
-const bar_text = computed(() => state.value?.mode === "trust"
-  ? t("{name} 在场 · 剩 {time} · 信任档：AI 权限未限制", { name: name.value, time: clock_label(left_ms.value) })
-  : t("{name} 在场 · 剩 {time} · 保守档：AI 临时只读", { name: name.value, time: clock_label(left_ms.value) }));
+const bar_text = computed(() => service.value ? t("{name} 在场 · 剩 {time}", { name: name.value, time: left_text.value })
+  : state.value?.mode === "trust"
+    ? t("{name} 在场 · 剩 {time} · 信任档：AI 权限未限制", { name: name.value, time: left_text.value })
+    : t("{name} 在场 · 剩 {time} · 保守档：AI 临时只读", { name: name.value, time: left_text.value }));
 </script>
 
 <template>
@@ -95,11 +114,11 @@ const bar_text = computed(() => state.value?.mode === "trust"
     </template>
     <template v-else>
       <header class="guest-presence-head">
-        <strong>{{ t("{name} 在场", { name }) }}<span class="guest-presence-clock" role="timer">{{ t("剩 {time}", { time: clock_label(left_ms) }) }}</span></strong>
+        <strong>{{ t("{name} 在场", { name }) }}<span class="guest-presence-clock" role="timer">{{ t("剩 {time}", { time: left_text }) }}</span></strong>
         <UButton icon="i-lucide-unplug" :label="t('立即断开')" size="xs" color="error" @click="disconnect" />
       </header>
-      <p class="guest-presence-hint">{{ scope_text }}</p>
-      <div class="guest-presence-field">
+      <p v-if="!service" class="guest-presence-hint">{{ scope_text }}</p>
+      <div v-if="!service" class="guest-presence-field">
         <span class="guest-presence-label">{{ t("保护") }}</span>
         <div class="expert-card-modes" role="radiogroup" :aria-label="t('保护')">
           <button v-for="option in MODES" :key="option.value" type="button" role="radio" :aria-checked="state.mode === option.value" @click="switch_mode(option.value)">{{ option.label }}</button>
@@ -107,7 +126,7 @@ const bar_text = computed(() => state.value?.mode === "trust"
         <p class="guest-presence-hint" :class="{ 'is-warning': state.mode === 'trust' }">{{ MODES.find((option) => option.value === state.mode)?.description }}</p>
         <p class="guest-presence-hint">{{ t("切换在下一次投递时生效，运行中的任务按启动时的档位跑完。") }}</p>
       </div>
-      <div v-if="extensions.length" class="guest-presence-extend">
+      <div v-if="!service && extensions.length" class="guest-presence-extend">
         <span class="guest-presence-label">{{ t("延长") }}</span>
         <UButton v-for="option in extensions" :key="option.value" :label="option.label" size="xs" color="neutral" variant="ghost" @click="extend(option.value)" />
       </div>
@@ -116,7 +135,7 @@ const bar_text = computed(() => state.value?.mode === "trust"
   <!-- The bar's 32px is kept only while an external guest is invited, waiting or present, so its phases swap in place;
        a room with no guest keeps no empty band above the text box (#15852). -->
   <div v-else-if="variant === 'bar' && shown" class="guest-bar-slot">
-  <div class="channel-reply-draft channel-queue-hint guest-bar" :class="{ 'is-ending': ending, 'is-trust': phase === 'active' && state.mode === 'trust' }" role="status">
+  <div class="channel-reply-draft channel-queue-hint guest-bar" :class="{ 'is-ending': ending, 'is-trust': phase === 'active' && !service && state.mode === 'trust' }" role="status">
     <UIcon name="i-lucide-user-round" />
     <span v-if="phase === 'invited'">{{ t("外部用户邀请待打开 · {time} 前有效", { time: invite_until }) }}</span>
     <span v-else-if="phase === 'waiting'">{{ t("{name} 等待入场：本房间有任务在运行", { name }) }}</span>

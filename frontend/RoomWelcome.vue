@@ -70,7 +70,7 @@ async function start() {
         <template #header>
           <div v-if="visible_attachments.length" class="attachment-drafts">
             <div v-for="file in visible_attachments" :key="file.id" :class="file.preview_url ? 'attachment-draft-image' : 'attachment-draft-file'">
-              <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name">
+              <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name" @click="bridge.preview_media_reference({ id: file.id, name: file.file_name, type: file.content_type, src: file.preview_url })">
               <template v-else>
                 <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
                 <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}</small></span>

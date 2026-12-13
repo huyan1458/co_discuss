@@ -76,7 +76,7 @@ const current = ref("");
 const busy = ref("");
 const loading = ref(false);
 const creating = ref(false);
-const blank_form = () => ({ title: "", intro: "", template_id: "", workflow: null, brief: "", channel: "site", mode: "time",
+const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", channel: "site", mode: "time",
   timeout_minutes: TIMEOUT_DEFAULT });
 const form = ref(blank_form());
 function stored_amounts() {
@@ -230,8 +230,8 @@ async function run(key, work) {
 function create_link() {
   settle_spans();
   return run("create", async () => {
-    const { title, intro } = form.value;
-    const result = await order_command(bridge, "order-link-create", "", { ...setup.value, revision: check.value.revision, title, intro });
+    const { title, intro, contact } = form.value;
+    const result = await order_command(bridge, "order-link-create", "", { ...setup.value, revision: check.value.revision, title, intro, contact });
     keep_link(result.link);
     creating.value = false;
     open_service(result.link);
@@ -374,6 +374,7 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
               </span>
             </div>
             <small class="order-manage-meta">{{ t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
+            <small v-if="!link.intro?.trim()" class="order-manage-missing">{{ t("没写对外简介") }}</small>
           </article>
           <button v-if="unlisted_links.length" type="button" class="order-key-more order-code-fold" :aria-expanded="unlisted_open" @click="unlisted_open = !unlisted_open">
             <UIcon :name="unlisted_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("已下架 {count}", { count: unlisted_links.length }) }}
@@ -481,7 +482,8 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
           <legend><span class="order-new-num">0</span>{{ t("名称与描述") }}</legend>
           <div class="order-link-form">
             <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="form.workflow ? t('默认用工作流名称') : t('必填')" /></label>
-            <label class="order-link-field is-wide">{{ t("对外简介") }}<UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="form.workflow ? t('默认用工作流说明') : t('可不填')" /></label>
+            <label class="order-link-field is-wide is-key"><strong>{{ t("对外简介") }}</strong><span class="order-link-field-note">{{ t("访客进门第一眼看的就是这段，写清服务做什么、需要对方准备什么。") }}</span><UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="form.workflow ? t('默认用工作流说明') : t('可不填')" /></label>
+            <label class="order-link-field is-wide">{{ t("联系方式") }}<UTextarea v-model="form.contact" :maxlength="200" :rows="1" :placeholder="t('可不填')" /></label>
           </div>
         </fieldset>
         <fieldset class="order-new-step">
@@ -625,6 +627,10 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
 .order-span-wheel.is-wide { grid-column: 1 / -1; padding: 0; }
 .order-link-field { display: grid; gap: 4px; font-size: 12px; color: var(--ui-text-muted); }
 .order-link-field.is-wide { grid-column: 1 / -1; }
+/* The visitor reads this first (B2 §0.6a), so it stands out from the optional fields around it. */
+.order-link-field.is-key > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 650; }
+.order-link-field-note { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
+.order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
 .order-link-note, .order-link-empty { margin: 0; }
 .order-link-copy { display: inline-flex; }
 .order-link-code { font-family: ui-monospace, monospace; font-size: 13px; user-select: all; }

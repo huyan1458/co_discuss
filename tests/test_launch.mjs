@@ -5123,6 +5123,37 @@ test('experience refinement binds owner messages, accepts through the undoable m
   assert.deepEqual(jobs[0].candidate_ids, [candidate.id, extra.id]);
 });
 
+test('MOSS accepts pending candidates like the owner’s 提交, only on the owner message it is answering', async t => {
+  const f = await fixture(t);
+  const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'accept.access.json');
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const token = config.members[host.name].token;
+  const update = experience => save_launch_settings(f.home, { experience }).host_experience;
+  const candidate = update({ action: 'suggest', text: 'Short rule' }).suggestions[0];
+  const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: '同意，合并吧' })).message;
+  const accept = { action: 'accept', ids: [candidate.id], message_id: user.id, acceptance: '同意，合并吧' };
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token }));
+  await assert.rejects(moss_experience(f.home, access, accept), { http_status: 403 });
+  const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token, execution_id: run.id }));
+  await assert.rejects(moss_experience(f.home, access, { ...accept, acceptance: '采纳' }), { http_status: 403 });
+  const { check } = await moss_experience(f.home, access, accept);
+  const job = update({ action: 'list' }).admissions.at(-1);
+  assert.deepEqual([job.operation, job.status, job.candidate_ids, check.id], ['merge', 'checking', [candidate.id], job.id]);
+  assert.ok(job.submitted_at, 'no second MOSS request is queued for a batch accepted in this turn');
+  const read = await moss_experience(f.home, access, { action: 'admission-read', ...check });
+  await moss_experience(f.home, access, { action: 'admission-result', ...check, entries_revision: read.entries_revision, outcome: 'pass',
+    rules: [{ id: candidate.id, text: 'Short rule' }], sections: { requirements: [candidate.id], delegation: [], progress: [] } });
+  const state = update({ action: 'list' });
+  assert.equal(state.admissions.at(-1).status, 'effective');
+  assert.deepEqual(state.entries.map(row => row.text), ['Short rule']);
+});
+
 test('experience live-rule references propose a change without applying it directly', async t => {
   const f = await fixture(t);
   const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');

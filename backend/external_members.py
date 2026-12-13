@@ -875,6 +875,14 @@ GUEST_INVITE_MS = 15 * 60 * 1000
 GUEST_MAX_SECONDS = 24 * 60 * 60
 GUEST_DEFAULT_SECONDS = 15 * 60
 GUEST_MAX_MESSAGE = 32_000
+# A service guest's files (B2 §0.6a step 2): each file, per message, and per code per day. Every 64 KiB part is one
+# request on the owner's free Worker allowance. The daily total counts the files stored here and, on the runner, the full
+# size of those still arriving (`uploaded_today` below); an unfinished file expires ten minutes after its first part, so
+# resending parts does not keep it.
+SERVICE_UPLOAD_FILE_BYTES = 20 * 1024 * 1024
+SERVICE_UPLOAD_DAILY_BYTES = 100 * 1024 * 1024
+SERVICE_MESSAGE_FILES = 5
+GUEST_ATTACHMENT_ID = re.compile(r"[0-9a-f]{32}")
 GUEST_MODES = ("conservative", "trust")
 SERVICE_ROOM_ACTIONS = frozenset(("service-bind", "service-state", "service-message"))
 GUEST_SERVICE_ACTIONS = frozenset(("redeem", "activate", "expire", "file-read")) | SERVICE_ROOM_ACTIONS
@@ -1281,11 +1289,14 @@ RESTRICTION_KINDS = ("order", "order_link")
 
 def restriction_view(connection, room_id, view):
     """Add whether the room runs an order (the runner then keeps every run in the conservative level) and whether its
-    runs go without web tools (a link's order)."""
+    runs go without web tools (a link's order). A service room also carries its code's quota, which is what the owner's
+    countdown shows there instead of the visit's own deadline."""
     row = connection.execute("SELECT kind FROM room_restrictions WHERE room_id=?", (room_id,)).fetchone()
     kind = row["kind"] if row else ""
+    code = service_rooms.code_for_room(connection, room_id) if kind == "service_room" else None
     return {**view, "restricted": row is not None, **({"no_web": True} if kind == "order_link" else {}),
-            **({"service_room": True} if kind == "service_room" else {})}
+            **({"service_room": True} if kind == "service_room" else {}),
+            **({"quota": service_rooms.quota_view(connection, code, view["server_time"])} if code else {})}
 
 
 def service_room_action(connection, room_id, action, payload, now):
@@ -1304,7 +1315,9 @@ def service_room_action(connection, room_id, action, payload, now):
     if since is not None and type(since) is not int:
         raise guest_error(ValueError, "invalid_input")
     usage = {"used": service_rooms.used_messages(connection, code["code_id"]), "last_used_at": code["last_used_at"],
-             **({"free_today": service_rooms.free_messages(connection, code["code_id"], since)} if since is not None else {})}
+             **({"free_today": service_rooms.free_messages(connection, code["code_id"], since),
+                 "uploaded_today": service_rooms.uploaded_bytes(connection, code["code_id"], database_time(since))}
+                if since is not None else {})}
     state = {"room": service_rooms.room_view(connection, room_id, now), "quota": service_rooms.quota_view(connection, code, now),
              "usage": usage}
     connected = guest_phase(visit, now) == "active"
@@ -1321,6 +1334,40 @@ def service_room_action(connection, room_id, action, payload, now):
     return {"message": guest_message_by_id(connection, room_id, message_id, visit),
             "room": service_rooms.room_view(connection, room_id, now),
             "quota": service_rooms.quota_view(connection, service_rooms.code_for_room(connection, room_id), now)}
+
+
+def database_time(ms):
+    """A Unix ms time as the database's UTC timestamp text, to compare with stored times."""
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="seconds")
+
+
+def service_upload_guest(connection, room_id, params, length, now):
+    """Admit one service guest file before its bytes are read, with the refusals of a message plus the size limits.
+
+    `params` are the runner's query values: `paused`, `unlisted` ("1" when set) and `since` (the day's start,
+    Unix ms). Returns the uploader recorded on the file: the guest's label, which its messages are submitted by (the
+    `validate_attachment_link` trigger links a file only to a message of the same submitter; a service room has one guest).
+    """
+    binding = service_rooms.binding(connection, room_id)
+    visit = binding and connection.execute("SELECT * FROM room_guest_visits WHERE guest_id=?", (binding["guest_id"],)).fetchone()
+    if not visit or guest_phase(visit, now) != "active":
+        raise guest_error(LookupError, "room_not_found")
+    archived = connection.execute("SELECT archived FROM room_directory WHERE room_id=?", (room_id,)).fetchone()
+    if archived and archived[0]:
+        raise guest_error(LookupError, "room_not_found")
+    quota = service_rooms.quota_view(connection, service_rooms.code_for_room(connection, room_id), now)
+    refusal = next((code for key, code in (("unlisted", "unlisted"), ("paused", "paused")) if params.get(key) == "1"), None) \
+        or quota.get("reason")
+    if refusal:
+        raise guest_error(code=refusal, quota=quota)
+    since = params.get("since", "")
+    if not since.isdigit():
+        raise guest_error(ValueError, "invalid_input")
+    if length > SERVICE_UPLOAD_FILE_BYTES:
+        raise guest_error(ValueError, "too_large")
+    if service_rooms.uploaded_bytes(connection, binding["code_id"], database_time(int(since))) + length > SERVICE_UPLOAD_DAILY_BYTES:
+        raise guest_error(code="upload_limit")
+    return visit["label"]
 
 
 def bind_service_guest(connection, room_id, payload, now):
@@ -1462,6 +1509,9 @@ def guest_message_view(connection, room_id, row, visit):
     withdrawn = bool(row["withdrawn"])
     return {"id": row["id"], "author_label": author, "author_kind": kind, **({"member_id": row["author"]} if kind == "member" else {}),
             "text": "" if withdrawn else row["text"],
+            "attachments": [] if withdrawn else [dict(item) for item in connection.execute(
+                """SELECT id,file_name,size,content_type FROM attachments WHERE message_id=? AND cleared_at IS NULL
+                ORDER BY position""", (row["id"],))],
             "created_at": int(datetime.fromisoformat(row["created_at"]).timestamp() * 1000), "withdrawn": withdrawn,
             "can_withdraw": bool(origin and origin["guest_id"] == visit["guest_id"] and not withdrawn
                                  and not service_rooms.binding(connection, room_id)
@@ -1483,9 +1533,13 @@ def guest_post(connection, room_id, visit, payload, *, service=False, refusal=No
     if not service and service_rooms.binding(connection, room_id):
         raise guest_error()
     text, mentions = payload.get("text"), payload.get("mentions", [])
-    if (set(payload) - {"text", "mentions", "submission_id"} or not isinstance(text, str)
-            or not 0 < len(text.strip()) <= GUEST_MAX_MESSAGE or text.lstrip().startswith("/")
-            or not isinstance(mentions, list) or any(not isinstance(name, str) for name in mentions)):
+    files = payload.get("attachment_ids", []) if service else []
+    if (set(payload) - {"text", "mentions", "submission_id", *(("attachment_ids",) if service else ())}
+            or not isinstance(text, str) or len(text.strip()) > GUEST_MAX_MESSAGE or text.lstrip().startswith("/")
+            or not isinstance(mentions, list) or any(not isinstance(name, str) for name in mentions)
+            or not isinstance(files, list) or len(files) > SERVICE_MESSAGE_FILES or len(set(files)) != len(files)
+            or any(not isinstance(item, str) or not GUEST_ATTACHMENT_ID.fullmatch(item) for item in files)
+            or not (text.strip() or files)):
         raise guest_error(ValueError, "invalid_input")
     text = text.strip()
     submission = guest_identifier(payload.get("submission_id"))
@@ -1495,7 +1549,9 @@ def guest_post(connection, room_id, visit, payload, *, service=False, refusal=No
         JOIN guest_message_sources s ON s.message_id=m.id WHERE m.room_id=? AND m.submission_id=?""",
         (room_id, key)).fetchone()
     if earlier:
-        if earlier["text"] != text or earlier["mentions"] != targets:
+        linked = [row[0] for row in connection.execute(
+            "SELECT id FROM attachments WHERE message_id=? ORDER BY position", (earlier["id"],))]
+        if earlier["text"] != text or earlier["mentions"] != targets or linked != files:
             raise guest_error(FileExistsError, "submission_conflict")
         return earlier["id"]
     if service:
@@ -1517,6 +1573,12 @@ def guest_post(connection, room_id, visit, payload, *, service=False, refusal=No
                        (message_id, visit["guest_id"], targets))
     connection.execute("INSERT INTO message_details(message_id,kind,submitted_by) VALUES (?,'chat',?)",
                        (message_id, visit["label"]))
+    # Only this guest's own unsent files in this room; the whole message is refused if any is not.
+    for position, identifier in enumerate(files):
+        if not connection.execute("""UPDATE attachments SET message_id=?,position=? WHERE room_id=? AND id=? AND actor=?
+                AND message_id IS NULL AND private_scope=0 AND private_chat_id IS NULL AND cleared_at IS NULL""",
+                                  (message_id, position, room_id, identifier, visit["label"])).rowcount:
+            raise guest_error(ValueError, "invalid_input")
     for member_id, purpose in pairs:
         free_room.insert_request(connection, room_id, member_id, message_id, message_id, purpose, "guest")
     if service:

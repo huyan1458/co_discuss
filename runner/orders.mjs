@@ -92,7 +92,9 @@ function open_ledger(home) {
   for (const [name, type] of [['room_id', 'TEXT'], ['token', 'TEXT'], ['followups', 'INTEGER'], ['snapshot', 'TEXT'], ['paused_at', 'INTEGER'],
     ['source_site', 'TEXT'], ['source_token', 'TEXT'], ['attention', 'INTEGER'],
     // How a service delivers and its note for the host (B2 §0 #31004); a service made before is by count.
-    ['delivery', 'TEXT'], ['brief', 'TEXT']]) if (!link_columns.has(name)) db.exec(`ALTER TABLE order_links ADD COLUMN ${name} ${type}`);
+    ['delivery', 'TEXT'], ['brief', 'TEXT'],
+    // How a visitor reaches the owner (B2 §0.6a), shown on the visitor page; a service made before has none.
+    ['contact', "TEXT NOT NULL DEFAULT ''"]]) if (!link_columns.has(name)) db.exec(`ALTER TABLE order_links ADD COLUMN ${name} ${type}`);
   // The first links, one definition file each, were test links: they end with this upgrade.
   if (!link_columns.has('room_id')) db.prepare('UPDATE order_links SET revoked_at=? WHERE revoked_at IS NULL').run(Date.now());
   // A service is no longer one per room (B2 §0 #31004): it is made from a template and a workflow.

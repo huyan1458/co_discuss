@@ -703,7 +703,7 @@
   "工作流已被修改，请重新载入": "The workflow was changed elsewhere; reload it",
   "覆盖保存": "Save and replace",
   "重新载入": "Reload",
-  "进入": "Open",
+  "进入": "Enter",
   "从画布移除子工作流节点": "Remove sub-workflow node from canvas",
   "按住拖动": "Hold to drag",
   "说明，如“返工”": "Label, e.g. “Revise”",

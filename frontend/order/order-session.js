@@ -10,13 +10,20 @@
  * retried under its own number, so the computer never takes it twice.
  */
 import { computed, reactive, ref, shallowRef } from "vue";
-import { t } from "../i18n.js";
+import { keep_page_locale, locale, set_page_locale, t } from "../i18n.js";
 
 const ADDRESS = /^\/o\/([0-9a-f]{32})\/([A-Za-z0-9_-]{43})\/?$/;
 const RETRY_MS = 5_000, RETRY_LIMIT = 5;
 // The open room is read again quickly while it works or waits its turn, slowly while idle; the room list less often.
 const POLL_BUSY_MS = 4_000, POLL_IDLE_MS = 15_000, POLL_ROOMS_MS = 30_000, POLL_MAX_MS = 60_000;
 const READ_LIMIT = 100;
+// Attachments (B2 §0.6a item 2): sent in 64 KiB parts of the file's bytes, three parts on the way at a time for the whole
+// page; at most 20 MiB a file (the owner may allow less, the computer says so) and five files a message.
+export const UPLOAD_PART_BYTES = 64 * 1024;
+export const UPLOAD_FILE_BYTES = 20 * 1024 * 1024;
+export const UPLOAD_FILES_PER_MESSAGE = 5;
+const UPLOAD_PARALLEL = 3;
+const BASE64_SLICE = 0x2000;
 
 /** The computer and token in this page's address, or null. */
 export function read_address(path = location.pathname) {
@@ -40,7 +47,19 @@ const REFUSALS = {
   room_not_found: () => t("找不到这间房间。"),
   room_limit: () => t("这个使用码开着的房间已满，等旧房间空闲一段时间自动存档后再开新房间。"),
   request_conflict: () => t("这条消息和之前用同一编号发出的不一致，请重新发送。"),
+  too_large: () => t("文件超过了这项服务允许的大小。"),
+  upload_limit: () => t("这个使用码今天上传的附件已达上限，明天再试。"),
+  too_many_uploads: () => t("同时上传的文件太多，等前面的传完再试。"),
+  storage_full: () => t("对方电脑空间不足，暂时不能上传。"),
+  invalid_input: () => t("附件没能随消息发出，请移除后重新添加。"),
 };
+
+/** A part of a file as base64, built in slices so a 64 KiB part never meets the argument limit of a call. */
+function base64_of(bytes) {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += BASE64_SLICE) text += String.fromCharCode(...bytes.subarray(start, start + BASE64_SLICE));
+  return btoa(text);
+}
 const refusal_text = (error) => (REFUSALS[error] || (() => t("出错了，请稍后再试。")))();
 
 /** The page's state for one link: the service, the code, its rooms, what was read of each, and what may be sent now. */
@@ -53,6 +72,10 @@ export function create_order_session(address) {
   const details = shallowRef(new Map()), sending = shallowRef(new Map());
   const code = ref(""), remember = ref(false), code_error = ref(""), notice = ref(""), redeeming = ref(false), creating = ref(false);
   const drafts = reactive({});
+  // The files picked for each room's next message: `{ key, name, size, sent, state: uploading|done|failed, id, error }`.
+  const uploads = reactive({});
+  let upload_slots = UPLOAD_PARALLEL;
+  const slot_waiters = [];
   const clock = ref({ server: Date.now(), local: Date.now() });
   let store_key = "", open_room = "", room_timer = 0, rooms_timer = 0, room_delay = POLL_IDLE_MS;
 
@@ -127,6 +150,80 @@ export function create_order_session(address) {
     if (room_id && !rooms.value.some((room) => room.id === room_id)) return REFUSALS.room_not_found();
     if (sending.value.has(room_id)) return t("发送中…");
     return "";
+  }
+
+  // ---- Attachments: each file in parts, under an upload id of its own; the computer answers what it still lacks ----
+  async function slot() {
+    if (upload_slots > 0) { upload_slots -= 1; return; }
+    await new Promise((resolve) => slot_waiters.push(resolve));
+  }
+  function release() {
+    const next = slot_waiters.shift();
+    if (next) next(); else upload_slots += 1;
+  }
+  /** Send one part, retried under the same number while its answer is unknown; null when the file was taken away. */
+  async function send_part(room_id, item, file, upload_id, index, total) {
+    await slot();
+    try {
+      if (item.removed) return null;
+      const bytes = new Uint8Array(await file.slice(index * UPLOAD_PART_BYTES, (index + 1) * UPLOAD_PART_BYTES).arrayBuffer());
+      const payload = { action: "upload", code: code.value, room_id, upload_id, index, total, size: file.size, file_name: item.name, data: base64_of(bytes) };
+      for (let tries = 0; ; tries += 1) {
+        const answer = await call(payload);
+        if ((answer.status !== 504 && answer.status !== 0) || tries >= RETRY_LIMIT || item.removed) return answer;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      }
+    } finally { release(); }
+  }
+  async function upload(room_id, item, file) {
+    const upload_id = new_id();
+    const total = Math.max(1, Math.ceil(file.size / UPLOAD_PART_BYTES));
+    let pending = [...Array(total).keys()];
+    while (pending.length && !item.removed) {
+      const queue = [...pending];
+      let lacking = [];
+      pending = [];
+      const worker = async () => {
+        for (let index = queue.shift(); index !== undefined && !item.removed; index = queue.shift()) {
+          const answer = await send_part(room_id, item, file, upload_id, index, total);
+          if (!answer || item.state !== "uploading") return;
+          if (answer.status !== 200) {
+            item.state = "failed";
+            item.error = answer.status === 0 || answer.status === 504 ? t("多次没确认对方收到，请稍后再试。") : refusal_text(answer.body.error);
+            if (answer.status !== 413 && answer.body.error !== "too_many_uploads" && answer.body.error !== "storage_full") refused(answer);
+            return;
+          }
+          if (answer.body.attachment) { item.id = answer.body.attachment.id; item.sent = file.size; item.state = "done"; return; }
+          item.sent = Math.min(file.size, (answer.body.received || 0) * UPLOAD_PART_BYTES);
+          // The latest answer has seen the most parts arrive; what it lacks is what to send again.
+          lacking = answer.body.missing || [];
+        }
+      };
+      await Promise.all(Array.from({ length: UPLOAD_PARALLEL }, worker));
+      if (item.state !== "uploading") return;
+      // Parts still lacking after every part was sent once (one lost on the way): send just those again.
+      pending = lacking;
+    }
+    if (item.state === "uploading" && !item.removed) { item.state = "failed"; item.error = t("出错了，请稍后再试。"); }
+  }
+  /** Add files to a room's next message; returns why some were left out, or "". */
+  function add_files(room_id, files) {
+    const list = uploads[room_id] || (uploads[room_id] = []);
+    const reasons = [];
+    for (const file of files) {
+      if (list.length >= UPLOAD_FILES_PER_MESSAGE) { reasons.push(t("每条消息最多带 {count} 个附件。", { count: UPLOAD_FILES_PER_MESSAGE })); break; }
+      if (file.size > UPLOAD_FILE_BYTES) { reasons.push(t("{name} 超过 20 MiB，不能上传。", { name: file.name })); continue; }
+      const item = reactive({ key: new_id(), name: file.name || "file", size: file.size, sent: 0, state: "uploading", id: "", error: "", removed: false });
+      list.push(item);
+      upload(room_id, item, file);
+    }
+    return reasons.join(" ");
+  }
+  function remove_file(room_id, key) {
+    const list = uploads[room_id] || [];
+    const item = list.find((entry) => entry.key === key);
+    if (item) item.removed = true;
+    uploads[room_id] = list.filter((entry) => entry.key !== key);
   }
 
   // ---- Reading a room: its details, its latest messages (later ones after what was read) and its work ----
@@ -211,14 +308,19 @@ export function create_order_session(address) {
   /** Send one message to a room (`mentions`: member ids); the draft is cleared once the computer has it. */
   async function post(room_id, text, mentions = []) {
     const value = String(text || "").trim();
-    if (!value || !code.value || blocked_reason(room_id)) return false;
+    const files = uploads[room_id] || [];
+    if (files.some((item) => item.state !== "done")) return false;
+    const attachment_ids = files.map((item) => item.id);
+    if ((!value && !attachment_ids.length) || !code.value || blocked_reason(room_id)) return false;
     sending.value = new Map(sending.value).set(room_id, value);
     notice.value = "";
-    const answer = await confirmed({ action: "message", code: code.value, room_id, request_id: new_id(), text: value, ...(mentions.length ? { mentions } : {}) });
+    const answer = await confirmed({ action: "message", code: code.value, room_id, request_id: new_id(), text: value, ...(mentions.length ? { mentions } : {}),
+      ...(attachment_ids.length ? { attachment_ids } : {}) });
     const rest = new Map(sending.value); rest.delete(room_id); sending.value = rest;
     if (answer.status !== 200) { refused(answer); return false; }
     notice.value = "";
     delete drafts[room_id];
+    delete uploads[room_id];
     take(answer.body);
     if (room_id === open_room) schedule_room(0);
     return true;
@@ -229,6 +331,7 @@ export function create_order_session(address) {
     clearTimeout(room_timer); clearTimeout(rooms_timer);
     code.value = ""; quota.value = null; rooms.value = []; details.value = new Map(); remember.value = false; notice.value = "";
     for (const key of Object.keys(drafts)) delete drafts[key];
+    try { if (store_key) sessionStorage.removeItem(`${store_key}:reload`); } catch { /* nothing was kept */ }
     save();
   }
   async function redeem(value) {
@@ -246,13 +349,32 @@ export function create_order_session(address) {
     if (!link.invalid && link.online !== false && !code_error.value) code_error.value = notice.value || t("出错了，请稍后再试。");
     return false;
   }
-  function set_remember(value) { remember.value = value; save(); }
+  function set_remember(value) {
+    remember.value = value; save();
+    if (value) keep_page_locale();
+  }
+  /** Switch the page language. The page reloads, so a code not kept rides over the reload in this tab's storage and is
+   * taken out at once by `start`; nothing of it stays behind. */
+  function switch_locale(locale_code) {
+    // Choosing the language already shown reloads nothing, so nothing is carried.
+    if (locale_code === locale) return;
+    if (code.value && !remember.value && store_key) {
+      try { sessionStorage.setItem(`${store_key}:reload`, JSON.stringify({ code: code.value, drafts: { ...drafts } })); } catch { /* the code is asked again */ }
+    }
+    set_page_locale(locale_code, remember.value);
+  }
   function set_draft(key, value) { drafts[key] = value; save(); }
 
   /** Read the service, then a kept code's rooms. */
   async function start() {
     const saved = await open_store();
+    let carried = {};
+    try {
+      carried = JSON.parse(sessionStorage.getItem(`${store_key}:reload`) || "{}") || {};
+      sessionStorage.removeItem(`${store_key}:reload`);
+    } catch { /* nothing carried */ }
     if (saved.job) job.value = saved.job;
+    if (!saved.code && carried.code) { code.value = carried.code; Object.assign(drafts, carried.drafts || {}); }
     if (saved.code) {
       code.value = saved.code; remember.value = true; rooms.value = saved.rooms || [];
       Object.assign(drafts, saved.drafts || {});
@@ -261,16 +383,20 @@ export function create_order_session(address) {
     const answer = await call({ action: "info" });
     if (answer.status === 200) {
       link.online = answer.body.online !== false; link.paused = Boolean(answer.body.paused); link.unlisted = Boolean(answer.body.unlisted); link.mode = answer.body.delivery?.mode || "";
-      job.value = { title: answer.body.title, intro: answer.body.intro || "" };
+      // `members`: who works in this service's rooms, shown on the entry page before a code (labels and the host mark only).
+      const members = Array.isArray(answer.body.members) ? answer.body.members.filter((item) => item && typeof item.label === "string" && item.label)
+        .map((item) => ({ label: item.label, host: item.role === "host" })) : [];
+      job.value = { title: answer.body.title, intro: answer.body.intro || "", contact: answer.body.contact || "", members };
       save();
     } else if (answer.status === 404) link.invalid = true;
     else link.online = false;
     // Offline, a kept code still shows its room list; it is read again when the page is next opened.
-    if (saved.code && !link.invalid && link.online) await redeem(saved.code);
+    const kept = saved.code || carried.code;
+    if (kept && !link.invalid && link.online) await redeem(kept);
   }
 
-  return { link, job, quota, rooms, details, sending, code, remember, code_error, notice, redeeming, creating, drafts, read_only, now,
-    blocked_reason, read_room, read_earlier, watch_room, refresh_rooms, create_room, post, redeem, forget, set_remember, set_draft, start };
+  return { link, job, quota, rooms, details, sending, code, remember, code_error, notice, redeeming, creating, drafts, uploads, read_only, now,
+    blocked_reason, add_files, remove_file, read_room, read_earlier, watch_room, refresh_rooms, create_room, post, redeem, forget, set_remember, set_draft, switch_locale, start };
 }
 
 /**
@@ -288,4 +414,33 @@ export function quota_line(session, room, format_minutes) {
   else if (!quota.started_at) line = t("可用 {span}，从第一条消息起算", { span: format_minutes(Math.ceil((quota.remaining || 0) / 60)) });
   else line = t("还剩 {span}", { span: format_minutes(Math.max(0, Math.ceil(((quota.ends_at || 0) - session.now()) / 60000))) });
   return room?.state === "queued" ? t("排队中 · {line}", { line }) : line;
+}
+
+// Little left (B2 §0.6a): ten minutes of a started clock, or three messages; both show in the warning colour.
+const LOW_MINUTES = 10;
+const LOW_MESSAGES = 3;
+
+/** Whether the code is about to run out: shown in the warning colour in the header and the rail. */
+export function quota_low(session) {
+  const quota = session.quota.value;
+  if (!quota || quota.state === "read_only" || session.link.unlisted || session.link.paused) return false;
+  if (quota.mode === "count") return (quota.remaining ?? 0) <= LOW_MESSAGES;
+  return Boolean(quota.started_at) && (quota.ends_at || 0) - session.now() <= LOW_MINUTES * 60_000;
+}
+
+/**
+ * The rail's balance in two lines (B2 §0.6a): what is left, then when the code stops working; read only has its reason
+ * and no second line, and a room waiting its turn says so first.
+ */
+export function quota_rows(session, room, format_minutes, format_time) {
+  const quota = session.quota.value;
+  if (!quota) return { first: "", second: "" };
+  const queued = (line) => room?.state === "queued" ? t("排队中 · {line}", { line }) : line;
+  if (session.link.unlisted || session.link.paused || quota.state === "read_only") return { first: queued(quota_line(session, null, format_minutes)), second: "" };
+  const time = quota.expires_at ? format_time(quota.expires_at) : "";
+  if (quota.mode === "count") return { first: queued(quota.remaining === 1 ? t("剩 1 条") : t("剩 {count} 条", { count: quota.remaining ?? 0 })), second: time && t("{time} 到期", { time }) };
+  if (!quota.started_at) return { first: queued(t("可用 {span}", { span: format_minutes(Math.ceil((quota.remaining || 0) / 60)) })),
+    second: time && t("从第一条消息起算，须在 {time} 前开始", { time }) };
+  return { first: queued(t("剩 {span}", { span: format_minutes(Math.max(0, Math.ceil(((quota.ends_at || 0) - session.now()) / 60000))) })),
+    second: time && t("{time} 到期", { time }) };
 }

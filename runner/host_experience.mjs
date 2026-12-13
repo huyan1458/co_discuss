@@ -612,7 +612,7 @@ function start_check(state, job) {
   const revision = experience_entries_revision(state);
   const review_again = Boolean(job.entries_revision && job.entries_revision !== revision) || Boolean(job.review_again);
   Object.assign(job, { status: 'checking', attempt: randomUUID(), entries_revision: revision, review_again,
-    submitted_at: null, deadline: null, failure: null, proposal: null, conflicts: null });
+    submitted_at: null, in_turn: null, deadline: null, failure: null, proposal: null, conflicts: null });
   return job;
 }
 

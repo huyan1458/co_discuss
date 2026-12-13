@@ -450,6 +450,27 @@ export function platform_adapters(platform) {
 export const AI_PLATFORMS = [...new Set([...Object.keys(API_PROVIDERS), ...ADAPTER_IDS.map(id => ADAPTER_PROFILES[id].platform).filter(Boolean)])];
 
 /**
+ * The name people and AIs call a platform where it differs from its ID. The site keeps the same list for its side
+ * (backend/identity.py PLATFORM_NICKNAMES, web/app.js PLATFORM_IDENTITIES).
+ */
+export const PLATFORM_NICKNAMES = Object.freeze({ Antigravity: 'Gemini', Anthropic: 'Anthropic API', OpenAI: 'OpenAI API', DeepSeek: 'DeepSeek API', Custom: '自定义 API' });
+
+/** A platform's display name: its nickname, else its ID. */
+export function platform_label(platform) { return PLATFORM_NICKNAMES[platform] || platform; }
+
+/** A member's platform ID from the fixed platform list (`Claude-2` → `Claude`), '' for any other name. */
+export function member_platform(name) {
+  const text = String(name || '');
+  return AI_PLATFORMS.find(platform => text === platform || text.startsWith(`${platform}-`)) || '';
+}
+
+/** What a member without an owner's label is called: its platform's nickname plus its own suffix (Antigravity-2 → Gemini-2). */
+export function member_default_label(name) {
+  const platform = member_platform(name);
+  return PLATFORM_NICKNAMES[platform] ? PLATFORM_NICKNAMES[platform] + String(name).slice(platform.length) : String(name || '');
+}
+
+/**
  * Whether a member's usual delivery takes images with its prompt: its software always does; a model API does unless
  * its provider once refused them (`image_input: 'text'`, set from api_pi.mjs's record), never guessed from a model name.
  */

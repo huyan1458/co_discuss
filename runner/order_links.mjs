@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 
+import { member_default_label } from './adapters/index.mjs';
 import { adapter_capabilities } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
 import { t } from './i18n.mjs';
@@ -23,7 +24,7 @@ const LINK_ID = /^lnk_[a-f0-9]{16}$/;
 const CODE_ID = /^key_[a-f0-9]{16}$/;
 const ORDER_ID = /^ord_[a-f0-9]{16}$/;
 export const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const TEXT_LIMITS = { title: 80, intro: 1000, note: 80, brief: 2000 };
+const TEXT_LIMITS = { title: 80, intro: 1000, note: 80, brief: 2000, contact: 200 };
 // A service by time (B2 §0 #31004): a code's time of use, and the longest one turn may run.
 const USE_MINUTES_MAX = 525_600;
 const TIMEOUT_MAX = 1440;
@@ -207,7 +208,7 @@ async function link_view(home, row, base) {
   const template = snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id) : null;
   return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: 'site',
     followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name: template?.name || null,
-    brief: row.brief || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
+    brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
     created_at: row.created_at, ...(row.paused_at ? { paused_at: row.paused_at } : {}), ...(row.revoked_at ? { revoked_at: row.revoked_at } : {}) };
 }
@@ -222,6 +223,7 @@ export async function link_create(home, ctx, body, now = Date.now()) {
   const fallback = snapshot.workflow?.label || snapshot.template_name;
   const title = text_field(body, 'title', fallback) || fallback;
   const intro = text_field(body, 'intro', snapshot.workflow?.description || '');
+  const contact = text_field(body, 'contact');
   const link_id = `lnk_${randomBytes(8).toString('hex')}`, token = randomBytes(32).toString('base64url');
   // The workflow as it is now, copied beside the ledger: later edits in the library leave this service as it was.
   const pinned = { ...snapshot, link_id };
@@ -234,9 +236,9 @@ export async function link_create(home, ctx, body, now = Date.now()) {
   const definition = { id: link_id, ...LINK_FIELDS };
   const row = with_ledger(home, db => write_transaction(db, () => {
     db.prepare(`INSERT INTO order_links (link_id, token_hash, definition, title, intro, note, daily_limit, created_at, expires_at, room_id, token, followups,
-      snapshot, source_site, source_token, attention, delivery, brief) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, sha256(token),
+      snapshot, source_site, source_token, attention, delivery, brief, contact) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(link_id, sha256(token),
       canonical_json(definition), title, intro, '', 0, now, NEVER, ctx.room_id || null, token, 0,
-      JSON.stringify(pinned), ctx.site || local_site(home), null, 0, JSON.stringify(delivery), checked._brief);
+      JSON.stringify(pinned), ctx.site || local_site(home), null, 0, JSON.stringify(delivery), checked._brief, contact);
     return db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link_id);
   }));
   return { link: await link_view(home, row, checked._base) };
@@ -592,6 +594,14 @@ function daily_refusals(home, code_id, now, result) {
   });
 }
 
+/** Who works in a service's rooms, for its entry page (B2 §0.6): display names and the host mark, never software or models. */
+function service_people(link) {
+  const snapshot = link.snapshot ? JSON.parse(link.snapshot) : {};
+  const names = Object.keys(snapshot.participants || {});
+  const ordered = snapshot.host && names.includes(snapshot.host) ? [snapshot.host, ...names.filter(name => name !== snapshot.host)] : names;
+  return ordered.map(name => ({ label: snapshot.participants[name]?.label || member_default_label(name), role: name === snapshot.host ? 'host' : 'member' }));
+}
+
 /** Answer one relay frame without forwarding arbitrary room paths or credentials. */
 export async function link_call(home, token, payload, options = {}) {
   if (typeof token !== 'string' || !LINK_TOKEN.test(token)) return reply(404, { error: 'link_invalid' });
@@ -602,7 +612,7 @@ export async function link_call(home, token, payload, options = {}) {
   const now = options.now ?? Date.now();
   if (action === 'info') {
     const delivery = delivery_view(link);
-    return reply(200, { title: link.title, intro: link.intro, delivery: { mode: delivery.mode },
+    return reply(200, { title: link.title, intro: link.intro, contact: link.contact || '', delivery: { mode: delivery.mode }, members: service_people(link),
       paused: Boolean(link.paused_at), online: true, ...(link.revoked_at ? { unlisted: true } : {}) });
   }
   if (SERVICE_ACTIONS.has(action)) {
@@ -615,7 +625,8 @@ export async function link_call(home, token, payload, options = {}) {
       if (checked.refusal) return checked.refusal;
       const { code } = checked;
       const writing = ['message', 'room-create', 'redeem'].includes(action);
-      const refusals = writing ? daily_refusals(home, code.code_id, now) : 0;
+      // A file is refused once the day's refusals are full, but its own refusals are not counted: it comes in many parts.
+      const refusals = writing || action === 'upload' ? daily_refusals(home, code.code_id, now) : 0;
       const result = await service_room_call(home, current, code, payload, { ...options, now, refusals, since: day_start(now) });
       if (writing && result.status === 403) daily_refusals(home, code.code_id, now, result);
       return result;
@@ -647,7 +658,7 @@ export async function answer_order_link(home, frame, options = {}) {
 // ---- Command line: codiscuss order-link | order-key | order ----
 
 const CLI_USAGE = {
-  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--link LINK]',
+  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
   'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--credits N | --minutes M] [--days D] [--note TEXT]',
   order: 'codiscuss order rooms|list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
@@ -665,7 +676,7 @@ function cli_service(values) {
 function cli_request(group, [step, ...rest], values) {
   const pick = names => Object.fromEntries(names.filter(([, flag]) => values[flag] !== undefined).map(([key, flag]) => [key, values[flag]]));
   if (group === 'order-link' && ['check', 'create'].includes(step) && !rest.length)
-    return { command: `order-link-${step}`, body: { ...cli_service(values), ...pick([['revision', 'revision'], ['title', 'title'], ['intro', 'intro']]) } };
+    return { command: `order-link-${step}`, body: { ...cli_service(values), ...pick([['revision', 'revision'], ['title', 'title'], ['intro', 'intro'], ['contact', 'contact']]) } };
   if (group === 'order-link' && ['list', 'pause', 'resume', 'revoke'].includes(step) && !rest.length)
     return { command: `order-link-${step}`, body: pick([['link_id', 'link']]) };
   if (group === 'order-key' && ['create', 'list'].includes(step) && !rest.length)
@@ -686,7 +697,7 @@ function cli_request(group, [step, ...rest], values) {
 export async function order_cli(group, args) {
   const { parseArgs } = await import('node:util');
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
-    ['room', 'revision', 'title', 'intro', 'followups', 'link', 'count', 'credits', 'days', 'note', 'code', 'turn', 'access-file',
+    ['room', 'revision', 'title', 'intro', 'contact', 'followups', 'link', 'count', 'credits', 'days', 'note', 'code', 'turn', 'access-file',
       'template', 'workflow', 'project', 'brief', 'delivery', 'minutes', 'timeout-minutes']
       .map(name => [name, { type: 'string' }]).concat([['help', { type: 'boolean', short: 'h' }]])) });
   const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${t('主持人只在房主明确要求时上架服务或发使用码；房间和身份由任务凭据补齐。')}\n`;

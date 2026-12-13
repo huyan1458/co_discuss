@@ -6,15 +6,15 @@ import { design_configured, design_environment, is_design_member } from './desig
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants as fs_constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { get as http_get } from 'node:http';
 import { get as https_get } from 'node:https';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { adapter_profile, AI_PLATFORMS, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
-import { account_quota, adapter_of, BRANCHABLE_ADAPTERS, lockdown_support, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
+import { adapter_profile, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
+import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, lockdown_support, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
@@ -624,6 +624,40 @@ export async function request_attachments(config, execution, member_directory = 
   return result;
 }
 
+// Where a service room's message files are put in its own folder for its members (B2 §0.6a step 2).
+const SERVICE_ATTACHMENTS = 'attachments';
+const SAFE_NAME_LENGTH = 120;
+
+/** A file name that is one plain name on every system: no separators, reserved characters or edge dots and spaces. */
+function safe_file_name(name) {
+  const plain = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+  return plain.slice(0, SAFE_NAME_LENGTH) || 'file';
+}
+
+/**
+ * Copy a service room's message files into the room's own folder, the one place its members may read:
+ * `attachments/<number>-<name>`, named here and not by the sender. Members may write that folder, so a name (or the
+ * folder) they replaced is removed first and a copy never follows a link out. Entries then point at the copy, with the
+ * path relative to the room folder for the task text.
+ */
+export function service_attachment_copies(cwd, attachments) {
+  if (!attachments.some(item => item.path)) return attachments;
+  const folder = join(cwd, SERVICE_ATTACHMENTS);
+  const kept = lstatSync(folder, { throwIfNoEntry: false });
+  if (kept && (!kept.isDirectory() || kept.isSymbolicLink())) rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  return attachments.map(item => {
+    if (!item.path) return item;
+    const name = `${item.number}-${safe_file_name(item.file_name)}`;
+    const target = join(folder, name);
+    try {
+      rmSync(target, { recursive: true, force: true });
+      copyFileSync(item.path, target, fs_constants.COPYFILE_EXCL);
+      return { ...item, path: target, relative: `${SERVICE_ATTACHMENTS}/${name}`, reused: false };
+    } catch (error) { return { ...item, path: '', error: error.message }; }
+  });
+}
+
 async function task_message_attachments(config, message_id) {
   const list = async id => (await api(config, `/attachments?message_id=${id}`)).attachments || [];
   const attached = await list(message_id);
@@ -1104,20 +1138,11 @@ export function expert_prompt_hash(text) {
   return text ? createHash('sha256').update(text).digest('hex').slice(0, 16) : '';
 }
 
-// Platform IDs shown under another name (web/app.js PLATFORM_IDENTITIES).
-const PLATFORM_LABELS = { Antigravity: 'Gemini', Anthropic: 'Anthropic API', OpenAI: 'OpenAI API', DeepSeek: 'DeepSeek API' };
-
 /** Display name used in the heading of the platform prompt. */
-export function prompt_platform_label(platform) { return PLATFORM_LABELS[platform] || platform; }
+export function prompt_platform_label(platform) { return platform_label(platform); }
 
 function task_cli(adapter) {
   return process.platform === 'win32' ? adapter?.windows_command || 'codiscuss.cmd' : 'codiscuss';
-}
-
-/** A member's platform ID from the fixed platform list (`Claude-2` → `Claude`), '' for any other name. */
-export function member_platform(name) {
-  const text = String(name || '');
-  return AI_PLATFORMS.find(platform => text === platform || text.startsWith(`${platform}-`)) || '';
 }
 
 /** The owner's prompts for every member and for each platform, kept in launch-settings.json (never on the website). */
@@ -1296,7 +1321,7 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   const delivery = builtin || shares_host_history ? expert_prompt_delivery(prompt, profile, adapter, binding, false, prompt_record, {
     layers: prompt_layers(config.api_home), platform, role, builtin,
   }) : { prompt, ...(relaunched ? {
-    system_text: system_text(profile, prompt_layers(config.api_home), platform, PLATFORM_LABELS[platform], role) || undefined,
+    system_text: system_text(profile, prompt_layers(config.api_home), platform, PLATFORM_NICKNAMES[platform], role) || undefined,
   } : {}) };
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
@@ -4126,7 +4151,8 @@ export class FreeRoomRunner {
     try {
       const attachments = await request_attachments(this.config, execution, member_runtime(this.config, member.name), attachment_cache_lease,
         { signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal });
-      return { attachments, attachment_cache_lease: attachment_cache_lease || undefined };
+      return { attachments: this.config.service_room === true ? service_attachment_copies(this.config.cwd, attachments) : attachments,
+        attachment_cache_lease: attachment_cache_lease || undefined };
     } finally { clearInterval(timer); clearInterval(cancellation); }
   }
   /**

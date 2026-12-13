@@ -96,6 +96,7 @@
   "{names} 正在处理…": "{names} working on it…",
   "{name} 在场 · 剩 {time} · 信任档：AI 权限未限制": "{name} is in · {time} left · Trust: AI permissions not limited",
   "{name} 在场 · 剩 {time} · 保守档：AI 临时只读": "{name} is in · {time} left · Conservative: AIs read-only for now",
+  "{name} 在场 · 剩 {time}": "{name} is in · {time} left",
   "收起二维码": "Hide QR code",
   "二维码": "QR code",
   "链接只在生成它的页面保留；需要时在“邀请成员 → 外部用户”重新生成，旧链接随即作废。": "The link stays only on the page that made it. If needed, make a new one under \"Invite members → External user\"; the old link stops working at once.",

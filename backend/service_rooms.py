@@ -60,8 +60,18 @@ def quota_view(connection, code, now):
     elif not remaining:
         reason = "code_exhausted"
     return {"mode": "time" if duration else "count", "state": "read_only" if reason else "active",
-            "remaining": 0 if reason else remaining, "started_at": started, "ends_at": ends, "server_time": now,
+            "remaining": 0 if reason else remaining, "started_at": started, "ends_at": ends,
+            # When the code stops working: its end once a time code started, otherwise the date it must be used by.
+            "expires_at": ends if ends is not None else code["activates_by"], "server_time": now,
             **({"reason": reason} if reason else {})}
+
+
+def uploaded_bytes(connection, code_id, since):
+    """Bytes the guests of this code's rooms uploaded since `since` (a database timestamp), sent or not."""
+    return connection.execute("""SELECT COALESCE(SUM(a.size),0) FROM attachments a
+        JOIN service_guest_rooms r ON a.room_id=r.room_id
+        JOIN room_guest_visits v ON v.guest_id=r.guest_id AND a.actor=v.label
+        WHERE r.code_id=? AND a.created_at>=?""", (code_id, since)).fetchone()[0]
 
 
 def code_for_room(connection, room_id):

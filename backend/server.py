@@ -63,8 +63,8 @@ from .chat_approvals import approval_action
 from .private_chat import chat_action, member_chat
 from .external_members import external_api, guard_route as guard_external_route, is_external_path, owner_api as external_owner_api, require_external
 from .external_members import checked_proposal, proposal_directory
-from .external_members import (GUEST_SERVICE_ACTIONS, add_guest_question_origin, guest_dispatch_held,
-                               guest_display_names, guest_error, guest_guard,
+from .external_members import (GUEST_SERVICE_ACTIONS, SERVICE_UPLOAD_FILE_BYTES, add_guest_question_origin, guest_dispatch_held,
+                               guest_display_names, guest_error, guest_guard, service_upload_guest,
                                guest_now, guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
 from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
@@ -4580,8 +4580,9 @@ def authorize_attachment_upload(connection, room_id, token, metadata):
     return actor
 
 
-def store_attachment(connection, database, room_id, metadata, body, *, token, write_chunk=None):
-    """Stage a raw request on disk before taking the database write lock."""
+def store_attachment(connection, database, room_id, metadata, body, *, token, write_chunk=None,
+                     authorize=authorize_attachment_upload):
+    """Stage a raw request on disk before taking the database write lock; `authorize` is checked again after staging."""
     source, length = body
     root = attachment_path(database, {"id": ""})
     root.mkdir(parents=True, exist_ok=True)
@@ -4592,7 +4593,7 @@ def store_attachment(connection, database, room_id, metadata, body, *, token, wr
             stream_upload(source, target, length, digest, write_chunk=write_chunk)
         properties = staged_attachment_properties(temporary)
         info = {"size": length, "sha256": digest.hexdigest(), "content_type": properties["content_type"]}
-        authorize_attachment_upload(connection, room_id, token, metadata)
+        authorize(connection, room_id, token, metadata)
         return save_staged_attachment(connection, database, room_id, metadata,
                                       (temporary, info, properties["width"], properties["height"]))
 
@@ -10465,7 +10466,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             connection.commit()
             return self.respond(result, status)
         if parts[3:4] == ["guest"]:
-            return self.handle_guest_owner(connection, parts, method, token)
+            return self.handle_guest_owner(connection, parts, method, token, params)
         if parts[3:] == ["discussion"]:
             if method == "GET":
                 return self.respond(session_room(connection, room_id))
@@ -11748,7 +11749,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             raise LookupError(Text('地址不存在'))
         return result
 
-    def handle_guest_owner(self, connection, parts, method, token):
+    def handle_guest_owner(self, connection, parts, method, token, params=None):
         """Serve owner controls and the runner's actions, from this computer or from one bound to a reachable site."""
         route = parts[4:]
         local_host = self.headers.get("Host") in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
@@ -11757,6 +11758,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         service = (self.has_explicit_room_token and (loopback or computer)
                    and not self.bridged and self.headers.get("Origin") is None
                    and self.headers.get("Sec-Fetch-Site") is None and self.headers.get(ACTING_MEMBER_HEADER) is None)
+        if service and route == ["service-upload"] and method == "POST":
+            return self.receive_service_guest_attachment(connection, parts[2], params or {}, token)
         payload = self.read_payload() if method == "POST" else None
         if service and len(route) == 1 and route[0] in GUEST_SERVICE_ACTIONS:
             require_owner(connection, parts[2], token)
@@ -11767,6 +11770,35 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if route == ["service-message"]:
             self.server.hub.notify_update(parts[2])
         return self.respond({"ok": True, "data": data})
+
+    def receive_service_guest_attachment(self, connection, room_id, params, token):
+        """Store one file a service guest sent, assembled by the runner, recorded as the guest's (B2 §0.6a step 2).
+
+        Takes the raw bytes with `file_name`, `submission_id` and the runner's refusal values in the query; admits it
+        with the refusals of a message and the size limits before reading, and again after staging.
+        """
+        require_owner(connection, room_id, token)
+        self.api_actor_override = "local_service"
+        metadata = attachment_metadata({"file_name": params.get("file_name", ""), "actor": "用户",
+                                        "submission_id": params.get("submission_id")})
+        length = int(self.headers.get("Content-Length", "-1"))
+        limit = min(attachment_limit_mib(self.server.database) * BYTES_PER_MIB, SERVICE_UPLOAD_FILE_BYTES)
+        if length < 0 or length > limit:
+            return self.close_early_refusal({"ok": False, "code": "too_large", "error": {"message": "too_large"}}, 413)
+        metadata["actor"] = service_upload_guest(connection, room_id, params, length, guest_now())
+
+        def admit(connection, room_id, token, metadata):
+            require_owner(connection, room_id, token)
+            if service_upload_guest(connection, room_id, params, length, guest_now()) != metadata["actor"]:
+                raise guest_error(LookupError, "room_not_found")
+
+        with self.attachment_upload_reservation(length, False) as write_chunk:
+            if write_chunk is None:
+                return self.close_early_refusal({"ok": False, "code": "storage_full", "error": {"message": "storage_full"}}, 507)
+            result = store_attachment(connection, self.server.database, room_id, metadata, (self.rfile, length),
+                                      token=token, write_chunk=write_chunk, authorize=admit)
+        item = result["attachment"]
+        return self.respond({"ok": True, "data": {"attachment": {key: item[key] for key in ("id", "file_name", "size", "content_type")}}})
 
     def handle_guest_projection(self, connection, parts, params, method):
         """Commit a guest write before notifying room subscribers."""

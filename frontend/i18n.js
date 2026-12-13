@@ -28,5 +28,15 @@ export function set_locale(code) {
   runtime?.set_locale(code);
 }
 
+/** A visitor page's language switch: kept in the browser when `keep`, else for this tab (reloads the page). */
+export function set_page_locale(code, keep) {
+  runtime?.set_page_locale(code, keep);
+}
+
+/** Keep a visitor's tab-only language choice in the browser. */
+export function keep_page_locale() {
+  runtime?.keep_page_locale();
+}
+
 /** Vue plugin: makes `t()` callable in every template. */
 export const i18n_plugin = { install(app) { app.config.globalProperties.t = t; } };

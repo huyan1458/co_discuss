@@ -10,6 +10,8 @@ import { use_discussion } from "./use-discussion.js";
 import { version_mismatch_notice } from "./version-notice.js";
 import ChannelWorkspace from "./ChannelWorkspace.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import OrderGate from "./order/OrderGate.vue";
+import { order_mode } from "./order/order-mode.js";
 
 // Longer notices are cut here; the toaster is for a glance, not for whole server replies.
 const NOTICE_MAX_LENGTH = 120;
@@ -140,7 +142,10 @@ function confirm_passkey() {
 <template>
   <UApp :locale="locale === 'en' ? en : zh_cn" :tooltip="{ delayDuration: 300 }" :toaster="toaster">
     <MotionConfig :reduced-motion="MOTION_ENABLED ? 'never' : 'always'">
-      <ChannelWorkspace />
+      <!-- A visitor page shows only its entry page until a code is accepted (B2 §0.6a item 3); the room shell stays mounted
+        underneath so it is ready the moment the code is taken. -->
+      <OrderGate v-if="order_mode?.gated.value" :session="order_mode.session" :started="order_mode.started.value" />
+      <ChannelWorkspace v-show="!order_mode?.gated.value" />
       <ConfirmDialog v-if="passkey_prompt" v-model:open="passkey_open" :title="passkey_prompt.title" :description="passkey_prompt.description"
         :confirm-label="passkey_prompt.confirm_label" @confirm="confirm_passkey" />
     </MotionConfig>

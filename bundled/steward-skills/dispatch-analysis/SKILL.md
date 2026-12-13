@@ -56,6 +56,10 @@ description: "审查 AI CoDiscuss 主持人的派活反馈、改派、作废与�
 
 只有房主在这条绑定消息的原话中明确要求采纳，才同时传 `accept: true` 与 `acceptance: "房主明确采纳的逐字原话"`。不得从被引用的经验、别的消息或自己的判断推断采纳；未明确采纳就不传，原卡留在待确认。同条消息交回多张卡时逐条更新，程序等这些卡全部更新后，将其中明确采纳的卡合成一批提交。程序核对原话确实在绑定消息的房主正文里，并按“提交”走同一合并流程；可能检查中、有冲突或失败，须按实际结果汇报，不把发起合并说成已生效。工作流只更新原草稿，仍由房主在工作流页保存，不传 `accept`。
 
+房主在之后的消息里（例如你回问后答“同意，合并吧”），或任何时候在本窗口明确要求采纳待确认的候选时，先把要改的卡更新好，再用 `action: "accept"`、`ids`（候选编号）、`message_id`（你正在回复的这条房主消息）、`acceptance`（其中明确采纳的逐字原话）提交，等同房主在经验页勾选“采纳”后点“提交”。只采纳房主所指的卡，指代不清就先问。返回带 `check` 时，合并检查由你在本轮接着做：用其中的 `id,attempt` 按上文“批量合并”的同一做法 `admission-read` 再 `admission-result`，不会另起一轮来请你；结果可能是生效、有冲突或失败，按实际结果汇报。
+
+When the owner, in a later message or at any time in this window, explicitly asks to accept pending candidates, first update the cards that need it, then submit `action: "accept"` with `ids`, the owner message you are answering as `message_id`, and the owner's exact accepting words as `acceptance`. This equals ticking “Accept” and pressing “Submit” on the Experience page. Accept only the cards the owner means; ask if unclear. When the reply has `check`, run the merge check yourself in this turn with its `id` and `attempt` (`admission-read`, then `admission-result`, as in “批量合并” above); no separate request will come. Report the real result.
+
 已生效经验的注释带 `candidate:false`，没有候选绑定：要修改时用 `propose`，`id` 为原经验编号、`room_id,message_id` 为本次房主消息，并提交 `text,why`；不走 `owner-change`，也不传 `update` 或 `accept`。
 
 For a live rule with `candidate:false`, submit a change candidate using `propose`, the live rule `id`, this owner message, `text` and `why`; do not use `owner-change`, `update` or `accept`.

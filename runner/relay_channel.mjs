@@ -64,9 +64,10 @@ const RELAY_READ_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const UPLOAD_PATH = /^\/api\/rooms\/[A-Za-z0-9_-]+\/attachments(\/[A-Za-z0-9_-]+\/(import|thumbnail))?(\?[A-Za-z0-9_.~%=&,:+-]*)?$/;
 import { attachment_limit, policy } from './attachment_policy.mjs';
 const UPLOAD_TTL_MS = 10 * 60 * 1000;
-const uploads = new Map();
-// Answers of uploads already handed to the local website, by upload id, kept as long as unfinished uploads are.
-const finished_uploads = new Map();
+// The part grid a sender's parts are counted against; the visitor page sends parts of exactly this size.
+export const UPLOAD_GRID_BYTES = 64 * 1024;
+// Paired devices' uploads: parts by upload id, and answers of files already handed on, kept as long as unfinished uploads are.
+const device_uploads = upload_store();
 // The hosted accounts' entry over the relay (backend/entry_worker.mjs): answer parts per frame (sent as base64 within the
 // 1 MiB frame), the largest request taken, and when to pause reading an answer the connection has not sent on yet.
 const ENTRY_PART_BYTES = 512 * 1024;
@@ -266,54 +267,87 @@ function bridge_headers(home, site) {
   return { 'X-CoDiscuss-Bridge': bridge_token(home, site), 'X-CoDiscuss-Bridge-Site': site };
 }
 
+/** A place to collect uploads in parts: the unfinished ones, and the answers of those already handed on. */
+export function upload_store() {
+  return { open: new Map(), finished: new Map() };
+}
+
+/** Drop the uploads that went ten minutes without finishing, and the answers kept as long. */
+export function sweep_uploads(store, now = Date.now()) {
+  for (const items of [store.open, store.finished]) for (const [key, item] of items) if (now - item.at > UPLOAD_TTL_MS) items.delete(key);
+}
+
 /**
- * Collect one part of an attachment upload; once every part has arrived, send the whole file to the local website as
- * the bridge. Parts may arrive in any order and be resent; an unfinished upload answers which parts it still lacks and
- * is dropped after ten minutes. A part resent after the file was handed on (its answer lost on the way) gets that same
- * answer, so the device does not start the file over.
+ * Collect one part of an upload; once every part has arrived, hand the whole file on once. Parts may arrive in any
+ * order and be resent; an unfinished upload answers which parts it still lacks and is dropped after ten minutes. A part
+ * resent after the file was handed on (its answer lost on the way) gets that same answer, so the sender does not start
+ * the file over. `scope` binds an upload id to what it writes (a room route, a guest's room), `part_max` caps one part.
+ * The ten minutes count from the latest part, or from the first with `fixed_expiry` (a resent part then keeps nothing).
+ *
+ * @returns {Promise<{status: number, body: object} | null>} the answer, or null when the part is invalid
  */
-export async function room_upload(home, site, payload, { fetcher = site_fetch, now = Date.now() } = {}) {
-  const { id, path, index, total, size, content_type = 'application/octet-stream', data } = payload || {};
-  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(id) || typeof path !== 'string' || !UPLOAD_PATH.test(path)
-      || !Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(index) || index < 0 || index >= total
-      || !Number.isSafeInteger(size) || size < 0 || size > attachment_limit(home) * 1024 * 1024 || typeof data !== 'string' || typeof content_type !== 'string') {
-    return { status: 400, body: { error: '附件上传请求无效' } };
-  }
-  for (const store of [uploads, finished_uploads]) for (const [key, item] of store) if (now - item.at > UPLOAD_TTL_MS) store.delete(key);
-  const finished = finished_uploads.get(id);
-  if (finished) return finished.path === path ? finished.answer : { status: 400, body: { error: '附件上传请求无效' } };
-  const upload = uploads.get(id) ?? { path, total, size, parts: [], at: now };
-  if (upload.path !== path || upload.total !== total || upload.size !== size) return { status: 400, body: { error: '附件上传请求无效' } };
-  const part = Buffer.from(data, 'base64');
-  const received = (upload.received || 0) - (upload.parts[index]?.length || 0) + part.length;
-  if (received > size || total > Math.ceil(size / (64 * 1024)) + 1) return { status: 400, body: { error: '附件上传请求无效' } };
+export async function collect_upload_parts(store, part, { scope, max_size, part_max = Infinity, fixed_expiry = false, hand_over,
+  now = Date.now() }) {
+  const { id, index, total, size, data } = part || {};
+  if (typeof id !== 'string' || !Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(index) || index < 0 || index >= total
+      || !Number.isSafeInteger(size) || size < 0 || size > max_size || typeof data !== 'string') return null;
+  sweep_uploads(store, now);
+  const finished = store.finished.get(id);
+  if (finished) return finished.scope === scope ? finished.answer : null;
+  const upload = store.open.get(id) ?? { scope, total, size, parts: [], at: now };
+  if (upload.scope !== scope || upload.total !== total || upload.size !== size) return null;
+  const bytes = Buffer.from(data, 'base64');
+  const received = (upload.received || 0) - (upload.parts[index]?.length || 0) + bytes.length;
+  if (bytes.length > part_max || received > size || total > Math.ceil(size / UPLOAD_GRID_BYTES) + 1) return null;
   upload.received = received;
-  upload.parts[index] = part;
-  upload.at = now;
-  uploads.set(id, upload);
+  upload.parts[index] = bytes;
+  if (!fixed_expiry) upload.at = now;
+  store.open.set(id, upload);
   const missing = [];
-  for (let part = 0; part < total; part++) if (!upload.parts[part]) missing.push(part);
+  for (let item = 0; item < total; item++) if (!upload.parts[item]) missing.push(item);
   if (missing.length) return { status: 200, body: { received: total - missing.length, missing } };
-  uploads.delete(id);
-  const bytes = Buffer.concat(upload.parts);
-  if (bytes.length !== size) return { status: 400, body: { error: '附件不完整，请重新上传' } };
+  store.open.delete(id);
+  const whole = Buffer.concat(upload.parts);
+  if (whole.length !== size) return { status: 400, body: { error: 'incomplete', incomplete: true } };
   // Kept while the hand-over runs, so a part resent meanwhile waits for the same answer.
-  const started = Date.now();
-  const answer = fetcher(`${local_origin(home)}${path}`, { method: 'POST', redirect: 'error', body: bytes,
-    headers: { ...bridge_headers(home, site), 'Content-Type': content_type }, signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS) })
-    .then(async (response) => ({ status: response.status, body: await response.json() }));
-  finished_uploads.set(id, { path, at: now, answer });
+  const answer = Promise.resolve().then(() => hand_over(whole));
+  store.finished.set(id, { scope, at: now, answer });
   try {
     const result = await answer;
-    http_result(home, site, 'upload', Date.now() - started, result.status >= 400 ? { status: result.status } : null);
     // A refused file is not kept: sending it again is a new attempt.
-    if (result.status >= 400) finished_uploads.delete(id);
+    if (result.status >= 400) store.finished.delete(id);
     return result;
   } catch (error) {
-    finished_uploads.delete(id);
-    http_result(home, site, 'upload', Date.now() - started, error);
+    store.finished.delete(id);
     throw error;
   }
+}
+
+/**
+ * Collect one part of a paired device's attachment upload; once every part has arrived, send the whole file to the
+ * local website as the bridge (collect_upload_parts).
+ */
+export async function room_upload(home, site, payload, { fetcher = site_fetch, now = Date.now() } = {}) {
+  const { id, path, content_type = 'application/octet-stream' } = payload || {};
+  const invalid = { status: 400, body: { error: '附件上传请求无效' } };
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(id) || typeof path !== 'string' || !UPLOAD_PATH.test(path)
+      || typeof content_type !== 'string') return invalid;
+  const hand_over = async bytes => {
+    const started = Date.now();
+    try {
+      const response = await fetcher(`${local_origin(home)}${path}`, { method: 'POST', redirect: 'error', body: bytes,
+        headers: { ...bridge_headers(home, site), 'Content-Type': content_type }, signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS) });
+      const result = { status: response.status, body: await response.json() };
+      http_result(home, site, 'upload', Date.now() - started, result.status >= 400 ? { status: result.status } : null);
+      return result;
+    } catch (error) {
+      http_result(home, site, 'upload', Date.now() - started, error);
+      throw error;
+    }
+  };
+  const result = await collect_upload_parts(device_uploads, payload, { scope: path, max_size: attachment_limit(home) * 1024 * 1024, hand_over, now });
+  if (!result) return invalid;
+  return result.body?.incomplete ? { status: 400, body: { error: '附件不完整，请重新上传' } } : result;
 }
 
 /** Room credentials and website of the rooms this computer serves on its own local website, by room. */

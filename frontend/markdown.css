@@ -214,7 +214,7 @@ audio.cloud-player-media { width: min(560px, 100%); background: none; }
 .attachment-drafts { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin: 0; padding: 16px 14px 6px; }
 .attachment-drafts:empty { display: none; }
 .attachment-draft-image { position: relative; width: 88px; height: 88px; border-radius: 7px; background: #edf0f4; }
-.attachment-draft-image img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.attachment-draft-image img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; cursor: zoom-in; }
 .attachment-remove { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; color: #707b8c; background: transparent; cursor: pointer; font-size: 14px; }
 .attachment-remove:hover { color: #253044; background: #e9edf4; }
 .attachment-remove:disabled { opacity: .4; cursor: default; }

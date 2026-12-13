@@ -1051,6 +1051,11 @@ function visible_pending_requests(requests, predicate) {
     return !hidden;
   });
 }
+/** A pending request whose message already went into the member's running execution as a delivered interjection (#31272). */
+function steered_into_run(request, executions) {
+  return (executions || []).some((item) => item.member === request.member && ["dispatched", "started"].includes(item.status)
+    && (item.interjections || []).some((entry) => entry.status === "delivered" && (entry.message_ids || []).includes(request.message_id)));
+}
 // Requests waiting for a busy member, repeated read-only at the foot of the composer's queue tray (#31057).
 const member_queue = computed(() => free_queued.value.filter((card) => card.compact_queue && card.id.startsWith("queued-")));
 const free_queued = computed(() => {
@@ -1061,6 +1066,7 @@ const free_queued = computed(() => {
   const waking = new Set();
   const requests = room.value.free?.requests || [];
   const visible = visible_pending_requests(requests, (request) => request.status === "pending" && !request.execution_id
+    && !steered_into_run(request, room.value.free?.executions)
     && QUEUED_PURPOSES.has(request.purpose) && !request.discussion_session_id
     && members.get(request.member_id)?.status === "active" && !members.get(request.member_id).adopt_error
     // While smart scheduling is still judging an unnamed message the host is not woken yet (user 2026-11-23, #7974):
@@ -1701,7 +1707,8 @@ const request_badges = stable_computed(() => {
     // The request stays delivering until answered; the runner's delivery report (capabilities) says it reached the software.
     const delivered = request.status === "delivering" && (execution?.status === "started" || Boolean(execution?.capabilities));
     if (delivered) label = t('处理中');
-    if (request.status === "pending" && (source.executions || []).some((item) => item.member === request.member && ["dispatched", "started"].includes(item.status))) label = t('等待中：等当前执行结束');
+    if (request.status === "pending" && steered_into_run(request, source.executions)) label = t('已插入当前执行');
+    else if (request.status === "pending" && (source.executions || []).some((item) => item.member === request.member && ["dispatched", "started"].includes(item.status))) label = t('等待中：等当前执行结束');
     const title = declined(request) ? (request.external_outcome === "timeout" ? t('对方电脑在时限内没有确认唤醒') : t('对方电脑拒绝了这次唤醒'))
       : request.status === "failed" ? failures.get(request.execution_id) || t('执行失败') : REQUEST_CANCEL_REASONS[request.cancel_reason] || request.cancel_reason || "";
     const answer_execution = (source.executions || []).find((item) => item.answer_id === request.answer_id);
@@ -6314,7 +6321,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                  line and its tooltip why, so nothing moves. -->
             <div v-for="file in visible_attachments" :key="file.id" :class="file.preview_url ? 'attachment-draft-image' : 'attachment-draft-file'"
               :title="file.cloud ? t('大文件经你的云空间中转，不占用房间附件额度') : undefined">
-              <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name">
+              <img v-if="file.preview_url" :src="file.preview_url" :alt="file.file_name" :title="file.file_name" @click="bridge.preview_media_reference({ id: file.id, name: file.file_name, type: file.content_type, src: file.preview_url })">
               <template v-else>
                 <span v-html="bridge.attachment_file_icon(file.file_name)"></span>
                 <span class="attachment-name"><span :title="file.file_name">{{ file.file_name }}</span><small>{{ bridge.attachment_size(file.size) }}<UploadPercent :id="file.id" v-slot="{ percent, phase, via_cloud }"><template v-if="via_cloud"> · {{ percent === null || percent < 100 ? t('正在通过云盘加速上传 {percent}%', { percent: percent ?? 0 }) : t('已通过云盘加速上传') }}</template><template v-else-if="file.cloud"> · {{ percent === null ? t('经云空间上传') : percent < 100 ? t('上传到云空间 {percent}%', { percent }) : t('已上传到云空间') }}</template><template v-else-if="percent !== null"> · {{ phase === 'compress' ? t('压缩中 {percent}%', { percent }) : percent < 100 ? t('上传中 {percent}%', { percent }) : t('已上传') }}</template></UploadPercent></small></span>
