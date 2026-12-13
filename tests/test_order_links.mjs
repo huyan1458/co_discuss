@@ -54,8 +54,9 @@ function fixture(t, { clean = true } = {}) {
   return { home, ctx, service, template };
 }
 
-async function live_fixture(t, delivery = { mode: 'count' }, workflow = true) {
+async function live_fixture(t, delivery = { mode: 'count' }, workflow = true, service_options) {
   const f = fixture(t, { clean: false });
+  const overrides = service_options?.(f) || {};
   const database = join(dirname(f.home), 'site.sqlite3');
   const script = 'import sys; from backend.server import DiscussionServer,init_database; init_database(sys.argv[1],seed=False); '
     + "server=DiscussionServer(('127.0.0.1',0),sys.argv[1],local_launch=True); print(server.server_port,flush=True); server.serve_forever()";
@@ -70,7 +71,7 @@ async function live_fixture(t, delivery = { mode: 'count' }, workflow = true) {
     child.once('exit', () => reject(new Error(errors)));
   });
   const ctx = { ...f.ctx(), site: `http://127.0.0.1:${port}` };
-  const body = f.service({ delivery, ...(!workflow ? { workflow: undefined } : {}) });
+  const body = f.service({ delivery, ...(!workflow ? { workflow: undefined } : {}), ...overrides });
   const { revision } = await link_check(f.home, ctx, body);
   const { link } = await link_create(f.home, ctx, { ...body, revision });
   const token = link.url.split('/').at(-1);
@@ -90,6 +91,37 @@ async function live_fixture(t, delivery = { mode: 'count' }, workflow = true) {
   const site_db = work => { const db = new DatabaseSync(database); try { return work(db); } finally { db.close(); } };
   return { ...f, link, token, ctx, options, new_code, call, row, owner, site_db };
 }
+
+test('redeeming a service with an API member retains its connection', async t => {
+  const base_url = 'http://127.0.0.1:1/v1';
+  const f = await live_fixture(t, { mode: 'count' }, false, ({ home }) => {
+    const key = save_api_key(home, { base_url, api_key: 'test-only' });
+    save_launch_settings(home, { participants: { Claude: { adapter: 'claude', executable: process.execPath },
+      DeepSeek: { adapter: 'api', base_url, api_protocol: 'chat', model: 'test-api-model', ...key } } });
+    const { template } = room_templates_command(home, { action: 'save', name: 'API service', template: {
+      members: [{ name: 'Claude', mode: 'cli' }, { name: 'DeepSeek', mode: 'cli' }], host: 'Claude' } });
+    return { template_id: template.id };
+  });
+  const failures = [];
+  const request = (code, overrides) => answer_order_link(f.home, { id: 'redeem-test', token: f.token, payload: { action: 'redeem', code: code.code } }, {
+    ...f.options, ...overrides, on_error: (error, step) => failures.push({ error, step }),
+  });
+  const redeem = async code => {
+    const result = await request(code);
+    assert.equal(result.envelope.status, 200, failures.at(-1)?.error.stack);
+    return JSON.parse(result.envelope.body).rooms[0].id;
+  };
+  const read_snapshot = () => with_ledger(f.home, db => JSON.parse(db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(f.link.link_id).snapshot));
+  const current_room = await redeem(f.new_code({ credits: 2 }));
+  assert.equal(read_snapshot().participants.DeepSeek.base_url, base_url);
+  assert.equal(f.row(current_room).bound, 1);
+  assert.deepEqual(failures, []);
+  const retry_code = f.new_code({ credits: 2 });
+  const unreachable = await request(retry_code, { launch: async () => { throw new Error('Launch test failure'); } });
+  assert.deepEqual([unreachable.envelope.status, JSON.parse(unreachable.envelope.body)], [504, { error: 'acceptance_unknown' }]);
+  assert.equal(failures.at(-1)?.step, 'launch-room');
+  assert.equal(f.row(await redeem(retry_code)).bound, 1);
+});
 
 test('listing a service names ineligible members and pins the template, workflow and note', async t => {
   const f = fixture(t);

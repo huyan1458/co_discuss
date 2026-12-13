@@ -718,7 +718,7 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
           // A private order link's page (runner/order_links.mjs): its own frame, answered from the order ledger.
           const response = bot_mcp ? await answer_bot_mcp(home, frame)
             : await (await import('./order_links.mjs')).answer_order_link(home, frame, {
-              on_error: error => log(`${site}: service room request failed (${frame.id}): ${error.message}`),
+              on_error: (error, step) => log(`${site}: service room request failed (${frame.id}, ${step}): ${error.message}`),
             });
           if (!finished && socket.readyState === WebSocket.OPEN) {
             const output = JSON.stringify(response);

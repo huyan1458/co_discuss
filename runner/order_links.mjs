@@ -63,7 +63,7 @@ function member_problem(defaults, name, choice) {
   try { profile = participant_profile(name, defaults, { entry: 'web', participants: { [name]: choice } }, false); }
   catch (error) { return { problem: { rule: 'unavailable', message: error.message } }; }
   // Pinned, so an order starts the very software checked here even if the saved defaults change meanwhile.
-  const safe_fields = ['adapter', 'model', 'effort', 'service_tier', 'executable'];
+  const safe_fields = ['adapter', 'model', 'effort', 'service_tier', 'executable', 'base_url', 'api_protocol', 'api_key_ref', 'image_input'];
   const capabilities = adapter_capabilities(profile.adapter);
   const warnings = [!capabilities.service_room && 'global_context', !capabilities.write_confines_reads && 'outside_reads'].filter(Boolean);
   return { profile: Object.fromEntries(safe_fields.filter(key => profile[key] !== undefined).map(key => [key, profile[key]])),

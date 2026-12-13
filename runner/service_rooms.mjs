@@ -39,6 +39,15 @@ function initial_quota(code, now) {
 }
 
 async function site_call(row, route, options) {
+  return at_step(`guest.${route}`, () => request_site(row, route, options));
+}
+
+async function at_step(step, run) {
+  try { return await run(); }
+  catch (error) { error.service_step ??= step; throw error; }
+}
+
+async function request_site(row, route, options) {
   const { body, guest = false, fetch_site = site_fetch } = options;
   const base = guest ? '/api/external/rooms/' : '/api/rooms/';
   const path = guest ? `/guest/${route}` : `/guest/service-${route}`;
@@ -96,7 +105,7 @@ function reserve_room(home, link, code, request_id) {
 async function make_room(home, row, link, code, options) {
   const snapshot = JSON.parse(link.snapshot);
   if (!snapshot.service_room) return reply(403, { error: 'service_unavailable' });
-  if (!row.room_id) row = await launch_room(home, row, link, snapshot, options);
+  if (!row.room_id) row = await at_step('launch-room', () => launch_room(home, row, link, snapshot, options));
   const state = await site_call(row, 'bind', { ...options, body: { code_id: code.code_id, token_hash: sha256(row.guest_token),
     label: t('访客'), activates_by: code.expires_at, minutes: code.minutes,
     credits: code.credits, timeout_minutes: snapshot.timeout_minutes } });
@@ -203,7 +212,7 @@ export async function service_room_call(home, link, code, payload, options) {
     if (link.revoked_at && result.status === 200) result.body.unlisted = true;
     return result;
   } catch (error) {
-    if (!error.service_response) options.on_error?.(error);
+    if (!error.service_response) options.on_error?.(error, error.service_step || payload.action);
     return error.service_response || (['message', 'room-create', 'redeem'].includes(payload.action)
       ? reply(504, { error: 'acceptance_unknown' }) : reply(503, { error: 'computer_offline' }));
   }
