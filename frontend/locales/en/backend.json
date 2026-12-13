@@ -552,6 +552,7 @@
   "{name} 已转为本机托管，原手动凭证已停用：回答房间任务用任务给出的凭证；主动发言用本机服务接管时写给你的主动发言凭据（本机 codiscuss 会在报错里给出它的路径）": "{name} is now managed locally, and its manual credential has been disabled. Answer room tasks with the credential each task provides; for proactive messages, use the proactive credential the local service wrote when it took over (the local codiscuss gives its path in the error)",
   "{value1} 已是本房间成员；离开的成员请用请回": "{value1} is already a room member. Use Bring back for members who have left",
   "{value1} 正在执行且无法打断，这条消息继续排队，等它答完后发送": "{value1} is running and cannot be interrupted. This message will remain queued until the reply finishes",
+  "这条消息没有在等正在执行的成员，无需插话": "This message is not waiting for a member at work, so there is nothing to interject",
   "一次执行最多插话 {max_interjections} 条": "A run allows at most {max_interjections} steering messages",
   "专家状态已变化，请重新获取 turn roster 后再安排": "The expert state has changed. Read turn roster again before assigning turns",
   "主动发言不关联请求，不能带：{fields}": "Proactive messages are not associated with requests and cannot include: {fields}",

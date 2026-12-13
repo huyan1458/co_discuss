@@ -6123,6 +6123,27 @@ def interrupt_for_message(connection, room_id, message_id):
     return bool(busy)
 
 
+
+def interject_message(connection, room_id, message_id, token):
+    """The owner's "interject" on a message already posted and still waiting for busy members (user 2026-12-13, #31413):
+    the same as "send now" of a queued message, so a message the scheduler handed to a busy host is not stuck in line.
+
+    Bound to one known message of the owner, so it takes no revision; a repeat reuses the same interjection.
+
+    Returns:
+        `{"message_id", "interjected"}`.
+
+    Raises:
+        FileExistsError: no recipient of the message is still waiting on running work, or one can neither take an
+            interjection nor be stopped.
+    """
+    require_owner(connection, room_id, token)
+    begin_write(connection)
+    owner_message(connection, room_id, message_id)
+    if not interrupt_for_message(connection, room_id, message_id):
+        raise FileExistsError(Text("这条消息没有在等正在执行的成员，无需插话"))
+    return {"message_id": message_id, "interjected": True}
+
 def withdrawals(connection, room_id):
     """The room's taken-back messages by id, so the page keeps them in place while AI readers skip them."""
     return [{key: value for key, value in dict(row).items() if value is not None} for row in connection.execute(

@@ -67,7 +67,7 @@ from .external_members import (GUEST_SERVICE_ACTIONS, SERVICE_UPLOAD_FILE_BYTES,
                                guest_display_names, guest_error, guest_guard, service_upload_guest,
                                guest_now, guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
 from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
-from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, retract_message, rewind_plan, rewind_room,
+from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, interject_message, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
 from .room_trace import message_trace
 from .free_room import review_capability, review_roster, checked_review_plan, save_review_plan, check_review_retry
@@ -10583,6 +10583,10 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts[3:4] in (["topic"], ["turns"]):
             return self.handle_host_api(connection, parts, params, method)
+        if len(parts) == 6 and parts[3] == "messages" and parts[5] == "interject" and method == "POST":
+            result = interject_message(connection, room_id, int(parts[4]), token)
+            connection.commit()
+            return self.respond(result)
         if len(parts) == 6 and parts[3] == "messages" and parts[5] == "retract" and method == "POST":
             result = retract_message(connection, room_id, int(parts[4]), token)
             drain_room_queue(connection, room_id)

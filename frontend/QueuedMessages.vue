@@ -8,7 +8,8 @@ import UploadPercent from "./UploadPercent.vue";
  * each can be sent at once, deleted, edited in the composer or dragged into another order; a stop pauses the queue.
  * A mouse drags a row at once; a finger holds it first, so a swipe still scrolls the list.
  */
-// memberQueue: requests already sent and handed to a busy member, shown read-only under the owner's messages (#31057).
+// memberQueue: requests already sent and handed to a busy member, under the owner's messages (#31057); the owner can
+// interject, edit or delete its own message there (#31413).
 const props = defineProps({ queue: { type: Object, required: true }, roomId: { type: String, required: true }, memberQueue: { type: Array, default: () => [] } });
 const { bridge, view, act } = inject("discussion");
 const PREVIEW_DELAY_MS = 700;
@@ -105,6 +106,14 @@ function send_action(item) {
   if (item.send_mode === "interrupt") return { label: t('打断并发送'), tip: t('接收者正在执行且不支持插话：先打断它这一轮，再连同这条一起处理'), icon: "i-lucide-corner-down-right" };
   if (item.send_mode === "wait") return { label: t('立即发送'), tip: t('接收者正在执行，既不能插话也不能打断，这条会继续排队'), icon: "i-lucide-corner-down-right" };
   return { label: t('立即发送'), tip: t('立即发出'), icon: "i-lucide-corner-down-right" };
+}
+
+// The member rows whose interject, edit or delete is on its way, so a second click cannot repeat it.
+const member_busy = reactive(new Set());
+/** Interject, edit (take back into the composer) or delete a posted message still waiting for a busy member (#31413). */
+async function member_act(card, name) {
+  member_busy.add(card.id);
+  try { await act(name, card.request_message_id); } finally { member_busy.delete(card.id); }
 }
 
 function menu(item) {
@@ -272,8 +281,18 @@ onBeforeUnmount(() => { release(); tray_rise?.cancel(); });
       </span>
     </div>
     <div v-for="card in memberQueue" :key="card.id" role="listitem" class="queued-row queued-member-row">
-      <span class="queued-leading" aria-hidden="true"><UIcon name="i-lucide-clock" /></span>
+      <span class="queued-leading" aria-hidden="true"><UIcon :name="member_busy.has(card.id) ? 'i-lucide-loader-circle' : 'i-lucide-clock'" :class="{ 'animate-spin': member_busy.has(card.id) }" /></span>
       <span class="queued-text">{{ t('{member} 排队中：做完当前这件后接 #{message}', { member: bridge.display_name(card.author), message: card.request_message_id }) }}</span>
+      <span v-if="card.owner_message" class="queued-actions">
+        <UTooltip v-if="card.send_mode === 'steer' || card.send_mode === 'interrupt'" :text="send_action(card).tip" :ui="{ content: 'queued-tooltip' }">
+          <UButton :label="send_action(card).label" :aria-label="send_action(card).label" :icon="send_action(card).icon" size="xs" color="neutral" variant="ghost" class="queued-action queued-send-now"
+            :disabled="member_busy.has(card.id)" @click.stop="member_act(card, 'message_interject')" />
+        </UTooltip>
+        <UButton icon="i-lucide-trash-2" size="xs" color="neutral" variant="ghost" class="queued-action" :aria-label="t('删除排队消息')" :disabled="member_busy.has(card.id)" @click.stop="member_act(card, 'message_delete')" />
+        <UDropdownMenu :items="[[{ label: t('编辑消息'), icon: 'i-lucide-pencil', onSelect: () => member_act(card, 'retract_message') }]]" :content="{ align: 'end', sideOffset: 4, onCloseAutoFocus: (event) => event.preventDefault() }" :ui="{ content: 'channel-menu' }">
+          <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" class="queued-action" :aria-label="t('排队消息操作')" :disabled="member_busy.has(card.id)" />
+        </UDropdownMenu>
+      </span>
     </div>
   </div>
 </template>

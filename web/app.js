@@ -3882,7 +3882,10 @@ function apply_expert_preset(name, preset) {
   const platform = platform_of(name);
   const base = preset_platform_profile(platform, state.launch.profiles[platform]);
   const profile = { ...structuredClone(base), project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, preset.project_access || "read") };
-  for (const field of ["model", "effort", "service_tier", "system_prompt"]) if (Object.hasOwn(preset, field)) profile[field] = preset[field];
+  // A saved preset leaves out an empty model, effort or speed (the software's own default), so a missing one is "",
+  // not the platform card's last choice.
+  for (const field of ["model", "effort", "service_tier"]) profile[field] = preset[field] || "";
+  if (Object.hasOwn(preset, "system_prompt")) profile.system_prompt = preset.system_prompt;
   if (profile.adapter === "api" && !profile.model) profile.model = base.model;
   if (!preset._from_workflow && preset.scope === "project") {
     profile.preset_scope = "project";
@@ -12279,8 +12282,18 @@ async function retry_delivery({ execution_id, action }) {
   if (state.room?.id === room_id) await refresh_room();
 }
 
-/** Take back the user's message, its text returning to an empty input for editing; once members started on it, see `stop_and_rewind`. */
-async function retract_message(message_id) {
+/** Push a posted message still waiting for a busy member into its running turn, as "send now" does for a queued one (#31413). */
+async function interject_message(message_id) {
+  const room_id = state.room.id;
+  await request_json(`/api/rooms/${room_id}/messages/${message_id}/interject`, {});
+  if (state.room?.id === room_id) await refresh_room();
+}
+
+/**
+ * Take back the user's message, its text returning to an empty input for editing unless `restore` is false (a plain
+ * delete); once members started on it, see `stop_and_rewind`.
+ */
+async function retract_message(message_id, restore = true) {
   const room_id = state.room.id;
   const message = state.messages.find(item => item.id === message_id);
   let result;
@@ -12291,7 +12304,7 @@ async function retract_message(message_id) {
   }
   if (state.room?.id !== room_id) return;
   await refresh_room();
-  if (state.room?.id !== room_id || element("message-input").value.trim() || state.attachment_drafts.length) return;
+  if (!restore || state.room?.id !== room_id || element("message-input").value.trim() || state.attachment_drafts.length) return;
   await restore_taken_back(room_id, message, result.text);
 }
 
@@ -14615,6 +14628,7 @@ async function execute_view_action(name, value) {
     load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_and_send, fork_room, change_member, reorder_speakers, invite_member, copy_room_member,
     change_members_presence, enable_room_workflow, move_workflow_members, sync_room_workflow, set_room_host_workflows,
     adopt_recommendation, rate_decision,
+    message_interject: interject_message, message_delete: message_id => retract_message(message_id, false),
     queue_send: send_queued, queue_delete: delete_queued, question_answer: question_request,
     queue_reorder: ids => queue_request({ action: "reorder", ids }), queue_resume: () => queue_request({ action: "resume" }),
     queue_edit: edit_queued,

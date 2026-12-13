@@ -1056,7 +1056,23 @@ function steered_into_run(request, executions) {
   return (executions || []).some((item) => item.member === request.member && ["dispatched", "started"].includes(item.status)
     && (item.interjections || []).some((entry) => entry.status === "delivered" && (entry.message_ids || []).includes(request.message_id)));
 }
-// Requests waiting for a busy member, repeated read-only at the foot of the composer's queue tray (#31057).
+// Posted messages whose interjection is on its way, so the queued card's button cannot send it twice.
+const interjecting = reactive(new Set());
+/** Push a posted message waiting for a busy member into its running turn (#31413). */
+async function interject_queued(message_id) {
+  interjecting.add(message_id);
+  try { await act("message_interject", message_id); } finally { interjecting.delete(message_id); }
+}
+/**
+ * What interjecting a posted message would do to a busy member, read from its running execution's delivery report, as
+ * the site's `send_mode` does for a queued one: `steer` into the turn, `interrupt` it first, or `wait` (neither works).
+ */
+function busy_send_mode(name) {
+  const run = (room.value.free?.executions || []).find((item) => item.member === name && ["dispatched", "started"].includes(item.status));
+  const report = run?.capabilities;
+  return report?.steer || report?.resume ? "steer" : report?.stoppable === false ? "wait" : "interrupt";
+}
+// Requests waiting for a busy member, repeated at the foot of the composer's queue tray (#31057).
 const member_queue = computed(() => free_queued.value.filter((card) => card.compact_queue && card.id.startsWith("queued-")));
 const free_queued = computed(() => {
   // A share page is frozen in time: a request pending when it was made would say "waking" forever.
@@ -1073,6 +1089,7 @@ const free_queued = computed(() => {
     // only the "analysing" card shows, and the host's card appears once the judgment says it takes the message.
     && !(request.purpose === "route" && routing_messages.value.has(request.message_id) && !scheduler_decisions.value.get(request.message_id)?.length));
   const has_batch = new Set(visible.filter((request) => request.next_batch).map((request) => request.member_id));
+  const posted = new Map((view.value.messages || []).map((message) => [message.id, message]));
   const cards = visible.map((request) => {
       const member = members.get(request.member_id);
       const busy = ["dispatched", "started"].includes(member.execution?.status);
@@ -1091,8 +1108,10 @@ const free_queued = computed(() => {
         : later ? (in_batch ? t('将和上一条一起处理') : t('排队中：等上一轮结束'))
         : member.held_until ? t('排队中：等上一轮结束') : t('正在唤醒');
       const queued_at = request.layout_at ?? request.created_at;
+      const message = posted.get(request.message_id);
       return { id: `queued-${request.id}`, author: member.name, member_id: member.id, queued: true, slot_card: true, text,
         compact_queue: busy && member.access !== "manual" && !member.quota_until, created_at: queued_at, request_message_id: request.message_id,
+        send_mode: busy ? busy_send_mode(member.name) : "", owner_message: Boolean(message && can_retract(message)),
         layout_after: request.layout_after ?? request.message_id, layout_at: queued_at, layout_slot: request.layout_slot, marks: line_marks(member.name, null) };
     });
   const messages = new Map((view.value.messages || []).map(message => [message.id, message]));
@@ -5773,6 +5792,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <ScheduleCard :id="`execution-${message.id}`" icon="i-lucide-clock" plain :expandable="false" :label="t('排队中')"
             :title="t('已等 {value1}', { value1: format_elapsed(Math.max(0, now - Math.floor(message.created_at))) })">
             <template #text><span class="channel-checkin-line">{{ t('{member} 排队中：做完当前这件后接 #{message}', { member: author_display_name(message.author), message: message.request_message_id }) }}</span></template>
+            <template v-if="message.owner_message && ['steer', 'interrupt'].includes(message.send_mode)" #actions>
+              <UTooltip :text="message.send_mode === 'steer' ? t('接收者正在执行：把这条插进它这一轮，不中断已做的工作') : t('接收者正在执行且不支持插话：先打断它这一轮，再连同这条一起处理')">
+                <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-corner-down-right" :label="message.send_mode === 'steer' ? t('插话') : t('打断并发送')"
+                  :loading="interjecting.has(message.request_message_id)" @click="interject_queued(message.request_message_id)" />
+              </UTooltip>
+            </template>
           </ScheduleCard>
         </LiveClock>
         <!-- Work in progress is a compact card: who and how long, the stage as the main line with the stop key at its end, -->

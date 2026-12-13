@@ -1627,6 +1627,23 @@ class SingleMemberTests(FreeRoomTests):
                     self.assertEqual([item["message_id"] for item in follow["requests"]], [sent], "the next turn answers it")
                     self.assertEqual(self.answer(follow["id"], "答二")[0], 201)
 
+    def test_owner_interjects_a_posted_message_waiting_for_a_busy_member(self):
+        """A posted message still waiting for a busy member goes into its running turn on the owner's interject, once."""
+        self.say("一")
+        running = self.reserve()[1]
+        self.request(f"{self.path}/executions/{running['id']}",
+                     {"action": "delivery", "stoppable": True, "progress": True, "steer": True}, self.owner)
+        self.say("二")
+        sent = self.messages()[-1][0]
+        self.assertEqual(self.request(f"{self.path}/messages/{sent}/interject", {}, self.member)[0], 403)
+        for _ in range(2):
+            status, result = self.request(f"{self.path}/messages/{sent}/interject", {}, self.owner)
+            self.assertEqual((status, result.get("interjected")), (200, True), result)
+        inbox = self.request(self.path + "/inbox", token=self.owner)[1]
+        self.assertEqual(len(inbox["executions"][0]["interjections"]), 1, "a repeat reuses the same interjection")
+        self.assertEqual(self.answer(running["id"], "答一")[0], 201)
+        self.assertEqual(self.request(f"{self.path}/messages/{sent}/interject", {}, self.owner)[0], 409)
+
     def test_failure_affects_only_its_requests_and_release_requeues(self):
         """A failed execution keeps the room usable; a proven non-delivery returns requests to the queue."""
         self.say("一")

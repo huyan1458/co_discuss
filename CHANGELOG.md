@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.63 (2026-12-13 02:03)
+
+- New: a message already sent and waiting for a busy member can now be sent at once with “Steer” or “Interrupt and send”, without waiting for the current job to finish.
+
 ## 0.6.62 (2026-12-13 01:28)
 
 - New: click an image thumbnail in the composer or on the welcome page to preview it larger.
