@@ -31,6 +31,21 @@ export function read_address(path = location.pathname) {
   return match ? { machine: match[1], token: match[2] } : null;
 }
 
+/**
+ * The access code a link from "复制链接加码" carries as `#code=…` (the fragment never reaches a server), taken out of the
+ * address at once so it is not left in history or copied on; the rest of the address stays. "" when there is none.
+ */
+export function take_code_fragment(loc = globalThis.location, hist = globalThis.history) {
+  if (!loc?.hash) return "";
+  const params = new URLSearchParams(loc.hash.slice(1));
+  if (!params.has("code")) return "";
+  const value = normal_code(params.get("code"));
+  params.delete("code");
+  const rest = params.toString();
+  try { hist?.replaceState(hist.state, "", `${loc.pathname}${loc.search}${rest ? `#${rest}` : ""}`); } catch { /* the address stays as it is */ }
+  return value;
+}
+
 /** An access code as the owner hands it out: groups of four, upper case. */
 export function normal_code(value) {
   const plain = String(value || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
@@ -63,7 +78,7 @@ function base64_of(bytes) {
 const refusal_text = (error) => (REFUSALS[error] || (() => t("出错了，请稍后再试。")))();
 
 /** The page's state for one link: the service, the code, its rooms, what was read of each, and what may be sent now. */
-export function create_order_session(address) {
+export function create_order_session(address, { prefill = "" } = {}) {
   const api = address ? `/o/${address.machine}/${address.token}/api` : "";
   // `unlisted`: the owner took the service down; its codes still read their rooms but open and send nothing (B2 §0.2).
   const link = reactive({ online: null, invalid: !address, paused: false, unlisted: false, mode: "" });
@@ -80,8 +95,10 @@ export function create_order_session(address) {
   let store_key = "", open_room = "", room_timer = 0, rooms_timer = 0, room_delay = POLL_IDLE_MS;
 
   // Only the service unless the code is kept: the code, the room list and drafts otherwise stay in this page.
+  // A code from the link leaves what this browser kept alone until it is taken ("开始") or "记住" is ticked.
+  let store_held = Boolean(prefill);
   function save() {
-    if (!store_key) return;
+    if (!store_key || store_held) return;
     const kept = remember.value && code.value ? { job: job.value, code: code.value, rooms: rooms.value, drafts: { ...drafts } } : { job: job.value };
     try { localStorage.setItem(store_key, JSON.stringify(kept)); } catch { /* Private mode: nothing kept. */ }
   }
@@ -339,6 +356,7 @@ export function create_order_session(address) {
     const answer = await call({ action: "redeem", code: value });
     redeeming.value = false;
     if (answer.status === 200) {
+      store_held = false;
       code.value = value; code_error.value = ""; notice.value = "";
       take(answer.body);
       save();
@@ -350,6 +368,7 @@ export function create_order_session(address) {
     return false;
   }
   function set_remember(value) {
+    store_held = false;
     remember.value = value; save();
     if (value) keep_page_locale();
   }
@@ -364,6 +383,14 @@ export function create_order_session(address) {
     set_page_locale(locale_code, remember.value);
   }
   function set_draft(key, value) { drafts[key] = value; save(); }
+  /** Open the page again for another link to this service pasted into this tab (only `#code=` differs): the reload
+   * goes through `start` as a freshly opened link does, and the unsent drafts ride over it in this tab's storage. */
+  function reopen() {
+    if (store_key) {
+      try { sessionStorage.setItem(`${store_key}:reload`, JSON.stringify({ drafts: { ...drafts } })); } catch { /* drafts stay in the remembered store, if any */ }
+    }
+    location.reload();
+  }
 
   /** Read the service, then a kept code's rooms. */
   async function start() {
@@ -374,7 +401,11 @@ export function create_order_session(address) {
       sessionStorage.removeItem(`${store_key}:reload`);
     } catch { /* nothing carried */ }
     if (saved.job) job.value = saved.job;
-    if (!saved.code && carried.code) { code.value = carried.code; Object.assign(drafts, carried.drafts || {}); }
+    // A code handed in the link is the one meant now: it waits in the box for "开始", and no code kept from before
+    // (in this browser, or over a language switch) opens rooms meanwhile.
+    if (prefill) saved.code = carried.code = "";
+    if (!saved.code) Object.assign(drafts, carried.drafts || {});
+    if (!saved.code && carried.code) code.value = carried.code;
     if (saved.code) {
       code.value = saved.code; remember.value = true; rooms.value = saved.rooms || [];
       Object.assign(drafts, saved.drafts || {});
@@ -395,8 +426,8 @@ export function create_order_session(address) {
     if (kept && !link.invalid && link.online) await redeem(kept);
   }
 
-  return { link, job, quota, rooms, details, sending, code, remember, code_error, notice, redeeming, creating, drafts, uploads, read_only, now,
-    blocked_reason, add_files, remove_file, read_room, read_earlier, watch_room, refresh_rooms, create_room, post, redeem, forget, set_remember, set_draft, switch_locale, start };
+  return { link, job, quota, rooms, details, sending, code, remember, code_error, notice, redeeming, creating, drafts, uploads, read_only, now, prefill,
+    blocked_reason, add_files, remove_file, read_room, read_earlier, watch_room, refresh_rooms, create_room, post, redeem, forget, set_remember, set_draft, switch_locale, reopen, start };
 }
 
 /**

@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { branch_session, execution_marker, session_exists, session_preview, software_sessions, wipe_software_histories } from '../runner/adapters/index.mjs';
+import { adapter_capabilities } from '../runner/adapters/profiles.mjs';
 import { claude } from '../runner/adapters/claude.mjs';
 import { codex_cli, codex_usage, session_path } from '../runner/adapters/codex_cli.mjs';
 import { track_windows_codex_tree } from '../runner/adapters/common.mjs';
@@ -277,6 +278,21 @@ test('Grok makes a pending native fork at the latest turn and starts fresh for h
   assert.equal(session_exists(profile.adapter, branch.session_id, options), true);
   assert.deepEqual(await branch_session(profile, original, [22], options), { session_id: '' });
   assert.equal(await branch_session(profile, original, [22], { ...options, always: false }), null);
+});
+
+test('TRAE CLI retains the existing session on rewind and rejects history branching', async () => {
+  const profile = { adapter: 'trae_cli' };
+  const session_id = randomUUID();
+  assert.equal(adapter_capabilities(profile.adapter).rewind, 'kept');
+  await assert.rejects(branch_session(profile, session_id, [22], { spawn_process: assert.fail }), /trae_cli/);
+});
+
+test('TRAE CN exposes no existing-session or history operations', async () => {
+  const profile = { adapter: 'trae_app' };
+  const id = randomUUID();
+  assert.equal(session_exists(profile.adapter, id), false);
+  assert.deepEqual(software_sessions(profile.adapter), { available: false, sessions: [], next_offset: null });
+  await assert.rejects(branch_session(profile, id, [22], { spawn_process: assert.fail }), /trae_app/);
 });
 
 test('Grok history lists only sessions with one verified workspace in the allowed scope', t => {

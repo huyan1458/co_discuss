@@ -8,7 +8,7 @@ import { adapter_profile, platform_adapters } from '../runner/adapters/profiles.
 const LIVE = ["dispatched", "started"];
 /** Longest display name a member may be given. */
 export const MAX_LABEL = 32;
-const DEFAULT_PLATFORM_ORDER = ["Claude", "Codex", "Antigravity", "Grok", "CodeBuddy", "DSH", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Custom"];
+const DEFAULT_PLATFORM_ORDER = ["Claude", "Codex", "Antigravity", "Grok", "CodeBuddy", "TRAE", "DSH", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Custom"];
 
 /** Use saved positions first and append new platforms in the default presentation order. */
 export function ordered_roster_platforms(names, saved = []) {
@@ -25,6 +25,16 @@ export function reorder_roster_platforms(current, order) {
   const reordered = new Set(order);
   let index = 0;
   return current.map(name => reordered.has(name) ? order[index++] : name);
+}
+
+/**
+ * Whether a card would run at a project access level its software does not offer: its own level, else the shared one.
+ * Such a level is never raised (a software offering only 全放开 waits for the owner to pick it), so the card asks first.
+ */
+export function access_unoffered(profile, shared = "read") {
+  const levels = adapter_profile(profile?.adapter)?.access_levels;
+  const level = profile?.project_access || shared || "read";
+  return Boolean(levels && level !== "own" && !levels.includes(level));
 }
 
 /** A member is busy while it has queued requests or a live execution. */

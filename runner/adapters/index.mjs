@@ -56,8 +56,9 @@
  *     closed window or a refused operation: the runner then neither captures the last remark nor retries), `on_process(handle)` with `kill()` when it can stop (`handle.stop_on_shutdown = false` when only the owner's stop may
  *     run it, not the runner's shutdown), `on_output(path, line)` for its process log;
  *   - optional `recover_turn(record)` reads a delivery recorded by `task.on_recovery(record)` and returns
- *     `{status: 'completed'|'interrupted'|'failed'|'unknown', exact, text?, denied?, reason?, failure_class?, resets?, reset_at?}`
+ *     `{status: 'completed'|'interrupted'|'failed'|'unknown'|'pending'|'stopped', exact, text?, denied?, reason?, failure_class?, resets?, reset_at?}`
  *     without invoking software. Failure details use the same classification as `on_failure`;
+ *     `live_orphan_recovery` allows an adapter's exact pending record to keep being checked while its original software runs;
  *   - optional `receipt(config, id)` for deliveries confirmed later (`status: 'sidecar_pending'`),
  *     `into_window(profile, binding)` (this delivery goes into the member's own open window), `cleanup(directory)`
  *     (remove what a deleted room left in the software) and `sweep(service_home, user_home)` (back up and remove retired
@@ -84,6 +85,8 @@ import { codex_cli } from './codex_cli.mjs';
 import { grok_cli } from './grok_cli.mjs';
 import { grok_bot } from './grok_bot.mjs';
 import { deepseek_harness } from './deepseek_harness.mjs';
+import { trae_app } from './trae_app.mjs';
+import { trae_cli } from './trae_cli.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
 import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
 import { vision_profile } from './api_pi.mjs';
@@ -98,7 +101,7 @@ export function takes_images(profile, service_home = '') {
   return profile_takes_images(vision_profile(profile, service_home));
 }
 
-export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, grok_bot, deepseek_harness, api]
+export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, grok_bot, deepseek_harness, trae_cli, trae_app, api]
   .map(behaviour => [behaviour.id, { ...adapter_profile(behaviour.id), ...behaviour }]));
 const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 
@@ -108,6 +111,17 @@ export function adapter_of(id) { return ADAPTERS[id] || null; }
 /** Runtime eligibility for restricted access, or null for adapters without a version requirement. */
 export function restricted_access(profile) {
   return adapter_of(profile?.adapter)?.restricted_access?.(profile) ?? null;
+}
+
+/** Read the selected installation's compatibility without launching it or changing project access. */
+export function software_availability(profile) {
+  return adapter_of(profile?.adapter)?.software_availability?.(profile) ?? null;
+}
+
+/** Recheck versions and required components at a launch boundary. */
+export function assert_software_available(profile) {
+  const availability = software_availability(profile);
+  if (availability && !availability.available) throw new Error(availability.reason);
 }
 
 /** Validate a new restricted tier selection without changing the saved tier. */
@@ -140,6 +154,8 @@ export function cli_login_programs() {
 /** Check the configured file against the adapter's supported Windows entry points. */
 export function valid_software_executable(id, path) {
   if (!path || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
+  const validate = adapter_of(id)?.valid_executable;
+  if (validate) return Boolean(validate(path));
   if (process.platform !== 'win32') return true;
   const extension = extname(path).toLowerCase();
   return extension === '.exe' || (extension === '.cmd' && adapter_profile(id)?.setup_probe?.allow_cmd === true);
@@ -254,7 +270,8 @@ function prepare_group_workspace(directory) {
  * Never attach the resolved values to the task or to adapter diagnostics.
  */
 export function with_child_environment(spawn_process, resolve_environment) {
-  return (command, args, options = {}) => {
+  return (command, args, { inherit_task_environment = true, ...options } = {}) => {
+    if (!inherit_task_environment) return spawn_process(command, args, options);
     const env = { ...(options.env || process.env) };
     for (const [name, value] of Object.entries(resolve_environment())) {
       if (process.platform === 'win32') {

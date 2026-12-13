@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads';
 
 import { atomic_json } from './files.mjs';
 import { is_legacy_codiscuss_agy_rule } from './adapters/antigravity_cli.mjs';
-import { setup_clients } from './adapters/profiles.mjs';
+import { adapter_profile, setup_clients } from './adapters/profiles.mjs';
 import { launch_settings, save_launch_settings } from './discussion_launch.mjs';
 import { assert_shared_home, service_home } from './discussion_service.mjs';
 import { SKILLS, install_optional_skills, install_skills, install_workflows, remove_legacy_skills, retire_steward_skills, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
@@ -31,6 +31,8 @@ const AGY_RULE_RECORD = 'agy-permission.json';
 const AGY_SETTINGS_BACKUP = 'agy-settings.backup.json';
 const SKILL_RECORD = 'skills-manifest.json';
 const CLIENTS = Object.fromEntries(setup_clients().map(client => [client.key, client]));
+const SHARED_PLATFORMS = new Set(Object.entries(Object.groupBy(Object.values(CLIENTS), client => client.name))
+  .filter(([, editions]) => editions.length > 1).map(([name]) => name));
 const OPTIONS = { yes: { type: 'boolean' }, clients: { type: 'string' }, python: { type: 'string' },
   ...Object.fromEntries(Object.keys(CLIENTS).map(key => [key, { type: 'string' }])),
   port: { type: 'string' }, prefix: { type: 'string' }, 'skills-home': { type: 'string' },
@@ -39,9 +41,9 @@ const OPTIONS = { yes: { type: 'boolean' }, clients: { type: 'string' }, python:
 const HELP = t(`用法：codiscuss install [选项] / codiscuss setup [选项]
 install 将当前 npm 包安装为持久命令，再运行 setup；setup 配置已有安装。
   --yes                     使用已检测且支持自动接入的软件，冲突保留并报告
-  --clients codex,claude,antigravity,grok,codebuddy,cursor  选择 CLI；none 只配置网站
+  --clients {value1}  选择软件；none 只配置网站
   --python PATH             指定 Python 3.10+ 原生可执行文件
-  --codex/--claude/--antigravity/--grok/--codebuddy/--cursor PATH  指定 CLI（Windows 为 .exe，Cursor 也支持 .cmd）
+  --{value2} PATH  指定相应软件的可执行文件
   --port PORT               本机网站端口，默认 8765
   --no-start / --no-open     只配置 / 启动但不打开浏览器
   --prefix DIR              npm 安装前缀（install）
@@ -55,11 +57,11 @@ install 将当前 npm 包安装为持久命令，再运行 setup；setup 配置�
                             交互运行时也可在“安装配置”里逐个勾选；不选则不安装，选择不会记住
   --optional-skills         安装全部可选随包技能（如 forum-browsing）到已选软件的技能目录；本地已有改动的保留原件并报告冲突；
                             交互运行时也可在“安装配置”里逐个勾选；不选则不安装，选择不会记住
-仅检测 CLI。Antigravity（显示名 Gemini）使用 agy；Grok Build 使用 grok；CodeBuddy Code 使用 codebuddy。
+Antigravity（显示名 Gemini）使用 agy；Grok Build 使用 grok；CodeBuddy Code 使用 codebuddy。
 Cursor 当前只安装技能，可手动参与；全自动接入尚未提供。已有软件设置保留。
-显式软件路径可更新已支持的 CLI 配置。安装不会开始讨论。
+显式软件路径可更新现有配置。安装不会开始讨论。
 中文摘要写入 stderr；输出被重定向或加 --json 时结果 JSON 写入 stdout；退出码 0=完成，2=配置待处理，1=失败。
-`);
+`, { value1: Object.keys(CLIENTS).join(','), value2: Object.keys(CLIENTS).join('/--') });
 
 /** Read local settings stored outside the npm installation. */
 export function local_settings(home = service_home()) {
@@ -165,36 +167,50 @@ function* native_candidates(client, search_path, env) {
   }
 }
 
-function find_native_client(client, candidates) {
+function find_native_client(client, candidates, profile) {
+  const desktop = profile?.kind === 'app';
+  const windows = process.platform === 'win32';
+  if (desktop && !windows) return '';
+  const names = windows ? profile?.windows_executables?.map(name => name.toLowerCase()) : null;
   for (const path of candidates) {
-    const probe = probe_cli(path, client.allow_cmd);
-    if (probe?.status === 0 && !client.reject_version?.test((probe.stdout || probe.stderr || '').trim())) return path;
+    if (names && !names.includes(basename(path).toLowerCase())) continue;
+    if (desktop) {
+      try {
+        if (statSync(path).isFile()) return path;
+      } catch { /* Continue when an installation candidate is missing or inaccessible. */ }
+    } else {
+      const probe = probe_cli(path, client.allow_cmd);
+      if (probe?.status === 0 && !client.reject_version?.test((probe.stdout || probe.stderr || '').trim())) return path;
+    }
   }
   return '';
 }
 
-/** Verify declared CLI entry points, without checking login or calling a model. */
+/** Detect installed software without starting desktop apps or checking login. */
 export function detect_clients(options = {}, search_path = process.env.PATH || '', env = process.env) {
   return Object.entries(CLIENTS).map(([key, client]) => {
     const explicit = options[key] && resolve(options[key]);
     const candidates = explicit ? [explicit] : native_candidates(client, search_path, env);
-    const executable = find_native_client(client, candidates);
-    if (explicit && !executable) throw new Error(t('{value1} 路径无法运行：{value2}', { value1: client.name, value2: explicit }));
-    return { ...client, executable: executable || '' };
+    const profile = adapter_profile(client.adapter);
+    const executable = find_native_client(client, candidates, profile);
+    const label = SHARED_PLATFORMS.has(client.name) ? profile.label : client.name;
+    if (explicit && !executable) throw new Error(t('{value1} 路径无法运行：{value2}', { value1: label, value2: explicit }));
+    return { ...client, label, executable };
   });
 }
 
 /** Select detected clients interactively or through explicit noninteractive options. */
-async function selected_clients(options, detected) {
+async function selected_clients(options, detected, existing) {
   let choice = options.clients;
   if (choice === undefined && !options.yes) {
     if (!process.stdin.isTTY) throw new Error(t('非交互终端请使用 --yes 或 --clients；只配置网站可用 --clients none。'));
-    const items = detected.map(item => ({ label: item.name, hint: item.executable ? short_path(item.executable) : t('未检测到 CLI'),
-      checked: Boolean(item.executable && item.adapter), disabled: !item.executable }));
+    const defaults = requested_clients(undefined, detected, options, existing);
+    const items = detected.map(item => ({ label: item.label, hint: item.executable ? short_path(item.executable) : t('未检测到'),
+      checked: defaults.includes(item), disabled: !item.executable }));
     const checked = await checkbox_prompt(t('选择要接入的软件'), items);
     choice = detected.filter((_, index) => checked[index]).map(item => item.key).join(',') || 'none';
-  } else if (!styled) for (const item of detected) process.stderr.write(`${item.name}：${item.executable || t('未检测到 CLI')}\n`);
-  return requested_clients(choice, detected);
+  } else if (!styled) for (const item of detected) process.stderr.write(`${item.label}：${item.executable || t('未检测到')}\n`);
+  return requested_clients(choice, detected, options, existing);
 }
 
 /**
@@ -273,15 +289,22 @@ function install_launcher_in_worker(home) {
 }
 
 /** Validate an explicit selection without prompting or changing files. */
-function requested_clients(choice, detected) {
+function requested_clients(choice, detected, options = {}, existing = {}) {
   const available = detected.filter(item => item.executable);
   const keys = !choice ? available.filter(item => item.adapter).map(item => item.key)
     : choice === 'none' ? [] : choice.split(',').map(item => item.trim());
   for (const key of keys) {
     if (!CLIENTS[key]) throw new Error(t('不支持的软件：{value1}', { value1: key }));
-    if (!available.some(item => item.key === key)) throw new Error(t('{value1} 未检测到，请安装其 CLI 或提供路径。', { value1: key }));
+    if (!available.some(item => item.key === key)) throw new Error(t('{value1} 未检测到，请安装或提供路径。', { value1: key }));
   }
-  return detected.filter(item => keys.includes(item.key));
+  const selected = new Map();
+  for (const item of detected.filter(client => keys.includes(client.key))) {
+    const previous = selected.get(item.name);
+    if (!previous || options[item.key] || (!options[previous.key] && existing?.[item.name]?.adapter === item.adapter)) {
+      selected.set(item.name, item);
+    }
+  }
+  return [...selected.values()];
 }
 
 /** Compare executable destinations, including symlinks and Windows path casing. */
@@ -297,20 +320,20 @@ function same_executable(left, right) {
 /** Resolve an existing profile mismatch without silently switching the user's client. */
 async function choose_profile(client, current, options) {
   const detected = { adapter: client.adapter, executable: client.executable };
-  if (!client.adapter) return { client: client.name, status: 'manual' };
+  if (!client.adapter) return { client: client.label, status: 'manual' };
   const differs = current && (current.adapter !== client.adapter || !same_executable(current.executable, client.executable));
   let update = Boolean(options[client.key]), acknowledged = false;
   if (differs && !update && !options.yes && process.stdin.isTTY) {
     const choice = await ask(t(`{value1} 已有配置：{value2} / {value3}
-检测到 CLI：{value4}
-保留已有配置或更新为此 CLI？`, { value1: client.name, value2: current.adapter || t('未设置类型'), value3: current.executable || t('未设置路径'), value4: client.executable }), t('[保留/更新，默认保留]'));
+检测到：{value4}
+保留已有配置或更新为此软件？`, { value1: client.label, value2: current.adapter || t('未设置类型'), value3: current.executable || t('未设置路径'), value4: client.executable }), t('[保留/更新，默认保留]'));
     update = ['更新', 'update', 'u'].includes(choice.trim().toLowerCase());
     acknowledged = !choice.trim() || ['保留', 'keep', 'k'].includes(choice.trim().toLowerCase());
   }
-  if (differs && !update) return { client: client.name, status: acknowledged ? 'retained' : 'pending',
+  if (differs && !update) return { client: client.label, status: acknowledged ? 'retained' : 'pending',
     effective: { adapter: current.adapter, executable: current.executable }, detected,
     action: t('如需更新，运行 codiscuss setup --clients {value1} --{value2} "{value3}"；交互 setup 也可确认保留。', { value1: client.key, value2: client.key, value3: client.executable }) };
-  return { client: client.name, status: 'configured', effective: detected };
+  return { client: client.label, status: 'configured', effective: detected };
 }
 
 /**
@@ -397,9 +420,9 @@ async function configure_clients(home, selected, options, existing, optional_ski
     const retired = [client.legacy_skills && real_directory(join(user_home, ...client.legacy_skills)), own]
       .filter(path => path && path !== directory);
     const current = installed.get(directory);
-    skills.push({ client: client.name, results: current.results,
+    skills.push({ client: client.label, results: current.results,
       legacy: [...current.retired, ...retired.flatMap(path => [...retire_steward_skills(path, record), ...remove_legacy_skills(path, record)])] });
-    if (current.optional.length) optional_skills.push({ client: client.name, results: current.optional });
+    if (current.optional.length) optional_skills.push({ client: client.label, results: current.optional });
   }
   save_launch_settings(home, { participants });
   const legacy = remove_legacy_agy_rules(home, user_home);
@@ -466,11 +489,11 @@ async function setup(options) {
   if (styled && !process.env.CODISCUSS_TUI_NESTED) step(t('运行环境就绪'), [environment_line(python, port)]);
   const scan = spinner(t('检测已安装的 AI 软件'));
   const detected = detect_clients(options);
-  const width = Math.max(...detected.map(item => text_width(item.name)));
+  const width = Math.max(...detected.map(item => text_width(item.label)));
   const listed = options.clients !== undefined || options.yes
-    ? detected.map(item => `${pad(item.name, width)}  ${tone.dim(item.executable ? short_path(item.executable) : t('未检测到 CLI'))}`) : [];
-  scan.done(t('检测到 {value1} 个可接入的 CLI', { value1: detected.filter(item => item.executable).length }), listed);
-  const selected = await selected_clients(options, detected);
+    ? detected.map(item => `${pad(item.label, width)}  ${tone.dim(item.executable ? short_path(item.executable) : t('未检测到'))}`) : [];
+  scan.done(t('检测到 {value1} 个可接入的软件', { value1: detected.filter(item => item.executable).length }), listed);
+  const selected = await selected_clients(options, detected, launch_settings(home).participants);
   const choices = await install_choices(options, home, selected.length > 0);
   const workflow_names = choices.workflows;
   const configured = await configure_clients(home, selected, options, launch_settings(home).participants, choices.optional_skills);
@@ -575,7 +598,7 @@ function report_setup(result, options = {}) {
   const lines = [labels[result.status]];
   for (const profile of result.profiles) lines.push(profile.status === 'manual'
     ? t('{value1}：仅安装技能，可手动参与，尚不支持全自动接入。', { value1: profile.client })
-    : `${profile.client}：${profile.status === 'configured' ? t('CLI 已配置') : t('沿用已有配置')}（${profile.effective.adapter} / ${profile.effective.executable || t('未设置路径')}）`);
+    : `${profile.client}：${profile.status === 'configured' ? t('已配置') : t('沿用已有配置')}（${profile.effective.adapter} / ${profile.effective.executable || t('未设置路径')}）`);
   for (const permission of result.permissions) {
     if (permission.status === 'removed') lines.push(t('{value1}：已移除旧版全局放行规则（{value2}）', { value1: permission.client, value2: permission.path }));
   }
@@ -604,7 +627,7 @@ function report_styled(result, options) {
   const rows = [];
   if (result.local?.running) rows.push([t('网站'), tone.cyan(result.local.url), options['no-open'] ? '' : t('已在浏览器打开')]);
   for (const profile of result.profiles) rows.push(profile.status === 'manual' ? [profile.client, t('仅安装技能，可手动参与'), t('尚不支持全自动接入')]
-    : [profile.client, `${profile.status === 'configured' ? t('CLI 已配置') : t('沿用已有配置')} · ${profile.effective.adapter}`, short_path(profile.effective.executable) || t('未设置路径')]);
+    : [profile.client, `${profile.status === 'configured' ? t('已配置') : t('沿用已有配置')} · ${profile.effective.adapter}`, short_path(profile.effective.executable) || t('未设置路径')]);
   for (const permission of result.permissions) {
     if (permission.status === 'removed') rows.push([permission.client, t('已移除旧版全局放行规则'), short_path(permission.path)]);
   }

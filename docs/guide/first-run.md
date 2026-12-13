@@ -31,7 +31,14 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-安装器可检测并配置 Codex CLI、Claude Code CLI、Antigravity CLI（Gemini）、Grok Build CLI 和 CodeBuddy Code CLI。它先查命令路径，再查已知的原生安装位置，并用 `--version` 核对，不会登录。要单独配置 Grok 与 CodeBuddy，可以运行 `codiscuss setup --clients grok,codebuddy`，也可用 `--grok PATH` 或 `--codebuddy PATH` 指定原生程序。Cursor CLI 需显式选择，只安装手动参与的技能。
+安装器可检测并配置 Codex CLI、Claude Code CLI、Antigravity CLI（Gemini）、Grok Build CLI、TRAE CLI 和 CodeBuddy Code CLI。它先查命令路径，再查已知的原生安装位置，并用 `--version` 核对 CLI，不会登录。要单独配置 Grok 与 CodeBuddy，可以运行 `codiscuss setup --clients grok,codebuddy`，也可用 `--grok PATH` 或 `--codebuddy PATH` 指定原生程序。Cursor CLI 需显式选择，只安装手动参与的技能。
+
+- **TRAE CN 个人桌面版**：在 Windows 上安装 TRAE CN。安装器能检测 `Trae CN.exe`，检测时不会启动应用。单独配置用 `codiscuss setup --clients trae-cn`。首次点名前先登录并退出所有 TRAE CN 窗口。[个人版接入步骤](members.md#trae-cn)
+- **TRAE 企业 CLI**：先向企业管理员确认账号已开通 CLI，再安装并登录。单独配置用 `codiscuss setup --clients trae`。[企业 CLI 接入步骤](members.md#trae-cli)
+
+找到 TRAE CN 安装路径后，添加成员和启动任务时还会检查所选程序的版本与聊天组件。
+
+两版共存时，重新运行安装器会保留已有的 TRAE 选择。要切换版本，可在交互配置中确认更新，或为所选版本显式指定可执行文件路径。
 
 按提示确认检测到的软件并安装内置技能，包括用于制作三维模型的 `model-generation` 和用于制作视频的 `video-generation`。交互安装的“安装配置”中，还可按需勾选可选随包技能（如社区与视频站查逛技能 `forum-browsing`）、随包工作流，以及在 Windows 上创建“共议”快捷方式（非交互运行可用 `--optional-skills`、`--workflows`）。默认配置完成后，浏览器打开 `http://127.0.0.1:8765`。如果只看到终端输出，手动打开它列出的本机地址；如果提示“待处理”，根据对应项目的提示修正后再运行 `codiscuss setup`。
 

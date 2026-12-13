@@ -14,7 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { account_projects, account_space, create_or_restore_account_project, draft_folder, hide_account_projects, listed_account_projects } from './account_space.mjs';
+import { account_projects, account_space, create_or_restore_account_project, draft_folder, hide_account_projects, listed_account_projects, reveal_account_project } from './account_space.mjs';
 import { request_share_job, sharing_available } from './share_service.mjs';
 import { atomic_json } from './files.mjs';
 import { quote_experiences, read_experience_reference } from './experience_reference.mjs';
@@ -28,12 +28,13 @@ import { read_store } from './external_client.mjs';
 import { bundle_project_markdown, inside_room, outside_directory, project_html_kind, project_media, project_path, project_properties, project_root, project_zip, read_only_enforced, read_project_page, read_project_files, read_project_folders, room_directories, room_directory_entries, search_project_roots } from './project_files.mjs';
 import { cloud_project_source, cloud_landing_target, project_cloud_status, read_cloud_inbound, reserve_cloud_inbound, start_project_cloud } from './project_cloud.mjs';
 import { delete_entry, make_folder, paste_entry, read_text, rename_entry, save_text, upload_part } from './project_manage.mjs';
+import { clone_error, clone_project } from './project_clone.mjs';
 import { guard_remote_directories, guard_remote_request, keep_signed_approval, list_remote_directories, remote_allows, remote_roots } from './remote_policy.mjs';
 import { applied_here, inspect_room_patch, patch_error, patch_root, record_applied_patch, run_room_patch } from './patch_apply.mjs';
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
-import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
-import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
+import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
+import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
@@ -568,6 +569,19 @@ function saved_model_catalog(home, profile) {
   return model_catalog_reader(home)(profile);
 }
 
+/**
+ * `effective_service_tier` when the tier a member asks for is one its model (the card's, else the software default)
+ * is known not to offer, so the page names the speed it really runs at; the adapter lowers the request the same way.
+ */
+function speed_downgrade(home, profile, defaults) {
+  const tier = profile.service_tier || defaults.service_tier || '';
+  const model = profile.model || defaults.model;
+  if (!tier || tier === 'default' || !model) return {};
+  const supported = saved_model_catalog(home, profile)?.find(item => item.id === model)?.service_tiers;
+  const used = effective_service_tier(tier, supported);
+  return used === tier ? {} : { effective_service_tier: used };
+}
+
 /** Refuse to start a member whose model this computer's software is known not to offer (see unknown_model). */
 function assert_model_available(home, name, profile) {
   assert_model_speed(home, profile);
@@ -685,11 +699,14 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     const model_pending = card_model && Number(profile.model_changed_at) > (applied[name] || 0);
     const in_window = model_pending && Boolean(adapter_of(profile.adapter)?.into_window?.(profile, { session_id: sessions[name] || profile.session_id }));
     const access = restricted_access(profile);
+    const availability = software_availability(profile);
     return [name, { ...(pending ? { defaults_pending: true } : {}), ...(model_pending ? { model_pending: in_window ? 'window' : 'next' } : {}),
       adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
       ...(access ? { restricted_access: access } : {}),
+      ...(availability ? { software_availability: availability } : {}),
       effort: facts?.efforts ? profile.effort || '' : '', default_model: defaults.model, default_effort: defaults.effort,
       ...(facts?.service_tiers ? { service_tier: profile.service_tier || '', default_service_tier: defaults.service_tier || '',
+        ...speed_downgrade(home, profile, defaults),
         ...(typeof actual.service_tier === 'string' ? { actual_service_tier: actual.service_tier } : {}),
         ...(actual.service_tier_source === 'thread' ? { actual_service_tier_source: 'thread' } : {}) } : {}),
       ...(actual.model ? { actual_model: actual.model } : {}), ...(actual.effort ? { actual_effort: actual.effort } : {}),
@@ -2591,6 +2608,10 @@ export function launch_projects(home) {
 /** Replace the project list; every path must be an existing folder on this computer. */
 // The id outlives renames and moves: other devices choose a project by id and never see its path.
 export function save_launch_projects(home, input) {
+  return with_launch_settings_lock(home, () => replace_launch_projects(home, input));
+}
+
+function replace_launch_projects(home, input) {
   const { projects_root } = account_space(home);
   if (projects_root) {
     if (Array.isArray(input.remove)) {
@@ -2615,6 +2636,34 @@ export function save_launch_projects(home, input) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   atomic_json(join(home, 'launch-projects.json'), { projects });
   return { projects };
+}
+
+function register_cloned_project(home, projects_root, created) {
+  return with_launch_settings_lock(home, () => {
+    if (projects_root) {
+      reveal_account_project(home, created.name);
+      return { ...launch_projects(home), created };
+    }
+    const { projects } = launch_projects(home);
+    if (projects.some(project => project.name === created.name)) {
+      throw clone_error('项目已存在：{name}', { name: created.name });
+    }
+    const registered = { ...created, id: randomUUID().replaceAll('-', '').slice(0, 16) };
+    const updated = [...projects, registered];
+    atomic_json(join(home, 'launch-projects.json'), { projects: updated });
+    return { projects: updated, created: registered };
+  });
+}
+
+/** Clone through the account's managed project root and register the completed directory as a launch choice. */
+export function clone_launch_project(home, input, { remote = false, spawn_git, timeout_ms } = {}) {
+  const { projects_root } = account_space(home);
+  if (!projects_root && process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') {
+    throw clone_error('托管账号的项目目录未配置。');
+  }
+  const root = projects_root || `${resolve(home)}-projects`;
+  return clone_project(root, input.create, input.clone_url, { public_only: remote || Boolean(projects_root),
+    publish: created => register_cloned_project(home, projects_root, created), spawn_git, timeout_ms });
 }
 
 const MAX_EXPERT_PRESETS = 30;
@@ -2893,6 +2942,7 @@ export function participant_profile(name, defaults, input, current_host) {
   }
   if (facts?.location === 'executable' && !valid_software_executable(profile.adapter, profile.executable))
     throw new Error(t('{name}：请指定此接入方式支持的可执行文件', { name }));
+  assert_software_available(profile);
   assert_restricted_access(profile, profile.project_access || input.project_access || 'read');
   const cwd = profile.cwd || input.cwd;
   if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
@@ -7624,6 +7674,7 @@ function keep_saved_locations(home, participants) {
  * does not answer with the whole launch usage (K16); an action without an entry, or none, gets the full text.
  */
 export function command_help(action) {
+  if (action === 'projects') return t('用法：codiscuss launch projects [--file FILE]\n不带文件时列出项目。克隆时在 JSON 中提供 create（项目名称）和 clone_url（无需登录的 HTTPS 仓库地址）。\n');
   if (action === 'quota-refresh') return t('用法：codiscuss launch quota-refresh [--account ACCOUNT]\n通过已登记的房间刷新本机账号额度。\n');
   if (action === 'strategies') return 'codiscuss launch strategies [list | set NAME --file FILE | delete NAME]\n';
   if (action === 'notify') return t('用法：codiscuss launch notify [groups CHANNEL | group-enable CHANNEL CHAT_ID | group-disable CHANNEL CHAT_ID | group-clear-pending CHANNEL CHAT_ID | group-sync CHANNEL CHAT_ID]\n不带操作时列出通知渠道。群窗口操作可通过已配对电脑转交。\n');
@@ -7853,6 +7904,10 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
       const access = restricted_access(profile);
       return access ? [{ adapter: profile.adapter, executable: profile.executable, access }] : [];
     });
+    result.software_availability = Object.values(result.participants || {}).flatMap(profile => {
+      const availability = software_availability(profile);
+      return availability ? [{ adapter: profile.adapter, executable: profile.executable, availability }] : [];
+    });
     // A broken template library must not prevent the account from configuring its software.
     try {
       const { default_id, templates } = read_room_templates(home);
@@ -7869,7 +7924,12 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     result.invite_site = await (await import('./external_gateway.mjs')).invite_site_state(home);
   }
   else if (['steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory'].includes(positionals[0])) result = await steward_command(home, positionals[0], input || {});
-  else if (positionals[0] === 'projects') result = input ? save_launch_projects(home, input) : launch_projects(home);
+  else if (positionals[0] === 'projects') {
+    if (input && Object.hasOwn(input, 'clone_url')) {
+      if (values['access-file'] || process.env.DISCUSS_ACCESS_FILE) throw clone_error('只有用户可以克隆项目。');
+      result = await clone_launch_project(home, input, { remote: values.remote });
+    } else result = input ? save_launch_projects(home, input) : launch_projects(home);
+  }
   else if (positionals[0] === 'templates') {
     if (process.env.DISCUSS_ACCESS_FILE) throw new Error(t('房间模板只能由房主管理。'));
     result = room_templates_command(home, input ?? {}, template_guard);

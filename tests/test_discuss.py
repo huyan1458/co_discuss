@@ -77,10 +77,27 @@ class CliTests(unittest.TestCase):
                           "--submission-id", str(uuid.uuid4()))
         self.room = result["id"]
 
-    def test_default_room_includes_dsh_and_codebuddy(self):
-        """A room created with default CLI participants includes both registered platforms."""
+    def test_default_room_includes_dsh_codebuddy_and_trae(self):
+        """A room created with default CLI participants includes the registered platforms."""
         room = self.cli("room", "view", self.room)
-        self.assertTrue({"DSH", "CodeBuddy"} <= room["experts"].keys())
+        self.assertTrue({"DSH", "CodeBuddy", "TRAE"} <= room["experts"].keys())
+
+    def test_cli_room_accepts_trae_platform_and_instance_names(self):
+        """The CLI and test backend accept both forms and reject an invalid TRAE suffix."""
+        names = ("TRAE", "TRAE-review_1")
+        room = self.cli("room", "create", "--title", "TRAE identity", "--as", names[1],
+                        "--experts-file", "-", "--submission-id", uuid.uuid4().hex,
+                        stdin=json.dumps(dict.fromkeys(names, "cli")))
+        self.assertEqual(room["host"], names[1])
+        self.assertEqual(set(room["member_access_files"]), set(names))
+        for language, diagnostic in (("zh-CN", "英文字母"), ("en", "ASCII letters")):
+            with self.subTest(language=language):
+                result = self.invoke(["room", "create", "--title", "TRAE identity", "--as", "TRAE-a b"],
+                                     environment={"CODISCUSS_LANG": language})
+                self.assertEqual(result.returncode, 2)
+                error = json.loads(result.stderr)["error"]["message"]
+                self.assertIn("/TRAE/", error)
+                self.assertIn(diagnostic, error)
 
     def create_discussion_room(self):
         """Create a free room with a runner host and member credentials, then open a real session."""

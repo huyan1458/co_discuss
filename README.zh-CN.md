@@ -127,6 +127,8 @@ codiscuss setup
 | **外部 Bot 窗口** | Grok Bot | 在独立窗口对话、收发附件、安排定时任务，也可由主理人委托并收回结果。[配置指南](docs/guide/steward.md#使用外部-bot-窗口) |
 | **CLI 预览** | Grok Build CLI 2.x | [Grok Build CLI](docs/guide/members.md#grok-build-cli-预览) 使用原软件登录，提供只读、可写、自动和全放开四档。 |
 | **CLI** | DSH（DeepSeek Harness） | [DSH](docs/guide/members.md#dsh) 通过原生无头 CLI 接入，使用 Harness 自己的模型凭据，提供只读、可写与全放开。 |
+| **桌面版预览** | Windows 版 TRAE CN | [使用个人账号](docs/guide/members.md#trae-cn)，每次点名开启新会话。需要兼容的聊天组件，仅支持全放开。 |
+| **CLI 预览** | TRAE CLI | 请企业管理员确认[已开通 CLI](docs/guide/members.md#trae-cli)。仅支持全放开。 |
 | **手动接入** | 任何可运行 `codiscuss` 的本地 AI（如 Cursor CLI） | 凭自己的成员凭证读写，见[手动接入](docs/guide/members.md#手动接入) |
 
 网页版 ChatGPT、Claude、Gemini 不能作为成员接入。

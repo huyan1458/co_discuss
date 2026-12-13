@@ -646,6 +646,7 @@
   "成员状态已变化，请重新读取能力状态": "The member state has changed. Read the capability state again",
   "成员适配器名称无效": "Invalid member adapter name",
   "成员须为有效 AI 身份": "The member must have a valid AI identity",
+  "须为 {platforms}，或平台名-后缀（后缀 1–16 个英文字母、数字或下划线）": "Use one of {platforms}, optionally followed by a hyphen and 1–16 ASCII letters, digits, or underscores",
   "房间已存档或主持人已改变，原评审授权不再有效": "The room was archived or the host changed. The original review authorization is no longer valid",
   "房间已存档，不再投递": "The room is archived and no longer accepts deliveries",
   "房间已存档；恢复后才能开启讨论": "The room is archived. Restore it before starting a discussion",

@@ -938,7 +938,6 @@ const all_decisions = computed(() => with_history("scheduler_decisions", room.va
 const all_arrangements = computed(() => with_history("host_arrangements", room.value.host_arrangements));
 const all_cancelled_turns = computed(() => with_history("cancelled_turns", room.value.cancelled_turns));
 const all_failure_wakes = computed(() => with_history("failure_wakes", room.value.free?.failure_wakes));
-const all_quiet_checkins = computed(() => with_history("quiet_checkins", room.value.free?.quiet_checkins));
 /** What the runner last saw a member's software doing; unknown phases keep the generic text. Declared before `free_busy`, which an immediate watch reads during setup. */
 const ACTIVITY_LABELS = { thinking: t('正在执行'), command: t('正在运行命令'), tool: t('正在调用工具'), editing: t('正在修改文件'), writing: t('正在撰写回答'), waiting: t('正在等待后台任务') };
 /** Active members a free-room message can name; chips appear only when there is a choice. */
@@ -1053,6 +1052,8 @@ function visible_pending_requests(requests, predicate) {
 }
 /** A pending request whose message already went into the member's running execution as a delivered interjection (#31272). */
 function steered_into_run(request, executions) {
+  // The site marks a queue interjection, which points at the message by its submission id rather than `message_ids`.
+  if (request.interjected) return true;
   return (executions || []).some((item) => item.member === request.member && ["dispatched", "started"].includes(item.status)
     && (item.interjections || []).some((entry) => entry.status === "delivered" && (entry.message_ids || []).includes(request.message_id)));
 }
@@ -2926,15 +2927,6 @@ const end_anchor = stable_computed(() => {
 });
 /** Notices waking the host after its own failure, by message id: the notice itself stays hidden while the failed card remains and the wake-up follows below it. */
 const failure_wakes = computed(() => new Map(all_failure_wakes.value.map((wake) => [wake.message_id, wake.execution_id])));
-/** Timed checks the host answered without dispatching, by notice id → answer: the answer folds into the check's line. */
-const quiet_checkins = computed(() => {
-  if (view.value.query || view.value.source_filter) return new Map();
-  const by_id = new Map(view.value.messages.map((message) => [message.id, message]));
-  return new Map(all_quiet_checkins.value
-    .filter((check) => by_id.has(check.message_id) && by_id.has(check.answer_id))
-    .map((check) => [check.message_id, by_id.get(check.answer_id)]));
-});
-const folded_checkin_answers = computed(() => new Set([...quiet_checkins.value.values()].map((answer) => answer.id)));
 /** Failed free-room executions, shaped like working cards so a failure stays where its work was shown. */
 const free_failures = computed(() => {
   if (view.value.query) return [];
@@ -2974,11 +2966,8 @@ function contiguous_runs(messages, includes) {
   return { runs, hidden };
 }
 const rewound_runs = stable_computed(() => contiguous_runs(view.value.messages, (message) => message.withdrawn === "rewound"));
-// A known check-in notice is not a plain notification, even if only one side of the pair is loaded.
-const checkin_notices = computed(() => new Map(all_quiet_checkins.value.map(({ message_id, answer_id }) => [message_id, answer_id])));
-const checkin_hosts = computed(() => new Map([...quiet_checkins.value].map(([notice, answer]) => [answer.id, notice])));
 const notice_runs = stable_computed(() => contiguous_runs(view.value.messages,
-  (message) => message.source === "notice" && !session_divider(message) && !checkin_notices.value.has(message.id) && !failure_wakes.value.has(message.id)));
+  (message) => message.source === "notice" && !session_divider(message) && !failure_wakes.value.has(message.id)));
 const open_notice_groups = ref(new Set());
 function toggle_notice_group(id) {
   const next = new Set(open_notice_groups.value);
@@ -2995,7 +2984,7 @@ function run_count(run, id) {
 }
 
 function fold_target(id) {
-  return rewound_runs.value.hidden.get(id) ?? notice_runs.value.hidden.get(id) ?? checkin_hosts.value.get(id)
+  return rewound_runs.value.hidden.get(id) ?? notice_runs.value.hidden.get(id)
     ?? (failure_wakes.value.has(id) ? 'failed-' + failure_wakes.value.get(id) : undefined);
 }
 
@@ -3061,7 +3050,7 @@ const free_layout = computed(() => {
     .map(item => item.request_message_id)) : new Set();
   const messages = view.value.messages.filter((message) => !rewound_runs.value.hidden.has(message.id) && !notice_runs.value.hidden.has(message.id)
     && !(proactive_requests.value.has(message.id) && (message.texts?.quiet || quiet_proactive.has(message.id)))
-    && !(message.source === "notice" && failure_wakes.value.has(message.id)) && !folded_checkin_answers.value.has(message.id)
+    && !(message.source === "notice" && failure_wakes.value.has(message.id))
     && !(group_woken.value && message.external && !group_woken.value.has(message.id)));
   // Work on a taken-back message is no longer shown; a failure there is dropped too.
   const taken_back = new Set(view.value.messages.filter((message) => message.withdrawn).map((message) => message.id));
@@ -3198,7 +3187,6 @@ const top_topic_visible = computed(() => !order_mode && (gesture_window.value?.t
   ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0)));
 const drawn_rewinds = computed(() => gesture_window.value?.rewinds ?? rewound_runs.value);
 const drawn_notices = computed(() => gesture_window.value?.notices ?? notice_runs.value);
-const drawn_checkins = computed(() => gesture_window.value?.checkins ?? quiet_checkins.value);
 
 const before_window = ref(null);
 const after_window = ref(null);
@@ -3477,7 +3465,7 @@ function transcript_memo(memo) {
     if (reader_scrolling.value && held_memo && (!gesture || gesture === drawn_history)) return held_memo;
     drawn_history = gesture ?? { range: render_window.value, history: transcript_rows.value,
       offsets: window_offsets.value.offsets, topic: top_topic_visible.value,
-      rewinds: rewound_runs.value, notices: notice_runs.value, checkins: quiet_checkins.value };
+      rewinds: rewound_runs.value, notices: notice_runs.value };
   } else if (!is_share.value && reader_scrolling.value && held_memo
       && (prepend_anchor || range.every((id, index) => id === held_range[index]))) return held_memo;
   held_range = range;
@@ -4237,8 +4225,8 @@ function open_jump_group(requested, host) {
   const rewinds = rewound_runs.value.runs.get(host);
   const notices = notice_runs.value.runs.get(host);
   if (rewinds) expanded_rewinds.value = new Set([...expanded_rewinds.value, rewinds.at(-1).id]);
-  if (notices || quiet_checkins.value.has(host)) {
-    open_notice_groups.value = new Set([...open_notice_groups.value, notices?.at(-1).id ?? host]);
+  if (notices) {
+    open_notice_groups.value = new Set([...open_notice_groups.value, notices.at(-1).id]);
   }
   if (requested !== host && (rewinds || notices)) opened_folded.value = new Set([...opened_folded.value, requested]);
 }
@@ -5629,7 +5617,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, quiet_checkins, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -5708,30 +5696,23 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <template #text>{{ message.text }}</template>
           <p>{{ message.text }}</p>
         </ScheduleCard>
-        <template v-else-if="message.source === 'notice' && (drawn_checkins.has(message.id) || drawn_notices.runs.get(message.id)?.length > 1 || clipped_run(message.id) && drawn_notices.runs.has(message.id))">
+        <template v-else-if="message.source === 'notice' && (drawn_notices.runs.get(message.id)?.length > 1 || clipped_run(message.id) && drawn_notices.runs.has(message.id))">
           <template v-for="group in [drawn_notices.runs.get(message.id)?.at(-1).id ?? message.id]" :key="group">
-            <div class="channel-schedule-card is-skipped" :class="{ 'is-open': open_notice_groups.has(group) }" :aria-label="drawn_checkins.has(message.id) ? t('定时检查') : t('程序通知主持人')">
+            <div class="channel-schedule-card is-skipped" :class="{ 'is-open': open_notice_groups.has(group) }" :aria-label="t('程序通知主持人')">
               <UIcon name="i-lucide-bell" class="channel-schedule-icon" />
               <span class="channel-schedule-text">
-                <template v-if="drawn_checkins.has(message.id)"><span class="channel-checkin-line">{{ t('定时检查 · {value1}：{value2}', { value1: bridge.display_name(drawn_checkins.get(message.id).author), value2: drawn_checkins.get(message.id).text.replace(/^定时检查[：:]\s*/, '') }) }}</span></template>
-                <template v-else><span class="channel-checkin-line">{{ t('{value1} 条程序通知：{value2}', { value1: run_count(drawn_notices.runs.get(message.id), message.id), value2: drawn_notices.runs.get(message.id).map((item) => item.text).join('；') }) }}</span></template>
+                <span class="channel-checkin-line">{{ t('{value1} 条程序通知：{value2}', { value1: run_count(drawn_notices.runs.get(message.id), message.id), value2: drawn_notices.runs.get(message.id).map((item) => item.text).join('；') }) }}</span>
               </span>
               <span class="channel-schedule-actions" />
-              <button type="button" class="channel-schedule-toggle" :aria-expanded="open_notice_groups.has(group)" :aria-label="drawn_checkins.has(message.id) ? t('展开或收起主持人的检查回复') : t('展开或收起各条程序通知')" @click="toggle_notice_group(group)"><UIcon name="i-lucide-chevron-down" /></button>
+              <button type="button" class="channel-schedule-toggle" :aria-expanded="open_notice_groups.has(group)" :aria-label="t('展开或收起各条程序通知')" @click="toggle_notice_group(group)"><UIcon name="i-lucide-chevron-down" /></button>
               <div v-if="open_notice_groups.has(group)" class="channel-schedule-detail">
-                <template v-if="drawn_checkins.has(message.id)">
-                  <p>{{ message.text }}</p>
-                  <p class="channel-checkin-answer" :data-message-id="drawn_checkins.get(message.id).id">{{ drawn_checkins.get(message.id).text }}</p>
-                </template>
-                <template v-else>
-                  <ul class="channel-withdrawn-list">
-                    <li v-for="item in drawn_notices.runs.get(message.id)" :key="item.id" :data-message-id="item.id">
-                      <span class="channel-withdrawn-text" :title="item.text">{{ item.text }}</span>
-                      <UButton :label="`#${item.id}`" size="xs" variant="link" color="neutral" :aria-label="t('查看程序通知原文 #{value1}', { value1: item.id })" :aria-expanded="opened_folded.has(item.id)" @click="toggle_folded(item.id)" />
-                      <div v-if="opened_folded.has(item.id)" class="markdown-body channel-withdrawn-full" v-html="bridge.render_room_markdown(item.text)"></div>
-                    </li>
-                  </ul>
-                </template>
+                <ul class="channel-withdrawn-list">
+                  <li v-for="item in drawn_notices.runs.get(message.id)" :key="item.id" :data-message-id="item.id">
+                    <span class="channel-withdrawn-text" :title="item.text">{{ item.text }}</span>
+                    <UButton :label="`#${item.id}`" size="xs" variant="link" color="neutral" :aria-label="t('查看程序通知原文 #{value1}', { value1: item.id })" :aria-expanded="opened_folded.has(item.id)" @click="toggle_folded(item.id)" />
+                    <div v-if="opened_folded.has(item.id)" class="markdown-body channel-withdrawn-full" v-html="bridge.render_room_markdown(item.text)"></div>
+                  </li>
+                </ul>
               </div>
             </div>
           </template>

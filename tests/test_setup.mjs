@@ -434,6 +434,50 @@ test('setup detects native Grok and CodeBuddy and saves the normal launch profil
   for (const name of ['.grok', '.codebuddy']) assert(existsSync(join(directory, name, 'skills', 'discuss-participant', 'SKILL.md')));
 });
 
+test('TRAE setup detects the personal desktop without launching it and keeps both editions distinct', {
+  skip: process.platform !== 'win32',
+}, t => {
+  const root = fileURLToPath(new URL('../.test-tmp/sol-setup/', import.meta.url));
+  mkdirSync(root, { recursive: true });
+  const directory = mkdtempSync(join(root, 'trae-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const desktop_dir = join(directory, 'Programs', 'Trae CN');
+  const enterprise_dir = join(directory, 'Programs', 'TraeCLI', 'bin');
+  mkdirSync(desktop_dir, { recursive: true });
+  mkdirSync(enterprise_dir, { recursive: true });
+  const desktop = join(desktop_dir, 'Trae CN.exe');
+  writeFileSync(desktop, 'The desktop probe must only inspect the file.');
+  const roots = { HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory };
+  assert.deepEqual(detect_clients({}, '', roots).filter(item => item.executable).map(item => item.key), ['trae-cn']);
+
+  const home = join(directory, 'service');
+  const env = { ...process.env, ...roots, PATH: '', DISCUSS_SERVICE_HOME: home, PYTHONDONTWRITEBYTECODE: '1' };
+  const args = ['setup', '--skills-home', directory, '--python', detect_python(), '--no-start', '--json'];
+  const preset = () => JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).participants.TRAE;
+  const setup = (...selection) => {
+    const result = spawnSync(process.execPath, [CLI, ...args, ...selection], { env, encoding: 'utf8', timeout: 20000 });
+    assert([0, 2].includes(result.status), result.stderr);
+    return JSON.parse(result.stdout).profiles;
+  };
+  assert.equal(setup('--yes')[0].status, 'configured');
+  assert.deepEqual(preset(), { adapter: 'trae_app', executable: desktop });
+  assert(existsSync(join(directory, '.trae-cn', 'skills', 'discuss-participant', 'SKILL.md')));
+
+  const enterprise = fixture_cli(enterprise_dir, 'traex');
+  const installations = detect_clients({}, '', roots).filter(item => item.executable);
+  assert.deepEqual(Object.fromEntries(installations.map(item => [item.key, item.executable])), { trae: enterprise, 'trae-cn': desktop });
+  assert.equal(new Set(installations.map(item => item.label)).size, 2);
+  assert.throws(() => detect_clients({ 'trae-cn': enterprise }, '', roots), /TRAE/);
+  assert.throws(() => detect_clients({ trae: desktop }, '', roots), /TRAE/);
+  assert.equal(setup('--yes')[0].effective.adapter, 'trae_app');
+  assert.equal(setup('--clients', 'trae')[0].status, 'pending');
+  assert.deepEqual(preset(), { adapter: 'trae_app', executable: desktop });
+  assert.equal(setup('--clients', 'trae', '--trae', enterprise)[0].status, 'configured');
+  assert.equal(setup('--yes')[0].effective.adapter, 'trae_cli');
+  assert.equal(setup('--clients', 'trae-cn')[0].status, 'pending');
+  assert.deepEqual(preset(), { adapter: 'trae_cli', executable: enterprise });
+});
+
 
 test('codiscuss installs the Pi release package.json pins, switching only to one that passes its check', async t => {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-pi-'));

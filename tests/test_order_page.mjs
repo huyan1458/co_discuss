@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { create_order_session } from '../frontend/order/order-session.js';
+import { create_order_session, take_code_fragment } from '../frontend/order/order-session.js';
 
 const address = { machine: 'a'.repeat(32), token: 'T0k3n_' + 'x'.repeat(37) };
 const CODE = 'Q8RT-2MXC-L5KD-W9PB';
@@ -157,4 +157,50 @@ test('choosing the language already shown carries no code over a reload, and ano
   assert(tab.get(carried)?.includes(CODE));
   session.forget();
   assert(!tab.has(carried));
+});
+
+test('a link with #code= fills the code in and clears it from the address, keeping the rest', () => {
+  let address_now = null;
+  const history = { state: { kept: 1 }, replaceState: (state, _title, url) => { assert.deepEqual(state, { kept: 1 }); address_now = url; } };
+  const path = `/o/${address.machine}/${address.token}`;
+  assert.equal(take_code_fragment({ pathname: path, search: '?from=mail', hash: '#code=q8rt2mxcl5kdw9pb&view=1' }, history), CODE);
+  assert.equal(address_now, `${path}?from=mail#view=1`);
+  address_now = null;
+  assert.equal(take_code_fragment({ pathname: path, search: '', hash: '#code=Q8RT-2MXC-L5KD-W9PB' }, history), CODE);
+  assert.equal(address_now, path);
+  // A plain link, or a fragment without a code, is left as it is.
+  address_now = null;
+  assert.equal(take_code_fragment({ pathname: path, search: '', hash: '' }, history), '');
+  assert.equal(take_code_fragment({ pathname: path, search: '', hash: '#view=1' }, history), '');
+  assert.equal(address_now, null);
+});
+
+test('a code from the link waits for "开始": a code kept or carried before neither opens rooms nor is overwritten meanwhile, drafts stay', async t => {
+  const store = browser(t);
+  const OTHER = 'A1B2-C3D4-E5F6-G7H8';
+  const first = create_order_session(address);
+  await first.start();
+  first.set_remember(true);
+  assert(await first.redeem(OTHER));
+  const sent = [];
+  const fetch_before = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { sent.push(JSON.parse(init.body).action); return fetch_before(url, init); };
+  // Another link pasted into the open tab reloads it (`reopen`): the unsent drafts ride over, a carried code does not.
+  const tab = new Map([[`${token_key}:reload`, JSON.stringify({ code: OTHER, drafts: { r_old: '未发送的话' } })]]);
+  const saved_session = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => tab.has(key) ? tab.get(key) : null, setItem: (key, value) => tab.set(key, String(value)), removeItem: key => tab.delete(key) } });
+  t.after(() => { if (saved_session) Object.defineProperty(globalThis, 'sessionStorage', saved_session); else delete globalThis.sessionStorage; });
+  const linked = create_order_session(address, { prefill: CODE });
+  await linked.start();
+  assert.equal(linked.prefill, CODE);
+  assert.equal(linked.drafts.r_old, '未发送的话', 'unsent drafts are not dropped');
+  assert.equal(linked.code.value, '', 'nothing entered before "开始"');
+  assert.deepEqual(sent, ['info'], 'no code sent before "开始"');
+  assert.equal(only_entry(store).code, OTHER, 'the code kept before stays until the new one is taken');
+  // "开始": the code from the link is the one used.
+  assert(await linked.redeem(CODE));
+  assert.equal(linked.code.value, CODE);
+  linked.forget();
+  first.forget();
 });

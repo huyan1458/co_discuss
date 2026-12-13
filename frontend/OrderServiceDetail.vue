@@ -7,7 +7,7 @@
  *
  * Props: `linkId`, the service shown ("" when closed). Emits `close`, and `watch-room` with a room to open.
  */
-import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { DialogTitle } from "reka-ui";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
@@ -81,6 +81,8 @@ let unlisting = "";
 // Each service opens with its forms closed and its codes folded.
 watch(() => props.linkId, (link_id) => {
   if (!link_id) return;
+  const dialog = page_dialog();
+  if (dialog) dialog.style.height = "";
   key_open.value = false; key_more.value = false; fresh.value = []; unusable_open.value = false; unfolded.value = []; qr_open.value = false;
 });
 // No longer listed (unlisted here or elsewhere): close, saying so once.
@@ -149,15 +151,48 @@ function pick_amount(choice) {
   amount.value.choice = choice;
   if (choice !== "custom") amount.value.value = choice;
   keep_amounts();
+  if (choice === "custom") reveal(".order-span-wheel, .order-key-custom");
+}
+// Bring a part of the form just opened (the custom amount, the "更多" fields) into its scrolling area.
+function reveal(selector) {
+  nextTick(() => page.value?.querySelector(selector)?.scrollIntoView({ block: "nearest" }));
+}
+function toggle_key_more() {
+  key_more.value = !key_more.value;
+  if (key_more.value) reveal(".order-key-extra");
 }
 function set_amount(value) {
   amount.value.value = Math.max(1, Math.round(Number(value) || 1));
   keep_amounts();
 }
+// Making codes is a page of this dialog in place of the details (owner #31898): the dialog keeps its size, place and
+// header; the details' scroll comes back on return, or goes to the top to show the codes just made.
+const page = ref(null);
+let detail_scroll = 0;
+const page_scroller = () => page.value?.closest(".order-detail-body") || null;
+const page_dialog = () => page.value?.closest(".order-detail-dialog") || null;
 function open_key_form() {
-  key_open.value = !key_open.value;
+  const dialog = page_dialog(), scroller = page_scroller();
+  detail_scroll = scroller?.scrollTop || 0;
+  if (dialog && !phone.value) dialog.style.height = `${dialog.offsetHeight}px`;
+  key_open.value = true;
   key_more.value = false;
-  if (key_open.value) fresh.value = [];
+  fresh.value = [];
+  nextTick(() => { if (scroller) scroller.scrollTop = 0; });
+}
+function close_key_form(scroll_top = detail_scroll) {
+  key_open.value = false;
+  nextTick(() => {
+    const dialog = page_dialog(), scroller = page_scroller();
+    if (dialog) dialog.style.height = "";
+    if (scroller) scroller.scrollTop = scroll_top;
+  });
+}
+// Esc, and the back arrow on phones, return from the form to the details before they close the dialog.
+const detail_content = { onEscapeKeyDown: (event) => { if (key_open.value) { event.preventDefault(); close_key_form(); } } };
+function go_back() {
+  if (key_open.value) close_key_form();
+  else emit("close");
 }
 function create_codes() {
   settle_span();
@@ -166,7 +201,7 @@ function create_codes() {
     const terms = key_by_time.value ? { minutes: amount.value.value } : { credits: amount.value.value };
     const result = await order_command(bridge, "order-key-create", "", { link_id: props.linkId, count, days, note, ...terms });
     await load_order_detail(bridge);
-    key_open.value = false;
+    close_key_form(0);
     fresh.value = (result.codes || []).map((code) => code.code_id);
     clearTimeout(fresh_timer);
     fresh_timer = setTimeout(() => { fresh_lit.value = false; }, FRESH_MS);
@@ -192,7 +227,8 @@ async function copy(text, message) {
 }
 // Codes made before the plain code was kept show only their last 4 characters and cannot be copied.
 const copy_reason = (code) => !code.code ? t("这个码生成得早，只存了末 4 位，不能复制") : "";
-const link_with_code = (code) => t("打开 {url} ，输入使用码 {code}", { url: link_of(code.link_id)?.url || "", code: code.code });
+// One address that opens the service with the code filled in (`#code=`, read and cleared by the page); the visitor still presses "开始".
+const link_with_code = (code) => `${link_of(code.link_id)?.url || ""}#code=${encodeURIComponent(code.code)}`;
 const delivery_text = (delivery) => delivery?.mode === "time"
   ? t("按时间：单任务最长 {limit}", { limit: span_text(delivery.timeout_minutes) })
   : t("按条数：单任务最长 {limit}", { limit: span_text(delivery?.timeout_minutes || TIMEOUT_DEFAULT) });
@@ -206,12 +242,12 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
 </script>
 
 <template>
-  <UModal :open="Boolean(linkId && link)" :title="shown?.title || ''" :fullscreen="phone"
+  <UModal :open="Boolean(linkId && link)" :title="shown?.title || ''" :fullscreen="phone" :content="detail_content"
     :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal order-detail-dialog', header: 'order-detail-header', body: 'dialog-body order-detail-body' }"
     @update:open="(value) => { if (!value) emit('close'); }">
     <template #header>
       <div v-if="shown" class="order-detail-bar">
-        <UButton v-if="phone" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="t('返回服务列表')" :title="t('返回服务列表')" @click="emit('close')" />
+        <UButton v-if="phone" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="key_open ? t('返回服务详情') : t('返回服务列表')" :title="key_open ? t('返回服务详情') : t('返回服务列表')" @click="go_back" />
         <DialogTitle class="order-detail-name" :title="shown.title">{{ shown.title }}</DialogTitle>
         <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="shown.state === 'paused' ? 'neutral' : 'success'">{{ shown.state === "paused" ? t("已暂停") : t("上架中") }}</UBadge>
         <div class="order-detail-tools">
@@ -225,7 +261,45 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
       </div>
     </template>
     <template #body>
-      <div v-if="shown" class="order-detail-panel">
+      <div ref="page" class="order-detail-page" :class="{ 'is-form': key_open }">
+      <form v-if="shown && key_open" class="order-key-new" @submit.prevent="create_codes">
+        <div class="order-key-head">
+          <UButton type="button" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :label="t('返回')" :title="t('返回服务详情')" @click="close_key_form()" />
+          <strong class="order-manage-section">{{ t("生成使用码") }}</strong>
+        </div>
+        <div class="order-key-fields">
+        <div class="order-key-main">
+          <label class="order-link-field">{{ t("给谁") }}<UInput v-model="key_form.note" :maxlength="80" :placeholder="t('可不填')" /></label>
+          <div class="order-link-field">{{ key_by_time ? t("可用时长") : t("每个几条") }}
+            <div class="order-new-choices" role="radiogroup" :aria-label="key_by_time ? t('可用时长') : t('每个几条')">
+              <UButton v-for="preset in AMOUNT_PRESETS[key_by_time ? 'time' : 'count']" :key="preset.value" size="sm" color="neutral" :variant="amount.choice === preset.value ? 'solid' : 'outline'" :label="preset.label"
+                role="radio" :aria-checked="amount.choice === preset.value" @click="pick_amount(preset.value)" />
+              <UButton size="sm" color="neutral" :variant="amount.choice === 'custom' ? 'solid' : 'outline'" icon="i-lucide-sliders-horizontal" :label="t('自定义')"
+                role="radio" :aria-checked="amount.choice === 'custom'" @click="pick_amount('custom')" />
+            </div>
+          </div>
+        </div>
+        <div v-if="amount.choice === 'custom' && key_by_time" class="order-span-wheel">
+          <LimitPicker :ref="(picker) => { span_picker = picker; }" inline :duration="amount.value" duration-days :duration-label="t('可用时长')" @update:duration="set_amount" />
+        </div>
+        <label v-else-if="amount.choice === 'custom'" class="order-link-field order-key-custom">{{ t("自定义条数") }}
+          <UInput :model-value="amount.value" type="number" :min="1" @update:model-value="set_amount"><template #trailing><span class="order-days-unit">{{ t("条") }}</span></template></UInput>
+        </label>
+        <button type="button" class="order-key-more" :aria-expanded="key_more" @click="toggle_key_more">
+          <UIcon :name="key_more ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("更多") }}
+        </button>
+        <div v-if="key_more" class="order-key-extra">
+          <label class="order-link-field">{{ t("生成几个") }}<UInput v-model.number="key_form.count" type="number" :min="1" :max="CODES_MAX" /></label>
+          <label class="order-link-field">{{ t("激活期限") }}<UInput v-model.number="key_form.days" type="number" :min="1"><template #trailing><span class="order-days-unit">{{ t("天内") }}</span></template></UInput></label>
+        </div>
+        </div>
+        <div class="order-key-submit">
+          <UButton type="submit" size="sm" color="primary" icon="i-lucide-key-round" :label="t('生成')" :loading="busy === 'codes'" />
+          <UButton type="button" size="sm" color="neutral" variant="ghost" :label="t('取消')" @click="close_key_form()" />
+          <small class="order-new-hint">{{ key_result }}</small>
+        </div>
+      </form>
+      <div v-else-if="shown" class="order-detail-panel">
         <div class="order-link-url">
           <input :value="shown.url || ''" readonly :aria-label="t('公开链接')" @focus="$event.target.select()" />
           <UButton icon="i-lucide-copy" size="xs" color="neutral" variant="soft" :aria-label="t('复制链接')" :title="t('复制链接')" :disabled="!shown.url" @click="copy(shown.url, t('已复制链接'))" />
@@ -237,38 +311,8 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
 
         <div class="order-key-bar">
           <strong class="order-manage-section">{{ t("使用码") }}</strong>
-          <UButton size="sm" color="primary" :variant="key_open ? 'solid' : 'soft'" :icon="key_open ? 'i-lucide-x' : 'i-lucide-key-round'" :label="t('发使用码')" :aria-expanded="key_open" @click="open_key_form" />
+          <UButton size="sm" color="primary" variant="soft" icon="i-lucide-key-round" :label="t('生成使用码')" @click="open_key_form" />
         </div>
-        <form v-if="key_open" class="order-key-new" @submit.prevent="create_codes">
-          <div class="order-key-main">
-            <label class="order-link-field">{{ t("给谁") }}<UInput v-model="key_form.note" :maxlength="80" :placeholder="t('可不填')" /></label>
-            <div class="order-link-field">{{ key_by_time ? t("可用时长") : t("每个几条") }}
-              <div class="order-new-choices" role="radiogroup" :aria-label="key_by_time ? t('可用时长') : t('每个几条')">
-                <UButton v-for="preset in AMOUNT_PRESETS[key_by_time ? 'time' : 'count']" :key="preset.value" size="sm" color="neutral" :variant="amount.choice === preset.value ? 'solid' : 'outline'" :label="preset.label"
-                  role="radio" :aria-checked="amount.choice === preset.value" @click="pick_amount(preset.value)" />
-                <UButton size="sm" color="neutral" :variant="amount.choice === 'custom' ? 'solid' : 'outline'" icon="i-lucide-sliders-horizontal" :label="t('自定义')"
-                  role="radio" :aria-checked="amount.choice === 'custom'" @click="pick_amount('custom')" />
-              </div>
-            </div>
-          </div>
-          <div v-if="amount.choice === 'custom' && key_by_time" class="order-span-wheel">
-            <LimitPicker :ref="(picker) => { span_picker = picker; }" inline :duration="amount.value" duration-days :duration-label="t('可用时长')" @update:duration="set_amount" />
-          </div>
-          <label v-else-if="amount.choice === 'custom'" class="order-link-field order-key-custom">{{ t("自定义条数") }}
-            <UInput :model-value="amount.value" type="number" :min="1" @update:model-value="set_amount"><template #trailing><span class="order-days-unit">{{ t("条") }}</span></template></UInput>
-          </label>
-          <button type="button" class="order-key-more" :aria-expanded="key_more" @click="key_more = !key_more">
-            <UIcon :name="key_more ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("更多") }}
-          </button>
-          <div v-if="key_more" class="order-key-extra">
-            <label class="order-link-field">{{ t("生成几个") }}<UInput v-model.number="key_form.count" type="number" :min="1" :max="CODES_MAX" /></label>
-            <label class="order-link-field">{{ t("激活期限") }}<UInput v-model.number="key_form.days" type="number" :min="1"><template #trailing><span class="order-days-unit">{{ t("天内") }}</span></template></UInput></label>
-          </div>
-          <div class="order-key-submit">
-            <UButton type="submit" size="sm" color="primary" icon="i-lucide-key-round" :label="t('生成')" :loading="busy === 'codes'" />
-            <small class="order-new-hint">{{ key_result }}</small>
-          </div>
-        </form>
         <div v-if="fresh_codes.length > 1" class="order-key-fresh">
           <small>{{ t("刚生成 {count} 个使用码", { count: fresh_codes.length }) }}</small>
           <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('复制全部')" :disabled="!shown.url" @click="copy_fresh" />
@@ -305,6 +349,7 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
           </ul>
         </template>
       </div>
+      </div>
     </template>
   </UModal>
   <ConfirmDialog :open="Boolean(revoking_link)" :title="t('下架这项服务')" :description="t('下架后服务链接立即失效，对方不能再新开房间或发消息；正在做的那一轮照常做完。之后可以重新上架，生成新链接。')"
@@ -325,7 +370,13 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
 .order-link-url input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg-muted); font-size: 12px; }
 .order-link-qr { width: 168px; padding: 8px; border-radius: 8px; background: #fff; }
 .order-key-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
-.order-key-new { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
+/* The form page fills the dialog's locked height: its back row and its generate and cancel row stay in view, only the
+   fields between them scroll when "更多" or a custom amount makes them taller than a short dialog (#31912). */
+.order-detail-page.is-form { height: 100%; min-height: 0; }
+.order-key-new { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
+.order-key-head { display: flex; flex: none; align-items: center; gap: 6px; min-height: 32px; }
+.order-key-fields { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px; }
+.order-key-new > .order-key-submit { flex: none; }
 .order-key-main { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 10px; align-items: start; }
 .order-key-custom { max-width: 160px; }
 .order-key-more { display: inline-flex; align-items: center; gap: 4px; justify-self: start; color: var(--ui-text-muted); font-size: 12px; }
@@ -361,11 +412,12 @@ const qr_svg = computed(() => qr_open.value && shown.value?.url ? renderSVG(show
 </style>
 
 <style>
-@media (min-width: 641px) { html[data-theme^="channel"] .channel-folder-modal.order-detail-dialog { max-width: 720px; max-height: calc(100dvh - 2rem); } }
+/* Desktop: details and the code form share a floor tall enough for the form with "更多" open, so a service with no
+   codes yet neither jumps when the page switches nor squeezes the form's fields to a sliver (#31926). */
+@media (min-width: 641px) { html[data-theme^="channel"] .channel-folder-modal.order-detail-dialog { max-width: 720px; min-height: min(380px, calc(100dvh - 2rem)); max-height: calc(100dvh - 2rem); } }
 html[data-theme^="channel"] .channel-folder-modal.order-detail-dialog { display: flex; flex-direction: column; }
 /* Phones: the whole screen, edge to edge, as UModal's fullscreen means it (the site's dialog panel otherwise keeps its margins). */
 @media (max-width: 640px) {
   html[data-theme^="channel"] .channel-folder-modal.order-detail-dialog { inset: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; transform: none; }
 }
-html[data-theme^="channel"] .order-detail-dialog .order-detail-body { flex: 1; min-height: 0; overflow: auto; }
-</style>
+html[data-theme^="channel"] .order-detail-dialog .order-detail-body { flex: 1; min-height: 0; overflow: auto; }</style>

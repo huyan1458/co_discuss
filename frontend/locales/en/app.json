@@ -929,7 +929,7 @@
   "正在通过云盘加速打开…": "Opening faster via cloud drive…",
   "正在加载原图…": "Loading the original…",
   "正在通过云盘加速加载原图…": "Loading the original faster via cloud drive…",
-  "通过云盘下载": "Download via cloud drive",
+  "已通过云盘打开": "Already opened via cloud drive",
   "正在通过云盘下载“{name}”…": "Downloading “{name}” via cloud drive…",
   "图片保存失败，请重试": "Could not save image. Please try again",
   "主持策略未保存：{value1}": "Host strategy not saved: {value1}",

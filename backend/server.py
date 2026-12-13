@@ -50,7 +50,7 @@ from .remote_launch import (COMMAND_WAIT_MAX, MACHINE_ONLINE_SECONDS, claim_mach
 from .external_relay import ANSWER_BYTES_MAX, ExternalMailbox
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
-                        room_failure_wakes, room_quiet_checkins, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
+                        room_failure_wakes, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
 from . import bot_mcp, bot_room_tools, moss_channel_sends
 from .free_room import execution_detail
 from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
@@ -1069,6 +1069,8 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE service_guest_codes ADD COLUMN queued_since INTEGER")
             # The order folder was first named "接单"; it is "服务订单" now (B2 §0 naming). A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='服务订单' WHERE system_kind='orders' AND name='接单'")
+            # The MOSS folder was first named "MOSS 委托"; its default is English in sentence case like "Service rooms" now. A name the owner chose stays.
+            connection.execute("UPDATE topic_folders SET name='MOSS delegations' WHERE system_kind='moss' AND name IN ('MOSS 委托','MOSS Delegations')")
             # Order rooms of 0.6.49 sat under their source room; they move to the order folder once (B2 §0 unified management).
             if "order_source_room_id" in directory_columns:
                 grouped = [row[0] for row in connection.execute("SELECT room_id FROM room_directory WHERE order_source_room_id IS NOT NULL")]
@@ -1377,8 +1379,7 @@ def history_cards(connection, room_id, span, owner=False):
     return {"executions": executions, "scheduler_decisions": decisions,
             "host_arrangements": host_arrangements(connection, room_id, decisions, span),
             "cancelled_turns": cancelled_turns(connection, room_id, span),
-            "failure_wakes": room_failure_wakes(connection, room_id, span),
-            "quiet_checkins": room_quiet_checkins(connection, room_id, span)}
+            "failure_wakes": room_failure_wakes(connection, room_id, span)}
 
 
 def host_arrangements(connection, room_id, decisions, span=None):
@@ -2321,7 +2322,7 @@ def moss_topic_folder(connection, *, create=False):
         return existing["id"] if existing else None
     folder_id = uuid.uuid4().hex
     connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
-        SELECT ?,?,COALESCE(MAX(position),0)+1,'moss' FROM topic_folders""", (folder_id, "MOSS 委托"))
+        SELECT ?,?,COALESCE(MAX(position),0)+1,'moss' FROM topic_folders""", (folder_id, "MOSS delegations"))
     return folder_id
 
 
@@ -9035,6 +9036,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json":
                 raise ValueError(Text('本机操作须使用 application/json'))
             payload = self.read_payload(MAX_FILE_PART_BODY_BYTES if command == "room-files" else MAX_BODY_BYTES)
+            if command == "projects" and "clone_url" in payload:
+                if (self.has_explicit_room_token or self.read_only_request()
+                        or self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER)):
+                    raise PermissionError(Text('需要管理员登录'))
+                return self.run_local_command(command, payload, remote=bool(self.bridged or self.bridge_origin))
             if command in ("start", "room-settings") and "model_specialist" in payload:
                 if ("access_file" in payload or self.read_only_request() or self.headers.get(ACTING_MEMBER_HEADER)
                         or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER)):

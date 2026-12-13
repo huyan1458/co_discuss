@@ -311,6 +311,23 @@ export const ADAPTER_PROFILES = {
       live_details: true, capture: FINAL_REMARK, limits_directories: true },
     rules: [PROGRESS_RULE],
   },
+  trae_cli: {
+    setup_probe: { key: 'trae', commands: ['traex', 'traecli'], skills: ['.trae', 'skills'], allow_cmd: true,
+      windows_paths: [['LOCALAPPDATA', 'Programs', 'TraeCLI', 'bin', 'traex.exe']] },
+    platform: 'TRAE', label: 'TRAE CLI', kind: 'cli', location: 'executable', fields: [],
+    windows_executables: ['traex.exe', 'traecli.cmd'],
+    access_levels: ['full'], host_existing: false,
+    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, capture: FINAL_REMARK },
+    rules: [PROGRESS_RULE],
+  },
+  trae_app: {
+    setup_probe: { key: 'trae-cn', commands: ['Trae CN'], skills: ['.trae-cn', 'skills'],
+      windows_paths: [['LOCALAPPDATA', 'Programs', 'Trae CN', 'Trae CN.exe']] },
+    platform: 'TRAE', label: 'TRAE CN', kind: 'app', location: 'executable', fields: [],
+    windows_executables: ['Trae CN.exe'], access_levels: ['full'], host_existing: false,
+    capabilities: { delivery: { stoppable: false, progress: true, ends: true }, rewind: 'kept', project: true,
+      access_env: true, capture: false },
+  },
   antigravity_cli: {
     setup_probe: { key: 'antigravity', commands: ['agy'], skills: ['.gemini', 'config', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'agy', 'bin', 'agy.exe']], posix_paths: [['HOME', '.local', 'bin', 'agy']],
@@ -375,6 +392,19 @@ export const ADAPTER_IDS = Object.keys(ADAPTER_PROFILES);
 export function adapter_profile(id) {
   const profile = ADAPTER_PROFILES[id];
   return profile ? { id, session_family: id, windows_command: 'codiscuss.cmd', ...profile } : null;
+}
+
+const SPEED_ORDER = ['default', 'priority', 'ultrafast'];
+
+/**
+ * The speed a model actually runs at for a requested tier: the tier itself when the model's list (`supported`, the
+ * catalog's `service_tiers`) offers it or the list is unknown, else the fastest offered tier below it, else 'default'.
+ * Codex drops an unsupported tier from its requests and runs the turn at standard speed (tested 2026-12-13).
+ */
+export function effective_service_tier(tier, supported) {
+  if (!tier || tier === 'default' || !Array.isArray(supported) || supported.includes(tier)) return tier || '';
+  const rank = SPEED_ORDER.indexOf(tier);
+  return SPEED_ORDER.slice(1, Math.max(rank, 1)).reverse().find(item => supported.includes(item)) || 'default';
 }
 
 /** Whether two different adapters share one session store, so switching between them keeps the conversation. */

@@ -68,7 +68,7 @@ function room_view(listed, detail, title_new) {
     host_arrangements: [], cancelled_turns: [], goal_state: { goal: null, revision: "" }, first_user_message_id: messages[0]?.id || null, descriptions: {},
     labels, withdrawals: [], speaking_order: { kind: "default", message_id: 0, items: [], later: [], movable: [], default: [], revision: "" },
     intervention_notes: { messages: {}, executions: {} },
-    free: { failure_wakes: [], quiet_checkins: [], host_checkin: null, host_terms: [], ended_externals: [], requests: [], waits: [], conflicts: [],
+    free: { failure_wakes: [], host_checkin: null, host_terms: [], ended_externals: [], requests: [], waits: [], conflicts: [],
       halted_chains: [], max_rounds: 0, chain_rounds: [], recommendations: [], questions: [], dispatches: [], quotas: {},
       queued_messages: { items: [], paused: false, busy: false, host_busy: false, busy_members: [] },
       executions: live.map((row) => ({ ...row.execution, member: row.name })),
@@ -90,7 +90,7 @@ function listed_entry(view, room) {
 const DIRECTORY_EXTRAS = { folders: [], uncategorized_position: 0, participants: [], attachment_limit_mib: 0, last_room: null, quotas: {}, quota_pins: [],
   quota_plans: [], order_waiting: 0, destructions: [], object_storage_enabled: false, object_storage_retention_days: 0, object_storage_threshold_mib: 0,
   object_storage_quota_mib: 0, object_storage_used_bytes: 0 };
-const EMPTY_CARDS = { executions: [], scheduler_decisions: [], host_arrangements: [], cancelled_turns: [], failure_wakes: [], quiet_checkins: [] };
+const EMPTY_CARDS = { executions: [], scheduler_decisions: [], host_arrangements: [], cancelled_turns: [], failure_wakes: [] };
 
 /** Answer one read of web/app.js from the visitor session; undefined when the page has no such content. */
 export function guest_answer(session, path) {

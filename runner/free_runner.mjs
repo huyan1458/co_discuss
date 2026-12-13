@@ -2048,8 +2048,10 @@ export class FreeRoomRunner {
     // Manual members are listed apart; they are never delivered to but may host or be recommended.
     const everyone = [...inbox.members, ...(inbox.observers || [])];
     const host = everyone.find(member => member.role === 'host');
+    // A message the owner sent as an interjection already went into the host's turn; routing it again would put the
+    // analysis after the interjection and could hand it to someone else as well (#31717).
     const waiting = host?.pending.filter(request => request.purpose === 'route' && !request.relay_room && !request.group_action
-      && !this.routed.has(request.id) && !this.saved_suggestion(request.id)) || [];
+      && !request.interjected && !this.routed.has(request.id) && !this.saved_suggestion(request.id)) || [];
     for (const request of waiting) {
       this.routed.add(request.id);
       if (everyone.length < 2) continue;
@@ -2402,6 +2404,22 @@ export class FreeRoomRunner {
     const live = () => this.live_id(execution.id);
     const listener_key = `schedule-listener:${execution.id}:${randomUUID()}`;
     const current = () => this.generations.get(live()) === generation;
+    let desired_stoppable;
+    let delivery_report;
+    const update_stoppable = stoppable => {
+      if (typeof stoppable !== 'boolean' || stoppable === desired_stoppable || !current()) return;
+      desired_stoppable = stoppable;
+      if (delivery_report) delivery_report = delivery_report.then(async () => {
+        const id = live();
+        const row = this.store.db.isOpen === false ? null : this.row(member.name);
+        const delivery = this.delivery_caps.get(id);
+        if (!current() || row?.execution_id !== id || row.status !== 'running' ||
+          !delivery || delivery.stoppable === desired_stoppable) return;
+        const updated = { ...delivery, stoppable: desired_stoppable };
+        this.delivery_caps.set(id, updated);
+        await this.report_delivery(id, updated, member.name, { refresh: true });
+      }).catch(error => this.log(`执行 #${live()} 的投递能力未能更新：${error.message}`));
+    };
     const current_row = () => {
       const row = this.store.db.isOpen === false ? null : this.row(member.name);
       return current() && row?.execution_id === execution.id && row.status === 'delivering';
@@ -2580,6 +2598,7 @@ export class FreeRoomRunner {
           if (snapshot && child.stop_on_shutdown === false) snapshot.detached = true;
           this.track(member.name, child, live());
         },
+        on_stoppable: update_stoppable,
         // Background work this execution left started a new turn of the software: see `follow_up`.
         on_followup: (reports, handle, options) => isolated_session ? false : this.follow_up(member.name, live(), reports, handle, options),
         // A schedule the member set in its own software fired: see `schedule_fire`.
@@ -2669,10 +2688,13 @@ export class FreeRoomRunner {
       this.save(member.name, { status: result.status === 'sidecar_pending' ? 'sidecar_pending' : 'running', attempts: 0 });
       if (result.steer && !isolated_report) this.steers.set(execution.id, result.steer);
       const delivery = result.capabilities || capabilities_of(adapter.adapter).delivery;
-      const reported = { ...delivery, steer: !isolated_report && Boolean(result.steer), group_owner_context: owner_group,
+      const reported = { ...delivery, ...(desired_stoppable === undefined ? {} : { stoppable: desired_stoppable }),
+        steer: !isolated_report && Boolean(result.steer), group_owner_context: owner_group,
         resume: !isolated_session && Boolean(capabilities_of(adapter.adapter).resume && delivery.stoppable) };
       this.delivery_caps.set(execution.id, reported);
-      await this.timed_delivery_step(execution.id, 'report_delivery', () => this.report_delivery(execution.id, reported, member.name));
+      delivery_report = this.timed_delivery_step(execution.id, 'report_delivery',
+        () => this.report_delivery(execution.id, reported, member.name));
+      await delivery_report;
       // A task posted into the member's own open window runs with that window's model, so the card's choice is not applied;
       // a started process is, and the card's "applies next time" mark ends here.
       const host_version = member.role === 'host'
@@ -2890,8 +2912,10 @@ export class FreeRoomRunner {
       if (await this.hold_paused(member, row, execution)) return;
     } else {
       // A dead inherited process is never redelivered: reconcile its exact recorded turn first.
-      if (row.status === 'running' && this.orphan(execution.id)?.alive === false) {
-        return this.recover_orphan(member, row, execution);
+      if (row.status === 'running') {
+        const orphan = this.orphan(execution.id);
+        if (orphan && (!orphan.alive || adapter_of(this.config.participants[member.name]?.adapter)?.live_orphan_recovery))
+          return this.recover_orphan(member, row, execution);
       }
       if (row.error) return this.retry_or_fail(member.name, execution, row.error);
       // A follow-up's turn seen to end by an adapter that reports no exit: still live here means it was not answered.
@@ -3308,11 +3332,13 @@ export class FreeRoomRunner {
    * progress. Kept locally until the execution ends so a restarted runner still knows whether it could stop it.
    * A lost report is retained for the final stop result; sites and runners must use the same capability protocol.
    */
-  async report_delivery(execution_id, { stoppable, progress, ends = false, steer = false, resume = false, group_owner_context = false }, member) {
+  async report_delivery(execution_id, { stoppable, progress, ends = false, steer = false, resume = false, group_owner_context = false }, member, { refresh = false } = {}) {
     // `ends`: the adapter cannot stop or follow this turn but reports when it ends (`on_turn_end`); kept locally only.
     const detached = Boolean(this.snapshots.get(execution_id)?.detached);
+    const key = `delivery:${execution_id}`;
+    const previous = refresh ? this.execution_record(key) : null;
     this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)')
-      .run(`delivery:${execution_id}`, JSON.stringify({ stoppable, progress, ends, member, ...(detached ? { detached } : {}) }));
+      .run(key, JSON.stringify({ ...previous, stoppable, progress, ends, member, ...(detached ? { detached } : {}) }));
     this.store.db.prepare("UPDATE metadata SET value=json_set(value,'$.stoppable',?) WHERE key=?")
       .run(stoppable ? 1 : 0, `scratch:${execution_id}`);
     await api(this.config, `/executions/${execution_id}`, { action: 'delivery', stoppable, progress, steer, resume,
@@ -3417,8 +3443,11 @@ export class FreeRoomRunner {
     const value = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value;
     if (!value) return;
     const delivery = stored_delivery(value), processes = this.execution_processes.get(execution_id);
+    const adapter = adapter_of(this.config.participants[name]?.adapter);
+    const recovered = !processes?.size && adapter?.live_orphan_recovery && !this.generations.has(execution_id)
+      ? await this.recovered_turn(name, execution_id) : null;
     const observed_end = this.exited.has(execution_id) || this.turn_ended.has(execution_id)
-      || this.snapshots.get(execution_id)?.writer_ended;
+      || this.snapshots.get(execution_id)?.writer_ended || (recovered?.status === 'stopped' && recovered.exact);
     // A detached handle can close because its watcher failed, while the App itself still writes.
     const ended = delivery.detached ? observed_end
       : processes ? processes.size === 0 : observed_end || this.orphan(execution_id)?.alive === false;
@@ -3848,6 +3877,7 @@ export class FreeRoomRunner {
     }
     if (submitted) return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }));
     const result = await this.recovered_turn(member.name, execution.id);
+    if (result.status === 'pending' && result.exact) return;
     if (result.status === 'failed' && result.exact && result.reason) {
       this.remember_failure(execution.id, result.reason, result);
       return this.fail(member.name, execution.id, result.reason);
@@ -3977,7 +4007,10 @@ export class FreeRoomRunner {
       const children = this.execution_processes.get(id);
       if (!delivery || !stored_delivery(delivery.value).stoppable || !children?.size) continue;
       stopped.push(this.save(row.member, { status: 'storage_stopping', error: reason }));
-      for (const child of children) this.request_stop(child);
+      for (const child of children) {
+        if (!child.stop_for_storage) this.request_stop(child);
+        else try { child.stop_for_storage(); } catch { /* The stop report remains unconfirmed. */ }
+      }
     }
     const reports = await Promise.allSettled(stopped.map(row => this.report_storage_stop(row)));
     const failed = reports.find(result => result.status === 'rejected');

@@ -15,6 +15,7 @@ import { createInterface } from 'node:readline';
 
 import { t } from '../i18n.mjs';
 import { tree_killable } from './common.mjs';
+import { effective_service_tier } from './profiles.mjs';
 
 /**
  * The under-development `context_management` feature lets the model call `new_context`, which drops the history without a
@@ -377,7 +378,27 @@ async function start(task) {
   // The task's images go in as `localImage` inputs after the text, as a screenshot attached in Codex itself does.
   const images = (Array.isArray(task.images) ? task.images : []).map(path => ({ type: 'localImage', path }));
   rollout_path = opened.thread.path || '';
+  await settle_service_tier(task);
   await start_turn([{ type: 'text', text: task.prompt }, ...images]);
+}
+
+/**
+ * Codex drops a tier its model does not advertise and runs the turn at standard speed, so an unsupported request (a
+ * member left on the default model after that default changed) is lowered to the fastest tier the model offers.
+ * When the model list cannot be read the request is sent as it is.
+ */
+async function settle_service_tier(task) {
+  if (!task.service_tier || task.service_tier === 'default') return;
+  try {
+    const model = task.model || (await request('config/read', { cwd: task.cwd, includeLayers: false }, 10000)).config?.model;
+    const { data = [] } = await request('model/list', { limit: 100, includeHidden: true }, 10000);
+    const entry = data.find(item => (item.model || item.id) === model) || (!model && data.find(item => item.isDefault));
+    if (!Array.isArray(entry?.serviceTiers)) return;
+    const used = effective_service_tier(task.service_tier, entry.serviceTiers.map(item => item?.id));
+    if (used === task.service_tier) return;
+    emit({ type: 'codiscuss.service_tier', model: entry.model || entry.id, requested: task.service_tier, used });
+    task.service_tier = used;
+  } catch { /* Unknown support: keep the request. */ }
 }
 
 async function start_turn(input) {

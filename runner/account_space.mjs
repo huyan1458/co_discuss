@@ -14,6 +14,7 @@ import { atomic_json } from './files.mjs';
 
 const SETTINGS_FILE = 'local-settings.json';
 const HIDDEN_PROJECTS_FILE = 'hidden-projects.json';
+export const PROJECT_CLONE_PREFIX = '.codiscuss-clone-';
 // A hosted account's instance writes the failures its runner judged here, one JSON line each; the owner's panel relays them.
 export const OPERATOR_EVENTS_FILE = 'operator-events.jsonl';
 const PROJECT_NAME_LIMIT = 80;
@@ -67,7 +68,8 @@ export function draft_folder(home, title, key) {
 /** The projects of an ordinary account: the folders directly under its projects root. */
 export function account_projects(root) {
   if (!existsSync(root)) return [];
-  return readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  return readdirSync(root, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith(PROJECT_CLONE_PREFIX))
     .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN', { numeric: true }))
     .map(entry => ({ id: createHash('sha256').update(entry.name).digest('hex').slice(0, 16), name: entry.name, path: join(root, entry.name) }));
 }
@@ -110,12 +112,22 @@ export function create_or_restore_account_project(home, root, name) {
   return existsSync(folder) ? { name: wanted, path: folder } : create_account_project(root, name);
 }
 
-/** Create one project folder directly under the projects root; a name that would nest or escape is refused. */
-export function create_account_project(root, name) {
+/** Validate the leaf name shared by empty projects and imported Git projects. */
+export function account_project_name(name) {
   const wanted = typeof name === 'string' ? name.trim() : '';
   if (!wanted || wanted.length > PROJECT_NAME_LIMIT || wanted !== safe_name(wanted, PROJECT_NAME_LIMIT) || wanted.startsWith('.')) {
     throw new Error(`项目名称须为 1–${PROJECT_NAME_LIMIT} 字，不能含 \\ / : * ? " < > | 等符号，不能以点开头或结尾`);
   }
+  return wanted;
+}
+/** Remove a stale hidden entry after a new project with that name has been published. */
+export function reveal_account_project(home, name) {
+  const hidden = hidden_project_names(home);
+  if (hidden.includes(name)) atomic_json(join(home, HIDDEN_PROJECTS_FILE), hidden.filter(item => item !== name));
+}
+/** Create one project folder directly under the projects root; a name that would nest or escape is refused. */
+export function create_account_project(root, name) {
+  const wanted = account_project_name(name);
   const folder = join(root, wanted);
   if (existsSync(folder)) throw new Error(`项目已存在：${wanted}`);
   mkdirSync(root, { recursive: true });

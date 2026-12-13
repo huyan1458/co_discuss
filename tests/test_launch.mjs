@@ -9,13 +9,15 @@ import { createServer as http_server, request as http_request } from 'node:http'
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 
 import { find_soffice, soffice_env } from '../runner/soffice.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { create_panel } from '../runner/admin_panel.mjs';
+import { clone_launch_project, launch_projects } from '../runner/discussion_launch.mjs';
+import { repository_endpoint } from '../runner/project_clone.mjs';
 import { account_roots, open_local_file, project_preview_reader, adopt_member_profile, adopt_workflow, host_control, borrowed_session, cached_software_defaults, cached_software_models, expert_presets, save_expert_presets, check_or_save_workflow, join_workflow, launch_discussion, leave_sub_workflow, launch_settings, room_configuration, room_files, room_media, room_models, room_page, room_member, room_member_access, room_member_model, room_settings, room_skills, room_workflow, save_launch_projects, save_launch_settings, validate_preset } from '../runner/discussion_launch.mjs';
 import { get_workflow, list_workflows, save_workflow } from '../runner/workflows.mjs';
 import { builtin_room_templates, default_room_template, read_room_templates, room_templates_command } from '../runner/room_templates.mjs';
@@ -981,6 +983,7 @@ test('paired large videos wait for explicit load and large downloads use signed 
     '({ attachment_markup, requested_attachment_url, attachment_range_reader })', {
     state, SHARE: false, ROUND_MEDIA_HEIGHT: '', RELAY_CACHE_LIMIT: 200 * mib, OBJECT_MAX_BYTES: 2048 * mib,
     relay_files: new Map(), files_by_blob: () => true, opened_on_this_computer: () => false, customElements: { get() {} },
+    video_poster_attributes: () => '',
     escape_html: String, t: String, attachment_size: String, attachment_preview_attributes: () => '',
     attachment_download_attributes: () => '', attachment_data_attributes: () => '', attachment_actions: () => '', attachment_local_title: () => '',
     relay_file_url: async path => { calls.push(['relay', path]); return 'blob:relay'; },
@@ -1513,6 +1516,15 @@ test('relay progress includes all in-flight parts and publishes out-of-order com
   for (const offset of [0, 3, 9]) deliver(offset);
   assert.equal((await waiting).size, 12);
   assert.deepEqual(progress.at(-1), [1, 0, 12]);
+
+  requests.clear();
+  const probing = read('/file', { parallel: 3, size: 12, probe: true });
+  assert.deepEqual([...requests.keys()], [0], 'a switchable read starts with one part');
+  deliver(0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...requests.keys()], [0, 3, 6, 9], 'all three remaining parts can run together');
+  for (const offset of [9, 6, 3]) deliver(offset);
+  assert.equal(await (await probing).text(), 'abcabcabcabc');
 });
 
 test('attachment copy returns completed receipts immediately and polls at 250, 500 and 1000 ms', async () => {
@@ -1565,6 +1577,7 @@ test('native inline media hints without switching or aborting before metadata', 
   let hint, original_signal;
   const open = runInNewContext(script + 'open_requested_attachment_media', {
     AbortController, t: String, attachment_url_is_external: url => url.startsWith('https:'),
+    attachment_media_status: () => ({ remove() {}, cloud() {} }), report_media_open() {},
     files_by_blob: () => false,
     open_attachment_url: async (_file, { signal }) => { original_signal = signal; return '/original'; },
     attachment_url: async () => assert.fail('native preview must not switch'),
@@ -1593,8 +1606,8 @@ test('slow downloads switch once after silence, with a bounded hosted path', asy
   const state = { remote_rooms: true };
   const { clock, advance } = attachment_test_clock();
   let read, progress, signal, signs = 0, fetches = 0, sign_failure = false;
-  const { download_attachment_link: download, download_attachment_via_cloud } = runInNewContext(
-    script + '({ download_attachment_link, download_attachment_via_cloud })', {
+  const { download_attachment_link: download } = runInNewContext(
+    script + '({ download_attachment_link })', {
     state, can_cloud_load_attachment: () => true, t: text => text, AbortController, Blob, Response,
     RELAY_URGENT_PARTS: 2, relay_whole_file_limit: () => 200 * 1024 * 1024, relay_files: new Map(),
     ...clock, room_site: () => 'https://site.example', cloud_copied: new Set(), RELAY_EXPECTED_PART_BYTES: 700 * 1024,
@@ -1659,16 +1672,6 @@ test('slow downloads switch once after silence, with a bounded hosted path', asy
   assert.equal(notices[before_fallback + 1]?.[2]?.id, notices[before_fallback]?.[2]?.id);
   assert.equal(notices.at(-1)[0], 'warning');
   assert.match(notices.at(-1)[1], /改用普通下载/);
-  const before_error = notices.length;
-  await download_attachment_via_cloud(file);
-  assert.equal(notices[before_error + 1]?.[2]?.dismiss, true);
-  assert.equal(notices[before_error + 1]?.[2]?.id, notices[before_error]?.[2]?.id);
-  assert.deepEqual(notices.at(-1).slice(0, 2), ['error', 'cannot sign']);
-  sign_failure = false;
-  await download_attachment_via_cloud(file);
-  assert.equal(saved.at(-1), 'https://storage.example/download');
-  assert.match(notices.at(-1)[1], /正在通过云盘下载/);
-  assert.equal(fetches, 1, 'explicit cloud download never starts an original read');
 });
 
 test('a slow upload aborts the original after silence and preserves draft recovery', async () => {
@@ -2231,6 +2234,48 @@ test('paired previews recover from blocked cloud fetches without relaying oversi
   assert.equal(await read_preview_bytes(storage, read, attachment_relay_fallback({ ...file, size: 2 * mib }, storage)), 'contents');
 });
 
+test('whole cloud preview keeps moving streams, falls back once on stall and cancels on close', async () => {
+  const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
+  const { clock, advance, timers } = attachment_test_clock();
+  const reads = source.slice(source.indexOf('async function cloud_then_relay_read('), source.indexOf('function transient_attachment_url('));
+  const limits = source.slice(source.indexOf('const CLOUD_STALL_MS'), source.indexOf('\n', source.indexOf('const CLOUD_STALLED =')));
+  let stream, relays = 0, aborts = 0;
+  const progress = [];
+  const { open, idle, read } = runInNewContext(limits + '\n' + reads + '({ open: cloud_then_relay_read, read: cloud_attachment_blob, idle: CLOUD_STALL_MS })', {
+    ...clock, AbortController, Blob, t: String, wait_for_attachment_read: promise => promise,
+    temporary_attachment_url: async () => 'https://storage.example/page',
+    fetch: async (_url, { signal }) => new Response(new ReadableStream({ start(controller) {
+      stream = controller;
+      signal.addEventListener('abort', () => { aborts++; controller.error(signal.reason); });
+    } }), { headers: { 'Content-Length': '2' } }),
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const options = { trace() {}, on_progress: share => progress.push(share) };
+  const relay = () => { relays++; return 'from computer'; };
+  const control = new AbortController();
+  const start = () => open({}, control.signal, relay, download, options);
+  const download = (url, signal) => read(url, signal, options.on_progress);
+  const slow = start();
+  await tick();
+  for (const byte of [65, 66]) {
+    advance(idle - 1);
+    stream.enqueue(Uint8Array.of(byte));
+    await tick();
+  }
+  stream.close();
+  assert.equal(await (await slow).text(), 'AB');
+  assert.deepEqual(progress, [0.5, 1]);
+  const stalled = start();
+  await tick();
+  advance(idle);
+  assert.equal(await stalled, 'from computer');
+  const closed = start();
+  await tick();
+  control.abort();
+  await assert.rejects(closed, { name: 'AbortError' });
+  assert.deepEqual([relays, aborts, timers.size], [1, 2, 0]);
+});
+
 test('paired small attachments stay on relay by default and allow manual temporary cloud loading', async () => {
   const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -2263,7 +2308,6 @@ test('paired small attachments stay on relay by default and allow manual tempora
     ['relay', '/api/rooms/room/attachments/shot/content'],
     ['/api/rooms/room/attachments/shot/cloud-copy?purpose=outbound', true],
     ['/api/rooms/room/cloud-files/temp-small/content?link=1&download=0', false],
-    ['/api/rooms/room/attachments/shot/cloud-copy?purpose=outbound', true],
     ['/api/rooms/room/cloud-files/temp-small/content?link=1&download=1', false],
   ]);
   state.object_storage = false;
@@ -3102,6 +3146,192 @@ test('room templates roundtrip through HTTP, enforce an allowlist, and respect r
   const deleted = (await write({ action: 'delete', id: local_only.body.template.id })).body;
   assert.equal(deleted.default_id, 'default');
   assert.ok(!deleted.templates.some(item => item.id === local_only.body.template.id));
+});
+
+function clone_fixture(t) {
+  const base = join(ROOT, '.test-tmp');
+  mkdirSync(base, { recursive: true });
+  const directory = mkdtempSync(join(base, 'clone-'));
+  t.after(() => {
+    assert.equal(dirname(realpathSync(directory)), realpathSync(base));
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const home = join(directory, 'service');
+  mkdirSync(home);
+  return { directory, home, input: { create: 'Demo', clone_url: 'https://8.8.8.8/demo.git' } };
+}
+
+test('Git project clone registers the default branch for both owner and hosted accounts', async t => {
+  const { directory, home, input } = clone_fixture(t);
+  const source = join(directory, 'repo');
+  const git = args => {
+    const result = spawnSync('git', args, { windowsHide: true, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git(['init', '--initial-branch=trunk', '--template=', source]);
+  writeFileSync(join(source, 'README.md'), 'test clone');
+  git(['-C', source, 'add', 'README.md']);
+  git(['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+    'commit', '-m', 'fixture']);
+  const spawn_git = (binary, args, options) => {
+    // Keep the checkout and branch selection real, replacing only HTTPS transport with a local fixture.
+    if (!args.includes('clone')) return spawn(binary, args, options);
+    const fixture_args = [...args.slice(0, -2), pathToFileURL(source).href, args.at(-1)];
+    return spawn(binary, fixture_args, { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } });
+  };
+  const existing = join(directory, 'existing');
+  mkdirSync(existing);
+  const [saved] = save_launch_projects(home, { projects: [{ name: 'Existing project', path: existing }] }).projects;
+  const hosted_home = join(directory, 'hosted');
+  const projects_root = join(directory, 'hosted-projects');
+  mkdirSync(hosted_home);
+  writeFileSync(join(hosted_home, 'local-settings.json'), JSON.stringify({ projects_root }));
+  const owner = await clone_launch_project(home, input, { spawn_git });
+  const hosted = await clone_launch_project(hosted_home, input, { spawn_git });
+  assert.deepEqual(owner.projects, [saved, owner.created]);
+  assert.equal(owner.created.path, join(`${home}-projects`, input.create));
+  assert.equal(hosted.created.path, join(projects_root, input.create));
+  assert.deepEqual(hosted.projects.map(item => item.path), [hosted.created.path]);
+  for (const { created } of [owner, hosted]) {
+    assert.equal(readFileSync(join(created.path, 'README.md'), 'utf8'), 'test clone');
+    assert.equal(readFileSync(join(created.path, '.git', 'HEAD'), 'utf8').trim(), 'ref: refs/heads/trunk');
+  }
+  await assert.rejects(clone_launch_project(hosted_home, input, { spawn_git }), /项目已存在|already exists/);
+  assert.deepEqual(readdirSync(projects_root), [input.create]);
+});
+
+test('Git project clone rejects credentials, redirected directories and private network targets', async t => {
+  const { directory, home, input } = clone_fixture(t);
+  const projects_root = join(directory, 'projects');
+  const outside = join(directory, 'outside');
+  mkdirSync(outside);
+  symlinkSync(outside, projects_root, 'junction');
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ projects_root }));
+  const attempt = changes => clone_launch_project(home, { ...input, ...changes }, {
+    spawn_git() { assert.fail('Validation should precede Git startup'); },
+  });
+  await assert.rejects(attempt({ create: '../escape' }), /项目名称|project name/);
+  await assert.rejects(attempt({ clone_url: 'https://user:secret@example.org/org/repo.git' }), error => {
+    assert.match(error.message, /凭据|credentials/);
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+  for (const host of ['localhost', '192.168.1.10', '[::1]']) {
+    await assert.rejects(attempt({ clone_url: `https://${host}/repo.git` }), /公网|public internet/);
+  }
+  await assert.rejects(attempt({}), /重定向|redirected/);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.deepEqual(launch_projects(home).projects, []);
+});
+
+function github_dns_response(...addresses) {
+  return { Status: 0, TC: false, Question: [{ name: 'github.com.', type: 1 }],
+    Answer: addresses.map(data => ({ name: 'github.com.', type: 1, data })) };
+}
+
+function github_dns_fixture(body, status = 200, calls = []) {
+  return (url, options, callback) => {
+    calls.push({ url, options });
+    const response = Readable.from([JSON.stringify(body)]);
+    response.statusCode = status;
+    queueMicrotask(() => callback(response));
+    return new EventEmitter();
+  };
+}
+
+test('Git project clone checks only the fixed GitHub DNS name and pins the verified public address', async () => {
+  const calls = [];
+  const endpoint = await repository_endpoint(new URL('https://github.com:443/owner/repo.git'), {
+    public_only: true, signal: AbortSignal.timeout(1000),
+    lookup_host: async () => [{ address: '198.18.0.210', family: 4 }, { address: '198.19.255.254', family: 4 }],
+    get_dns: github_dns_fixture(github_dns_response('140.82.112.3'), 200, calls),
+  });
+  assert.deepEqual(endpoint, { answers: [{ address: '140.82.112.3', family: 4 }], authority: 'github.com:443', port: 443 });
+  assert.equal(calls.length, 1);
+  const request = new URL(calls[0].url);
+  assert.equal(request.origin, 'https://dns.google');
+  assert.equal(request.pathname, '/resolve');
+  assert.deepEqual(Object.fromEntries(request.searchParams), { name: 'github.com', type: 'A', edns_client_subnet: '0.0.0.0/0' });
+  assert.equal(calls[0].options.rejectUnauthorized, true);
+});
+
+test('Git project clone leaves other repository DNS and mixed or ordinary answers alone', async () => {
+  const resolve_with = (url, addresses, public_only = true) => repository_endpoint(new URL(url), {
+    public_only, signal: AbortSignal.timeout(1000),
+    lookup_host: async () => addresses.map(address => ({ address, family: 4 })),
+    get_dns() { assert.fail('HTTPS DNS must not be contacted'); },
+  });
+  const github = 'https://github.com/owner/repo.git';
+  for (const url of ['https://git.example.com/repo.git', 'https://github.com./repo.git', 'https://github.com:8443/repo.git']) {
+    await assert.rejects(resolve_with(url, ['198.18.0.210']), /公网|public internet/);
+  }
+  await assert.rejects(resolve_with(github, ['198.18.0.210', '140.82.112.3']), /公网|public internet/);
+  await assert.rejects(resolve_with(github, ['198.18.0.210', '192.168.1.5']), /公网|public internet/);
+  assert.equal((await resolve_with(github, ['140.82.112.3'])).answers[0].address, '140.82.112.3');
+  assert.equal((await resolve_with(github, ['198.18.0.210'], false)).answers[0].address, '198.18.0.210');
+});
+
+test('Git project clone refuses failed, redirected, unrelated or nonpublic GitHub DNS answers', async () => {
+  const resolve_with = get_dns => repository_endpoint(new URL('https://github.com/owner/repo.git'), {
+    public_only: true, signal: AbortSignal.timeout(1000),
+    lookup_host: async () => [{ address: '198.18.0.210', family: 4 }], get_dns,
+  });
+  for (const [body, status] of [[github_dns_response('140.82.112.3'), 302], [{ Status: 2 }, 200],
+    [github_dns_response('invalid'), 200], [github_dns_response(), 200],
+    [{ ...github_dns_response('140.82.112.3'), Question: [{ name: 'other.example.', type: 1 }] }, 200]]) {
+    await assert.rejects(resolve_with(github_dns_fixture(body, status)), /无法解析|Could not resolve/);
+  }
+  for (const address of ['127.0.0.1', '198.18.0.211']) {
+    await assert.rejects(resolve_with(github_dns_fixture(github_dns_response('140.82.112.3', address))), /公网|public internet/);
+  }
+  const deadline = new AbortController();
+  await assert.rejects(repository_endpoint(new URL('https://github.com/owner/repo.git'), {
+    public_only: true, signal: deadline.signal, lookup_host: async () => [{ address: '198.18.0.210', family: 4 }],
+    get_dns(_url, { signal }) {
+      const request = new EventEmitter();
+      signal.addEventListener('abort', () => request.emit('error', signal.reason), { once: true });
+      queueMicrotask(() => deadline.abort());
+      return request;
+    },
+  }), /超时|timed out/);
+});
+
+test('Git project clone cleans up failed and timed out checkouts without changing registrations', async t => {
+  const { home, input } = clone_fixture(t);
+  const fake_git = code => (_binary, _args, options) => spawn(process.execPath, ['-e',
+    `require('node:fs').mkdirSync('checkout'); ${code}`], options);
+  await assert.rejects(clone_launch_project(home, input, { spawn_git: fake_git('process.exit(1)') }),
+    /无法克隆|Could not clone/);
+  await assert.rejects(clone_launch_project(home, input, { spawn_git: fake_git('setInterval(() => {}, 1000)'), timeout_ms: 500 }),
+    /超时|timed out/);
+  assert.deepEqual(launch_projects(home).projects, []);
+  assert.deepEqual(readdirSync(`${home}-projects`), []);
+});
+
+test('paired Git project clone applies private network restrictions through the shared launch CLI', t => {
+  const { home, input } = clone_fixture(t);
+  const result = spawnSync(process.execPath, [join(ROOT, 'runner', 'discussion_launch.mjs'), 'projects', '--remote', '--stdin'], {
+    encoding: 'utf8', env: { ...process.env, DISCUSS_SERVICE_HOME: home },
+    input: JSON.stringify({ ...input, clone_url: 'https://127.0.0.1/repo.git' }),
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(JSON.parse(result.stderr).error, /公网|public internet/);
+  assert.deepEqual(launch_projects(home).projects, []);
+});
+
+test('hosted Git project clone reaches the shared entrypoint only from the authenticated account page', async t => {
+  const f = await fixture(t);
+  const projects_root = join(f.directory, 'hosted-projects');
+  mkdirSync(f.home);
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ projects_root }));
+  const clone = { create: 'Demo', clone_url: 'https://127.0.0.1/repo.git' };
+  const headers = { 'X-CoDiscuss-Local': '1', Origin: f.site };
+  const result = await request(f.site, '/api/local/projects', clone, headers);
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /公网|public internet/);
+  const denied = await request(f.site, '/api/local/projects', clone, { ...headers, 'X-Discussion-Token': 'room-only' });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(launch_projects(f.home).projects, []);
 });
 
 test('new installs grant full host control; a legacy switch alone keeps the owner\'s choice', async t => {

@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, realpathSync, rmdirSync, rmSync, unlinkSync, existsSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import child_process from 'node:child_process';
 import { model_settings, model_specialist_patch, seal_admin_model_settings } from '../runner/model_service.mjs';
 import { design_settings, seal_admin_design_settings } from '../runner/design_service.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -108,8 +109,8 @@ import { execute_tool, participant_tools, system_prompt } from '../runner/adapte
 import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
-import { chat_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
-import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models } from '../runner/adapters/index.mjs';
+import { card_platform_ready, chat_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models, valid_software_executable } from '../runner/adapters/index.mjs';
 import { codebuddy_permission_gate, codebuddy_rule_path, codebuddy_tool_allowed } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
 import { adapter_profile, inherited_access, lockdown_support, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
@@ -220,6 +221,7 @@ import { session_settings as codex_session_settings, codex_cli, codex_developer_
 import { agy_rule, prepare_agy_project, remove_agy_projects, sweep_legacy_agy_projects } from '../runner/adapters/antigravity_cli.mjs';
 import { kill_process_tree, run_program, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, watch_events } from '../runner/adapters/common.mjs';
 import { cli_delivery } from '../runner/adapters/cli.mjs';
+import { create_trae_app_bridge, trae_app_receipt, trae_window_stage } from '../runner/adapters/trae_app.mjs';
 
 // The service and setup install Pi from npm unless one is given; tests never download it.
 process.env.CODISCUSS_PI_CLI ??= 'pi-not-needed-in-this-test';
@@ -3708,7 +3710,7 @@ async function cli_delivery_fixture(t, adapter, options = {}) {
   mkdirSync(draft_directory);
   const access_path = join(directory, 'access.json');
   writeFileSync(access_path, JSON.stringify({ token: 'test-only', session_id: '' }));
-  const bindings = []; const errors = []; const failure_options = []; const denials = []; const activities = []; const background_lists = []; let exits = 0;
+  const bindings = []; const errors = []; const failure_options = []; const denials = []; const activities = []; const background_lists = []; const notes = []; let exits = 0;
   const process_fixture = fake_cli(options.events || cli_events(adapter), options);
   t.after(async () => {
     for (const call of [...process_fixture.calls, ...process_fixture.config_calls]) {
@@ -3721,16 +3723,497 @@ async function cli_delivery_fixture(t, adapter, options = {}) {
   mkdirSync(member_directory, { recursive: true });
   const task = { id: 'event-1', participant: 'Antigravity', directory, member_directory, draft_directory, access_path, prompt: '讨论中文 "quotes"\n$(literal); `literal`',
     skill_directories: [join(directory, 'skills')],
+    on_note: text => notes.push(text),
     on_binding: session => bindings.push(session), on_process: () => {},
-    on_output: (path, chunk) => appendFileSync(path, chunk), on_failure: (error, options) => { errors.push(error); failure_options.push(options); }, on_exit: () => { exits++; }, on_denials: list => denials.push(...list), on_activity: phase => activities.push(phase), on_background_tasks: list => background_lists.push(list),
+    on_output: (path, chunk) => appendFileSync(path, chunk), on_failure: (error, options) => { errors.push(error); failure_options.push(options); }, on_exit: () => { exits++; }, on_denials: list => denials.push(...list), on_activity: phase => {
+      activities.push(phase);
+      if (phase === options.stop_on_phase) process_fixture.calls[0].child.kill();
+    }, on_background_tasks: list => background_lists.push(list),
     ...(options.shared_group_workspace ? { shared_group_workspace: true } : {}),
     ...(options.on_recovery ? { on_recovery: options.on_recovery } : {}),
     ...(options.on_followup ? { on_followup: options.on_followup } : {}) };
-  const config = { adapter, executable: process.execPath, ...options.config };
+  const executable = adapter === 'trae_cli' && process.platform === 'win32' ? join(root, 'traex.exe') : process.execPath;
+  if (executable !== process.execPath) writeFileSync(executable, '');
+  const config = { adapter, executable, ...options.config };
   const result = await deliver_task(config, options.binding || {}, task, process_fixture.spawn_process, user_home);
   await process_fixture.calls[0].closed;
-  return { directory, user_home, config, access_path, task, result, bindings, errors, failure_options, denials, exits, activities, background_lists, ...process_fixture };
+  return { directory, user_home, config, access_path, task, result, bindings, errors, failure_options, denials, exits, activities, background_lists, notes, ...process_fixture };
 }
+
+test('TRAE CN prototype sends once, continues with its own session and stops only that session', async () => {
+  const [send, current, status, stop] = [
+    'icube.chat.sendToAgentNonBlocking', 'icube.chat.getCurrentSessionId', 'icube.chat.getSessionRunningStatus', 'icube.chat.stopSession',
+  ];
+  const calls = [];
+  const id = randomUUID();
+  let selected = '';
+  let state = 'WaitingInput';
+  const bridge = create_trae_app_bridge({
+    getCommands: async () => [send, current, status, stop],
+    executeCommand: async (name, ...args) => {
+      if (name === current) return selected;
+      if (name === status) return state;
+      calls.push([name, ...args]);
+      if (name === send) { selected = id; return { sessionId: id }; }
+      if (name === stop) state = 'WaitingInput';
+    },
+  });
+  assert.deepEqual(await bridge.deliver('首轮'), { outcome: 'dispatched' });
+  assert.deepEqual(await bridge.deliver('续聊'), { outcome: 'dispatched' });
+  state = 'Running';
+  assert.equal(await bridge.stop(), true);
+  selected = 'user-window-session';
+  assert.equal(await bridge.stop(), false);
+  assert.deepEqual(await bridge.deliver('误投应拒绝'), { outcome: 'unowned-or-busy' });
+  assert.deepEqual(calls, [[send, ['首轮'], { newSession: true }], [send, ['续聊']], [stop, { sessionId: id }]]);
+});
+
+test('TRAE CN never retries an ambiguous dispatch or adopts a pre-existing session', async () => {
+  const commands = ['icube.chat.sendToAgentNonBlocking', 'icube.chat.getCurrentSessionId'];
+  const stages = [];
+  let selected = 'an-existing-session';
+  let sends = 0;
+  const bridge = create_trae_app_bridge({
+    getCommands: async () => commands,
+    executeCommand: async name => {
+      if (name === commands[1]) return selected;
+      assert.equal(name, commands[0]);
+      sends += 1;
+      throw new Error('Message dispatch was cancelled');
+    },
+  }, { single_turn: true, report: stage => stages.push(stage) });
+  assert.deepEqual(await bridge.deliver('task'), { outcome: 'unowned-or-busy' });
+  assert.equal(sends, 0);
+  selected = '';
+  assert.deepEqual(await bridge.deliver('task'), { outcome: 'unknown' });
+  assert.deepEqual(await bridge.deliver('duplicate task'), { outcome: 'unknown' });
+  assert.equal(sends, 1);
+  assert.deepEqual(stages, ['existing-session', 'send-invoked', 'send-unknown']);
+  assert.equal(adapter_of('trae_app').label, 'TRAE CN');
+  assert.deepEqual(adapter_of('trae_app').access_levels, ['full']);
+});
+
+test('TRAE CN checks revocation after the native session lookup and before sending', async () => {
+  const send = 'icube.chat.sendToAgentNonBlocking';
+  const current = 'icube.chat.getCurrentSessionId';
+  let permitted = true;
+  const stages = [];
+  const bridge = create_trae_app_bridge({
+    getCommands: async () => [send, current],
+    executeCommand: async name => {
+      assert.equal(name, current);
+      permitted = false;
+      return '';
+    },
+  }, { single_turn: true, before_send: async () => true, can_send_now: () => permitted,
+    report: stage => stages.push(stage) });
+  assert.deepEqual(await bridge.deliver('撤销的任务'), { outcome: 'unowned-or-busy' });
+  assert.deepEqual(stages, ['handoff-revoked']);
+});
+
+test('TRAE CN stops by its returned ID once and does not report an unconfirmed stop as idle', async () => {
+  const [send, current, status, stop] = ['icube.chat.sendToAgentNonBlocking', 'icube.chat.getCurrentSessionId',
+    'icube.chat.getSessionRunningStatus', 'icube.chat.stopSession'];
+  let selected = '';
+  let running = 'Running';
+  const targets = [];
+  const bridge = create_trae_app_bridge({
+    getCommands: async () => [send, current, status, stop],
+    executeCommand: async (name, input) => {
+      if (name === send) { selected = 'owned'; return { sessionId: selected }; }
+      if (name === current) return selected;
+      assert.deepEqual(input, { sessionId: 'owned' });
+      if (name === status) return running;
+      targets.push(input.sessionId);
+    },
+  }, { single_turn: true });
+  assert.equal((await bridge.deliver('首轮')).outcome, 'dispatched');
+  assert.equal(await bridge.can_stop(), true);
+  selected = 'other';
+  assert.equal(await bridge.request_stop(), 'unavailable');
+  selected = 'owned';
+  assert.equal(await bridge.request_stop(), 'sent');
+  assert.equal(await bridge.status(), 'Running');
+  running = 'WaitingInput';
+  assert.equal(await bridge.request_stop(), 'ended');
+  assert.deepEqual(targets, ['owned']);
+});
+
+test('TRAE CN counts only the confirmed answer from its own execution', () => {
+  const receipt = { outcome: 'accepted', execution_id: 17, text_sha256: 'expected', message_id: 23 };
+  const view = { id: 17, status: 'completed', delivery: { last_submission: receipt } };
+  assert.deepEqual(trae_app_receipt(view, 17, 'expected'), { execution_id: 17, message_id: 23 });
+  assert.deepEqual(trae_app_receipt(view, 17), { execution_id: 17, message_id: 23 });
+  for (const change of [{ execution_id: 18 }, { outcome: 'unknown' }, { text_sha256: 'another-turn' }, { message_id: 0 }]) {
+    assert.equal(trae_app_receipt({ ...view, delivery: { last_submission: { ...receipt, ...change } } }, 17, 'expected'), null);
+  }
+  assert.equal(trae_app_receipt({ ...view, status: 'started' }, 17, 'expected'), null);
+});
+
+function fake_trae_installation(directory) {
+  const executable = join(directory, 'Trae CN.exe');
+  const app = join(directory, 'resources', 'app');
+  const chat = join(app, 'node_modules', '@byted-icube', 'ai-modules-chat', 'dist');
+  mkdirSync(chat, { recursive: true });
+  writeFileSync(executable, '');
+  writeFileSync(join(app, 'product.json'), JSON.stringify({ applicationName: 'trae-cn', appVersion: '3.4.35' }));
+  writeFileSync(join(chat, 'index.mjs'), '');
+  return executable;
+}
+
+test('TRAE CN hands off separate executions in the same project only to their own windows', { skip: process.platform !== 'win32' }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'trae-desktop-'));
+  const controller = new AbortController();
+  let receipt;
+  let active_id = 17;
+  const host = createServer((request, response) => {
+    assert.equal(request.url, `/api/rooms/isolated/executions/${active_id}`);
+    assert.equal(request.headers['x-discussion-token'], 'isolated');
+    response.end(JSON.stringify(receipt || { id: active_id, status: 'started' }));
+  });
+  t.after(async () => {
+    controller.abort();
+    await new Promise(resolve => host.close(resolve));
+    rmSync(directory, { recursive: true, force: true });
+  });
+  host.listen(0, '127.0.0.1');
+  await once(host, 'listening');
+  const executable = fake_trae_installation(directory);
+  const cli = join(directory, 'traex.exe');
+  const access_path = join(directory, 'task.access.json');
+  writeFileSync(cli, '');
+  writeFileSync(access_path, 'isolated');
+  assert.equal(valid_software_executable('trae_app', executable), true);
+  assert.equal(valid_software_executable('trae_cli', cli), true);
+  assert.equal(valid_software_executable('trae_app', cli), false);
+  assert.equal(valid_software_executable('trae_cli', executable), false);
+  const config = { adapter: 'trae_app', cwd: directory, executable, project_access: 'full' };
+  const recorded = [], handles = [], workspaces = [];
+  const capabilities = [];
+  const task = { directory, access_path, prompt: '测试', api_context: { site: `http://127.0.0.1:${host.address().port}`,
+    room: 'isolated', execution_id: 17, token: 'isolated' }, signal: controller.signal,
+    child_environment: assert.fail, on_failure: assert.fail,
+    on_recovery: record => recorded.push(record), on_process: handle => handles.push(handle),
+    on_stoppable: value => capabilities.push(value) };
+  let process_check = 'busy';
+  const process_probe = t.mock.method(child_process, 'execFile', (_file, _args, _options, cb) => cb(null, process_check));
+  syncBuiltinESMExports();
+  t.after(() => { process_probe.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(deliver_task({ ...config, project_access: 'read' }, {}, task, assert.fail), /TRAE CN/);
+  await assert.rejects(deliver_task(config, { session_id: 'existing' }, task, assert.fail), /fresh bound/);
+  await assert.rejects(deliver_task(config, {}, task, assert.fail), /already running/);
+  process_check = 'closed';
+  let scoped, dispatch, child;
+  const simulate_window = owns_window => (file, args, { env }) => {
+    assert.equal(file, realpathSync(executable));
+    assert.ok(args.includes('--new-window'));
+    assert.ok(!args.some(arg => arg.includes('测试') || arg.includes(access_path) || arg.includes('--extensionTestsPath')));
+    const workspace = args.at(-1);
+    assert.equal(JSON.parse(readFileSync(workspace, 'utf8')).folders[0].path, realpathSync(directory));
+    workspaces.push(workspace);
+    const extension = args.find(arg => arg.startsWith('--extensionDevelopmentPath=')).split('=')[1];
+    scoped = env.DISCUSS_ACCESS_FILE;
+    dispatch = join(extension, 'dispatch.txt');
+    assert.ok(!existsSync(scoped));
+    assert.ok(!existsSync(dispatch));
+    assert.notEqual(scoped, access_path);
+    child = Object.assign(new EventEmitter(), { pid: 101, exitCode: null, unref() {}, kill: assert.fail });
+    writeFileSync(join(extension, 'ready.json'), JSON.stringify({ pid: child.pid, parent_pid: owns_window ? child.pid : 102,
+      nonce: env.CODISCUSS_TRAE_WINDOW }));
+    assert.ok(!readFileSync(join(extension, 'main.cjs'), 'utf8').includes(access_path));
+    return child;
+  };
+  await assert.rejects(deliver_task(config, {}, task, simulate_window(false)), /different desktop process/);
+  assert.ok(!existsSync(scoped));
+  assert.ok(!existsSync(dispatch));
+  const result = await deliver_task(config, {}, task, simulate_window(true));
+  assert.deepEqual(result.capabilities, { stoppable: false, progress: true, ends: true });
+  assert.equal(result.session_id, '');
+  assert.equal(result.status, 'accepted');
+  assert.equal(readFileSync(scoped, 'utf8'), 'isolated');
+  assert.equal(readFileSync(dispatch, 'utf8'), task.prompt);
+  handles[0].kill();
+  assert.ok(existsSync(scoped));
+  writeFileSync(result.diagnostic_path, 'send-invoked\nsend-unknown\n');
+  assert.deepEqual(await recover_turn('trae_app', { ...recorded[0], pid: process.pid }), { status: 'pending', exact: true });
+  assert.ok(existsSync(scoped));
+  receipt = { id: 17, status: 'completed', delivery: { last_submission: { outcome: 'accepted', execution_id: 17, message_id: 23 } } };
+  for (let attempt = 0; attempt < 60 && existsSync(scoped); attempt++)
+    await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(!existsSync(scoped));
+  assert.deepEqual(await recover_turn('trae_app', recorded[0]), { status: 'completed', exact: true });
+  const closed = once(handles[0], 'close');
+  child.exitCode = 0;
+  child.emit('close');
+  await closed;
+  active_id = 18;
+  receipt = null;
+  const second = await deliver_task(config, {}, { ...task, prompt: '第二题', api_context: { ...task.api_context, execution_id: 18 } },
+    simulate_window(true));
+  assert.notEqual(second.diagnostic_path, result.diagnostic_path);
+  assert.notEqual(workspaces[1], workspaces[2]);
+  assert.equal(readFileSync(dispatch, 'utf8'), '第二题');
+  const extension = dirname(second.diagnostic_path);
+  const generated = {};
+  const modules = { 'node:fs': fs, 'node:path': { join }, 'node:timers/promises': { setTimeout: async () => {} } };
+  vm.runInNewContext(readFileSync(join(extension, 'main.cjs'), 'utf8') +
+    '\nexports.bridge = create_trae_app_bridge; exports.follow = follow_owned_session; exports.observe = observe_owned_execution;',
+  { require: name => modules[name], exports: generated, __dirname: extension, AbortSignal });
+  const settings = { access: scoped, finish_by: Date.now() + 10_000 };
+  const report = stage => appendFileSync(second.diagnostic_path, stage + '\n');
+  const [send, current, status, stop] = ['icube.chat.sendToAgentNonBlocking', 'icube.chat.getCurrentSessionId',
+    'icube.chat.getSessionRunningStatus', 'icube.chat.stopSession'];
+  const native_turn = mode => {
+    let selected = '';
+    let running = 'Running';
+    let resolve_send;
+    let signal_send;
+    const called = new Promise(resolve => { signal_send = resolve; });
+    const calls = { send: 0, stop: [] };
+    const bridge = generated.bridge({
+      getCommands: async () => [send, current, status, stop],
+      executeCommand: async (name, input) => {
+        if (name === current) return selected;
+        if (name === status) return running;
+        if (name === stop) {
+          calls.stop.push(input.sessionId);
+          running = 'WaitingInput';
+          return;
+        }
+        assert.equal(name, send);
+        calls.send++;
+        return new Promise(resolve => { resolve_send = resolve; signal_send(); });
+      },
+    }, { single_turn: true, report });
+    const delivery = bridge.deliver('合成测试任务');
+    const finish = async () => {
+      selected = 'owned';
+      resolve_send({ sessionId: mode === 'unknown' ? '' : selected });
+      const outcome = (await delivery).outcome;
+      if (mode === 'switched') selected = 'other';
+      if (outcome === 'dispatched')
+        await generated.follow({ commands: { executeCommand: async () => ({ idle: true }) } }, bridge, () => true, settings, report);
+      return calls;
+    };
+    return { called, finish };
+  };
+  const confirmed = native_turn('confirmed');
+  await confirmed.called;
+  let finish_old_poll;
+  let observer_polls = 0;
+  const observing = generated.observe({ site: task.api_context.site, room: 'isolated', execution_id: 18 }, async () => {
+    observer_polls++;
+    return new Promise(resolve => { finish_old_poll = resolve; });
+  }, settings);
+  const wait_until = async condition => {
+    for (let attempt = 0; attempt < 60 && !condition(); attempt++)
+      await new Promise(resolve => setTimeout(resolve, 50));
+  };
+  await wait_until(() => observer_polls === 1);
+  const stop_request = join(extension, 'stop.requested');
+  assert.ok(!existsSync(stop_request));
+  receipt = { id: 18, status: 'cancelled' };
+  await wait_until(() => !existsSync(scoped));
+  assert.ok(existsSync(stop_request));
+  assert.ok(!existsSync(scoped));
+  assert.deepEqual(capabilities, []);
+  assert.equal(trae_window_stage(second.diagnostic_path), 'send-invoked');
+  finish_old_poll({ ok: true, json: async () => ({ id: 18, status: 'started' }) });
+  await observing;
+  assert.equal(observer_polls, 1);
+  assert.equal(trae_window_stage(second.diagnostic_path), 'send-invoked');
+  for (const mode of ['unknown', 'switched']) {
+    const other = native_turn(mode);
+    await other.called;
+    assert.deepEqual(await other.finish(), { send: 1, stop: [] });
+  }
+  const stopped = once(handles[1], 'close');
+  assert.deepEqual(await confirmed.finish(), { send: 1, stop: ['owned'] });
+  await stopped;
+  assert.deepEqual(await recover_turn('trae_app', recorded[1]), { status: 'stopped', exact: true });
+});
+
+test('TRAE CN preflight distinguishes installation compatibility from project access', { skip: process.platform !== 'win32' }, async t => {
+  const { software_availability, restricted_access } = await import('../runner/adapters/index.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'trae-availability-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const executable = fake_trae_installation(directory);
+  const profile = { adapter: 'trae_app', executable, project_access: 'full' };
+  assert.deepEqual(software_availability(profile), { available: true, version: '3.4.35', reason: '' });
+  assert.equal(restricted_access(profile).supported, false);
+  rmSync(join(directory, 'resources', 'app', 'node_modules', '@byted-icube', 'ai-modules-chat', 'dist', 'index.mjs'));
+  const unavailable = software_availability(profile);
+  assert.equal(unavailable.version, '3.4.35');
+  assert.equal(unavailable.available, false);
+  await assert.rejects(deliver_task(profile, {}, {}, assert.fail), error => error.message === unavailable.reason);
+});
+
+test('TRAE CN finishes activation while chat opens and reports safe refusal stages', { skip: process.platform !== 'win32' }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'trae-activation-'));
+  const executable = fake_trae_installation(directory);
+  const process_probe = t.mock.method(child_process, 'execFile', (_file, _args, _options, cb) => cb(null, 'closed'));
+  syncBuiltinESMExports();
+  t.after(() => {
+    process_probe.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const config = { adapter: 'trae_app', cwd: directory, executable, project_access: 'full' };
+  const task = { directory, access_path: join(directory, 'execution.json'), api_context: { execution_id: 17 } };
+  for (const expected of ['process-mismatch', 'workspace-mismatch', 'existing-session']) {
+    const spawn_extension = (_file, args, { env }) => {
+      const extension = args.find(arg => arg.startsWith('--extensionDevelopmentPath=')).split('=')[1];
+      const stage = join(extension, 'stage.log');
+      const exports = {};
+      let finish_open;
+      const opened = new Promise(resolve => { finish_open = resolve; });
+      const command = 'icube.chat.getCurrentSessionId';
+      const modules = { 'node:fs': fs, 'node:path': { join }, 'node:timers/promises': { setTimeout: async () => {} },
+        vscode: {
+          workspace: { workspaceFile: { scheme: 'file', fsPath: args.at(-1) }, workspaceFolders: [{ uri: { scheme: 'file',
+            fsPath: expected === 'workspace-mismatch' ? extension : directory } }] },
+          commands: { getCommands: async () => ['icube.chat.sendToAgentNonBlocking', command],
+            executeCommand: async name => name === command ? 'prior-session-id' : opened },
+        } };
+      vm.runInNewContext(readFileSync(join(extension, 'main.cjs'), 'utf8'), {
+        require: name => modules[name], exports, __dirname: extension,
+        process: { env: { ...env, VSCODE_PID: '101' }, ppid: expected === 'process-mismatch' ? 102 : 101 },
+      });
+      assert.equal(exports.activate(), undefined);
+      if (expected === 'existing-session') assert.equal(trae_window_stage(stage), 'waiting-chat');
+      finish_open();
+      return Object.assign(new EventEmitter(), { pid: 101, exitCode: null, unref() {} });
+    };
+    await assert.rejects(deliver_task(config, {}, task, spawn_extension), new RegExp(expected));
+  }
+});
+
+test('TRAE CN closes only its idle verified workspace after an exact reply and keeps dirty editors', { skip: process.platform !== 'win32' }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'trae-close-'));
+  const executable = fake_trae_installation(directory);
+  const process_probe = t.mock.method(child_process, 'execFile', (_file, _args, _options, cb) => cb(null, 'closed'));
+  syncBuiltinESMExports();
+  t.after(() => {
+    process_probe.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const config = { adapter: 'trae_app', cwd: directory, executable, project_access: 'full' };
+  const task = { directory, access_path: join(directory, 'execution.json'), api_context: { execution_id: 17 } };
+  let watch;
+  let observe_reply;
+  await assert.rejects(deliver_task(config, {}, task, (_file, args) => {
+    const extension = args.find(arg => arg.startsWith('--extensionDevelopmentPath=')).split('=')[1];
+    const exports = {};
+    const modules = { 'node:fs': fs, 'node:path': { join }, 'node:timers/promises': { setTimeout: async () => {} } };
+    vm.runInNewContext(readFileSync(join(extension, 'main.cjs'), 'utf8') +
+      '\nexports.follow = follow_owned_session; exports.observe = observe_owned_execution;', {
+      require: name => modules[name], exports, __dirname: extension, AbortSignal,
+    });
+    watch = async ({ accepted, owned, dirty }) => {
+      if (accepted) writeFileSync(join(extension, 'reply.received'), '');
+      const calls = [];
+      const vscode = { workspace: { textDocuments: [{ isDirty: dirty }] },
+        commands: { executeCommand: async name => { calls.push(name); return { idle: true }; } } };
+      await exports.follow(vscode, { status: async () => 'WaitingInput' }, () => owned,
+        { finish_by: Date.now() + 5000, access: join(extension, 'no-access-file') }, stage => calls.push(stage));
+      return calls;
+    };
+    observe_reply = async () => {
+      const access = join(extension, 'recovery-access.json');
+      rmSync(join(extension, 'reply.received'), { force: true });
+      writeFileSync(access, '');
+      await exports.observe({ site: 'http://127.0.0.1:9999', room: 'isolated', execution_id: 17 }, async url => {
+        assert.equal(url, 'http://127.0.0.1:9999/api/rooms/isolated/executions/17');
+        return { ok: true, json: async () => ({ id: 17, status: 'completed', delivery: {
+          last_submission: { outcome: 'accepted', execution_id: 17, message_id: 71 },
+        } }) };
+      }, { access, finish_by: Date.now() + 5000 });
+      assert.ok(existsSync(join(extension, 'reply.received')));
+      assert.ok(!existsSync(access));
+    };
+    return Object.assign(new EventEmitter(), { exitCode: 1, unref() {} });
+  }), /did not start/);
+  assert.deepEqual(await watch({ accepted: false, owned: true, dirty: false }), []);
+  assert.deepEqual(await watch({ accepted: true, owned: false, dirty: false }), ['workspace-mismatch']);
+  assert.deepEqual(await watch({ accepted: true, owned: true, dirty: true }),
+    ['icube.chat.getWindowTaskState', 'window-left-open']);
+  assert.deepEqual(await watch({ accepted: true, owned: true, dirty: false }),
+    ['icube.chat.getWindowTaskState', 'closing-window', 'workbench.action.closeWindow']);
+  await observe_reply();
+});
+
+test('TRAE CLI is detected and saved as a separate local platform', async t => {
+  const { detect_clients } = await import('../runner/discussion_setup.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'trae-config-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const executable = process.platform === 'win32' ? join(home, 'traecli.cmd') : process.execPath;
+  if (executable !== process.execPath) {
+    writeFileSync(executable, '@exit /b 0\r\n');
+    writeFileSync(join(home, 'traex.exe'), '');
+  }
+  const detected = detect_clients({ trae: executable }, '', {}).find(client => client.key === 'trae');
+  assert.equal(detected.adapter, 'trae_cli');
+  assert.equal(detected.executable, executable);
+  assert.equal(adapter_profile(detected.adapter).label, 'TRAE CLI');
+  const defaults = { TRAE: { adapter: detected.adapter, executable: detected.executable } };
+  save_launch_settings(home, { participants: defaults });
+  assert.equal(card_platform_ready(home, 'TRAE-review'), true);
+  const input = { project_access: 'full' };
+  assert.deepEqual(participant_profile('TRAE-review', launch_settings(home).participants, input), defaults.TRAE);
+  assert.throws(() => participant_profile('TRAE-review', defaults, { project_access: 'read' }), /TRAE CLI/);
+});
+
+test('TRAE CLI passes UTF-8 stdin and captures the final message after binding the native session', async t => {
+  const session_id = randomUUID();
+  const events = [{ type: 'thread.started', thread_id: session_id }, { type: 'turn.started' },
+    { type: 'item.completed', item: { type: 'agent_message', text: '处理中' } },
+    { type: 'item.started', item: { type: 'command_execution', command: 'echo hello' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '中文答复 Ω' } }, { type: 'turn.completed' }];
+  for (const binding of [{}, { session_id }]) {
+    const turn = await cli_delivery_fixture(t, 'trae_cli', { events, binding, config: { project_access: 'full' } });
+    assert.equal(turn.calls[0].input, turn.task.prompt);
+    assert.deepEqual(turn.calls[0].args.slice(0, binding.session_id ? 2 : 1), binding.session_id ? ['exec', 'resume'] : ['exec']);
+    assert.deepEqual(turn.calls[0].args.slice(binding.session_id ? -2 : -1), binding.session_id ? [session_id, '-'] : ['-']);
+    assert.deepEqual(turn.bindings, [session_id]);
+    assert.equal(JSON.parse(readFileSync(turn.access_path, 'utf8')).session_id, session_id);
+    assert.deepEqual(turn.notes, ['中文答复 Ω']);
+    assert.deepEqual(turn.activities, ['thinking', 'command']);
+    assert.deepEqual(turn.result.capabilities, { stoppable: true, progress: true });
+    assert.equal(turn.exits, 1);
+  }
+});
+
+test('TRAE CLI reports signed-out and incomplete turns without capturing a reply', async t => {
+  const config = { project_access: 'full' };
+  const auth = await cli_delivery_fixture(t, 'trae_cli', { events: [], config,
+    exit_code: 1, stderr: 'Error: headless Codebase Git authentication failed: git Codebase authentication failed' });
+  assert.match(auth.errors[0], /traecli login/);
+  assert.equal(auth.failure_options[0].failure_class, 'auth');
+  assert.equal(auth.failure_options[0].retryable, false);
+  assert.equal(auth.calls.length, 1);
+  assert.deepEqual(auth.notes, []);
+  const events = [{ type: 'thread.started', thread_id: randomUUID() },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'unfinished' } }];
+  const incomplete = await cli_delivery_fixture(t, 'trae_cli', { events, config });
+  assert.equal(incomplete.errors.length, 1);
+  assert.deepEqual(incomplete.notes, []);
+  const mismatch = await cli_delivery_fixture(t, 'trae_cli', { events: [...events, { type: 'turn.completed' }], config,
+    binding: { session_id: randomUUID() } });
+  assert.equal(mismatch.errors.length, 1);
+  assert.deepEqual(mismatch.bindings, []);
+  assert.deepEqual(mismatch.notes, []);
+});
+
+test('TRAE CLI stops an active child without retry or reply capture', { timeout: 15_000 }, async t => {
+  const events = [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' }];
+  const turn = await cli_delivery_fixture(t, 'trae_cli', { events, linger: true, stop_on_phase: 'thinking',
+    config: { project_access: 'full' } });
+  assert.equal(turn.calls.length, 1);
+  assert.equal(turn.calls[0].child.killed || turn.calls[0].child.exitCode !== null, true);
+  assert.equal(turn.exits, 0);
+  assert.deepEqual(turn.notes, []);
+});
 
 test('agy publishes partial text and running tool steps before its result', async t => {
   const { PassThrough } = await import('node:stream');
@@ -6927,6 +7410,32 @@ test('storage guard stops only a stoppable delivery and reclaims its failed scra
   assert.equal(existsSync(scratch), false);
 });
 
+test('the free runner updates stoppability only for the same live execution', async t => {
+  const { state, store, config } = await free_fixture(t);
+  let task;
+  const runner = new FreeRoomRunner(config, store, async (_profile, _binding, delivered) => {
+    task = delivered;
+    return { status: 'accepted', capabilities: { stoppable: false, progress: true } };
+  });
+  await runner.tick();
+  const delivery = () => JSON.parse(store.db.prepare("SELECT value FROM metadata WHERE key='delivery:1'").get().value);
+  assert.equal(delivery().stoppable, false);
+  task.on_stoppable(true);
+  for (let attempt = 0; attempt < 30 && !delivery().stoppable; attempt++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delivery().stoppable, true);
+  task.on_stoppable(false);
+  const reports = () => state.calls.filter(call => call === 'POST /executions/1 delivery').length;
+  for (let attempt = 0; attempt < 30 && reports() < 3; attempt++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delivery().stoppable, false);
+  assert.equal(reports(), 3);
+  runner.save('Claude', { status: 'idle' });
+  task.on_stoppable(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reports(), 3);
+});
+
 test('storage stops all eligible processes before reporting and retries the original failure after an outage', async t => {
   const { state, store, config } = await free_fixture(t);
   for (const [id, name] of [[8, 'Second'], [9, 'Third']]) {
@@ -7722,6 +8231,22 @@ test('session scheduler failures and reached limits leave progression with the h
   const before = state.calls.length;
   assert.equal(await runner.session_driver.tick(state.room, inbox), false);
   assert.equal(state.calls.length, before, 'a reached limit triggers no further scheduler request');
+});
+
+test('smart scheduling skips an unnamed message the owner already sent as an interjection', async t => {
+  const { state, store, config } = await free_fixture(t);
+  Object.assign(config, with_scheduler(config));
+  const runner = new FreeRoomRunner(config, store, async () => ({ status: 'accepted' }), () => {},
+    async () => { throw new Error('scheduler unavailable'); });
+  const pending = [{ id: 9, message_id: 90, purpose: 'route', interjected: true }];
+  const inbox = { archived: false, observers: [], executions: [],
+    members: [{ name: 'Claude', role: 'host', pending }, { name: 'Antigravity', role: 'member', pending: [] }] };
+  runner.recommend_unnamed(inbox, state.room);
+  assert.equal(state.calls.some(call => call.startsWith('POST /scheduler-routing')), false, 'it is already in the host turn');
+  pending.push({ id: 10, message_id: 91, purpose: 'route' });
+  runner.recommend_unnamed(inbox, state.room);
+  assert.equal(runner.routing.has(10), true, 'an ordinary unnamed message is still routed');
+  await Promise.allSettled([...runner.decisions]);
 });
 
 test('session scheduler evaluates a host request at most once across overlapping and repeated ticks', async t => {

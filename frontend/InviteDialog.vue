@@ -8,7 +8,7 @@ import ExternalExpertCard from "./ExternalExpertCard.vue";
 import ExternalGuestCard from "./ExternalGuestCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
-import { ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
+import { access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { copy_seat_link, external_of, room_operations, runner_text, seat_options } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
@@ -117,6 +117,9 @@ function invite_status(name) {
   const api = profile.adapter === "api";
   const ready = api ? Boolean(profile.base_url && profile.api_protocol && profile.api_key_ref && profile.model)
     : Boolean(profile.adapter && (profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable));
+  const unavailable = ready && view.value.launch.available && bridge.software_unavailable?.(profile) || "";
+  if (unavailable) return { text: unavailable, tone: "warn" };
+  if (ready && access_unoffered(profile, view.value.launch.workspace?.project_access)) return { text: t("待选择项目权限"), tone: "warn" };
   return ready ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
 }
 // Woken picks need the local service and a runnable entry; manual ones need neither.

@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.65 (2026-12-13 10:02)
+
+- New: preview support for TRAE CN (personal desktop edition, Windows) and TRAE CLI as members you can name; only full access is supported for now.
+- New: when creating a project folder or a room, “Clone from Git repository” pulls an HTTPS repository that needs no sign-in.
+- Changed: previewing a single-file HTML attachment on a paired device now shows read progress, and falls back to reading from the computer if the cloud drive stalls.
+
 ## 0.6.63 (2026-12-13 02:03)
 
 - New: a message already sent and waiting for a busy member can now be sent at once with “Steer” or “Interrupt and send”, without waiting for the current job to finish.

@@ -9,7 +9,7 @@ import re
 from .texts import Text, text_payload
 
 USER = "用户"
-AI_PLATFORMS = ("Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "OpenAI", "Anthropic", "Custom")
+AI_PLATFORMS = ("Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "TRAE", "OpenAI", "Anthropic", "Custom")
 PARTICIPANTS = [USER, *AI_PLATFORMS]
 MAX_INSTANCE_SUFFIX = 16
 # AI instances one room may hold, across platforms.

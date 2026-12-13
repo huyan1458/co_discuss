@@ -5481,7 +5481,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertNotEqual(third["folder_id"], folder_id)
         moss = [folder for folder in self.request("/api/rooms")[1]["folders"] if folder["system_kind"] == "moss"]
         self.assertEqual([(folder["id"], folder["name"], folder["directories"]) for folder in moss],
-                         [(third["folder_id"], "MOSS 委托", [])])
+                         [(third["folder_id"], "MOSS delegations", [])])
 
     def create_moss_test_window(self, kind):
         """Create an isolated MOSS window with its control and host credentials."""

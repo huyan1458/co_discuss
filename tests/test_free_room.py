@@ -1641,6 +1641,11 @@ class SingleMemberTests(FreeRoomTests):
             self.assertEqual((status, result.get("interjected")), (200, True), result)
         inbox = self.request(self.path + "/inbox", token=self.owner)[1]
         self.assertEqual(len(inbox["executions"][0]["interjections"]), 1, "a repeat reuses the same interjection")
+        interjected = lambda: {item["message_id"]: item for item in self.request(self.path)[1]["free"]["requests"]}[sent]["interjected"]
+        self.assertFalse(interjected(), "still queued until the runner reports it delivered")
+        self.request(f"{self.path}/executions/{running['id']}", {"action": "interjection",
+                     "interjection_id": inbox["executions"][0]["interjections"][0]["id"], "status": "delivered"}, self.owner)
+        self.assertTrue(interjected(), "the page stops showing it as queued")
         self.assertEqual(self.answer(running["id"], "答一")[0], 201)
         self.assertEqual(self.request(f"{self.path}/messages/{sent}/interject", {}, self.owner)[0], 409)
 
@@ -4060,10 +4065,7 @@ class HostTests(HostRoomTests):
         self.request(self.path + "/inbox", token=self.owner)
         self.assertIn(("Claude", "notice", "pending"), self.requests())
         self.work("Claude")
-        # Answered without dispatching, the check folds its answer into the notice's line on the page.
         free = self.request(self.path)[1]["free"]
-        notice_id = next(item["message_id"] for item in free["requests"] if item["purpose"] == "notice")
-        self.assertEqual([item["message_id"] for item in free["quiet_checkins"]], [notice_id])
         self.assertEqual(free["chain_rounds"][0]["used"], 1, "the dispatch used a round but the busy check did not")
         self.work("Codex")
         self.work("Claude")
@@ -4074,12 +4076,11 @@ class HostTests(HostRoomTests):
             for _ in range(2):
                 self.request(self.path + "/inbox", token=self.owner)
             self.assertEqual(self.requests().count(("Claude", "notice", "pending")), 1)
-            check_message, text, _ = self.messages()[-1]
+            _, text, _ = self.messages()[-1]
             self.assertIn("房间当前没有成员在工作", text)
             self.work("Claude")
             free = self.request(self.path)[1]["free"]
             self.assertEqual(free["chain_rounds"][0]["used"], used)
-            self.assertIn(check_message, [item["message_id"] for item in free["quiet_checkins"]])
             self.assertIsNotNone(free["host_checkin"])
 
     def test_idle_checkins_stop_at_the_chain_limit_and_only_the_owner_can_add_rounds(self):
@@ -6180,6 +6181,22 @@ class RetiredWebMemberTests(FreeRoomTests):
 
 class InstanceTests(FreeRoomTests):
     """Two instances of one platform are separate members with their own credentials and requests."""
+
+    def test_trae_members_join_an_existing_room(self):
+        """Allow distinct TRAE instances through the member endpoint and reject invalid names."""
+        names = ("TRAE", "TRAE-Review_012345678")
+        for name in names:
+            payload = {"name": name, "adapter": "trae_cli", "token": uuid.uuid4().hex}
+            status, body = self.request(f"{self.path}/members", payload, self.owner)
+            self.assertEqual(status, 200, body)
+        for name in ("TRAEx", "TRAE-", "TRAE-a b", "TRAE-" + "a" * 17):
+            with self.subTest(name=name):
+                payload = {"name": name, "adapter": "trae_cli", "token": uuid.uuid4().hex}
+                status, _ = self.request(f"{self.path}/members", payload, self.owner)
+                self.assertEqual(status, 400)
+        members = self.request(self.path)[1]["free"]["members"]
+        self.assertEqual({member["name"]: member["adapter"] for member in members if member["name"] in names},
+                         dict.fromkeys(names, "trae_cli"))
 
     def test_two_claude_instances_are_distinct_members(self):
         """Claude and Claude-review receive separate requests and answer only with their own credential."""

@@ -3,8 +3,9 @@
  * browser, or from another device through a folder list limited to the saved projects. A device without the local
  * service picks only among the projects its paired computer published. With `v-model` it edits that path instead of
  * the launch's cwd (one row of the extra project directories); the paired-computer project picker has no such mode.
- * An account whose projects all sit in its own folder only picks among them or creates one by name. */
-import { computed, inject, nextTick, onBeforeUnmount, ref } from "vue";
+ * An account whose projects all sit in its own folder only picks among them or creates one by name. Where the local
+ * service is reachable, a Git repository's HTTPS address can also be cloned into a new project folder, which is then chosen. */
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { t } from './i18n.js';
 
 const props = defineProps({ placeholder: { type: String, default: t('输入完整路径，或选择项目') }, disabled: { type: Boolean, default: false },
@@ -134,6 +135,39 @@ async function create_project() {
     write_cwd(project.path);
     creating.value.open = false;
   } catch (failure) { creating.value.error = failure.message; } finally { creating.value.saving = false; }
+}
+
+// ---- Clone from a Git repository: the computer clones the default branch into a new project folder, then it is chosen. ----
+const cloning = ref({ open: false, url: "", name: "", named: false, saving: false });
+// Closing or reopening the dialog starts over: a clone still running then refreshes the list but selects nothing.
+let clone_request = 0;
+watch(() => cloning.value.open, () => { clone_request++; });
+/** The repository's last path segment, without `.git`, is the usual folder name. */
+function repo_name(url) {
+  return String(url).trim().replace(/[?#].*$/, "").replace(/[\\/]+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean).at(-1) || "";
+}
+const clone_url_valid = computed(() => /^https:\/\/[^\s/]+\/\S+$/i.test(cloning.value.url.trim()));
+function open_clone() {
+  cloning.value = { open: true, url: "", name: "", named: false, saving: false };
+}
+function type_clone_url(url) {
+  cloning.value.url = url;
+  if (!cloning.value.named) cloning.value.name = repo_name(url);
+}
+async function clone_project() {
+  const { url, name, saving } = cloning.value;
+  if (saving || !clone_url_valid.value || !name.trim()) return;
+  const request = clone_request;
+  cloning.value.saving = true;
+  try {
+    const project = await bridge.create_launch_project(name.trim(), url.trim());
+    if (request !== clone_request) return;
+    write_cwd(project.path);
+    cloning.value.open = false;
+  } catch (failure) {
+    // The inputs stay for a retry; a dialog already closed or reopened still hears about the failure.
+    bridge.notify("error", failure.message);
+  } finally { if (request === clone_request) cloning.value.saving = false; }
 }
 
 const menu_items = computed(() => [
@@ -270,7 +304,10 @@ async function save_projects() {
           <UIcon name="i-lucide-chevron-down" class="project-select-chevron" />
         </button>
       </UDropdownMenu>
-      <span v-if="$slots.actions" class="project-select-actions"><slot name="actions" /></span>
+      <span class="project-select-actions">
+        <UButton icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
+        <slot name="actions" />
+      </span>
     </div>
   </div>
 
@@ -291,6 +328,7 @@ async function save_projects() {
     <UButton v-if="savable" icon="i-lucide-bookmark-plus" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="t('加入常用项目')" :title="t('加入常用项目')" :disabled="props.disabled" @click="save_temporary" />
     <UButton v-if="browsable" icon="i-lucide-folder-open" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="native ? t('在本机选择项目目录') : t('浏览电脑上的文件夹')"
       :title="!native ? t('浏览电脑上常用项目中的文件夹') : picking ? t('目录选择窗口已打开，请在本机窗口中选择') : t('在本机选择文件夹')" :loading="picking" :disabled="props.disabled" @click="pick_directory" />
+    <UButton v-if="browsable" icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
     <slot name="actions" />
   </div>
 
@@ -362,6 +400,23 @@ async function save_projects() {
     </template>
   </UModal>
 
+  <UModal v-model:open="cloning.open" :title="t('从 Git 仓库克隆')" :description="t('克隆默认分支到新的项目文件夹，完成后自动选中；不会运行仓库里的脚本。')"
+    :content="{ onInteractOutside: (event) => cloning.saving && event.preventDefault() }" :ui="{ content: 'glass-panel studio-modal project-modal', body: 'dialog-body' }">
+    <template #body>
+      <form class="project-manager dialog-form" @submit.prevent="clone_project">
+        <UFormField :label="t('仓库地址')" :description="t('仅支持无需登录的 HTTPS 仓库地址')">
+          <UInput :model-value="cloning.url" :placeholder="t('例如 https://github.com/owner/repo.git')" autofocus class="w-full" autocomplete="off" spellcheck="false" :disabled="cloning.saving" @update:model-value="type_clone_url" />
+        </UFormField>
+        <UFormField :label="t('项目名称')"><UInput v-model="cloning.name" :placeholder="t('在列表中显示的名称')" :maxlength="80" class="w-full" :disabled="cloning.saving" @update:model-value="cloning.named = true" /></UFormField>
+        <p v-if="cloning.url.trim() && !clone_url_valid" class="project-note"><UIcon name="i-lucide-info" />{{ t('请填写以 https:// 开头的仓库地址') }}</p>
+        <div class="project-footer">
+          <UButton :label="t('取消')" color="neutral" variant="ghost" :disabled="cloning.saving" @click="cloning.open = false" />
+          <UButton type="submit" :label="cloning.saving ? t('正在克隆…') : t('克隆')" class="channel-primary-button project-clone-submit" :loading="cloning.saving" :disabled="!clone_url_valid || !cloning.name.trim()" />
+        </div>
+      </form>
+    </template>
+  </UModal>
+
   <UModal :open="folder.open" :title="t('选择电脑上的文件夹')" :description="t('只列出常用项目中的文件夹；范围由电脑决定。')" :ui="{ content: 'glass-panel studio-modal project-modal', body: 'dialog-body' }"
     @update:open="(open) => !open && finish_folder('')">
     <template #body>
@@ -418,7 +473,8 @@ async function save_projects() {
 .project-select.is-empty { color: var(--ui-text-dimmed); }
 .project-select > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .project-select-wrap { position: relative; }
-.project-select-wrap.has-actions .project-select { padding-right: 34px; }
+.project-select-wrap .project-select { padding-right: 34px; }
+.project-select-wrap.has-actions .project-select { padding-right: 62px; }
 .project-select-actions { position: absolute; top: 50%; right: 3px; display: flex; transform: translateY(-50%); }
 .project-select-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--channel-accent); }
 .project-select.is-empty .project-select-icon, .project-select-chevron { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-muted); }
@@ -454,6 +510,8 @@ async function save_projects() {
 .project-error { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: #f0716b; font-size: 12px; line-height: 1.5; }
 .project-error > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; }
 .project-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+/* One width for "克隆" and its busy label in either language, so Cancel stays put while cloning. */
+.project-clone-submit { flex: none; justify-content: center; box-sizing: border-box; width: 120px; height: 34px; padding-inline: 8px; white-space: nowrap; }
 /* Folder list for other devices */
 .folder-picker { display: flex; flex-direction: column; gap: 10px; }
 .folder-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -467,7 +525,8 @@ async function save_projects() {
 /* Touch: the field's own buttons, including the row's `actions`, stay large enough for a finger. */
 @media (hover: none), (pointer: coarse), (max-width: 600px) {
   .project-box > :deep(button:not(.project-prefix)) { justify-content: center; min-width: 36px; min-height: 36px; }
-  .project-select-wrap.has-actions .project-select { padding-right: 44px; }
+  .project-select-wrap .project-select { padding-right: 44px; }
+  .project-select-wrap.has-actions .project-select { padding-right: 82px; }
   .project-select-actions :deep(button) { justify-content: center; min-width: 36px; min-height: 36px; }
 }
 /* Phone: the picker and actions share the first line, so the path keeps a full line of its own. */

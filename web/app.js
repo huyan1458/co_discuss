@@ -789,6 +789,8 @@ const PLATFORM_IDENTITIES = {
   DSH: { label: "DSH", initials: "DSH", style: "deepseek", icon: "/icons/deepseek.svg", no_api: true, description: t('AI 身份') },
   Qwen: { initials: "QW", style: "qwen", icon: "/icons/qwen.svg", description: t('AI 身份') },
   Grok: { initials: "GK", style: "grok", icon: "/icons/grok.svg", description: t('AI 身份') },
+  // No bundled TRAE logo yet, so its avatar shows the initials.
+  TRAE: { initials: "TR", style: "trae", description: t('AI 身份') },
   OpenAI: { label: t('OpenAI API'), initials: "OA", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
   Anthropic: { label: t('Anthropic API'), initials: "AN", style: "claude", icon: "/icons/claude.svg", description: t('AI 身份') },
   Custom: { label: t('自定义 API'), initials: "API", style: "custom", icon: "/icons/custom-api.svg", description: t('AI 身份') },
@@ -923,7 +925,7 @@ function announce_idle_rooms(rooms) {
 function merge_history_cards(base, batch) {
   const merged = {};
   const key_of = (item) => item.key || item.id || item.message_id;
-  for (const kind of ["executions", "scheduler_decisions", "host_arrangements", "cancelled_turns", "failure_wakes", "quiet_checkins"]) {
+  for (const kind of ["executions", "scheduler_decisions", "host_arrangements", "cancelled_turns", "failure_wakes"]) {
     const items = new Map((base?.[kind] || []).map((item) => [key_of(item), item]));
     for (const item of batch?.[kind] || []) items.set(key_of(item), item);
     merged[kind] = [...items.values()];
@@ -1006,13 +1008,14 @@ const PLATFORM_CLIENTS = { Claude: [{ value: "claude", label: "Claude Code CLI" 
   CodeBuddy: [{ value: "codebuddy", label: "CodeBuddy Code CLI" }],
   Antigravity: [{ value: "antigravity_cli", label: "Antigravity CLI" }, { value: "antigravity", label: "Antigravity App" }],
   Grok: [{ value: "grok_cli", label: "Grok Build CLI" }],
+  TRAE: [{ value: "trae_app", label: "TRAE CN" }, { value: "trae_cli", label: "TRAE CLI" }],
   DSH: [{ value: "deepseek_harness", label: "DeepSeek Harness" }] };
 for (const name of ["DeepSeek", "Qwen", "OpenAI", "Anthropic", "Custom"]) {
   PLATFORM_CLIENTS[name] = [{ value: "api", label: PLATFORM_IDENTITIES[name].label || `${name} API` }];
 }
 // A platform is a type; `Claude-review` is another instance of it. Lookups by instance name fall back to the
 // platform, while iteration still lists the platforms only.
-const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Qwen|Grok|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
+const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Qwen|Grok|TRAE|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
 /** The platform of an AI instance name, or null for the user and invalid names. */
 function platform_of(name) { return INSTANCE_PATTERN.exec(String(name))?.[1] ?? null; }
 /** Resolve instance names to their platform's entry without listing instances as keys. */
@@ -2317,9 +2320,8 @@ function set_folder_directory(directory) {
 
 /** Include the virtual group in ordering while keeping its room assignment empty. */
 function folder_display(folder) {
-  // The two folders the program makes keep their stored Chinese name and show it in the page's language.
-  const display_name = folder.system_kind === "moss" && folder.name === "MOSS 委托" ? t("MOSS 委托")
-    : folder.system_kind === "orders" && folder.name === "服务订单" ? t("服务订单") : folder.name;
+  // The order folder keeps its stored Chinese name and shows it in the page's language.
+  const display_name = folder.system_kind === "orders" && folder.name === "服务订单" ? t("服务订单") : folder.name;
   return { ...folder, display_name };
 }
 
@@ -4650,6 +4652,15 @@ async function reorder_speakers({ revision, order }) {
   }
 }
 
+/** A display name no other member of the room holds: a second 欧包 joins as 欧包2, since the site refuses a duplicate. */
+function unique_label(label, labels) {
+  const taken = new Set(Object.values(labels || {}));
+  if (!label?.trim() || !taken.has(label)) return label;
+  let number = 2;
+  while (taken.has(`${label}${number}`)) number++;
+  return `${label}${number}`;
+}
+
 /** Invite an independent member, retaining its credential before either delivery path runs. */
 async function invite_member({ name, access, project_access = "read", session_id = "", card = "", workflow_members = null, refresh = true }) {
   const room_id = state.room.id;
@@ -4689,7 +4700,7 @@ async function invite_member({ name, access, project_access = "read", session_id
     if (access === "runner") load_room_models();
   }
   await Promise.all([send_descriptions(room_id, token, { [record.member.name]: description_draft(name) }),
-    send_labels(room_id, token, { [record.member.name]: label_drafts[name] })]);
+    send_labels(room_id, token, { [record.member.name]: unique_label(label_drafts[name], state.room?.labels) })]);
   delete description_drafts[name];
   delete label_drafts[name];
   if (state.room?.id === room_id) {
@@ -6363,9 +6374,8 @@ function attachment_menu_items(file) {
     return [...(cloud_previewable(file) ? [["cloud-preview", t("预览")]] : []), ...(state.object_storage && !SHARE ? [keep] : []),
       ["object-download", t("下载")], ...local];
   }
-  const cloud = !can_cloud_copy(file) ? [] : [keep];
-  if (can_cloud_load_attachment(file)) cloud.push(["cloud-download", t("通过云盘下载")]);
-  return [...cloud, ["download", t("下载")], ...local];
+  // 下载 switches to the cloud by itself when that is faster, so there is no separate 通过云盘下载 (user #31588).
+  return [...(can_cloud_copy(file) ? [keep] : []), ["download", t("下载")], ...local];
 }
 
 /**
@@ -6555,7 +6565,6 @@ function attachment_action(event) {
     return;
   }
   if (action === "cloud-preview") { run_action(() => preview_cloud_file(cloud_file)); return; }
-  if (action === "cloud-download") { download_attachment_via_cloud(attachment_link_file(control)); return; }
   if (action === "object-download") {
     const link = document.querySelector(`.attachment-file [data-attachment-more][data-attachment-id="${CSS.escape(id)}"]`)?.closest(".attachment-file")?.querySelector("a[data-object-href]");
     link?.click();
@@ -6773,10 +6782,15 @@ function wait_for_attachment_read(pending, signal) {
   });
 }
 
-async function open_attachment_url(file, { signal, relay_only = false, takeover = true, on_cloud, on_cloud_transfer, on_progress, whole = false } = {}) {
+async function open_attachment_url(file, { signal, relay_only = false, via_cloud = false, takeover = true, on_cloud, on_cloud_transfer, on_progress, whole = false } = {}) {
   signal?.throwIfAborted();
   const path = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`;
-  const shared_copy = !relay_only && temporary_attachment_copies.has(temporary_attachment_route(file));
+  const size = Number(file.size);
+  // A whole file read on another device (an HTML page) is kept in the attachment cache whichever way it arrives, so
+  // closing and reopening it reads nothing again (user #31872).
+  const remote_whole = whole && signal && files_by_blob() && !SHARE && can_cloud_load_attachment(file) && size <= relay_whole_file_limit();
+  if (via_cloud && !remote_whole) return attachment_url(file, { via_cloud: true, signal });
+  const shared_copy = !relay_only && !via_cloud && temporary_attachment_copies.has(temporary_attachment_route(file));
   const interrupted = !shared_copy && takeover !== false && abort_relay_file(path);
   const show = url => {
     signal?.throwIfAborted();
@@ -6787,7 +6801,7 @@ async function open_attachment_url(file, { signal, relay_only = false, takeover 
       const shared = relay_files.get(path);
       if (shared) return typeof shared === "string" ? shared : wait_for_attachment_read(shared, signal);
     }
-    if (shared_copy) {
+    if (shared_copy && !remote_whole) {
       on_cloud?.();
       try { return await attachment_url(file, { via_cloud: true, signal, takeover: false }); }
       catch {
@@ -6798,7 +6812,6 @@ async function open_attachment_url(file, { signal, relay_only = false, takeover 
         if (shared) return show(await wait_for_attachment_read(shared, signal));
       }
     }
-    const size = Number(file.size);
     const ordinary = relay_only || can_cloud_open_attachment(file) && (!files_by_blob() || size <= relay_whole_file_limit());
     if (whole && signal && !relay_only && !files_by_blob() && on_cloud_transfer && ordinary && !large_relay_attachment(file)
         && size <= HOSTED_DOWNLOAD_MEMORY_LIMIT) {
@@ -6809,20 +6822,40 @@ async function open_attachment_url(file, { signal, relay_only = false, takeover 
     if (!signal || !files_by_blob() || SHARE || file.cloud_preview || file.storage === "object" || size > relay_whole_file_limit() && !relay_only) {
       return show(await attachment_url(file, { relay_only: ordinary, on_cloud, signal }));
     }
+    const trace = remote_whole ? attachment_open_trace(file) : () => {};
     const cached_url = relay_files.get(path);
-    if (typeof cached_url === "string") return show(cached_url);
+    if (typeof cached_url === "string") { trace("memory-hit"); return show(cached_url); }
     const scope = attachment_cache_scope();
     const cached = scope && !removed_attachment_path(path) ? await lookup_cached_attachment(scope, path) : null;
     signal.throwIfAborted();
-    const read = (read_signal, progress) => relay_room_bytes(path, {
-      parallel: RELAY_URGENT_PARTS, size, signal: read_signal, on_progress: progress,
-    });
-    const bytes = cached?.blob || (ordinary && !relay_only && takeover && on_cloud_transfer
-      ? await adaptive_attachment_read(file, signal, read, {
-        on_cloud, on_cloud_transfer, on_progress,
-        ...(/^image\//i.test(file.content_type || "") ? { paint: decode_cloud_image } : {}),
-      })
-      : await read(signal, on_progress));
+    if (cached?.blob) trace("disk-hit");
+    const adaptive = ordinary && !relay_only && takeover && on_cloud_transfer;
+    // A whole page that may still switch to the cloud asks one part first; a fallback read after the cloud is a normal one.
+    let probe = remote_whole && !via_cloud && !shared_copy && adaptive;
+    const read = async (read_signal, progress) => {
+      const blob = await relay_room_bytes(path, { parallel: RELAY_URGENT_PARTS, size, signal: read_signal, on_progress: progress, probe });
+      trace("relay-done");
+      return blob;
+    };
+    const download = remote_whole ? (url, read_signal) => cloud_attachment_blob(url, read_signal, on_progress, size, trace) : null;
+    let bytes;
+    try {
+      bytes = cached?.blob || (remote_whole && (via_cloud || shared_copy)
+        ? await cloud_then_relay_read(file, signal, read, download, { on_cloud, on_progress, trace })
+        : adaptive
+          ? await adaptive_attachment_read(file, signal, (read_signal, progress) => {
+            const reading = read(read_signal, progress);
+            probe = false;
+            return reading;
+          }, {
+            on_cloud, on_cloud_transfer, on_progress, ...(download ? { download, trace } : {}),
+            ...(/^image\//i.test(file.content_type || "") ? { paint: decode_cloud_image } : {}),
+          })
+          : await read(signal, on_progress));
+    } catch (error) {
+      trace(signal.aborted ? "cancelled" : "failed");
+      throw error;
+    }
     signal.throwIfAborted();
     if (typeof bytes === "string") return show(bytes);
     const blob = bytes;
@@ -6835,6 +6868,70 @@ async function open_attachment_url(file, { signal, relay_only = false, takeover 
     return show(url);
   } finally {
     if (interrupted && signal?.aborted) resume_attachment_images(file, path);
+  }
+}
+
+/** Timings of one whole-file attachment open, by phase, for checking where a slow open spent its time (no addresses). */
+function attachment_open_trace(file) {
+  const started = Date.now(), size = Number(file.size) || 0;
+  return (phase, fields = {}) => console.debug("[attachment-open]", { attachment: file.id, size, phase, elapsed_ms: Date.now() - started, ...fields });
+}
+
+/** Read through the cloud copy first (opened there by hand, or a copy already being made); back to the computer once if it fails or stalls. */
+async function cloud_then_relay_read(file, signal, read, download, { on_cloud, on_progress, trace }) {
+  on_cloud?.();
+  try {
+    const url = await wait_for_attachment_read(temporary_attachment_url(file, false), signal);
+    trace("cloud-link");
+    return await download(url, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    trace("fallback-relay", { reason: error === CLOUD_STALLED ? "stalled" : "failed" });
+    on_cloud?.(false);
+    return read(signal, on_progress);
+  }
+}
+
+/**
+ * Download a signed cloud copy whole with progress. A transfer that receives nothing for CLOUD_STALL_MS is given up
+ * (rejecting with CLOUD_STALLED) so the caller can go back to the computer; a slow one that keeps moving is kept.
+ */
+async function cloud_attachment_blob(url, signal, on_progress, size = 0, trace = () => {}) {
+  const controller = new AbortController();
+  const stop = () => controller.abort(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  let timer = 0;
+  const watch = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(CLOUD_STALLED), CLOUD_STALL_MS); };
+  try {
+    watch();
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok || !response.body) throw new Error(t('文件读取失败（{value1}）', { value1: response.status }));
+    const total = Number(response.headers.get("Content-Length")) || size, parts = [], reader = response.body.getReader();
+    let received = 0;
+    for (;;) {
+      watch();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!received) trace("cloud-first-byte");
+      received += value.byteLength;
+      // The attachment's own byte count is the measure: a longer stream is stopped at once, a shorter one refused below,
+      // so neither is cached as the file.
+      if (size > 0 && received > size) {
+        reader.cancel().catch(() => {});
+        throw new Error(t('文件读取失败'));
+      }
+      parts.push(value);
+      if (!signal.aborted) on_progress?.(total > 0 ? Math.min(1, received / total) : 0, 0, received);
+    }
+    if (size > 0 && received !== size) throw new Error(t('文件读取失败'));
+    trace("cloud-done", { bytes: received });
+    return new Blob(parts, { type: response.headers.get("Content-Type") || "" });
+  } catch (error) {
+    if (controller.signal.reason === CLOUD_STALLED && !signal.aborted) throw CLOUD_STALLED;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
   }
 }
 
@@ -6871,17 +6968,31 @@ function temporary_attachment_route(file) {
   return `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/cloud-copy?purpose=outbound`;
 }
 
+// The cloud copy each attachment already has, so opening it there again only signs a new link (asks for a new copy
+// only if signing fails, e.g. the copy has expired).
+const temporary_cloud_files = new Map();
+
 async function temporary_attachment_url(file, download, on_copy) {
   const route = temporary_attachment_route(file);
+  const room = encodeURIComponent(file.room_id);
+  const sign = cloud_file => request_json(`/api/rooms/${room}/cloud-files/${encodeURIComponent(cloud_file.id)}/content?link=1&download=${download ? 1 : 0}`, undefined, false);
+  const known = temporary_cloud_files.get(route);
+  if (known) {
+    try {
+      const status = await sign(known);
+      on_copy?.();
+      return status.url;
+    } catch { temporary_cloud_files.delete(route); }
+  }
   let copy = temporary_attachment_copies.get(route);
   if (!copy) {
     copy = wait_for_attachment_copy(route).finally(() => temporary_attachment_copies.delete(route));
     temporary_attachment_copies.set(route, copy);
   }
   const cloud_file = await copy;
+  temporary_cloud_files.set(route, cloud_file);
   on_copy?.();
-  const room = encodeURIComponent(file.room_id);
-  const status = await request_json(`/api/rooms/${room}/cloud-files/${encodeURIComponent(cloud_file.id)}/content?link=1&download=${download ? 1 : 0}`, undefined, false);
+  const status = await sign(cloud_file);
   return status.url;
 }
 
@@ -6903,21 +7014,33 @@ async function wait_for_attachment_copy(route) {
  * A reader of byte ranges of an attachment of the computer's rooms through the relay ({ length, read(begin, end) }, `read`
  * resolving to a Uint8Array), or null where the file is read whole (this website, a share page).
  */
-function attachment_range_reader(file, { signal } = {}) {
+function attachment_range_reader(file, { signal, on_cloud_switch } = {}) {
   if (!state.remote_rooms || SHARE || !(Number(file.size) > 0)) return null;
   const path = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`;
-  return { length: Number(file.size), read: (begin, end) => signal ? relay_room_range(path, begin, end, signal) : relay_room_range(path, begin, end) };
+  // Until `settle` (the first page shown), the pieces are timed as one whole read: when the cloud would load the whole
+  // file enough sooner, `on_cloud_switch(finish)` is called once to reopen it there (user #31588).
+  let transfer = null, received = 0;
+  if (on_cloud_switch && can_cloud_open_attachment(file)) {
+    transfer = attachment_switch(file, "read", () => queueMicrotask(() => on_cloud_switch((result) => transfer.finish(result))),
+      { hot: cloud_copied.has(file.id) });
+    signal?.addEventListener("abort", () => transfer?.stop(), { once: true });
+  }
+  const on_bytes = transfer ? count => { received += count; transfer.progress(received / Number(file.size), 0, received); } : undefined;
+  return { length: Number(file.size), read: (begin, end) => relay_room_range(path, begin, end, signal, on_bytes), settle: () => transfer?.stop() };
 }
 
 /** Read bytes `begin` up to `end` of a room file through the relay, in as many parts as the relay's frame needs. */
-async function relay_room_range(path, begin, end, signal) {
+async function relay_room_range(path, begin, end, signal, on_bytes) {
   signal?.throwIfAborted();
   const scope = relay_attachment_path(path) && attachment_cache_scope();
   if (scope && !removed_attachment_path(path)) {
     const cached = await lookup_cached_attachment(scope, path);
     signal?.throwIfAborted();
     if (scope !== attachment_cache_scope() || removed_attachment_path(path)) throw new Error(t('附件读取失败'));
-    if (cached?.blob) return new Uint8Array(await cached.blob.slice(begin, end).arrayBuffer());
+    if (cached?.blob) {
+      on_bytes?.(end - begin);
+      return new Uint8Array(await cached.blob.slice(begin, end).arrayBuffer());
+    }
   }
   const parts = [];
   for (let offset = begin; offset < end;) {
@@ -6929,6 +7052,7 @@ async function relay_room_range(path, begin, end, signal) {
     if (!bytes.length) throw new Error(t('文件读取失败'));
     parts.push(bytes);
     offset += bytes.length;
+    on_bytes?.(bytes.length);
   }
   const result = new Uint8Array(end - begin);
   parts.reduce((offset, bytes) => { result.set(bytes, offset); return offset + bytes.length; }, 0);
@@ -8168,8 +8292,9 @@ async function relay_file_part(path, offset, signal) {
  * Read a whole file of the computer's rooms through the relay; larger files come in several parts of the first part's
  * size. `parallel` parts after the first are asked at once: a file the user opened waits for the network once per
  * round, not once per part (2026-11-26: a phone opening a 1 MB screenshot or a large PDF waited part after part).
+ * `probe` asks only the first part until it answers (the rest then at `parallel`), for a read that may still move to the cloud.
  */
-async function relay_room_bytes(path, { parallel = 1, size = 0, signal, on_progress } = {}) {
+async function relay_room_bytes(path, { parallel = 1, size = 0, signal, on_progress, probe = false } = {}) {
   if (SHARE) return share_file_blob(path);
   const record = relay_attachment_path(path) ? sample_attachment_direct("read") : null;
   const finish = blob => { if (!signal?.aborted) record?.(blob.size); return blob; };
@@ -8210,7 +8335,7 @@ async function relay_room_bytes(path, { parallel = 1, size = 0, signal, on_progr
   const limit = relay_whole_file_limit();
   const first_read = read_part(0);
   const ahead = new Map();
-  if (parallel > 1 && Number.isSafeInteger(size) && (!attachment || size <= limit)) {
+  if (!probe && parallel > 1 && Number.isSafeInteger(size) && (!attachment || size <= limit)) {
     for (let offset = RELAY_EXPECTED_PART_BYTES; offset < size && ahead.size < RELAY_FIRST_PARTS - 1; offset += RELAY_EXPECTED_PART_BYTES) {
       ahead.set(offset, read_part(offset).then(part => ({ part }), error => ({ error })));
     }
@@ -8462,7 +8587,8 @@ const RELAY_CACHE_LIMIT = 200 * 1024 * 1024;
 function relay_whole_file_limit() {
   return Math.max(RELAY_CACHE_LIMIT, (Number(state.attachment_limit_mib) || 0) * 1024 * 1024);
 }
-const RELAY_CACHE_FILE_LIMIT = 20 * 1024 * 1024;
+// Half the total, so a whole HTML page of a few dozen MiB stays cached without one file emptying the rest.
+const RELAY_CACHE_FILE_LIMIT = RELAY_CACHE_LIMIT / 2;
 const relay_cache_checks = new Map();
 const relay_file_reads = new Map();
 const relay_removed_paths = new Set();
@@ -8609,6 +8735,7 @@ function clear_relay_memory(prefix = "") {
     relay_files.delete(path);
     relay_files.own?.delete(path);
   }
+  for (const route of temporary_cloud_files.keys()) if (route.startsWith(prefix)) temporary_cloud_files.delete(route);
   if (!prefix) relay_removed_paths.clear();
 }
 
@@ -9290,6 +9417,9 @@ function attachment_link_file(control) {
 
 const CLOUD_LOAD_HINT_MS = 6_000, HOSTED_DOWNLOAD_MEMORY_LIMIT = 64 * 1024 * 1024;
 const CLOUD_SWITCH = Symbol("slow attachment cloud switch");
+// A cloud download that receives nothing for this long goes back to the computer, once.
+const CLOUD_STALL_MS = 15_000;
+const CLOUD_STALLED = Symbol("stalled attachment cloud download");
 const ADAPTIVE_MIB = 1024 * 1024, ADAPTIVE_MIN = 256 * 1024;
 const ADAPTIVE_IDLE_MS = 15 * 60_000, ADAPTIVE_BREAK_MS = 90_000;
 const CLOUD_MIN_SAVED_SECONDS = 1.5, CLOUD_MIN_SAVED_SHARE = 0.4;
@@ -9546,7 +9676,9 @@ function finish_attachment_switch(read, result, elapsed, ready = result === "com
 }
 
 /** On a winning switch, keep the caller's queue slot and transfer the result, never a cached signed URL. */
-async function adaptive_attachment_read(file, signal, read, { paint, native = false, on_cloud, on_cloud_transfer, on_progress } = {}) {
+// `download(url, signal)`, when given, reads the cloud copy whole and its Blob is returned instead of the signed address;
+// if it fails or stalls, the original read runs once more from the start and the cloud is not tried again.
+async function adaptive_attachment_read(file, signal, read, { paint, download, trace = () => {}, native = false, on_cloud, on_cloud_transfer, on_progress } = {}) {
   const original = new AbortController();
   const stop = () => original.abort(signal.reason);
   signal.throwIfAborted();
@@ -9569,14 +9701,18 @@ async function adaptive_attachment_read(file, signal, read, { paint, native = fa
       on_cloud?.();
       const started = Date.now();
       let copy_seconds;
+      trace("cloud-switch");
       const url = await wait_for_attachment_read(temporary_attachment_url(file, false, () => { copy_seconds = (Date.now() - started) / 1000; }), signal);
+      trace("cloud-link");
       if (paint) await paint(url, signal);
+      const result = download ? await download(url, signal) : url;
       if (on_cloud_transfer) on_cloud_transfer(result => transfer.finish(result, result === "native" ? copy_seconds : undefined, result === "complete" || result === "native"));
       else transfer.finish(native ? "native" : "complete", native ? copy_seconds : undefined, true);
-      return url;
+      return result;
     } catch (failure) {
       transfer.finish(signal.aborted ? "cancelled" : "failed");
       signal.throwIfAborted();
+      trace("fallback-relay", { reason: failure === CLOUD_STALLED ? "stalled" : "failed" });
       on_cloud?.(false);
       return await read(signal, on_progress);
     }
@@ -9716,13 +9852,6 @@ async function cloud_attachment_download_url(file) {
     notify("info", "", { id, dismiss: true });
     throw error;
   }
-}
-
-async function download_attachment_via_cloud(file) {
-  try {
-    const url = await cloud_attachment_download_url(file);
-    await download_attachment_link(file, null, url);
-  } catch (error) { notify("error", error.message); }
 }
 
 /** Download through the temporary cloud route when applicable, with the original route as fallback. */
@@ -10023,6 +10152,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     receive_experience(settings.host_experience, experience_scope, experience_order);
     state.launch.full_access_only = settings.full_access_only || [];
     state.launch.restricted_access = settings.restricted_access || [];
+    state.launch.software_availability = settings.software_availability || [];
     state.launch.os_platform = settings.os_platform || "";
     // The user's own 主持策略, offered as chips after the built-in ones; a save on its way keeps the list it showed.
     if (!state.host_strategy_presets_pending) state.launch.host_strategies = Array.isArray(settings.host_strategies) ? settings.host_strategies : [];
@@ -10997,12 +11127,15 @@ function participant_model(name, room, saved, brief = false) {
   const effort = (app ? profile.actual_effort : profile.actual_effort || profile.effort || default_effort) || t('默认');
   const supports_speed = window.discuss_backup?.adapter_profile(profile.adapter)?.service_tiers;
   // A thread setting cannot confirm or override the known per-turn choice.
-  const current_tier = profile.actual_service_tier_source === 'thread' && !profile.model_pending && profile.service_tier
-    ? profile.service_tier : profile.actual_service_tier ?? (profile.service_tier || profile.default_service_tier);
+  // A tier the model does not offer runs lower (`effective_service_tier`); the line names the one asked for as unsupported.
+  const downgraded = supports_speed && profile.effective_service_tier;
+  const current_tier = downgraded || (profile.actual_service_tier_source === 'thread' && !profile.model_pending && profile.service_tier
+    ? profile.service_tier : profile.actual_service_tier ?? (profile.service_tier || profile.default_service_tier));
+  const unsupported = downgraded ? t("不支持 {value1}", { value1: service_tier_label(profile.service_tier || profile.default_service_tier) }) : "";
   // Fast and Ultrafast are shown by the speed badge beside the member, so the model line does not repeat them.
   const shown_tier = brief && profile.model_pending ? profile.service_tier : current_tier;
   const tier = supports_speed && !["priority", "ultrafast"].includes(shown_tier) ? service_tier_label(shown_tier) : "";
-  const shown = model === t('默认') && effort === t('默认') && !tier ? t('默认') : [model, effort, tier].filter(Boolean).join(" · ");
+  const shown = model === t('默认') && effort === t('默认') && !tier && !unsupported ? t('默认') : [model, effort, tier, unsupported].filter(Boolean).join(" · ");
   if (brief || app || !profile.actual_model) return shown;
   // A change not yet started with is named with when it applies, whether or not it can be told from what last ran.
   if (profile.model_pending) {
@@ -11030,7 +11163,8 @@ function participant_speed_tier(name, room, saved) {
   const profile = saved.participants?.[name];
   if (!window.discuss_backup?.adapter_profile(profile?.adapter)?.service_tiers?.length) return "";
   // A change not yet run with shows what was chosen: "default" follows the software, not the tier the last run used.
-  const tier = profile.service_tier || (profile.model_pending ? "" : profile.actual_service_tier) || profile.default_service_tier;
+  const tier = profile.effective_service_tier
+    || profile.service_tier || (profile.model_pending ? "" : profile.actual_service_tier) || profile.default_service_tier;
   return tier === "priority" || tier === "ultrafast" ? tier : "";
 }
 
@@ -11091,12 +11225,17 @@ function access_settable(adapter) {
   return Boolean(window.discuss_backup?.adapter_profile(adapter)?.access_levels);
 }
 
-/** The level a software runs at when asked for `level`: that level if it offers it, else the nearest stronger one, else its strongest. */
+/**
+ * The level a software runs at when asked for `level`: that level if it offers it, else the nearest stronger one short
+ * of 全放开, else the nearest weaker one. 全放开 is never reached by substitution: a software offering only it keeps the
+ * asked level, which the runner refuses until the owner picks 全放开 themselves.
+ */
 function supported_access(adapter, level = "read") {
   const levels = window.discuss_backup?.adapter_profile(adapter)?.access_levels;
   if (!levels || levels.includes(level)) return level;
-  const order = ["read", "write", "auto", "full"];
-  return levels.find(item => order.indexOf(item) > order.indexOf(level)) || levels.at(-1);
+  const order = ["read", "write", "auto", "full"], rank = order.indexOf(level);
+  return levels.find(item => item !== "full" && order.indexOf(item) > rank)
+    || levels.findLast(item => order.indexOf(item) < rank) || level;
 }
 const MODEL_SOURCE_LABELS = { "codex-app-server": t('来自 Codex CLI 模型列表'), "claude-cli": t('来自 Claude CLI 模型列表'), "antigravity-cli": t('来自 Antigravity CLI 模型列表') };
 
@@ -11348,6 +11487,7 @@ function write_launch_field(name, field, value) {
       if (preset && !profile.base_url) Object.assign(profile, { base_url: preset.base_url, api_protocol: preset.api_protocol, model: preset.models[0] || "" });
       for (const key of ["effort", "service_tier", "session_id", "project_access", "project_id", "executable", "source_thread_id", "ipc_directory", "allowed_tools"]) delete profile[key];
     }
+    if (field === "adapter" && value !== "api") keep_entry_executable(name, value);
     if (field === "base_url") delete state.launch.profiles[name].api_key_ref;
     fill_api_key(state.launch.profiles[name]);
     if (["model", "effort", "service_tier"].includes(field)) remember_participant_choice(name, field, value);
@@ -11355,6 +11495,21 @@ function write_launch_field(name, field, value) {
   if (field === "adapter") render_launch_settings();
   else render_launch_summaries();
   publish_view();
+}
+
+/**
+ * Entries of one platform may run different programs (an App and a CLI). When the new entry names its programs, a path
+ * left from the other entry is dropped and this computer's saved path is used when it fits, so one entry never starts
+ * the other's program.
+ */
+function keep_entry_executable(name, adapter) {
+  const programs = window.discuss_backup?.adapter_profile(adapter)?.windows_executables?.map(item => item.toLowerCase());
+  if (!programs) return;
+  const fits = path => programs.includes(String(path || "").split(/[\\/]/).pop().toLowerCase());
+  const profile = state.launch.profiles[name], saved = state.launch.saved_profiles?.[platform_of(name)]?.executable;
+  if (fits(profile.executable)) return;
+  if (fits(saved)) profile.executable = saved;
+  else delete profile.executable;
 }
 
 /** Put one instance's draft back exactly as it was, including fields that were never set. */
@@ -11824,6 +11979,17 @@ function restricted_access_hint(profile) {
   return access?.supported === false ? server_text(access.reason_text, access.reason) : "";
 }
 
+/**
+ * Why the selected entry and program cannot run here, from the local service's check of that exact adapter and path
+ * (a room's saved member carries its own); '' when it can or nothing was checked, as with an older service or a path
+ * changed since, which the launch then checks.
+ */
+function software_unavailable(profile) {
+  const availability = profile?.software_availability ?? state.launch.software_availability?.find(item =>
+    item.adapter === profile?.adapter && item.executable === profile?.executable)?.availability;
+  return availability?.available === false ? availability.reason || t('本机的这个软件暂不可用') : "";
+}
+
 /** Classic select options; an empty value inherits the launch-wide setting. */
 const ACCESS_LABELS = { read: t('只读'), write: t('可写'), auto: t('自动'), full: t('全放开') };
 
@@ -11900,8 +12066,9 @@ function display_path(path) {
   return home && text.toLowerCase().startsWith(home.toLowerCase()) && (!rest || /^[\\/]/.test(rest)) ? `~${rest}` : text;
 }
 
-async function create_launch_project(name) {
-  const result = await local_launch_request("projects", { create: name });
+async function create_launch_project(name, clone_url = "") {
+  // With an HTTPS address the computer clones the repository's default branch into the new folder instead of leaving it empty.
+  const result = await local_launch_request("projects", clone_url ? { create: name, clone_url } : { create: name });
   state.launch.projects = result.projects;
   publish_view();
   return result.created;
@@ -13509,7 +13676,10 @@ function add_view_instance(container_id, platform, value) {
   const taken = new Set(Object.keys(read_expert_inputs(container_id)));
   let name = platform;
   for (let number = 2; taken.has(name); number++) name = `${platform}-${number}`;
-  const { session_id, ...profile } = state.launch.profiles[platform] || {};
+  // Project access is granted per member: a new instance starts from the saved default, never the first card's grant.
+  const { session_id, project_access, ...profile } = state.launch.profiles[platform] || {};
+  const access = full_only_hint(profile.adapter) ? "full" : state.launch.saved_profiles?.[platform]?.project_access;
+  if (access) profile.project_access = access;
   if (name !== platform) state.launch.profiles = { ...state.launch.profiles, [name]: structuredClone(profile) };
   write_view_expert(container_id, name, value);
   return name;
@@ -14650,14 +14820,14 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
   upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,
   save_attachment_to_cloud: (file) => copy_attachment_to_cloud(file.room_id, file.id, file.file_name), attachment_url, attachment_relay_fallback, can_cloud_load_attachment, attachment_thumbnail_url, attachment_range_reader, read_zip_directory,
   attachment_first_hint,
-  attachment_preview_download_url, download_attachment_via_cloud, open_attachment_local,
+  attachment_preview_download_url, open_attachment_local,
   can_cloud_open_attachment, open_attachment_url, attachment_url_is_external,
   write_expert: write_view_expert, add_instance: add_view_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
   reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,

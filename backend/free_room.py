@@ -1788,21 +1788,6 @@ def room_failure_wakes(connection, room_id, span=None):
     return [{"message_id": row["message_id"], "execution_id": int(row["key"][len("host_failed:"):])} for row in rows]
 
 
-def room_quiet_checkins(connection, room_id, span=None):
-    """Timed checks the host answered without dispatching; `span` (low, high] returns pairs touching that history page."""
-    base = """SELECT w.message_id,r.answer_id FROM free_host_wakes w
-        JOIN member_requests r ON r.message_id=w.message_id AND r.purpose='notice' AND r.status='completed' AND r.answer_id IS NOT NULL
-        WHERE w.room_id=? AND w.key LIKE 'checkin:%' AND NOT EXISTS (SELECT 1 FROM member_requests d WHERE d.message_id=r.answer_id)"""
-    if span:
-        high = MAX_MESSAGE_ID if span[1] is None else span[1]
-        rows = connection.execute(
-            f"{base} AND ((w.message_id>? AND w.message_id<=?) OR (r.answer_id>? AND r.answer_id<=?)) ORDER BY w.message_id DESC",
-            (room_id, span[0], high, span[0], high))
-    else:
-        rows = connection.execute(f"{base} ORDER BY w.message_id DESC LIMIT ?", (room_id, RECENT_EXECUTIONS))
-    return [dict(row) for row in rows]
-
-
 # Every time a member became host or stopped being host, with the first message posted after it (NULL when none yet).
 HOST_CHANGES_SQL = """SELECT m.name, json_extract(e.data,'$.role')='host' AS took,
     (SELECT json_extract(p.data,'$.message_id') FROM room_events p WHERE p.room_id=e.room_id AND p.kind='message.posted'
@@ -1974,13 +1959,19 @@ def free_view_snapshot(connection, room_id):
             created_at) AS layout_at,
         (SELECT {REQUEST_LAYOUT_SLOT_SQL} FROM member_requests r WHERE r.id=member_requests.id AND NOT EXISTS
             (SELECT 1 FROM retried_requests rr WHERE rr.request_id=r.id)) AS layout_slot,
-        EXISTS(SELECT 1 FROM retried_requests rr WHERE rr.request_id=member_requests.id) AS retried FROM member_requests
+        EXISTS(SELECT 1 FROM retried_requests rr WHERE rr.request_id=member_requests.id) AS retried,
+        (status='pending' AND EXISTS(SELECT 1 FROM execution_interjections i JOIN member_executions e ON e.id=i.execution_id
+            WHERE e.member_id=member_requests.member_id AND e.status IN ('dispatched','started') AND i.status='delivered'
+            AND i.submission_id='queue-' || member_requests.message_id || '-' || member_requests.member_id)) AS interjected
+        FROM member_requests
         WHERE id IN (
             SELECT id FROM member_requests WHERE room_id=? AND status IN ('pending','delivering')
             UNION SELECT id FROM (SELECT id FROM member_requests WHERE room_id=? ORDER BY id DESC LIMIT ?))
         ORDER BY id DESC""", (room_id, room_id, RECENT_REQUESTS)).fetchall()
     sources = batch_request_sources(connection, request_rows)
+    # `interjected`: a pending request whose message already went into the member's running turn (#31708).
     requests = [{**dict(row), "member": names.get(row["member_id"], ""), "retried": bool(row["retried"]),
+                 "interjected": bool(row["interjected"]),
                  "next_batch": row["id"] in next_batch, **sources[row["id"]]} for row in request_rows]
     tag_request_relays(connection, room_id, requests)
     tag_group_requests(connection, room_id, requests)
@@ -1995,9 +1986,7 @@ def free_view_snapshot(connection, room_id):
     chains = [{**chain, **asks.get(chain["chain_id"], {})} for chain in chains]
     checkin = connection.execute("SELECT interval_seconds,due_at FROM free_host_checkins WHERE room_id=?", (room_id,)).fetchone()
     failure_wakes = room_failure_wakes(connection, room_id)
-    # A timed check the host answered without dispatching folds its answer into the check's own line.
-    quiet_checkins = room_quiet_checkins(connection, room_id)
-    return {"failure_wakes": failure_wakes, "quiet_checkins": quiet_checkins, "host_checkin": {"minutes": checkin["interval_seconds"] // 60, "due_at": checkin["due_at"]} if checkin else None,
+    return {"failure_wakes": failure_wakes, "host_checkin": {"minutes": checkin["interval_seconds"] // 60, "due_at": checkin["due_at"]} if checkin else None,
             "members": members, "host_terms": host_terms(connection, room_id), "ended_externals": external_members.ended_view(connection, room_id),
             "requests": requests[::-1], "executions": recent_executions(connection, room_id),
             "waits": open_room_waits(connection, room_id),

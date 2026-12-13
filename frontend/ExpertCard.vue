@@ -19,7 +19,7 @@ import WorkflowExperts from "./WorkflowExperts.vue";
 import { LEND_DURATIONS, SCOPES, WAKES, scope_label } from "./external-members.js";
 import { profile_quota, quota_peak, quota_text, quota_title } from "./quota.js";
 import { MAX_LABEL } from "./member-actions.js";
-import { adapter_profile, same_session_family } from "../runner/adapters/profiles.mjs";
+import { adapter_profile, effective_service_tier, same_session_family } from "../runner/adapters/profiles.mjs";
 import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, READ_RULE, access_label as access_source, access_options, free_task_text } from "../runner/expert_prompts.mjs";
 // The runner names the levels in Chinese; the page shows them in its own language.
 const access_label = (level) => t(access_source(level));
@@ -149,9 +149,9 @@ const models = computed(() => bridge.launch_model_state(props.name, view.value.l
 const configurable = computed(() => Boolean(preset.value || automatic.value && models.value.supported));
 const speed_badge = computed(() => {
   if (!configurable.value || !adapter_profile(profile.value.adapter)?.service_tiers?.length) return "";
-  const chosen = profile.value.service_tier;
-  const tier = chosen || models.value.defaults?.service_tier;
-  if (!chosen && models.value.speed_known && !models.value.service_tiers?.includes(tier)) return "";
+  const requested = profile.value.service_tier || models.value.defaults?.service_tier;
+  // A tier the model does not offer runs at the fastest one it does (the runner lowers it the same way).
+  const tier = models.value.speed_known ? effective_service_tier(requested, models.value.service_tiers) : requested;
   return tier === "priority" || tier === "ultrafast" ? tier : "";
 });
 const configuration_note = computed(() => {

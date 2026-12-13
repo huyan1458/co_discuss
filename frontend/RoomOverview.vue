@@ -307,6 +307,8 @@ function save_count(field, value) {
 }
 const history_label = (item) => [adapter_profile(item.adapter) ? t(adapter_profile(item.adapter).label) : item.adapter,
   item.archived_at ? format_datetime(item.archived_at) : "", item.summary].filter(Boolean).join(" · ");
+// The local service's check of this member's saved entry and program, refreshed with the room's settings.
+const unavailable = (member) => member.access === "runner" ? bridge.software_unavailable?.(saved.value?.participants?.[member.name]) || "" : "";
 const software_label = (member) => { const facts = adapter_profile(saved.value?.participants?.[member.name]?.adapter); return facts ? t(facts.label) : ""; };
 // While an external user is in under the conservative mode, a member reads as temporarily read-only or paused, here as in the rail.
 const guest_state = use_guest_state(bridge, () => (view.value.access?.can_manage && !view.value.share ? room.value?.id : "")).state;
@@ -1090,6 +1092,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
                   :disabled="!access(live(member)).editable" @click="switch_adapter(member, option.value)">{{ option.label }}</button>
               </div>
               <span v-else>{{ access(member).text }}</span>
+              <span v-if="unavailable(member)" class="overview-unavailable" :title="unavailable(member)"> · {{ unavailable(member) }}</span>
               <span v-if="adopted(member)" class="overview-muted" :title="t('从这台电脑上已有的会话接入，续接时沿用该会话的上下文与软件权限')"> · {{ t("接管已有会话") }}</span>
             </dd></div>
             <div class="overview-model-field"><dt>{{ t("模型") }}</dt><dd class="overview-model" :class="{ 'overview-muted': waiting(member.name) }" :title="bridge.participant_model(member.name, room, saved) || undefined"><span>{{ member.access === 'runner' ? bridge.participant_model(member.name, room, saved) || '—' : t('在它自己的会话里设置') }}</span>
@@ -1484,6 +1487,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-model-feedback { margin: 0; overflow: hidden; color: var(--ui-text-muted); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .overview-model-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ui-border); }
 .overview-muted { color: var(--ui-text-muted); }
+.overview-unavailable { color: var(--ui-warning); }
 .overview-switch { width: max-content; max-width: 100%; }
 .overview-switch button { padding: 0 10px; white-space: nowrap; }
 .overview-external-switch:lang(en) { flex-wrap: wrap; }

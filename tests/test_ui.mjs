@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { access_unoffered, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { is_platform_skill } from "../frontend/moss-skills.js";
@@ -958,7 +958,9 @@ test('API project access is chosen like a CLI, and switching software drops a le
   state.launch.profiles.Codex = { adapter: 'codex_cli', project_access: 'full', cwd: 'C:\\project' };
   f.context.write_launch_field('Codex', 'adapter', 'api');
   assert.equal(f.context.launch_can_set_access('Codex'), true);
-  assert.equal(f.context.supported_access('deepseek_harness', 'read'), 'full', 'a software offering only 全放开 is invited at it');
+  assert.equal(f.context.supported_access('trae_cli', 'read'), 'read', 'a software offering only 全放开 is never raised to it');
+  assert.equal(f.context.supported_access('trae_cli', 'full'), 'full', 'an explicit 全放开 stays');
+  assert.equal(f.context.supported_access('deepseek_harness', 'auto'), 'write', 'a missing level falls back below 全放开');
   assert.equal(state.launch.profiles.Codex.project_access, undefined, 'a CLI-only level does not carry over to the API');
   assert.equal(state.launch.profiles.Codex.cwd, 'C:\\project');
   assert.equal(f.context.launch_access('Codex'), 'read');
@@ -969,8 +971,70 @@ test('API project access is chosen like a CLI, and switching software drops a le
   f.storage.set('discuss-access:one', 'owner-secret');
   await f.context.invite_member({ name: 'Codex', access: 'runner', project_access: 'write' });
   assert.equal(calls[0].participants.Codex.project_access, 'write');
+  state.launch.profiles.TRAE = { adapter: 'trae_cli' };
+  await f.context.invite_member({ name: 'TRAE', access: 'runner' });
+  assert.equal(calls[1].participants.TRAE.project_access, 'read', 'inviting without choosing 全放开 does not grant it');
   assert.doesNotMatch(f.context.access_options('', '沿用本次设置', 'api'), /value="(write|read|full)"\s+disabled/);
   assert.match(f.context.access_options('', '沿用本次设置', 'api'), /value="auto"\s+disabled/);
+});
+
+test('another instance added from the roster starts at the saved project access, not the first card grant', () => {
+  const f = theme_fixture(), state = f.context.test_state, written = [];
+  f.context.window.discuss_backup = { adapter_profile };
+  Object.assign(f.context, { structuredClone, read_expert_inputs: () => ({ TRAE: 'cli' }), write_view_expert: (id, name) => written.push(name) });
+  state.launch.saved_profiles = { TRAE: { adapter: 'trae_cli' } };
+  state.launch.profiles = { TRAE: { adapter: 'trae_cli', project_access: 'full', session_id: 'one' } };
+  assert.equal(f.context.add_view_instance('new-expert-modes', 'TRAE', 'cli'), 'TRAE-2');
+  assert.deepEqual(written, ['TRAE-2']);
+  assert.equal(state.launch.profiles.TRAE.project_access, 'full', 'the first card keeps its explicit grant');
+  assert.equal(state.launch.profiles['TRAE-2'].project_access, undefined, 'the new card falls back to the shared default');
+  assert.equal(state.launch.profiles['TRAE-2'].session_id, undefined);
+  assert.equal(f.context.launch_access('TRAE-2'), state.launch.workspace.project_access || 'read');
+  state.launch.saved_profiles.TRAE.project_access = 'write';
+  f.context.read_expert_inputs = () => ({ TRAE: 'cli', 'TRAE-2': 'cli' });
+  f.context.add_view_instance('new-expert-modes', 'TRAE', 'cli');
+  assert.equal(state.launch.profiles['TRAE-3'].project_access, 'write', 'a saved default is honoured');
+});
+
+test('switching between entries that run different programs drops the other entry\'s path', () => {
+  const f = theme_fixture(), state = f.context.test_state;
+  f.context.window.discuss_backup = { adapter_profile };
+  Object.assign(f.context, { render_launch_settings() {}, render_launch_summaries() {} });
+  const cli = 'C:\\Users\\me\\AppData\\Local\\Programs\\TraeCLI\\bin\\traex.exe';
+  const app = 'C:\\Users\\me\\AppData\\Local\\Programs\\Trae CN\\Trae CN.exe';
+  state.launch.saved_profiles = { TRAE: { adapter: 'trae_cli', executable: cli } };
+  state.launch.profiles.TRAE = { adapter: 'trae_cli', executable: cli };
+  f.context.write_launch_field('TRAE', 'adapter', 'trae_app');
+  assert.equal(state.launch.profiles.TRAE.executable, undefined, 'TRAE CN never starts the enterprise CLI');
+  f.context.write_launch_field('TRAE', 'executable', app);
+  f.context.write_launch_field('TRAE', 'adapter', 'trae_cli');
+  assert.equal(state.launch.profiles.TRAE.executable, cli, 'the saved CLI path comes back');
+  state.launch.profiles.Codex = { adapter: 'codex_cli', executable: 'C:\\codex\\codex.exe' };
+  f.context.write_launch_field('Codex', 'adapter', 'codex');
+  assert.equal(state.launch.profiles.Codex.executable, 'C:\\codex\\codex.exe', 'entries sharing a program keep it');
+  assert.equal(f.context.supported_access('trae_app', 'read'), 'read', 'TRAE CN is not raised to 全放开');
+});
+
+test('a card asks for a project access level its software offers instead of running at one it lacks', () => {
+  assert.equal(access_unoffered({ adapter: 'trae_app' }, 'read'), true, 'the shared 只读 is not raised to 全放开');
+  assert.equal(access_unoffered({ adapter: 'trae_app', project_access: 'full' }, 'read'), false);
+  assert.equal(access_unoffered({ adapter: 'trae_cli' }, 'write'), true);
+  assert.equal(access_unoffered({ adapter: 'codex_cli' }, 'read'), false);
+  assert.equal(access_unoffered({ adapter: 'codex' }, 'read'), false, 'an App keeps its own permissions');
+  assert.equal(access_unoffered({ adapter: 'trae_app', project_access: 'own' }), false, 'a taken-over session keeps its own');
+});
+
+test('an entry the local service found unusable says why, only for that exact program', () => {
+  const f = theme_fixture(), state = f.context.test_state;
+  const app = 'C:/Programs/Trae CN/Trae CN.exe';
+  state.launch.software_availability = [{ adapter: 'trae_app', executable: app, availability: { available: false, version: '3.4.35', reason: 'missing chat' } }];
+  assert.equal(f.context.software_unavailable({ adapter: 'trae_app', executable: app }), 'missing chat');
+  assert.equal(f.context.software_unavailable({ adapter: 'trae_app', executable: 'D:/Other/Trae CN.exe' }), '', 'a changed path is checked again at launch');
+  assert.equal(f.context.software_unavailable({ adapter: 'trae_cli', executable: app }), '');
+  assert.equal(f.context.software_unavailable({ adapter: 'codex_cli', executable: 'C:/codex.exe' }), '');
+  assert.equal(f.context.software_unavailable({ adapter: 'trae_app', executable: app, software_availability: { available: true } }), '', "a room's own reading wins");
+  state.launch.software_availability = undefined;
+  assert.equal(f.context.software_unavailable({ adapter: 'trae_app', executable: app }), '', 'an older service without the field blocks nothing');
 });
 
 /** Exercise the real autocomplete against a native-editor stub and reactive room membership. */
@@ -2204,7 +2268,7 @@ test("attachment cards carry one menu button whose menu offers saving to the clo
   assert.equal([...card.matchAll(/<button/g)].length, 1, "one button on the card, nothing else");
   assert.match(card, /data-attachment-more/);
   const items = (item) => [...context.attachment_menu_items(item)].map(([action]) => action);
-  assert.deepEqual(items(file), ["cloud", "cloud-download", "download"]);
+  assert.deepEqual(items(file), ["cloud", "download"]);
   assert.equal(context.attachment_menu_items(file)[0][1], "转存到云盘");
   assert.deepEqual(items({ ...file, cleared_at: "2026-11-27" }), ["download"]);
   assert.deepEqual(items({ ...file, storage: "object" }), ["cloud-preview", "cloud", "object-download"],
@@ -2610,7 +2674,7 @@ function create_form_fixture() {
       view.value.experts[id][`${name}-${number}`] = mode;
     } };
   const context = vm.createContext({ computed, ref, nextTick, defineProps: () => ({}), defineEmits: () => event => submissions.push(event),
-    ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
+    access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
     use_workflow_library: () => ({ all_list: ref(null) }),
     inject: () => ({ view, bridge, is_running: name => pending.value === name, act: () => {} }), onMounted: callback => callback(), onBeforeUnmount: () => {},
     window: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} }, document: { hidden: false },
@@ -4314,10 +4378,9 @@ test("undeliverable requests share next_batch dedupe and layout_at ordering, qui
       { id: 30, author: "Gemini", source: "cli", text: "一切正常", created_at: 1020 }],
     members: [blocked], executions: [failed], requests: [retried_req, newer_req],
   });
-  f.room.free.quiet_checkins = [{ message_id: 29, answer_id: 30 }];
   await nextTick();
   assert.deepEqual([...f.state.layout.value].map(item => item.id), [1, "failed-10", 2, "undeliverable-21", 30],
-    "bundled retried undeliverable request is hidden behind newer pending request, and checkin answer stays visible when its notice is not loaded");
+    "bundled retried undeliverable request is hidden behind newer pending request");
   f.room.free.requests = [retried_req];
   await nextTick();
   assert.deepEqual([...f.state.layout.value].map(item => item.id), [1, "failed-10", "undeliverable-20", 2, 30],
@@ -5363,6 +5426,93 @@ test("an attachment pairing error forgets the pairing only in device authenticat
   }
 });
 
+test("paired HTML previews reuse complete cloud bytes only for the same attachment and pairing", async () => {
+  const { context } = paired_attachment_fixture();
+  const size = 36 * 1024 * 1024;
+  const file = { id: "v18", room_id: "room", file_name: "report.html", content_type: "text/html", size };
+  const path = "/api/rooms/room/attachments/v18/content";
+  const scope = context.attachment_cache_scope(), calls = [];
+  context.test_state.object_storage = true;
+  context.attachment_switch = (_file, _direction, switch_now) => ({
+    preflight: switch_now, finish() {}, stop() {},
+  });
+  context.relay_room_bytes = () => assert.fail("unexpected relay read");
+  context.request_json = async route => {
+    calls.push(route);
+    return route.includes("cloud-copy") ? { status: "completed", cloud_file: { id: "temp" } }
+      : { url: "https://storage.example/report" };
+  };
+  context.fetch = async url => {
+    calls.push(url);
+    return new Response(new Uint8Array(file.size), { headers: { "Content-Length": String(file.size) } });
+  };
+  const open = via_cloud => context.open_attachment_url(file, {
+    signal: new AbortController().signal, whole: true, via_cloud, on_cloud_transfer: finish => finish("complete"),
+  });
+  const url = await open(false);
+  assert.match(url, /^blob:/);
+  assert.equal(calls.length, 3);
+  assert.equal(await open(true), url);
+  context.clear_relay_memory();
+  assert.equal((await context.cached_attachment(scope, path)).blob.size, size);
+  assert.match(await open(false), /^blob:/);
+  assert.equal(calls.length, 3, "memory and disk hits need neither signing nor transfer");
+  file.id = "v19";
+  file.size = 1024;
+  const manual = await open(true);
+  assert.equal(await open(false), manual);
+  assert.equal((await context.cached_attachment(scope, path.replace("v18", "v19"))).blob.size, file.size);
+  assert.equal(calls.length, 6, "same filename with a new ID must be fetched");
+  context.remove_room_cache("/api/rooms/room/attachments/v18/");
+  assert.equal((await context.cached_attachment(scope, path)).blob, undefined);
+  context.clear_relay_memory();
+  context.localStorage.setItem("codiscuss-paired", JSON.stringify({ machine_id: "A", fingerprint: "new" }));
+  const fresh = await open(false);
+  assert.equal(calls.length, 9, "a new pairing cannot read the prior pairing's v19");
+  const new_scope = context.attachment_cache_scope();
+  await context.forget_pairing();
+  await assert.rejects(fetch(fresh));
+  assert.equal((await context.cached_attachment(new_scope, path.replace("v18", "v19"))).blob, undefined);
+});
+
+test("paired HTML previews reject short and oversized cloud streams before caching", async () => {
+  for (const via_cloud of [false, true]) for (const payload of ["bad", "extra"]) {
+    const { context } = paired_attachment_fixture();
+    const file = { id: "a", room_id: "r", file_name: "page.html", content_type: "text/html", size: 4 };
+    const path = "/api/rooms/r/attachments/a/content", scope = context.attachment_cache_scope();
+    let downloads = 0, fallbacks = 0, cancelled = false;
+    context.test_state.object_storage = true;
+    context.attachment_switch = (_file, _direction, switch_now) => ({
+      preflight: switch_now, finish() {}, stop() {},
+    });
+    context.temporary_attachment_url = async () => "https://storage.example/page";
+    context.fetch = async () => {
+      downloads++;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(payload));
+          if (payload.length < file.size) controller.close();
+        },
+        cancel() { cancelled = true; },
+      }), { headers: { "Content-Length": String(payload.length) } });
+    };
+    context.relay_room_bytes = async () => {
+      fallbacks++;
+      assert.equal((await context.cached_attachment(scope, path)).blob, undefined);
+      return new Blob(["good"]);
+    };
+    const open = () => context.open_attachment_url(file, {
+      signal: new AbortController().signal, whole: true, via_cloud, on_cloud_transfer() {},
+    });
+    const url = await open();
+    assert.equal(await (await fetch(url)).text(), "good");
+    assert.equal(await open(), url);
+    assert.equal(await (await context.cached_attachment(scope, path)).blob.text(), "good");
+    assert.deepEqual([downloads, fallbacks, cancelled], [1, 1, payload.length > file.size]);
+    context.clear_relay_memory();
+  }
+});
+
 test("relay attachment LRU evicts by access across computers and rejects stale post-purge writes", async () => {
   const { context } = update_fixture();
   Object.assign(context, { indexedDB: new IDBFactory(), IDBKeyRange });
@@ -5376,7 +5526,7 @@ test("relay attachment LRU evicts by access across computers and rejects stale p
   await context.purge_cached_attachments("B");
   await context.keep_cached_attachment("B", "late", body, miss.epoch);
   assert.equal((await context.cached_attachment("B", "late")).blob, undefined);
-  await context.keep_cached_attachment("A", "huge", new Blob([body, "x"]), undefined);
+  await context.keep_cached_attachment("A", "huge", new Blob([body, body, body, body, body, "x"]), undefined);
   assert.equal((await context.cached_attachment("A", "huge")).blob, undefined);
 });
 
@@ -6065,7 +6215,7 @@ test("multi-file HTML preview keeps download disabled with a reason", async () =
   const downloads = [];
   const values = Object.fromEntries(["can_scale", "cloud_block", "expiry", "local_open", "showing_source", "can_edit",
     "can_read", "can_open_html", "can_render", "narrow"].map(key => [key, ref(false)]));
-  const context = { t, computed, tab, ...values, cloud_block: ref(null), bridge: { download_project_file: (...args) => downloads.push(args) } };
+  const context = { t, computed, tab, ...values, cloud_block: ref(null), cloud_open_item: ref(null), bridge: { download_project_file: (...args) => downloads.push(args) } };
   const state = vm.runInNewContext(forms.join("\n") + "\n({ download_block, download_current_file, file_menu })", context);
   const menu_download = () => state.file_menu.value.flat().find(item => item.label === "下载");
   assert.match(state.download_block.value, /整个文件夹/);
@@ -6097,11 +6247,9 @@ test("the file preview download uses the displayed address and never opens it wh
     "can_open_html", "can_render", "narrow"].map(key => [key, ref(false)]));
   const { download_current_file: download, desktop_more_menu, file_menu } = vm.runInNewContext(
     source.slice(start, end) + menus + "({ download_current_file, desktop_more_menu, file_menu })", {
-    ...closed, cloud_block: ref(null),
+    ...closed, cloud_block: ref(null), cloud_open_item: ref(null),
     computed, t, tab: { value: { attachment: file, resolved_url, loaded_via_cloud: false } }, download_block: { value: "" },
     bridge: {
-      can_cloud_load_attachment: candidate => candidate === file,
-      download_attachment_via_cloud: async candidate => { assert.equal(candidate, file); saved.push("explicit-cloud"); },
       attachment_preview_download_url: async (attachment, url) => {
         assert.equal(attachment, file);
         assert.equal(url, resolved_url);
@@ -6115,10 +6263,7 @@ test("the file preview download uses the displayed address and never opens it wh
   await download();
   fail = true;
   await download();
-  const action = menu => menu.value.flat().find(item => item.label === "通过云盘下载");
-  assert.equal(action(desktop_more_menu), action(file_menu));
-  await action(desktop_more_menu).onSelect();
-  assert.deepEqual(saved, ["https://cloud.example/download", "explicit-cloud"]);
+  assert.deepEqual(saved, ["https://cloud.example/download"]);
   assert.deepEqual(notices, [["error", "cannot sign"]]);
 });
 
@@ -6584,11 +6729,15 @@ test("switching a file preview to cloud aborts its original attachment read", as
     AbortController, document_kind_of: () => "", media_of: () => "",
     read_attachment: async file => ({ text: file.url }),
     bridge: {
-      open_attachment_url: (_file, { signal }) => {
+      open_attachment_url: (_file, { signal, via_cloud, whole }) => {
+        if (via_cloud) {
+          assert.ok(whole && signal && !signal.aborted);
+          return "blob:cloud-preview";
+        }
         original_signal = signal;
         return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
       },
-      attachment_url: async () => "https://cloud.example/preview", attachment_url_is_external: () => true,
+      attachment_url_is_external: () => false,
     },
   });
   const item = { attachment: { file_name: "notes.txt" }, path: "notes.txt" };
@@ -6596,7 +6745,7 @@ test("switching a file preview to cloud aborts its original attachment read", as
   await load(item, { via_cloud: true });
   await original;
   assert.equal(original_signal.aborted, true);
-  assert.equal(item.data.text, "https://cloud.example/preview");
+  assert.equal(item.data.text, "blob:cloud-preview");
   assert.equal(item.error, "");
 });
 

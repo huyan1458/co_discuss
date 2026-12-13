@@ -23,7 +23,7 @@ import WorkflowSelect from "./WorkflowSelect.vue";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
-import { ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
+import { access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
 import { access_options } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
@@ -92,6 +92,10 @@ const launch_ready = (name) => {
   if (profile.adapter === "api") return Boolean(profile.base_url && profile.api_protocol && profile.api_key_ref && profile.model);
   return Boolean(profile.adapter && (profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable));
 };
+// A card whose level its software cannot run at waits for the owner's choice instead of being raised.
+// The local service's check of the chosen entry and program; a path changed since is checked again at launch.
+const software_blocked = (name) => bridge.software_unavailable?.(view.value.launch.profiles[name]) || "";
+const access_pending = (name) => access_unoffered(view.value.launch.profiles[name], view.value.launch.workspace?.project_access);
 const launching = computed(() => automatic.value && launchable.value);
 const room_ready = computed(() => selected_names.value.length > 0 && woken_names.value.every(launch_ready) && (!woken_names.value.length || launchable.value));
 // Smart scheduling runs in the local service, so it is offered whenever the service is connected.
@@ -152,7 +156,12 @@ const blocker = computed(() => {
   if (driven.value && !launchable.value) return t("先连接本机服务");
   const unready = woken_names.value.filter((name) => !launch_ready(name));
   if (unready.length && relay.value) return t("在电脑「{computer}」上配置 {names}", { computer: relay.value.name, names: unready.join(t("、")) });
-  return unready.length ? t("补齐 {names} 的接入配置", { names: unready.join(t("、")) }) : scheduler_unready.value ? t("补齐决策模型配置，或移出决策模型") : "";
+  if (unready.length) return t("补齐 {names} 的接入配置", { names: unready.join(t("、")) });
+  const unavailable = relay.value ? "" : woken_names.value.find(software_blocked);
+  if (unavailable) return t("{name} 不能启动：{reason}", { name: unavailable, reason: software_blocked(unavailable) });
+  const unoffered = relay.value ? [] : woken_names.value.filter(access_pending);
+  if (unoffered.length) return t("为 {names} 选择它支持的项目权限", { names: unoffered.join(t("、")) });
+  return scheduler_unready.value ? t("补齐决策模型配置，或移出决策模型") : "";
 });
 // While a chosen workflow's cards are still being read, the form is not what it will be, so it cannot be submitted yet.
 const submit_disabled = computed(() => !room_ready.value || Boolean(blocker.value) || scheduler_unready.value || is_running("create") || workflow_reading.value);
@@ -209,6 +218,8 @@ function set_expert_mode(name, mode) {
 function expert_status(name) {
   if (relay.value) return launch_ready(name) ? { text: t("由电脑「{computer}」唤醒", { computer: relay.value.name }), tone: "ready" } : { text: t("电脑上尚未配置此软件"), tone: "warn" };
   const api = view.value.launch.profiles[name]?.adapter === "api";
+  if (launch_ready(name) && software_blocked(name)) return { text: software_blocked(name), tone: "warn" };
+  if (launch_ready(name) && access_pending(name)) return { text: t("待选择项目权限"), tone: "warn" };
   return launch_ready(name) ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
 }
 

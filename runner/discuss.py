@@ -73,9 +73,9 @@ MAX_SUMMARY_LENGTH = 1000
 MAX_INLINE_BODY_LENGTH = 200
 MAX_BRIEF_LENGTH = 1600
 MAX_MEMBER_HANDLE = 80
-PARTICIPANTS = ("用户", "Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "OpenAI", "Anthropic", "Custom")
+PARTICIPANTS = ("用户", "Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "TRAE", "OpenAI", "Anthropic", "Custom")
 # A platform is a type; `Claude-review` is a second Claude instance with its own session. Mirrors backend/identity.py.
-INSTANCE_PATTERN = re.compile(r"(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Qwen|Grok|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?")
+INSTANCE_PATTERN = re.compile(rf"({'|'.join(PARTICIPANTS[1:])})(?:-[0-9A-Za-z_]{{1,16}})?")
 KINDS = ("opinion", "moderation", "chat")
 # Room IDs are the first 12 hex characters of a UUID (backend/server.py create_room).
 ROOM_ID_LENGTH = 12
@@ -218,7 +218,10 @@ def positive_int(value):
 def ai_name(value):
     """Accept an AI platform or a named instance of one, such as Claude-review."""
     if not INSTANCE_PATTERN.fullmatch(value):
-        raise argparse.ArgumentTypeError("须为 Codex/Claude/CodeBuddy/Antigravity/DeepSeek/DSH/Qwen/Grok/OpenAI/Anthropic/Custom，或平台名-后缀（后缀 1–16 个英文字母、数字或下划线）")
+        raise argparse.ArgumentTypeError(cli_text(
+            "须为 {platforms}，或平台名-后缀（后缀 1–16 个英文字母、数字或下划线）",
+            platforms="/".join(PARTICIPANTS[1:]),
+        ))
     return value
 
 
@@ -1162,6 +1165,11 @@ def plan_message(args):
 
 def attachment_text(template, **params):
     """Format attachment limits in the CLI language using the site's translations."""
+    return cli_text(template, **params)
+
+
+def cli_text(template, **params):
+    """Format a CLI message in the selected language using the site's translations."""
     language = os.environ.get("CODISCUSS_LANG") or locale.getlocale()[0] or "en"
     if not language.lower().startswith(("zh", "chinese")):
         dictionary = Path(__file__).resolve().parents[1] / "frontend/locales/en/backend.json"

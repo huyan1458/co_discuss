@@ -110,8 +110,9 @@ const tab_name = item => item?.metadata?.stage_only ? item.metadata.name : name_
 const preview_crumbs = computed(() => tab.value?.metadata?.stage_only ? [{ name: tab_name(tab.value), path: "" }]
   : tab.value?.visual ? [{ name: t('交互式可视化'), path: "" }, { name: active_path.value, path: active_path.value }]
   : tab.value?.archive ? active_path.value.split("/").map((name, index, parts) => ({ name, path: parts.slice(0, index + 1).join("/") }))
-  : tab.value?.attachment ? (preview_full_path.value ? [{ name: preview_full_path.value, path: "" }]
-    : [{ name: t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }])
+  // An attachment's local copy sits under an internal store folder: the crumbs name it by its own file name, and the
+  // full path stays in the row's hover title (2026-12-13 user #31762).
+  : tab.value?.attachment ? [{ name: t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
   : crumbs_of(tab.value?.directory || "", active_path.value, local_open.value));
 const preview_name = computed(() => tab_name(tab.value));
 const preview_type = computed(() => file_type(preview_name.value));
@@ -183,14 +184,20 @@ function deploy_preview() {
 // What the rendered HTML lacks: files it refers to that could not be included, or none at all for an attachment.
 const html_notice = computed(() => {
   if (!["markdown", "html"].includes(format.value) || media_kind.value || !tab.value || tab.value.loading || tab.value.visual) return "";
-  if (format.value === "markdown" && tab.value.attachment) return "";
-  // Only for a page that refers to such files: a self-contained one gives up no screen to it (2026-12-08 user #28530).
-  if (tab.value.attachment) return html_loads_local_files(html_text.value) ? t('附件没有所在目录，相对路径引用的样式、脚本与图片不会载入') : "";
+  if (tab.value.attachment) return "";
   if (tab.value.page_error) return format.value === "markdown" ? t('引用的图片未能载入（{value1}）', { value1: tab.value.page_error })
     : t('网页预览失败（{value1}）', { value1: tab.value.page_error });
   const { missing = [], skipped = [] } = tab.value.page || {};
   const parts = [missing.length ? t('{value1} 个不存在或在项目目录外', { value1: missing.length }) : "", skipped.length ? t('{value1} 个无法打包或超出预览上限', { value1: skipped.length }) : ""].filter(Boolean);
   return parts.length ? t('引用的文件有 {value1}，未载入：{value2}', { value1: parts.join("、"), value2: [...missing, ...skipped].join("、") }) : "";
+});
+// An attachment page that refers to files by relative path: the check only sees such a reference, not whether the page
+// misses anything, so it is a hint beside the file name rather than a banner taking a row (2026-12-08 user #28530,
+// 2026-12-13 #31762).
+const attachment_notice = computed(() => {
+  const item = tab.value;
+  if (!item?.attachment || item.visual || item.loading || format.value !== "html" || media_kind.value) return "";
+  return html_loads_local_files(html_text.value) ? t('附件没有所在目录：页面若用相对路径引用样式、脚本或图片，这些内容不会载入') : "";
 });
 
 /** Show the HTML file in a new tab: a page of ours holding only the sandboxed file, so it never runs as this site. */
@@ -225,15 +232,19 @@ const showing_source = computed(() => preview.value?.text != null && !tab.value?
 const frame_ready = ref(false);
 watch(() => [html_preview.value, page_url.value], () => { frame_ready.value = Boolean(RELAY_FRAME); });
 const html_frame_waiting = computed(() => !(tab.value?.page?.tree ? tab.value.page.frame_ready : frame_ready.value));
-const file_loading_label = computed(() => tab.value?.loading_cloud ? t('正在通过云盘加速打开…')
-  : tab.value?.attachment && !(tab.value.attachment.url || tab.value.resolved_url) ? t('正在读取附件…') : t('正在读取文件…'));
+const file_loading_label = computed(() => {
+  const item = tab.value, percent = Math.round((item?.read_progress || 0) * 100);
+  if (item?.loading_cloud) return percent ? t('正在通过云盘加速打开… {percent}%', { percent }) : t('正在通过云盘加速打开…');
+  if (item?.attachment && !(item.attachment.url || item.resolved_url)) return percent ? t('正在读取附件… {percent}%', { percent }) : t('正在读取附件…');
+  return t('正在读取文件…');
+});
 // Keep the same overlay mounted as one tab moves from reading to drawing.
 const html_loading = computed(() => {
   const item = tab.value;
   if (item?.page?.tree_opening) return { label: t('正在载入页面引用的文件…') };
   if (format.value !== "html" || source.value) return null;
   if (page_url.value) return html_frame_waiting.value ? { label: t('正在打开…'), drawing: true } : null;
-  if (!preview.value) return item?.loading ? { label: file_loading_label.value, cloud: Boolean(item.loading_cloud) } : null;
+  if (!preview.value) return item?.loading ? { label: file_loading_label.value, cloud: Boolean(item.loading_cloud), progress: item.read_progress || 0 } : null;
   if (item?.loading && !item.page) return { label: t('正在载入页面引用的文件…') };
   if (!can_render.value || frame_ready.value) return null;
   const cloud = Boolean(item?.loaded_via_cloud);
@@ -373,11 +384,6 @@ async function download_current_file() {
   } catch (error) { bridge.notify("error", error.message); }
 }
 
-const cloud_download_item = computed(() => {
-  const file = tab.value?.attachment;
-  if (tab.value?.archive || !bridge.can_cloud_load_attachment?.(file)) return null;
-  return { label: t("通过云盘下载"), icon: "i-lucide-cloud-download", onSelect: () => bridge.download_attachment_via_cloud(file) };
-});
 
 // "转存到云盘" in the head, beside "下载" (cloud on the left, download on the right; user #16858, #19724, #19727), for both
 // message attachments and project files when the account has a cloud space. Attachment progress lives in web/app.js so it
@@ -417,6 +423,7 @@ const attachment_preview_status = computed(() => {
     if (!item || item.request !== request || tab.value !== item) return;
     item.preview_status = status;
     if (status === "ready" || status === "failed") {
+      item.media?.range?.settle?.();
       finish_attachment_preview(item, status === "ready" ? (streaming ? "native" : "complete") : "failed");
     }
   };
@@ -443,6 +450,26 @@ watch([active_id, () => tab.value?.request, pending_cloud_hint], ([, , pending],
 function load_tab_via_cloud() {
   if (!tab.value || !can_cloud_load_tab.value || tab.value.loading_cloud) return;
   load(tab.value, { via_cloud: true });
+}
+
+// The menu's three file actions are 通过云盘打开, 转存到云盘 and 下载; 下载 itself switches to the cloud when that is
+// faster, so there is no separate 通过云盘下载 (user #31588).
+const cloud_open_item = computed(() => {
+  if (!can_cloud_load_tab.value) return null;
+  const via_cloud = Boolean(tab.value.loading_cloud || tab.value.loaded_via_cloud);
+  return { label: t("通过云盘打开"), icon: "i-lucide-cloud-download", disabled: via_cloud,
+    description: via_cloud ? t("已通过云盘打开") : undefined, onSelect: load_tab_via_cloud };
+});
+
+/** Reopen a ranged PDF through the cloud once its relay pieces prove slower; back to the relay if the cloud fails. */
+async function switch_pdf_to_cloud(item, request, finish) {
+  if (item.request !== request || !item.attachment_read || item.attachment_read.signal.aborted) { finish("cancelled"); return; }
+  item.auto_cloud_attempted = true;
+  const pending = load(item, { via_cloud: true });
+  const cloud_request = item.request;
+  item.attachment_cloud_finish = finish;
+  await pending;
+  if (item.request === cloud_request && item.error && tab.value === item) load(item);
 }
 
 /** Cancel a tab's original read, including any PDF ranges the renderer still needs. */
@@ -567,7 +594,7 @@ const desktop_more_menu = computed(() => {
       description: local_block.value || undefined, onSelect: () => open_local("reveal") },
   ]);
   const secondary = [];
-  if (cloud_download_item.value) secondary.push(cloud_download_item.value);
+  if (cloud_open_item.value) secondary.push(cloud_open_item.value);
   if (tab.value?.media?.preview) secondary.push({ label: t("查看原图"), icon: tab.value.loading_original ? "i-lucide-loader-circle" : "i-lucide-image", disabled: tab.value.loading_original, onSelect: show_original });
   if (secondary.length) groups.push(secondary);
   return groups;
@@ -585,12 +612,12 @@ const file_menu = computed(() => {
   ]);
   const rest = [];
   if (tab.value?.media?.preview) rest.push({ label: t("查看原图"), icon: tab.value.loading_original ? "i-lucide-loader-circle" : "i-lucide-image", disabled: tab.value.loading_original, onSelect: show_original });
+  if (cloud_open_item.value) rest.push(cloud_open_item.value);
   if (cloud_block.value !== null) rest.push({ label: t("转存到云盘"), icon: "i-lucide-cloud-upload", disabled: Boolean(cloud_block.value),
     description: cloud_block.value || undefined, onSelect: save_current_to_cloud });
   if (expiry.value) rest.push({ label: expiry.value.text, icon: "i-lucide-clock", disabled: true });
   if (tab.value) rest.push({ label: t("下载"), icon: "i-lucide-download", disabled: Boolean(download_block.value),
     description: download_block.value || undefined, onSelect: download_current_file });
-  if (cloud_download_item.value) rest.push(cloud_download_item.value);
   if (local_open.value) rest.push(
     { label: t("在本地打开"), icon: "i-lucide-external-link", disabled: Boolean(local_open_block.value),
       description: local_open_block.value || undefined, onSelect: () => open_local("open") },
@@ -620,12 +647,14 @@ function check_speech() {
 async function load(item, { via_cloud = false } = {}) {
   stop_attachment_read(item);
   item.reload_cancelled_attachment = false;
-  const attachment_read = item.attachment && !via_cloud ? new AbortController() : null;
+  // A page or text file is read whole; opened through the cloud it is read here too, so closing the tab cancels it.
+  const whole = !media_of(item.path) && !document_kind_of(item.path);
+  const attachment_read = item.attachment && (!via_cloud || whole) ? new AbortController() : null;
   item.attachment_read = attachment_read;
   const signal = attachment_read?.signal;
   const request = (item.request || 0) + 1;
   Object.assign(item, { refreshing_preview: !via_cloud && Boolean(item.data), loading_cloud: via_cloud,
-    request, loading: true, error: "", resolved_url: "", loaded_via_cloud: false, preview_status: "",
+    request, loading: true, error: "", resolved_url: "", loaded_via_cloud: false, preview_status: "", read_progress: 0,
     attachment_cloud_started: via_cloud ? Date.now() : undefined });
   if (via_cloud && item.attachment) {
     item.media = null;
@@ -665,24 +694,28 @@ async function load(item, { via_cloud = false } = {}) {
     }
     // A PDF attachment through the relay is read in pieces as its pages are shown, not whole first.
     const pdf_range = !via_cloud && item.attachment && !item.attachment.url && !item.archive && document_kind_of(item.path) === "pdf"
-      ? bridge.attachment_range_reader(item.attachment, { signal }) : null;
+      ? bridge.attachment_range_reader(item.attachment, { signal,
+        ...(!item.auto_cloud_attempted && !item.refreshing_preview ? { on_cloud_switch: finish => switch_pdf_to_cloud(item, request, finish) } : {}) })
+      : null;
     if (item.attachment && (!item.attachment.url || via_cloud) && !item.archive && !pdf_range) {
       const on_cloud = (enabled = true) => {
         if (request !== item.request || signal?.aborted) return;
         item.auto_cloud_attempted = true;
         item.loading_cloud = enabled;
+        item.read_progress = 0;
         item.attachment_cloud_started = enabled ? Date.now() : undefined;
       };
+      const on_progress = share => { if (request === item.request && !signal?.aborted) item.read_progress = share; };
       const on_cloud_transfer = finish => {
         if (request !== item.request || signal?.aborted) { finish("cancelled"); return; }
         item.auto_cloud_attempted = true;
         item.attachment_cloud_finish = finish;
         signal?.addEventListener("abort", () => finish("cancelled"), { once: true });
       };
-      const url = via_cloud ? await bridge.attachment_url(item.attachment, { via_cloud: true })
+      const url = via_cloud && !whole ? await bridge.attachment_url(item.attachment, { via_cloud: true })
         : await bridge.open_attachment_url(item.attachment, {
-          signal, on_cloud, whole: !media_of(item.path) && !document_kind_of(item.path),
-          ...(!item.auto_cloud_attempted && !item.refreshing_preview ? { on_cloud_transfer } : {}),
+          signal, on_cloud, on_progress, whole, via_cloud,
+          ...(!via_cloud && !item.auto_cloud_attempted && !item.refreshing_preview ? { on_cloud_transfer } : {}),
         });
       if (request !== item.request) return;
       item.resolved_url = url;
@@ -1958,11 +1991,15 @@ onBeforeUnmount(() => {
         </div>
         <nav ref="crumbs_nav" class="project-editor-breadcrumbs" :title="preview_full_path || undefined" :aria-label="t('文件位置')">
           <template v-for="(part, index) in preview_crumbs" :key="part.path">
-            <UIcon v-if="index" name="i-lucide-chevron-right" class="project-crumb-separator" />
+            <UIcon v-if="index" name="i-lucide-chevron-right" class="project-crumb-separator" :class="{ 'is-last': index === preview_crumbs.length - 1 }" />
             <span v-if="index < preview_crumbs.length - 1 && themed_html">{{ part.name }}</span>
             <button v-else-if="index < preview_crumbs.length - 1" type="button" :title="t('在列表中打开此文件夹')" @click="reveal_folder(part.path)">{{ part.name }}</button>
-            <span v-else :class="{ 'project-crumb-file': !(tab?.attachment && preview_full_path) }"><UIcon :name="preview_type[1]" class="project-file-icon" :class="preview_type[2]" />{{ part.name }}</span>
+            <span v-else class="project-crumb-file"><UIcon :name="preview_type[1]" class="project-file-icon" :class="preview_type[2]" />{{ part.name }}</span>
           </template>
+          <UPopover v-if="attachment_notice" :content="{ side: 'bottom', align: 'start', sideOffset: 4 }">
+            <button type="button" class="project-crumb-hint" :title="attachment_notice" :aria-label="attachment_notice"><UIcon name="i-lucide-info" /></button>
+            <template #content><p class="project-crumb-hint-text">{{ attachment_notice }}</p></template>
+          </UPopover>
         </nav>
       </div>
       <div v-if="tab?.edit" class="project-editor-banner is-editing">
@@ -1990,7 +2027,7 @@ onBeforeUnmount(() => {
       <p v-else-if="preview?.truncated && !awaiting_page && !(format === 'html' && tab?.page && !source) && !(media_kind && !source) && !office_kind" class="project-editor-banner"><UIcon name="i-lucide-info" />{{ t('文件较大，仅显示前 {value1}（共 {value2}）', { value1: file_size(preview.limit), value2: file_size(preview.size) }) }}<template v-if="format === 'html' && !tab?.page && !source">{{ t('，HTML 不渲染不完整的内容') }}</template></p>
 
       <div ref="editor_body" class="project-editor-body" :style="{ '--file-font-scale': font_scale }">
-        <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" />
+        <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" :progress="html_loading.progress || 0" />
         <iframe v-if="page_url && !source && !tab?.page?.tree_opening" ref="html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
           :key="page_url" allow="fullscreen" referrerpolicy="no-referrer" :src="preview_frame_url()" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <MediaViewer v-else-if="media_kind === 'image' && !source" key="image-preview" kind="image" :url="tab.media?.url || ''" :name="preview_name"
@@ -1999,7 +2036,7 @@ onBeforeUnmount(() => {
           :cloud-loading="Boolean(tab.loading_cloud || tab.loaded_via_cloud)" :active="preview_visible"
           :gallery="image_gallery" :gallery-preview="preview_neighbor" :gallery-select="select_image" @status="attachment_preview_status" />
         <template v-else-if="html_loading && !html_loading.drawing"></template>
-        <PreviewLoading v-else-if="tab?.loading && !preview" :cloud="Boolean(tab?.loading_cloud)" :label="file_loading_label" />
+        <PreviewLoading v-else-if="tab?.loading && !preview" :cloud="Boolean(tab?.loading_cloud)" :label="file_loading_label" :progress="tab?.read_progress || 0" />
         <div v-else-if="tab?.error && !preview" class="project-editor-state">
           <UIcon name="i-lucide-circle-alert" />
           <p>{{ tab.error }}</p>
@@ -2170,6 +2207,10 @@ onBeforeUnmount(() => {
 .project-editor-breadcrumbs button:hover { background: var(--ui-bg-accented); color: var(--ui-text); }
 .project-editor-breadcrumbs > span:not(.project-crumb-separator) { display: inline-flex; align-items: center; gap: 5px; padding: 1px 4px; white-space: nowrap; color: var(--ui-text); }
 .project-editor-breadcrumbs .project-file-icon { width: 14px; height: 14px; }
+.project-editor-breadcrumbs .project-crumb-hint { display: inline-grid; place-items: center; color: var(--ui-text-dimmed); cursor: help; }
+.project-editor-breadcrumbs .project-crumb-hint[data-state="open"] { background: var(--ui-bg-accented); color: var(--ui-text); }
+.project-crumb-hint :deep([class*="icon"]) { width: 13px; height: 13px; }
+.project-crumb-hint-text { max-width: 280px; margin: 0; padding: 8px 11px; font-size: 12px; line-height: 1.55; color: var(--ui-text); }
 .project-editor-banner { display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin: 0; padding: 6px 14px; font-size: 12px; color: var(--ui-text-muted);
   background: color-mix(in srgb, var(--ui-primary) 9%, transparent); border-block: 1px solid color-mix(in srgb, var(--ui-primary) 22%, transparent); }
 .project-editor-banner > span { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-primary); }
@@ -2265,7 +2306,7 @@ onBeforeUnmount(() => {
   /* Each folder fills the row's height, so it is a full touch target rather than its text line. */
   .project-editor-breadcrumbs { gap: 0; padding: 0 6px; font-size: 13px; }
   .project-editor-breadcrumbs button { height: 40px; padding: 0 8px; }
-  .project-crumb-file, .project-editor-breadcrumbs > .project-crumb-separator:nth-last-child(2) { display: none !important; }
+  .project-crumb-file, .project-crumb-separator.is-last { display: none !important; }
   .project-markdown-preview { padding: 18px 16px 32px; }
   /* A phone gives a rendered page the whole width and the status row's height: the page keeps its own margins, and lines,
      size and type matter little beside it (2026-12-08 user #28530, #28532). Source view keeps the status row. */
