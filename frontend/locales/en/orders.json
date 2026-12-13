@@ -262,5 +262,11 @@
   "模板 {template} · 工作流 {workflow} · {rooms} 间房": "Template {template} · Workflow {workflow} · {rooms} rooms",
   "删除服务": "Delete service",
   "删除这项服务": "Delete this service",
-  "连同它的使用码一起彻底删除，不能恢复；“房间”标签里也不再列出这些码开的房间。对方再输入这些码会提示使用码不对。": "Deletes it with its usage codes for good; this can't be undone. The rooms these codes opened no longer appear under \"Rooms\". Anyone entering one of these codes is told the code is wrong."
+  "返回服务列表": "Back to services",
+  "{count} 项服务在架": "{count} services listed",
+  "打开服务「{name}」": "Open service \"{name}\"",
+  "{codes} 个可用码 · {rooms} 间房工作中": "{codes} usable codes · {rooms} rooms working",
+  "看这个码开的房间": "Show the rooms this code opened",
+  "还没有房间。对方输入这个码后，开的房间会列在这里。": "No rooms yet. Rooms opened with this code will be listed here.",
+  "连同它的使用码一起彻底删除，不能恢复；这些码开的房间也不再列在这里。对方再输入这些码会提示使用码不对。": "Deletes it with its usage codes for good; this can't be undone. The rooms these codes opened are no longer listed here. Anyone entering one of these codes is told the code is wrong."
 }
