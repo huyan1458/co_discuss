@@ -257,5 +257,10 @@
   "已失效": "No longer valid",
   "这项服务已下架，只能查看已有记录": "This service has been unlisted. You can only view existing records.",
   "服务已下架，只能查看": "Service unlisted, view only",
-  "不可用 {count}": "Unavailable {count}"
+  "不可用 {count}": "Unavailable {count}",
+  "已下架 {count}": "Unlisted {count}",
+  "模板 {template} · 工作流 {workflow} · {rooms} 间房": "Template {template} · Workflow {workflow} · {rooms} rooms",
+  "删除服务": "Delete service",
+  "删除这项服务": "Delete this service",
+  "连同它的使用码一起彻底删除，不能恢复；“房间”标签里也不再列出这些码开的房间。对方再输入这些码会提示使用码不对。": "Deletes it with its usage codes for good; this can't be undone. The rooms these codes opened no longer appear under \"Rooms\". Anyone entering one of these codes is told the code is wrong."
 }

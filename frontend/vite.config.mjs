@@ -141,14 +141,16 @@ ${script}</script>
  * The order page a service link opens on the owner's online site (/o/<computer>/<token>, served by backend/worker.mjs):
  * the site's own page in order mode (frontend/order/order-mode.js). Its CSP allows no inline script, so the copy drops
  * the touch-zoom script and loads the workspace script itself (app.js adds it only when it may run inline-free code).
+ * Without that script the viewport itself caps the scale, so iOS Safari does not zoom into inputs below 16px.
  */
 function order_page() {
   return { name: "order-page", async closeBundle() {
     const source = readFileSync("web/index.html", "utf8");
     const html = source.replace(/\n  <!-- Tablets lay out[\s\S]*?\}\)\(\);<\/script>/, "")
+      .replace('<meta name="viewport" content="width=device-width, initial-scale=1.0">', '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">')
       .replace('<meta name="description"', '<meta name="robots" content="noindex, nofollow">\n  <meta name="referrer" content="no-referrer">\n  <meta name="description"')
       .replace(/  <!-- app\.js adds the workspace script[^\n]*\n  <link rel="modulepreload" href="\/modern\.js">/, '  <script type="module" id="modern-script" src="/modern.js"></script>');
-    if (/<script>/.test(html) || !html.includes('id="modern-script"')) throw new Error("web/index.html 的写法变了，请更新 order_page");
+    if (/<script>/.test(html) || !html.includes('id="modern-script"') || !html.includes("maximum-scale=1")) throw new Error("web/index.html 的写法变了，请更新 order_page");
     await mkdir("web/order", { recursive: true });
     await writeFile("web/order/index.html", html);
   } };

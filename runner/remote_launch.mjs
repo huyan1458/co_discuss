@@ -39,7 +39,7 @@ const RELAY_CIPHER_INFO = 'codiscuss-relay-v1';
 const LAUNCH_SCRIPT = fileURLToPath(new URL('./discussion_launch.mjs', import.meta.url));
 // What a connected browser may ask the local bridge for, minus the folder dialog nobody would see and pairing itself.
 // A room's order link, codes and orders (runner/order_links.mjs): a paired device manages them as this computer does.
-const ORDER_LINK_ACTIONS = ['order-link-check', 'order-link-create', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-revoke',
+const ORDER_LINK_ACTIONS = ['order-link-check', 'order-link-create', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-revoke', 'order-link-delete',
   'order-key-create', 'order-key-list', 'order-key-revoke', 'order-room-list', 'order-list', 'order-view', 'order-decide'];
 export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'model-settings', 'video-settings', 'video-check', 'design-settings', 'design-check', 'settings', 'templates', 'launch', 'wipe-histories', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
   'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',

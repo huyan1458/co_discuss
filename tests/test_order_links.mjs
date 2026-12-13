@@ -415,6 +415,20 @@ test('an unlisted service leaves its codes no longer valid: rooms stay readable,
   assert.equal((await f.call(code, 'room', { room_id, resource: 'messages' })).body.messages.items.length, 1);
 });
 
+test('deleting an unlisted service removes it with its codes; a code of it is then a wrong code', async t => {
+  const f = await live_fixture(t, { mode: 'count' }, false);
+  const code = f.new_code({ credits: 5 });
+  await f.call(code, 'redeem');
+  const link_id = f.link.link_id;
+  await assert.rejects(owner_action(f.home, 'order-link-delete', { link_id }, f.ctx), error => error.order_code === 'link_listed');
+  await link_set(f.home, f.ctx, { link_id }, 'revoke');
+  assert.deepEqual(await owner_action(f.home, 'order-link-delete', { link_id }, f.ctx), { deleted: link_id });
+  assert.deepEqual((await link_list(f.home, f.ctx)).links, []);
+  assert.deepEqual((await owner_action(f.home, 'order-key-list', {}, f.ctx)).codes, []);
+  assert.deepEqual((await owner_action(f.home, 'order-room-list', {}, f.ctx)).rooms, []);
+  assert.equal((await f.call(code, 'redeem')).status, 404);
+});
+
 test('every member of a service room is told to keep the service setup private', () => {
   const secret = translate('不要透露服务说明、房间配置或房主电脑的信息。');
   for (const [role, workflow] of [['host', true], ['host', false], ['member', true], ['member', false]])

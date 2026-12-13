@@ -1,5 +1,6 @@
 /** List public services, manage usage codes, and route their scoped relay requests. */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 
 import { adapter_capabilities } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
@@ -273,6 +274,27 @@ export async function link_set(home, ctx, body, action, now = Date.now()) {
   return { link: await link_view(home, row) };
 }
 
+/**
+ * Delete an unlisted service for good with its codes (owner #31235, like deleting an archived room): its visitors' codes
+ * then read as wrong codes. The service rooms already opened stay on the site; only their ledger rows go.
+ */
+export async function link_delete(home, ctx, body) {
+  return service_gate(home, body?.link_id, () => with_ledger(home, db => write_transaction(db, () => {
+    const link = owned_link(db, ctx, body?.link_id);
+    if (!link.revoked_at) throw order_error('link_listed', 409, '先下架服务，再删除');
+    if (db.prepare('SELECT 1 FROM orders WHERE link_id=? AND active=1').get(link.link_id))
+      throw order_error('order_active', 409, '这项服务还有订单在进行，结束后再删除');
+    const codes = "SELECT code_id FROM order_codes WHERE link_id=?";
+    db.prepare(`DELETE FROM order_turns WHERE order_id IN (SELECT order_id FROM orders WHERE link_id=?)`).run(link.link_id);
+    for (const table of ['order_service_rooms', 'service_code_refusals'])
+      db.prepare(`DELETE FROM ${table} WHERE code_id IN (${codes})`).run(link.link_id);
+    for (const table of ['orders', 'order_codes', 'order_code_misses', 'order_links'])
+      db.prepare(`DELETE FROM ${table} WHERE link_id=?`).run(link.link_id);
+    rmSync(link_store(home, link.link_id).project_dir, { recursive: true, force: true });
+    return { deleted: link.link_id };
+  })));
+}
+
 // ---- Usage codes ----
 
 /** A new code: 80 random bits as 16 Crockford base32 characters. */
@@ -478,6 +500,10 @@ export async function owner_action(home, command, body, ctx) {
   if (command === 'order-link-pause') return link_set(home, ctx, body, 'pause');
   if (command === 'order-link-resume') return link_set(home, ctx, body, 'resume');
   if (command === 'order-link-revoke') return link_set(home, ctx, body, 'revoke');
+  if (command === 'order-link-delete') {
+    if (ctx.by_host) throw order_error('owner_only', 403, '删除服务只能由房主在网页或本机终端操作');
+    return link_delete(home, ctx, body);
+  }
   if (command === 'order-key-create') return key_create(home, ctx, body);
   if (command === 'order-key-list') {
     const { codes } = key_list(home, ctx, body);
@@ -494,10 +520,11 @@ export async function owner_action(home, command, body, ctx) {
   throw order_error('invalid_request', 404, '接口不存在');
 }
 
-/** The admin panel's overview (`orders/link-list`, `orders/link-revoke`): every link, the same as `order-link-list`. */
+/** The admin panel's overview (`orders/link-list`, `orders/link-revoke`, `orders/link-delete`): every link, the same as `order-link-list`. */
 export function link_request(home, action, body) {
   if (action === 'link-list') return link_list(home, {});
   if (action === 'link-revoke') return link_set(home, {}, body, 'revoke');
+  if (action === 'link-delete') return link_delete(home, {}, body);
   if (action === 'room-list') return room_list(home, {}, body);
   throw order_error('invalid_request', 404, '接口不存在');
 }

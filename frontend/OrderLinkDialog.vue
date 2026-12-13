@@ -10,7 +10,7 @@ import { computed, inject, nextTick, ref, watch } from "vue";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
-import { keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
+import { drop_link, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library } from "./workflow-library.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -102,13 +102,17 @@ function keep_amounts() {
 }
 const qr_link = ref("");
 const revoking_link = ref(null);
+const deleting_link = ref(null);
 const revoking_code = ref(null);
 
 const links = computed(() => order_links_state.links || []);
 const link_of = (link_id) => links.value.find((link) => link.link_id === link_id) || null;
-const link_title = (link_id) => link_of(link_id)?.title || t("已下架的服务");
+const link_title = (link_id) => (link_of(link_id) || order_links_state.unlisted?.find((link) => link.link_id === link_id))?.title || t("已下架的服务");
 const in_filter = (item) => filter.value === ALL || item.link_id === filter.value;
 const shown_links = computed(() => links.value.filter(in_filter));
+// Unlisted services fold into one group under the listed ones, as the unusable codes do; deleting one is for good.
+const unlisted_links = computed(() => order_links_state.unlisted || []);
+const unlisted_open = ref(false);
 const all_codes = computed(() => (order_links_state.codes || []).filter(in_filter));
 // Under "全部" the usable codes come first; spent, expired, unlisted and revoked ones sit in one folded group at the bottom.
 const unusable_open = ref(false);
@@ -254,6 +258,12 @@ function set_link_state(link, action) {
     bridge.notify("info", { pause: t("服务已暂停：不能新开房间，已开的房间对方只能看不能发"), resume: t("服务已恢复"), revoke: t("服务已下架") }[action]);
   });
 }
+/** Delete an unlisted service with its codes: gone from here at once; put back by a fresh read if the computer refuses. */
+async function delete_link(link) {
+  drop_link(link.link_id);
+  try { await order_command(bridge, "order-link-delete", "", { link_id: link.link_id }); }
+  catch (failure) { bridge.notify("error", failure.message); refresh(); }
+}
 // The service follows the filter on top; only "all services" with several of them asks in the form.
 const key_asks_service = computed(() => filter.value === ALL && links.value.length > 1);
 const key_link = computed(() => filter.value !== ALL ? link_of(filter.value) : links.value.length === 1 ? links.value[0] : link_of(key_form.value.link_id));
@@ -384,6 +394,18 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
               <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-link-2-off" :label="t('下架')" @click="revoking_link = link" />
             </div>
           </article>
+          <button v-if="filter === ALL && unlisted_links.length" type="button" class="order-key-more order-code-fold" :aria-expanded="unlisted_open" @click="unlisted_open = !unlisted_open">
+            <UIcon :name="unlisted_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("已下架 {count}", { count: unlisted_links.length }) }}
+          </button>
+          <ul v-if="filter === ALL && unlisted_open && unlisted_links.length" class="order-link-list">
+            <li v-for="link in unlisted_links" :key="link.link_id" class="order-link-row">
+              <span class="order-link-row-main">
+                <strong>{{ link.title }}<UBadge size="sm" variant="soft" color="neutral">{{ t("已下架") }}</UBadge></strong>
+                <small>{{ t("模板 {template} · 工作流 {workflow} · {rooms} 间房", { template: link.template_name || t("默认"), workflow: link.workflow || t("不用"), rooms: link.rooms ?? 0 }) }}</small>
+              </span>
+              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-trash-2" :aria-label="t('删除服务')" :title="t('删除服务')" @click="deleting_link = link" />
+            </li>
+          </ul>
         </div>
 
         <div v-else-if="tab === 'codes'" class="order-manage-panel">
@@ -556,6 +578,8 @@ const qr_svg = computed(() => qr_link.value ? renderSVG(link_of(qr_link.value)?.
   </UModal>
   <ConfirmDialog :open="Boolean(revoking_link)" :title="t('下架这项服务')" :description="t('下架后服务链接立即失效，对方不能再新开房间或发消息；正在做的那一轮照常做完。之后可以重新上架，生成新链接。')"
     :confirm-label="t('下架')" danger @update:open="(value) => { if (!value) revoking_link = null; }" @confirm="set_link_state(revoking_link, 'revoke')" />
+  <ConfirmDialog :open="Boolean(deleting_link)" :title="t('删除这项服务')" :description="t('连同它的使用码一起彻底删除，不能恢复；“房间”标签里也不再列出这些码开的房间。对方再输入这些码会提示使用码不对。')"
+    :confirm-label="t('删除')" danger @update:open="(value) => { if (!value) deleting_link = null; }" @confirm="delete_link(deleting_link)" />
   <ConfirmDialog :open="Boolean(revoking_code)" :title="t('作废使用码 …{tail}', { tail: revoking_code?.tail || '' })" :description="t('作废后这个码不能再新开房间，它开的房间也不能再发消息；已有记录保留。')"
     :confirm-label="t('作废使用码')" danger @update:open="(value) => { if (!value) revoking_code = null; }" @confirm="revoke_code(revoking_code)" />
 </template>

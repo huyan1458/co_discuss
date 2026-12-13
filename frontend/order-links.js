@@ -11,6 +11,8 @@ import { reactive } from "vue";
 export const order_links_state = reactive({
   /** Every link not revoked, newest first; null until first read. */
   links: null,
+  /** The unlisted links, kept until deleted (owner #31235), newest first; null until first read. */
+  unlisted: null,
   /** Every code of every link, as last listed; null until first read. */
   codes: null,
   /** Every service room the codes opened (B2 §0.4), as last listed; null until first read. */
@@ -22,11 +24,26 @@ export function order_command(bridge, action, room_id, payload = {}) {
   return bridge.local_request(action, { ...(room_id ? { room_id } : {}), ...payload });
 }
 
-/** Replace or add one link in the shared list (a revoked one leaves it). */
+/**
+ * Replace or add one link in the shared list. A revoked one moves to the unlisted group, and its codes read as no longer
+ * valid at once, as the computer lists them (runner/order_links.mjs code_view), without waiting for the next read.
+ */
 export function keep_link(link) {
   if (!link) return;
   const others = (order_links_state.links || []).filter((item) => item.link_id !== link.link_id);
   order_links_state.links = link.state === "revoked" ? others : [link, ...others];
+  if (link.state !== "revoked") return;
+  order_links_state.unlisted = [link, ...(order_links_state.unlisted || []).filter((item) => item.link_id !== link.link_id)];
+  if (order_links_state.codes) order_links_state.codes = order_links_state.codes.map((code) => code.link_id === link.link_id && code.state !== "revoked"
+    ? { ...code, state: "invalid", reason: "unlisted" } : code);
+}
+
+/** Take a deleted link out of every list here, with its codes and their rooms. */
+export function drop_link(link_id) {
+  const other = (item) => item.link_id !== link_id;
+  if (order_links_state.unlisted) order_links_state.unlisted = order_links_state.unlisted.filter(other);
+  if (order_links_state.codes) order_links_state.codes = order_links_state.codes.filter(other);
+  if (order_links_state.rooms) order_links_state.rooms = order_links_state.rooms.filter(other);
 }
 
 let listing = null;
@@ -34,6 +51,7 @@ let listing = null;
 export function load_order_links(bridge) {
   listing ||= order_command(bridge, "order-link-list", "", {}).then((result) => {
     order_links_state.links = (result.links || []).filter((link) => link.state !== "revoked");
+    order_links_state.unlisted = (result.links || []).filter((link) => link.state === "revoked");
     return order_links_state.links;
   }).finally(() => { listing = null; });
   return listing;
