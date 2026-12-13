@@ -63,3 +63,8 @@ export async function load_order_detail(bridge) {
   order_links_state.codes = codes.codes || [];
   order_links_state.rooms = rooms.rooms || [];
 }
+
+/** A code's state as the owner reads it: a count code with nothing left is spent, though the computer still calls it active. */
+export function code_state(code) {
+  return code.state === "active" && code.mode !== "time" && code.remaining <= 0 ? "spent" : code.state;
+}

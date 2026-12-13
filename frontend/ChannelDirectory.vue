@@ -36,7 +36,7 @@ import { t } from "./i18n.js";
 import { expired_label } from "./sites.js";
 import moss_mark from "./moss-idle.png";
 import { room_attention } from "./moss.js";
-import { load_order_links } from "./order-links.js";
+import { load_order_links, order_links_state } from "./order-links.js";
 import OrderLinkDialog from "./OrderLinkDialog.vue";
 
 const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions"]);
@@ -677,10 +677,10 @@ function job_action(op, job) {
 }
 watch(shares_open, open => { if (open) act("share_job_refresh"); });
 watch(() => shared_rooms.value.length + jobs.value.length, count => { if (!count) shares_open.value = false; });
-// "已上架" (B2 §0.2): always under "已发布", with the number of service rooms active now (working or queued), as the
-// owner's room listing reports it; nothing waits for the owner any more.
+// "已上架" (B2 §0.2): always under "已发布", counting the services listed now (paused included), like the counts beside it
+// and the dialog's "N 项服务在架" (owner #31470).
 const orders_open = ref(false);
-const order_active = computed(() => Number(view.value.order_waiting) || 0);
+const order_listed = computed(() => (order_links_state.links || []).length);
 const order_links_ready = computed(() => !view.value.room_source?.computer || Boolean(view.value.room_source?.remote));
 watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here yet. */ }); }, { immediate: true });
 /** "去设置" from a failed check when listing a service: the new-room panel, the workflow page or Settings (ChannelWorkspace). */
@@ -920,7 +920,7 @@ function unread_descendants(room) {
     <UButton v-show="rooms_open" icon="i-lucide-archive" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="emit('archives')"><span class="channel-archive-label">{{ t("已存档") }}</span><small v-if="archived_count" class="channel-archive-count">{{ archived_count }}</small></UButton>
     <UButton v-show="rooms_open && (shared_rooms.length || jobs.length)" :icon="active_job ? 'i-lucide-loader-circle' : 'i-lucide-share-2'" :ui="{ leadingIcon: active_job ? 'animate-spin' : '' }" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="shares_open = true"><span class="channel-archive-label">{{ t("已分享") }}</span><small class="channel-archive-count">{{ share_badge }}</small></UButton>
     <SitesPanel :visible="rooms_open" />
-    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count" :title="t('{count} 间服务房间正在活动', { count: order_active })">{{ order_active }}</small></UButton>
+    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count">{{ order_listed }}</small></UButton>
     <OrderLinkDialog v-model:open="orders_open" @settings="order_settings" />
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"
       :description="t('将移除任务和 MOSS 图标，解除任务绑定。若房间来自群委托，进行中的委托会取消，群窗口不再续传或接收自动回报。消息和历史关联保留，此操作不可撤销。')"
