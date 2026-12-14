@@ -80,9 +80,12 @@ export async function panel_clear_attachment_batch(local, body) {
   return results;
 }
 
-function account_file(path, apply, result) {
+const DAY_SECONDS = 86400;
+const STALE_WRITE = /^(?:free-(\d+)\.(?:task|access)|wakeup-text-free-(\d+))\.json\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.tmp$/;
+
+function account_file(path, apply, result, before = Infinity) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.nlink !== 1) return;
+  if (!stat?.isFile() || stat.nlink !== 1 || stat.mtimeMs > before) return;
   if (apply) unlinkSync(path);
   result.removed++;
   result.freed_bytes += stat.size;
@@ -92,23 +95,28 @@ function room_files(config, folder, ended, options, result) {
   const root = resolve(config.data_directory || join(folder, 'discussion-' + config.room));
   if (relative(root, realpathSync.native(root)) || !existsSync(join(root, 'runtime.sqlite3'))) { result.failed++; return; }
   const protected_files = execution_file_protection(root, options.db, config.room);
-  const ids = new Set(ended.all(config.room, options.cutoff).map(row => row.id));
-  for (const id of protected_files.ids) ids.delete(id);
+  const ended_status = new Map(ended.all(config.room, options.cutoff).map(row => [row.id, row.status]));
   const members = join(root, 'members'), folders = [root];
   if (lstatSync(members, { throwIfNoEntry: false })?.isDirectory())
     for (const entry of readdirSync(members, { withFileTypes: true })) if (entry.isDirectory() && !protected_files.members.has(entry.name)) folders.push(join(members, entry.name));
   for (const dir of folders) for (const name of readdirSync(dir)) {
-    const match = /^(?:[a-z_0-9]+-)?free-(\d+)\.(log|task\.json|access\.json)$/.exec(name);
-    if (!match || !ids.has(Number(match[1])) || (options.logs && match[2] !== 'log')) continue;
-    try { account_file(join(dir, name), options.apply, result); } catch { result.failed++; }
+    const temporary = !options.logs && STALE_WRITE.exec(name);
+    const match = temporary || /^(?:[a-z_0-9]+-)?free-(\d+)\.(log|task\.json|access\.json)$/.exec(name);
+    if (!match || (options.logs && match[2] !== 'log')) continue;
+    const id = Number(match[1] || match[2]), status = ended_status.get(id);
+    if (!status) continue;
+    const idle_log = match[2] === 'log' && status !== 'failed' && protected_files.idle_only.has(id);
+    if (protected_files.ids.has(id) && !idle_log) continue;
+    try { account_file(join(dir, name), options.apply, result, temporary ? options.cutoff * 1000 : Infinity); }
+    catch { result.failed++; }
   }
 }
 
 function finished_files(home, local, logs, apply) {
   const result = { removed: 0, freed_bytes: 0, failed: 0 };
-  const cutoff = Math.floor(Date.now() / 1000) - (logs ? 0 : 86400);
+  const cutoff = Math.floor(Date.now() / 1000) - (logs ? 0 : DAY_SECONDS);
   local_database(home, db => {
-    const ended = db.prepare("SELECT id FROM member_executions WHERE room_id=? AND status IN ('completed','failed','cancelled') AND finished_at BETWEEN 1 AND ?");
+    const ended = db.prepare("SELECT id,status FROM member_executions WHERE room_id=? AND status IN ('completed','failed','cancelled') AND finished_at BETWEEN 1 AND ?");
     for (const path of read_registry(home)) {
       try {
         const config = JSON.parse(readFileSync(path, 'utf8'));

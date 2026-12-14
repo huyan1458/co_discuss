@@ -408,7 +408,7 @@
   "正在停止 {value1}": "Stopping {value1}",
   "{value1} 在自己的窗口或 App 里，本机停不了，仍会继续生成；要立即中断，请到它的窗口或 App 里手动停止": "{value1} runs in its own window or App and cannot be stopped from here; it keeps generating. To interrupt it now, stop it by hand in that window or App.",
   "{value1} 的本次工作已作废": "{value1}'s current work was invalidated",
-  "输入框里还有草稿，请先发送或清空后再编辑这条消息": "The composer contains a draft. Send or clear it before editing this message.",
+  "输入框里还有草稿，请先发送或清空后再回退": "The composer contains a draft. Send or clear it before rolling back.",
   "此浏览器缺少房间控制凭据，请使用创建房间的浏览器或登录管理员": "This browser lacks room control credentials. Use the browser that created the room or sign in as an administrator.",
   "{value1} 个附件未能复制": "{value1} attachments could not be copied",
   "未放入原文件夹：{value1}": "Could not place in the original folder: {value1}",

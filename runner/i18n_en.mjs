@@ -907,7 +907,7 @@ export default {
   "  storage attachments clear-batch --file FILE --confirm  按 JSON 中的 rooms、room_id 和 ids 批量清理附件原件": "  storage attachments clear-batch --file FILE --confirm  Clear originals using rooms, room_id, and ids from JSON",
   "请为每个房间提供一份非空的附件 ID 列表": "Provide one non-empty list of attachment IDs for each room",
   "深度修理须同时指定 logs 与 confirm。": "Deep repair requires both logs and confirm.",
-  "  storage [clean | repair [logs --confirm]]  查看用量、安全清理或深度修理日志": "  storage [clean | repair [logs --confirm]]  Show usage, clean safely or repair finished logs",
+  "  storage [clean | repair [logs --confirm]]  查看用量、清理临时文件和过期日志，或预览并确认删除已结束日志（含空闲成员）": "  storage [clean | repair [logs --confirm]]  Show usage, clear temporary files and old logs, or preview and confirm removal of finished logs including idle members’ logs",
   "房间：create-room --title 标题 [--goal 目标] [--members 甲,乙] [--host 平台] [--host-model 模型] [--host-effort 档位] [--host-service-tier T] [--cwd 子目录] [--access read|write|auto|full] [--text 首条消息 | --body-file FILE] [--submission-id ID]": "Rooms: create-room --title TITLE [--goal GOAL] [--members A,B] [--host PLATFORM] [--host-model MODEL] [--host-effort LEVEL] [--host-service-tier T] [--cwd SUBDIRECTORY] [--access read|write|auto|full] [--text MESSAGE | --body-file FILE] [--submission-id ID]",
   "正文文件须位于主持人的项目或草稿目录": "The message file must be in the host’s project or drafts directory.",
   "--body-file 与 --text 只能选一项": "Choose either --body-file or --text.",

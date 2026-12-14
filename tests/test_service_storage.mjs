@@ -94,7 +94,7 @@ test('disk pressure reaches both rooms during a shared pending quota scan', asyn
   let scans = 0, checks = 0, finish;
   const calls = [];
   for (const room of ['a', 'b']) {
-    service.workers.set(room, { config: { draft_directory: join(home, room) },
+    service.workers.set(room, { state: { room }, config: { draft_directory: join(home, room) },
       runner: { children: new Set([1]), stop_for_storage: reason => calls.push([room, reason]) } });
   }
   const guard = {

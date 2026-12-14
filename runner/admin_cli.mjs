@@ -99,7 +99,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   prompt default get  /  prompt default set --file <文件>             新托管账号的默认系统提示词
 
 结果以 JSON 输出。--data 指定管理员服务目录（默认 ~/.codiscuss）。
-`) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、安全清理或深度修理日志') + '\n'
+`) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、清理临时文件和过期日志，或预览并确认删除已结束日志（含空闲成员）') + '\n'
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'

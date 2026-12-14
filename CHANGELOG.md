@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.68 (2026-12-14 02:27)
+
+- Changed: “Edit and roll back” is now “Roll back from here”; the original text returns to the composer so you can edit and send it again.
+- Changed: “Room attachments” on the Storage page starts collapsed and adds “Select all” and “Deselect all”.
+- Changed: “Safe cleanup” and “Deep repair” also clear logs of finished runs from idle members.
+- Fixed: A new host is no longer woken by the previous host's earlier failed run after you change hosts.
+
 ## 0.6.67 (2026-12-14 00:35)
 
 - New: Try host rules in one room and review the differences before making them the default.

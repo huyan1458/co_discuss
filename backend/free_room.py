@@ -4029,7 +4029,7 @@ def hand_over_handoffs(connection, room_id, handoffs):
             continue
         member_id = host["id"]
         if key.startswith("host_failed:"):
-            # The former host's own failure reaches the successor through `hand_over_host_failures`.
+            # Self-recovery belongs to the failed host, not its successor.
             continue
         own = connection.execute("""SELECT r.id,r.purpose,r.status FROM member_requests r WHERE r.message_id=? AND r.member_id=?""",
                                  (message_id, member_id)).fetchone()
@@ -7032,7 +7032,7 @@ def member_action(connection, room_id, member_id, token, payload, *, return_view
             if old_host:
                 routed = open_route_messages(connection, old_host["id"], pending_only=True)
                 handoffs = pending_handoffs(connection, room_id, old_host["id"])
-                host_failures = former_host_failures(connection, room_id, old_host["id"])
+                # A role change transfers queued work without reopening the old host's failures.
                 marks = ",".join("?" * len(HOST_ONLY_PENDING_PURPOSES))
                 where = f"member_id=? AND purpose IN ({marks}) AND status='pending'"
                 params = (old_host["id"], *HOST_ONLY_PENDING_PURPOSES)

@@ -2131,8 +2131,6 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 @media (max-width: 700px) { .channel-withdrawn { margin: 0 8px 12px; } }
 /* Editing replaces the message text in place; the note says what sending it takes back. */
 .channel-edit { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
-.channel-edit textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid var(--ui-border-accented); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 15px; line-height: 1.6; resize: vertical; }
-.channel-edit textarea:focus { outline: 2px solid var(--channel-accent); outline-offset: -1px; }
 .channel-edit-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; line-height: 20px; }
 .channel-edit-note.is-error { color: var(--ui-error); }
 .channel-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -2302,17 +2300,11 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-working-strip .channel-corner-key { display: none; }
   .channel-working-strip > .channel-message-actions { inset-block: 6px; }
   .channel-message-corner { display: flex; position: static; }
-  /* "More" heads the column in the card's top-right corner; private chat closes it at the bottom. */
+  /* Centre the visible buttons together, without reserving a slot for retract. */
   .channel-message-toolbar > :last-child { order: -1; }
-  .channel-message-toolbar > .channel-private-chat-key { order: 1; }
-  /* Keep the disappearing action last. Its outside margin preserves centering on short cards. */
-  .channel-message-toolbar > .channel-retract-key { order: 1; }
-  .channel-message-toolbar.is-retract-gap { margin-bottom: calc(var(--message-action-button) + 2px); }
-  /* The toolbar hangs from the card's top while its keys fit the card's height; only keys taller than the card
-     centre on it, spilling evenly past both edges (user 2026-11-08). The spacer takes the free space when there is
-     any, so centring only acts on an overflow. */
+  .channel-message-toolbar > :is(.channel-private-chat-key, .channel-retract-key) { order: 1; }
   .channel-message-stack { display: flex; flex-direction: column; justify-content: center; height: 100%; }
-  .channel-message-stack::after { content: ""; flex: 1 0 0; }
+  .channel-message-stack > .channel-message-toolbar { flex: none; bottom: 8px; }
 }
 /* Dark composer matches the message cards (#313338, lit top rim) as one surface with its footer; the mention panel keeps the frosted float style. */
 :root[data-theme="channel"] .channel-composer { --composer-surface: #313338; background: #313338 !important; }

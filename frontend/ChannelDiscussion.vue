@@ -4952,7 +4952,7 @@ function resend_failed(report) {
 function message_actions(message) {
   return [[
     // First, since the open menu covers the toolbar pencil; same condition and flow as that pencil.
-    ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('编辑并回退'), icon: "i-lucide-pencil", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
+    ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('从这里回退'), icon: "i-lucide-history", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
     ...(intervention_note(message) !== undefined ? [{ label: t('补充撤回或改派原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }] : []),
     ...(can_take_back(message) || has_private_chat(message) ? [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }] : []),
     ...(narrow.value && speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
@@ -4978,7 +4978,7 @@ const can_take_back = (message) => can_branch(message) && !message.relay_room &&
 /** Use the actual latest message and the known request range, not the current search page. */
 const can_retract = (message) => can_take_back(message) && bridge.can_retract_message(message, room.value);
 
-const NO_EDIT = { id: 0, text: "", plan: null, error: "", restore_files: false };
+const NO_EDIT = { id: 0, plan: null, error: "", restore_files: false };
 const editing = ref(NO_EDIT);
 
 // The member whose stop key was pressed, so only that working card shows the stop in progress.
@@ -5077,7 +5077,7 @@ function message_card(message) {
     experience_reference: reference?.items || [],
     attachments: inline_ids.length ? message.attachments.filter((file) => !inline_ids.includes(file.id)) : message.attachments, body_html, visuals,
     can_branch: can_branch(message), can_take_back: can_take_back(message), can_retract: can_retract(message), retracting: retracting_id.value === message.id, private_chat: has_private_chat(message),
-    editing: edited, editing_plan: edited && editing.value.plan, editing_error: edited && editing.value.error, editing_pending: edited && is_running("rewind_and_send"),
+    editing: edited, editing_plan: edited && editing.value.plan, editing_error: edited && editing.value.error, editing_pending: edited && is_running("rewind_to_composer"),
     round_label: message_round_labels.value.get(message.id), expanded, preview,
     marks: excerpt_marks.value.get(message.id) || NO_ITEMS, waits, speaking_expert: waits ? speaking_turn.value?.expert : null,
     badges: request_badges.value.get(message.id) || NO_ITEMS, elapsed: message_elapsed(message), model: execution?.model || "", effort: execution?.effort || "", // Kept as text: the cards compare their inputs by identity, and a refreshed execution is a new object.
@@ -5129,30 +5129,31 @@ function cached_card(message) {
   }
   return entry.card.value;
 }
-/** Open the message for editing and read what sending the edit would take back. */
+/** Preview the scope before the owner confirms a rewind. */
 async function start_edit(message) {
-  editing.value = { ...NO_EDIT, id: message.id, text: message.text };
+  editing.value = { ...NO_EDIT, id: message.id };
   try {
+    nextTick(() => document.querySelector(".channel-edit")?.focus());
     const plan = await bridge.rewind_plan(message.id);
     if (editing.value.id === message.id) editing.value = { ...editing.value, plan };
   } catch (error) { if (editing.value.id === message.id) editing.value = { ...editing.value, error: error.message }; }
 }
 // Set when the edit was opened from the "…" menu: closing the menu would hand focus back to its trigger.
 let edit_from_menu = false;
-/** Keep focus in the edit box the menu just opened instead of returning it to the "…" key. */
+/** Keep focus in the confirmation form the menu just opened instead of returning it to the "…" key. */
 function menu_close_focus(event) {
   if (!edit_from_menu) return;
   edit_from_menu = false;
   event.preventDefault();
-  nextTick(() => document.querySelector(".channel-edit textarea")?.focus());
+  nextTick(() => document.querySelector(".channel-edit")?.focus());
 }
 function cancel_edit() { editing.value = NO_EDIT; }
-/** Rewind to just before the message with the plan read on opening, then send the edited text in its place. */
+/** Rewind to just before the message with the plan read on opening, then restore the draft. */
 async function submit_edit() {
-  const { id, text: edited, plan, restore_files } = editing.value;
-  if (!plan || !edited.trim() || is_running("rewind_and_send")) return;
+  const { id, plan, restore_files } = editing.value;
+  if (!plan || is_running("rewind_to_composer")) return;
   follow_tail.value = true;
-  if (await act("rewind_and_send", { message_id: id, revision: plan.revision, text: edited.trim(), restore_files })) {
+  if (await act("rewind_to_composer", { message_id: id, revision: plan.revision, restore_files })) {
     cancel_edit();
   }
 }
@@ -5667,7 +5668,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_and_send'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -6000,18 +6001,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <summary :aria-label="t('查看运行回执 #{value1}', { value1: message.id })">{{ t('运行回执详情') }}</summary>
               <div class="channel-message-text markdown-body" v-html="message.rendered_text"></div>
             </details>
-            <form v-else-if="card.editing" class="channel-edit" :aria-label="t('编辑消息 #{value1}', { value1: message.id })" @submit.prevent="submit_edit">
-              <textarea v-model="editing.text" rows="3" :maxlength="bridge.max_message_length" :aria-label="t('编辑后的消息')" @keydown.esc.prevent="cancel_edit" @keydown.enter.ctrl.prevent="submit_edit" @keydown.enter.meta.prevent="submit_edit"></textarea>
-              <p class="channel-edit-note" :class="{ 'is-error': card.editing_error }" role="status">{{ card.editing_error || (card.editing_plan ? rewind_summary(card.editing_plan, editing.restore_files) : t('正在读取回退范围…')) }}</p>
-              <label v-if="card.editing_plan?.execution_ids?.length" class="channel-edit-note">
-                <input v-model="editing.restore_files" type="checkbox" :disabled="card.editing_pending">
-                {{ t('同时还原被回退执行修改的文件') }}
-              </label>
-              <div class="channel-edit-actions">
-                <UButton :label="t('取消')" size="xs" variant="ghost" color="neutral" aria-expanded="true" @click="cancel_edit" />
-                <UButton type="submit" :label="t('回退并发送')" size="xs" color="primary" :disabled="!card.editing_plan" :loading="card.editing_pending" />
-              </div>
-            </form>
             <QuestionAnswerCard v-else-if="message.question_answer" :answer="message.question_answer" />
             <MediaRequestCard v-else-if="message.media_request" embedded :request="message.media_request"
               :prompt="message.text" :items="media_message_items(message)" :load-source="bridge.open_attachment_url"
@@ -6025,6 +6014,17 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <button v-for="mark in card.marks" :key="mark.id" type="button" class="excerpt-mark" :style="{ left: `${mark.left}px`, top: `${mark.top}px` }" :title="t('注释 {value1}：点击修改批注', { value1: mark.number })" :aria-label="t('修改注释 {value1} 的批注', { value1: mark.number })" @click="open_mark(mark.id)">{{ mark.number }}</button>
               <UButton v-if="card.preview.truncated" :label="card.expanded ? t('收起') : t('展开全文')" :trailing-icon="card.expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" variant="link" color="neutral" size="xs" class="channel-answer-toggle" :aria-label="`${card.expanded ? t('收起回答') : t('展开完整回答')} #${message.id}`" :aria-expanded="card.expanded" :aria-controls="`channel-answer-${message.id}`" @click="toggle_answer(message, $event)" />
             </div>
+            <form v-if="card.editing" class="channel-edit" :aria-label="t('回退到消息 #{value1} 之前', { value1: message.id })" tabindex="-1" @keydown.esc.prevent="cancel_edit" @submit.prevent="submit_edit">
+              <p class="channel-edit-note" :class="{ 'is-error': card.editing_error }" role="status">{{ card.editing_error || (card.editing_plan ? rewind_summary(card.editing_plan, editing.restore_files) : t('正在读取回退范围…')) }}</p>
+              <label v-if="card.editing_plan?.execution_ids?.length" class="channel-edit-note">
+                <input v-model="editing.restore_files" type="checkbox" :disabled="card.editing_pending">
+                {{ t('同时还原被回退执行修改的文件') }}
+              </label>
+              <div class="channel-edit-actions">
+                <UButton :label="t('取消')" size="xs" variant="ghost" color="neutral" aria-expanded="true" @click="cancel_edit" />
+                <UButton type="submit" :label="t('确认回退')" size="xs" color="primary" :disabled="!card.editing_plan" :loading="card.editing_pending" />
+              </div>
+            </form>
             <div v-if="message.summary" class="channel-answer-summary"><small>{{ t('回答摘要') }}<span v-if="message.summary_by && message.summary_by !== message.author"> {{ t('· {value1} 整理', { value1: bridge.display_name(message.summary_by) }) }}</span></small><div class="channel-message-text markdown-body" v-html="message.rendered_summary"></div></div>
             <!-- What the reader takes away (summary, attachments, delivered files), then the run's record as labelled rows:
                  notes and steps, changed files, what ended it, refused operations (user 2026-11-21, #6448). -->
@@ -6153,12 +6153,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <!-- Inside its own card: between two cards it read as belonging to the next one. -->
             <div v-if="card.locate" class="channel-locate"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
           </template>
-          <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar" :class="{ 'is-retract-gap': card.can_take_back && !card.can_retract && !card.editing }">
+          <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
             <!-- Private chat joins the toolbar group at the end opposite "…": the bottom of the column with a mouse, the left end on touch screens. -->
             <component v-if="card.private_chat" :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" :text="t('私聊：查看这次执行的过程')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key" size="xs" color="neutral" variant="ghost" :aria-label="t('查看 #{value1} 的执行过程', { value1: message.id })" @click="open_private_chat(act, message.author, card.execution_id)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.private_chat && !card.can_take_back && !is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('编辑')"><UButton icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" :aria-label="t('编辑 #{value1}，回退到它之前重新发送', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('从这里回退')"><UButton icon="i-lucide-history" size="xs" color="neutral" variant="ghost" :aria-label="t('从消息 #{value1} 回退', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.narrow && speech_ready && !is_share && message.kind !== 'receipt' && !card.editing" :text="card.reading ? t('停止朗读') : t('朗读')"><UButton :icon="card.reading ? 'i-lucide-square' : 'i-lucide-volume-2'" size="xs" color="neutral" variant="ghost" :aria-label="card.reading ? t('停止朗读') : t('从 #{value1} 开始朗读', { value1: message.id })" @click="card.reading ? reader.stop() : reader.start(message.id)" /></component>
             <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>
             <UButton v-else icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)" />

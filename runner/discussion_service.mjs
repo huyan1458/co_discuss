@@ -1321,6 +1321,7 @@ function trim_log(path, limit = LOG_LIMIT_BYTES, keep = LOG_KEEP_BYTES) {
 /** Return execution IDs and live member folders whose files can still be used by the runner. */
 export function execution_file_protection(directory, site_db, room) {
   const ids = new Set(), members = new Set(), sources = new Map();
+  const idle = new Set();
   const remember = (child, parent) => {
     if (!sources.has(child)) sources.set(child, new Set());
     sources.get(child).add(parent);
@@ -1332,7 +1333,7 @@ export function execution_file_protection(directory, site_db, room) {
     try {
       const tables = new Set(runtime.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
       if (tables.has('free_deliveries')) for (const row of runtime.prepare('SELECT * FROM free_deliveries').all()) {
-        ids.add(row.execution_id);
+        (row.status === 'idle' ? idle : ids).add(row.execution_id);
         if (LIVE.includes(row.status)) members.add(basename(member_drafts({ directory }, row.member)));
       }
       if (tables.has('metadata')) tracks_listeners = Boolean(runtime.prepare("SELECT 1 FROM metadata WHERE key='tracks-schedule-listeners'").get());
@@ -1360,9 +1361,15 @@ export function execution_file_protection(directory, site_db, room) {
       if (JSON.parse(row.tasks).some(task => task.kind === 'schedule' && !task.ended_at && !['completed','cancelled','failed'].includes(task.state))) ids.add(row.execution_id);
     }
   }
+  // An idle delivery remembers the last task for reuse, but does not hold its diagnostic log open.
+  const idle_only = new Set([...idle].filter(id => !ids.has(id)));
+  for (const id of idle) ids.add(id);
   // Set iteration visits newly added ancestors and terminates even for a cycle.
-  for (const id of ids) for (const parent of sources.get(id) || []) ids.add(parent);
-  return { ids, members };
+  for (const id of ids) for (const parent of sources.get(id) || []) {
+    ids.add(parent);
+    idle_only.delete(parent);
+  }
+  return { ids, members, idle_only };
 }
 
 /** Remove a room's per-execution files once they are a week old and no member's delivery still names the execution. */

@@ -4476,24 +4476,28 @@ class HostTests(HostRoomTests):
         told = [e["data"] for e in events if e["kind"] == "host.failure_handoff" and e["data"].get("key") == f"former_host_failed:{first['id']}"]
         self.assertEqual([e["outcome"] for e in told], ["queued"])
 
-    def test_a_new_host_is_told_of_the_former_hosts_failed_recovery(self):
-        first = self.fail_host_twice()
+    def test_changing_host_does_not_restart_failed_recovery(self):
+        self.fail_host_twice()
+        before = self.requests()
         self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
-        self.assert_successor_told(first, "Codex")
+        self.assertEqual(self.request(self.path)[1]["host"], "Codex")
+        self.assertEqual(self.requests(), before)
 
     def test_stop_all_leaves_a_former_hosts_failure_the_successor_handled(self):
         first = self.fail_host_twice()
-        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
+        self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Claude')}", {"action": "away"}, self.owner)[0], 200)
         self.assert_successor_told(first, "Codex")
         self.work("Codex")
         self.assertEqual(self.request(f"{self.path}/stop", {}, self.owner)[0], 200)
         original = [r["cancel_reason"] for r in self.request(self.path)[1]["free"]["requests"] if r["member"] == "Claude" and r["purpose"] == "route"]
         self.assertEqual(original, [None])
 
-    def test_a_new_host_is_told_of_the_former_hosts_quota_failure(self):
-        first = self.fail_host_twice(failure_class="quota", resets="3pm")
+    def test_changing_host_does_not_wake_successor_after_quota_failure(self):
+        self.fail_host_twice(failure_class="quota", resets="3pm")
+        before = self.messages()
         self.assertEqual(self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)[0], 200)
-        self.assert_successor_told(first, "Codex")
+        self.assertEqual(self.messages(), before)
+        self.assertNotIn(("Codex", "notice", "pending"), self.requests())
 
     def pending_failure_for_host(self):
         """Antigravity fails, leaving the host an unclaimed hand-back on a batch the successor took no part in."""

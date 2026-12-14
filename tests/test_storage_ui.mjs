@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -98,14 +98,26 @@ test('manual and weekly cleanup retain original files through follow-ups and idl
   runtime.exec("CREATE TABLE metadata(key,value); CREATE TABLE free_deliveries(member,status,execution_id); INSERT INTO free_deliveries VALUES('Agent','running',3)");
   runtime.prepare('INSERT INTO metadata VALUES(?,?)').run('lingering:123', JSON.stringify({ execution_id: 4 }));
   runtime.prepare('INSERT INTO metadata VALUES(?,?)').run('schedule-listener:5', 'instance');
+  runtime.exec("INSERT INTO free_deliveries VALUES('Other','idle',8),('Source','idle',1),('Scheduled','idle',5)");
   runtime.close();
   const keep = [join(directory,'claude-free-1.log'), join(other,'free-1.task.json'), join(other,'free-1.access.json'),
-    join(directory,'claude-free-4.log'), join(other,'free-5.access.json'), join(member,'free-6.task.json')];
+    join(directory,'claude-free-4.log'), join(other,'free-5.access.json'), join(member,'free-6.task.json'),
+    join(directory,'claude-free-5.log'), join(other,'free-8.task.json'), join(other,'free-8.access.json')];
   const expired = join(directory, 'claude-free-7.log');
-  for (const path of [...keep, expired]) writeFileSync(path, 'x');
-  assert.equal(panel_repair(home, site, { logs: true, confirm: true }).freed_bytes, 1);
+  const idle_log = join(directory, 'claude-free-8.log');
+  const suffix = '.12345678-1234-4123-8123-123456789abc.tmp';
+  const stale = join(other, 'free-7.task.json' + suffix);
+  const fresh = join(other, 'free-7.access.json' + suffix);
+  for (const path of [...keep, expired, idle_log, stale, fresh]) writeFileSync(path, 'x');
+  utimesSync(stale, 1, 1);
+  assert.equal(panel_repair(home, site, {}).freed_bytes, 2);
+  assert.ok(existsSync(idle_log));
+  assert.equal(panel_repair(home, site, { logs: true, confirm: true }).freed_bytes, 2);
+  assert.ok(!existsSync(idle_log));
+  writeFileSync(idle_log, 'x');
   writeFileSync(expired, 'x');
-  assert.equal((await panel_clean(home, site)).freed_bytes, 1);
+  assert.equal((await panel_clean(home, site)).freed_bytes, 3);
+  assert.ok(!existsSync(idle_log) && !existsSync(stale) && existsSync(fresh));
   writeFileSync(expired, 'x');
   const swept = sweep_service_home(home, Date.now() + 8 * 86400000);
   assert.equal(swept.failures, 0);

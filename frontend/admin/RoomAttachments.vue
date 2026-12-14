@@ -16,6 +16,9 @@ const fetching = reactive(new Map());
 const selecting = reactive(new Set());
 const clearing = reactive(new Set());
 const confirmation = ref(null);
+const expanded = ref(false);
+const selecting_all = ref(false);
+const READ_BATCH_SIZE = 6;
 
 const bytes = (items) => items.reduce((size, file) => size + file.size, 0);
 const title = (room) => room.title || room.room_id;
@@ -49,12 +52,36 @@ function select_files(room_id, items, on) {
   else chosen.delete(room_id);
 }
 
+/** Read the selectable originals in descending size order. */
+async function load_files(room_id) {
+  const result = await call("storage/attachments", { room_id });
+  return result.attachments.filter(file => !file.cleared_at && !file.private_scope)
+    .sort((left, right) => right.size - left.size);
+}
+
+/** Publish one complete selection without re-rendering the list after every room. */
+async function select_all() {
+  selecting_all.value = true;
+  const ids = props.rooms.map(room => room.room_id);
+  const snapshot = new Map();
+  try {
+    for (let start = 0; start < ids.length; start += READ_BATCH_SIZE) {
+      await Promise.all(ids.slice(start, start + READ_BATCH_SIZE).map(async id => {
+        snapshot.set(id, await (fetching.get(id) || load_files(id)));
+      }));
+    }
+    for (const [id, items] of snapshot) {
+      files.set(id, items);
+      select_files(id, items, true);
+    }
+  } catch (failure) { notify("error", failure.message); }
+  finally { selecting_all.value = false; }
+}
+
 /** Load a room once per in-flight read. Refreshing never selects newly arrived files. */
 function read_room(room_id) {
   if (!fetching.has(room_id)) {
-    const request = call("storage/attachments", { room_id }).then(result => {
-      const items = result.attachments.filter(file => !file.cleared_at && !file.private_scope)
-        .sort((left, right) => right.size - left.size);
+    const request = load_files(room_id).then(items => {
       if (clearing.has(room_id)) return items;
       files.set(room_id, items);
       if (chosen.has(room_id)) chosen.set(room_id, new Set(items.filter(file => checked(room_id, file.id)).map(file => file.id)));
@@ -124,8 +151,20 @@ function toggle_type(key) {
 </script>
 
 <template>
-  <h3 class="panel-section-title"><UIcon name="i-lucide-images" />{{ t("房间附件") }}</h3>
-  <div class="panel-rows attachment-tree">
+  <h3 class="panel-section-title">
+    <button type="button" class="tree-heading" :aria-expanded="expanded" @click="expanded = !expanded">
+      <UIcon name="i-lucide-images" />{{ t("房间附件") }} ({{ rooms.length }})
+      <UIcon :name="expanded ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />
+    </button>
+  </h3>
+  <div v-if="expanded" class="panel-rows attachment-tree">
+    <div class="tree-actions">
+      <button type="button" class="panel-button is-outline is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size"
+        @click="select_all">{{ selecting_all ? t("正在全选…") : t("全选") }}</button>
+      <button type="button" class="panel-button is-plain is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size || !selected.length"
+        @click="chosen.clear()">{{ t("取消全选") }}</button>
+    </div>
+    <fieldset class="tree-list" :disabled="selecting_all" :aria-busy="selecting_all">
     <div v-for="room in rooms" :key="room.room_id" class="attachment-room">
       <div class="panel-row room-head" :aria-busy="selecting.has(room.room_id) || clearing.has(room.room_id)">
         <input type="checkbox" :aria-label="title(room)"
@@ -179,9 +218,10 @@ function toggle_type(key) {
         </div>
       </div>
     </div>
+    </fieldset>
     <footer class="tree-footer">
       <span aria-live="polite">{{ summary }}</span>
-      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="!selected.length || !!clearing.size || !!selecting.size"
+      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="selecting_all || !selected.length || !!clearing.size || !!selecting.size"
         @click="confirmation = selected">{{ clearing.size ? t("清理中…") : t("清理所选附件") }}</button>
     </footer>
   </div>
@@ -202,6 +242,10 @@ function toggle_type(key) {
 </template>
 
 <style scoped>
+.tree-heading, .tree-actions { display: flex; align-items: center; gap: 8px; }
+.tree-heading { width: 100%; height: 100%; cursor: pointer; }
+.tree-actions { padding: 8px 0; border-bottom: 1px solid var(--panel-line); }
+.tree-list { min-width: 0; margin: 0; padding: 0; border: 0; max-height: min(50dvh, 560px); overflow-y: auto; scrollbar-gutter: stable; }
 .attachment-room + .attachment-room { border-top: 1px solid var(--panel-line); }
 .room-head { gap: 10px; }
 .panel-button.tree-expand { flex: none; width: 34px; justify-content: center; padding: 0; }

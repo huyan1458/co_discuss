@@ -438,7 +438,7 @@ watch(refreshed, () => load_storage());
             </span>
           </div>
           <div class="panel-side">
-            <button type="button" class="panel-button is-outline is-small" :disabled="cleaning.has('__all__')" :title="t('清除朗读缓存后，用云端语音重听旧内容会重新合成并计费。')" @click="clean_temp()">
+            <button type="button" class="panel-button is-outline is-small" :disabled="cleaning.has('__all__')" :title="t('清理临时文件、超过 24 小时的已结束执行日志和朗读缓存。重听云端语音会重新合成并计费。')" @click="clean_temp()">
               <UIcon :name="cleaning.has('__all__') ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cleaning.has('__all__') }" />
               {{ cleaning.has('__all__') ? t("清理中…") : t("安全清理") }}
             </button>
@@ -590,7 +590,7 @@ watch(refreshed, () => load_storage());
   </UModal>
   <UModal :open="repair_open" :title="t('深度修理')" @update:open="(open) => { if (!open && !repairing) repair_open = false; }">
     <template #body>
-      <p style="margin: 0; color: #4b5563; font-size: 14px; line-height: 1.7">{{ t("删除已结束执行的日志（含最近 24 小时），之后无法排查这些执行。此操作无法撤销。") }}</p>
+      <p style="margin: 0; color: #4b5563; font-size: 14px; line-height: 1.7">{{ t("删除已结束执行的日志，包括最近 24 小时和空闲成员上次已完成或已取消的执行。保留仍在使用的日志。删除后无法恢复这些日志。") }}</p>
       <div class="storage-repair-size">
         <span>{{ t("预计释放") }}</span>
         <strong>{{ preview ? format_storage_bytes(preview.freed_bytes) : t("预估中…") }}</strong>

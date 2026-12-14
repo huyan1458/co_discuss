@@ -2794,9 +2794,9 @@ function can_retract_message(message, room) {
   if (!Array.isArray(requests)) return false;
   if (requests.some(request => request.message_id === message.id && ["delivering", "completed", "failed"].includes(request.status))) return false;
   if (requests.length < RECENT_REQUEST_LIMIT) return true;
-  // Requests are newest by ID, with older live requests optionally included. An omitted request may share
+  // Requests are oldest first, with any older live requests preceding the recent window. An omitted request may share
   // the cutoff second, so absence is evidence only for a message strictly newer than that second.
-  return Math.floor(Date.parse(message.created_at) / 1000) > requests[RECENT_REQUEST_LIMIT - 1].created_at;
+  return Math.floor(Date.parse(message.created_at) / 1000) > requests[requests.length - RECENT_REQUEST_LIMIT].created_at;
 }
 
 /** The unfiltered transcript cached for a room, shaped like a loaded history, or null. */
@@ -12570,7 +12570,7 @@ function rewind_plan(message_id) {
   return request_json(`/api/rooms/${state.room.id}/rewind?message_id=${message_id}`);
 }
 
-/** Return the room to just before a message, then send its edited text in its place through the normal composer. */
+/** Report the result of restoring project files. */
 function notify_file_rewind(result) {
   const { restored, skipped_modified, skipped_untracked } = result.counts;
   if (!skipped_modified && !skipped_untracked) {
@@ -12604,11 +12604,12 @@ async function watch_file_rewind(room_id, rewind_id) {
   }
 }
 
-async function rewind_and_send({ message_id, revision, text, restore_files }) {
-  if (element("message-input").value.trim() || state.attachment_drafts.length) throw new Error(t('输入框里还有草稿，请先发送或清空后再编辑这条消息'));
+/** Restore the original draft after confirmation without sending it. */
+async function rewind_to_composer({ message_id, revision, restore_files }) {
+  if (element("message-input").value.trim() || state.attachment_drafts.length) throw new Error(t('输入框里还有草稿，请先发送或清空后再回退'));
   const room_id = state.room.id;
-  // The edit keeps the message's files and reply; they are read first, so a failed read leaves the room as it was.
-  const parts = await message_draft_parts(room_id, state.messages.find(item => item.id === message_id));
+  const message = state.messages.find(item => item.id === message_id);
+  const parts = await message_draft_parts(room_id, message);
   try {
     const rewind = await request_json(`/api/rooms/${room_id}/rewind`, {
       message_id, revision, ...(typeof restore_files === "boolean" ? { restore_files } : {}),
@@ -12617,8 +12618,13 @@ async function rewind_and_send({ message_id, revision, text, restore_files }) {
   }
   catch (error) { release_files(parts.drafts); throw error; }
   if (state.room?.id !== room_id) { release_files(parts.drafts); return; }
-  fill_composer_parts(text, parts);
-  await send_message({ preventDefault() {} });
+  if (element("message-input").value.trim() || state.attachment_drafts.length) {
+    release_files(parts.drafts);
+  } else {
+    state.composer_restored++;
+    fill_composer_parts(message.text, parts);
+  }
+  await refresh_room();
 }
 
 /**
@@ -14789,7 +14795,7 @@ async function execute_view_action(name, value) {
     copy_cli: () => copy_context(), copy_background,
     download_member_access, copy_member_access_text, copy_member_join, copy_member_launch: name => copy_member_join(name, true), pause_discussion, restart_discussion, start_room_discussion, end_room_discussion, start_room_goal, update_room_goal, goal_control,
     save_launch_defaults, resume_launch, discard_launch, retry_launch_connection, check_launch_connection: load_launch_settings,
-    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_and_send, fork_room, change_member, reorder_speakers, invite_member, copy_room_member,
+    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, copy_room_member,
     change_members_presence, enable_room_workflow, move_workflow_members, sync_room_workflow, set_room_host_workflows,
     adopt_recommendation, rate_decision,
     message_interject: interject_message, message_delete: message_id => retract_message(message_id, false),

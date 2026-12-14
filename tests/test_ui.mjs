@@ -5011,8 +5011,8 @@ test("an earlier history request reports errors to its caller and can be retried
 
 test("retract availability does not mistake a filtered tail or missing historical requests for an untouched message", () => {
   const { context } = history_fixture([]);
-  const requests = Array.from({ length: 100 }, (_, index) => ({ message_id: 200 - index, status: "pending", created_at: 200 - index }));
-  requests[0].status = "completed";
+  const requests = Array.from({ length: 100 }, (_, index) => ({ message_id: 101 + index, status: "pending", created_at: 101 + index }));
+  requests[99].status = "completed";
   const room = { latest_id: 205, free: { requests } };
   const message = (id, seconds) => ({ id, created_at: new Date(seconds * 1000).toISOString() });
   assert.equal(context.can_retract_message(message(100, 100), room), false);
@@ -5020,7 +5020,11 @@ test("retract availability does not mistake a filtered tail or missing historica
   assert.equal(context.can_retract_message(message(102, 102), room), true);
   assert.equal(context.can_retract_message(message(200, 200), room), false);
   assert.equal(context.can_retract_message(message(205, 205), room), true);
-  requests.unshift({ message_id: 205, status: "delivering", created_at: 205 });
+  requests.unshift({ message_id: 10, status: "pending", created_at: 10 });
+  assert.equal(context.can_retract_message(message(100, 100), room), false);
+  requests.push({ message_id: 205, status: "cancelled", created_at: 205 });
+  assert.equal(context.can_retract_message(message(205, 205), room), true);
+  requests.push({ message_id: 205, status: "delivering", created_at: 205 });
   assert.equal(context.can_retract_message(message(205, 205), room), false);
 });
 
