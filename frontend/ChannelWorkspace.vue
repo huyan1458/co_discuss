@@ -397,7 +397,7 @@ const can_open_experience = computed(() => !share.value && !order_mode && !view.
 let experience_jump = 0;
 function show_strategy_manager(event) {
   if (!can_open_experience.value) return;
-  strategy_manager.value = { title: t("策略与提示词"), room_id: event.detail.room_id || "" };
+  strategy_manager.value = { title: t("经验"), room_id: event.detail.room_id || "" };
 }
 function open_embedded(embedded, target = "") {
   if (!can_open_experience.value) return;
@@ -806,7 +806,7 @@ async function open_experience_source({ room_id, message_id }, restore) {
   }
   // A suggestion can also be opened over the discussion, with no workflow page to restore.
   const workflow = workflow_page.value ? (workflow_overview.value ? "" : workflow_library.saved_key.value) : null;
-  const origin = { title: dialog?.title || t("策略与提示词"), target: room_id, experience: restore, dialog,
+  const origin = { title: dialog?.title || t("经验"), target: room_id, experience: restore, dialog,
     parent_room: room.value?.id, workflow };
   workflow_library.close_page(async () => {
     if (!current()) return;
@@ -1106,7 +1106,7 @@ function resize_nav_by_key(event) {
             <div class="channel-title"><div class="channel-title-copy"><h1 :title="invited_record?.room_title">{{ invited_record?.room_title || invited_rooms.pending_join.value?.room_title || t('外部房间') }}</h1></div></div>
             <span class="channel-header-context">{{ t("外部房间") }}<template v-if="invited_record?.machine_name"><span>·</span>{{ invited_record.machine_name }}</template></span>
           </template>
-          <template v-else-if="experience_page"><div class="channel-title"><h1>{{ t("策略与提示词") }}</h1></div></template>
+          <template v-else-if="experience_page"><div class="channel-title"><h1>{{ t("经验") }}</h1></div></template>
           <template v-else-if="analytics_page">
             <div class="channel-title"><div class="channel-title-copy"><h1>{{ t("统计") }}</h1></div></div>
             <span class="channel-header-context">{{ t("全房间行为分析") }}</span>

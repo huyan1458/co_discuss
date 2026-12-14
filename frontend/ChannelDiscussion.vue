@@ -3069,6 +3069,34 @@ function interjection_label(message) {
   const targets = message.interjection_targets || [];
   return targets.length ? t("插话 → {members}", { members: targets.map(name => bridge.display_name(name)).join("、") }) : t("插话");
 }
+const detached_interjections = new WeakMap();
+/** Drop a cached interjection badge/placement once live room state shows the original run finished without absorbing it. */
+function resolve_interjection_message(message, by_id, requests_by_message, members_by_name, executions) {
+  if (!message.interjection_parent_id || message.interjection_restarted) return message;
+  const targets = requests_by_message.get(message.id);
+  if (!targets?.length) return message;
+  const failed = targets.some((request) => {
+    if (request.status === "delivering") return true;
+    if (request.status === "completed") {
+      if (by_id.get(request.answer_id)?.request_message_id === message.id) return true;
+      return executions.get(request.execution_id)?.request_message_id === message.id;
+    }
+    if (request.status !== "pending" || request.interjected) return false;
+    const active = members_by_name.get(request.member)?.execution;
+    if (!active || !["dispatched", "started"].includes(active.status)) return true;
+    const report = executions.get(active.id);
+    if (!report) return false;
+    return report.request_message_id !== message.interjection_parent_id
+      && !(report.requests || []).some((item) => item.message_id === message.interjection_parent_id);
+  });
+  if (!failed) return message;
+  let detached = detached_interjections.get(message);
+  if (!detached) {
+    detached = { ...message, interjection_parent_id: null, interjection_targets: [] };
+    detached_interjections.set(message, detached);
+  }
+  return detached;
+}
 /** Find the last loaded root at or before the card's persisted anchor. */
 function root_at_or_before(roots, after) {
   let low = 0, high = roots.length;
@@ -3085,14 +3113,23 @@ const free_layout = computed(() => {
   // On a live page the trigger may still be cached from before it finished; a fresh page also has its quiet marker.
   const quiet_proactive = is_moss.value ? new Set(all_executions.value.filter(item => item.status === "completed" && !item.answer_id)
     .map(item => item.request_message_id)) : new Set();
-  const messages = view.value.messages.filter((message) => !rewound_runs.value.hidden.has(message.id) && !notice_runs.value.hidden.has(message.id)
+  const executions = executions_by_id.value;
+  const visible = view.value.messages.filter((message) => !rewound_runs.value.hidden.has(message.id) && !notice_runs.value.hidden.has(message.id)
     && !(proactive_requests.value.has(message.id) && (message.texts?.quiet || quiet_proactive.has(message.id)))
     && !(message.source === "notice" && failure_wakes.value.has(message.id))
     && !(group_woken.value && message.external && !group_woken.value.has(message.id)));
+  const raw_by_id = new Map(visible.map((message) => [message.id, message]));
+  const requests_by_message = new Map();
+  for (const request of room.value.free?.requests || []) {
+    const list = requests_by_message.get(request.message_id) || [];
+    list.push(request);
+    requests_by_message.set(request.message_id, list);
+  }
+  const members_by_name = new Map((room.value.free?.members || []).map((member) => [member.name, member]));
+  const messages = visible.map((message) => resolve_interjection_message(message, raw_by_id, requests_by_message, members_by_name, executions));
   // Work on a taken-back message is no longer shown; a failure there is dropped too.
   const taken_back = new Set(view.value.messages.filter((message) => message.withdrawn).map((message) => message.id));
   const slots = new Map();
-  const executions = executions_by_id.value;
   // Top-level messages in id order, filled while the messages are placed.
   const root_ids = [];
   const record = typeof debug_log === "function" ? (item, after, reason, anchor) =>

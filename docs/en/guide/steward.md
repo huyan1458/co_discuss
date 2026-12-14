@@ -6,7 +6,7 @@ MOSS (formerly Platform steward) is a local AI that handles platform tasks, answ
 
 1. Select “MOSS” in the sidebar, pick an AI app, set “Speed” if supported, then select “Start conversation”.
 2. Type a request such as “Which rooms need me?” or “Why did this run fail?” If “Room overview” is allowed, MOSS summarizes room status on request, checks details only when needed, and includes room links and references. Troubleshooting reads the guide, event records, execution details, and relevant logs. For a room-specific task, include the room link or ID. You can also start a request from the relevant page.
-   - **Review dispatches.** In Analytics, select “AI analysis” in the dispatch review section. The button is enabled only when the `dispatch-analysis` skill is available and allowed. The review runs on request only and reports its findings separately from the measured statistics. When the same kind of problem recurs, the report includes suggested edits to the host prompt, which you can apply yourself under “Strategies & prompts” → “Host”.
+   - **Review dispatches.** In Analytics, select “AI analysis” in the dispatch review section. The button is enabled only when the `dispatch-analysis` skill is available and allowed. The review runs on request only and reports its findings separately from the measured statistics. When the same kind of problem recurs, the report includes suggested edits to the host prompt, which you can apply yourself under “Experience” → “Host”.
    - **Make a room share card.** In the target room’s menu, choose “Share → Make a share card with AI.” The request includes the target room so the steward knows where to find the source material.
    - **Install local speech.** In “Settings → Speech,” select “Ask MOSS to install” for local read-aloud or voice input if it is not installed. Each installation requires confirmation because it changes the computer running the local service.
    - **Set up notifications.** In “Settings → Notifications,” select “Ask MOSS to configure” and confirm. MOSS may change local notification settings. Enter channel credentials yourself in the notification settings.
@@ -144,7 +144,7 @@ Manage the Steward, Direct messages, and group windows separately. Open the wind
 
 ## Rule suggestions
 
-Tell MOSS about a lasting preference in its window. MOSS can suggest adding, editing or deleting a shared rule. Only the owner can [confirm or undo a suggestion under the reply](members.md#confirm-or-undo-a-suggestion-under-a-reply). To edit a rule directly, disable it or change its end date, open “Strategies & prompts” → “Host” → “Defaults”.
+Tell MOSS about a lasting preference in its window. MOSS can suggest adding, editing or deleting a shared rule. Only the owner can [confirm or undo a suggestion under the reply](members.md#confirm-or-undo-a-suggestion-under-a-reply). To edit a rule directly, disable it or change its end date, open “Experience” → “Host” → “Defaults”.
 
 For older candidates, select “Discuss this with MOSS”. Their references appear above the composer. Remove a reference with × and write your instructions in the message. The original card shows “Being refined” until MOSS updates it. During a batch merge, “Experience admission check” appears as an expandable dashed box. New suggestions with “Update default strategy” require individual approval by the owner. MOSS cannot merge them on your behalf. Save workflow drafts on the [Workflows page](workflows.md#workflow-ideas).
 

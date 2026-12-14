@@ -46,6 +46,32 @@ const scope_options = computed(() => {
   return [...rooms].map(([value, label]) => ({ value, label }));
 });
 const trial_rooms = computed(() => review_rooms.value.map(room => ({ value: room.id, label: room.title })));
+const scope_label = computed(() => scope_room.value ? scope_options.value.find(room => room.value === scope_room.value)?.label || bridge.room_title(scope_room.value) : t("默认配置"));
+// One menu for the scope: defaults, rooms already trying rules, then rooms to start a trial in.
+const scope_menu = computed(() => {
+  const trying = new Set(scope_options.value.map(room => room.value));
+  const others = trial_rooms.value.filter(room => !trying.has(room.value));
+  const view_items = [{ label: t("查看范围"), type: "label" },
+    ...[{ value: "", label: t("默认配置") }, ...scope_options.value].map(room => ({
+      label: room.label, type: "checkbox", checked: scope_room.value === room.value, onSelect: () => select_scope(room.value) }))];
+  if (!others.length) return [view_items];
+  return [view_items, [{ label: t("在一间房试用"), type: "label" }, ...others.map(room => ({ label: room.label, onSelect: () => select_scope(room.value) }))]];
+});
+// Long rules show four lines until opened; only rules that actually overflow get the toggle.
+const unfolded = ref({}), foldable = ref({});
+function check_fold(element) {
+  const id = element.dataset.rule;
+  if (!id || unfolded.value[id]) return;
+  const more = element.scrollHeight > element.clientHeight + 1;
+  if (Boolean(foldable.value[id]) !== more) foldable.value[id] = more;
+}
+const fold_observer = typeof ResizeObserver === "function" ? new ResizeObserver(entries => entries.forEach(entry => check_fold(entry.target))) : null;
+function fold_ref(element) {
+  if (!element) return;
+  fold_observer?.observe(element);
+  check_fold(element);
+}
+onBeforeUnmount(() => fold_observer?.disconnect());
 const room_scope = computed(() => scope_data.value?.strategy_scope);
 const scope_changes = computed(() => room_scope.value?.changes || []);
 const trial_conflict = computed(() => scope_changes.value.some(item => item.conflict));
@@ -224,8 +250,8 @@ const PRIMARY_TABS = ["host", "members"];
 const tab = ref(props.restore?.tab === "members" ? "members" : "host");
 const TAB_LABELS = { host: () => t("主持人"), members: () => t("成员") };
 const TAB_NOTES = {
-  host: () => t("所有策略共用 · 已启用 {count} 条", { count: enabled_count.value }),
-  members: () => t("给各平台成员的 · {count} 段", { count: [prompts.value?.program, ...Object.values(prompts.value?.platforms || {})].filter(Boolean).length }),
+  host: () => t("已启用 {count} 条", { count: enabled_count.value }),
+  members: () => t("已设置 {count} 段", { count: [prompts.value?.program, ...Object.values(prompts.value?.platforms || {})].filter(Boolean).length }),
 };
 const records_open = ref(Boolean(props.restore?.records_open));
 const builtin_open = ref(false);
@@ -670,31 +696,27 @@ function save() {
 </script>
 
 <template>
-  <section ref="page" class="experience-page" :aria-label="embedded_mode === 'workflows' ? t('工作流建议') : embedded_mode === 'reviews' ? t('每日复盘') : t('策略与提示词')">
-      <nav v-if="!embedded_mode" class="experience-nav" :aria-label="t('策略与提示词')">
+  <section ref="page" class="experience-page" :aria-label="embedded_mode === 'workflows' ? t('工作流建议') : embedded_mode === 'reviews' ? t('每日复盘') : t('经验')">
+      <nav v-if="!embedded_mode" class="experience-nav" :aria-label="t('经验')">
         <button v-for="name in PRIMARY_TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
         <button type="button" class="experience-nav-item experience-history" @click="history_open = true"><UIcon name="i-lucide-history" />{{ t("版本历史") }}</button>
       </nav>
       <StrategyHistory v-if="history_open" @close="close_history" />
       <div class="experience-main">
       <header v-if="!embedded_mode" class="experience-head">
-        <div class="experience-head-text"><h2>{{ tab === "host" ? t("通用规则") : TAB_LABELS[tab]() }}</h2><p>{{ tab === 'host' && scope_room ? scope_note : available ? TAB_NOTES[tab]() : unavailable_reason }}</p></div>
+        <div class="experience-head-text">
+          <UDropdownMenu v-if="tab === 'host'" :items="scope_menu" :disabled="scope_locked" :content="{ align: 'start', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+            <UButton :label="scope_label" trailing-icon="i-lucide-chevron-down" size="sm" color="neutral" variant="soft" class="experience-scope-button"
+              :disabled="scope_locked" :aria-label="t('查看范围')" :title="scope_label" />
+          </UDropdownMenu>
+          <span class="experience-head-note">{{ tab === 'host' && scope_room ? scope_note : available ? TAB_NOTES[tab]() : unavailable_reason }}</span>
+        </div>
         <div :id="head_id" class="experience-head-action">
           <UButton v-if="tab === 'host' && !scope_room" icon="i-lucide-plus" :label="t('添加')" size="sm" class="channel-primary-button" :disabled="!available" @click="start()" />
           <UButton v-else-if="tab === 'host' && !trial_draft" icon="i-lucide-pencil" :label="t('编辑试用规则')" size="sm" :disabled="!room_scope || !!trial_action" @click="edit_trial" />
           <UButton v-else-if="tab === 'host'" icon="i-lucide-plus" :label="t('添加')" size="sm" :disabled="!!trial_action" @click="add_trial_rule" />
         </div>
       </header>
-      <div v-if="!embedded_mode && tab === 'host'" class="strategy-scope">
-        <label>{{ t("查看范围") }}
-          <select class="experience-field" :value="scope_room" :disabled="scope_locked" @change="select_scope($event.target.value)">
-            <option value="">{{ t("默认配置") }}</option>
-            <option v-for="room in scope_options" :key="room.value" :value="room.value">{{ room.label }}</option>
-          </select>
-        </label>
-        <USelectMenu v-if="!scope_room" :items="trial_rooms" value-key="value" :model-value="null" :placeholder="t('在一间房试用')" :aria-label="t('在一间房试用')"
-          :disabled="!trial_rooms.length || scope_locked" size="sm" class="strategy-room-picker" @update:model-value="select_scope" />
-      </div>
       <p v-if="embedded_mode && unreachable && !available" class="experience-meta">{{ unavailable_reason }}</p>
       <div v-else-if="loading || (!embedded_mode && tab === 'host' && scope_room && !room_scope && scope_loading)" class="experience-section" role="status" :aria-label="t('正在读取…')">
         <USkeleton class="h-12 w-full" />
@@ -766,7 +788,8 @@ function save() {
               <ul v-if="room_scope.entries.length" class="experience-group">
                 <li v-for="row in room_scope.entries" :key="row.id" class="experience-row" :class="{ 'is-off': !active_rule(row) }">
                   <div class="experience-row-main">
-                    <p class="experience-text">{{ row.text }}</p>
+                    <p :ref="fold_ref" :data-rule="row.id" class="experience-text" :class="{ 'is-folded': !unfolded[row.id] }">{{ row.text }}</p>
+                    <button v-if="foldable[row.id]" type="button" class="experience-link" :aria-expanded="Boolean(unfolded[row.id])" @click="unfolded[row.id] = !unfolded[row.id]">{{ unfolded[row.id] ? t("收起") : t("展开全文") }}</button>
                     <small v-if="row.expires_at" class="experience-meta">{{ short_time(row.expires_at) }}</small>
                   </div>
                   <span v-if="expired(row)" class="experience-tag is-warning">{{ t("已到期") }}</span>
@@ -820,7 +843,8 @@ function save() {
               </form>
               <template v-else>
                 <div class="experience-row-main">
-                  <p class="experience-text">{{ row.text }}</p>
+                  <p :ref="fold_ref" :data-rule="row.id" class="experience-text" :class="{ 'is-folded': !unfolded[row.id] }">{{ row.text }}</p>
+                  <button v-if="foldable[row.id]" type="button" class="experience-link" :aria-expanded="Boolean(unfolded[row.id])" @click="unfolded[row.id] = !unfolded[row.id]">{{ unfolded[row.id] ? t("收起") : t("展开全文") }}</button>
                   <p class="experience-meta">
                     <button v-if="entry_sources(row).length" type="button" class="experience-link" :aria-expanded="Boolean(sources_open[row.id])" @click="sources_open[row.id] = !sources_open[row.id]">{{ t('出处 {count} 处', { count: entry_sources(row).length }) }}</button>
                     <span v-else-if="!row.distilled && learned(row)">{{ source_label(row.source) }}</span>
@@ -1086,10 +1110,7 @@ function save() {
 .experience-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-width: 0; }
 .experience-nav { display: flex; align-items: center; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--ui-border-muted); }
 .experience-history { margin-inline-start: auto; }
-.strategy-scope, .strategy-scope label, .strategy-actions { display: flex; align-items: center; gap: 8px; }
-.strategy-scope label { min-width: 0; flex: 1; gap: 10px; white-space: nowrap; color: var(--ui-text-muted); font-size: 13px; }
-.strategy-scope select.experience-field { min-width: 0; max-width: 340px; height: 34px; padding: 0 8px; text-overflow: ellipsis; }
-.strategy-room-picker { flex: none; max-width: 45%; }
+.strategy-actions { display: flex; align-items: center; gap: 8px; }
 .strategy-actions { flex-wrap: wrap; justify-content: flex-end; padding: 10px 12px; }
 .experience-group.strategy-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }
 .strategy-diff small { color: var(--ui-text-muted); }
@@ -1100,10 +1121,12 @@ function save() {
 .experience-nav-item { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 8px; color: var(--ui-text-muted); font-size: 14px; white-space: nowrap; }
 @media (hover: hover) { .experience-nav-item:hover { background: color-mix(in srgb, var(--ui-text) 5%, transparent); } }
 .experience-nav-item[aria-current="page"] { background: color-mix(in srgb, var(--channel-accent) 12%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
-.experience-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
-.experience-head-text { min-width: 0; }
-.experience-head-text h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 16px; font-weight: 600; }
-.experience-head-text p { margin: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* One toolbar row for both tabs: scope and count on the left, the single add action on the right; same height either way. */
+.experience-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.experience-head-text { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
+.experience-scope-button { flex-shrink: 1; min-width: 0; max-width: 240px; }
+.experience-scope-button :is(span, [class*="label"]) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.experience-head-note { min-width: 0; overflow: hidden; color: var(--ui-text-muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .experience-head-action { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
 .experience-none { padding: 4px 2px; }
 .experience-select-menu { width: max-content; min-width: var(--reka-select-trigger-width); max-width: calc(100vw - 32px); }

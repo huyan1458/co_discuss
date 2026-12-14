@@ -63,6 +63,9 @@ async function apply_repair() {
 }
 const cleaning = ref(new Set());
 const expanded = ref(new Set());
+const drafts_open = ref(false);
+const attachments_open = ref(false);
+const attachment_rooms = computed(() => raw.value?.attachment_rooms || []);
 
 const snapshot = computed(() => normalize_storage_snapshot(raw.value));
 const total_tone = computed(() => {
@@ -334,15 +337,210 @@ watch(refreshed, () => load_storage());
       </span>
     </h3>
 
-    <form class="panel-row" @submit.prevent="attachment_mib !== null && save_limit()">
-      <label>{{ t("单个附件上限（MiB）") }} <input v-model.number="attachment_mib" type="number" required min="1" max="90" step="1" :disabled="attachment_mib === null"></label>
-      <button class="panel-button" type="submit" :disabled="attachment_mib === null" :title="attachment_mib === null ? t('读取中…') : undefined">{{ t("保存") }}</button>
-    </form>
+    <div v-if="!snapshot && loading" class="panel-rows" role="status" :aria-label="t('正在统计存储占用…')">
+      <div class="panel-row">
+        <USkeleton class="panel-tile" />
+        <div class="panel-main"><USkeleton class="panel-skeleton-title" /><USkeleton class="panel-skeleton-sub" /></div>
+      </div>
+    </div>
+
+    <div v-else-if="!snapshot && error" class="panel-empty" role="alert">
+      <UIcon name="i-lucide-triangle-alert" />
+      <span>{{ t("读取存储占用失败：{reason}", { reason: error }) }}</span>
+      <button type="button" class="panel-button is-outline is-small" @click="load_storage">{{ t("重试") }}</button>
+    </div>
+
+    <template v-else-if="snapshot">
+      <p class="panel-guide">{{ t("存储上限通过定期采样检查（有执行时每 2 秒查磁盘余量、每 30 秒扫描占用），并非文件系统写入层硬拦截，无法保证磁盘绝不写满。") }}</p>
+      <p v-if="snapshot.truncated || snapshot.total_bytes > snapshot.limits.home_limit_bytes || disk_low" class="panel-note is-red storage-banner" role="alert">
+        <UIcon name="i-lucide-octagon-alert" />
+        <span>{{ snapshot.block_reason || t("存储占用已超过上限或磁盘剩余空间低于安全线，新的派活已暂停。请先清理下方临时文件或释放磁盘空间；房间记录与附件需手动销毁旧房间。") }}</span>
+      </p>
+      <p v-else-if="snapshot.warning" class="panel-note is-amber storage-banner" role="status">
+        <UIcon name="i-lucide-triangle-alert" />
+        <span>{{ snapshot.warning_reason || t("本机 .codiscuss 数据已占 {used}，接近 {limit} 上限（预警线 {warn}）。建议清理临时文件。", { used: format_storage_bytes(snapshot.total_bytes), limit: format_storage_bytes(snapshot.limits.home_limit_bytes), warn: format_storage_bytes(snapshot.limits.home_warn_bytes) }) }}</span>
+      </p>
+      <p v-if="snapshot.unreadable > 0" class="panel-note is-amber storage-banner" role="status">
+        <UIcon name="i-lucide-shield-alert" />
+        <span>{{ t("有 {count} 处目录或文件因权限无法读取（例如沙箱创建的目录），未计入配额。深度修理也会保留这些目录；如需删除，请以管理员身份手动操作。", { count: snapshot.unreadable }) }}</span>
+      </p>
+
+      <div class="panel-rows">
+        <div class="panel-row storage-summary-row">
+          <div class="panel-tile"><UIcon name="i-lucide-database" /></div>
+          <div class="panel-main">
+            <div class="panel-title">
+              {{ t("本机 .codiscuss 数据") }}
+              <span class="panel-tag" :class="tag_class(total_tone)">
+                {{ t("{used} / {limit}", { used: format_storage_bytes(snapshot.total_bytes), limit: format_storage_bytes(snapshot.limits.home_limit_bytes) }) }}
+              </span>
+              <span v-if="snapshot.unreadable > 0" class="panel-tag is-amber">{{ t("{count} 处不可读", { count: snapshot.unreadable }) }}</span>
+              <span v-if="snapshot.truncated" class="panel-tag is-red">{{ t("超过 {limit} 文件上限", { limit: snapshot.limits.max_scan_files }) }}</span>
+            </div>
+            <div class="storage-bar" :class="`is-${total_tone}`" aria-hidden="true">
+              <i :style="{ width: `${Math.round(storage_ratio(snapshot.total_bytes, snapshot.limits.home_limit_bytes) * 100)}%` }"></i>
+            </div>
+            <span class="panel-sub">
+              {{ t("草稿合计 {draft} / {draft_limit} · 房间记录与附件 {local}（不含语音模型）", { draft: format_storage_bytes(snapshot.draft_bytes), draft_limit: format_storage_bytes(snapshot.limits.draft_bytes), local: format_storage_bytes(snapshot.local_bytes) }) }}
+              <template v-if="snapshot.disk">
+                · {{ t("所在磁盘剩余 {free}（安全线 {reserve}）", { free: format_storage_bytes(snapshot.disk.available_bytes), reserve: format_storage_bytes(snapshot.disk.reserve_bytes) }) }}
+              </template>
+            </span>
+          </div>
+          <div class="panel-side">
+            <button type="button" class="panel-button is-outline is-small" :disabled="cleaning.has('__all__')" :title="t('清理临时文件、超过 24 小时的已结束执行日志和朗读缓存。重听云端语音会重新合成并计费。')" @click="clean_temp()">
+              <UIcon :name="cleaning.has('__all__') ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cleaning.has('__all__') }" />
+              {{ cleaning.has('__all__') ? t("清理中…") : t("安全清理") }}
+            </button>
+            <button type="button" class="panel-button is-outline is-small storage-danger" @click="open_repair()">
+              <UIcon name="i-lucide-wrench" />{{ t("深度修理") }}
+            </button>
+          </div>
+        </div>
+        <ul v-if="raw?.groups" class="storage-member-list">
+          <li v-for="(label, key) in groups" :key="key">
+            {{ label }} <small v-if="key !== 'other'">{{ key }}/</small>
+            <span class="storage-member-size">{{ format_storage_bytes(raw.groups[key]) }}</span>
+          </li>
+        </ul>
+        <div class="panel-row storage-summary-row">
+          <div class="panel-tile"><UIcon name="i-lucide-folder-archive" /></div>
+          <div class="panel-main">
+            <div class="panel-title">
+              {{ t("全机草稿区") }}
+              <span class="panel-tag" :class="tag_class(draft_tone)">
+                {{ t("{used} / {limit}", { used: format_storage_bytes(snapshot.draft_bytes), limit: format_storage_bytes(snapshot.limits.draft_bytes) }) }}
+              </span>
+            </div>
+            <div class="storage-bar" :class="`is-${draft_tone}`" aria-hidden="true">
+              <i :style="{ width: `${Math.round(storage_ratio(snapshot.draft_bytes, snapshot.limits.draft_bytes) * 100)}%` }"></i>
+            </div>
+            <span class="panel-sub">
+              {{ snapshot.scratch_bytes > 0
+                ? t("其中可回收执行临时文件 {size}；单房间上限 {room_limit}。历史草稿和成品不会自动删除。", { size: format_storage_bytes(snapshot.scratch_bytes), room_limit: format_storage_bytes(snapshot.limits.room_draft_bytes) })
+                : t("单房间草稿上限 {room_limit}；历史草稿和成品不会自动删除。", { room_limit: format_storage_bytes(snapshot.limits.room_draft_bytes) }) }}
+            </span>
+          </div>
+          <div class="panel-side">
+            <button type="button" class="panel-button is-plain is-small" :aria-expanded="drafts_open" :disabled="!snapshot.rooms.length"
+              :title="!snapshot.rooms.length ? t('当前没有房间草稿占用') : undefined" @click="drafts_open = !drafts_open">
+              {{ t("各房间（{count}）", { count: snapshot.rooms.length }) }}
+              <UIcon :name="drafts_open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+            </button>
+          </div>
+        </div>
+        <div v-if="drafts_open && snapshot.rooms.length" class="storage-detail draft-list">
+          <template v-for="room in snapshot.rooms" :key="room.key || room.room_id">
+            <div class="panel-row storage-draft-room">
+              <div class="panel-main">
+                <div class="panel-title">
+                  <span>{{ room.title || room.room_id || room.key }}</span><span v-if="room.unreadable" class="panel-tag is-amber">{{ t("{count} 处不可读", { count: room.unreadable }) }}</span>
+                  <span class="panel-tag" :class="tag_class(room_tone(room))">
+                    {{ t("{used} / {limit}", { used: format_storage_bytes(room.bytes), limit: format_storage_bytes(snapshot.limits.room_draft_bytes) }) }}
+                  </span>
+                  <span v-if="room.scratch_bytes > 0" class="panel-tag is-blue">
+                    {{ t("临时 {size}", { size: format_storage_bytes(room.scratch_bytes) }) }}
+                  </span>
+                </div>
+                <span v-if="expanded.has(room.key || room.room_id)" class="panel-sub">
+                  {{ room.room_id && room.title ? t("房间编号 {id} · 草稿目录 {key}", { id: room.room_id, key: room.key }) : t("草稿目录 {key}", { key: room.key }) }}
+                </span>
+              </div>
+              <div class="panel-side">
+                <button v-if="room.scratch_bytes > 0" type="button" class="panel-button is-outline is-small" :disabled="cleaning.has(room.room_id || room.key)" @click="clean_temp(room)">
+                  <UIcon :name="cleaning.has(room.room_id || room.key) ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cleaning.has(room.room_id || room.key) }" />
+                  {{ t("清理临时文件") }}
+                </button>
+                <button v-if="room.members.length" type="button" class="panel-button is-plain is-small" @click="toggle_room(room.key || room.room_id)">
+                  <UIcon :name="expanded.has(room.key || room.room_id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+                  {{ expanded.has(room.key || room.room_id) ? t("收起成员") : t("成员（{count}）", { count: room.members.length }) }}
+                </button>
+              </div>
+            </div>
+            <div v-if="room.members.length && expanded.has(room.key || room.room_id)" class="storage-members">
+              <ul class="storage-member-list">
+                <li v-for="member in room.members" :key="member.key">
+                  <span class="storage-member-name">{{ member.label || member.key }}</span>
+                  <span class="storage-member-size">{{ format_storage_bytes(member.bytes) }}</span>
+                  <small v-if="member.scratch_bytes > 0" class="storage-member-temp">{{ t("含临时 {size}", { size: format_storage_bytes(member.scratch_bytes) }) }}</small>
+                </li>
+              </ul>
+            </div>
+          </template>
+        </div>
+
+        <div class="panel-row storage-summary-row">
+          <div class="panel-tile"><UIcon name="i-lucide-file-archive" /></div>
+          <div class="panel-main">
+            <div class="panel-title">
+              {{ t("房间记录与附件（local/）") }}
+              <span class="panel-tag is-gray">{{ format_storage_bytes(snapshot.local_bytes) }}</span>
+            </div>
+            <span class="panel-sub">{{ t("保存房间消息、事件与附件原件，计入 10 GiB 数据上限；程序不会自动删除。可在下方按房间清理附件原件，或销毁旧房间。") }}</span>
+          </div>
+          <div class="panel-side">
+            <button type="button" class="panel-button is-plain is-small" :aria-expanded="attachments_open" :disabled="!attachment_rooms.length"
+              :title="!attachment_rooms.length ? t('没有可清理的附件') : undefined" @click="attachments_open = !attachments_open">
+              {{ t("房间附件（{count}）", { count: attachment_rooms.length }) }}
+              <UIcon :name="attachments_open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+            </button>
+          </div>
+        </div>
+        <div v-if="attachment_rooms.length" v-show="attachments_open" class="storage-detail"><RoomAttachments :rooms="attachment_rooms" /></div>
+
+        <div class="panel-row storage-summary-row">
+          <div class="panel-tile"><UIcon name="i-lucide-hard-drive-download" /></div>
+          <div class="panel-main">
+            <div class="panel-title">
+              {{ t("附件缓存（attachment-cache/）") }}
+              <span class="panel-tag is-gray">{{ cache ? t("{used} / {limit}", { used: format_storage_bytes(cache.bytes), limit: format_storage_bytes(cache.limit_bytes) }) : "—" }}</span>
+            </div>
+            <span class="panel-sub">{{ t("成员读取云空间附件时下载到本机的副本，单独计算、不计入 10 GiB 数据上限；超过上限时按最久未用自动清理。") }}</span>
+          </div>
+          <div class="panel-side">
+            <span :title="cache_block || undefined">
+              <button type="button" class="panel-button is-outline is-small" :disabled="Boolean(cache_block) || cache_clearing" @click="cache_confirming = true">
+                <UIcon :name="cache_clearing ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cache_clearing }" />
+                {{ cache_clearing ? t("清理中…") : t("清空") }}
+              </button>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="panel-section-title"><UIcon name="i-lucide-audio-lines" />{{ t("语音模型（不计入 10 GiB 上限）") }}</h3>
+      <div class="panel-rows">
+        <div class="panel-row">
+          <div class="panel-tile"><UIcon name="i-lucide-mic" /></div>
+          <div class="panel-main">
+            <div class="panel-title">
+              {{ t("本机语音模型") }}
+              <span class="panel-tag is-gray">{{ format_storage_bytes(snapshot.models.total_bytes) }}</span>
+            </div>
+            <span class="panel-sub">{{ t("朗读与语音识别模型单独统计，不计入 10 GiB 共议数据上限。") }}</span>
+          </div>
+        </div>
+        <div v-for="model in snapshot.models.entries" :key="model.path || model.name" class="panel-row storage-sub-row">
+          <div class="panel-main">
+            <div class="panel-title storage-sub-title">
+              <span>{{ model.name || t("语音模型") }}</span>
+              <span class="panel-tag is-gray">{{ format_storage_bytes(model.bytes) }}</span>
+            </div>
+            <span v-if="model.path" class="panel-sub">{{ model.path }}</span>
+          </div>
+        </div>
+      </div>
+    </template>
+
     <h3 class="panel-section-title">
       <UIcon name="i-lucide-cloud-upload" />{{ t("云空间（对象存储）") }}
       <span class="panel-tag" :class="object_storage?.configured ? 'is-green' : 'is-gray'">{{ !object_storage ? t("读取中…") : object_storage.configured ? t("已配置") : t("未配置") }}</span>
       <span v-if="state.hosting && state.accounts.length" class="panel-tag" :class="[object_storage?.managed ? 'is-blue' : 'is-gray', { invisible: !object_account || !object_storage?.configured }]">{{ object_storage?.managed ? t("管理员提供") : t("账号自行填写") }}</span>
     </h3>
+    <form class="panel-row" @submit.prevent="attachment_mib !== null && save_limit()">
+      <label>{{ t("单个附件上限（MiB）") }} <input v-model.number="attachment_mib" type="number" required min="1" max="90" step="1" :disabled="attachment_mib === null"></label>
+      <button class="panel-button" type="submit" :disabled="attachment_mib === null" :title="attachment_mib === null ? t('读取中…') : undefined">{{ t("保存") }}</button>
+    </form>
     <p class="panel-guide">{{ t("每个账号一份云空间，可建在资源中心的对象存储上，也可接任意兼容 S3 的存储（如自建的 Garage）：大于门槛的附件（最大 2 GiB）存到这里，房间里发的大文件和成员交付的大文件都能从这里取走，也可以在房间网页文件页的“云空间”里直接上传，不建文件夹。可设自动删除，也可在“管理云空间”里手动删除。未配置时只能发送上限以内的附件。存储桶须允许网页所在地址跨域上传。每个账号各用自己的 Key，与 API 密钥一起保存。") }}</p>
     <div v-if="state.hosting && state.accounts.length" class="panel-chips storage-object-accounts" role="group" :aria-label="t('配置哪个账号的对象存储')">
       <button type="button" class="panel-chip" :class="{ 'is-active': !object_account }" @click="object_account = ''">{{ t("管理员") }}</button>
@@ -387,197 +585,6 @@ watch(refreshed, () => load_storage());
       <AttachmentCleaner v-if="cloud_open && object_storage?.configured" :key="object_account" cloud :load="() => call(cloud_paths.list)" :clear="delete_cloud" :download="download_cloud" :shares="cloud_shares"
         @cleared="cloud_deleted" @failed="(message) => notify('error', message)" />
     </fieldset>
-    <div v-if="!snapshot && loading" class="panel-rows" role="status" :aria-label="t('正在统计存储占用…')">
-      <div class="panel-row">
-        <USkeleton class="panel-tile" />
-        <div class="panel-main"><USkeleton class="panel-skeleton-title" /><USkeleton class="panel-skeleton-sub" /></div>
-      </div>
-    </div>
-
-    <div v-else-if="!snapshot && error" class="panel-empty" role="alert">
-      <UIcon name="i-lucide-triangle-alert" />
-      <span>{{ t("读取存储占用失败：{reason}", { reason: error }) }}</span>
-      <button type="button" class="panel-button is-outline is-small" @click="load_storage">{{ t("重试") }}</button>
-    </div>
-
-    <template v-else-if="snapshot">
-      <p class="panel-guide">{{ t("存储上限通过定期采样检查（有执行时每 2 秒查磁盘余量、每 30 秒扫描占用），并非文件系统写入层硬拦截，无法保证磁盘绝不写满。") }}</p>
-      <p v-if="snapshot.truncated || snapshot.total_bytes > snapshot.limits.home_limit_bytes || disk_low" class="panel-note is-red storage-banner" role="alert">
-        <UIcon name="i-lucide-octagon-alert" />
-        <span>{{ snapshot.block_reason || t("存储占用已超过上限或磁盘剩余空间低于安全线，新的派活已暂停。请先清理下方临时文件或释放磁盘空间；房间记录与附件需手动销毁旧房间。") }}</span>
-      </p>
-      <p v-else-if="snapshot.warning" class="panel-note is-amber storage-banner" role="status">
-        <UIcon name="i-lucide-triangle-alert" />
-        <span>{{ snapshot.warning_reason || t("本机 .codiscuss 数据已占 {used}，接近 {limit} 上限（预警线 {warn}）。建议清理临时文件。", { used: format_storage_bytes(snapshot.total_bytes), limit: format_storage_bytes(snapshot.limits.home_limit_bytes), warn: format_storage_bytes(snapshot.limits.home_warn_bytes) }) }}</span>
-      </p>
-      <p v-if="snapshot.unreadable > 0" class="panel-note is-amber storage-banner" role="status">
-        <UIcon name="i-lucide-shield-alert" />
-        <span>{{ t("有 {count} 处目录或文件因权限无法读取（例如沙箱创建的目录），未计入配额。深度修理也会保留这些目录；如需删除，请以管理员身份手动操作。", { count: snapshot.unreadable }) }}</span>
-      </p>
-
-      <div class="panel-rows">
-        <div class="panel-row storage-total-row">
-          <div class="panel-tile"><UIcon name="i-lucide-database" /></div>
-          <div class="panel-main">
-            <div class="panel-title">
-              {{ t("本机 .codiscuss 数据") }}
-              <span class="panel-tag" :class="tag_class(total_tone)">
-                {{ t("{used} / {limit}", { used: format_storage_bytes(snapshot.total_bytes), limit: format_storage_bytes(snapshot.limits.home_limit_bytes) }) }}
-              </span>
-              <span v-if="snapshot.unreadable > 0" class="panel-tag is-amber">{{ t("{count} 处不可读", { count: snapshot.unreadable }) }}</span>
-              <span v-if="snapshot.truncated" class="panel-tag is-red">{{ t("超过 {limit} 文件上限", { limit: snapshot.limits.max_scan_files }) }}</span>
-            </div>
-            <div class="storage-bar" :class="`is-${total_tone}`" aria-hidden="true">
-              <i :style="{ width: `${Math.round(storage_ratio(snapshot.total_bytes, snapshot.limits.home_limit_bytes) * 100)}%` }"></i>
-            </div>
-            <span class="panel-sub">
-              {{ t("草稿合计 {draft} / {draft_limit} · 房间记录与附件 {local}（不含语音模型）", { draft: format_storage_bytes(snapshot.draft_bytes), draft_limit: format_storage_bytes(snapshot.limits.draft_bytes), local: format_storage_bytes(snapshot.local_bytes) }) }}
-              <template v-if="snapshot.disk">
-                · {{ t("所在磁盘剩余 {free}（安全线 {reserve}）", { free: format_storage_bytes(snapshot.disk.available_bytes), reserve: format_storage_bytes(snapshot.disk.reserve_bytes) }) }}
-              </template>
-            </span>
-          </div>
-          <div class="panel-side">
-            <button type="button" class="panel-button is-outline is-small" :disabled="cleaning.has('__all__')" :title="t('清理临时文件、超过 24 小时的已结束执行日志和朗读缓存。重听云端语音会重新合成并计费。')" @click="clean_temp()">
-              <UIcon :name="cleaning.has('__all__') ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cleaning.has('__all__') }" />
-              {{ cleaning.has('__all__') ? t("清理中…") : t("安全清理") }}
-            </button>
-            <button type="button" class="panel-button is-outline is-small storage-danger" @click="open_repair()">
-              <UIcon name="i-lucide-wrench" />{{ t("深度修理") }}
-            </button>
-          </div>
-        </div>
-        <ul v-if="raw?.groups" class="storage-member-list">
-          <li v-for="(label, key) in groups" :key="key">
-            {{ label }} <small v-if="key !== 'other'">{{ key }}/</small>
-            <span class="storage-member-size">{{ format_storage_bytes(raw.groups[key]) }}</span>
-          </li>
-        </ul>
-        <div class="panel-row">
-          <div class="panel-tile"><UIcon name="i-lucide-folder-archive" /></div>
-          <div class="panel-main">
-            <div class="panel-title">
-              {{ t("全机草稿区") }}
-              <span class="panel-tag" :class="tag_class(draft_tone)">
-                {{ t("{used} / {limit}", { used: format_storage_bytes(snapshot.draft_bytes), limit: format_storage_bytes(snapshot.limits.draft_bytes) }) }}
-              </span>
-            </div>
-            <div class="storage-bar" :class="`is-${draft_tone}`" aria-hidden="true">
-              <i :style="{ width: `${Math.round(storage_ratio(snapshot.draft_bytes, snapshot.limits.draft_bytes) * 100)}%` }"></i>
-            </div>
-            <span class="panel-sub">
-              {{ snapshot.scratch_bytes > 0
-                ? t("其中可回收执行临时文件 {size}；单房间上限 {room_limit}。历史草稿和成品不会自动删除。", { size: format_storage_bytes(snapshot.scratch_bytes), room_limit: format_storage_bytes(snapshot.limits.room_draft_bytes) })
-                : t("单房间草稿上限 {room_limit}；历史草稿和成品不会自动删除。", { room_limit: format_storage_bytes(snapshot.limits.room_draft_bytes) }) }}
-            </span>
-          </div>
-        </div>
-
-        <div class="panel-row">
-          <div class="panel-tile"><UIcon name="i-lucide-file-archive" /></div>
-          <div class="panel-main">
-            <div class="panel-title">
-              {{ t("房间记录与附件（local/）") }}
-              <span class="panel-tag is-gray">{{ format_storage_bytes(snapshot.local_bytes) }}</span>
-            </div>
-            <span class="panel-sub">{{ t("保存房间消息、事件与附件原件，计入 10 GiB 数据上限；程序不会自动删除。可在下方按房间清理附件原件，或销毁旧房间。") }}</span>
-          </div>
-        </div>
-
-        <div class="panel-row">
-          <div class="panel-tile"><UIcon name="i-lucide-hard-drive-download" /></div>
-          <div class="panel-main">
-            <div class="panel-title">
-              {{ t("附件缓存（attachment-cache/）") }}
-              <span class="panel-tag is-gray">{{ cache ? t("{used} / {limit}", { used: format_storage_bytes(cache.bytes), limit: format_storage_bytes(cache.limit_bytes) }) : "—" }}</span>
-            </div>
-            <span class="panel-sub">{{ t("成员读取云空间附件时下载到本机的副本，单独计算、不计入 10 GiB 数据上限；超过上限时按最久未用自动清理。") }}</span>
-          </div>
-          <div class="panel-side">
-            <span :title="cache_block || undefined">
-              <button type="button" class="panel-button is-outline is-small" :disabled="Boolean(cache_block) || cache_clearing" @click="cache_confirming = true">
-                <UIcon :name="cache_clearing ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cache_clearing }" />
-                {{ cache_clearing ? t("清理中…") : t("清空") }}
-              </button>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <RoomAttachments v-if="raw?.attachment_rooms?.length" :rooms="raw.attachment_rooms" />
-
-      <h3 class="panel-section-title"><UIcon name="i-lucide-audio-lines" />{{ t("语音模型（不计入 10 GiB 上限）") }}</h3>
-      <div class="panel-rows">
-        <div class="panel-row">
-          <div class="panel-tile"><UIcon name="i-lucide-mic" /></div>
-          <div class="panel-main">
-            <div class="panel-title">
-              {{ t("本机语音模型") }}
-              <span class="panel-tag is-gray">{{ format_storage_bytes(snapshot.models.total_bytes) }}</span>
-            </div>
-            <span class="panel-sub">{{ t("朗读与语音识别模型单独统计，不计入 10 GiB 共议数据上限。") }}</span>
-          </div>
-        </div>
-        <div v-for="model in snapshot.models.entries" :key="model.path || model.name" class="panel-row storage-sub-row">
-          <div class="panel-main">
-            <div class="panel-title storage-sub-title">
-              <span>{{ model.name || t("语音模型") }}</span>
-              <span class="panel-tag is-gray">{{ format_storage_bytes(model.bytes) }}</span>
-            </div>
-            <span v-if="model.path" class="panel-sub">{{ model.path }}</span>
-          </div>
-        </div>
-      </div>
-
-      <h3 class="panel-section-title"><UIcon name="i-lucide-messages-square" />{{ t("按房间与成员拆分") }}</h3>
-      <div v-if="!snapshot.rooms.length" class="panel-empty">
-        <UIcon name="i-lucide-folder-open" />
-        <span>{{ t("当前没有房间草稿占用") }}</span>
-      </div>
-      <div v-else class="panel-rows">
-        <template v-for="room in snapshot.rooms" :key="room.key || room.room_id">
-          <div class="panel-row storage-draft-room">
-            <div class="panel-tile"><UIcon name="i-lucide-message-square" /></div>
-            <div class="panel-main">
-              <div class="panel-title">
-                <span>{{ room.title || room.room_id || room.key }}</span><span v-if="room.unreadable" class="panel-tag is-amber">{{ t("{count} 处不可读", { count: room.unreadable }) }}</span>
-                <span class="panel-tag" :class="tag_class(room_tone(room))">
-                  {{ t("{used} / {limit}", { used: format_storage_bytes(room.bytes), limit: format_storage_bytes(snapshot.limits.room_draft_bytes) }) }}
-                </span>
-                <span v-if="room.scratch_bytes > 0" class="panel-tag is-blue">
-                  {{ t("临时 {size}", { size: format_storage_bytes(room.scratch_bytes) }) }}
-                </span>
-              </div>
-              <div class="storage-bar" :class="`is-${room_tone(room)}`" aria-hidden="true">
-                <i :style="{ width: `${Math.round(storage_ratio(room.bytes, snapshot.limits.room_draft_bytes) * 100)}%` }"></i>
-              </div>
-              <span class="panel-sub">
-                {{ room.room_id && room.title ? t("房间编号 {id} · 草稿目录 {key}", { id: room.room_id, key: room.key }) : t("草稿目录 {key}", { key: room.key }) }}
-              </span>
-            </div>
-            <div class="panel-side">
-              <button v-if="room.members.length" type="button" class="panel-button is-plain is-small" @click="toggle_room(room.key || room.room_id)">
-                <UIcon :name="expanded.has(room.key || room.room_id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
-                {{ expanded.has(room.key || room.room_id) ? t("收起成员") : t("成员（{count}）", { count: room.members.length }) }}
-              </button>
-              <button type="button" class="panel-button is-outline is-small" :disabled="!room.scratch_bytes || cleaning.has(room.room_id || room.key)" :title="!room.scratch_bytes ? t('没有可清理的已结束执行临时文件') : undefined" @click="clean_temp(room)">
-                <UIcon :name="cleaning.has(room.room_id || room.key) ? 'i-lucide-loader' : 'i-lucide-trash-2'" :class="{ 'animate-spin': cleaning.has(room.room_id || room.key) }" />
-                {{ t("清理临时文件") }}
-              </button>
-            </div>
-          </div>
-          <div v-if="room.members.length && expanded.has(room.key || room.room_id)" class="panel-row-extra storage-members">
-            <ul class="storage-member-list">
-              <li v-for="member in room.members" :key="member.key">
-                <span class="storage-member-name">{{ member.label || member.key }}</span>
-                <span class="storage-member-size">{{ format_storage_bytes(member.bytes) }}</span>
-                <small v-if="member.scratch_bytes > 0" class="storage-member-temp">{{ t("含临时 {size}", { size: format_storage_bytes(member.scratch_bytes) }) }}</small>
-              </li>
-            </ul>
-          </div>
-        </template>
-      </div>
-    </template>
   </section>
   <UModal :open="cache_confirming" :title="t('清空附件缓存')" @update:open="(open) => { if (!open) cache_confirming = false; }">
     <template #body>
@@ -633,7 +640,13 @@ watch(refreshed, () => load_storage());
 @media (max-width: 640px) { .storage-object-pair > small { min-height: 3em; } }
 .storage-object-keys { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; margin: 0; }
 .storage-object-mode > span { display: inline-flex; gap: 6px; align-items: center; }
+/* Details open in place under their summary row, inside the same card. */
+.storage-detail { margin: -6px 0 12px 54px; }
+.storage-draft-room { min-height: 0; padding: 10px 0; }
+.storage-draft-room + .storage-draft-room, .storage-members + .storage-draft-room { border-top: 1px solid var(--panel-line); }
+.storage-draft-room .panel-title { font-size: 14px; }
 @media (max-width: 640px) {
+  .storage-detail { margin-left: 0; }
   .storage-draft-room { flex-wrap: wrap; }
   .storage-draft-room > .panel-side { width: 100%; justify-content: flex-end; }
 }
@@ -644,14 +657,17 @@ watch(refreshed, () => load_storage());
 .storage-warn-text { color: var(--panel-amber); }
 .storage-sub-row { min-height: 54px; padding: 10px 0 10px 54px; }
 .storage-sub-title { font-size: 14px; font-weight: 500; }
-.storage-members { padding-top: 2px; }
+.draft-list { max-height: min(50dvh, 560px); overflow-y: auto; scrollbar-gutter: stable; padding-right: 8px; }
+.draft-list .panel-sub, .draft-list .panel-title { overflow-wrap: anywhere; }
+.storage-members { display: flex; padding: 0 0 10px; }
 .storage-member-list { display: flex; flex: 1; flex-direction: column; gap: 6px; margin: 0; padding: 8px 12px; list-style: none; border-radius: 12px; background: var(--panel-tint); font-size: 13px; }
 .storage-member-list li { display: flex; align-items: center; gap: 8px; }
 .storage-member-name { color: var(--panel-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage-member-size { margin-left: auto; color: var(--panel-muted); font-variant-numeric: tabular-nums; }
 .storage-member-temp { color: var(--panel-blue); font-size: 12px; }
 @media (max-width: 600px) {
-  .storage-total-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
-  .storage-total-row > .panel-side { grid-column: 2; }
+  /* Phone: actions go under the description so it keeps the full width. */
+  .storage-summary-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .storage-summary-row > .panel-side { grid-column: 2; }
 }
 </style>

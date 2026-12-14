@@ -16,13 +16,20 @@ const fetching = reactive(new Map());
 const selecting = reactive(new Set());
 const clearing = reactive(new Set());
 const confirmation = ref(null);
-const expanded = ref(false);
 const selecting_all = ref(false);
+const select_progress = ref({ done: 0, total: 0 });
+const query = ref("");
 const READ_BATCH_SIZE = 6;
 
 const bytes = (items) => items.reduce((size, file) => size + file.size, 0);
 const title = (room) => room.title || room.room_id;
 const checked = (room_id, id) => chosen.get(room_id)?.has(id) || false;
+// Select all and clear all act on the rooms matching the name search; selections outside it are kept.
+const visible_rooms = computed(() => {
+  const needle = query.value.trim().toLowerCase();
+  if (!needle) return props.rooms;
+  return props.rooms.filter(room => `${room.title || ""} ${room.room_id}`.toLowerCase().includes(needle));
+});
 const groups = computed(() => new Map([...files].map(([room_id, items]) => [
   room_id, kinds.map(([type, label]) => {
     const matches = items.filter(file => attachment_kind(file) === type);
@@ -62,12 +69,14 @@ async function load_files(room_id) {
 /** Publish one complete selection without re-rendering the list after every room. */
 async function select_all() {
   selecting_all.value = true;
-  const ids = props.rooms.map(room => room.room_id);
+  const ids = visible_rooms.value.map(room => room.room_id);
   const snapshot = new Map();
+  select_progress.value = { done: 0, total: ids.length };
   try {
     for (let start = 0; start < ids.length; start += READ_BATCH_SIZE) {
       await Promise.all(ids.slice(start, start + READ_BATCH_SIZE).map(async id => {
         snapshot.set(id, await (fetching.get(id) || load_files(id)));
+        select_progress.value = { ...select_progress.value, done: select_progress.value.done + 1 };
       }));
     }
     for (const [id, items] of snapshot) {
@@ -145,27 +154,28 @@ async function clear_confirmed() {
   finally { for (const room of batch) clearing.delete(room.room_id); }
 }
 
+/** Clear the selection of the rooms matching the search. */
+function clear_visible() {
+  for (const room of visible_rooms.value) chosen.delete(room.room_id);
+}
+
 function toggle_type(key) {
   if (!opened_types.delete(key)) opened_types.add(key);
 }
 </script>
 
 <template>
-  <h3 class="panel-section-title">
-    <button type="button" class="tree-heading" :aria-expanded="expanded" @click="expanded = !expanded">
-      <UIcon name="i-lucide-images" />{{ t("房间附件") }} ({{ rooms.length }})
-      <UIcon :name="expanded ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />
-    </button>
-  </h3>
-  <div v-if="expanded" class="panel-rows attachment-tree">
+  <div class="attachment-tree">
     <div class="tree-actions">
-      <button type="button" class="panel-button is-outline is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size"
-        @click="select_all">{{ selecting_all ? t("正在全选…") : t("全选") }}</button>
+      <input v-model="query" class="panel-input tree-search" type="search" :placeholder="t('按房间名搜索')" :aria-label="t('按房间名搜索')" spellcheck="false">
+      <button type="button" class="panel-button is-outline is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size || !visible_rooms.length"
+        @click="select_all">{{ t("全选") }}</button>
       <button type="button" class="panel-button is-plain is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size || !selected.length"
-        @click="chosen.clear()">{{ t("取消全选") }}</button>
+        @click="clear_visible">{{ t("取消全选") }}</button>
     </div>
     <fieldset class="tree-list" :disabled="selecting_all" :aria-busy="selecting_all">
-    <div v-for="room in rooms" :key="room.room_id" class="attachment-room">
+    <p v-if="!visible_rooms.length" class="tree-type-row">{{ t("没有匹配的房间") }}</p>
+    <div v-for="room in visible_rooms" :key="room.room_id" class="attachment-room">
       <div class="panel-row room-head" :aria-busy="selecting.has(room.room_id) || clearing.has(room.room_id)">
         <input type="checkbox" :aria-label="title(room)"
           :checked="selecting.has(room.room_id) || (selection_count(room.room_id, files.get(room.room_id)) > 0 && selection_count(room.room_id, files.get(room.room_id)) === files.get(room.room_id)?.length)"
@@ -220,7 +230,7 @@ function toggle_type(key) {
     </div>
     </fieldset>
     <footer class="tree-footer">
-      <span aria-live="polite">{{ summary }}</span>
+      <span aria-live="polite">{{ selecting_all ? t("正在全选 {done} / {total}…", select_progress) : summary }}</span>
       <button type="button" class="panel-button is-outline is-small is-danger" :disabled="selecting_all || !selected.length || !!clearing.size || !!selecting.size"
         @click="confirmation = selected">{{ clearing.size ? t("清理中…") : t("清理所选附件") }}</button>
     </footer>
@@ -242,10 +252,12 @@ function toggle_type(key) {
 </template>
 
 <style scoped>
-.tree-heading, .tree-actions { display: flex; align-items: center; gap: 8px; }
-.tree-heading { width: 100%; height: 100%; cursor: pointer; }
-.tree-actions { padding: 8px 0; border-bottom: 1px solid var(--panel-line); }
-.tree-list { min-width: 0; margin: 0; padding: 0; border: 0; max-height: min(50dvh, 560px); overflow-y: auto; scrollbar-gutter: stable; }
+.attachment-tree { padding-bottom: 4px; }
+.tree-actions { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--panel-line); border-bottom: 1px solid var(--panel-line); }
+.tree-actions > button { flex: none; }
+.tree-search { flex: 1; min-width: 0; max-width: 280px; height: 32px; font-size: 13px; }
+.tree-list { min-width: 0; margin: 0; padding: 0 12px; border: 0; max-height: min(50dvh, 560px); overflow-y: auto; scrollbar-gutter: stable; }
+.tree-list input[type="checkbox"] { width: 16px; height: 16px; flex: none; margin: 0; accent-color: var(--panel-blue); }
 .attachment-room + .attachment-room { border-top: 1px solid var(--panel-line); }
 .room-head { gap: 10px; }
 .panel-button.tree-expand { flex: none; width: 34px; justify-content: center; padding: 0; }
@@ -262,7 +274,6 @@ function toggle_type(key) {
 .tree-confirm-list { max-height: 42vh; overflow: auto; margin-top: 12px; }
 .panel-button.tree-confirm, .panel-button.tree-confirm:hover:not(:disabled) { background: var(--panel-red); }
 @media (max-width: 540px) {
-  .attachment-tree { padding-inline: 12px; }
   .room-head > .panel-tile, .tree-file small:first-of-type { display: none; }
   .attachment-types { padding-left: 18px; }
   .tree-files { padding-left: 16px; }

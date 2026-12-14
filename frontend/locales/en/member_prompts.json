@@ -1,9 +1,6 @@
 {
-  "成员平台": "Member platform",
-  "尚未配置平台": "No platforms configured",
   "此平台未配置，仅显示已保存的提示。": "This platform is not configured. Only saved prompts are shown.",
   "所有成员共用": "Shared by all members",
   "{platform} 平台专属": "For {platform} members only",
-  "已保存，当前平台未使用这段提示。": "Saved, but unused by this platform.",
   "单个成员的专属提示词在房间的成员卡片中查看。工作流提示另算。": "Individual prompts are on each member’s card in the room. Workflow prompts are separate."
 }

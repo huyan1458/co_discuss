@@ -789,8 +789,7 @@ const PLATFORM_IDENTITIES = {
   DSH: { label: "DSH", initials: "DSH", style: "deepseek", icon: "/icons/deepseek.svg", no_api: true, description: t('AI 身份') },
   Qwen: { initials: "QW", style: "qwen", icon: "/icons/qwen.svg", description: t('AI 身份') },
   Grok: { initials: "GK", style: "grok", icon: "/icons/grok.svg", description: t('AI 身份') },
-  // No bundled TRAE logo yet, so its avatar shows the initials.
-  TRAE: { initials: "TR", style: "trae", description: t('AI 身份') },
+  TRAE: { initials: "TR", style: "trae", icon: "/icons/trae.svg", description: t('AI 身份') },
   OpenAI: { label: t('OpenAI API'), initials: "OA", style: "codex", icon: "/icons/openai.svg", description: t('AI 身份') },
   Anthropic: { label: t('Anthropic API'), initials: "AN", style: "claude", icon: "/icons/claude.svg", description: t('AI 身份') },
   Custom: { label: t('自定义 API'), initials: "API", style: "custom", icon: "/icons/custom-api.svg", description: t('AI 身份') },

@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.69 (2026-12-14 06:42)
+
+- Changed: “Policies and prompts” in the left sidebar is now “Experience”, and the Members page lists shared and per-platform prompts directly.
+- Changed: The Storage page can expand draft usage by room, and “Room attachments” can be searched by room name.
+- Changed: Long host rules are collapsed by default; select “Show full text” to read them.
+- Fixed: An interjection sent after the original run had ended no longer appears under the old message.
+
 ## 0.6.68 (2026-12-14 02:27)
 
 - Changed: “Edit and roll back” is now “Roll back from here”; the original text returns to the composer so you can edit and send it again.

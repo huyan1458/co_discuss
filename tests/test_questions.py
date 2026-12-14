@@ -440,6 +440,58 @@ class QuestionTests(base.HostRoomTests):
         self.assertEqual(supplement["interjection_parent_id"], original)
         self.assertEqual(supplement["interjection_targets"], ["Codex"])
 
+    def test_missed_interjection_drops_parent_after_original_execution_answers(self):
+        for delivered in (True, False):
+            with self.subTest(delivered=delivered):
+                original = self.dispatch_for_interjection(["Codex", "Antigravity"])
+                supplement = self.send_interjection(["Codex"])
+                self.assertEqual(supplement["interjection_parent_id"], original)
+                self.assertEqual(supplement["interjection_targets"], ["Codex"])
+                inbox = self.request(f"{self.path}/inbox", token=self.owner)[1]
+                active = next(item for item in inbox["executions"] if item["member"] == "Codex")
+                execution, interjection_id = active["id"], active["interjections"][0]["id"]
+                if delivered:
+                    self.assertEqual(self.request(f"{self.path}/executions/{execution}", {
+                        "action": "interjection", "interjection_id": interjection_id,
+                        "status": "delivered"}, self.owner)[0], 200)
+                # The original execution finishes without reading the interjection, so the interjection waits for a fresh turn.
+                self.assertEqual(self.answer(execution, "Original answer", token=self.tokens["Codex"], author="Codex")[0], 201)
+                after_original = self.request(f"{self.path}/messages/{supplement['id']}")[1]
+                self.assertIsNone(after_original["interjection_parent_id"])
+                self.assertNotIn("interjection_targets", after_original)
+                next_run = self.reserve_for("Codex")[1]["id"]
+                while_running = self.request(f"{self.path}/messages/{supplement['id']}")[1]
+                self.assertIsNone(while_running["interjection_parent_id"])
+                self.assertEqual(self.answer(next_run, "Follow-up answer", token=self.tokens["Codex"], author="Codex")[0], 201)
+                after_followup = self.request(f"{self.path}/messages/{supplement['id']}")[1]
+                self.assertIsNone(after_followup["interjection_parent_id"])
+                self.request(f"{self.path}/stop", {}, self.owner)
+
+    def test_absorbed_interjection_keeps_parent_when_read_or_answered_together(self):
+        for via in ("read", "also_request_ids"):
+            with self.subTest(via=via):
+                original = self.say("Original question", to=["Codex"])[1]["message"]["id"]
+                execution = self.reserve_for("Codex")[1]["id"]
+                self.assertEqual(self.request(f"{self.path}/executions/{execution}", {
+                    "action": "delivery", "stoppable": True, "progress": True, "steer": True}, self.owner)[0], 200)
+                self.assertEqual(self.say("Extra constraint", to=["Codex"], queue=True)[0], 201)
+                queue = self.request(self.path)[1]["free"]["queued_messages"]["items"]
+                code, sent = self.request(f"{self.path}/queue", {"action": "send", "id": queue[0]["id"]}, self.owner)
+                self.assertEqual(code, 200, sent)
+                supplement_id = sent["message_id"]
+                if via == "read":
+                    self.assertEqual(self.request(
+                        f"{self.path}/messages/{supplement_id}?execution_id={execution}",
+                        token=self.tokens["Codex"])[0], 200)
+                    self.assertEqual(self.answer(execution, "Combined answer", token=self.tokens["Codex"], author="Codex")[0], 201)
+                else:
+                    pending = next(item["id"] for item in self.request(self.path)[1]["free"]["requests"]
+                                   if item["message_id"] == supplement_id and item["member"] == "Codex")
+                    self.assertEqual(self.answer(
+                        execution, "Combined answer", token=self.tokens["Codex"], author="Codex", also_request_ids=[pending])[0], 201)
+                saved = self.request(f"{self.path}/messages/{supplement_id}")[1]
+                self.assertEqual(saved["interjection_parent_id"], original)
+
     def test_interjection_does_not_group_under_ordinary_members_relay_answer(self):
         self.dispatch_for_interjection(["Antigravity", "Codex"], sequential=True)
         self.work("Antigravity")

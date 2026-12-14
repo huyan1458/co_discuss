@@ -399,9 +399,13 @@ CASE WHEN messages.author='用户' THEN (
       JOIN messages parent ON parent.id=original.message_id AND {INTERJECTION_PARENT_SQL}
       WHERE original.room_id=messages.room_id AND (original.execution_id=i.execution_id OR original.id IN
         (SELECT request_id FROM retried_requests WHERE execution_id=i.execution_id))
-        AND original.message_id<messages.id AND (c.steer=1 OR c.resume=1) AND i.status!='failed')) AS parent_id
+        AND original.message_id<messages.id AND (c.steer=1 OR c.resume=1) AND i.status!='failed'
+        AND (e.status IN ('dispatched','started')
+          OR target.execution_id=i.execution_id
+          OR (target.answer_id IS NOT NULL AND e.result='message:' || target.answer_id)))) AS parent_id
     FROM member_requests target LEFT JOIN execution_interjections i ON i.room_id=messages.room_id
       AND i.submission_id='queue-' || messages.id || '-' || target.member_id
+    LEFT JOIN member_executions e ON e.id=i.execution_id
     LEFT JOIN execution_capabilities c ON c.execution_id=i.execution_id
     LEFT JOIN restarted_message_parents restart ON restart.request_id=target.id
     WHERE target.room_id=messages.room_id AND target.message_id=messages.id)
