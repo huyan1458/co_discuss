@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.66 (2026-12-13 18:39)
+
+- New: the project path area of "New folder" and folder editing has a "Clone from Git" tab to clone a repository and select it.
+- Changed: the "Edit and roll back" entry and its hints for messages were tidied so withdrawing and rolling back are clearer.
+
 ## 0.6.65 (2026-12-13 10:02)
 
 - New: preview support for TRAE CN (personal desktop edition, Windows) and TRAE CLI as members you can name; only full access is supported for now.

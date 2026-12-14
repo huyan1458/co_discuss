@@ -1400,10 +1400,22 @@ html[data-theme^="channel"] .dialog-form label[data-slot="label"] { color: #c1c9
   html[data-theme^="channel"] .studio-modal .dialog-body { padding: 14px 16px 16px; }
 }
 html[data-theme^="channel"] .channel-folder-modal { max-width: 420px; }
-html[data-theme^="channel"] .channel-folder-modal:has(.channel-folder-directories) { max-width: 520px; }
+html[data-theme^="channel"] .channel-folder-modal:has(.channel-folder-directories, .channel-folder-source) { max-width: 520px; }
+/* The folder dialog with project tabs: one width for both tabs, and the top pinned instead of centred, so switching tabs only
+   grows or shrinks it downward; a short screen scrolls the body. */
+html[data-theme^="channel"] .channel-folder-modal:has(.channel-folder-source) { --tw-translate-y: 0; top: max(16px, 10dvh); max-height: calc(100dvh - max(16px, 10dvh) - 16px); }
 html[data-theme^="channel"] .channel-folder-modal.share-dialog { max-width: 560px; }
 html[data-theme^="channel"] .channel-folder-modal.share-dialog.share-dialog-wide { max-width: 760px; }
 .channel-folder-directories { display: flex; flex-direction: column; gap: 6px; }
+/* Project source tabs in the folder dialog: two text tabs above one panel, so the label row stays put when switching. */
+.channel-folder-source { display: flex; gap: 2px; margin-bottom: 8px; padding: 2px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, transparent); }
+.channel-folder-source > button { flex: 1; min-height: 30px; padding: 0 10px; border-radius: 6px; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; transition: background-color .15s, color .15s; }
+.channel-folder-source > button:hover:not(.is-active) { color: var(--ui-text-highlighted); }
+.channel-folder-source > button.is-active { background: var(--ui-bg); color: var(--ui-text-highlighted); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
+.channel-folder-clone { display: flex; flex-direction: column; gap: 6px; }
+.channel-folder-clone-row { display: flex; gap: 6px; }
+.channel-folder-clone-button { flex: none; justify-content: center; width: 96px; }
+@media (max-width: 600px) { .channel-folder-source > button { min-height: 36px; } }
 .channel-folder-primary { align-self: center; flex-shrink: 0; margin-inline-end: 2px; padding: 1px 6px; border-radius: 4px; background: var(--ui-bg-accented); color: var(--ui-text-muted); font-size: 11px; line-height: 18px; }
 .channel-folder-path { overflow-wrap: anywhere; font-size: 12px; }
 html[data-theme^="channel"] .channel-folder-modal [data-slot="header"] { min-height: 0; padding: 20px 24px 12px; border-bottom: 0; }
@@ -2295,6 +2307,9 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   /* "More" heads the column in the card's top-right corner; private chat closes it at the bottom. */
   .channel-message-toolbar > :last-child { order: -1; }
   .channel-message-toolbar > .channel-private-chat-key { order: 1; }
+  /* Keep the disappearing action last. Its outside margin preserves centering on short cards. */
+  .channel-message-toolbar > .channel-retract-key { order: 1; }
+  .channel-message-toolbar.is-retract-gap { margin-bottom: calc(var(--message-action-button) + 2px); }
   /* The toolbar hangs from the card's top while its keys fit the card's height; only keys taller than the card
      centre on it, spilling evenly past both edges (user 2026-11-08). The spacer takes the free space when there is
      any, so centring only acts on an overflow. */

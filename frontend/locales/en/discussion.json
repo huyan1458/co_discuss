@@ -361,6 +361,7 @@
   "编辑后的消息": "Edited message",
   "正在读取回退范围…": "Reading rollback scope…",
   "回退并发送": "Roll back and send",
+  "编辑并回退": "Edit and roll back",
   "注释 {value1}：点击修改批注": "Note {value1}: click to edit annotation",
   "修改注释 {value1} 的批注": "Edit annotation for note {value1}",
   "展开全文": "Show full text",

@@ -2785,12 +2785,13 @@ function set_message_query(query, options = null) {
   state.query_options = query_options;
 }
 
-/** A historical message is retractable only if its request history is known. */
+/**
+ * A message is retractable only while no member has started on it, the latest one included; once started, stop the
+ * work on its card or edit the message to rewind (#32246). Needs its request history known.
+ */
 function can_retract_message(message, room) {
   const requests = room?.free?.requests;
   if (!Array.isArray(requests)) return false;
-  // The actual latest message can also take the stop-and-rewind path; a filtered tail is not the latest.
-  if (message.id === room.latest_id) return true;
   if (requests.some(request => request.message_id === message.id && ["delivering", "completed", "failed"].includes(request.status))) return false;
   if (requests.length < RECENT_REQUEST_LIMIT) return true;
   // Requests are newest by ID, with older live requests optionally included. An omitted request may share
@@ -12458,17 +12459,12 @@ async function interject_message(message_id) {
 
 /**
  * Take back the user's message, its text returning to an empty input for editing unless `restore` is false (a plain
- * delete); once members started on it, see `stop_and_rewind`.
+ * delete). The site refuses once a member started on it: that takes stopping the work or editing with an explicit rewind.
  */
 async function retract_message(message_id, restore = true) {
   const room_id = state.room.id;
   const message = state.messages.find(item => item.id === message_id);
-  let result;
-  try { result = await request_json(`/api/rooms/${room_id}/messages/${message_id}/retract`, {}); }
-  catch (error) {
-    if (error.status !== 409) throw error;
-    result = await stop_and_rewind(room_id, message_id, error);
-  }
+  const result = await request_json(`/api/rooms/${room_id}/messages/${message_id}/retract`, {});
   if (state.room?.id !== room_id) return;
   await refresh_room();
   if (!restore || state.room?.id !== room_id || element("message-input").value.trim() || state.attachment_drafts.length) return;
@@ -12535,26 +12531,9 @@ async function restore_taken_back(room_id, message, text) {
 }
 
 /**
- * Take back the latest message members already started on, like interrupting a turn: stop that work and rewind to just
- * before the message, cutting their sessions. Reads the rewind plan itself and sends its revision; anything wider (a later
- * message, or running work on other messages) is refused with the site's reason, which points to editing.
+ * Take back the owner's latest message, after a send still in flight is saved. Same rule as the card's 撤回: once a
+ * member started on it nothing is taken back, and no earlier message is tried instead.
  */
-async function stop_and_rewind(room_id, message_id, refusal) {
-  const [plan, room] = await Promise.all([rewind_plan(message_id), request_json(`/api/rooms/${room_id}`)]);
-  const own = new Set(room.free.requests.filter(item => item.message_id === message_id && item.execution_id).map(item => item.execution_id));
-  const touched = plan.members.filter(member => member.executions.length);
-  if (plan.messages !== 1 || touched.some(member => member.executions.some(id => !own.has(id)))) throw refusal;
-  const taken = new Set(touched.flatMap(member => member.executions));
-  const live = room.free.executions.filter(item => taken.has(item.id) && ["dispatched", "started"].includes(item.status));
-  const text = state.messages.find(message => message.id === message_id)?.text ?? "";
-  await request_json(`/api/rooms/${room_id}/rewind`, { message_id, revision: plan.revision });
-  const kept = touched.filter(member => member.session === "kept").map(member => display_name(member.name));
-  if (live.length) notify("info", t('已撤回；{value1}', { value1: stop_summary(live) })
-    + t('{value1}；文件改动不会恢复', { value1: kept.length ? t('；{value1} 的会话未回退，仍记得这条消息', { value1: kept.join("、") }) : "" }));
-  return { text };
-}
-
-/** Take back the owner's latest message, after a send still in flight is saved; the site refuses once a member started on it. */
 async function retract_latest() {
   const room_id = state.room?.id;
   const last = send_queue.findLast(job => job.room_id === room_id);
@@ -12568,7 +12547,7 @@ async function retract_latest() {
   }
   if (state.room?.id !== room_id) return;
   const message = latest();
-  if (message) await retract_message(message.id);
+  if (message && can_retract_message(message, state.room)) await retract_message(message.id);
 }
 
 /** What editing a message would take back, with the revision the rewind must carry. */

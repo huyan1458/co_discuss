@@ -1554,5 +1554,10 @@
   "刷新": "Refresh",
   "暂无输出": "No output yet",
   "读取日志失败": "Could not read log",
-  "{count} 天": "{count} days"
+  "{count} 天": "{count} days",
+  "项目来源": "Project source",
+  "本地项目": "Local project",
+  "我的项目": "My projects",
+  "从 Git 克隆": "Clone from Git",
+  "仅支持无需登录的 HTTPS 仓库地址；克隆默认分支，完成后回到项目页并自动选中。": "HTTPS URLs that need no sign-in only. The default branch is cloned, then the project tab reopens with it selected."
 }

@@ -385,8 +385,8 @@ async function download_current_file() {
 }
 
 
-// "转存到云盘" in the head, beside "下载" (cloud on the left, download on the right; user #16858, #19724, #19727), for both
-// message attachments and project files when the account has a cloud space. Attachment progress lives in web/app.js so it
+// "转存到云盘" in the "..." menu, just above "下载" (user #16858, #19724, #19727; moved into the menu 2026-12-14 #32231), for
+// both message attachments and project files when the account has a cloud space. Attachment progress lives in web/app.js so it
 // is polled every second; project files use the same background copy task and transfer list as ProjectFiles.vue.
 const CLOUD_STATE_MS = 1000;
 const CLOUD_POLL_MS = 1000;
@@ -452,14 +452,10 @@ function load_tab_via_cloud() {
   load(tab.value, { via_cloud: true });
 }
 
-// The menu's three file actions are 通过云盘打开, 转存到云盘 and 下载; 下载 itself switches to the cloud when that is
-// faster, so there is no separate 通过云盘下载 (user #31588).
-const cloud_open_item = computed(() => {
-  if (!can_cloud_load_tab.value) return null;
-  const via_cloud = Boolean(tab.value.loading_cloud || tab.value.loaded_via_cloud);
-  return { label: t("通过云盘打开"), icon: "i-lucide-cloud-download", disabled: via_cloud,
-    description: via_cloud ? t("已通过云盘打开") : undefined, onSelect: load_tab_via_cloud };
-});
+// 通过云盘打开 sits beside the "..." button on every width so a slow preview can be sped up in one tap (2026-12-14 user
+// #32248); it stays in place, greyed out, once the tab is loading or loaded through the cloud. 下载 itself switches to
+// the cloud when that is faster, so there is no separate 通过云盘下载 (user #31588).
+const tab_via_cloud = computed(() => Boolean(tab.value?.loading_cloud || tab.value?.loaded_via_cloud));
 
 /** Reopen a ranged PDF through the cloud once its relay pieces prove slower; back to the relay if the cloud fails. */
 async function switch_pdf_to_cloud(item, request, finish) {
@@ -488,7 +484,7 @@ watch([tab, open], ([item, visible], [previous]) => {
   if (previous !== item || !visible) stop_attachment_read(previous, true);
   if (visible && item?.reload_cancelled_attachment) load(item);
 }, { flush: "sync" });
-// A temporary file's expiry (a message's large attachment), at the end of the head's tools so nothing before it moves.
+// A temporary file's expiry (a message's large attachment), a disabled line in the "..." menu beside download.
 const expiry = computed(() => {
   cloud_tick.value;
   return expiry_of(tab.value?.attachment?.expires_at);
@@ -533,8 +529,9 @@ async function save_current_to_cloud() {
   }
 }
 
-// "在本地打开" and "在文件夹中显示", on the administrator's local page only (user 2026-11-30, #17469). They stay in place for
-// every tab, greyed out with the reason for an attachment, an answer's page or a file this computer will not start.
+// "在本地打开" and "在文件夹中显示", on the administrator's local page only (user 2026-11-30, #17469; kept 2026-12-14 #32247).
+// They stay in place for every tab, greyed out with the reason for an attachment, an answer's page or a file this
+// computer will not start.
 const local_open = computed(() => Boolean(view.value.launch?.local_open) && bridge.can_open_local());
 const preview_full_path = computed(() => {
   const item = tab.value;
@@ -569,10 +566,26 @@ async function open_local(action) {
   catch (error) { bridge.notify("error", error.message); }
   finally { item.local_open_pending = false; }
 }
+const local_items = computed(() => (local_open.value ? [
+  { label: t("在本地打开"), icon: "i-lucide-external-link", disabled: Boolean(local_open_block.value),
+    description: local_open_block.value || undefined, onSelect: () => open_local("open") },
+  { label: t("在文件夹中显示"), icon: "i-lucide-folder-open", disabled: Boolean(local_block.value),
+    description: local_block.value || undefined, onSelect: () => open_local("reveal") },
+] : []));
 
-// Desktop head keeps only the current format's primary controls (when applicable) plus fixed high-frequency file actions;
-// secondary and view-preference controls live in the "..." menu so irrelevant icons never sit permanently greyed out (user 2026-11-30, #19231/#19249).
-const has_primary_view_action = computed(() => Boolean(can_render.value || can_edit.value || can_open_html.value || (can_read.value && reader.state.reading)));
+// The file's own items, in the same order and with the same reasons on every width: the desktop head keeps only the
+// current format's primary controls, and 转存到云盘, expiry and 下载 live in the "..." menu as on phones (user
+// 2026-11-30 #19231/#19249, 2026-12-14 #32231).
+const file_transfer_items = computed(() => {
+  const items = [];
+  if (tab.value?.media?.preview) items.push({ label: t("查看原图"), icon: tab.value.loading_original ? "i-lucide-loader-circle" : "i-lucide-image", disabled: tab.value.loading_original, onSelect: show_original });
+  if (cloud_block.value !== null) items.push({ label: t("转存到云盘"), icon: "i-lucide-cloud-upload", disabled: Boolean(cloud_block.value),
+    description: cloud_block.value || undefined, onSelect: save_current_to_cloud });
+  if (expiry.value) items.push({ label: expiry.value.text, icon: "i-lucide-clock", disabled: true });
+  if (tab.value) items.push({ label: t("下载"), icon: "i-lucide-download", disabled: Boolean(download_block.value),
+    description: download_block.value || undefined, onSelect: download_current_file });
+  return items;
+});
 const desktop_more_menu = computed(() => {
   const keep_open = (action) => (event) => { event.preventDefault(); action(); };
   const groups = [];
@@ -587,16 +600,8 @@ const desktop_more_menu = computed(() => {
     ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() }
     : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => read_file() });
   if (view_items.length) groups.push(view_items);
-  if (local_open.value) groups.push([
-    { label: t("在本地打开"), icon: "i-lucide-external-link", disabled: Boolean(local_open_block.value),
-      description: local_open_block.value || undefined, onSelect: () => open_local("open") },
-    { label: t("在文件夹中显示"), icon: "i-lucide-folder-open", disabled: Boolean(local_block.value),
-      description: local_block.value || undefined, onSelect: () => open_local("reveal") },
-  ]);
-  const secondary = [];
-  if (cloud_open_item.value) secondary.push(cloud_open_item.value);
-  if (tab.value?.media?.preview) secondary.push({ label: t("查看原图"), icon: tab.value.loading_original ? "i-lucide-loader-circle" : "i-lucide-image", disabled: tab.value.loading_original, onSelect: show_original });
-  if (secondary.length) groups.push(secondary);
+  if (local_items.value.length) groups.push(local_items.value);
+  if (file_transfer_items.value.length) groups.push(file_transfer_items.value);
   return groups;
 });
 const active_more_menu = computed(() => folded_actions.value ? file_menu.value : desktop_more_menu.value);
@@ -610,19 +615,7 @@ const file_menu = computed(() => {
     { label: t('放大字号'), icon: "i-lucide-a-arrow-up", disabled: font_scale.value >= FONT_SCALE_MAX, onSelect: keep_open(() => change_font_scale(1)) },
     { label: t('恢复默认字号（当前 {value1}%）', { value1: Math.round(font_scale.value * 100) }), icon: "i-lucide-rotate-ccw", disabled: font_scale.value === 1, onSelect: keep_open(() => change_font_scale(0)) },
   ]);
-  const rest = [];
-  if (tab.value?.media?.preview) rest.push({ label: t("查看原图"), icon: tab.value.loading_original ? "i-lucide-loader-circle" : "i-lucide-image", disabled: tab.value.loading_original, onSelect: show_original });
-  if (cloud_open_item.value) rest.push(cloud_open_item.value);
-  if (cloud_block.value !== null) rest.push({ label: t("转存到云盘"), icon: "i-lucide-cloud-upload", disabled: Boolean(cloud_block.value),
-    description: cloud_block.value || undefined, onSelect: save_current_to_cloud });
-  if (expiry.value) rest.push({ label: expiry.value.text, icon: "i-lucide-clock", disabled: true });
-  if (tab.value) rest.push({ label: t("下载"), icon: "i-lucide-download", disabled: Boolean(download_block.value),
-    description: download_block.value || undefined, onSelect: download_current_file });
-  if (local_open.value) rest.push(
-    { label: t("在本地打开"), icon: "i-lucide-external-link", disabled: Boolean(local_open_block.value),
-      description: local_open_block.value || undefined, onSelect: () => open_local("open") },
-    { label: t("在文件夹中显示"), icon: "i-lucide-folder-open", disabled: Boolean(local_block.value),
-      description: local_block.value || undefined, onSelect: () => open_local("reveal") });
+  const rest = [...file_transfer_items.value, ...local_items.value];
   if (showing_source.value) rest.push({ label: wrap.value ? t('关闭自动换行') : t('自动换行'), icon: "i-lucide-wrap-text", onSelect: () => { wrap.value = !wrap.value; } });
   if (can_edit.value) rest.push({ label: t('编辑'), icon: "i-lucide-pencil", disabled: tab.value.starting_edit, onSelect: () => start_edit() });
   if (can_read.value) rest.push(reader.state.reading ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() } : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => read_file() });
@@ -1971,16 +1964,12 @@ onBeforeUnmount(() => {
             <button type="button" :aria-pressed="!source" :title="t('预览')" @click="source = false"><UIcon name="i-lucide-eye" class="project-mode-icon" /><span>{{ t('预览') }}</span></button>
             <button type="button" :aria-pressed="source" :title="t('源码')" @click="source = true"><UIcon name="i-lucide-code-xml" class="project-mode-icon" /><span>{{ t('源码') }}</span></button>
           </div>
-          <span v-if="has_primary_view_action" class="project-editor-sep" aria-hidden="true"></span>
-          <span v-if="expiry" class="project-editor-expiry" :class="`is-${expiry.tone}`" :title="tab.attachment.expires_at"><UIcon name="i-lucide-clock" />{{ expiry.text }}</span>
-          <span v-if="cloud_block !== null" class="project-editor-tool" :title="cloud_block || undefined">
-            <UButton icon="i-lucide-cloud-upload" color="neutral" variant="ghost" size="sm" :title="cloud_block ? undefined : t('转存到云盘')" :aria-label="t('转存到云盘')" :disabled="Boolean(cloud_block)" @click="save_current_to_cloud" />
-          </span>
-          <span class="project-editor-tool" :title="download_block || undefined">
-            <UButton icon="i-lucide-download" color="neutral" variant="ghost" size="sm" :title="download_block ? undefined : t('下载')" :aria-label="t('下载')" :aria-description="download_block || undefined" :disabled="!tab || Boolean(download_block)" @click="download_current_file" />
-          </span>
         </div>
         <div class="project-editor-window-actions">
+          <span v-if="can_cloud_load_tab" class="project-editor-tool" :title="tab_via_cloud ? t('已通过云盘打开') : t('通过云盘打开')">
+            <UButton icon="i-lucide-cloud-download" color="neutral" variant="ghost" size="sm" :aria-label="t('通过云盘打开')" :aria-description="tab_via_cloud ? t('已通过云盘打开') : undefined"
+              :title="tab_via_cloud ? t('已通过云盘打开') : t('通过云盘打开')" :loading="Boolean(tab?.loading_cloud)" :disabled="tab_via_cloud" @click="load_tab_via_cloud" />
+          </span>
           <span class="project-editor-tool" :title="active_more_menu.length ? t('更多操作') : t('当前预览方式不支持此操作')">
             <UDropdownMenu :items="active_more_menu" :disabled="!active_more_menu.length" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="sm" :aria-label="t('更多操作')" :title="active_more_menu.length ? t('更多操作') : t('当前预览方式不支持此操作')" :disabled="!active_more_menu.length" :loading="folded_actions ? (tab?.starting_edit || tab?.loading_original) : Boolean(tab?.loading_original)" /></UDropdownMenu>
           </span>
@@ -2194,8 +2183,6 @@ onBeforeUnmount(() => {
 .project-editor-window-actions { grid-area: window; padding: 0 6px; }
 .project-editor-file-actions:empty + .project-editor-window-actions { border-left: 1px solid var(--ui-border); }
 .project-editor-modes { display: flex; padding: 2px; border-radius: 6px; background: var(--ui-bg-accented); }
-.project-editor-expiry { display: inline-flex; flex-shrink: 0; gap: 4px; align-items: center; margin-right: 4px; color: var(--ui-text-dimmed); font-size: 12px; white-space: nowrap; }
-.project-editor-expiry.is-today { color: var(--ui-warning); }
 .project-editor-modes button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 4px; font-size: 12px; color: var(--ui-text-muted); cursor: pointer; }
 .project-mode-icon { flex-shrink: 0; width: 14px; height: 14px; }
 .project-editor-modes button:hover { color: var(--ui-text); }

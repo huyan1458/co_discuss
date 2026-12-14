@@ -2091,44 +2091,16 @@ test("a send the network drops goes again by itself with the same submission bef
   assert.equal(state.failed_sends.length, 1, "only then does it stay as a failed card");
 });
 
-/** The page's stop wording, read from what each execution's adapter reported. */
-function stop_source() {
-  return source.slice(source.indexOf("function stop_label("), source.indexOf("/** Stop the whole free room"));
-}
-
-test("retracting the latest message members started on stops that work and rewinds, but nothing wider", async () => {
-  const posts = [], notified = [];
-  const input = { value: "" };
-  const refusal = Object.assign(new Error("已有成员开始处理这条消息，不能撤回；可以编辑这条消息回退到它之前"), { status: 409 });
-  let plan, room;
-  const state = { room: { id: "one" }, messages: [{ id: 5, text: "原问题" }], attachment_drafts: [] };
-  const context = vm.createContext({ state, element: () => input, room_timing_mark() {}, notify: (level, text) => notified.push([level, text]),
-    display_name: name => name, refresh_room: async () => {}, rewind_plan: async () => plan,
-    fill_composer: (text) => { input.value = text; }, renumber_placeholders() {}, preupload_drafts() {}, publish_view() {},
-    request_json: async (url, payload) => {
-      if (url.endsWith("/retract")) throw refusal;
-      if (payload === undefined) return room;
-      posts.push([url, payload]);
-      return {};
-    } });
-  vm.runInContext(stop_source(), context);
+test("withdrawal refused after work starts never stops or rewinds the room", async () => {
+  const calls = [];
+  const refusal = Object.assign(new Error("不能撤回"), { status: 409 });
+  const context = vm.createContext({
+    state: { room: { id: "one" }, messages: [{ id: 5 }] },
+    request_json: async url => { calls.push(url); throw refusal; }
+  });
   vm.runInContext(source.slice(source.indexOf("async function retract_message("), source.indexOf("/** What editing a message would take back")), context);
-  plan = { messages: 1, revision: "r1", members: [{ name: "Codex", session: "cut", executions: [9] }, { name: "Claude", session: "kept", executions: [10] }] };
-  room = { free: { members: [{ name: "Codex", adapter: "codex_cli" }, { name: "Claude", adapter: "claude" }],
-    requests: [{ message_id: 5, execution_id: 9 }, { message_id: 5, execution_id: 10 }],
-    executions: [{ id: 9, member: "Codex", status: "started", capabilities: { stoppable: true, progress: true } },
-      { id: 10, member: "Claude", status: "started", capabilities: { stoppable: false, progress: false } }] } };
-  await context.retract_message(5);
-  assert.equal(JSON.stringify(posts), JSON.stringify([["/api/rooms/one/rewind", { message_id: 5, revision: "r1" }]]), "the rewind carries the plan's revision");
-  assert.equal(input.value, "原问题");
-  assert.match(notified[0][1], /^已撤回；正在停止 Codex；Claude 在自己的窗口或 App 里，本机停不了.*手动停止.*Claude 的会话未回退.*文件改动不会恢复$/,
-    "a window the runner cannot stop is not called stopped");
-  posts.length = 0;
-  plan = { ...plan, members: [{ name: "Codex", session: "cut", executions: [9, 3] }] };
-  await assert.rejects(context.retract_message(5), /不能撤回/, "work on other messages is left to editing");
-  plan = { ...plan, messages: 2, members: [{ name: "Codex", session: "cut", executions: [9] }] };
-  await assert.rejects(context.retract_message(5), /不能撤回/, "a message with later records is left to editing");
-  assert.deepEqual(posts, []);
+  await assert.rejects(context.retract_message(5), /不能撤回/);
+  assert.deepEqual(calls, ["/api/rooms/one/messages/5/retract"]);
 });
 
 test("attachment selection enforces count and size without consuming ordinary clipboard text", () => {
@@ -5048,6 +5020,8 @@ test("retract availability does not mistake a filtered tail or missing historica
   assert.equal(context.can_retract_message(message(102, 102), room), true);
   assert.equal(context.can_retract_message(message(200, 200), room), false);
   assert.equal(context.can_retract_message(message(205, 205), room), true);
+  requests.unshift({ message_id: 205, status: "delivering", created_at: 205 });
+  assert.equal(context.can_retract_message(message(205, 205), room), false);
 });
 
 /** A theme fixture whose network answers come from a route table. */
@@ -6208,28 +6182,25 @@ test("site deployment forwards set, keep and clear password choices without stor
 test("multi-file HTML preview keeps download disabled with a reason", async () => {
   const component = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
   const forms = [
-    component.slice(component.indexOf("const download_block ="), component.indexOf('// "转存到云盘" in the head')),
-    component.slice(component.indexOf("const file_menu ="), component.indexOf("/**\n * Check whether this computer", component.indexOf("const file_menu ="))),
+    component.slice(component.indexOf("const download_block ="), component.indexOf("const CLOUD_STATE_MS =")),
+    component.slice(component.indexOf("const local_items ="), component.lastIndexOf("/**", component.indexOf(" * Check whether this computer"))),
   ];
   const tab = ref({ metadata: { html_kind: "multi" }, room_id: "room", path: "dist/index.html", root: 0 });
   const downloads = [];
   const values = Object.fromEntries(["can_scale", "cloud_block", "expiry", "local_open", "showing_source", "can_edit",
     "can_read", "can_open_html", "can_render", "narrow"].map(key => [key, ref(false)]));
-  const context = { t, computed, tab, ...values, cloud_block: ref(null), cloud_open_item: ref(null), bridge: { download_project_file: (...args) => downloads.push(args) } };
-  const state = vm.runInNewContext(forms.join("\n") + "\n({ download_block, download_current_file, file_menu })", context);
+  const context = { t, computed, tab, ...values, cloud_block: ref(null), bridge: { download_project_file: (...args) => downloads.push(args) } };
+  const state = vm.runInNewContext(forms.join("\n") + "\n({ download_block, download_current_file, desktop_more_menu, file_menu })", context);
   const menu_download = () => state.file_menu.value.flat().find(item => item.label === "下载");
   assert.match(state.download_block.value, /整个文件夹/);
   assert.equal(menu_download().disabled, true);
   assert.equal(menu_download().description, state.download_block.value);
   await menu_download().onSelect();
   assert.deepEqual(downloads, []);
-  const toolbar = component.match(/<UButton icon="i-lucide-download"[^>]*\/>/)[0];
-  const render_download = new Function("Vue", compile(toolbar, { prefixIdentifiers: true, isCustomElement: () => true }).code)(vue_runtime);
   for (const [kind, blocked] of [["multi", true], ["single", false], [undefined, false]]) {
     tab.value = { ...tab.value, metadata: undefined, page: { url: "http://p0123456789abcdef.localhost:8765/", html_kind: kind } };
     assert.equal(menu_download().disabled, blocked);
-    assert.equal(render_download({ tab: tab.value, download_block: state.download_block.value, t,
-      download_current_file: state.download_current_file }, []).props.disabled, blocked);
+    assert.equal(state.desktop_more_menu.value.flat().find(item => item.label === "下载").disabled, blocked);
     await menu_download().onSelect();
   }
   assert.deepEqual(downloads, [["room", "dist/index.html", 0], ["room", "dist/index.html", 0]]);
@@ -6237,17 +6208,12 @@ test("multi-file HTML preview keeps download disabled with a reason", async () =
 
 test("the file preview download uses the displayed address and never opens it when signing fails", async () => {
   const source = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8");
-  const start = source.indexOf("async function download_current_file()"), end = source.indexOf('// "转存到云盘" in the head', start);
-  const menus = source.slice(source.indexOf("const desktop_more_menu ="), source.indexOf("/**\n * Check whether this computer"));
+  const start = source.indexOf("async function download_current_file()"), end = source.indexOf("const CLOUD_STATE_MS =", start);
   const file = { file_name: "big.pdf", url: "/original" };
   const resolved_url = "https://cloud.example/preview";
   const saved = [], notices = [];
   let fail = false;
-  const closed = Object.fromEntries(["can_scale", "showing_source", "can_read", "local_open", "expiry", "can_edit",
-    "can_open_html", "can_render", "narrow"].map(key => [key, ref(false)]));
-  const { download_current_file: download, desktop_more_menu, file_menu } = vm.runInNewContext(
-    source.slice(start, end) + menus + "({ download_current_file, desktop_more_menu, file_menu })", {
-    ...closed, cloud_block: ref(null), cloud_open_item: ref(null),
+  const download = vm.runInNewContext(source.slice(start, end) + "\ndownload_current_file", {
     computed, t, tab: { value: { attachment: file, resolved_url, loaded_via_cloud: false } }, download_block: { value: "" },
     bridge: {
       attachment_preview_download_url: async (attachment, url) => {

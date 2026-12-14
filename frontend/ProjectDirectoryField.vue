@@ -9,7 +9,9 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { t } from './i18n.js';
 
 const props = defineProps({ placeholder: { type: String, default: t('输入完整路径，或选择项目') }, disabled: { type: Boolean, default: false },
-  modelValue: { type: String, default: undefined }, compact: { type: Boolean, default: false } });
+  modelValue: { type: String, default: undefined }, compact: { type: Boolean, default: false },
+  // A form with its own Git tab turns the field's clone button off.
+  clonable: { type: Boolean, default: true } });
 const emit = defineEmits(["update:modelValue"]);
 const bound = computed(() => props.modelValue !== undefined);
 const { view, bridge } = inject("discussion");
@@ -305,7 +307,7 @@ async function save_projects() {
         </button>
       </UDropdownMenu>
       <span class="project-select-actions">
-        <UButton icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
+        <UButton v-if="props.clonable" icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
         <slot name="actions" />
       </span>
     </div>
@@ -328,7 +330,7 @@ async function save_projects() {
     <UButton v-if="savable" icon="i-lucide-bookmark-plus" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="t('加入常用项目')" :title="t('加入常用项目')" :disabled="props.disabled" @click="save_temporary" />
     <UButton v-if="browsable" icon="i-lucide-folder-open" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="native ? t('在本机选择项目目录') : t('浏览电脑上的文件夹')"
       :title="!native ? t('浏览电脑上常用项目中的文件夹') : picking ? t('目录选择窗口已打开，请在本机窗口中选择') : t('在本机选择文件夹')" :loading="picking" :disabled="props.disabled" @click="pick_directory" />
-    <UButton v-if="browsable" icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
+    <UButton v-if="browsable && props.clonable" icon="i-lucide-git-branch-plus" color="neutral" variant="ghost" size="xs" class="project-browse" :aria-label="t('从 Git 仓库克隆')" :title="t('从 Git 仓库克隆')" :disabled="props.disabled" @click="open_clone" />
     <slot name="actions" />
   </div>
 

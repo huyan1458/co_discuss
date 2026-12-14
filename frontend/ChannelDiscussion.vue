@@ -4914,6 +4914,8 @@ function resend_failed(report) {
 /** Reuse the existing original-record actions in the message overflow menu; where retract and edit take the toolbar, reply moves here. */
 function message_actions(message) {
   return [[
+    // First, since the open menu covers the toolbar pencil; same condition and flow as that pencil.
+    ...(can_take_back(message) && editing.value.id !== message.id ? [{ label: t('编辑并回退'), icon: "i-lucide-pencil", onSelect: () => { edit_from_menu = true; start_edit(message); } }] : []),
     ...(intervention_note(message) !== undefined ? [{ label: t('补充撤回或改派原因'), icon: "i-lucide-pencil", onSelect: () => open_intervention(message) }] : []),
     ...(can_take_back(message) || has_private_chat(message) ? [{ label: t('回复'), icon: "i-lucide-corner-up-left", onSelect: () => reply_to(message) }] : []),
     ...(narrow.value && speech_ready.value && !view.value.share && message.kind !== "receipt" && editing.value.id !== message.id ? [reader.state.message_id === message.id
@@ -5095,6 +5097,15 @@ async function start_edit(message) {
     const plan = await bridge.rewind_plan(message.id);
     if (editing.value.id === message.id) editing.value = { ...editing.value, plan };
   } catch (error) { if (editing.value.id === message.id) editing.value = { ...editing.value, error: error.message }; }
+}
+// Set when the edit was opened from the "…" menu: closing the menu would hand focus back to its trigger.
+let edit_from_menu = false;
+/** Keep focus in the edit box the menu just opened instead of returning it to the "…" key. */
+function menu_close_focus(event) {
+  if (!edit_from_menu) return;
+  edit_from_menu = false;
+  event.preventDefault();
+  nextTick(() => document.querySelector(".channel-edit textarea")?.focus());
 }
 function cancel_edit() { editing.value = NO_EDIT; }
 /** Rewind to just before the message with the plan read on opening, then send the edited text in its place. */
@@ -5525,7 +5536,7 @@ let last_escape = 0;
 /**
  * Two Esc presses within a moment take back the latest own message, like its card's 撤回, and fill the text back in.
  * Only from an empty composer (or the page while the composer is locked for sending), so a draft is never at stake;
- * the site refuses once a member started on the message, and says so.
+ * once a member started on the latest message nothing is taken back, and no earlier message is tried instead.
  */
 function retract_shortcut(event) {
   if (view.value.share) return;
@@ -6102,14 +6113,14 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <!-- Inside its own card: between two cards it read as belonging to the next one. -->
             <div v-if="card.locate" class="channel-locate"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
           </template>
-          <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar">
+          <template #header><div class="channel-message-actions"><div class="channel-message-stack"><div class="channel-message-toolbar" :class="{ 'is-retract-gap': card.can_take_back && !card.can_retract && !card.editing }">
             <!-- Private chat joins the toolbar group at the end opposite "…": the bottom of the column with a mouse, the left end on touch screens. -->
             <component v-if="card.private_chat" :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" :text="t('私聊：查看这次执行的过程')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key" size="xs" color="neutral" variant="ghost" :aria-label="t('查看 #{value1} 的执行过程', { value1: message.id })" @click="open_private_chat(act, message.author, card.execution_id)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.private_chat && !card.can_take_back && !is_share" :text="t('回复')"><UButton icon="i-lucide-corner-up-left" size="xs" color="neutral" variant="ghost" :aria-label="t('回复 #{value1}', { value1: message.id })" @click="reply_to(message)" /></component>
-            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
+            <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_retract && !card.editing" :text="t('撤回')"><UButton icon="i-lucide-undo-2" class="channel-retract-key" size="xs" color="neutral" variant="ghost" :aria-label="t('撤回 #{value1}', { value1: message.id })" @click="retract(message.id)" :loading="card.retracting" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="card.can_take_back && !card.editing" :text="t('编辑')"><UButton icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" :aria-label="t('编辑 #{value1}，回退到它之前重新发送', { value1: message.id })" aria-expanded="false" @click="start_edit(message)" /></component>
             <component :is="card.armed ? UTooltip : BareSlot" disable-hoverable-content :ui="KEY_TIP_UI" v-if="!card.narrow && speech_ready && !is_share && message.kind !== 'receipt' && !card.editing" :text="card.reading ? t('停止朗读') : t('朗读')"><UButton :icon="card.reading ? 'i-lucide-square' : 'i-lucide-volume-2'" size="xs" color="neutral" variant="ghost" :aria-label="card.reading ? t('停止朗读') : t('从 #{value1} 开始朗读', { value1: message.id })" @click="card.reading ? reader.stop() : reader.start(message.id)" /></component>
-            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5 }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>
+            <UDropdownMenu v-if="card.armed" :open="card.menu_open" :items="card.actions" :content="{ align: 'start', sideOffset: 5, onCloseAutoFocus: menu_close_focus }" :ui="{ content: 'channel-menu' }" @update:open="(open) => menu_open_id = open ? message.id : 0"><UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" /></UDropdownMenu>
             <UButton v-else icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('消息 #{value1} 的更多操作', { value1: message.id })" aria-haspopup="menu" @click="open_card_menu(message.id)" />
           </div></div></div></template>
         </UChatMessage>
@@ -6290,6 +6301,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <ComposerModeSwitch v-if="media_controls" variant="rail" class="composer-media-rail" :model-value="composer_mode" :image-status="media_mode_status('image')" :video-status="media_mode_status('video')" @update:model-value="select_composer_mode" />
         <UChatPrompt ref="prompt" v-model="text" :submit-on-enter="ENTER_SENDS" :enterkeyhint="ENTER_SENDS ? 'send' : 'enter'" :autofocus="false" :rows="1" :maxrows="EDITOR_MAX_ROWS" :placeholder="composer_placeholder" :aria-label="t('留言正文')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :aria-expanded="!!mention_context" :aria-controls="mention_context ? 'channel-mention-list' : undefined" :aria-activedescendant="mention_context && mention_active ? `channel-mention-${mention_options.indexOf(mention_active)}` : undefined" variant="outline" color="neutral" class="channel-composer" :class="{ 'has-mentions': mention_mirror, 'is-media-mode': composer_mode !== 'text' }" :ui="{ header: 'channel-composer-header', base: 'channel-editor', footer: 'channel-composer-footer' }" @submit="send">
         <template #header>
+          <!-- The reply target names what the whole draft answers, so it heads the box above the attachments (user #32166). -->
+          <div v-if="view.reply_to" class="channel-reply-draft"><UIcon name="i-lucide-corner-up-left" /><span>{{ t('回复 #{value1}', { value1: view.reply_to }) }}</span><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="t('取消回复')" @click="act('cancel_reply')" /></div>
           <div v-if="visible_attachments.length || file_refs.length || excerpts.length" class="attachment-drafts">
             <UButton v-if="excerpt_recipient" type="button" size="xs" variant="soft" color="neutral"
               :label="t('点名 {member}', { member: bridge.display_name(excerpt_recipient) })" @click="mention_excerpt_recipient" />
@@ -6346,7 +6359,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <UIcon name="i-lucide-lightbulb" /><span>{{ t("关于经验：{text}", { text: item.text }) }}</span>
             <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="t('移除经验注释')" @click="bridge.cancel_experience_reference(item.id)" />
           </div>
-          <div v-if="view.reply_to" class="channel-reply-draft"><UIcon name="i-lucide-corner-up-left" /><span>{{ t('回复 #{value1}', { value1: view.reply_to }) }}</span><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="t('取消回复')" @click="act('cancel_reply')" /></div>
         </template>
         <div v-if="mention_mirror" ref="mirror" class="channel-editor channel-editor-mirror" aria-hidden="true" v-html="mention_mirror"></div>
         <template #footer>
