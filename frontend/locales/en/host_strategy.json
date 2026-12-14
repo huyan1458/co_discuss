@@ -1,0 +1,14 @@
+{
+  "管理策略": "Manage strategies",
+  "我的策略": "My strategies",
+  "查看主持策略": "Browse host strategies",
+  "当前查看「{name}」": "Viewing “{name}”",
+  "均衡沿用主持人的通用规则，没有额外的策略正文。": "Balanced uses the host’s shared rules without additional instructions.",
+  "复制为新策略": "Copy as new strategy",
+  "已有同名个人策略，请换一个名称": "A personal strategy already has this name. Choose a different name.",
+  "已有同名个人策略，无法恢复": "A personal strategy with this name already exists. Restore canceled.",
+  "复制为个人策略后可编辑": "Make a personal copy to edit this strategy",
+  "只能删除个人策略": "Only personal strategies can be deleted",
+  "编辑个人策略「{name}」": "Edit personal strategy “{name}”",
+  "策略正文": "Strategy instructions"
+}

@@ -94,12 +94,13 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 - **Questions for you**: when a member needs your decision it asks in the room, and an answer card appears above the input box. [Working in a room](docs/en/guide/working.md)
 - **Structured discussions** — Set a goal and limits on rounds or time. Members cannot read each other’s opening answers during the independent round. The host can schedule follow-up questions if time and rounds remain. [Discussions](docs/en/guide/discussion.md)
 - **Goal** — The host pursues an objective within its permissions and budget. If a decision has been waiting for more than three minutes and the local service is online, it tries your enabled notification channels. [Goal](docs/en/guide/goal.md)
+- **Strategies & prompts** — Try host rules in one room, confirm suggestions under replies, or compare shared and platform prompts. [Host strategies and prompts](docs/en/guide/members.md#host-strategies-and-prompts)
 - **Smart scheduling** (optional): use your own key to let a decision model route routine work, so the host isn't woken every time. Once enabled, the room title and relevant messages go to the provider you choose. [Smart scheduling](docs/en/guide/scheduling.md)
 
 ### Reuse and extend
 
 - **Senior Designer** — Invite the built-in visual design adviser for websites, documents, and slides. Optionally connect Juice on the local computer. [Members](docs/en/guide/members.md)
-- **Workflows** — Save a division of work for reuse. Project workflows are available in rooms using that project; global workflows work across projects. Grant the host workflow permission to enable one. Five workflows are available as an opt-in during setup. Advisers can bring reference material and skills. [Workflows](docs/en/guide/workflows.md)
+- **Workflows** — Save a division of work for reuse. Project workflows are available in rooms using that project; global workflows work across projects. Grant the host workflow permission to enable one. Five workflows are available as an opt-in during setup. Advisers can bring reference material and skills. [Workflows](docs/en/guide/workflows.md) · [Workflow ideas](docs/en/guide/workflows.md#workflow-ideas)
 - **Mix connection types** — Local CLIs, desktop apps, model APIs and manually connected sessions can work in one room. Supported sessions can be resumed. CLIs and APIs offer access levels according to their capabilities. Desktop apps and manual sessions retain their original tool’s permissions. [Members](docs/en/guide/members.md)
 - **External members** — With CoDiscuss running on both computers and the room owner connected to a relay-enabled site, invite a supported CLI or API member from the other computer. It answers using the lender’s quota and has read-only access to shared project files if authorized. It can submit proposed changes for the room owner to review and apply. The owner can also inspect the read history and revoke access. Supported tools and access levels vary by operating system. [External members](docs/en/guide/external-members.md)
 
@@ -115,7 +116,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 - **Context and usage limits** — See the most recent available context reading and the usage windows or balance your account reports. Common windows are five hours and seven days, and the usage table can refresh supported CLI accounts on demand. [Members](docs/en/guide/members.md#see-context-and-usage-limits)
 - **Cross-room analytics**: compare model usage and delivery outcomes within each room, open runs that need attention, and generate a share image locally. [Analytics](docs/en/guide/analytics.md)
 - **Deploy as website**: publish a page or built folder a member made to a public address for 7 days, renewable, after you confirm what goes out. [Working in a room](docs/en/guide/working.md#8-deploy-a-page-as-a-website)
-- **MOSS (formerly Platform steward)**: check which rooms need you, get help with CoDiscuss, or request platform tasks in a dedicated conversation. [MOSS](docs/en/guide/steward.md)
+- **MOSS (formerly Platform steward)**: check which rooms need you, get help with CoDiscuss, or request platform tasks in a dedicated conversation. [MOSS](docs/en/guide/steward.md) · [Daily review](docs/en/guide/steward.md#daily-review)
 - **Hosted accounts** — A Windows administrator can create an isolated account in the admin panel. Configure a remote entry point to let its user sign in from a browser outside your network. [Admin panel and hosted accounts](docs/en/guide/admin.md)
 
 ## Supported Participants

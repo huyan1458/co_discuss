@@ -13,7 +13,9 @@ import WorkflowParts from "./WorkflowParts.vue";
 import WorkflowExperts from "./WorkflowExperts.vue";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import { t } from "./i18n.js";
+import { order_mode } from "./order/order-mode.js";
 
+const emit = defineEmits(["open-suggestions"]);
 const library = use_workflow_library();
 const {
   available, workflows, writable_roots, draft, saved_id, saved_key,
@@ -31,6 +33,9 @@ const pane = ref("canvas");
 const canvas = ref(null);
 // 专家配置: one table for every card's software, model, strength and access; marked when a card's software is not set up here.
 const { view } = inject("discussion");
+// Suggestions belong to the account, independently of the open workflow's write access.
+const can_open_suggestions = computed(() => available.value && !order_mode && !view.value.share && !view.value.guest
+  && (view.value.admin?.local || view.value.admin?.logged_in));
 const experts_open = ref(false);
 // The card the panel opens at: the one whose settings key (or double click) opened it; the toolbar opens at the first.
 const experts_focus = ref("");
@@ -117,10 +122,14 @@ function start_resize(event) {
 <template>
   <section class="workflow-library" :class="{ 'has-skill': show_skill, 'is-stacked': stacked }" :aria-label="t('工作流')"
     :style="{ '--workflow-skill-width': `${skill_width}px` }">
-    <div v-if="stacked && (draft || loading)" class="workflow-tabs-view"><div class="workflow-tabs-segment" role="tablist" :aria-label="t('画布或工作流说明')">
-      <button type="button" role="tab" :aria-selected="pane === 'canvas'" :title="t('画布：成员卡片与示意连线')" @click="pane = 'canvas'"><UIcon name="i-lucide-network" class="workflow-library-icon" />{{ t('画布') }}</button>
-      <button type="button" role="tab" :aria-selected="pane === 'skill'" :title="t('工作流：主持人照着派活的 SKILL.md')" @click="pane = 'skill'"><UIcon :name="scope ? 'i-lucide-git-branch' : 'i-lucide-file-text'" class="workflow-library-icon" />{{ scope ? t('子工作流') : t('工作流') }}</button>
-    </div></div>
+    <div v-if="stacked && (draft || loading)" class="workflow-tabs-view">
+      <div class="workflow-tabs-segment" role="tablist" :aria-label="t('画布或工作流说明')">
+        <button type="button" role="tab" :aria-selected="pane === 'canvas'" :title="t('画布：成员卡片与示意连线')" @click="pane = 'canvas'"><UIcon name="i-lucide-network" class="workflow-library-icon" />{{ t('画布') }}</button>
+        <button type="button" role="tab" :aria-selected="pane === 'skill'" :title="t('工作流：主持人照着派活的 SKILL.md')" @click="pane = 'skill'"><UIcon :name="scope ? 'i-lucide-git-branch' : 'i-lucide-file-text'" class="workflow-library-icon" />{{ scope ? t('子工作流') : t('工作流') }}</button>
+      </div>
+      <UButton v-if="can_open_suggestions" type="button" aria-haspopup="dialog" size="xs" color="neutral" variant="ghost" class="shrink-0"
+        :label="t('工作流建议')" @click="emit('open-suggestions')" />
+    </div>
     <div v-show="!stacked || pane === 'canvas' || (!draft && !loading)" class="workflow-library-stage">
       <WorkflowCanvas v-if="draft || loading" ref="canvas" :key="draft ? canvas_key : 'loading'" :flow="draft ? current.flow : placeholder.flow" :agents="draft ? current.agents : placeholder.agents" :reserved="reserved" :compact="stacked"
         :shared="scope && draft ? draft.agents : null" :subs="draft && !scope ? subs : null" :readonly="!draft || draft_readonly"
@@ -136,6 +145,10 @@ function start_resize(event) {
           </span>
           <UTooltip :text="!draft ? loading : draft_readonly ? t('只读项目目录，不可修改') : experts_missing ? t('专家配置：有卡片的软件本机未配置') : t('专家配置：每张卡片的软件、模型、强度与项目权限')"><span class="workflow-library-action">
             <UButton :icon="experts_missing ? 'i-lucide-triangle-alert' : 'i-lucide-sliders-horizontal'" :label="iconsOnly ? undefined : t('专家配置')" :aria-label="t('专家配置')" :size="stacked ? 'xs' : 'sm'" :color="experts_missing ? 'warning' : 'neutral'" variant="ghost" :disabled="!draft || draft_readonly" @click="experts_focus = ''; experts_open = true" /></span></UTooltip>
+          <UTooltip v-if="!stacked && can_open_suggestions" :text="t('工作流建议')">
+            <UButton type="button" aria-haspopup="dialog" icon="i-lucide-lightbulb" :label="iconsOnly ? undefined : t('工作流建议')" :aria-label="t('工作流建议')"
+              size="sm" color="neutral" variant="ghost" @click="emit('open-suggestions')" />
+          </UTooltip>
           <UTooltip v-if="folded" :text="!draft ? loading : draft_readonly ? t('只读项目目录，不可修改') : t('自动整理')"><span class="workflow-library-action"><UButton icon="i-lucide-wand-sparkles" size="xs" color="neutral" variant="ghost" :aria-label="t('自动整理')" :disabled="!arrange" @click="arrange?.()" /></span></UTooltip>
         </template>
         <!-- On a desktop 保存归属 and 保存 sit in the page's header bar (WorkflowSaveControls.vue, #16186). -->
@@ -173,6 +186,8 @@ function start_resize(event) {
           <UIcon name="i-lucide-network" />
           <UDropdownMenu :items="add_items" :ui="{ content: 'channel-menu' }"><UButton icon="i-lucide-plus" :label="t('新建工作流')" color="neutral" variant="soft" /></UDropdownMenu>
         </template>
+        <UButton v-if="can_open_suggestions" type="button" aria-haspopup="dialog" icon="i-lucide-lightbulb" :label="t('工作流建议')"
+          color="neutral" variant="ghost" @click="emit('open-suggestions')" />
       </div>
     </div>
     <template v-if="show_skill">
@@ -220,8 +235,8 @@ function start_resize(event) {
 /* Stacked (phone, upright tablet): a centred "画布 | 工作流" segmented switch on top; the rest is the canvas or SKILL.md. */
 .workflow-library.is-stacked, .workflow-library.is-stacked.has-skill { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .workflow-library.is-stacked :deep(.workflow-skill) { min-height: 0; border-left: 0; }
-.workflow-tabs-view { display: flex; justify-content: center; padding: 6px 12px; border-bottom: 1px solid var(--ui-border-muted); background: var(--ui-bg); }
-.workflow-tabs-segment { display: flex; gap: 2px; width: min(260px, 100%); padding: 2px; border-radius: 9px; background: var(--ui-bg-accented); }
+.workflow-tabs-view { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--ui-border-muted); background: var(--ui-bg); }
+.workflow-tabs-segment { display: flex; flex: 1 1 180px; gap: 2px; max-width: 260px; padding: 2px; border-radius: 9px; background: var(--ui-bg-accented); }
 .workflow-tabs-segment > button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; height: 30px; border-radius: 7px; color: var(--ui-text-muted);
   font-size: 13px; white-space: nowrap; }
 .workflow-tabs-segment > button[aria-selected="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); box-shadow: 0 1px 3px rgb(0 0 0 / .2); }

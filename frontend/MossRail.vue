@@ -17,19 +17,10 @@ import { locale, t } from "./i18n.js";
 /**
  * MOSS's rail, laid out as a room's rail is (#15890): the software it runs on as one member row (state light, context
  * ring and configuration menu), then the work it has sent out with where each piece stands.
- * Emits `open-room` with a room id when a row is chosen.
+ * Emits `open-room` with the chosen room id and `open-reviews` for the owner's daily review panel.
  */
 const { view, bridge, act } = inject("discussion");
-// What waits for the owner on the 经验 page (suggestions and rules MOSS has finished checking), shown as a count here.
-const experience_waiting = computed(() => {
-  const data = view.value.launch.host_experience;
-  if (!data) return 0;
-  // Candidates still to decide, plus a MOSS merge stuck in conflict (same count as the experience page's 总览).
-  const conflict = (data.admissions || []).filter(job => job.operation === "merge").at(-1)?.status === "conflict" ? 1 : 0;
-  return conflict + (data.suggestions || []).filter(item => item.stage !== "intent" && !item.merge_id && !item.decided_at).length;
-});
-function open_experience_page() { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: {} })); }
-const emit = defineEmits(["open-room", "open-message"]);
+const emit = defineEmits(["open-room", "open-message", "open-reviews"]);
 const scope = use_moss_scope(view);
 const settings = computed(() => moss_steward.settings);
 
@@ -556,10 +547,10 @@ const loaded_work = computed(() => {
       </div>
       </UContextMenu>
     </section>
-    <section v-if="kind === 'steward'" class="pb-section moss-experience">
-      <button type="button" class="moss-experience-link" :title="t('打开经验页')" @click="open_experience_page">
-        <UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><span v-if="experience_waiting" class="moss-experience-count">{{ experience_waiting }}</span>
-        <UIcon name="i-lucide-chevron-right" class="moss-experience-arrow" />
+    <section v-if="kind === 'steward' && view.access?.can_manage && !view.share && !view.guest" class="pb-section">
+      <button type="button" class="moss-reviews-link" aria-haspopup="dialog" @click="emit('open-reviews')">
+        <UIcon name="i-lucide-calendar-clock" /><span>{{ t("每日复盘") }}</span>
+        <UIcon name="i-lucide-chevron-right" class="moss-reviews-arrow" />
       </button>
     </section>
     <section v-if="!is_bot" class="pb-section moss-work" :aria-label="t('派出的工作')">
@@ -585,7 +576,7 @@ const loaded_work = computed(() => {
       :title="t('删除「{name}」', { name: bot_display_name })"
       :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"
       :confirm-label="t('删除')" :busy="bot_deleting" @confirm="delete_bot" />
-    <!-- Same grouped look as 经验 → 每日复盘: a master switch, then labelled groups of rows, the big clock opening the wheels. -->
+    <!-- Same grouped look as 每日复盘: a master switch, then labelled groups of rows, the big clock opening the wheels. -->
     <USlideover v-if="is_bot" v-model:open="schedule_open" :title="schedule_draft.id ? t('编辑定时任务') : t('添加定时任务')">
       <template #body>
         <div class="sched-settings" :class="{ 'is-off': !schedule_draft.enabled }">
@@ -639,10 +630,9 @@ const loaded_work = computed(() => {
 <style scoped>
 /* Section spacing, heading type, the member row, lights and the title bar all come from the room rail (`pb-*`). */
 .moss-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.moss-experience-link { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; text-align: left; }
-@media (hover: hover) { .moss-experience-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
-.moss-experience-count { padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--channel-accent) 16%, transparent); color: var(--channel-accent); font-size: 12px; line-height: 18px; }
-.moss-experience-arrow { margin-left: auto; color: var(--ui-text-muted); }
+.moss-reviews-link { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; text-align: left; }
+@media (hover: hover) { .moss-reviews-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
+.moss-reviews-arrow { margin-left: auto; color: var(--ui-text-muted); }
 .moss-heading > span { font-weight: 400; font-variant-numeric: tabular-nums; }
 /* The one row is not something to press, so it has no hover fill and starts flush with the heading. */
 .moss-member { align-items: start; padding: 4px 0; }

@@ -7,6 +7,7 @@
  * service is reachable, a Git repository's HTTPS address can also be cloned into a new project folder, which is then chosen. */
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { t } from './i18n.js';
+import GitCloneForm from './GitCloneForm.vue';
 
 const props = defineProps({ placeholder: { type: String, default: t('输入完整路径，或选择项目') }, disabled: { type: Boolean, default: false },
   modelValue: { type: String, default: undefined }, compact: { type: Boolean, default: false },
@@ -139,38 +140,22 @@ async function create_project() {
   } catch (failure) { creating.value.error = failure.message; } finally { creating.value.saving = false; }
 }
 
-// ---- Clone from a Git repository: the computer clones the default branch into a new project folder, then it is chosen. ----
-const cloning = ref({ open: false, url: "", name: "", named: false, saving: false });
-// Closing or reopening the dialog starts over: a clone still running then refreshes the list but selects nothing.
-let clone_request = 0;
-watch(() => cloning.value.open, () => { clone_request++; });
-/** The repository's last path segment, without `.git`, is the usual folder name. */
-function repo_name(url) {
-  return String(url).trim().replace(/[?#].*$/, "").replace(/[\\/]+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean).at(-1) || "";
-}
-const clone_url_valid = computed(() => /^https:\/\/[^\s/]+\/\S+$/i.test(cloning.value.url.trim()));
+// ---- Clone from a Git repository: the shared form picks the target; the new project is then chosen here. ----
+const cloning = ref(false);
+const clone_form = ref(null);
 function open_clone() {
-  cloning.value = { open: true, url: "", name: "", named: false, saving: false };
+  clone_form.value?.reset();
+  cloning.value = true;
 }
-function type_clone_url(url) {
-  cloning.value.url = url;
-  if (!cloning.value.named) cloning.value.name = repo_name(url);
+// Closing drops a clone still running: it only refreshes the list.
+watch(cloning, (open) => { if (!open) clone_form.value?.reset(); });
+function cloned(project) {
+  write_cwd(project.path);
+  cloning.value = false;
 }
-async function clone_project() {
-  const { url, name, saving } = cloning.value;
-  if (saving || !clone_url_valid.value || !name.trim()) return;
-  const request = clone_request;
-  cloning.value.saving = true;
-  try {
-    const project = await bridge.create_launch_project(name.trim(), url.trim());
-    if (request !== clone_request) return;
-    write_cwd(project.path);
-    cloning.value.open = false;
-  } catch (failure) {
-    // The inputs stay for a retry; a dialog already closed or reopened still hears about the failure.
-    bridge.notify("error", failure.message);
-  } finally { if (request === clone_request) cloning.value.saving = false; }
-}
+/** A parent folder for a clone: the computer's own dialog in its browser, else the folder list within the saved projects. */
+const pick_parent = (start) => native.value ? bridge.browse_local_directory() : choose_folder(start);
+defineExpose({ pick_parent });
 
 const menu_items = computed(() => [
   [...(relay.value ? [{ type: "label", label: t('电脑「{value1}」上的项目', { value1: relay.value.name }) }] : []),
@@ -402,21 +387,9 @@ async function save_projects() {
     </template>
   </UModal>
 
-  <UModal v-model:open="cloning.open" :title="t('从 Git 仓库克隆')" :description="t('克隆默认分支到新的项目文件夹，完成后自动选中；不会运行仓库里的脚本。')"
-    :content="{ onInteractOutside: (event) => cloning.saving && event.preventDefault() }" :ui="{ content: 'glass-panel studio-modal project-modal', body: 'dialog-body' }">
-    <template #body>
-      <form class="project-manager dialog-form" @submit.prevent="clone_project">
-        <UFormField :label="t('仓库地址')" :description="t('仅支持无需登录的 HTTPS 仓库地址')">
-          <UInput :model-value="cloning.url" :placeholder="t('例如 https://github.com/owner/repo.git')" autofocus class="w-full" autocomplete="off" spellcheck="false" :disabled="cloning.saving" @update:model-value="type_clone_url" />
-        </UFormField>
-        <UFormField :label="t('项目名称')"><UInput v-model="cloning.name" :placeholder="t('在列表中显示的名称')" :maxlength="80" class="w-full" :disabled="cloning.saving" @update:model-value="cloning.named = true" /></UFormField>
-        <p v-if="cloning.url.trim() && !clone_url_valid" class="project-note"><UIcon name="i-lucide-info" />{{ t('请填写以 https:// 开头的仓库地址') }}</p>
-        <div class="project-footer">
-          <UButton :label="t('取消')" color="neutral" variant="ghost" :disabled="cloning.saving" @click="cloning.open = false" />
-          <UButton type="submit" :label="cloning.saving ? t('正在克隆…') : t('克隆')" class="channel-primary-button project-clone-submit" :loading="cloning.saving" :disabled="!clone_url_valid || !cloning.name.trim()" />
-        </div>
-      </form>
-    </template>
+  <UModal v-model:open="cloning" :title="t('从 Git 仓库克隆')" :description="t('克隆默认分支到新的项目文件夹，完成后自动选中；不会运行仓库里的脚本。')"
+    :content="{ onInteractOutside: (event) => clone_form?.busy && event.preventDefault() }" :ui="{ content: 'glass-panel studio-modal project-modal', body: 'dialog-body' }">
+    <template #body><GitCloneForm ref="clone_form" :pick="browsable ? pick_parent : null" @cloned="cloned" /></template>
   </UModal>
 
   <UModal :open="folder.open" :title="t('选择电脑上的文件夹')" :description="t('只列出常用项目中的文件夹；范围由电脑决定。')" :ui="{ content: 'glass-panel studio-modal project-modal', body: 'dialog-body' }"
@@ -512,8 +485,6 @@ async function save_projects() {
 .project-error { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: #f0716b; font-size: 12px; line-height: 1.5; }
 .project-error > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; margin-top: 2px; }
 .project-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-/* One width for "克隆" and its busy label in either language, so Cancel stays put while cloning. */
-.project-clone-submit { flex: none; justify-content: center; box-sizing: border-box; width: 120px; height: 34px; padding-inline: 8px; white-space: nowrap; }
 /* Folder list for other devices */
 .folder-picker { display: flex; flex-direction: column; gap: 10px; }
 .folder-head { display: flex; align-items: center; gap: 6px; min-width: 0; }

@@ -8,18 +8,41 @@ import { t } from "./i18n.js";
 
 export const prompts = ref(null);
 export const prompts_error = ref("");
-let write_version = 0;
+let scope, revision = 0;
+const writes = new Map();
+const same_scope = bridge => scope === bridge.snapshot().file_cache_scope;
 
-/** Refresh in the background; the last copy stays on screen while it runs and if it fails. */
+/** Keep the last copy during refresh only for the same computer and account. */
 export async function load_prompts(bridge) {
-  const version = write_version;
+  const next_scope = bridge.snapshot().file_cache_scope;
+  if (scope !== next_scope) {
+    scope = next_scope;
+    writes.clear();
+    prompts.value = null;
+    prompts_error.value = "";
+  }
+  const version = ++revision;
+  const current = () => version === revision && !writes.size && same_scope(bridge);
   try {
     const saved = await bridge.read_system_prompts();
-    if (version === write_version) prompts.value = saved;
+    if (!current()) return;
+    prompts.value = saved;
     prompts_error.value = "";
   } catch (error) {
-    if (!prompts.value) prompts_error.value = error.message;
+    if (current() && !prompts.value) prompts_error.value = error.message;
   }
+}
+
+// Settle only this field's latest write. Switching away and back also invalidates prior writes.
+function begin_write(key) {
+  const version = ++revision;
+  writes.set(key, version);
+  return bridge => {
+    if (writes.get(key) !== version) return false;
+    writes.delete(key);
+    revision++;
+    return same_scope(bridge);
+  };
 }
 
 /**
@@ -27,7 +50,8 @@ export async function load_prompts(bridge) {
  * Returns whether the computer accepted it.
  */
 export async function save_member_prompt(bridge, key, text) {
-  write_version++;
+  if (!same_scope(bridge)) return false;
+  const finish = begin_write(key);
   const layer = key === "program";
   const current = prompts.value || {};
   const before = layer ? current.program : current.platforms?.[key];
@@ -38,9 +62,11 @@ export async function save_member_prompt(bridge, key, text) {
   update(text);
   try {
     const saved = await bridge.save_system_prompts(layer ? { program: text } : { platforms: { [key]: text } });
+    if (!finish(bridge)) return false;
     update(layer ? saved.program : saved.platforms?.[key]);
     return true;
   } catch (error) {
+    if (!finish(bridge)) return false;
     update(before);
     bridge.notify("error", error.message);
     return false;
@@ -52,7 +78,8 @@ export async function save_member_prompt(bridge, key, text) {
  * built-in rule or delete one the owner wrote. Returns whether the computer accepted it.
  */
 export async function save_host_rule(bridge, id, change) {
-  write_version++;
+  if (!same_scope(bridge)) return false;
+  const finish = begin_write("host:" + id);
   const current = prompts.value || {};
   const before = current.host_model_rules?.[id];
   const { create, ...fields } = change || {};
@@ -65,9 +92,11 @@ export async function save_host_rule(bridge, id, change) {
   update(change === null ? null : { ...before, ...fields });
   try {
     const saved = await bridge.save_system_prompts({ host_model_rules: { [id]: change } });
+    if (!finish(bridge)) return false;
     update(saved.host_model_rules?.[id]);
     return true;
   } catch (error) {
+    if (!finish(bridge)) return false;
     update(before);
     bridge.notify("error", error.message || t("主持模型规则没有保存。"));
     return false;

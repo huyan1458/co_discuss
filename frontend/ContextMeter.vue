@@ -85,9 +85,6 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 .context-meter.is-error { color: var(--ui-error); }
 .context-meter.is-error .context-meter-fill { fill: var(--ui-error); }
 .context-meter-peak { display: inline-flex; align-items: center; gap: 4px; }
-.context-meter-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--ui-text-dimmed); }
-.context-meter-dot.is-warn { background: var(--ui-warning); }
-.context-meter-dot.is-error { background: var(--ui-error); }
 .context-meter-rows dd.is-warn { color: var(--ui-warning); }
 .context-meter-rows dd.is-error { color: var(--ui-error); }
 .context-meter-panel { display: flex; flex-direction: column; width: min(264px, var(--reka-popover-content-available-width, calc(100vw - 24px))); max-height: calc(var(--reka-popover-content-available-height, 70vh) - 2px); padding: 12px; overflow-y: auto; overscroll-behavior: contain; font-size: 12px; line-height: 20px; color: var(--ui-text-muted); }

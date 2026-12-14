@@ -80,19 +80,6 @@ function mark_workflows_read() {
 const workflows_menu = computed(() => [[
   { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !workflows_need_care.value, onSelect: mark_workflows_read },
 ]]);
-// Match ExperiencePage.vue: intent records are never marked seen there, and already-decided/merged suggestions need no badge.
-const experience_unseen_ids = computed(() => (view.value.launch.host_experience?.suggestions || [])
-  .filter((item) => item.stage !== "intent" && !item.merge_id && !item.decided_at && !item.seen)
-  .map((item) => item.id));
-const experience_unseen = computed(() => experience_unseen_ids.value.length > 0);
-async function mark_experience_read() {
-  if (!experience_unseen_ids.value.length) return;
-  try { await bridge.manage_experience({ action: "seen", ids: experience_unseen_ids.value }); }
-  catch (error) { bridge.notify("error", error.message); }
-}
-const experience_menu = computed(() => [[
-  { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !experience_unseen.value, onSelect: mark_experience_read },
-]]);
 function open_workflows() {
   library.open_overview();
   emit("workflows");
@@ -138,9 +125,7 @@ const account_status = computed(() => {
       <UContextMenu v-if="show_admin_tools" :items="moss_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
         <button type="button" class="channel-nav-item" :class="{ active: moss_current }" :disabled="!can_view_analytics" :title="can_view_analytics ? moss_avatar.title : unavailable_tools" :aria-label="moss_avatar.title" :aria-current="moss_current ? 'page' : undefined" @click="open_moss"><img class="channel-moss-avatar moss-avatar" :class="`is-${moss_avatar.state}`" :src="moss_avatar.src" alt="" /><span>{{ t("MOSS") }}</span><small v-if="moss_attention && !moss_current" class="channel-room-time channel-room-attention" :data-attention="moss_attention.kind" :data-running="moss_attention.running || undefined" :title="moss_attention.label"><span class="sr-only">{{ moss_attention.label }}</span><span class="channel-room-dot" aria-hidden="true" /></small></button>
       </UContextMenu>
-      <UContextMenu v-if="show_admin_tools" :items="experience_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
-        <button type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("经验") }}</span><i v-if="experience_unseen" class="channel-nav-dot experience-dot" /></button>
-      </UContextMenu>
+      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: experienceOpen }" :disabled="!can_view_analytics" :aria-current="experienceOpen ? 'page' : undefined" @click="emit('experience')"><UIcon name="i-lucide-book-open" /><span>{{ t("策略与提示词") }}</span></button>
       <UContextMenu :items="workflows_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
         <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
       </UContextMenu>
@@ -188,7 +173,6 @@ const account_status = computed(() => {
 .channel-nav-item:disabled { opacity: .55; }
 .channel-nav-item:focus-visible { box-shadow: inset 0 0 0 1px var(--ui-border-accented); }
 /* Something in the workflow page wants a look (stopped, broken): a small dot at the row's end. */
-.channel-nav-dot.experience-dot { background: #4295f5; }
 .channel-nav-dot { flex-shrink: 0; width: var(--status-dot); height: var(--status-dot); border-radius: 50%; background: var(--status-waiting); }
 /* MOSS's own picture stands in the glyph's place, a little larger so its state frame reads; no label beside it. */
 /* The first row is the one action among page entries: same height and grey palette as the others, set apart by a tile
@@ -199,7 +183,7 @@ const account_status = computed(() => {
 @media (hover: hover) { .channel-nav-create:hover:not(:disabled) .channel-nav-create-icon { background: color-mix(in srgb, var(--ui-text-highlighted) 20%, transparent); } }
 .channel-nav-create:active:not(:disabled) .channel-nav-create-icon { background: color-mix(in srgb, var(--ui-text-highlighted) 26%, transparent); }
 .channel-nav-item > .channel-moss-avatar { width: 20px; height: 20px; margin: 0 -2px; object-fit: contain; flex-shrink: 0; }
-/* Every lamp in these entries (MOSS, experience, workflows) lines up with the room rows' lamps below (#24108, #25340).
+/* Every lamp in these entries (MOSS, workflows) lines up with the room rows' lamps below (#24108, #25340).
    The entries keep the same scrollbar gutter as the list, so classic and overlay scrollbars both match by themselves;
    a row's dot then sits a further 12px in (the list's 8px padding and the title button's 4px), and on touch screens
    behind the row's always-shown 32px "…" column too. Phones draw tiles instead. */

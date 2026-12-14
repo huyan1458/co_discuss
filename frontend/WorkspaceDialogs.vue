@@ -6,6 +6,7 @@ import RoomTemplateBar from "./RoomTemplateBar.vue";
 import DiscussionLimits from "./DiscussionLimits.vue";
 import ExtraDirectoriesField from "./ExtraDirectoriesField.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
+import GitCloneForm from "./GitCloneForm.vue";
 import AccountSettings from "./AccountSettings.vue";
 import SpeechSettings from "./SpeechSettings.vue";
 import WeixinSettings from "./WeixinSettings.vue";
@@ -132,37 +133,18 @@ watch(() => [mode.value, props.targetFolder?.id], () => {
   folder_main.value = main;
   folder_extras.value = extras;
   folder_source.value = "local";
-  clone_draft.value = { url: "", name: "", named: false, saving: false };
 });
 
 // Where the folder's project comes from: the usual picker, or a Git repository cloned here and then picked.
-// Switching keeps both drafts; closing or reopening the dialog drops a clone still running (it only refreshes the list).
+// Both tabs stay mounted, so switching keeps their input; closing or reopening the dialog resets the clone form.
 const folder_source = ref("local");
-const clone_draft = ref({ url: "", name: "", named: false, saving: false });
-let clone_request = 0;
-watch(mode, () => { clone_request++; });
-const clone_url_valid = computed(() => /^https:\/\/[^\s/]+\/\S+$/i.test(clone_draft.value.url.trim()));
-/** The repository's last path segment, without `.git`, names the project until the user edits the name. */
-function type_clone_url(url) {
-  clone_draft.value.url = url;
-  if (!clone_draft.value.named) {
-    clone_draft.value.name = String(url).trim().replace(/[?#].*$/, "").replace(/[\\/]+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean).at(-1) || "";
-  }
-}
-async function clone_folder_project() {
-  const { url, name, saving } = clone_draft.value;
-  if (saving || !clone_url_valid.value || !name.trim()) return;
-  const request = clone_request;
-  clone_draft.value.saving = true;
-  try {
-    const project = await bridge.create_launch_project(name.trim(), url.trim());
-    if (request !== clone_request) return;
-    folder_main.value = project.path;
-    folder_source.value = "local";
-    clone_draft.value = { url: "", name: "", named: false, saving: false };
-  } catch (failure) {
-    bridge.notify("error", failure.message);
-  } finally { if (request === clone_request) clone_draft.value.saving = false; }
+const folder_clone = ref(null);
+const folder_field = ref(null);
+watch(mode, () => { folder_clone.value?.reset(); });
+const pick_clone_parent = (start) => folder_field.value?.pick_parent(start) ?? "";
+function folder_cloned(project) {
+  folder_main.value = project.path;
+  folder_source.value = "local";
 }
 const folder_dialog = computed(() => ["folder", "rename-folder", "delete-folder", "archive-folder"].includes(rendered_mode.value));
 
@@ -247,7 +229,7 @@ function remove_folder_main() {
 async function save_folder() {
   const entered = folder_name.value.trim();
   const name = moss_folder.value && entered === props.targetFolder.display_name ? props.targetFolder.name : entered;
-  if (!name) return;
+  if (!name || folder_clone.value?.busy) return;
   const renaming = mode.value === "rename-folder";
   const main = folder_main.value.trim();
   const directories = !moss_folder.value && main ? [main, ...folder_extras.value.map(path => path.trim()).filter(Boolean)] : [];
@@ -369,25 +351,18 @@ const keep_open = (event) => event.preventDefault();
         <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="t('存档全部房间')" color="primary" /></div>
       </form>
       <form v-else-if="folder_dialog" class="dialog-form" @submit.prevent="save_folder">
-        <UInput v-model="folder_name" icon="i-lucide-folder" :aria-label="rendered_mode === 'folder' ? t('新文件夹名称') : t('文件夹名称')" :placeholder="t('文件夹名称')" autofocus required :maxlength="40" class="w-full" autocomplete="off" @keydown.enter.prevent="!$event.isComposing && save_folder()" />
+        <UInput v-model="folder_name" icon="i-lucide-folder" :aria-label="rendered_mode === 'folder' ? t('新文件夹名称') : t('文件夹名称')" :placeholder="t('文件夹名称（房间分组）')" autofocus required :maxlength="40" class="w-full" autocomplete="off" @keydown.enter.prevent="!$event.isComposing && save_folder()" />
         <p v-if="moss_folder" class="fine-print">{{ t("MOSS 委托文件夹不能绑定项目目录。") }}</p>
         <UFormField v-else :label="t('项目路径（可选）')" :description="t('在此文件夹中新建房间时自动带入，已有房间不受影响。')">
           <div v-if="view.launch.available" class="channel-folder-source" role="tablist" :aria-label="t('项目来源')">
             <button type="button" role="tab" :aria-selected="folder_source === 'local'" :class="{ 'is-active': folder_source === 'local' }" @click="folder_source = 'local'">{{ view.launch.projects_restricted ? t("我的项目") : t("本地项目") }}</button>
             <button type="button" role="tab" :aria-selected="folder_source === 'git'" :class="{ 'is-active': folder_source === 'git' }" @click="folder_source = 'git'">{{ t("从 Git 克隆") }}</button>
           </div>
-          <div v-if="view.launch.available && folder_source === 'git'" class="channel-folder-clone" role="tabpanel">
-            <UInput :model-value="clone_draft.url" :placeholder="t('例如 https://github.com/owner/repo.git')" :aria-label="t('仓库地址')" class="w-full" autocomplete="off" spellcheck="false" :disabled="clone_draft.saving"
-              @update:model-value="type_clone_url" @keydown.enter.prevent="!$event.isComposing && clone_folder_project()" />
-            <div class="channel-folder-clone-row">
-              <UInput v-model="clone_draft.name" :placeholder="t('项目名称')" :aria-label="t('项目名称')" :maxlength="80" class="flex-1" :disabled="clone_draft.saving"
-                @update:model-value="clone_draft.named = true" @keydown.enter.prevent="!$event.isComposing && clone_folder_project()" />
-              <UButton :label="t('克隆')" color="neutral" variant="soft" class="channel-folder-clone-button" :loading="clone_draft.saving" :disabled="!clone_url_valid || !clone_draft.name.trim()" @click="clone_folder_project" />
-            </div>
-            <p class="fine-print">{{ t("仅支持无需登录的 HTTPS 仓库地址；克隆默认分支，完成后回到项目页并自动选中。") }}</p>
+          <div v-if="view.launch.available" v-show="folder_source === 'git'" class="channel-folder-clone" role="tabpanel">
+            <GitCloneForm ref="folder_clone" :pick="pick_clone_parent" @cloned="folder_cloned" />
           </div>
-          <div v-else-if="view.launch.available" class="channel-folder-directories" role="tabpanel">
-            <ProjectDirectoryField v-model="folder_main" compact :clonable="false" :placeholder="view.launch.remote ? t('从常用项目中选择') : t('粘贴或输入临时路径')">
+          <div v-if="view.launch.available" v-show="folder_source === 'local'" class="channel-folder-directories" role="tabpanel">
+            <ProjectDirectoryField ref="folder_field" v-model="folder_main" compact :clonable="false" :placeholder="view.launch.remote ? t('从常用项目中选择') : t('粘贴或输入临时路径')">
               <template v-if="folder_main.trim()" #badge><span class="channel-folder-primary">{{ t("主目录") }}</span></template>
               <template v-if="folder_main.trim()" #actions><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" class="self-center" :aria-label="t('移除主目录 {path}', { path: folder_main })" @click="remove_folder_main" /></template>
             </ProjectDirectoryField>
@@ -398,7 +373,7 @@ const keep_open = (event) => event.preventDefault();
             <p class="fine-print">{{ t("项目路径须在电脑上或已连接电脑的网页中设置。") }}</p>
           </div>
         </UFormField>
-        <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="rendered_mode === 'folder' ? t('创建文件夹') : t('保存')" class="channel-primary-button" :loading="is_running('create_folder') || is_running('rename_folder')" :disabled="!folder_name.trim()" /></div>
+        <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="rendered_mode === 'folder' ? t('创建文件夹') : t('保存')" class="channel-primary-button" :loading="is_running('create_folder') || is_running('rename_folder')" :disabled="!folder_name.trim() || folder_clone?.busy" /></div>
       </form>
       <form v-else-if="['restore', 'delete'].includes(rendered_mode)" class="dialog-form" @submit.prevent="save_management">
         <p class="channel-management-target">{{ targetRoom?.title }} <span>· {{ t("{count} 条消息", { count: targetRoom?.message_count }) }}</span></p>

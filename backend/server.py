@@ -9048,11 +9048,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 if self.has_explicit_room_token:
                     with closing(connect_db(self.server.database)) as connection:
                         require_owner(connection, payload.get("room_id", ""), self.headers.get("X-Discussion-Token", ""))
-            if (command == "settings" and isinstance(payload.get("experience"), dict)
-                    and payload["experience"].get("action") not in ("list", "dispatches")):
-                if self.has_explicit_room_token or self.read_only_request() or any(self.headers.get(header) is not None for header in
-                        (ACTING_MEMBER_HEADER, PROPOSAL_ACTING_MEMBER_HEADER)):
-                    raise PermissionError(Text('需要管理员登录'))
+            if (command == "settings" and self.restricted_settings_request()
+                    and any(key in payload for key in ("experience", "prompts", "system_prompts", "host_strategies"))):
+                raise PermissionError(Text('需要管理员登录'))
             payload.pop("_local_paths", None)
             payload.pop("attachment_file_name", None)
             if command == "room-files" and self.can_open_local_files():
@@ -9449,6 +9447,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise FileExistsError(Text('房间状态已变化，请暂停后重新读取本场配置'))
             return self.run_local_command(command, payload, configuration_locked=True)
 
+    def restricted_settings_request(self):
+        """Keep private rules and their evidence out of room-scoped and read-only requests."""
+        return (self.has_explicit_room_token or self.read_only_request()
+                or any(header in self.headers for header in (ACTING_MEMBER_HEADER, PROPOSAL_ACTING_MEMBER_HEADER)))
+
     def run_local_command(self, command, payload, configuration_locked=False, remote=False):
         """Run the fixed local Node entrypoint after the same-origin request checks, and answer with its result."""
         invalidate = command in PROJECT_UPLOAD_PROOF_MUTATIONS and payload is not None
@@ -9460,6 +9463,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if invalidate:
                 self.invalidate_project_upload_proofs(-1)
         if command == "settings" and status == 200:
+            if self.restricted_settings_request():
+                for field in ("host_experience", "system_prompts", "host_strategies"):
+                    result.pop(field, None)
             if not self.can_open_local_files():
                 result["local_open"] = False
             if self.entry_member_request():

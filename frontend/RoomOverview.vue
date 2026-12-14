@@ -1248,7 +1248,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
       <dl v-else class="overview-settings">
         <div><dt>{{ t("主持人") }}</dt><dd>{{ room.host ? bridge.display_name(room.host) : t('未指定') }}</dd></div>
         <div><dt>{{ t("主持策略") }}</dt><dd>
-          <HostStrategySettings :model-value="room_host_strategy" :disabled="!view.access?.can_manage || room.archived" @update:model-value="bridge.set_room_host_strategy?.($event)" /></dd></div>
+          <HostStrategySettings :model-value="room_host_strategy" :disabled="!view.access?.can_manage || room.archived"
+            @update:model-value="bridge.set_room_host_strategy?.($event)" @manage="bridge.open_strategy_manager(room.id)" /></dd></div>
         <div><dt>{{ t("智能调度") }}</dt><dd>
           <SchedulerSettings v-if="saved?.registered" room :free="free" :disabled="!view.access?.can_manage || room.archived" />
           <template v-else>{{ scheduler }}</template></dd></div>

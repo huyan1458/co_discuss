@@ -689,7 +689,8 @@ const summary = computed(() => {
         <h3><span>3</span>{{ t("协作方式（可选）") }}</h3>
         <div class="create-strategy">
           <span>{{ t("主持策略") }}</span>
-          <HostStrategySettings loose :model-value="view.create_host_strategy || ''" @update:model-value="bridge.write_create_host_strategy?.($event)" />
+          <HostStrategySettings loose :model-value="view.create_host_strategy || ''" @update:model-value="bridge.write_create_host_strategy?.($event)"
+            @manage="bridge.open_strategy_manager('')" />
         </div>
         <div class="create-drive">
           <span>{{ t("创建后") }}</span>

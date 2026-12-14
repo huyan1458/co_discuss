@@ -1411,10 +1411,8 @@ html[data-theme^="channel"] .channel-folder-modal.share-dialog.share-dialog-wide
 .channel-folder-source { display: flex; gap: 2px; margin-bottom: 8px; padding: 2px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, transparent); }
 .channel-folder-source > button { flex: 1; min-height: 30px; padding: 0 10px; border-radius: 6px; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; transition: background-color .15s, color .15s; }
 .channel-folder-source > button:hover:not(.is-active) { color: var(--ui-text-highlighted); }
-.channel-folder-source > button.is-active { background: var(--ui-bg); color: var(--ui-text-highlighted); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
+.channel-folder-source > button.is-active { background: color-mix(in srgb, var(--channel-accent) 20%, var(--ui-bg)); color: var(--ui-text-highlighted); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--channel-accent) 45%, transparent); }
 .channel-folder-clone { display: flex; flex-direction: column; gap: 6px; }
-.channel-folder-clone-row { display: flex; gap: 6px; }
-.channel-folder-clone-button { flex: none; justify-content: center; width: 96px; }
 @media (max-width: 600px) { .channel-folder-source > button { min-height: 36px; } }
 .channel-folder-primary { align-self: center; flex-shrink: 0; margin-inline-end: 2px; padding: 1px 6px; border-radius: 4px; background: var(--ui-bg-accented); color: var(--ui-text-muted); font-size: 11px; line-height: 18px; }
 .channel-folder-path { overflow-wrap: anywhere; font-size: 12px; }

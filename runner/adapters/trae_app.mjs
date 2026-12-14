@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { site_fetch } from '../entry_client.mjs';
 import { t } from '../i18n.mjs';
 import { cli_max_run_ms } from './common.mjs';
-import { assert_trae_access, trae_restricted_access } from './trae_permissions.mjs';
+import { assert_trae_access, cleanup_trae_readonly, prepare_trae_readonly, readonly_intact,
+  trae_restricted_access } from './trae_permissions.mjs';
 
 const EXE = 'trae cn.exe';
 const READY_MS = 60_000;
@@ -185,6 +186,13 @@ async function activate_window(report) {
     await wait(250);
   }
   await wait(8000);
+  const policy = settings.readonly;
+  if (policy) {
+    const product = await vscode.commands.executeCommand('icube.common.commands.getProductDataFolderPath');
+    if (typeof product !== 'string' || process.env.USERPROFILE !== policy.home || process.env.HOME !== policy.home ||
+        path.relative(path.join(policy.home, '.trae-cn'), product.replace(/^\/([a-z]:)/i, '$1')) ||
+        !readonly_intact(policy, fs) || !own_workspace()) return report('environment-mismatch');
+  }
   if (await vscode.commands.executeCommand(CURRENT)) return report('existing-session');
   if (Date.now() >= settings.deadline) return report('handoff-expired');
   const ready = path.join(__dirname, 'ready.json');
@@ -195,12 +203,21 @@ async function activate_window(report) {
   const stop_request = path.join(__dirname, 'stop.requested');
   while (!fs.existsSync(dispatch) && Date.now() < settings.deadline) await wait(250);
   if (Date.now() >= settings.deadline || !fs.existsSync(settings.access)) return report('handoff-expired');
+  const policy_valid = () => {
+    if (!policy || readonly_intact(policy, fs)) return true;
+    fs.rmSync(settings.access, { force: true });
+    return false;
+  };
+  if (!policy_valid()) {
+    fs.rmSync(dispatch, { force: true });
+    return report('handoff-revoked');
+  }
   if (!own_workspace()) return report('workspace-mismatch');
   setTimeout(() => { try { fs.rmSync(settings.access, { force: true }); } catch { /* The runner also cleans up. */ } },
     Math.max(0, settings.finish_by - Date.now())).unref();
   const prompt = fs.readFileSync(dispatch, 'utf8');
   fs.unlinkSync(dispatch);
-  const can_send_now = () => own_workspace() && process.ppid === pid && Number(process.env.VSCODE_PID) === pid &&
+  const can_send_now = () => policy_valid() && own_workspace() && process.ppid === pid && Number(process.env.VSCODE_PID) === pid &&
     process.env.CODISCUSS_TRAE_WINDOW === settings.nonce && process.env.DISCUSS_ACCESS_FILE === settings.access &&
     fs.existsSync(settings.access) && !fs.existsSync(stop_request) && Date.now() < settings.deadline;
   const bridge = create_trae_app_bridge(vscode.commands, { single_turn: true, report, can_send_now,
@@ -327,8 +344,8 @@ function window_stages(path) {
   }
 }
 
-function prepare_window(config, task) {
-  const project = realpathSync(config.cwd);
+function prepare_window(config, task, isolated) {
+  const project = realpathSync(isolated?.cwd || config.cwd);
   const directory = mkdtempSync(join(realpathSync(task.member_directory || task.directory), 'trae-window-'));
   const extension = join(directory, 'development');
   const extensions = join(directory, 'extensions');
@@ -340,7 +357,7 @@ function prepare_window(config, task) {
   const deadline = Date.now() + READY_MS;
   const finish_by = deadline + cli_max_run_ms();
   const workspace = join(directory, 'room.code-workspace');
-  writeFileSync(workspace, JSON.stringify({ folders: [{ path: project }] }), { flag: 'wx' });
+  writeFileSync(workspace, JSON.stringify(isolated?.workspace || { folders: [{ path: project }] }), { flag: 'wx' });
   writeFileSync(join(extension, 'package.json'), JSON.stringify({ publisher: 'codiscuss-local', name: 'trae-room-window',
     version: '0.0.1', engines: { vscode: '^1.90.0' }, main: './main.cjs', extensionKind: ['ui'],
     activationEvents: ['onStartupFinished'] }));
@@ -348,7 +365,7 @@ function prepare_window(config, task) {
     .map(([name, command]) => `const ${name} = ${JSON.stringify(command)};`).join('\n');
   writeFileSync(join(extension, 'main.cjs'),
     `${commands}\n${create_trae_app_bridge}\n${activate_window}\n${save_owned_selection}\n${follow_owned_session}
-${execution_view}\n${trae_app_receipt}\n${observe_owned_execution}
+${execution_view}\n${trae_app_receipt}\n${observe_owned_execution}\n${readonly_intact}
 const { appendFileSync } = require('node:fs');
 const log = require('node:path').join(__dirname, 'stage.log');
 const report = stage => { try { appendFileSync(log, stage + '\\n'); } catch {} };
@@ -359,7 +376,7 @@ exports.activate = () => {
 };
 `);
   writeFileSync(join(extension, 'settings.json'), JSON.stringify({ nonce, access, deadline, finish_by,
-    project: project.toLowerCase(), workspace: workspace.toLowerCase(),
+    project: project.toLowerCase(), workspace: workspace.toLowerCase(), readonly: isolated?.policy,
     execution: { site: task.api_context.site, room: task.api_context.room, execution_id: task.api_context.execution_id },
     entry_client: new URL('../entry_client.mjs', import.meta.url).href,
     selection_reader: new URL('./trae_metadata.mjs', import.meta.url).href }));
@@ -537,13 +554,19 @@ async function wait_for_previous_window(scope) {
   }
 }
 
-function prepare_window_dispatch(window, child, task) {
+function prepare_window_dispatch(window, child, task, policy) {
   const dispatch = join(window.extension, 'dispatch.txt');
+  const verify = () => {
+    if (policy && !readonly_intact(policy, { lstatSync, realpathSync, readFileSync }))
+      throw new Error('TRAE CN: the execution or desktop window is no longer active.');
+  };
   try {
     task.on_recovery?.({ kind: 'trae_window', directory: window.directory, nonce: window.nonce, pid: child.pid,
       handoff_by: window.deadline, finish_by: window.finish_by });
     writeFileSync(dispatch + '.tmp', task.prompt, { flag: 'wx', mode: 0o600 });
+    verify();
     copyFileSync(task.access_path, window.access, constants.COPYFILE_EXCL);
+    verify();
     renameSync(dispatch + '.tmp', dispatch);
   } catch (error) {
     rmSync(window.access, { force: true });
@@ -552,7 +575,36 @@ function prepare_window_dispatch(window, child, task) {
   }
 }
 
-async function launch_window(config, task, spawn_process) {
+/** Internal loopback experiment only. This entry is deliberately absent from the adapter registry. */
+export async function deliver_trae_readonly_probe(config, binding, task, spawn_process = spawn) {
+  if (config.adapter !== 'trae_app' || config.project_access !== 'read' || !valid_executable(config.executable) ||
+      task.shared_group_workspace || task.extra_directories?.length)
+    throw new Error(trae_restricted_access(config).reason);
+  const directory = task.member_directory || task.directory;
+  const isolated = prepare_trae_readonly(directory, { ...config, draft: task.draft_directory, site: task.api_context?.site });
+  const cleanup = () => {
+    const cleaned = cleanup_trae_readonly(directory, isolated.ticket);
+    task.on_readonly_cleanup?.(cleaned);
+  };
+  let started = false;
+  try {
+    const start = (file, args, options) => {
+      const child = spawn_process(file, args, options);
+      if (child.pid) {
+        started = true;
+        child.once('close', cleanup);
+      }
+      return child;
+    };
+    const prompt = [task.prompt, 'Use absolute paths. The open workspace is empty.',
+      'Read-only project: ' + isolated.project, 'Writable draft directory: ' + isolated.draft].join('\n');
+    return await deliver_window(config, binding, { ...task, prompt }, start, isolated);
+  } finally {
+    if (!started) cleanup();
+  }
+}
+
+async function launch_window(config, task, spawn_process, isolated) {
   const scope = JSON.stringify([task.api_context.site, task.api_context.room,
     task.participant || task.api_context.member, realpathSync(config.cwd).toLowerCase()]);
   if (launching) throw new Error(t('TRAE CN 正在核验另一个独立窗口。'));
@@ -560,13 +612,13 @@ async function launch_window(config, task, spawn_process) {
   try {
     await wait_for_previous_window(scope);
     await assert_desktop_closed();
-    validate(config);
-    const window = prepare_window(config, task);
+    if (!isolated) validate(config);
+    const window = prepare_window(config, task, isolated);
     const env = Object.fromEntries(ENVIRONMENT.filter(name => process.env[name]).map(name => [name, process.env[name]]));
     const child = spawn_process(realpathSync(config.executable),
       ['--mode', 'ide', '--new-window', '--skip-welcome', '--skip-release-notes', '--extensions-dir', window.extensions,
         `--extensionDevelopmentPath=${window.extension}`, window.workspace], {
-        cwd: window.directory, env: { ...env, CODISCUSS_TRAE_WINDOW: window.nonce, DISCUSS_ACCESS_FILE: window.access },
+        cwd: window.directory, env: { ...env, ...isolated?.env, CODISCUSS_TRAE_WINDOW: window.nonce, DISCUSS_ACCESS_FILE: window.access },
         detached: true, stdio: 'ignore', inherit_task_environment: false,
       });
     child.on('error', () => {});
@@ -584,16 +636,21 @@ async function launch_window(config, task, spawn_process) {
 
 async function deliver(config, binding, task, spawn_process) {
   validate(config);
+  return deliver_window(config, binding, task, spawn_process);
+}
+
+async function deliver_window(config, binding, task, spawn_process, isolated) {
   if (binding.session_id || binding.fork || task.chat || !task.api_context?.execution_id || !task.access_path)
     throw new Error('TRAE CN: a fresh bound room execution is required.');
-  const { window, child } = await launch_window(config, task, spawn_process);
+  const { window, child } = await launch_window(config, task, spawn_process, isolated);
   await task.before_model_start?.();
   const view = await execution_view(task.api_context);
   if (!['dispatched', 'started'].includes(view.status) || view.paused_at || view.retry?.stopped ||
-    child.exitCode != null || task.signal?.aborted || Date.now() >= window.deadline)
+    child.exitCode != null || child.signalCode || task.signal?.aborted || Date.now() >= window.deadline ||
+    (isolated && !readonly_intact(isolated.policy, { lstatSync, realpathSync, readFileSync })))
     throw new Error('TRAE CN: the execution or desktop window is no longer active.');
   const handle = track_owned_window(window, child, task);
-  prepare_window_dispatch(window, child, task);
+  prepare_window_dispatch(window, child, task, isolated?.policy);
   void watch_receipt(window, child, handle, task).catch(() => {});
   return { session_id: '', status: 'accepted', capabilities: DELIVERY, diagnostic_path: window.diagnostic_path };
 }

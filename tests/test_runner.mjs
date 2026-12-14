@@ -221,7 +221,7 @@ import { session_settings as codex_session_settings, codex_cli, codex_developer_
 import { agy_rule, prepare_agy_project, remove_agy_projects, sweep_legacy_agy_projects } from '../runner/adapters/antigravity_cli.mjs';
 import { kill_process_tree, run_program, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, watch_events } from '../runner/adapters/common.mjs';
 import { cli_delivery } from '../runner/adapters/cli.mjs';
-import { create_trae_app_bridge, trae_app_receipt, trae_window_stage } from '../runner/adapters/trae_app.mjs';
+import { create_trae_app_bridge, deliver_trae_readonly_probe, trae_app_receipt, trae_window_stage } from '../runner/adapters/trae_app.mjs';
 
 // The service and setup install Pi from npm unless one is given; tests never download it.
 process.env.CODISCUSS_PI_CLI ??= 'pi-not-needed-in-this-test';
@@ -3859,6 +3859,143 @@ function fake_trae_installation(directory) {
   writeFileSync(join(app, 'product.json'), JSON.stringify({ applicationName: 'trae-cn', appVersion: '3.4.35' }));
   writeFileSync(join(chat, 'index.mjs'), '');
   return executable;
+}
+
+function readonly_window_stub(state, args, options) {
+  const { env } = options;
+  const workspace = args.at(-1);
+  const extension = args.find(arg => arg.startsWith('--extensionDevelopmentPath=')).split('=')[1];
+  const child = Object.assign(new EventEmitter(), { pid: 101, exitCode: null, unref() {}, kill: assert.fail });
+  const root = dirname(env.HOME);
+  const empty = join(root, 'empty');
+  const product = join(env.HOME, '.trae-cn');
+  Object.assign(state, { child, root, access: env.DISCUSS_ACCESS_FILE, dispatch: join(extension, 'dispatch.txt'),
+    policy: join(product, 'permission', 'global.json') });
+  assert.deepEqual(JSON.parse(readFileSync(workspace, 'utf8')).folders, [{ path: empty }]);
+  assert.deepEqual(readdirSync(empty), []);
+  assert.equal(env.USERPROFILE, env.HOME);
+  assert.equal(options.inherit_task_environment, false);
+  assert(!existsSync(state.access) && !existsSync(state.dispatch));
+  writeFileSync(join(product, 'trae-jwt-token'), 'synthetic');
+  const exports = {};
+  const modules = { 'node:fs': fs, 'node:path': { join, relative },
+    'node:timers/promises': { setTimeout: ms => ms === 8000 ? Promise.resolve() : new Promise(resolve => {
+      if (ms === 250) state.resume = resolve;
+    }) },
+    vscode: {
+      workspace: { workspaceFile: { scheme: 'file', fsPath: workspace },
+        workspaceFolders: [{ uri: { scheme: 'file', fsPath: empty } }] },
+      commands: { getCommands: async () => ['icube.chat.getCurrentSessionId', 'icube.chat.sendToAgentNonBlocking'],
+        executeCommand: async command => {
+          if (command.endsWith('sendToAgentNonBlocking')) state.sent = true;
+          if (command.endsWith('getProductDataFolderPath')) return state.scenario === 'wrong-home' ? root : product;
+        } },
+    } };
+  vm.runInNewContext(readFileSync(join(extension, 'main.cjs'), 'utf8'), {
+    require: name => modules[name], exports, __dirname: extension, setTimeout, AbortSignal,
+    process: { env: { ...env, VSCODE_PID: '101' }, ppid: 101 },
+  }, { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
+  exports.activate();
+  return child;
+}
+
+test('TRAE CN isolated read probe verifies home and policy before handoff and cleans only after exit',
+  { skip: process.platform !== 'win32' }, async t => {
+    const directory = mkdtempSync(join(tmpdir(), 'trae-read-window-'));
+    const cwd = join(directory, 'outside'), draft = join(directory, 'draft');
+    mkdirSync(cwd);
+    mkdirSync(draft);
+    const config = { adapter: 'trae_app', executable: fake_trae_installation(directory), cwd, project_access: 'read' };
+    const process_probe = t.mock.method(child_process, 'execFile', (_file, _args, _opts, cb) => cb(null, 'closed'));
+    syncBuiltinESMExports();
+    let status = 'started';
+    const host = createServer((_req, res) => {
+      const change = task.during_check;
+      delete task.during_check;
+      change?.();
+      res.end(JSON.stringify({ id: 17, status }));
+    });
+    t.after(() => {
+      host.close();
+      process_probe.mock.restore();
+      syncBuiltinESMExports();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    host.listen(0, '127.0.0.1');
+    await once(host, 'listening');
+    const access_path = join(directory, 'access.json');
+    const api_context = { site: 'http://127.0.0.1:' + host.address().port, room: 'isolated', execution_id: 17 };
+    writeFileSync(access_path, JSON.stringify(api_context));
+    const task = { directory, draft_directory: draft, access_path, prompt: 'fixture', api_context };
+    await assert.rejects(deliver_task(config, {}, task, assert.fail), /TRAE CN/);
+    await assert.rejects(deliver_trae_readonly_probe(config, {}, task, () => { throw Error('spawn failed'); }), /spawn failed/);
+    assert(!readdirSync(directory).some(name => name.startsWith('trae-read-')));
+    for (const scenario of ['wrong-home', 'cancelled', 'changed', 'accepted',
+      'draft', 'rules', 'replacement', 'send-draft', 'send-rules', 'send-replacement']) {
+      status = scenario === 'cancelled' ? 'cancelled' : 'started';
+      await check_readonly_handoff(config, task, scenario);
+    }
+  });
+
+function change_readonly_inputs(state, config, task) {
+  const change = state.scenario.replace(/^send-/, '');
+  if (change === 'draft') {
+    fs.renameSync(task.draft_directory, task.draft_directory + '-saved');
+    symlinkSync(config.cwd, task.draft_directory, 'junction');
+  } else if (change === 'rules') {
+    const value = JSON.parse(readFileSync(state.policy, 'utf8'));
+    value.rules = { commandRules: { fixture: { approval: 'allow' } } };
+    writeFileSync(state.policy, JSON.stringify(value, null, 2));
+  } else if (change === 'replacement') {
+    fs.renameSync(state.policy, state.policy + '.saved');
+    fs.copyFileSync(state.policy + '.saved', state.policy);
+  }
+}
+
+async function check_readonly_handoff(config, task, scenario) {
+  const state = { scenario };
+  const after_dispatch = scenario.startsWith('send-');
+  const controller = new AbortController();
+  const run = deliver_trae_readonly_probe(config, {}, { ...task, signal: controller.signal,
+    before_model_start() {
+      assert(!existsSync(state.access) && !existsSync(state.dispatch));
+      if (scenario === 'changed') writeFileSync(state.policy, '{}');
+    },
+    on_recovery() { if (!after_dispatch) change_readonly_inputs(state, config, task); },
+    on_readonly_cleanup(cleaned) { state.cleaned = cleaned; },
+  }, (_file, args, options) => readonly_window_stub(state, args, options));
+  if (scenario === 'accepted' || after_dispatch) {
+    assert.equal((await run).status, 'accepted');
+    const prompt = readFileSync(state.dispatch, 'utf8');
+    assert(prompt.includes(realpathSync(config.cwd)) && prompt.includes(realpathSync(task.draft_directory)));
+    assert.equal(readFileSync(state.access, 'utf8'), JSON.stringify(task.api_context));
+    if (after_dispatch) {
+      task.during_check = () => change_readonly_inputs(state, config, task);
+      state.resume();
+      const log = join(dirname(state.dispatch), 'stage.log');
+      for (let i = 0; i < 100 && trae_window_stage(log) !== 'handoff-revoked'; i++) await delay(10);
+      assert.equal(task.during_check, undefined);
+      assert.equal(trae_window_stage(log), 'handoff-revoked');
+      assert(!state.sent && !existsSync(state.access) && !existsSync(state.dispatch));
+    }
+  } else {
+    await assert.rejects(run, scenario === 'wrong-home' ? /environment-mismatch/ : /no longer active/);
+    assert(!existsSync(state.access) && !existsSync(state.dispatch));
+  }
+  controller.abort();
+  await delay(10);
+  assert(!existsSync(state.access));
+  assert.equal(state.cleaned, undefined);
+  assert(existsSync(state.root));
+  if (scenario.endsWith('draft')) {
+    unlinkSync(task.draft_directory);
+    fs.renameSync(task.draft_directory + '-saved', task.draft_directory);
+  }
+  state.child.exitCode = 0;
+  state.child.emit('close');
+  assert.equal(state.cleaned, !/changed|rules|replacement/.test(scenario));
+  assert.equal(existsSync(state.root), !state.cleaned);
+  assert(existsSync(task.draft_directory) && existsSync(config.cwd) && existsSync(task.access_path));
 }
 
 test('TRAE CN hands off separate executions in the same project only to their own windows', { skip: process.platform !== 'win32' }, async t => {
@@ -10363,6 +10500,39 @@ test('experience batch conflict and stale results do not modify the ledger', () 
   change_managed_experience(state, { action: 'disable', id: old.id });
   assert.equal(admission_view(state).admissions.at(-1).can_undo, false);
   assert.throws(() => change_managed_experience(state, { action: 'undo-merge', id: offline.id }), { http_status: 409 });
+});
+
+test('experience conflict retry keeps the original clauses for MOSS to merge and undo', () => {
+  const state = experiences({});
+  const old = change_managed_experience(state, { action: 'add', text: 'Backend A, frontend B, review C.' });
+  const source = { kind: 'host', room_id: 'r', message_id: 1 };
+  change_managed_experience(state, { action: 'propose', text: 'Backend D.', why: 'See #1' }, source);
+  const [draft] = state.suggestions;
+  const first = merge_candidates(state, [draft.id]);
+  const pair = { left_id: old.id, right_id: draft.id };
+  const scenario = 'Assign backend work.';
+  run_admission(state, first, { outcome: 'conflict', conflicts: [{ ...pair, scenario }] });
+  const choice = { ...pair, keep_id: draft.id };
+  const retry = { action: 'conflict-retry', id: first.id, entries_revision: first.entries_revision,
+    choices: [choice], authorization: { room_id: 'moss', message_id: 2 } };
+  const offline = structuredClone(state);
+  const failed = change_managed_experience(offline, retry, null, true, false);
+  assert.deepEqual([failed.status, failed.failure], ['failed', 'not_configured']);
+  assert.deepEqual(offline.entries, [old]);
+  const job = change_managed_experience(state, retry, null, true);
+  assert.deepEqual(admission_view(state).admissions.at(-1).choices, [{ ...choice, scenario }]);
+  assert.deepEqual(job.staged_entries.map(row => row.text), [old.text, draft.text]);
+  const incomplete = { outcome: 'pass', rules: [{ id: draft.id, text: draft.text }], sections: admission_sections(draft.id) };
+  assert.throws(() => run_admission(state, job, incomplete));
+  assert.deepEqual(state.entries, [old]);
+  const text = 'Backend D, frontend B, review C.';
+  run_admission(state, job, { outcome: 'pass', rules: [{ id: old.id, merge_ids: [draft.id], text }],
+    sections: admission_sections(old.id) });
+  assert.deepEqual(state.entries.map(row => row.text), [text]);
+  assert.equal(state.entries[0].sources.at(-1).message_id, source.message_id);
+  change_managed_experience(state, { action: 'undo-merge', id: job.id });
+  assert.deepEqual(state.entries, [old]);
+  assert.deepEqual(state.suggestions.map(row => row.id), [draft.id]);
 });
 
 test('experience batch choices apply only after recheck, and timeout returns candidates to selection', () => {

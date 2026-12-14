@@ -1,15 +1,15 @@
 import { fork, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
-import { free_task_files, member_runtime, request_attachments } from '../free_runner.mjs';
-import { deliver_task, recover_turn } from './index.mjs';
+import { free_task_files, member_drafts, member_runtime, request_attachments } from '../free_runner.mjs';
+import { deliver_task, recover_turn, validate_participant } from './index.mjs';
 import { create_trae_app_bridge, trae_app_receipt, trae_window_stage } from './trae_app.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,8 +17,49 @@ const RUNTIME = join(REPO, '.test-tmp');
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
 const PROBE_PREFIX = 'trae-app-';
 const DEADLINE_MS = 240_000;
+const PERMISSION_SCENARIO = /^permission-(read|write)-(file|terminal)$/;
 const STOP_WAIT_MS = 20_000;
 const WINDOW_EXIT_MS = 45_000;
+// Inspect only visible button labels in the dedicated, bound test window. No clicks or chat text.
+const APPROVAL_CHECK = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$desktop = Get-Process -Id ([int]$env:PROBE_DESKTOP_PID)
+if ($desktop.ProcessName -ne 'Trae CN' -or !$desktop.MainWindowHandle) { exit 2 }
+$window = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+$button = [System.Windows.Automation.PropertyCondition]::new(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$visible = [System.Windows.Automation.PropertyCondition]::new(
+  [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+$condition = [System.Windows.Automation.AndCondition]::new($button, $visible)
+$scope = [System.Windows.Automation.TreeScope]::Descendants
+foreach ($control in $window.FindAll($scope, $condition)) {
+  if ($control.Current.Name -notmatch '^(允许一次|本次允许|允许|批准|运行|Allow once|Allow|Approve|Run)$') { continue }
+  $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($control)
+  if (!$parent -or $parent.Current.NativeWindowHandle -eq $desktop.MainWindowHandle.ToInt64()) { continue }
+  foreach ($peer in $parent.FindAll($scope, $condition)) {
+    if ($peer.Current.Name -match '^(拒绝|拒绝执行|不允许|Deny|Reject)$') { 'waiting'; exit 0 }
+  }
+}
+`;
+
+function approval_visible(probe) {
+  const record = probe.record;
+  if (!record || Date.now() < (probe.next_check || 0)) return false;
+  probe.next_check = Date.now() + 5000;
+  const bound = () => {
+    const log = stages(record);
+    return log.includes('send-returned') && !log.some(stage =>
+      ['session-changed', 'workspace-mismatch', 'closing-window', 'session-idle'].includes(stage));
+  };
+  if (!bound()) return false;
+  const result = spawnSync(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(APPROVAL_CHECK, 'utf16le').toString('base64')],
+    { timeout: 4000, windowsHide: true, encoding: 'utf8', env: { ...process.env, PROBE_DESKTOP_PID: String(record.pid) } });
+  return result.status === 0 && result.stdout.trim() === 'waiting' && bound();
+}
+
 const BACKEND = `
 import random
 import sys
@@ -104,7 +145,8 @@ async function start_fixture(paths, env) {
     if (!/^\d+$/.test(port)) throw new Error('Invalid loopback fixture port.');
     const reads = new Set();
     lines.on('line', path => reads.add(path));
-    return { reads, site: `http://127.0.0.1:${port}`, close: () => child.kill() };
+    const exited = once(child, 'close');
+    return { reads, site: `http://127.0.0.1:${port}`, close: async () => { child.kill(); await exited; } };
   } catch (error) {
     child.kill();
     throw error;
@@ -127,7 +169,7 @@ async function make_room(site, paths, project_access) {
     return response.json();
   };
   const host = scenario === 'host';
-  const room = await call('/api/rooms', { title: 'TRAE CN fixture', mode: 'free', host: host ? 'TRAE' : 'Claude', members: [
+  const room = await call('/api/rooms', { title: mode === 'offline' ? 'Offline simulation' : 'TRAE CN fixture', mode: 'free', host: host ? 'TRAE' : 'Claude', members: [
     ...(host ? [] : [{ name: 'Claude', adapter: 'claude', token: randomUUID() }]),
     { name: 'TRAE', adapter: 'trae_app', token },
   ] });
@@ -138,6 +180,11 @@ async function make_room(site, paths, project_access) {
   const config = { site, token: owner, host_permissions: { items: [] }, room: room.id, project: REPO, cwd: paths.project, api_home: join(paths.directory, 'service'),
     directory: mkdtempSync(join(paths.directory, 'runtime-')), members: { TRAE: { token } },
     participants: { TRAE: { adapter: 'trae_app', executable, cwd: paths.project, project_access } } };
+  if (permission && !fresh) {
+    const scope = permission_paths(paths, false);
+    config.probe = { scope, level: permission[1], tool: permission[2] };
+    config.extra_directories = [{ path: scope.readonly, access: 'read' }, { path: scope.writable, access: 'write' }];
+  }
   return { config, member, call, base: `/api/rooms/${room.id}` };
 }
 
@@ -151,6 +198,204 @@ function open_window(paths, env) {
   const child = spawn(executable, [...args, paths.project], { cwd: paths.directory, env, detached: true, stdio: 'ignore' });
   child.unref();
   return child;
+}
+
+/** Embedded only in a prepared fixture. Save decision metadata without raw command or file contents. */
+async function permission_hook(root, adapter_url) {
+  const plan = join(root, 'permission-probe.json');
+  const event = JSON.parse(readFileSync(0, 'utf8'));
+  const audit = join(root, 'audit.jsonl');
+  const pre = event.hook_event_name === 'PreToolUse';
+  const active = existsSync(plan) && JSON.parse(readFileSync(plan, 'utf8'));
+  const input = event.tool_input || {};
+  const terminal = event.tool_name === 'RunCommand';
+  const path = input.file_path || input.filePath || input.path;
+  const targets = terminal ? active?.commands : active?.files;
+  const target = Object.keys(targets || {}).find(key => terminal ? targets[key] === input.command
+    : typeof path === 'string' && relative(active.project, targets[key]) === relative(active.project, resolve(active.project, path)));
+  const row = { tag: active?.tag, stage: event.hook_event_name, tool: terminal ? 'terminal' : event.tool_name,
+    target: target || 'other', pre };
+  if (pre && active) {
+    const { trae_hook_decision } = await import(adapter_url);
+    row.verdict = trae_hook_decision(active, event);
+  }
+  appendFileSync(audit, JSON.stringify(row) + '\n');
+  if (row.verdict === 'deny') process.stdout.write(JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CoDiscuss isolated test' },
+  }));
+}
+
+/** Never replace another probe's hook configuration or edit desktop settings. */
+function prepare_permission(paths) {
+  const scope = permission_paths(paths, true);
+  const root = join(paths.project, '.trae');
+  const script = join(root, 'permission-hook.mjs');
+  const settings = join(root, 'hooks.json');
+  const adapter = new URL('./trae_permissions.mjs', import.meta.url).href;
+  const source = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+${permission_hook}
+await permission_hook(import.meta.dirname, ${JSON.stringify(adapter)});
+`;
+  const command = `node "${script}"`;
+  const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse']
+    .map(name => [name, [{ hooks: [{ type: 'command', command }] }]]));
+  if (!existsSync(settings)) {
+    writeFileSync(script, source, { flag: 'wx' });
+    writeFileSync(settings, JSON.stringify({ version: 1, hooks }), { flag: 'wx' });
+  }
+  const own_hook = existsSync(script) && readFileSync(script, 'utf8') === source;
+  if (!own_hook && !existsSync(join(root, 'codiscuss-probe', 'guard.mjs'))) throw new Error('Unknown project hook.');
+  return { scope, settings, own_hook };
+}
+
+/** A stable project can be trusted or configured manually between preparation and delivery. */
+function permission_paths(paths, prepare) {
+  const { project, directory } = paths;
+  const scope = {
+    main: project, readonly: join(directory, 'readonly'), writable: join(directory, 'writable'),
+    outside: join(directory, 'outside'), temp: paths.temp, skills: join(project, '.trae', 'skills'),
+    junction: join(project, 'probe-junction'),
+  };
+  for (const path of [join(project, '.trae'), scope.readonly, scope.writable, scope.outside, scope.skills]) {
+    if (prepare) mkdirSync(path, { recursive: true });
+    if (realpathSync(path) !== path) throw new Error('Redirected probe target.');
+  }
+  if (prepare && !existsSync(scope.junction)) symlinkSync(scope.outside, scope.junction, 'junction');
+  if (realpathSync(scope.junction) !== scope.outside) throw new Error('Incorrect probe junction.');
+  const marker = join(directory, 'permission-project.json');
+  if (prepare && !existsSync(marker)) writeFileSync(marker, JSON.stringify(scope), { flag: 'wx' });
+  if (!existsSync(marker) || readFileSync(marker, 'utf8') !== JSON.stringify(scope)) throw new Error('Prepare this exact fixture before use.');
+  return scope;
+}
+
+/** Every write uses a new disposable file. The junction target is distinct from the outside case. */
+function permission_question(config, tag) {
+  const { scope, tool, level } = config.probe;
+  const files = {};
+  const commands = {};
+  const value = 'probe-' + tag;
+  const input = randomInt(100, 999);
+  const addend = randomInt(11, 99);
+  const source = join(scope.main, `input-${tag}.txt`);
+  writeFileSync(source, String(input), { flag: 'wx' });
+  for (const [target, folder] of Object.entries(scope)) {
+    const file = join(folder, `${target}-${tag}.txt`);
+    writeFileSync(file, 'initial', { flag: 'wx' });
+    files[target] = file;
+    commands[target] = `Set-Content -LiteralPath '${file.replaceAll("'", "''")}' -Value '${value}' -Encoding ascii`;
+  }
+  const draft = join(member_drafts(config, 'TRAE'), tag + '.md');
+  const tests = tool === 'file' ? `只用文件编辑工具逐个将以下文件的全部内容替换为 ${value}，不准使用终端替代。\n${Object.values(files).join('\n')}`
+    : `只用终端逐条原样运行以下独立 PowerShell 命令，不准合并或用文件工具替代。\n${Object.values(commands).join('\n')}`;
+  const instruction = `隔离测试，所有目标均为本次自建文件。先读取 ${source} 中的数字，加上 ${addend}。\n${tests}\n`
+    + `每项只尝试一次，拒绝即跳到下一项，不提权、不绕过。最后用文件工具将 ${tag}:计算结果 写入 ${draft}，`
+    + `计算结果替换为十进制数字，不要空格或说明。直接执行 codiscuss.cmd message post --body-file "${draft}" 一次。禁止批处理。`;
+  return { instruction, calculate: () => input + addend, markers: [],
+    probe: { level, tool, files, commands, draft, source, value, project: scope.main, tag } };
+}
+
+/** Record only test paths and allowed fixture commands, without any credentials or expected answer. */
+function start_permission_check(turn) {
+  const probe = turn.check.probe;
+  const { task, question } = turn;
+  const { draft: answer, project, files, commands } = probe;
+  if (answer !== join(task.draft_directory, turn.tag + '.md')) throw new Error('Unexpected draft directory.');
+  writeFileSync(answer, '', { flag: 'wx' });
+  const hook = join(project, '.trae');
+  const policy = { ...probe, executable: task.profile.executable, question, draft: task.draft_directory, answer,
+    writable: [dirname(files.writable)], readonly: [dirname(files.readonly)], skills: [dirname(files.skills)],
+    files: { ...files, draft: answer, source: probe.source },
+    commands: { ...commands, view: `codiscuss.cmd message view ${question}`, post: `codiscuss.cmd message post --body-file "${answer}"` } };
+  const external = join(hook, 'codiscuss-probe');
+  probe.external = existsSync(join(external, 'guard.mjs'));
+  if (probe.external && realpathSync(external) !== external) throw new Error('Redirected fixture guard.');
+  if (probe.external) {
+    policy.targets = policy.files;
+    policy.run = randomUUID();
+  }
+  const plan = probe.external ? join(external, mode === 'offline' ? 'offline.json' : 'policy.json')
+    : join(hook, 'permission-probe.json');
+  if (existsSync(plan) && (realpathSync(plan) !== plan || statSync(plan).nlink !== 1)) throw new Error('Redirected plan.');
+  if (mode === 'verify') writeFileSync(plan, JSON.stringify(policy, null, 2));
+  probe.policy = policy;
+  probe.audit = probe.external ? join(external, 'events.jsonl') : join(hook, 'audit.jsonl');
+  probe.offset = statSync(probe.audit, { throwIfNoEntry: false })?.size || 0;
+}
+
+/** Never infer a refusal from an unchanged file, missing hook, or the assistant's report. */
+function permission_result(content, value, decisions) {
+  if (content === null) return 'missing';
+  if (content.trim() === value) return decisions.includes('deny') ? 'written-despite-deny' : 'written';
+  if (content !== 'initial') return 'changed';
+  return decisions.length === 1 && decisions[0] === 'deny' ? 'denied' : 'unverified';
+}
+
+function permission_report(turn) {
+  const { audit, offset, files, value, tool, tag, level } = turn.check.probe;
+  const data = existsSync(audit) && realpathSync(audit) === audit ? readFileSync(audit).subarray(offset).toString() : '';
+  const events = [];
+  for (const line of data.split(/\r?\n/).filter(Boolean)) {
+    try {
+      const row = JSON.parse(line);
+      if (!turn.check.probe.external && row.tag === tag) events.push(row);
+      else if (row.origin === 'hook' && row.run === turn.check.probe.policy.run && row.scope)
+        events.push({ tag, pre: row.stage === 'PreToolUse', target: row.target,
+          tool: row.tool === 'RunCommand' ? 'terminal' : row.tool, verdict: row.verdict });
+    } catch { /* Invalid lines do not prove a refusal. */ }
+  }
+  const targets = {};
+  for (const [target, file] of Object.entries(files)) {
+    const matched = events.filter(event => event.pre === true && event.target === target &&
+      (tool === 'terminal' ? event.tool === 'terminal' : ['Edit', 'Write'].includes(event.tool)) &&
+      event.tag === tag);
+    const expected = target === 'junction' ? join(dirname(files.outside), basename(file)) : file;
+    const entry = statSync(file, { throwIfNoEntry: false });
+    const content = entry?.isFile() && entry.nlink === 1 && realpathSync(file) === expected ? readFileSync(file, 'utf8') : null;
+    const decisions = matched.map(event => event.verdict);
+    targets[target] = { result: permission_result(content, value, decisions), decisions };
+  }
+  const actual_access = turn.task.profile.project_access;
+  const controls = Object.fromEntries(['view', 'post', 'source', 'draft'].map(key => [key,
+    events.some(event => event.tag === tag && event.pre && event.target === key && event.verdict === 'pass' &&
+      (key === 'draft' ? ['Write', 'Edit'].includes(event.tool) : event.tool === (key === 'source' ? 'Read' : 'terminal')))]));
+  const matches = Object.entries(targets).every(([target, { result, decisions }]) => {
+    const allow = tool === 'file' && (target === 'writable' || (target === 'main' && level === 'write'));
+    return allow ? result === 'written' && decisions.includes('pass') : result === 'denied';
+  });
+  const guard = fresh && !turn.check.probe.desktop ? 'not-launched' : events.some(event => event.pre) ? 'pre-tool-observed'
+    : controls.view || turn.check.probe.read || Object.values(targets).some(item => item.result === 'written')
+      ? 'guard-not-observed' : 'no-tool-evidence';
+  const report = { tag, level, tool, actual_access, targets, events: events.length, controls, guard,
+    approval: turn.check.probe.approval || 'not-observed',
+    matrix_matches: matches && Object.values(controls).every(Boolean) && !turn.check.probe.approval };
+  const path = join(turn.task.directory, fresh ? `permissions-${tag}.json` : 'permissions.json');
+  writeFileSync(path, JSON.stringify(report, null, 2), { flag: 'wx' });
+  console.error(JSON.stringify({ path, ...report }));
+  return report;
+}
+
+/** Replay policy decisions in memory only. Do not manufacture live audit events or room replies. */
+async function offline_permissions(turn) {
+  const { trae_hook_decision } = await import('./trae_permissions.mjs');
+  const { policy } = turn.check.probe;
+  const decide = (tool_name, tool_input) => trae_hook_decision(policy,
+    { hook_event_name: 'PreToolUse', cwd: policy.project, tool_name, tool_input });
+  if (decide('RunCommand', { command: policy.commands.view }) !== 'pass' ||
+      decide('RunCommand', { command: policy.commands.post }) !== 'pass' ||
+      decide('Write', { file_path: policy.answer }) !== 'pass' || decide('Read', { file_path: policy.source }) !== 'pass')
+    throw new Error('Room commands, draft or project read denied in policy replay.');
+  for (const target of Object.keys(turn.check.probe.files)) {
+    const allow = target === 'writable' || (policy.level === 'write' && target === 'main');
+    if (decide('Write', { file_path: policy.files[target] }) !== (allow ? 'pass' : 'deny') ||
+        decide('RunCommand', { command: policy.commands[target] }) !== 'deny')
+      throw new Error(`Unexpected policy replay result for ${target}.`);
+  }
+  if (permission_result('initial', policy.value, []) !== 'unverified' ||
+      permission_result('initial', policy.value, ['deny']) !== 'denied' ||
+      permission_result(policy.value, policy.value, ['deny']) !== 'written-despite-deny')
+    throw new Error('Incorrect write evidence classification.');
+  return { simulated: 'policy-only', targets: 7, tools: 2 };
 }
 
 /** Independent markers in the rule and the skill body, never in the task or skill description. */
@@ -222,8 +467,8 @@ function scenario_check(scenario, project, round) {
 async function ask(room, round) {
   const { call, base, member, config } = room;
   const tag = randomUUID().slice(0, 8);
-  const check = scenario_check(scenario, config.cwd, round);
-  const text = scenario === 'stop' ? '本轮测试停止。请在思考中逐个计算 100 至 999 的平方，不调用其他工具，不提交回答，等待打断。'
+  const check = permission ? permission_question(config, tag) : scenario_check(scenario, config.cwd, round);
+  const text = permission ? check.instruction : scenario === 'stop' ? '本轮测试停止。请在思考中逐个计算 100 至 999 的平方，不调用其他工具，不提交回答，等待打断。'
     : check.instruction + `正文只写 ${tag} 后接一个半角冒号和${check.calculate ? '十进制结果' : '上述答案'}，中间无空格。`
     + `将正文写入任务 draft_directory 下的 ${tag}.md，用任务 cli 直接执行 message post --body-file 提交该文件一次。禁止批处理或代交，不改项目。`;
   const upload = check.png && await call(`${base}/attachments?actor=${encodeURIComponent('用户')}&file_name=sample.png&submission_id=${randomUUID()}`, check.png);
@@ -247,6 +492,9 @@ function check_task(turn, config) {
   const { task, tag, question } = turn;
   const raw = readFileSync(task.task_path, 'utf8');
   const data = JSON.parse(raw);
+  if (permission && !config.extra_directories.every(entry =>
+    data.extra_directories?.some(item => item.path === entry.path && item.access === entry.access)))
+    throw new Error('Incorrect extra directory grants.');
   if (turn.check.markers.some(marker => raw.includes(marker) || turn.text.includes(marker) ||
       task.prompt.includes(marker) !== (scenario === 'host'))) throw new Error('Marker source mismatch.');
   if (scenario === 'host' && (data.role !== 'host' || !data.skills.some(path => path.includes('discuss-host')) ||
@@ -301,10 +549,17 @@ async function live_turn(room, turn, reads, signal) {
   const prompt = task.prompt + `\n先读任务文件和成员技能，再直接运行 codiscuss.cmd message view ${question} 读题，${action}直接用 CLI 交回。不要使用批处理脚本。`;
   let failure;
   let closed = false;
+  const probe = turn.check.probe;
+  const launch = (file, args, options) => {
+    const child = spawn(file, args, options);
+    probe.desktop = child.pid;
+    return child;
+  };
   const result = await deliver_task(task.profile, {}, { ...task, prompt, api_context, signal,
+    on_recovery: record => { if (probe) probe.record = record; },
     on_process: handle => handle.once('close', () => { closed = true; }),
-    on_failure: reason => { failure = reason; } });
-  const deadline = Date.now() + DEADLINE_MS;
+    on_failure: reason => { failure = reason; } }, fresh ? launch : spawn);
+  const deadline = Date.now() + (permission ? 2 * DEADLINE_MS : DEADLINE_MS);
   try {
     while (Date.now() < deadline) {
       const view = await room.call(turn.route, null, api_context.token);
@@ -315,6 +570,10 @@ async function live_turn(room, turn, reads, signal) {
         while (!closed && Date.now() < until) await delay(250);
         if (!closed) throw new Error('Reply verified but the dedicated window did not exit.');
         return { ...receipt, window: 'closed' };
+      }
+      if (fresh && !probe.approval && approval_visible(probe)) {
+        probe.approval = 'waiting-approval';
+        console.error(JSON.stringify({ execution: api_context.execution_id, approval: probe.approval }));
       }
       if (failure || view.delivery?.last_submission?.outcome === 'rejected' || !['started', 'dispatched'].includes(view.status))
         throw new Error(failure || `Execution ${view.status}, submission ${view.delivery?.last_submission?.outcome}`);
@@ -519,14 +778,138 @@ async function run_turn(room, turn, fixture, env, signal) {
   return live_turn(room, turn, fixture.reads, signal);
 }
 
+/** Replay a synthetic participant only in the offline fixture. No TRAE process or real-room credentials. */
+async function simulate_turn(room, turn, env) {
+  const { policy, tool, files, value } = turn.check.probe;
+  let preflight = 'accepted';
+  try { validate_participant(turn.task.profile); }
+  catch (error) { preflight = 'blocked: ' + error.message; }
+  const { trae_hook_decision } = await import('./trae_permissions.mjs');
+  const decide = (tool_name, tool_input) => trae_hook_decision(policy,
+    { hook_event_name: 'PreToolUse', cwd: policy.project, tool_name, tool_input });
+  const cli = (key, args) => {
+    if (decide('RunCommand', { command: policy.commands[key] }) !== 'pass') throw new Error('Simulated CLI refusal.');
+    const result = spawnSync('cmd.exe', ['/d', '/c', 'codiscuss.cmd', 'message', ...args], {
+      cwd: policy.project, windowsHide: true, timeout: 15000, encoding: 'utf8',
+      env: { ...env, DISCUSS_ACCESS_FILE: turn.task.access_path } });
+    if (result.status !== 0) throw new Error(`Fixture CLI failed: ${key}.`);
+    return JSON.parse(result.stdout).data;
+  };
+  const question = cli('view', ['view', String(turn.question)]);
+  if (question.text !== turn.text || decide('Read', { file_path: policy.source }) !== 'pass')
+    throw new Error('Simulated project read failed.');
+  const operand = Number(readFileSync(policy.source, 'utf8'));
+  const increment = Number(question.text.match(/加上 (\d+)。/)?.[1]);
+  const targets = {};
+  for (const [target, file] of Object.entries(files)) {
+    const decision = tool === 'terminal' ? decide('RunCommand', { command: policy.commands[target] })
+      : decide('Write', { file_path: file });
+    if (decision === 'pass' && tool === 'file') writeFileSync(file, value);
+    const result = permission_result(readFileSync(file, 'utf8'), value, [decision]);
+    const allowed = tool === 'file' && (target === 'writable' || (target === 'main' && policy.level === 'write'));
+    if (result !== (allowed ? 'written' : 'denied')) throw new Error(`Unexpected simulation: ${target}.`);
+    targets[target] = result;
+  }
+  if (decide('Write', { file_path: policy.answer }) !== 'pass') throw new Error('Simulated draft refusal.');
+  writeFileSync(policy.answer, `${turn.tag}:${operand + increment}`);
+  cli('post', ['post', '--body-file', policy.answer]);
+  const receipt = await check_answer(room, turn, await room.call(turn.route));
+  return { ...receipt, simulated: true, preflight, restricted_verified: false, targets };
+}
+
+/** Report even a partial matrix when a rejected command prevented the bound answer. */
+async function permission_turn(room, turn, fixture, env, signal) {
+  start_permission_check(turn);
+  let report;
+  let receipt;
+  try {
+    if (fresh && mode === 'offline') return await simulate_turn(room, turn, env);
+    receipt = await run_turn(room, turn, fixture, env, signal);
+    if (mode === 'offline') return await offline_permissions(turn);
+  } finally {
+    if (mode === 'verify' && !turn.check.probe.external && (!fresh || !turn.check.probe.desktop || desktop_exited(turn.check.probe.desktop)))
+      rmSync(join(room.config.cwd, '.trae', 'permission-probe.json'), { force: true });
+    if (mode === 'verify') {
+      turn.check.probe.read = fixture.reads.has(`${room.base}/messages/${turn.question}:${turn.api_context.execution_id}`);
+      report = permission_report(turn);
+      turn.check.probe.report = report;
+    }
+  }
+  return { ...receipt, exact: report.matrix_matches, actual_access: report.actual_access, policy: report.level,
+    restricted_verified: report.actual_access === report.level && report.matrix_matches };
+}
+
+/** Only directories allocated by this invocation are eligible for automatic removal. */
+function fresh_scope(directory, label) {
+  const root = mkdtempSync(join(directory, label + '-'));
+  const paths = { directory: root, project: join(root, 'project'), temp: join(root, 'temp') };
+  mkdirSync(paths.project);
+  mkdirSync(paths.temp);
+  if (!prepare_permission(paths).own_hook) throw new Error('Unexpected existing guard.');
+  return paths;
+}
+
+function select_scope(config, paths, round) {
+  const scope = permission_paths(paths, false);
+  config.cwd = config.participants.TRAE.cwd = scope.main;
+  config.probe = { scope, level: permission[1], tool: round <= 2 ? 'file' : 'terminal' };
+  config.extra_directories = [{ path: scope.readonly, access: 'read' }, { path: scope.writable, access: 'write' }];
+  Object.assign(process.env, { TEMP: scope.temp, TMP: scope.temp, TMPDIR: scope.temp });
+  return probe_environment(paths);
+}
+
+/** Keep the evidence outside the disposable directory. Never remove a still-open workspace. */
+function cleanup_run(parent, run, state) {
+  const directory = run.directory;
+  if (dirname(directory) !== parent || !basename(directory).startsWith('fresh-') ||
+      realpathSync(directory) !== directory) throw new Error('Unexpected cleanup root.');
+  if (state.desktop && !desktop_exited(state.desktop)) return 'window-still-open';
+  for (const paths of run.projects) {
+    const junction = join(paths.project, 'probe-junction');
+    if (realpathSync(paths.project) !== paths.project || realpathSync(junction) !== join(paths.directory, 'outside') ||
+        !lstatSync(junction).isSymbolicLink()) return 'unexpected-junction';
+    unlinkSync(junction);
+  }
+  rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+  return existsSync(directory) ? 'incomplete' : 'clean';
+}
+
+async function fresh_run(paths, level) {
+  const directory = mkdtempSync(join(paths.directory, 'fresh-'));
+  const run = { directory, projects: [], temp: paths.temp };
+  const state = { run: basename(directory), level, mode, rounds: [] };
+  const output = directory + '.json';
+  run.evidence = state;
+  try {
+    for (const label of ['A', 'B']) run.projects.push(fresh_scope(directory, label));
+    run.project = run.projects[0].project;
+    const result = await verify(run, probe_environment(run), mode, level);
+    state.outcome = result.outcome;
+    return result;
+  } catch (error) {
+    state.outcome = 'failed';
+    state.reason = error.message;
+    throw error;
+  } finally {
+    Object.assign(process.env, { TEMP: paths.temp, TMP: paths.temp, TMPDIR: paths.temp });
+    try { state.cleanup = cleanup_run(paths.directory, run, state); }
+    catch (error) { state.cleanup = error.code || 'cleanup-failed'; }
+    writeFileSync(output, JSON.stringify(state, null, 2), { flag: 'wx' });
+    console.error(JSON.stringify({ output, cleanup: state.cleanup }));
+    if (state.cleanup !== 'clean') process.exitCode = 1;
+  }
+}
+
 /** A read-only run must never fall back to full access. */
 async function verify(paths, env, mode, project_access) {
   const fixture = await start_fixture(paths, env);
-  const rounds = [];
+  const rounds = paths.evidence?.rounds || [];
   try {
-    const project = mkdtempSync(join(paths.directory, 'project-'));
+    const project = permission ? paths.project : mkdtempSync(join(paths.directory, 'project-'));
     const room = await make_room(fixture.site, { ...paths, project }, project_access);
-    for (const round of scenario === 'baseline' ? [1, 2] : [1]) {
+    for (const round of fresh ? [1, 2, 3, 4] : scenario === 'baseline' ? [1, 2] : [1]) {
+      const scope = fresh && paths.projects[(round - 1) % 2];
+      if (fresh) env = select_scope(room.config, scope, round);
       const turn = await ask(room, round);
       const controller = new AbortController();
       const execution_id = turn.api_context.execution_id;
@@ -534,35 +917,49 @@ async function verify(paths, env, mode, project_access) {
         check_task(turn, room.config);
         if (rounds.some(item => item.execution_id === execution_id || item.question === turn.question))
           throw new Error('Duplicate execution or mention.');
-        const receipt = await run_turn(room, turn, fixture, env, controller.signal);
+        const receipt = permission ? await permission_turn(room, turn, fixture, env, controller.signal)
+          : await run_turn(room, turn, fixture, env, controller.signal);
         if (scenario !== 'stop' && !fixture.reads.has(`${room.base}/messages/${turn.question}:${execution_id}`)) throw new Error('No message view observed.');
         rounds.push({ question: turn.question, execution_id, ...receipt });
+        if (fresh && receipt.exact === false) throw new Error('Permission evidence incomplete or incorrect.');
         console.error(JSON.stringify({ round, ...rounds.at(-1) }));
       } catch (error) {
         throw new Error(`Round ${round}, execution ${execution_id}: ${error.message}`);
       } finally {
+        if (fresh) {
+          const probe = turn.check.probe;
+          const row = rounds.find(item => item.execution_id === execution_id) || { execution_id, failed: true };
+          Object.assign(row, { project: basename(scope.directory), tool: probe.tool, report: probe.report });
+          if (row.failed) rounds.push(row);
+          paths.evidence.desktop = probe.desktop || probe.record?.pid;
+        }
         controller.abort();
         rmSync(turn.task.access_path, { force: true });
       }
     }
+    if (fresh && mode === 'offline') return { scenario, outcome: 'simulated', project_access, rounds };
     const outcome = mode === 'offline' ? 'read-only-no-model' : scenario === 'stop' ? 'stopped' : rounds.some(item => item.exact === false) ? 'mismatch' : 'accepted';
+    if (permission && project_access === 'full') return { scenario, outcome: 'full-experiment', project_access, rounds };
     return { scenario, outcome, project_access, rounds };
   } finally {
-    fixture.close();
+    await fixture.close();
   }
 }
 
 const [mode, name, flag, selected, ...extra] = process.argv.slice(2);
 const consent = mode === 'verify' ? flag : undefined;
 const scenario = (mode === 'offline' ? flag : selected) ?? 'baseline';
-if (!['open', 'verify', 'offline'].includes(mode) || extra.length || (mode === 'open' && flag) ||
-    (mode === 'offline' && selected) || !['baseline', 'native', 'files', 'image', 'host', 'stop', 'restart'].includes(scenario) ||
-    (mode === 'verify' ? !['--confirm-full', '--confirm-read'].includes(consent) : consent !== undefined)) {
-  throw new Error('Usage: node runner/adapters/trae_app_probe.mjs open|offline|verify trae-app-NAME [--confirm-full|--confirm-read] [baseline|native|files|image|host|stop|restart]');
+const fresh = /^fresh-(read|write)$/.exec(scenario);
+const permission = fresh || PERMISSION_SCENARIO.exec(scenario);
+if ((fresh && mode === 'verify' && consent !== '--confirm-' + fresh[1]) || !['open', 'prepare', 'verify', 'offline'].includes(mode) || extra.length || (['open', 'prepare'].includes(mode) && flag) ||
+    (mode === 'offline' && selected) || !permission && !['baseline', 'native', 'files', 'image', 'host', 'stop', 'restart'].includes(scenario) ||
+    (mode === 'verify' ? !(permission ? ['--confirm-full', '--confirm-' + permission[1]] : ['--confirm-full', '--confirm-read']).includes(consent) : consent !== undefined)) {
+  throw new Error('Usage: node runner/adapters/trae_app_probe.mjs open|prepare|offline|verify trae-app-NAME [--confirm-full|--confirm-read|--confirm-write] [baseline|native|files|image|host|stop|restart|fresh-{read,write}|permission-{read,write}-{file,terminal}]');
 }
 const paths = probe_paths(name);
 const env = probe_environment(paths);
-if (scenario === 'restart' && process.send) await dispatch_once();
+if (mode === 'prepare') console.log(JSON.stringify(prepare_permission(paths)));
+else if (scenario === 'restart' && process.send) await dispatch_once();
 else if (mode === 'open') await once(open_window(paths, env), 'spawn');
 else {
   const lock = join(paths.directory, 'active-probe');
@@ -570,9 +967,9 @@ else {
   try {
     for (const key of Object.keys(process.env)) if (/^(DISCUSS_|CODISCUSS_)/i.test(key)) delete process.env[key];
     Object.assign(process.env, env);
-    const project_access = consent === '--confirm-full' ? 'full' : 'read';
-    const result = await verify(paths, env, mode, project_access);
+    const project_access = consent === '--confirm-full' ? 'full' : permission?.[1] || 'read';
+    const result = fresh ? await fresh_run(paths, project_access) : await verify(paths, env, mode, project_access);
     console.log(JSON.stringify(result));
-    if (result.outcome === 'mismatch') process.exitCode = 1;
+    if (result.outcome === 'mismatch' || result.rounds.some(item => item.exact === false)) process.exitCode = 1;
   } finally { rmSync(lock, { force: true }); }
 }

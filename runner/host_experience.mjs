@@ -352,10 +352,96 @@ export function experience_suggestions(state) {
   return active_suggestions(state).map(row => {
     if (!is_candidate(row)) return row;
     const target = state.entries.find(item => item.id === row.target);
+    const proposal_revision = rule_revision(row, target);
     return { ...row, selected: row.selected === true, operation: candidate_operation(row),
+      ...(proposal_revision ? { proposal_revision } : {}),
       before: target?.text ?? (row.previous || null), after: row.remove ? null : row.text,
       target_missing: Boolean(row.target && !target), candidate_expires_at: new Date(Date.parse(row.created_at) + WEEK).toISOString() };
   });
+}
+
+// Only new, verified products are bound to the owner's card. Keep legacy and ambiguous suggestions in the old flow.
+const card_rule = row => is_candidate(row) && row.stage === 'product' && row.origin !== 'intent' &&
+  ['host', 'moss'].includes(row.source?.kind) && Boolean(row.source.message_hash);
+
+function rule_revision(row, target) {
+  if (!card_rule(row) || row.status !== 'pending' || row.merge_id || row.source_withdrawn ||
+      row.admission_id || row.application_pending || expired_entry(row) ||
+      !source_rows(row).every(source => source?.site && source.room_id && source.message_hash &&
+        Number.isSafeInteger(source.message_id) && ['user', 'dispatch'].includes(source.cited))) return '';
+  if (row.target ? !target || !target.enabled || expired_entry(target) || target.text !== row.previous ||
+      target.updated_at !== row.previous_version : row.remove || row.previous) return '';
+  const { selected, seen, ...proposal } = row;
+  return createHash('sha256').update(JSON.stringify(proposal)).digest('hex');
+}
+
+/** Check the card again under the settings lock after the runner has re-read its sources. */
+export function checked_rule(state, input) {
+  if (!input.id || !input.proposal_revision || !input.entries_revision)
+    throw Object.assign(new Error(t('请先读取规则建议，提交编号、账本版本和建议版本。')), {
+      code: 'rule_revision_required', http_status: 400, details: {},
+    });
+  const suggestion = experience_suggestions(state).find(row => row.id === input.id);
+  if (input.entries_revision !== experience_entries_revision(state) || suggestion?.proposal_revision !== input.proposal_revision)
+    throw Object.assign(new Error(t('规则或建议已变更，请刷新后重新确认。')), {
+      code: 'stale_rule_proposal', http_status: 409, details: {},
+    });
+  return suggestion;
+}
+
+function confirm_rule(state, input) {
+  const suggestion = checked_rule(state, input);
+  const job = candidate_job(suggestion);
+  const index = state.entries.findIndex(row => row.id === job.entry_id);
+  const original = state.entries[index] ?? null;
+  if (suggestion.remove && Object.hasOwn(input, 'text')) throw new Error(t('请选择有效的经验候选。'));
+  const text = Object.hasOwn(input, 'text') ? checked_text(input.text) : suggestion.text;
+  const edited = text !== suggestion.text;
+  if (edited) job.origin = 'owner';
+  state.entries = candidate_entries(state, job, { text });
+  settle(state, { ...suggestion, text }, edited ? 'edited' : 'accepted', job.entry_id);
+  const receipt = state.history.at(-1);
+  receipt.proposal_revision = input.proposal_revision;
+  receipt.entries_revision = input.entries_revision;
+  receipt.rule_rollback = { index, original, applied: rule_fingerprint(state, job.entry_id) };
+  return receipt;
+}
+
+function rule_fingerprint(state, id) {
+  const entry = state.entries.find(row => row.id === id);
+  return entry ? createHash('sha256').update(JSON.stringify(entry)).digest('hex') : null;
+}
+
+/** Keep recovery data private and only offer undo for an unchanged applied rule. */
+export function experience_history(state) {
+  return (state.history || []).map(({ rule_rollback, ...row }) => {
+    if (!row.proposal_revision) return row;
+    const can_undo = Boolean(rule_rollback && rule_rollback.applied === rule_fingerprint(state, row.entry_id));
+    return { ...row, can_undo };
+  });
+}
+
+/** Restore one owner's confirmed rule in place without rewinding changes to other entries. */
+export function undo_rule(state, id) {
+  const receipt = state.history?.find(row => row.id === id && row.proposal_revision);
+  const rollback = receipt?.rule_rollback;
+  if (!rollback || rollback.applied !== rule_fingerprint(state, receipt.entry_id))
+    throw Object.assign(new Error(t('这条规则已变更或无法撤销，请刷新后核对。')), {
+      code: 'rule_undo_conflict', http_status: 409, details: {},
+    });
+  const index = state.entries.findIndex(row => row.id === receipt.entry_id);
+  const restored = rollback.original;
+  if (!restored) state.entries.splice(index, 1);
+  else if (index >= 0) state.entries[index] = restored;
+  else {
+    if (restored.enabled && state.entries.filter(row => row.enabled).length >= LIMIT)
+      throw new Error(t('最多启用 20 条经验。'));
+    state.entries.splice(rollback.index, 0, restored);
+  }
+  expire_entries(state);
+  delete receipt.rule_rollback;
+  Object.assign(receipt, { status: 'undone', undone_at: now() });
+  return { id, entry_id: receipt.entry_id, before: receipt.after, after: receipt.before };
 }
 
 function candidate_operation(row) {
@@ -501,10 +587,12 @@ function finish_batch(state, job, input) {
   return apply_batch(state, job, merged_batch_entries(job, input.rules), input.sections);
 }
 
-function conflict_choices(job, choices) {
+function conflict_choices(job, choices, preserve_existing) {
   const conflicts = job.conflicts;
   if (!Array.isArray(choices) || choices.length !== conflicts.length) throw new Error(t('请为每处冲突选择保留哪一条。'));
   const keep = new Set(), drop = new Set(), dismiss = new Set(job.dismiss_ids || []), remove = new Set(job.remove_ids || []);
+  const retained = (job.choices || []).filter(previous => !conflicts.some(({ left_id, right_id }) =>
+    [left_id, right_id].includes(previous.left_id) && [left_id, right_id].includes(previous.right_id)));
   for (const conflict of conflicts) {
     const choice = choices.find(row => row?.left_id === conflict.left_id && row?.right_id === conflict.right_id);
     if (!choice || ![conflict.left_id, conflict.right_id].includes(choice.keep_id))
@@ -515,10 +603,13 @@ function conflict_choices(job, choices) {
     keep.add(choice.keep_id);
     drop.add(loser);
     if (candidate) dismiss.add(candidate);
+    // MOSS needs the full existing rule to preserve clauses outside the confirmed conflict.
+    else if (preserve_existing) retained.push({ left_id: conflict.left_id, right_id: conflict.right_id,
+      keep_id: choice.keep_id, scenario: conflict.scenario });
     else remove.add(loser);
   }
   if ([...keep].some(id => drop.has(id))) throw new Error(t('同一条经验不能同时保留和移除。'));
-  return { dismiss_ids: [...dismiss], remove_ids: [...remove] };
+  return { dismiss_ids: [...dismiss], remove_ids: [...remove], choices: retained };
 }
 
 function conflict_edits(state, job, edits) {
@@ -544,10 +635,10 @@ function retry_batch(state, input, moss_configured, authorization = null) {
     throw new Error(t('请提交冲突取舍或候选改文，二选一。'));
   const matching = previous.entries_revision === input.entries_revision;
   const resolution = matching ? { dismiss_ids: previous.dismiss_ids, remove_ids: previous.remove_ids,
-    candidate_edits: previous.candidate_edits, authorization: previous.authorization } : {};
+    candidate_edits: previous.candidate_edits, authorization: previous.authorization, choices: previous.choices } : {};
   if (previous.status === 'conflict') {
     if (authorization && input.edits !== undefined) resolution.candidate_edits = conflict_edits(state, previous, input.edits);
-    else Object.assign(resolution, conflict_choices(previous, input.choices));
+    else Object.assign(resolution, conflict_choices(previous, input.choices, Boolean(authorization)));
   }
   if (authorization) Object.assign(resolution, { authorization, retry_of: previous.id });
   // Candidates found citing withdrawn owner words just before this retry stay out of it.
@@ -572,6 +663,8 @@ function submit_batch(state, input, moss_configured, resolution = {}, previous =
   if ((state.admissions || []).some(job => job !== previous && job.operation === 'merge' && ['checking', 'conflict'].includes(job.status)))
     throw Object.assign(new Error(t('还有一批经验正在合并。')), { http_status: 409, code: 'experience_merge_busy' });
   const candidates = selected_candidates(state, input, true);
+  if (candidates.some(card_rule))
+    throw Object.assign(new Error(t('请由房主在建议卡上确认规则。')), { code: 'rule_confirmation_required', http_status: 403, details: {} });
   const applying = candidates.filter(row => !resolution.dismiss_ids?.includes(row.id));
   const targets = applying.filter(row => row.target).map(row => row.target);
   if (new Set(targets).size !== targets.length) throw new Error(t('一批中不能同时修改同一条经验。'));
@@ -585,6 +678,14 @@ function submit_batch(state, input, moss_configured, resolution = {}, previous =
   for (const row of candidates) row.merge_id = job.id;
   const jobs = state.admissions || [];
   state.admissions = [...jobs.filter(row => row.operation !== 'merge'), ...jobs.filter(row => row.operation === 'merge').slice(-(HISTORY - 1)), job];
+  if (job.choices?.length) {
+    const active = new Set(entries.filter(row => row.enabled).map(row => row.id));
+    for (const row of state.suggestions) {
+      if (row.source_withdrawn && previous?.candidate_ids.includes(row.id)) active.delete(row.target || row.id);
+    }
+    job.choices = job.choices.filter(row => active.has(row.left_id) && active.has(row.right_id));
+    if (job.choices.length && !moss_configured) return finish_batch_failure(state, job, 'failed', { failure: 'not_configured' });
+  }
   if (!moss_configured) return apply_batch(state, job, entries, null);
   start_check(state, job);
   job.deadline = new Date(Date.now() + ADMISSION_TIMEOUT).toISOString();
@@ -806,6 +907,7 @@ export function change_managed_experience(state, input, source, internal = false
     !row.suggestion_id || state.suggestions.some(item => item.id === row.suggestion_id));
   if (!source && action === 'expiry') return update_entry_expiry(state, id, input.expires_at);
   if (!source && action === 'suggest') return owner_candidate(state, input);
+  if (!source && internal && action === 'confirm_rule') return confirm_rule(state, input);
   if (!source && action === 'merge') return submit_batch(state, input, moss_configured);
   if (!source && action === 'undo-merge') return undo_batch(state, id);
   if (!source && action === 'retry-merge') return retry_batch(state, input, moss_configured);

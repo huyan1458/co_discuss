@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { crc32, deflateSync } from 'node:zlib';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, truncateSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, truncateSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createServer as http_server, request as http_request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -3161,8 +3161,7 @@ function clone_fixture(t) {
   return { directory, home, input: { create: 'Demo', clone_url: 'https://8.8.8.8/demo.git' } };
 }
 
-test('Git project clone registers the default branch for both owner and hosted accounts', async t => {
-  const { directory, home, input } = clone_fixture(t);
+function clone_fixture_git(directory) {
   const source = join(directory, 'repo');
   const git = args => {
     const result = spawnSync('git', args, { windowsHide: true, encoding: 'utf8' });
@@ -3173,12 +3172,17 @@ test('Git project clone registers the default branch for both owner and hosted a
   git(['-C', source, 'add', 'README.md']);
   git(['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
     'commit', '-m', 'fixture']);
-  const spawn_git = (binary, args, options) => {
+  return (binary, args, options) => {
     // Keep the checkout and branch selection real, replacing only HTTPS transport with a local fixture.
     if (!args.includes('clone')) return spawn(binary, args, options);
     const fixture_args = [...args.slice(0, -2), pathToFileURL(source).href, args.at(-1)];
     return spawn(binary, fixture_args, { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } });
   };
+}
+
+test('Git project clone registers the default branch for both owner and hosted accounts', async t => {
+  const { directory, home, input } = clone_fixture(t);
+  const spawn_git = clone_fixture_git(directory);
   const existing = join(directory, 'existing');
   mkdirSync(existing);
   const [saved] = save_launch_projects(home, { projects: [{ name: 'Existing project', path: existing }] }).projects;
@@ -3188,16 +3192,38 @@ test('Git project clone registers the default branch for both owner and hosted a
   writeFileSync(join(hosted_home, 'local-settings.json'), JSON.stringify({ projects_root }));
   const owner = await clone_launch_project(home, input, { spawn_git });
   const hosted = await clone_launch_project(hosted_home, input, { spawn_git });
+  const picked = join(directory, 'owner-selected');
+  const nested = join(existing, 'paired-selected');
+  mkdirSync(picked);
+  mkdirSync(nested);
+  const owner_pick = await clone_launch_project(home, { ...input, create: 'Picked', clone_parent: picked }, { spawn_git });
+  const paired_pick = await clone_launch_project(home, { ...input, create: 'Paired', clone_parent: nested }, { spawn_git, remote: true });
   assert.deepEqual(owner.projects, [saved, owner.created]);
   assert.equal(owner.created.path, join(`${home}-projects`, input.create));
   assert.equal(hosted.created.path, join(projects_root, input.create));
   assert.deepEqual(hosted.projects.map(item => item.path), [hosted.created.path]);
-  for (const { created } of [owner, hosted]) {
+  assert.equal(owner_pick.created.path, join(picked, 'Picked'));
+  assert.equal(paired_pick.created.path, join(nested, 'Paired'));
+  assert.deepEqual(launch_projects(home).projects, paired_pick.projects);
+  for (const { created } of [owner, hosted, owner_pick, paired_pick]) {
     assert.equal(readFileSync(join(created.path, 'README.md'), 'utf8'), 'test clone');
     assert.equal(readFileSync(join(created.path, '.git', 'HEAD'), 'utf8').trim(), 'ref: refs/heads/trunk');
   }
   await assert.rejects(clone_launch_project(hosted_home, input, { spawn_git }), /项目已存在|already exists/);
+  await assert.rejects(clone_launch_project(home, { ...input, create: 'Picked', clone_parent: picked }, { spawn_git }),
+    /项目已存在|already exists/);
+  assert.equal(readFileSync(join(owner_pick.created.path, 'README.md'), 'utf8'), 'test clone');
   assert.deepEqual(readdirSync(projects_root), [input.create]);
+
+  const revised_projects = paired_pick.projects.filter(project => project.id !== saved.id);
+  const withdraw_grant = (binary, args, options) => {
+    if (args.includes('rev-parse')) save_launch_projects(home, { projects: revised_projects });
+    return spawn_git(binary, args, options);
+  };
+  await assert.rejects(clone_launch_project(home, { ...input, create: 'Revoked', clone_parent: nested },
+    { remote: true, spawn_git: withdraw_grant }), /常用项目|Saved projects/);
+  assert.deepEqual(readdirSync(nested), ['Paired']);
+  assert.deepEqual(launch_projects(home).projects, revised_projects);
 });
 
 test('Git project clone rejects credentials, redirected directories and private network targets', async t => {
@@ -3222,6 +3248,32 @@ test('Git project clone rejects credentials, redirected directories and private 
   await assert.rejects(attempt({}), /重定向|redirected/);
   assert.deepEqual(readdirSync(outside), []);
   assert.deepEqual(launch_projects(home).projects, []);
+});
+
+test('Git project clone only accepts existing local parents allowed for the caller', async t => {
+  const { directory, home, input } = clone_fixture(t);
+  const outside = join(directory, 'outside');
+  const authorized = join(directory, 'authorized');
+  const linked = join(authorized, 'linked');
+  mkdirSync(outside);
+  mkdirSync(authorized);
+  symlinkSync(outside, linked, 'junction');
+  const regular_file = join(authorized, 'file.txt');
+  writeFileSync(regular_file, '');
+  const options = { spawn_git() { assert.fail('Validation should precede Git startup'); } };
+  const attempt = async (parent, extra) => clone_launch_project(home, { ...input, clone_parent: parent }, { ...options, ...extra });
+  await assert.rejects(attempt('relative'), /绝对路径|absolute path/);
+  await assert.rejects(attempt(`${authorized}${process.platform === 'win32' ? '\\' : '/'}..`), /绝对路径|absolute path/);
+  for (const parent of [join(outside, 'missing'), regular_file, home]) {
+    await assert.rejects(attempt(parent), /文件夹不存在|Folder not found/);
+  }
+  save_launch_projects(home, { projects: [{ name: 'Authorized', path: authorized }, { name: 'Linked', path: linked }] });
+  await assert.rejects(attempt(linked), /重定向|redirected/);
+  await assert.rejects(attempt(outside, { remote: true }), /常用项目|Saved projects/);
+  assert.deepEqual(readdirSync(outside), []);
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ projects_root: authorized }));
+  for (const remote of [false, true]) await assert.rejects(attempt(authorized, { remote }), /管理员|Administrator/);
+  assert.deepEqual(readdirSync(authorized).sort(), ['file.txt', 'linked']);
 });
 
 function github_dns_response(...addresses) {
@@ -3308,6 +3360,30 @@ test('Git project clone cleans up failed and timed out checkouts without changin
   assert.deepEqual(readdirSync(`${home}-projects`), []);
 });
 
+test('Git project clone leaves replacement directories and unrelated files intact on failure', async t => {
+  const { directory, home, input } = clone_fixture(t);
+  const parent = join(directory, 'selected');
+  mkdirSync(parent);
+  writeFileSync(join(parent, 'keep.txt'), 'keep');
+  const request = { ...input, clone_parent: parent };
+  const fail = (_binary, _args, options) => spawn(process.execPath, ['-e', 'process.exit(1)'], options);
+  await assert.rejects(clone_launch_project(home, request, { spawn_git: fail }), /无法克隆|Could not clone/);
+  assert.deepEqual(readdirSync(parent), ['keep.txt']);
+  let staging;
+  const replace_stage = (binary, args, options) => {
+    staging = options.cwd;
+    assert.equal(dirname(staging), parent);
+    renameSync(staging, join(parent, 'moved'));
+    mkdirSync(staging);
+    writeFileSync(join(staging, 'someone-elses-file.txt'), 'keep');
+    return fail(binary, args, options);
+  };
+  await assert.rejects(clone_launch_project(home, request, { spawn_git: replace_stage }), /重定向|redirected/);
+  assert.equal(readFileSync(join(staging, 'someone-elses-file.txt'), 'utf8'), 'keep');
+  assert.equal(readFileSync(join(parent, 'keep.txt'), 'utf8'), 'keep');
+  assert.deepEqual(launch_projects(home).projects, []);
+});
+
 test('paired Git project clone applies private network restrictions through the shared launch CLI', t => {
   const { home, input } = clone_fixture(t);
   const result = spawnSync(process.execPath, [join(ROOT, 'runner', 'discussion_launch.mjs'), 'projects', '--remote', '--stdin'], {
@@ -3323,14 +3399,22 @@ test('hosted Git project clone reaches the shared entrypoint only from the authe
   const f = await fixture(t);
   const projects_root = join(f.directory, 'hosted-projects');
   mkdirSync(f.home);
-  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ projects_root }));
   const clone = { create: 'Demo', clone_url: 'https://127.0.0.1/repo.git' };
   const headers = { 'X-CoDiscuss-Local': '1', Origin: f.site };
+  const owner_settings = await request(f.site, '/api/local/settings', undefined, headers);
+  assert.equal(owner_settings.body.clone_root, `${f.home}-projects`);
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ projects_root }));
+  const hosted_settings = await request(f.site, '/api/local/settings', undefined, headers);
+  assert.equal(hosted_settings.status, 200);
+  assert.equal(hosted_settings.body.clone_root, undefined);
   const result = await request(f.site, '/api/local/projects', clone, headers);
   assert.equal(result.status, 400);
   assert.match(result.body.error, /公网|public internet/);
   const denied = await request(f.site, '/api/local/projects', clone, { ...headers, 'X-Discussion-Token': 'room-only' });
   assert.equal(denied.status, 403);
+  const custom = await request(f.site, '/api/local/projects', { ...clone, clone_parent: f.directory }, headers);
+  assert.equal(custom.status, 400);
+  assert.match(custom.body.error, /管理员|Administrator/);
   assert.deepEqual(launch_projects(f.home).projects, []);
 });
 
@@ -3407,6 +3491,8 @@ test('entry members cannot read room templates through settings or the dedicated
   assert.equal(settings.status, 200);
   assert.equal(Object.hasOwn(settings.body, 'room_templates'), false);
   assert.equal(Object.hasOwn(settings.body, 'default_room_template_id'), false);
+  assert.equal(Object.hasOwn(settings.body, 'host_experience'), false);
+  assert.equal(Object.hasOwn(settings.body, 'system_prompts'), false);
   assert.equal((await request(f.site, '/api/local/templates', undefined, member)).status, 403);
   writeFileSync(join(f.home, 'room-templates.json'), '{bad');
   assert.equal((await request(f.site, '/api/local/settings', undefined, headers)).status, 200);
@@ -4229,7 +4315,298 @@ test('experience CLI checks source messages and refuses member management', asyn
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).host_experience.suggestions, []);
 });
 
-test('a merge leaves out candidates whose cited owner message was withdrawn after they were proposed', async t => {
+async function rule_fixture(t) {
+  const { propose_experience } = await import('../runner/discussion_launch.mjs');
+  const f = await host_management_fixture(t);
+  const before = 'Codex 后端用 Sol，前端用 Opus，讨论和审查用 Fable。';
+  const after = 'Codex 统一用 Astra 6.3，停用 Sol 和 DSH，前端用 Opus，讨论和审查用 Fable。';
+  save_launch_settings(f.home, { system_prompts: { host: before } });
+  const words = 'Codex 专家要用 Astra 6.3 了，Sol 都不用了。别用 DSH。';
+  const { message } = await api(f.config, '/messages', { author: '用户', text: words, submission_id: randomUUID() });
+  await propose_experience(f.home, f.access_file, message.id, { id: 'host', text: after, why: 'Owner correction' });
+  const settings = (experience, headers) => request(f.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1', ...headers });
+  const list = (await settings({ action: 'list' })).body.host_experience;
+  const [{ id, proposal_revision, source }] = list.suggestions;
+  assert.ok(proposal_revision);
+  assert.equal(source.excerpt, words);
+  assert.equal(list.entries[0].text, before);
+  const confirm = { action: 'confirm_rule', id, entries_revision: list.entries_revision, proposal_revision };
+  return { ...f, before, after, message, settings, confirm };
+}
+
+test('owner rule confirmation updates only the displayed target and the next host task, once', async t => {
+  const { free_task_files, prompt_layers } = await import('../runner/free_runner.mjs');
+  const { home, config, before, after, settings, confirm } = await rule_fixture(t);
+  const { list_strategy_versions, read_strategy_version } = await import('../runner/strategy_versions.mjs');
+  const versions = list_strategy_versions(home);
+  assert.ok(prompt_layers(home).host.includes(before));
+  const result = await settings({ ...confirm, target: 'other', after: 'ignored', remove: true });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { entries, history, suggestions, applied_rule, strategy_version } = result.body.host_experience;
+  assert.deepEqual(applied_rule, { id: confirm.id, entry_id: 'host', before, after, strategy_version });
+  assert.equal(suggestions.length, 0);
+  assert.equal(history.at(-1).after, after);
+  assert.equal(entries[0].text, after);
+  const actual = free_task_files(config, { name: 'Codex', role: 'host', access: 'runner' },
+    { id: 1, read_until: 0, requests: [{ message_id: 1, purpose: 'ask', created_by: 'user' }] }, {}, { prompt_layers: prompt_layers(home) });
+  assert.ok((actual.system_text ?? actual.prompt).includes('[host] ' + entries[0].text));
+  assert.equal((await settings(confirm)).status, 409);
+  if (versions.length) {
+    assert.deepEqual(list_strategy_versions(home), [strategy_version, ...versions]);
+    assert.equal(read_strategy_version(home, versions[0]).host_experience.entries[0].text, before);
+    assert.equal(read_strategy_version(home, strategy_version).host_experience.entries[0].text, after);
+  }
+});
+
+async function strategy_request(settings, input) {
+  const response = await settings(input);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  return response.body.host_experience;
+}
+
+test('strategy undo preserves a reopened receipt and other edits, rejects stale or repeated writes', async t => {
+  const { settings, before, confirm } = await rule_fixture(t);
+  const first = await strategy_request(settings, confirm);
+  const undo = { action: 'undo_rule', id: confirm.id };
+  const read = await strategy_request(settings, { action: 'strategy_list' });
+  assert.equal((await settings(undo)).status, 400);
+  await strategy_request(settings, { action: 'add', text: 'Other rule' });
+  assert.equal((await settings({ ...undo, strategy_revision: read.strategy_revision })).status, 409);
+  const latest = await strategy_request(settings, { action: 'strategy_list' });
+  const receipt = latest.history.find(row => row.id === confirm.id);
+  assert.equal(receipt.can_undo, true);
+  assert.equal(receipt.rule_rollback, undefined);
+  if (first.strategy_version) {
+    assert.notEqual(latest.strategy_version, first.strategy_version);
+    assert.equal(receipt.strategy_version, first.strategy_version);
+  }
+  const undone = await strategy_request(settings, { ...undo, strategy_revision: latest.strategy_revision });
+  assert.deepEqual(undone.entries.map(row => row.text), [before, 'Other rule']);
+  assert.equal(undone.history.find(row => row.id === confirm.id).status, 'undone');
+  assert.equal((await settings({ ...undo, strategy_revision: undone.strategy_revision })).status, 409);
+});
+
+test('strategy undo cannot overwrite a later edit of the same rule with a fresh revision', async t => {
+  const { settings, confirm } = await rule_fixture(t);
+  await strategy_request(settings, confirm);
+  await strategy_request(settings, { action: 'edit', id: 'host', text: 'Keep this.' });
+  const current = await strategy_request(settings, { action: 'strategy_list' });
+  assert.equal(current.history.find(row => row.id === confirm.id).can_undo, false);
+  const result = await settings({ action: 'undo_rule', id: confirm.id, strategy_revision: current.strategy_revision });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, 'rule_undo_conflict');
+  assert.equal((await strategy_request(settings, { action: 'list' })).entries[0].text, 'Keep this.');
+});
+
+test('strategy trial verifies the room owner, serializes competing saves and retains the room selection', async t => {
+  const { settings, config, before, home, site, access_file } = await rule_fixture(t);
+  const room_id = config.room;
+  const read = { action: 'strategy_list', room_id };
+  const member = { 'X-Discussion-Token': config.members.Codex.token };
+  assert.equal((await settings(read, member)).status, 403);
+  assert.equal((await settings({ ...read, room_id: 'not-registered' })).status, 403);
+  const scope = await strategy_request(settings, read);
+  assert.deepEqual(scope.strategy_rooms, []);
+  assert.equal(scope.strategy_scope.trial, false);
+  const save = { action: 'trial_save', room_id, entries: [{ id: 'host', text: 'Trial only', enabled: true }] };
+  assert.equal((await settings(save)).status, 400);
+  const defaults = await strategy_request(settings, { action: 'strategy_list' });
+  assert.equal((await settings({ ...save, strategy_revision: defaults.strategy_revision })).status, 409);
+  save.strategy_revision = scope.strategy_revision;
+  assert.equal((await settings(save, member)).status, 403);
+  assert.equal((await settings({ ...save, room_id: 'foreign-room' })).status, 403);
+  const concurrent = await Promise.all([settings(save), settings(save)]);
+  assert.deepEqual(concurrent.map(row => row.status).sort(), [200, 409]);
+  const trial = concurrent.find(row => row.status === 200).body.host_experience;
+  assert.deepEqual(trial.strategy_rooms.map(row => row.id), [room_id]);
+  assert.equal(trial.strategy_scope.entries[0].text, 'Trial only');
+  assert.equal(trial.entries[0].text, before);
+  assert.equal(trial.strategy_scope.changes[0].conflict, false);
+  const cli = access => spawnSync(process.execPath, [join(ROOT, 'runner/codiscuss.mjs'), 'launch', 'experience',
+    'strategy_list', '--room', room_id], { encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access } });
+  assert.notEqual(cli(access_file).status, 0);
+  const owner = cli('');
+  assert.equal(owner.status, 0, owner.stderr);
+  assert.deepEqual(JSON.parse(owner.stdout).strategy_scope, trial.strategy_scope);
+  const selection = 'Keep the current room review strategy';
+  await api(config, '/host-strategy', { host_strategy: selection });
+  const promoted = await strategy_request(settings, { action: 'trial_promote', room_id, strategy_revision: trial.strategy_revision });
+  assert.equal(promoted.entries[0].text, 'Trial only');
+  assert.equal(promoted.strategy_scope.trial, false);
+  assert.deepEqual(promoted.strategy_rooms.map(row => row.id), [room_id]);
+  assert.equal((await api(config, '')).host_strategy, selection);
+  const plain = await request(site, '/api/local/settings', undefined, { 'X-CoDiscuss-Local': '1' });
+  assert.equal(plain.body.strategy_trials, undefined);
+});
+
+test('strategy trial checks local ownership, exposes conflicts and ends without overwriting defaults', async t => {
+  const { home, site, directory, settings, config } = await rule_fixture(t);
+  const room_id = config.room;
+  const read = { action: 'strategy_list', room_id };
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(site).port) }));
+  mkdirSync(join(home, 'local'), { recursive: true });
+  const path = join(home, 'local', 'discuss.sqlite3');
+  const source = new DatabaseSync(join(directory, 'site.sqlite3'));
+  try { source.prepare('VACUUM INTO ?').run(path); } finally { source.close(); }
+  const initial = await strategy_request(settings, read);
+  await strategy_request(settings, { action: 'trial_save', room_id, strategy_revision: initial.strategy_revision,
+    entries: [{ id: 'host', text: 'Trial rule', enabled: true }] });
+  await strategy_request(settings, { action: 'edit', id: 'host', text: 'Concurrent change' });
+  const current = await strategy_request(settings, read);
+  assert.equal(current.strategy_scope.changes[0].conflict, true);
+  const refused = await settings({ action: 'trial_promote', room_id, strategy_revision: current.strategy_revision });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'strategy_trial_conflict');
+  const ended = await strategy_request(settings, { action: 'trial_end', room_id, strategy_revision: current.strategy_revision });
+  assert.deepEqual(ended.strategy_rooms, []);
+  assert.equal(ended.strategy_scope.entries[0].text, 'Concurrent change');
+  const local = new DatabaseSync(path);
+  try { local.prepare('UPDATE room_modes SET control_hash=? WHERE room_id=?').run('revoked', room_id); }
+  finally { local.close(); }
+  assert.equal((await settings(read)).status, 403);
+  assert.equal((await settings({ action: 'trial_save', room_id, strategy_revision: ended.strategy_revision, entries: [] })).status, 403);
+});
+
+test('strategy version restore records a new version and keeps owner permissions and stable labels', async t => {
+  const { settings, config, home, before, after, confirm } = await rule_fixture(t);
+  const member = { 'X-Discussion-Token': config.members.Codex.token };
+  assert.equal((await settings({ action: 'version_list' }, member)).status, 403);
+  const start = await strategy_request(settings, { action: 'version_list' });
+  if (!start.version_available) return t.skip('Git is unavailable');
+  const version = start.versions[0].id;
+  const applied = await strategy_request(settings, confirm);
+  const target = { action: 'version_restore', version };
+  const preview = await strategy_request(settings, { action: 'version_diff', version });
+  assert.equal(preview.changes.length, 1);
+  assert.equal((await settings(target)).status, 400);
+  assert.equal((await settings({ ...target, strategy_revision: preview.strategy_revision }, member)).status, 403);
+  const marked = await strategy_request(settings, { action: 'version_stable', version, stable: true, strategy_revision: preview.strategy_revision });
+  assert.equal(marked.versions.find(row => row.id === version).stable, true);
+  assert.equal((await settings({ ...target, strategy_revision: preview.strategy_revision })).status, 409);
+  const restored = await strategy_request(settings, { ...target, strategy_revision: marked.strategy_revision });
+  assert.equal(restored.entries[0].text, before);
+  assert.notEqual(restored.strategy_version, version);
+  assert.equal(restored.versions[0].id, restored.strategy_version);
+  assert.equal(restored.versions.find(row => row.id === version).stable, true);
+  const recovered = await strategy_request(settings, { ...target, version: applied.strategy_version, strategy_revision: restored.strategy_revision });
+  assert.equal(recovered.entries[0].text, after);
+  assert.equal(launch_settings(home).participants.Codex.executable, process.execPath);
+});
+
+test('strategy version restore refuses to overwrite an unrecorded edit until Git can back it up', async t => {
+  const { home, settings, before, after } = await rule_fixture(t);
+  const start = await strategy_request(settings, { action: 'version_list' });
+  if (!start.version_available) return t.skip('Git is unavailable');
+  const version = start.versions[0].id;
+  const lock = join(home, 'strategies', 'refs', 'heads', 'strategies.lock');
+  writeFileSync(lock, 'another writer', { flag: 'wx' });
+  const edited = await strategy_request(settings, { action: 'edit', id: 'host', text: after });
+  assert.equal(edited.entries[0].text, after);
+  const path = join(home, 'launch-settings.json');
+  const saved = readFileSync(path);
+  const preview = await strategy_request(settings, { action: 'version_diff', version });
+  assert.equal(preview.changes[0].before.text, after);
+  assert.equal(preview.changes[0].after.text, before);
+  const restore = { action: 'version_restore', version, strategy_revision: preview.strategy_revision };
+  const blocked = await settings(restore);
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.body.code, 'strategy_backup_failed');
+  assert.deepEqual(readFileSync(path), saved);
+  assert.equal(readFileSync(lock, 'utf8'), 'another writer');
+  assert.deepEqual((await strategy_request(settings, { action: 'version_list' })).versions, start.versions);
+  rmSync(lock);
+  const restored = await strategy_request(settings, restore);
+  assert.equal(restored.entries[0].text, before);
+  assert.equal(restored.versions.length, start.versions.length + 2);
+  assert.equal(restored.versions[0].id, restored.strategy_version);
+  assert.equal(restored.versions[2].id, version);
+  const recovered = await strategy_request(settings, { ...restore,
+    version: restored.versions[1].id, strategy_revision: restored.strategy_revision });
+  assert.equal(recovered.entries[0].text, after);
+  assert.equal(launch_settings(home).host_experience.entries[0].text, after);
+});
+
+test('strategy version restore reports an empty version when only the post-restore Git write fails', async t => {
+  const { home, settings, confirm, before, after } = await rule_fixture(t);
+  const start = await strategy_request(settings, { action: 'version_list' });
+  if (!start.version_available) return t.skip('Git is unavailable');
+  const applied = await strategy_request(settings, confirm);
+  const version = start.versions[0].id;
+  const preview = await strategy_request(settings, { action: 'version_diff', version });
+  const lock = join(home, 'strategies', 'refs', 'heads', 'strategies.lock');
+  writeFileSync(lock, 'another writer', { flag: 'wx' });
+  const restored = await strategy_request(settings, { action: 'version_restore', version, strategy_revision: preview.strategy_revision });
+  assert.equal(launch_settings(home).host_experience.entries[0].text, before);
+  assert.equal(restored.strategy_version, '');
+  assert.equal(restored.versions[0].id, applied.strategy_version);
+  assert.equal(restored.versions.length, start.versions.length + 1);
+  rmSync(lock);
+  const recovered = await strategy_request(settings, { action: 'version_restore',
+    version: applied.strategy_version, strategy_revision: restored.strategy_revision });
+  assert.equal(recovered.entries[0].text, after);
+});
+
+test('rule confirmation rejects member reads and writes, stale cards, batch bypass and withdrawn words', async t => {
+  const { config, before, message, settings, confirm } = await rule_fixture(t);
+  const member = { 'X-Discussion-Token': config.members.Codex.token };
+  assert.equal((await settings({ action: 'list' }, member)).status, 403);
+  assert.equal((await settings(confirm, member)).status, 403);
+  for (const field of ['proposal_revision', 'entries_revision']) {
+    assert.equal((await settings({ ...confirm, [field]: undefined })).status, 400);
+    assert.equal((await settings({ ...confirm, [field]: 'stale' })).status, 409);
+  }
+  assert.equal((await settings({ ...confirm, action: 'merge' })).status, 403);
+  await api(config, '/messages/' + message.id + '/retract', {});
+  const response = await settings(confirm);
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'rule_source_unavailable');
+  assert.equal((await settings({ action: 'list' })).body.host_experience.entries[0].text, before);
+});
+
+test('relayed rule confirmation accepts owner edits after refreshing a concurrent ledger change', async t => {
+  const { home, site, settings, confirm } = await rule_fixture(t);
+  const { relayed_command, run_launch_command } = await import('../runner/remote_launch.mjs');
+  const previous = process.env.DISCUSS_SERVICE_HOME;
+  process.env.DISCUSS_SERVICE_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+    else process.env.DISCUSS_SERVICE_HOME = previous;
+  });
+  const relay = payload => run_launch_command({ ...relayed_command(site, 'settings', payload), device: 'paired-test' });
+  const other = 'Plan before changing the protocol.';
+  const updated = (await settings({ action: 'add', text: other })).body.host_experience;
+  assert.equal((await relay({ experience: confirm })).status, 409);
+  const text = 'Owner edited text.';
+  const experience = { ...confirm, entries_revision: updated.entries_revision, text };
+  assert.equal((await relay({ experience, access_file: 'member' })).status, 403);
+  const response = await relay({ experience });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const result = response.body.host_experience;
+  assert.equal(result.applied_rule.after, text);
+  assert.equal(result.history.at(-1).status, 'edited');
+  assert.deepEqual(result.entries.map(row => row.text), [text, other]);
+  const list = (await relay({ experience: { action: 'strategy_list' } })).body.host_experience;
+  const undo = { action: 'undo_rule', id: confirm.id, strategy_revision: list.strategy_revision };
+  assert.equal((await relay({ experience: undo, _moss_owner: true })).status, 403);
+  const undone = (await relay({ experience: undo })).body.host_experience;
+  assert.equal(undone.undone_rule.id, confirm.id);
+  assert.equal(undone.entries[0].text, result.applied_rule.before);
+  assert.equal((await relay({ experience: undo })).status, 409);
+});
+
+// Before card confirmation, the runner kept a verified excerpt but no fingerprint of the original message.
+function legacy_candidates(home) {
+  const file = join(home, 'launch-settings.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  for (const row of saved.host_experience.suggestions) {
+    delete row.source.message_hash;
+    for (const source of row.sources) delete source.message_hash;
+  }
+  writeFileSync(file, JSON.stringify(saved));
+}
+
+test('a legacy merge leaves out candidates whose cited owner message was withdrawn after they were proposed', async t => {
   const { home, config, directory, access_file } = await host_management_fixture(t);
   const run = (args, access = '') => spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', ...args],
     { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access }, encoding: 'utf8', windowsHide: true });
@@ -4244,6 +4621,7 @@ test('a merge leaves out candidates whose cited owner message was withdrawn afte
   const kept = 'From now on, show me the plan before protocol changes.';
   await propose(kept);
   const taken = await propose('From now on, run the full test suite.');
+  legacy_candidates(home);
   await api(config, '/messages/' + taken + '/retract', {});
   const state = launch_settings(home).host_experience;
   assert.deepEqual(state.suggestions.map(row => row.selected), [false, false]);
@@ -4276,6 +4654,7 @@ test('retrying a failed experience batch leaves out candidates whose owner messa
   const proposed = spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', 'experience-propose', '--message', String(message.id), '--file', file],
     { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access_file }, encoding: 'utf8', windowsHide: true });
   assert.equal(proposed.status, 0, proposed.stderr);
+  legacy_candidates(home);
   const update = experience => save_launch_settings(home, { experience }).host_experience;
   const state = update({ action: 'list' });
   const [candidate] = state.suggestions;
@@ -4344,6 +4723,12 @@ test('room summary CLI binds the owner trigger and verified evidence to the acti
   assert.equal(confirmed.status, 0, confirmed.stderr);
   assert.equal((await api(config, '')).host_strategy, 'Review here');
   assert.equal(launch_settings(home).host_experience.admissions.find(row => row.id === strategy_draft.id).status, 'effective');
+  const settings = experience => request(config.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1' });
+  const list = (await settings({ action: 'list' })).body.host_experience;
+  const { id, proposal_revision } = list.suggestions.find(item => item.kind === 'rule');
+  const saved = await settings({ action: 'confirm_rule', id, entries_revision: list.entries_revision, proposal_revision });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.host_experience.entries[0].expires_at, rule.expires_at);
 });
 
 test('room strategy append requires its owner and replays without undoing later edits', async t => {
@@ -5462,6 +5847,12 @@ test('experience conflict retry requires the current MOSS owner message and stag
     edits: [{ id: draft.id, text: 'Use Sol when its subscription has capacity.' }] };
   await assert.rejects(moss_experience(f.home, access, { ...retry, message_id: trigger.id }), { http_status: 403 });
   await api(config, '/messages', { author: host.name, execution_id: run, submission_id: randomUUID(), text: 'Waiting for confirmation.' }, token);
+  const { quote_experiences } = await import('../runner/experience_reference.mjs');
+  const quote = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(),
+    text: quote_experiences([{ id: draft.id, text: 'Keep this rule.', candidate: true }], '') })).message;
+  const quoted_run = await start();
+  await assert.rejects(moss_experience(f.home, access, { ...retry, message_id: quote.id }), { http_status: 403 });
+  await api(config, '/messages', { author: host.name, execution_id: quoted_run, submission_id: randomUUID(), text: 'Please confirm.' }, token);
   const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: 'Use Sol only when its subscription has capacity.' })).message;
   await start();
   const read = await moss_experience(f.home, access, { action: 'conflict-read', id: pending.id });
@@ -5477,7 +5868,7 @@ test('experience conflict retry requires the current MOSS owner message and stag
   await assert.rejects(moss_experience(f.home, access, { ...retry, message_id: user.id }), { http_status: 409 });
 });
 
-test('MOSS changes experience directly only for the owner message its main window is answering', async t => {
+test('MOSS proposes a card for its live owner message without applying or merging the rule', async t => {
   const f = await fixture(t);
   const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
   mkdirSync(f.home, { recursive: true });
@@ -5493,18 +5884,30 @@ test('MOSS changes experience directly only for the owner message its main windo
   await assert.rejects(moss_experience(f.home, access, { ...change, message_id: user.id }), { http_status: 403 });
   const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
   writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token, execution_id: run.id }));
-  const added = await moss_experience(f.home, access, { ...change, message_id: user.id });
-  const entry = added.entries.find(row => row.id === added.entry_id);
-  assert.deepEqual([entry.text, entry.expires_at], [change.text, '2098-12-31T16:00:00.000Z']);
-  await api(config, '/messages', { author: host.name, execution_id: run.id, submission_id: randomUUID(), text: 'Added.' }, token);
-  await assert.rejects(moss_experience(f.home, access, { action: 'owner-change', operation: 'remove', id: entry.id, message_id: user.id }), { http_status: 403 });
-  assert.ok(launch_settings(f.home).host_experience.entries.some(row => row.id === entry.id));
+  await assert.rejects(moss_experience(f.home, access, { ...change, message_id: user.id }), { http_status: 403 });
+  const proposal = { action: 'propose', room_id, message_id: user.id, text: 'Review migrations.', why: 'Owner request' };
+  for (const action of ['trial_save', 'version_restore', 'version_stable', 'undo_rule'])
+    await assert.rejects(moss_experience(f.home, access, { ...proposal, action }), { http_status: 403 });
+  await moss_experience(f.home, access, proposal);
+  const settings = experience => request(f.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1' });
+  const list = (await settings({ action: 'list' })).body.host_experience;
+  const [{ id, proposal_revision, execution_id }] = list.suggestions;
+  assert.equal(execution_id, run.id);
+  assert.ok(proposal_revision);
+  await assert.rejects(moss_experience(f.home, access, { action: 'accept', ids: [id], message_id: user.id,
+    acceptance: user.text }), { http_status: 403 });
+  assert.deepEqual(launch_settings(f.home).host_experience.entries, []);
+  await api(config, '/messages', { author: host.name, execution_id: run.id, submission_id: randomUUID(), text: 'Proposed.' }, token);
+  await assert.rejects(moss_experience(f.home, access, proposal));
+  const result = await settings({ action: 'confirm_rule', id, entries_revision: list.entries_revision, proposal_revision });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.host_experience.applied_rule.after, proposal.text);
 });
 
 test('daily experience review merges paired configuration, refuses excluded evidence, and runs manually without consuming the schedule', async t => {
   const f = await fixture(t);
   const { experience_review, moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
-  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli', skills: [] });
+  save_launch_settings(f.home, { participants: f.input.participants, schedule_timezone: 'Asia/Shanghai' }, { adapter: 'codex_cli', skills: [] });
   writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
   const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
   const paired = spawnSync(process.execPath, [join(ROOT, 'runner', 'discussion_launch.mjs'), 'settings', '--remote', '--stdin'], {
@@ -5514,7 +5917,7 @@ test('daily experience review merges paired configuration, refuses excluded evid
   assert.equal(paired.status, 0, paired.stderr);
   assert.deepEqual(JSON.parse(paired.stdout).host_experience.review.kinds, { rule: true, workflow: false });
   await assert.rejects(experience_review(f.home, { mode: 'set', kinds: { rule: false } }));
-  const before = (await experience_review(f.home, { mode: 'on', at: '04:00', timezone: 'Asia/Shanghai' })).review;
+  const before = (await experience_review(f.home, { mode: 'on', at: '04:00' })).review;
   assert.deepEqual([before.lenses, before.exclude_rooms], [['smooth'], ['private-room']]);
   const disabled = (await experience_review(f.home, { mode: 'off' })).review;
   assert.deepEqual([disabled.enabled, disabled.at, disabled.timezone, disabled.kinds.workflow], [false, '04:00', 'Asia/Shanghai', false]);
@@ -5540,7 +5943,8 @@ test('daily experience review merges paired configuration, refuses excluded evid
   await assert.rejects(moss_experience(f.home, access, { action: 'propose', room_id: 'ok', message_id: 1,
     extra_sources: [{ room_id: 'private-room', message_id: 2 }] }), /已排除|excluded/);
   assert.deepEqual(context.rooms.map(row => row.room_id), ['pinned-a', 'pinned-b']);
-  await experience_review(f.home, { mode: 'set', timezone: 'America/Los_Angeles', pinned_rooms: ['pinned-b', 'pinned-c'] });
+  save_launch_settings(f.home, { schedule_timezone: 'America/Los_Angeles' });
+  await experience_review(f.home, { mode: 'set', pinned_rooms: ['pinned-b', 'pinned-c'] });
   const reread = await moss_experience(f.home, access, { action: 'data', review_id: message_id });
   assert.deepEqual(reread.review_context, context);
   const db = new DatabaseSync(join(f.directory, 'site.sqlite3'));
@@ -5633,7 +6037,8 @@ test('daily experience review shares the MOSS duty and validates cross-room sour
   const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
   assert.equal((await experience_review(f.home, { mode: 'on' })).review.at, '08:00');
   assert.equal((await experience_review(f.home, { mode: 'on', at: '09:30' })).review.at, '09:30');
-  const zoned = (await experience_review(f.home, { mode: 'on', at: '09:30', timezone: 'Asia/Tokyo' })).review;
+  save_launch_settings(f.home, { schedule_timezone: 'Asia/Tokyo' });
+  const zoned = (await experience_review(f.home, { mode: 'on', at: '09:30' })).review;
   assert.equal(zoned.timezone, 'Asia/Tokyo');
   assert.equal(new Date(zoned.next_run).getUTCHours(), 0);
   await assert.rejects(experience_review(f.home, { mode: 'on', at: '09:30', timezone: 'Mars/Base' }));

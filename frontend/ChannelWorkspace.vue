@@ -391,9 +391,35 @@ const invited_rooms = use_invited_rooms();
 const { page_open: invited_page, selected: invited_record } = invited_rooms;
 const experience_page = ref(false), experience_target = ref(""), experience_correcting = ref(false);
 const experience_restore = ref(null);
+const strategy_manager = ref(null);
+const can_open_experience = computed(() => !share.value && !order_mode && !view.value.guest
+  && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
 let experience_jump = 0;
+function show_strategy_manager(event) {
+  if (!can_open_experience.value) return;
+  strategy_manager.value = { title: t("策略与提示词"), room_id: event.detail.room_id || "" };
+}
+function open_embedded(embedded, target = "") {
+  if (!can_open_experience.value) return;
+  if (embedded === "workflows" && !workflow_library.available.value) return;
+  if (embedded === "reviews" && (!steward_room.value || !view.value.access?.can_manage)) return;
+  nav_open.value = false;
+  info_open.value = false;
+  strategy_manager.value = { embedded, target, title: embedded === "reviews" ? t("每日复盘") : t("工作流建议") };
+}
+function on_draft_opened() {
+  if (strategy_manager.value?.embedded !== "workflows" || !workflow_page.value || workflow_overview.value) return;
+  strategy_manager.value = null;
+  open_workflows();
+}
+onMounted(() => document.addEventListener("discuss:strategy-manager", show_strategy_manager));
+onBeforeUnmount(() => document.removeEventListener("discuss:strategy-manager", show_strategy_manager));
 function open_experience(event) {
-  if (share.value || !(view.value.admin?.local || view.value.admin?.logged_in)) return;
+  if (!can_open_experience.value) return;
+  if (event?.detail?.kind === "workflow") {
+    if (view.value.access?.can_manage) open_embedded("workflows", event.detail.id);
+    return;
+  }
   experience_jump += 1;
   workflow_library.close_page(() => {
     nav_open.value = false;
@@ -401,6 +427,7 @@ function open_experience(event) {
     steward_setup.value = false;
     invited_rooms.close();
     analytics.close();
+    strategy_manager.value = null;
     experience_page.value = true;
     experience_restore.value = event?.detail?.tab ? { tab: event.detail.tab, scroll: 0 } : null;
     experience_target.value = event?.detail?.id || "";
@@ -430,7 +457,7 @@ onBeforeUnmount(() => { clearInterval(experience_timer); clearInterval(admission
 const analytics = use_analytics_page();
 const { page_open: analytics_page } = analytics;
 const middle_page = computed(() => workflow_page.value || invited_page.value || analytics_page.value || experience_page.value || steward_setup.value);
-watch(() => !share.value && Boolean(view.value.admin?.local || view.value.admin?.logged_in), (allowed) => {
+watch(can_open_experience, (allowed) => {
   if (!allowed && view.value.admin?.loaded) {
     experience_page.value = false;
     if (analytics_page.value) analytics.close();
@@ -678,10 +705,18 @@ async function open_find_room({ room_id, anchor_message_id }) {
 function show_find_match(id) { discussion_view.value?.show_match(Number(id)); }
 
 /** Select a shared room (leaving the workflow/analytics page) and close the mobile navigation. */
-function choose_room(id, from_experience = false) {
-  if (!from_experience) experience_jump += 1;
+function choose_room(id) {
+  experience_jump += 1;
   nav_open.value = false;
-  workflow_library.close_page(() => { steward_setup.value = false; experience_page.value = false; invited_rooms.close(); analytics.close(); act("room", id); });
+  workflow_library.close_page(() => show_room(id));
+}
+function show_room(id) {
+  strategy_manager.value = null;
+  steward_setup.value = false;
+  experience_page.value = false;
+  invited_rooms.close();
+  analytics.close();
+  act("room", id);
 }
 
 const open_room = (event) => { modal.value = ""; info_open.value = false; choose_room(event.detail); };
@@ -691,6 +726,7 @@ function open_settings() {
   modal.value = "settings";
 }
 function open_steward_setup(event) {
+  strategy_manager.value = null;
   nav_open.value = false;
   steward_setup_window.value = event?.detail === "private" ? "private" : "";
   workflow_library.close_page(() => {
@@ -733,6 +769,14 @@ async function open_room_message({ room_id, message_id }) {
 
 /** A `#123` from another room was opened in its own room: where reading was, so the transcript's pill leads back. */
 const room_return = ref(null);
+watch([() => view.value.file_cache_scope, can_open_experience], () => {
+  experience_jump++;
+  strategy_manager.value = null;
+  experience_target.value = "";
+  experience_correcting.value = false;
+  experience_restore.value = null;
+  if (room_return.value?.experience) room_return.value = null;
+}, { flush: "sync" });
 // Up to 15 s for the other room's first messages on a slow phone network.
 const ROOM_SHOWN_TRIES = 150;
 watch(() => room.value?.id, (id) => { if (room_return.value && id && id !== room_return.value.target) room_return.value = null; });
@@ -746,31 +790,53 @@ async function room_shown(room_id) {
 }
 async function open_experience_source({ room_id, message_id }, restore) {
   const jump = ++experience_jump;
+  const dialog = strategy_manager.value;
+  const current = () => jump === experience_jump && can_open_experience.value &&
+    (dialog ? strategy_manager.value === dialog : experience_page.value);
   try {
     const source = await bridge.request(`/api/rooms/${room_id}/messages/${message_id}`);
-    if (jump !== experience_jump || !experience_page.value) return;
+    if (!current()) return;
     if (source.withdrawn) {
       bridge.notify("warning", t('无法定位 #{value1}：消息已撤回', { value1: message_id }));
       return;
     }
   } catch (error) {
-    if (jump === experience_jump && experience_page.value) bridge.notify("warning", t('无法定位 #{value1}：{value2}', { value1: message_id, value2: error.message }));
+    if (current()) bridge.notify("warning", t('无法定位 #{value1}：{value2}', { value1: message_id, value2: error.message }));
     return;
   }
-  room_return.value = { title: t("经验"), target: room_id, experience: restore };
-  choose_room(room_id, true);
-  const shown = await room_shown(room_id);
-  if (jump !== experience_jump || !room_return.value || !showing_discussion(room_id)) return;
-  if (shown) {
-    discussion_view.value?.peek_message(Number(message_id), null, { way_back: false });
-  } else {
-    bridge.notify("warning", t('房间还没加载完，未能定位 #{id}', { id: message_id }));
-  }
+  // A suggestion can also be opened over the discussion, with no workflow page to restore.
+  const workflow = workflow_page.value ? (workflow_overview.value ? "" : workflow_library.saved_key.value) : null;
+  const origin = { title: dialog?.title || t("策略与提示词"), target: room_id, experience: restore, dialog,
+    parent_room: room.value?.id, workflow };
+  workflow_library.close_page(async () => {
+    if (!current()) return;
+    room_return.value = origin;
+    if (modal.value === "create") modal.value = "";
+    show_room(room_id);
+    const shown = await room_shown(room_id);
+    if (jump !== experience_jump || !room_return.value || !showing_discussion(room_id)) return;
+    if (shown) discussion_view.value?.peek_message(Number(message_id), null, { way_back: false });
+    else bridge.notify("warning", t('房间还没加载完，未能定位 #{id}', { id: message_id }));
+  });
 }
-function restore_experience(restore) {
+function restore_experience({ experience, dialog, parent_room, workflow }) {
+  if (!can_open_experience.value) return;
+  if (dialog) {
+    if (parent_room && parent_room !== room.value?.id) choose_room(parent_room);
+    if (dialog.embedded === "workflows" && workflow !== null) {
+      open_workflows();
+      if (workflow) workflow_library.select(workflow);
+      else workflow_library.open_overview();
+    } else if (!dialog.embedded && !dialog.room_id) {
+      // Resume the existing create form without calling reset_create_form.
+      modal.value = "create";
+    }
+    strategy_manager.value = { ...dialog, restore: experience };
+    return;
+  }
   experience_target.value = "";
   experience_correcting.value = false;
-  experience_restore.value = restore;
+  experience_restore.value = experience;
   experience_page.value = true;
 }
 /** Follow a `#123` into the room that holds it; a chain of such jumps keeps the first room as the way back. */
@@ -791,7 +857,7 @@ async function return_to_room() {
   const origin = room_return.value;
   room_return.value = null;
   if (!origin) return;
-  if (origin.experience) { restore_experience(origin.experience); return; }
+  if (origin.experience) { restore_experience(origin); return; }
   choose_room(origin.room_id);
   if (!await room_shown(origin.room_id)) {
     if (room.value?.id === origin.room_id) bridge.notify("warning", t('房间还没加载完，未能回到原位置'));
@@ -1040,7 +1106,7 @@ function resize_nav_by_key(event) {
             <div class="channel-title"><div class="channel-title-copy"><h1 :title="invited_record?.room_title">{{ invited_record?.room_title || invited_rooms.pending_join.value?.room_title || t('外部房间') }}</h1></div></div>
             <span class="channel-header-context">{{ t("外部房间") }}<template v-if="invited_record?.machine_name"><span>·</span>{{ invited_record.machine_name }}</template></span>
           </template>
-          <template v-else-if="experience_page"><div class="channel-title"><h1>{{ t("经验") }}</h1></div></template>
+          <template v-else-if="experience_page"><div class="channel-title"><h1>{{ t("策略与提示词") }}</h1></div></template>
           <template v-else-if="analytics_page">
             <div class="channel-title"><div class="channel-title-copy"><h1>{{ t("统计") }}</h1></div></div>
             <span class="channel-header-context">{{ t("全房间行为分析") }}</span>
@@ -1066,6 +1132,8 @@ function resize_nav_by_key(event) {
             <!-- A narrow MOSS page uses these same buttons, its side panel (派出的工作) behind the rail toggle (#17140). -->
             <span v-if="!share && !middle_page" class="inline-flex" :title="message_tools || moss_tabs ? t('筛选消息与卡片') : t('请在消息标签使用搜索和筛选')"><UDropdownMenu :modal="false" :items="source_filter_items" :disabled="!message_tools && !moss_tabs" :content="source_filter_content" :ui="{ content: 'channel-menu channel-source-menu' }"><UButton icon="i-lucide-list-filter" :variant="view.source_filter || narrow && find_bar?.active ? 'soft' : 'ghost'" color="neutral" size="sm" class="channel-icon-button channel-source-filter" :aria-pressed="view.source_filter" :aria-label="t('筛选消息与卡片')" :disabled="!message_tools && !moss_tabs" /></UDropdownMenu></span>
             <!-- 保存归属 and 保存 act on the whole workflow, so on a desktop they sit here, before the SKILL.md toggle (#16186). -->
+            <UButton v-if="workflow_page && workflow_overview && workflow_library.available.value && can_open_experience"
+              icon="i-lucide-lightbulb" size="sm" color="neutral" variant="ghost" :label="t('工作流建议')" @click="open_embedded('workflows')" />
             <WorkflowSaveControls v-if="workflow_page && !workflow_overview && !workflow_stacked && (workflow_draft || workflow_loading)" />
           </div>
           <UTooltip v-if="order_mode" :text="info_label"><UButton icon="i-lucide-panel-right" color="neutral" variant="ghost" size="sm" class="channel-icon-button channel-panel-toggle channel-info-button" :aria-label="info_label" :disabled="!room" :aria-expanded="rail_toggles ? show_rail : info_open" @click="toggle_info" /></UTooltip>
@@ -1105,7 +1173,7 @@ function resize_nav_by_key(event) {
         </section>
       </div>
       <div v-if="workflow_page && workflow_overview" class="channel-body"><div class="channel-content"><WorkflowOverview /></div></div>
-      <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary /></div>
+      <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary @open-suggestions="open_embedded('workflows')" /></div>
       <div v-else-if="invited_page" class="channel-body"><div class="channel-content"><InvitedRoomPage /></div></div>
       <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperiencePage @source="open_experience_source" :key="view.file_cache_scope" :target="experience_target" :correcting="experience_correcting" :restore="experience_restore" /></div></div>
       <div v-else-if="analytics_page" class="channel-body"><div class="channel-content"><AnalyticsPage @open-room="choose_room" @open-message="open_room_message" /></div></div>
@@ -1223,7 +1291,7 @@ function resize_nav_by_key(event) {
     </UModal>
     <div v-if="show_rail" class="channel-rail-resizer" role="separator" tabindex="0" :aria-label="t('调整右侧栏宽度')" aria-orientation="vertical" aria-controls="channel-member-rail" :aria-valuemin="RAIL_MIN" :aria-valuemax="RAIL_MAX" :aria-valuenow="rail_width" :aria-valuetext="t('{count} 像素', { count: rail_width })" :title="t('拖动调整右侧栏宽度，也可使用左右方向键')" @pointerdown="start_rail_resize" @pointermove="resize_rail" @pointerup="finish_rail_resize" @pointercancel="finish_rail_resize" @lostpointercapture="finish_rail_resize" @keydown="resize_rail_by_key"></div>
     <aside v-if="show_rail" id="channel-member-rail" v-keep-reading class="channel-member-rail" :inert="share && !order_mode ? true : undefined" :aria-label="t('当前焦点与讨论进度')">
-      <section class="channel-rail-board"><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><InvitedRoomRail v-else-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
+      <section class="channel-rail-board"><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" /><InvitedRoomRail v-else-if="invited_page" /><MossRail v-else-if="steward_room" :key="room.id" @open-room="choose_room" @open-message="open_detail" @open-reviews="open_embedded('reviews')" /><FreeBoard v-else-if="room" @history="open_consensus()" @locate="locate_member" @manage="manage_room" />
         <div v-else-if="creating_preview" class="progress-board is-docked free-board"><header class="pb-header"><strong>{{ t("房间") }}</strong><span class="pb-mode">{{ creating_preview.host_name ? t('{value1} 主持', { value1: creating_preview.host_name }) : t('无主持人') }}</span></header>
           <section class="pb-status is-primary" :aria-label="t('房间状态')"><div class="pb-status-line"><span class="pb-dot"></span><button type="button" disabled class="pb-status-trigger" :title="creating_preview.detail"><strong role="status">{{ t("正在创建") }}</strong><UIcon name="i-lucide-chevron-down" /></button><UButton :label="t('全部停止')" size="xs" color="error" variant="soft" class="pb-primary-slot" disabled><template #leading><span class="pb-stop-glyph" aria-hidden="true"></span></template></UButton></div></section>
           <section class="pb-section" :aria-label="t('发言顺序')"><h4>{{ t('发言顺序') }}</h4><ul class="pb-members">
@@ -1241,7 +1309,7 @@ function resize_nav_by_key(event) {
       <template #content><ChannelSidebar  :steward-setup="steward_setup" :inert="share && !order_mode ? true : undefined" @order-forget="order_forget" @order-create="order_create" @select="choose_room" @manage="manage_room" @create="create_channel" @create-folder="create_folder" @manage-folder="edit_folder" @delete-folder="remove_folder" @archive-folder="archive_folder" @archives="open_archives" @destructions="nav_open = false; modal = 'destructions'" @workflows="open_workflows" @invited="open_invited" :experience-open="experience_page" @experience="open_experience" @analytics="open_analytics" @settings="open_settings" /></template>
     </USlideover>
     <USlideover v-if="room || invited_page" v-model:open="info_open" side="right" :content="{ onInteractOutside: keep_drawer_for_file_float }" :title="invited_page ? t('外部房间') : steward_room ? moss_page_title : room.title" :description="order_mode ? '' : invited_page ? [invited_record?.room_title, invited_record?.machine_name].filter(Boolean).join(' · ') : room.host && !steward_room ? t('{value1} 主持', { value1: bridge.display_name(room.host) }) : ''" :ui="{ overlay: 'channel-drawer-overlay', content: 'progress-drawer', body: 'progress-drawer-body' }">
-      <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
+      <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" @open-reviews="open_embedded('reviews')" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
     </USlideover>
     <USlideover v-model:open="moss_windows_open" side="bottom" :title="t('MOSS 的窗口')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-moss-windows-drawer' }">
       <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings()" /></template>
@@ -1249,10 +1317,21 @@ function resize_nav_by_key(event) {
     <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
     <JoinInvitedDialog />
     <WorkspaceDialogs v-model="modal" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
+    <UModal v-if="strategy_manager" :open="true" :title="strategy_manager.title" :content="{ onInteractOutside: event => event.preventDefault() }"
+      :ui="{ content: 'glass-panel studio-modal strategy-manager-dialog', body: 'strategy-manager-body' }"
+      @update:open="value => { if (!value) strategy_manager = null; }">
+      <template #body>
+        <ExperiencePage :embedded="strategy_manager.embedded" :target="strategy_manager.target" :restore="strategy_manager.restore"
+          :initial-room="strategy_manager.restore?.room_id ?? strategy_manager.room_id" :from-create="!strategy_manager.embedded && !strategy_manager.room_id"
+          @source="open_experience_source" @draft-opened="on_draft_opened" />
+      </template>
+    </UModal>
   </div>
 </template>
 
 <style scoped>
+:global(html .glass-panel.studio-modal.strategy-manager-dialog) { width: calc(100vw - 24px); max-width: 960px; height: min(840px, 100dvh - 32px); }
+:global(.strategy-manager-dialog .strategy-manager-body) { display: flex; flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .composer-card-anchor { position: relative; z-index: 1; min-width: 0; }
 .steward-setup-page { display: grid; justify-items: center; gap: 10px; width: min(100%, 720px); margin-inline: auto; padding: clamp(20px, 6vh, 64px) 18px 24px; text-align: center; }
 .steward-setup-page > h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 22px; font-weight: 650; }

@@ -14,8 +14,8 @@ import { t } from "./i18n.js";
 import { cell_detail, cell_text, ordered_lines, pinned_lines, quota_lines, quota_read_at, remaining_fraction, reset_time, time_zone, used_level } from "./quota.js";
 
 // `ring` (phones, #16430, #16432): a button in the message box's tool row, two coloured rings (outer 7d, inner 5h) for
-// each pinned line in the owner's order, as the desktop line shows them (#17091; a balance has no ring), and a dot when
-// an account not shown runs low; the same table opens on a tap.
+// each pinned line in the owner's order, as the desktop line shows them (#17091; a balance has no ring).
+// The same table opens on a tap.
 const props = defineProps({ pill: Boolean, ring: Boolean, preview: Boolean, account: { type: String, default: "" } });
 const { open: quota_open, content: popover_content, remember_trigger } = use_detail_popover({ align: "end" });
 // Fill the phone viewport while keeping the shared vertical clearance above the composer.
@@ -65,7 +65,6 @@ const arc = (radius, window) => {
   return `${length * remaining_fraction(window?.used)} ${length}`;
 };
 const ringed = computed(() => pinned.value.filter((line) => !line.balance));
-const others_low = computed(() => ordered.value.filter((line) => !ringed.value.includes(line)).reduce((worst, line) => (worst === "error" || line.level === "error") ? "error" : worst || line.level, ""));
 const ring_label = computed(() => ringed.value.length ? t("账号额度：{value1}", { value1: ringed.value.map(line_text).join("，") }) : t("账号额度"));
 const level_of = (window) => used_level(window?.used);
 const reading_detail = (window) => window?.resets_at && !window.reset
@@ -175,7 +174,6 @@ function move_by_key(line, step, event) {
             :stroke-dasharray="arc(RING[place], window)" transform="rotate(-90 9 9)" />
         </template>
       </svg>
-      <i v-if="others_low" class="context-meter-dot" :class="`is-${others_low}`" aria-hidden="true" />
     </button>
     <button v-else type="button" :disabled="preview" class="account-quota-pill" :aria-label="label" :title="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
       <UIcon name="i-lucide-gauge" aria-hidden="true" />
@@ -309,7 +307,6 @@ function move_by_key(line, step, event) {
 .account-quota-ring-fill { fill: none; stroke: var(--quota-ok); stroke-width: 2px; stroke-linecap: round; }
 .account-quota-ring-fill.is-warn { stroke: var(--quota-warn); }
 .account-quota-ring-track.is-error { stroke: var(--quota-error); }
-.account-quota-ring > .context-meter-dot { position: absolute; top: 6px; right: 5px; }
 /* The panel: one compact table, one line per account (#16200, #18052, #18366). A fixed width, about the pill's width
    with three accounts pinned: following the pill made the panel grow or shrink as accounts were pinned (#29050). */
 .account-quota-panel { position: relative; width: min(340px, var(--reka-popover-content-available-width, calc(100vw - 24px))); min-width: min-content; max-width: var(--reka-popover-content-available-width, calc(100vw - 24px)); max-height: calc(var(--reka-popover-content-available-height, 70vh) - 2px); padding: 7px 10px; overflow-y: auto; overscroll-behavior: contain; font-size: 12px; line-height: 16px; color: var(--ui-text-muted); }

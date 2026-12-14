@@ -44,6 +44,14 @@ Select “Workflows” at the top of the sidebar to open its own page. Use “Ne
 - **Choose where to save.** The “New” menu has two entries: “New global workflow” and “New project workflow”; the latter opens your saved projects, where you pick one. It is greyed while you have no saved project. The global library belongs to the current account: a hosted account has its own global library and projects and cannot see other accounts’. “Import” saves to the global library by default. On desktop, a scope button at the right of the editor’s top bar shows “Global” or “Project · name”: open it to change where an unsaved workflow is saved; once saved it stays greyed, and a read-only project shows a lock icon. You can open workflows from read-only projects and copy them to the global library.
 - **Move, copy, or export.** Open the project workflow’s “…” menu and choose “Move to global” or “Copy to global”. Moving requires a writable source, updates the current room’s binding, and is refused if the global library already has the same ID. Copying keeps the original. Use “Copy to current project” to copy a global workflow when there is one writable project. If several are writable, choose the matching “Copy to project ‘name’” action. Choose “Export” to download a ZIP. The export notice lists files skipped because they were too large or were not text.
 
+### Workflow ideas
+
+Open “Workflow ideas” at the top of the Workflows list or in the editor toolbar. On a narrow canvas, look for the light bulb. On a phone the button is available on both tabs. The owner can use this control with a local or paired service connection.
+
+Expand an idea to check the proposed changes and their source. After visiting the source, use the return button to reopen the panel at the same position. If the editor asks about unsaved changes, cancel to stay with your draft. Opening the panel does not save or apply an idea.
+
+Select “View draft” to open the attached workflow, then edit and save it on the canvas. Find earlier decisions under “Handled”. To review proposed host rules, open [Strategies & prompts](members.md#confirm-or-undo-a-suggestion-under-a-reply).
+
 ### 4. The canvas and SKILL.md
 
 When you open a canvas on a paired device, templates, scripts, and other supporting files stay on the computer. Saving canvas edits preserves those files.

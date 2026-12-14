@@ -2,6 +2,14 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.67 (2026-12-14 00:35)
+
+- New: Try host rules in one room and review the differences before making them the default.
+- New: Edit, accept, or undo suggested host rules directly below a reply.
+- New: Compare shared member prompts with the prompts for each platform.
+- Changed: Returning to a room restores your reading position and keeps long messages expanded or collapsed as you left them.
+- New: Click an image thumbnail to preview the original before sending.
+
 ## 0.6.66 (2026-12-13 18:39)
 
 - New: the project path area of "New folder" and folder editing has a "Clone from Git" tab to clone a repository and select it.

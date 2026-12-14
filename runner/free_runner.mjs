@@ -1,6 +1,4 @@
 /** Free-room delivery: one live execution per member, carrying all of that member's open requests. */
-import { applicable_text, citable_entries, experiences } from './host_experience.mjs';
-
 import { is_model_specialist, model_configured, model_environment } from './model_service.mjs';
 import { design_configured, design_environment, is_design_member } from './design_service.mjs';
 import { spawnSync } from 'node:child_process';
@@ -18,6 +16,8 @@ import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platfor
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
+import { applicable_text, citable_entries, experiences } from './host_experience.mjs';
+import { strategy_scope } from './strategy_trials.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
@@ -1145,12 +1145,20 @@ function task_cli(adapter) {
   return process.platform === 'win32' ? adapter?.windows_command || 'codiscuss.cmd' : 'codiscuss';
 }
 
-/** The owner's prompts for every member and for each platform, kept in launch-settings.json (never on the website). */
-export function prompt_layers(home, settings) {
+// Resolve once so a concurrent settings write cannot split the host prompt from its citable rules.
+function prompt_context(home, settings, room_id) {
   try {
     settings ??= launch_settings(home);
-    return { ...settings.system_prompts, host: with_channel_locale(home, () => applicable_text(experiences(settings))) };
-  } catch { return {}; }
+    const scope = strategy_scope(settings, room_id);
+    const state = scope.changes.length ? scope : experiences(settings);
+    const host = with_channel_locale(home, () => applicable_text(state));
+    return { layers: { ...settings.system_prompts, host }, scope };
+  } catch { return { layers: {} }; }
+}
+
+/** Resolve account prompts, optionally including one room's trial rules for the host. */
+export function prompt_layers(home, settings, room_id = '') {
+  return prompt_context(home, settings, room_id).layers;
 }
 
 /** A member running in its own window keeps that window's user prompts. */
@@ -1319,9 +1327,9 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   const relaunched = !group && Boolean(adapter?.capabilities.system_prompt) && profile.project_access !== 'own';
   const shares_host_history = prompt_record?.host_rule && prompt_record.session_id === binding.session_id;
   const delivery = builtin || shares_host_history ? expert_prompt_delivery(prompt, profile, adapter, binding, false, prompt_record, {
-    layers: prompt_layers(config.api_home), platform, role, builtin,
+    layers: prompt_layers(config.api_home, undefined, config.room), platform, role, builtin,
   }) : { prompt, ...(relaunched ? {
-    system_text: system_text(profile, prompt_layers(config.api_home), platform, PLATFORM_NICKNAMES[platform], role) || undefined,
+    system_text: system_text(profile, prompt_layers(config.api_home, undefined, config.room), platform, PLATFORM_NICKNAMES[platform], role) || undefined,
   } : {}) };
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
@@ -2485,7 +2493,6 @@ export class FreeRoomRunner {
         if (!this.can_deliver(latest)) return settle_unstarted(latest);
       }
       const request_texts = member.role === 'host' ? await wait('request_texts', () => user_request_texts(this.config, execution)) : [];
-      if (member.role === 'host' && !service_room && !group && !own_website(this.config.site)) await wait('host_experience', () => this.send_host_experience());
       const recent = group || resume || isolated_report ? '' : await wait('recent_excerpt', () => recent_excerpt(this.config, execution, { discussion: Boolean(session) }));
       const room_changes = member.role === 'host' && !group && !resume && !isolated_report && !this.config.steward && !this.config.steward_private
         ? await wait('room_changes', () => this.host_room_changes(member)) : '';
@@ -2494,6 +2501,11 @@ export class FreeRoomRunner {
       if ((this.config.steward || this.config.steward_private) && this.room)
         await wait('moss_routes', () => refresh_moss_private_routes(this.config.api_home, this.config, this.room, api)
           .catch(error => this.log(`MOSS channel context: ${error.message}`)));
+      const strategy_key = `host-strategy-execution:${member.name}`;
+      const prior_strategy = member.role === 'host' ? this.host_strategy_execution(strategy_key, execution.id) : null;
+      const { layers, scope } = service_room ? { layers: {} } : prompt_context(this.config.api_home, undefined, this.config.room);
+      if (member.role === 'host' && scope && !group && !prior_strategy && !resume)
+        await wait('host_experience', () => this.send_host_experience(scope));
       const latest = await wait('status_before_adapter', () => this.workspace_delivery_status(execution.id, signal));
       if (!continue_preparing()) return drop_capture();
       if (!this.can_deliver(latest)) return settle_unstarted(latest);
@@ -2502,8 +2514,6 @@ export class FreeRoomRunner {
         : group ? { ...this.config, participants: { [member.name]: adapter }, workflow: null, image_generation: false } : this.config;
       const steward_continuation = !resume && !isolated_report && !group && Boolean(this.config.steward || this.config.steward_private) &&
         this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(STEWARD_CONTINUATION)?.value === member.name;
-      const strategy_key = `host-strategy-execution:${member.name}`;
-      const prior_strategy = member.role === 'host' ? this.host_strategy_execution(strategy_key, execution.id) : null;
       const prompt_record = isolated_session || (owner_group && !owner_binding) ? null : this.prompt_record(member.name);
       // An older snapshot cannot replay the original text. Keep a confirmed delivery in the same session untouched.
       const retained_prompt_hash = resume && prior_strategy && !Object.hasOwn(prior_strategy, 'editable_text')
@@ -2516,7 +2526,7 @@ export class FreeRoomRunner {
         session, suggestions: scheduler_suggestions, reviews: review_handoffs, stopped, workflow, room_members: this.room?.members,
         goal: this.room?.goal_state?.goal || null, attachments, room: this.room, model_change, request_texts, linked_rooms,
         host_strategy, host_strategy_record: this.prompt_record(member.name, 'host-strategy'), roster_runtime,
-        prompt_record, prompt_layers: service_room ? {} : prompt_layers(this.config.api_home), protection, attachment_cache_lease, steward_continuation,
+        prompt_record, prompt_layers: layers, protection, attachment_cache_lease, steward_continuation,
         host_rule_text: prior_strategy ? prior_strategy.host_rule_text || '' : resume ? '' : undefined,
         editable_text: prior_strategy?.editable_text, retained_prompt_hash,
         model_observation: this.session_observations.get(member.name), recent, room_changes,
@@ -2764,10 +2774,15 @@ export class FreeRoomRunner {
     this.save(member.name, { status: 'idle', error: reason });
     this.stop_member(member.name);
   }
-  /** A website on another machine cannot read this computer's host rules, so it gets the ones the host may now cite. */
-  async send_host_experience() {
+  /** A synced list takes precedence over account defaults, even after a local trial ends. */
+  async send_host_experience(scope) {
     try {
-      await api(this.config, '/host-experience', { experience: citable_entries(experiences(launch_settings(this.config.api_home))) });
+      if (own_website(this.config.site)) {
+        const key = 'room-experience-synced';
+        if (scope.trial) this.store.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?,?)').run(key, '1');
+        else if (!this.store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get(key)) return;
+      }
+      await api(this.config, '/host-experience', { experience: citable_entries(scope) });
     } catch (error) { this.log(`主持人经验未能同步到网站：${error.message}`); }
   }
   /** Attach status and read entry points, never inline the implementation context into a wake-up. */

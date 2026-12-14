@@ -4289,13 +4289,14 @@ function set_member_prompt({ name, system_prompt }) {
 }
 
 let experience_cache_scope;
-let experience_request = 0, experience_review_version = 0;
+let experience_request = 0, experience_entries_version = 0, experience_review_version = 0;
 let experience_read;
 function sync_experience_scope() {
   const scope = file_cache_scope();
   if (experience_cache_scope !== scope) {
     delete state.launch.host_experience;
     experience_cache_scope = scope;
+    experience_entries_version = 0;
     experience_review_version = 0;
     experience_read = null;
   }
@@ -4306,10 +4307,16 @@ function receive_experience(snapshot, scope, request, review_write = false) {
   if (scope !== sync_experience_scope() || !snapshot) return;
   const current = state.launch.host_experience;
   const revision = snapshot.revision || 0, previous = current?.revision || 0;
-  const entries = !current || revision > previous || revision === previous && snapshot.review ? snapshot : current;
+  const accept_entries = !current || revision > previous || (revision === previous && request > experience_entries_version);
+  if (accept_entries) experience_entries_version = request;
+  const entries = accept_entries ? snapshot : current;
   const accept_review = review_write || request > experience_review_version;
   if (accept_review && snapshot.review) experience_review_version = review_write ? experience_request : request;
   state.launch.host_experience = { ...entries, review: (accept_review && snapshot.review) || current?.review };
+}
+/** Keep the caller mounted so closing the manager returns to the same room or creation draft. */
+function open_strategy_manager(room_id = "") {
+  document.dispatchEvent(new CustomEvent("discuss:strategy-manager", { detail: { room_id } }));
 }
 function manage_experience(input) {
   const scope = sync_experience_scope();
@@ -4326,8 +4333,11 @@ function manage_experience(input) {
 async function request_experience(scope, input) {
   const request = ++experience_request;
   const settings = await local_launch_request("settings", { experience: input || { action: "list" } });
+  if (scope !== sync_experience_scope()) return;
   receive_experience(settings.host_experience, scope, request, input?.action === "review");
   publish_view();
+  // A confirmation receipt belongs to this write, even if a newer snapshot is already on screen.
+  return settings.host_experience;
 }
 
 /** What a host on a model, or a platform's members, read from this computer's prompt settings, in delivery order. */
@@ -4343,7 +4353,15 @@ async function read_experience_dispatches(id, limit = 30) {
 }
 
 async function read_system_prompts() {
+  const scope = sync_experience_scope();
+  const presets = state.launch.host_strategies;
   const settings = await local_launch_request("settings");
+  // History reloads the prompt settings after restore. Do not replace a preset edited during that read.
+  if (scope === sync_experience_scope() && !state.host_strategy_presets_pending &&
+      presets === state.launch.host_strategies && Array.isArray(settings?.host_strategies)) {
+    state.launch.host_strategies = settings.host_strategies;
+    publish_view();
+  }
   return settings?.system_prompts || {};
 }
 
@@ -4414,16 +4432,11 @@ function room_with_intervention(room, { type, id, reason }) {
   return { ...room, intervention_notes: { ...notes, [type]: { ...notes?.[type], [id]: reason } } };
 }
 /** Open MOSS with an experience note above the owner's draft; no message is sent on click. */
-async function chat_with_moss(item, raw = false) {
+async function chat_with_moss(item) {
   await open_steward();
   if (!state.room || state.room.system_kind !== "steward") return;
-  if (raw) {
-    const current = element("message-input").value.trim();
-    fill_composer(current ? `${current}\n\n${item}` : item, state.attachment_drafts, null);
-  } else {
-    pending_refine = { room_id: state.room.id, items: [{ id: item.id, text: item.text, candidate: false }], ids: [] };
-    publish_view();
-  }
+  pending_refine = { room_id: state.room.id, items: [{ id: item.id, text: item.text, candidate: false }], ids: [] };
+  publish_view();
   element("message-input").focus();
 }
 
@@ -6785,6 +6798,7 @@ function wait_for_attachment_read(pending, signal) {
 
 async function open_attachment_url(file, { signal, relay_only = false, via_cloud = false, takeover = true, on_cloud, on_cloud_transfer, on_progress, whole = false } = {}) {
   signal?.throwIfAborted();
+  if (file.local_url) return file.local_url;
   const path = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`;
   const size = Number(file.size);
   // A whole file read on another device (an HTML page) is kept in the attachment cache whichever way it arrives, so
@@ -10164,7 +10178,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     state.create_relay_rounds = state.launch.create_preferences.relay_rounds ?? 0;
     if (template_version === room_templates_version) read_room_template_settings({ room_templates: [], default_room_template_id: "", ...settings });
     const create_open = editing_create_launch();
-    Object.assign(state.launch, { available: true, profiles: create_open && create_form_edited ? state.launch.profiles : settings.participants, projects: settings.projects || [], projects_restricted: settings.projects_restricted === true, local_open: settings.local_open === true, user_home: settings.user_home || "", api_providers: settings.api_providers || {}, api_keys: settings.api_keys || {}, managed_api_keys: settings.managed_api_keys || [],
+    Object.assign(state.launch, { available: true, profiles: create_open && create_form_edited ? state.launch.profiles : settings.participants, projects: settings.projects || [], projects_restricted: settings.projects_restricted === true, local_open: settings.local_open === true, user_home: settings.user_home || "", clone_root: settings.clone_root || "", api_providers: settings.api_providers || {}, api_keys: settings.api_keys || {}, managed_api_keys: settings.managed_api_keys || [],
       presets: (settings.presets || []).map(item => ({ scope: "global", ...item })), builtin_presets: settings.builtin_presets || [], hidden_builtins: settings.hidden_builtins || [], skilled_presets: settings.skilled_presets || [], skilled_project_presets: settings.skilled_project_presets || [], workflows: (settings.workflows || []).map(item => ({ scope: "global", ...item })), card_platforms: settings.platforms || [], description_templates: settings.description_templates || {},
       // A self-hosted site is itself where invited members meet the computer, so its invite links name it.
       scheduler_providers: settings.scheduler_providers || {}, invite_site: state.admin.pairing ? { site: location.origin } : settings.invite_site || null, error: "",
@@ -12067,9 +12081,10 @@ function display_path(path) {
   return home && text.toLowerCase().startsWith(home.toLowerCase()) && (!rest || /^[\\/]/.test(rest)) ? `~${rest}` : text;
 }
 
-async function create_launch_project(name, clone_url = "") {
-  // With an HTTPS address the computer clones the repository's default branch into the new folder instead of leaving it empty.
-  const result = await local_launch_request("projects", clone_url ? { create: name, clone_url } : { create: name });
+async function create_launch_project(name, clone_url = "", clone_parent = "") {
+  // With an HTTPS address the computer clones the repository's default branch into the new folder instead of leaving it empty;
+  // `clone_parent` goes only when the user picked a parent folder other than the computer's default.
+  const result = await local_launch_request("projects", clone_url ? { create: name, clone_url, ...(clone_parent ? { clone_parent } : {}) } : { create: name });
   state.launch.projects = result.projects;
   publish_view();
   return result.created;
@@ -14810,7 +14825,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   can_cloud_open_attachment, open_attachment_url, attachment_url_is_external,
   write_expert: write_view_expert, add_instance: add_view_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
   reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
-  write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset,
+  write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset, open_strategy_manager,
   admin: { register: register_admin, login: login_admin, logout: logout_admin,
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,
     sessions: admin_sessions, revoke: revoke_admin_sessions, change_password: change_admin_password,

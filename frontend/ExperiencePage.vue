@@ -1,132 +1,292 @@
 <script setup>
-/**
- * The Experience page (神 #24489): MOSS's daily-review card on top, then what waits for the owner, then three tabs over
- * the same knowledge: the rules with their sources, what the host reads (MOSS's organized text) and the review log.
- */
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+/** Shared host rules and member prompts, with review history and older suggestions still accessible. */
+import { computed, defineComponent, provide, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, watchEffect } from "vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
-import { diff_parts } from "./experience-diff.js";
 import LimitPicker from "./LimitPicker.vue";
-import ExperiencePreview from "./ExperiencePreview.vue";
+import RuleSuggestionCard, { is_card_rule } from "./RuleSuggestionCard.vue";
 import ExperienceCandidates from "./ExperienceCandidates.vue";
 import ExperienceMergeChanges from "./ExperienceMergeChanges.vue";
 import ExperienceMembers from "./ExperienceMembers.vue";
 import ExperienceBuiltin from "./ExperienceBuiltin.vue";
+import HostStrategySettings from "./HostStrategySettings.vue";
+import StrategyHistory from "./StrategyHistory.vue";
 import { effective_host_model_rules, host_model_rule_id } from "../runner/adapters/profiles.mjs";
 import { load_prompts, prompts, save_host_rule } from "./system-prompts-store.js";
-import { use_workflow_library } from "./workflow-library.js";
+import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import { experience_status, experience_with_admission } from "./experience-status.js";
 import { moss_avatar } from "./moss.js";
 import { t } from "./i18n.js";
 import { calendar_day, display_timezone, format_clock_time, format_datetime, local_midnight } from "./timezone.js";
 
-const emit = defineEmits(["source"]);
-const props = defineProps({ target: String, correcting: Boolean, restore: Object });
-const { view, bridge } = inject("discussion");
+const emit = defineEmits(["source", "draft-opened"]);
+const props = defineProps({ embedded: String, target: String, correcting: Boolean, restore: Object, initialRoom: String, fromCreate: Boolean });
+const discussion = inject("discussion");
+const { view, bridge } = discussion;
+const embedded_mode = computed(() => ["workflows", "reviews"].includes(props.embedded) ? props.embedded : "");
+const head_id = useId();
 const page = ref(null);
 const review_open = ref(false), review_busy = ref(null);
 const at = ref("08:00"), time_edited = ref(false);
 const confirmed = computed(() => view.value.launch.host_experience || { entries: [], suggestions: [] });
+const history_open = ref(false);
+const scope_room = ref(props.initialRoom || props.restore?.room_id || "");
+// The shared owner snapshot is already scoped to this account and computer.
+const strategy_rooms = ref(confirmed.value.strategy_rooms || []);
+const cached_scope = id => confirmed.value.strategy_scope?.room_id === id && confirmed.value.strategy_revision ? confirmed.value : null;
+const scope_data = ref(cached_scope(scope_room.value));
+const selected_strategy = ref(null);
+const scope_loading = ref(true);
+const trial_action = ref("");
+const trial_draft = ref(null);
+let scope_request = 0;
+onBeforeUnmount(() => { scope_request++; });
+const scope_options = computed(() => {
+  const rooms = new Map(strategy_rooms.value.map(room => [room.id, room.title]));
+  if (scope_room.value && !rooms.has(scope_room.value)) rooms.set(scope_room.value, bridge.room_title(scope_room.value));
+  return [...rooms].map(([value, label]) => ({ value, label }));
+});
+const trial_rooms = computed(() => review_rooms.value.map(room => ({ value: room.id, label: room.title })));
+const room_scope = computed(() => scope_data.value?.strategy_scope);
+const scope_changes = computed(() => room_scope.value?.changes || []);
+const trial_conflict = computed(() => scope_changes.value.some(item => item.conflict));
+const trial_stale = computed(() => trial_draft.value && trial_draft.value.revision !== scope_data.value?.strategy_revision);
+const scope_note = computed(() => {
+  if (!room_scope.value) return scope_loading.value ? t("正在读取…") : t("未能读取房间策略");
+  return room_scope.value.trial ? t("本房间正在试用") : t("本房间沿用默认规则");
+});
+const strategy_text = computed(() => {
+  const id = scope_room.value;
+  if (!id) return props.fromCreate ? view.value.create_host_strategy || "" : "";
+  const room = view.value.room?.id === id ? view.value.room : view.value.rooms.find(row => row.id === id);
+  return view.value.host_strategy_pending?.[id] ?? room?.host_strategy ?? room_scope.value?.host_strategy ?? selected_strategy.value;
+});
+
+async function load_room_strategy(id, request) {
+  try {
+    const room = await bridge.request(`/api/rooms/${encodeURIComponent(id)}`);
+    if (request === scope_request) selected_strategy.value = room.host_strategy || "";
+  } catch (error) {
+    if (request === scope_request) bridge.notify("error", error.message);
+  }
+}
+
+/** Only a read of the selected scope may provide the revision for its next write. */
+async function read_scope() {
+  const request = ++scope_request;
+  const room_id = scope_room.value;
+  scope_loading.value = true;
+  try {
+    const snapshot = await bridge.manage_experience({ action: "strategy_list", room_id });
+    if (request !== scope_request || !snapshot) return;
+    if (snapshot.strategy_scope?.room_id !== room_id || !snapshot.strategy_revision) throw new Error(t("未能读取房间策略"));
+    scope_data.value = snapshot;
+    strategy_rooms.value = snapshot.strategy_rooms || [];
+    unreachable.value = false;
+    if (room_id && strategy_text.value === null) await load_room_strategy(room_id, request);
+  } catch (error) {
+    if (request !== scope_request) return;
+    unreachable.value = true;
+    bridge.notify("error", error.message);
+  } finally {
+    if (request === scope_request) scope_loading.value = false;
+  }
+}
+
+const scope_locked = computed(() => Boolean(trial_action.value || trial_draft.value || draft.value || expiry_draft.value || rule_draft.value));
+function select_scope(id) {
+  if (scope_locked.value) return;
+  scope_room.value = id;
+  scope_data.value = cached_scope(id);
+  selected_strategy.value = null;
+  read_scope();
+}
+
+function edit_trial() {
+  if (!room_scope.value || trial_action.value) return;
+  trial_draft.value = {
+    revision: scope_data.value.strategy_revision,
+    entries: room_scope.value.entries.map(({ id, text, enabled, expires_at }) => ({ id, text, enabled, expires_at })),
+  };
+}
+
+function add_trial_rule() {
+  trial_draft.value.entries.push({ id: crypto.randomUUID(), text: "", enabled: true });
+}
+
+function use_default_rule(change) {
+  const rows = trial_draft.value.entries;
+  const index = rows.findIndex(row => row.id === change.id);
+  if (index >= 0) rows.splice(index, 1);
+  if (change.before) rows.splice(index < 0 ? rows.length : index, 0, { ...change.before });
+}
+
+/** Never silently retry a stale edit against a new baseline. */
+async function write_trial(action) {
+  const room_id = scope_room.value;
+  if (!room_id || !room_scope.value || scope_loading.value || trial_action.value || trial_stale.value) return;
+  if (action === "trial_promote" && trial_conflict.value) return;
+  const input = { action, room_id, strategy_revision: scope_data.value.strategy_revision };
+  if (action === "trial_save") input.entries = trial_draft.value.entries;
+  trial_action.value = action;
+  try {
+    const saved = await bridge.manage_experience(input);
+    if (!saved || room_id !== scope_room.value) return;
+    trial_draft.value = null;
+    if (saved.strategy_scope?.room_id === room_id && saved.strategy_revision) {
+      scope_data.value = saved;
+      strategy_rooms.value = saved.strategy_rooms || strategy_rooms.value;
+    } else await read_scope();
+  } catch (error) {
+    bridge.notify("error", error.message);
+    await read_scope();
+  } finally { trial_action.value = ""; }
+}
+
+function close_history() {
+  history_open.value = false;
+  read_scope();
+  load_prompts(bridge);
+}
 // The open editor: `{ id, text }`, id empty for a new rule. Only one at a time.
 const draft = ref(null), pending = ref({});
-const edits = ref({});
-const changes = ref({});
-const expanded = ref({});
 const removing = ref(null);
-const separation = ref({});
 // Only a failed first read with nothing cached says to connect the local service; the list itself comes from it.
 const unreachable = ref(false);
 const loading = computed(() => !unreachable.value && !view.value.launch.host_experience);
 const available = computed(() => Boolean(view.value.launch.host_experience));
 const unavailable_reason = computed(() => loading.value ? t("正在读取…") : t("连接本机服务后管理经验"));
-// The rule texts show four lines folded; longer ones get 展开.
-const FOLDED_LINES = 4;
 
 const admissions = computed(() => confirmed.value.admissions || []);
 const waiting_statuses = new Set(["checking", "awaiting_confirmation", "conflict", "failed"]);
-const data = computed(() => {
-  const entries = confirmed.value.entries;
-  const linked = new Map(confirmed.value.suggestions.filter(item => item.admission_id).map(item => [item.admission_id, item]));
-  const legacy = confirmed.value.suggestions.filter(item => !item.admission_id && item.stage !== "intent" && !changes.value[item.id]);
-  const waiting = admissions.value.filter(job => waiting_statuses.has(job.status)).map(job => {
-    const item = linked.get(job.id);
-    return { ...item, id: job.id, admission: job, status: job.status, text: job.proposal?.after ?? job.text,
-      previous: job.proposal?.before ?? (job.proposal?.after != null && job.proposal.after !== job.text ? job.text : null),
-      source: item?.source || job.sources?.[0],
-      kind: item?.kind || (job.operation === "workflow" ? "workflow" : job.operation === "room_strategy" ? "room_strategy" : "rule") };
-  });
-  return { entries, suggestions: [...waiting, ...legacy] };
+const candidates = computed(() => confirmed.value.suggestions.filter(item =>
+  item.stage !== "intent" && !item.merge_id && !item.decided_at && (item.kind === "workflow") === (embedded_mode.value === "workflows")));
+const legacy = computed(() => candidates.value.filter(item => !is_card_rule(item)));
+const merge_pending = computed(() => ["checking", "conflict", "failed"].includes(
+  admissions.value.findLast(job => job.operation === "merge")?.status));
+// Scope the shared batch controls to legacy rules or workflow drafts. Verified rules have individual cards.
+const CandidateScope = defineComponent({
+  setup(_, { slots }) {
+    const filtered = computed(() => {
+      const current = view.value;
+      const host_experience = { ...confirmed.value, suggestions: legacy.value,
+        admissions: embedded_mode.value ? [] : admissions.value };
+      return { ...current, launch: { ...current.launch, host_experience } };
+    });
+    provide("discussion", { ...discussion, view: filtered });
+    return () => slots.default();
+  },
 });
-const enabled_count = computed(() => data.value.entries.filter(item => item.enabled).length);
+// Keep a receipt here until the owner leaves, including after a removal or an undo.
+const cards = computed((previous = []) => {
+  const rows = candidates.value.filter(is_card_rule);
+  for (const old of previous) {
+    if (rows.some(item => item.id === old.id)) continue;
+    const receipt = confirmed.value.history?.find(item => item.id === old.id && is_card_rule(item));
+    if (receipt) rows.push(receipt);
+  }
+  return rows;
+});
+const cards_by_rule = computed(() => {
+  const ids = new Set(confirmed.value.entries.map(row => row.id));
+  const groups = new Map();
+  for (const item of cards.value) {
+    const id = item.target || item.entry_id;
+    const key = ids.has(id) ? id : "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...item, entries_revision: confirmed.value.entries_revision });
+  }
+  return groups;
+});
+// Keep the stored preference intact when a rule expires while this page is open.
+const expiry_clock = ref(Date.now());
+const DAY_MS = 86400000;
+// Drafts omit the derived flag. Match the deadline too, so an extension replaces an old expiry.
+const expired_deadlines = computed(() => new Map((room_scope.value?.entries || [])
+  .filter(row => row.expired).map(row => [row.id, row.expires_at])));
+const expired = row => row.expired === true || (row.expires_at != null &&
+  (expired_deadlines.value.get(row.id) === row.expires_at || Date.parse(row.expires_at) <= expiry_clock.value));
+const active_rule = row => row.enabled && !expired(row);
+const enabled_count = computed(() => confirmed.value.entries.filter(active_rule).length);
+watch([() => confirmed.value.entries, room_scope], ([entries, scope], previous, cleanup) => {
+  const times = [...entries, ...(scope?.entries || [])].map(row => Date.parse(row.expires_at)).filter(Number.isFinite)
+    .flatMap(time => [time, time - DAY_MS + 1]);
+  let timer;
+  function update_clock() {
+    expiry_clock.value = Date.now();
+    const next = Math.min(...times.filter(time => time > expiry_clock.value));
+    if (Number.isFinite(next)) timer = setTimeout(update_clock, Math.min(next - expiry_clock.value, DAY_MS));
+  }
+  update_clock();
+  cleanup(() => clearTimeout(timer));
+}, { immediate: true });
 
-// Three views of the same knowledge; the choice is remembered in this browser, and a return from another page restores it.
-// Five views: what an AI reads (预览), the host's rules, the members' notes, the built-in rules, and the review log.
-// Values remembered before the five tabs map onto them: 经验 → 主持人, 主持人读到的 → 预览, 复盘记录 → 记录.
-const TAB_KEY = "codiscuss.experience_tab", TABS = ["overview", "host", "members", "builtin", "workflows", "log"];
-// The preview is not a page of its own any more: it opens from 主持人 or 成员 (user #25916).
-const OLD_TABS = { rules: "host", organized: "host", preview: "host" };
-const NAV_GROUPS = { host: () => t("提示词"), workflows: () => t("工作流") };
-const preview_open = ref(""), preview_role = ref("host");
-function open_preview(role) { preview_role.value = role; preview_open.value = role; }
-function preview_go(target) { preview_open.value = ""; go(target); }
-const tab_name = value => TABS.includes(OLD_TABS[value] || value) ? OLD_TABS[value] || value : "";
-const tab = ref(tab_name(props.restore?.tab) || remembered_tab());
-function remembered_tab() {
-  try { return tab_name(localStorage.getItem(TAB_KEY)) || "overview"; } catch { return "overview"; }
-}
-const TAB_LABELS = { overview: () => t("总览"), preview: () => t("预览"), host: () => t("主持人"), members: () => t("成员"), builtin: () => t("内置"),
-  workflows: () => t("工作流建议"), log: () => t("记录") };
-// The second line under each page name: what is in it (shown on top of the page when the nav is a top row).
+const PRIMARY_TABS = ["host", "members"];
+const tab = ref(props.restore?.tab === "members" ? "members" : "host");
+const TAB_LABELS = { host: () => t("主持人"), members: () => t("成员") };
 const TAB_NOTES = {
-  overview: () => t("要你处理的，和最近的变化"),
-  host: () => t("调度策略 · {count} 条", { count: enabled_count.value }),
+  host: () => t("所有策略共用 · 已启用 {count} 条", { count: enabled_count.value }),
   members: () => t("给各平台成员的 · {count} 段", { count: [prompts.value?.program, ...Object.values(prompts.value?.platforms || {})].filter(Boolean).length }),
-  builtin: () => t("程序自带，可改可重置"),
-  workflows: () => t("该新建或该改的工作流"),
-  log: () => t("每次复盘和每次改动"),
 };
-// The waiting suggestions: all on 总览, only workflow ones on 工作流建议.
-const shown_groups = computed(() => tab.value !== "workflows" ? groups_waiting.value
-  : groups_waiting.value.map(group => ({ ...group, rows: group.rows.filter(item => item.kind === "workflow") })).filter(group => group.rows.length));
-// What the owner still has to decide: candidates not yet submitted (workflow suggestions included), plus a merge in conflict.
-const open_candidates = computed(() => (confirmed.value.suggestions || []).filter(item => item.stage !== "intent" && !item.merge_id && !item.decided_at));
-const merge_conflict = computed(() => (admissions.value.filter(job => job.operation === "merge").at(-1)?.status === "conflict") ? 1 : 0);
-const waiting_rules = computed(() => open_candidates.value.filter(item => item.kind !== "workflow").length);
-const waiting_workflows = computed(() => open_candidates.value.filter(item => item.kind === "workflow").length);
-const nav_count = name => name === "overview" ? open_candidates.value.length + merge_conflict.value : name === "workflows" ? waiting_workflows.value : 0;
+const records_open = ref(Boolean(props.restore?.records_open));
+const builtin_open = ref(false);
+const in_use_hosts = ref(null);
+function remember_hosts(options) {
+  in_use_hosts.value = options.filter(item => item.role === "host" && item.in_use).map(item => item.model);
+}
+async function toggle_builtin(event) {
+  builtin_open.value = event.target.open;
+  if (!builtin_open.value || in_use_hosts.value) return;
+  const scope = view.value.file_cache_scope;
+  try {
+    const result = await bridge.read_prompt_preview();
+    if (scope === view.value.file_cache_scope && !in_use_hosts.value) remember_hosts(result.options || []);
+  } catch (error) {
+    if (scope === view.value.file_cache_scope) bridge.notify("error", error.message);
+  }
+}
 // 记录 → 改动: merges that took effect or were undone, candidates tucked away after 7 days (grouped by moment), the
 // owner's direct edits, and candidates a conflict left out. Newest first.
 const why_line = item => item.why ? t("为什么：{text}", { text: item.why }) : "";
+// A direct batch has no organized text. Use its own receipt even if MOSS was configured later.
+function batch_title(job) {
+  const count = job.candidate_ids?.length || 0;
+  if (typeof job.after === "string") return t("MOSS 合并 · {count} 条 · 已生效", { count });
+  return t("原样加入 · {count} 条 · 已生效", { count });
+}
+function undo_title(item) {
+  const job = admissions.value.find(row => row.id === item.merge_id);
+  if (!job) return t("已撤销这批建议");
+  const count = job.candidate_ids?.length || 0;
+  return typeof job.after === "string" ? t("MOSS 合并 · {count} 条 · 已撤销", { count }) : t("原样加入 · {count} 条 · 已撤销", { count });
+}
 const change_log = computed(() => {
   const rows = [];
   for (const job of admissions.value.filter(item => item.operation === "merge" && ["effective"].includes(item.status)))
-    rows.push({ key: "merge:" + job.id, kind: "merge", at: job.decided_at || job.updated_at, title: t("MOSS 合并 · {count} 条 · 已生效", { count: job.candidate_ids?.length || 0 }),
+    rows.push({ key: "merge:" + job.id, kind: "merge", at: job.decided_at || job.updated_at || job.applied_at, title: batch_title(job),
       job, lines: [] });
   const expired = new Map();
   for (const item of confirmed.value.history || []) {
-    if (item.status === "merge_undone") rows.push({ key: "undo:" + (item.id || item.decided_at), kind: "undo", at: item.decided_at, title: t("MOSS 合并 · {count} 条 · 已撤销", { count: item.candidate_ids?.length || 0 }), lines: [] });
-    else if (item.status === "direct_edit") rows.push({ key: "edit:" + (item.id || item.decided_at), kind: "edit", at: item.decided_at, title: t("你改了“{text}”", { text: first_line(item.after || item.text || item.before || "").slice(0, 40) }),
+    if (item.status === "merge_undone") rows.push({ key: "undo:" + (item.id || item.decided_at), kind: "undo", at: item.decided_at, title: undo_title(item), lines: [] });
+    else if (item.status === "direct_edit" || (item.proposal_revision && ["accepted", "edited"].includes(item.status))) rows.push({ key: "edit:" + (item.id || item.decided_at), kind: "edit", at: item.decided_at, title: t("你改了“{text}”", { text: first_line(item.after || item.text || item.before || "").slice(0, 40) }),
       lines: [item.before != null ? t("改前：{text}", { text: item.before }) : "", item.after != null ? t("改后：{text}", { text: item.after }) : ""].filter(Boolean) });
     else if (item.status === "not_adopted") rows.push({ key: "na:" + item.id, kind: "na", at: item.decided_at, title: t("{text} · 没采纳", { text: first_line(item.text || item.before || "").slice(0, 40) }), lines: [item.text || item.before, why_line(item)].filter(Boolean) });
-    else if (item.status === "expired" && !item.entry_id) {
+    else if (item.kind !== "workflow" && !item.merge_id && ["accepted", "edited", "dismissed", "undone"].includes(item.status)) {
+      const status = item.status === "undone" ? t("已撤销本次规则改动") : experience_status(item.status);
+      const body = item.text || item.before || "";
+      rows.push({ key: "decision:" + item.id, at: item.decided_at, title: t("{status} · {text}", { status, text: first_line(body).slice(0, 40) }),
+        lines: [body, why_line(item)].filter(Boolean) });
+    } else if (item.status === "expired" && !item.entry_id) {
       const at = String(item.decided_at || "").slice(0, 16);
       if (!expired.has(at)) expired.set(at, { key: "exp:" + at, kind: "expired", at: item.decided_at, items: [], lines: [] });
       expired.get(at).items.push(item); expired.get(at).lines.push(...[item.text || item.before, why_line(item)].filter(Boolean));
     }
   }
   for (const row of expired.values()) rows.push({ ...row, title: t("7 天没处理，收起 {count} 条", { count: row.items.length }) });
-  return rows.sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 50);
+  return rows.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 });
-// 最近 on the overview: reviews and merges that took effect, newest first; 记录 lists reviews only (merges are under 改动).
-const LOG_ROWS = 5;
-const log_rows = computed(() => {
-  const reviews = [...(confirmed.value.reviews || [])].reverse()
-    .map(row => ({ key: "review:" + row.source.room_id + ":" + row.source.message_id, kind: "review", at: row.created_at, row }));
-  if (tab.value !== "overview") return reviews;
-  const merges = admissions.value.filter(job => job.operation === "merge" && job.status === "effective")
-    .map(job => ({ key: "merge:" + job.id, kind: "merge", at: job.decided_at || job.updated_at || job.applied_at, job }));
-  return [...reviews, ...merges].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, LOG_ROWS);
-});
+const log_rows = computed(() => [...(confirmed.value.reviews || [])]
+  .filter(row => reports.value.includes(row) === (embedded_mode.value === "reviews")).reverse()
+  .map(row => ({ key: "review:" + row.source.room_id + ":" + row.source.message_id, row })));
 async function undo_merge(job) {
   try { await bridge.manage_experience({ action: "undo-merge", id: job.id }); }
   catch (error) { bridge.notify("error", error.message); }
@@ -139,19 +299,15 @@ async function restore_candidates(items) {
 }
 // Workflow suggestions already decided, newest first.
 const workflow_history = computed(() => [...(confirmed.value.history || [])].filter(item => item.kind === "workflow" && item.decided_at)
-  .sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 30));
-// A jump from the preview (or another tab) to where a part is edited: which tab, what to show, what to start adding.
-const jump = ref({ key: 0, focus: "", add: "" });
-function go(target) {
-  jump.value = { key: jump.value.key + 1, focus: target.focus || "", add: target.add === true ? "" : target.add || "" };
-  tab.value = target.tab;
-  if (target.tab === "host" && target.add === true) start();
-  if (target.tab === "host" && target.focus) nextTick(() => focus_id(target.focus));
-}
+  .sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))));
 // Host rules of the owner's own for one model (内置 → 另写一条); they show in the 主持人 tab under 按模型.
 const model_rules = computed(() => effective_host_model_rules(prompts.value?.host_model_rules).filter(rule => rule.custom));
 const rule_draft = ref(null);
 function write_model_rule(model) {
+  if (scope_room.value) {
+    select_scope("");
+    if (scope_room.value) return;
+  }
   const id = host_model_rule_id(model);
   rule_draft.value = { id, model, text: prompts.value?.host_model_rules?.[id]?.text || "" };
   tab.value = "host";
@@ -174,45 +330,22 @@ async function toggle_citations(row) {
   try { citations.value[row.id] = { rows: await bridge.read_experience_dispatches(row.id) }; }
   catch (error) { delete citations.value[row.id]; bridge.notify("error", error.message); }
 }
-const preview_hosts = ref([]);
-// The nav is a left column while the content keeps at least NARROW_CONTENT px beside it, else a top row (any screen).
-const NARROW_CONTENT = 800, NAV_SPACE = 220 + 24 + 56;
-const narrow = ref(false);
-let page_observer;
-onMounted(() => {
-  page_observer = new ResizeObserver(([item]) => { narrow.value = item.contentRect.width + 56 - NAV_SPACE < NARROW_CONTENT; });
-  if (page.value) page_observer.observe(page.value);
-});
-onBeforeUnmount(() => page_observer?.disconnect());
-watch([tab, narrow], async () => {
-  await nextTick();
-  // Scroll only the top row sideways; scrollIntoView would also move the page.
-  const nav = page.value?.querySelector(".experience-nav"), item = nav?.querySelector('[aria-current="page"]');
-  if (!narrow.value || !item) return;
-  if (item.offsetLeft < nav.scrollLeft) nav.scrollLeft = item.offsetLeft - 8;
-  else if (item.offsetLeft + item.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = item.offsetLeft + item.offsetWidth - nav.clientWidth + 8;
-});
-load_prompts(bridge);
-watch(tab, value => { try { localStorage.setItem(TAB_KEY, value); } catch { /* storage blocked: it lasts this visit */ } });
-
-// The rules grouped by where they came from, decided by the program: the owner's own, learned in reviews, settled.
+if (!embedded_mode.value) load_prompts(bridge);
 const learned = row => [row.source, ...(row.sources || [])].some(source => ["host", "moss"].includes(source?.kind));
-const raised_by = row => !learned(row) ? "" : [row.source, ...(row.sources || [])].find(source => ["host", "moss"].includes(source?.kind)).kind;
 const entry_groups = computed(() => {
-  const rows = data.value.entries;
+  const entries = confirmed.value.entries;
+  const enabled = entries.filter(active_rule);
+  const sections = organized.value?.sections;
+  if (sections) {
+    const order = [sections.requirements, sections.delegation, sections.progress].flat();
+    enabled.sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id));
+  }
+  const disabled = entries.filter(row => !active_rule(row));
   return [
-    { key: "mine", title: t("你写的 {count}", { count: rows.filter(row => !row.distilled && !learned(row)).length }), rows: rows.filter(row => !row.distilled && !learned(row)) },
-    // Learned rules by who raised them, going by the first source: MOSS's reviews, or a host summarizing in a room.
-    { key: "moss", title: t("MOSS 总结 {count}", { count: rows.filter(row => !row.distilled && raised_by(row) === "moss").length }), rows: rows.filter(row => !row.distilled && raised_by(row) === "moss") },
-    { key: "room", title: t("房间总结 {count}", { count: rows.filter(row => !row.distilled && raised_by(row) === "host").length }), rows: rows.filter(row => !row.distilled && raised_by(row) === "host") },
-    { key: "settled", title: t("已沉淀 {count}", { count: rows.filter(row => row.distilled).length }), rows: rows.filter(row => row.distilled) },
+    { key: "enabled", rows: enabled },
+    ...(disabled.length ? [{ key: "disabled", rows: disabled }] : []),
   ];
 });
-// A rule written as several "- " lines shows as a list instead of one block of dashes.
-function bullet_lines(text) {
-  const lines = String(text || "").split("\n").map(line => line.trim()).filter(Boolean);
-  return lines.length > 1 && lines.every(line => /^[-*•]\s*/.test(line)) ? lines.map(line => line.replace(/^[-*•]\s*/, "")) : null;
-}
 
 // MOSS's daily review at the top: whether it is set up and on, when it ran last and what it found.
 const moss_busy = computed(() => admissions.value.some(job => job.status === "checking"));
@@ -242,9 +375,7 @@ const short_time = value => value ? format_datetime(value, { ...year_field(value
 // The first sentence of a report, for one line under the status title.
 const first_sentence = text => (first_line(text).match(/^.*?[。！？.!?](?=\s|$)|^.*$/) || [""])[0];
 function setup_moss() { document.dispatchEvent(new Event("discuss:steward-setup")); }
-const organized_at = computed(() => short_time(confirmed.value.organized?.updated_at));
-const organized_count = computed(() => Object.values(confirmed.value.organized?.sections || {}).flat().length || enabled_count.value);
-const log_open = ref({});
+const log_open = ref(props.restore?.log_open || {});
 
 const room_name = room_id => bridge.room_title?.(room_id) || room_id;
 function source_label(source) {
@@ -253,7 +384,6 @@ function source_label(source) {
   return t("主持人复盘 · 来自「{room}」#{id}", { room: room_name(source.room_id), id: source.message_id });
 }
 const usage_label = row => row.uses ? t("{count} 次派活引用", { count: row.uses }) : "";
-const long_text = text => String(text || "").split("\n").length > FOLDED_LINES || String(text || "").length > 240;
 function row_menu(row) {
   return [[{ label: t("编辑"), icon: "i-lucide-pencil", onSelect: () => start(row) },
     { label: t("期限"), icon: "i-lucide-calendar-clock", onSelect: () => start_expiry(row) },
@@ -263,22 +393,11 @@ function row_menu(row) {
 }
 const entry_sources = row => row.distilled ? [] : (row.sources || [row.source]).filter(source => source?.room_id && source.message_id);
 const active_draft = row => admissions.value.some(job => job.target === row.id && waiting_statuses.has(job.status));
-const organized = computed(() => confirmed.value.organized?.stale ? null : confirmed.value.organized);
-// The organized text ends sentences with entry ids like [e3] for the host to cite; here they become small numbered tags
-// (the rule's place in the list) that open that rule.
-function organized_html(text) {
-  const order = new Map(data.value.entries.map((row, index) => [row.id, { number: index + 1, text: first_line(row.text) }]));
-  return bridge.render_room_markdown(text).replace(/\s*\[([A-Za-z0-9_-]+)\]/g, (whole, id) => {
-    const entry = order.get(id);
-    if (!entry) return whole;
-    const title = entry.text.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
-    return ` <button type="button" class="experience-anchor" data-entry="${id}" title="${title}">${entry.number}</button>`;
-  });
-}
-function organized_click(event) {
-  const id = event.target.closest?.("[data-entry]")?.dataset.entry;
-  if (id) focus_id(id);
-}
+const organized = computed(() => {
+  const { organized, entries_revision } = confirmed.value;
+  if (confirmed.value.entries.some(row => row.enabled && expired(row))) return null;
+  return organized?.text && !organized.stale && organized.entries_revision === entries_revision ? organized : null;
+});
 // Where a review led: how many of its suggestions ended in each state.
 function log_result(row) {
   const items = report_items(row);
@@ -291,13 +410,15 @@ function log_result(row) {
 // Coming from a dispatch card, a room's intent line, MOSS's review or the review history: scroll the
 // rule or suggestion to the middle and mark it briefly; 这条不对 opens it for editing.
 const highlighted = ref("");
+const target_element = id => page.value?.querySelector("#experience-" + CSS.escape(id));
 async function focus_id(id) {
   if (!id) return;
-  if (!data.value.suggestions.some(item => item.id === id)) tab.value = "host";
+  if (!embedded_mode.value) tab.value = "host";
   await nextTick();
-  const element = document.getElementById("experience-" + id);
+  const element = target_element(id);
   if (!element) return;
   element.scrollIntoView({ block: "center" });
+  if (embedded_mode.value === "workflows") element.focus({ preventScroll: true });
   highlighted.value = id;
   setTimeout(() => { if (highlighted.value === id) highlighted.value = ""; }, 2000);
 }
@@ -310,13 +431,10 @@ function mark(id) {
 watch(() => props.target, focus_target);
 
 // MOSS's daily reviews: the conclusion it recorded, and the suggestions it pushed that day (claimed by the program).
-const daily = item => item.source?.kind === "moss";
 const reports = computed(() => (confirmed.value.reviews || []).filter(row => row.source?.kind === "moss" && row.source?.cited === "scheduled"));
-const report_of = item => item.review_id == null ? null : reports.value.find(row => row.source.message_id === item.review_id);
 const report_items = row => [...(confirmed.value.suggestions || []), ...(confirmed.value.history || [])]
   .filter(item => item.review_id === row.source.message_id && (item.stage || "product") !== "intent")
   .map(item => experience_with_admission(item, admissions.value));
-const report_date = row => short_date(row?.created_at);
 /** The review window and sample totals the program recorded, shown in the display time zone. */
 const report_scope = row => {
   const { from, to, samples } = row?.source || {};
@@ -324,65 +442,14 @@ const report_scope = row => {
   const range = t("{from} 至 {to}", { from: short_time(from), to: short_time(to) });
   return samples ? t("{range} · 任务链 {chains} · 派活 {messages}", { range, chains: samples.chains, messages: samples.messages }) : range;
 };
-// The newest report shows as one line under the header until it is opened; opened it stays for this visit.
-const open_report_id = ref(null);
-const is_report_open = row => row != null && row.source.message_id === open_report_id.value;
-const unread_report = computed(() => {
-  const row = reports.value.at(-1);
-  return row && !(confirmed.value.seen_reviews || []).includes(row.source.message_id) ? row : null;
-});
-function report_counts(row) {
-  const items = report_items(row);
-  return { rules: items.filter(item => (item.kind || "rule") === "rule").length, drafts: items.filter(item => item.kind === "workflow").length };
-}
 async function toggle_report(row) {
-  if (is_report_open(row)) {
-    open_report_id.value = null;
-    return;
-  }
-  open_report_id.value = row.source.message_id;
-  try { await bridge.manage_experience({ action: "seen", reviews: [row.source.message_id] }); }
+  const id = row.source.message_id;
+  log_open.value[id] = !log_open.value[id];
+  if (!log_open.value[id] || (confirmed.value.seen_reviews || []).includes(id)) return;
+  try { await bridge.manage_experience({ action: "seen", reviews: [id] }); }
   catch (error) { bridge.notify("error", error.message); }
 }
-function open_item(item) {
-  if (item.decided_at) { if (item.entry_id) focus_id(item.entry_id); return; }
-  focus_id(item.id);
-}
-
-// The waiting suggestions, grouped by where they came from: each MOSS review under its own header (its report), then the
-// ones raised in rooms. A new MOSS report with nothing to confirm still shows its header until it is read.
-const opened = ref({});
-const admission_open = item => opened.value[item.id] ?? item.status === "conflict";
-const groups_waiting = computed(() => {
-  const items = data.value.suggestions, list = [];
-  for (const row of reports.value) {
-    const rows = items.filter(item => daily(item) && item.review_id === row.source.message_id);
-    if (rows.length || row === unread_report.value || is_report_open(row)) list.push({ key: `review:${row.source.message_id}`, report: row, rows });
-  }
-  list.reverse();
-  const loose = items.filter(item => daily(item) && !report_of(item));
-  if (loose.length) list.push({ key: "moss", report: null, moss: true, rows: loose });
-  const personal = items.filter(item => item.admission?.origin === "owner");
-  if (personal.length) list.push({ key: "owner", report: null, owner: true, rows: personal });
-  // Room suggestions by the room summary they came from (or by room for single ideas), newest first.
-  const rooms = new Map();
-  for (const item of items.filter(row => !daily(row) && row.admission?.origin !== "owner")) {
-    const summary = item.summary_message_id ?? item.admission?.summary_message_id;
-    const room = item.source?.room_id ?? item.room_id ?? "";
-    const key = summary != null ? `summary:${summary}` : `room:${room}`;
-    if (!rooms.has(key)) rooms.set(key, { key, report: null, room, summary, at: item.created_at || item.admission?.created_at || "", rows: [] });
-    rooms.get(key).rows.push(item);
-  }
-  list.push(...[...rooms.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))));
-  return list;
-});
 const first_line = text => String(text || "").split("\n").find(line => line.trim()) || "";
-const kind_of = item => item.remove ? t("删除") : item.previous ? t("修改") : t("新增");
-const admission_operation = operation => ({
-  add: t("新增"), edit: t("修改"), enable: t("启用"), disable: t("停用"), remove: t("删除"),
-  distill: t("沉淀"), "revoke-source": t("撤掉这处依据"), room_strategy: t("房间策略"), workflow: t("工作流"),
-})[operation];
-// Short-term rules end on a date the user chose; shown as days left in the user's time zone.
 // 期限 on a rule: a date ends the rule after that day (display time zone); clearing it makes the rule long-term.
 // Applied at once without a MOSS check: it changes when the rule stops, not what it says.
 const expiry_draft = ref(null);
@@ -400,66 +467,30 @@ async function save_expiry(id, day) {
   try { await bridge.manage_experience({ action: "expiry", id, expires_at: day_expiry(day) }); }
   catch (error) { bridge.notify("error", error.message); }
 }
-const expiry_soon = value => value && Date.parse(value) - Date.now() <= 86400000;
+const expiry_soon = value => Date.parse(value) - expiry_clock.value < DAY_MS;
 function expiry_label(value) {
-  if (!value) return "";
-  const days = Math.ceil((new Date(value) - Date.now()) / 86400000);
-  return days > 0 ? t("还剩 {count} 天", { count: days }) : t("今天到期");
-}
-function decide(job, action, choice) {
-  const fields = { attempt: job.attempt, entries_revision: job.entries_revision };
-  if (choice) fields.choice = choice;
-  if (choice === "separate") fields.text = separation.value[job.id]?.trim();
-  return change(action, job.id, fields);
-}
-function admission_failure(failure) {
-  if (failure === "not_configured") return t("请先配置 MOSS。");
-  if (failure === "timeout") return t("等待 MOSS 检查超时。");
-  if (failure === "delivery") return t("未能送达 MOSS，请检查软件登录或额度后重试。");
-  return t("MOSS 没有完成这次检查。");
-}
-
-// Changed characters between the old and new wording, by longest common subsequence; none when most of it changed,
-// where marks everywhere would only get in the way.
-const diffs = computed(() => Object.fromEntries(data.value.suggestions.filter(item => item.previous && !item.remove)
-  .map(item => [item.id, diff_parts(item.previous, item.text)])));
-function more_menu(item) {
-  const list = [];
-  if (!item.remove && item.kind !== "workflow") list.push({ label: daily(item) ? t("改后应用") : t("改后采纳"), icon: "i-lucide-pencil", onSelect: () => { opened.value[item.id] = true; edits.value[item.id] = item.text; } });
-  if (item.stage !== "intent" && item.kind !== "room_strategy") list.push({ label: t("和 MOSS 继续聊"), icon: "i-lucide-message-circle", onSelect: () => refine([item]) });
-  list.push({ label: daily(item) ? t("忽略") : t("拒绝"), icon: "i-lucide-x", onSelect: () => change(daily(item) ? "dismiss" : "reject", item.id) });
-  return [list];
+  const remaining = Date.parse(value) - expiry_clock.value;
+  return remaining < DAY_MS ? t("剩余不足一天") : t("还剩 {count} 天", { count: Math.ceil(remaining / DAY_MS) });
 }
 const workflows = use_workflow_library();
+const requested_draft = ref("");
+// select() may wait for the owner to discard changes. A saved key alone can also mean a pending or failed read.
+watchEffect(() => {
+  const key = requested_draft.value;
+  if (!key || workflows.leaving.value) return;
+  const selected = workflows.page_open.value && !workflows.overview.value && workflows.saved_key.value === key;
+  if (selected && !workflows.draft.value && workflows.loading.value) return;
+  requested_draft.value = "";
+  if (selected && workflows.draft.value) emit("draft-opened");
+});
 function open_draft(item) {
-  if (item.workflow) workflows.select({ id: item.workflow, scope: "global" });
-  else bridge.notify("warning", t("这条建议没有附上工作流草稿。"));
+  if (!item.workflow) return bridge.notify("warning", t("这条建议没有附上工作流草稿。"));
+  const target = { id: item.workflow, scope: "global" };
+  workflows.select(target);
+  requested_draft.value = workflow_key(target);
 }
 
-// Daily-review suggestions can be chosen together and applied, dismissed or sent back to MOSS at once.
-const selected = ref([]);
 const sources_open = ref({});
-const selected_items = computed(() => data.value.suggestions.filter(item => !item.admission && selected.value.includes(item.id) && item.status !== "refining"));
-function toggle(item, on) {
-  selected.value = on ? [...new Set([...selected.value, item.id])] : selected.value.filter(id => id !== item.id);
-}
-async function batch(action) {
-  // Workflow drafts are saved on the 工作流 page, so applying several at once applies only the rules among them.
-  const ids = selected_items.value.filter(item => action !== "accept" || item.kind !== "workflow").map(item => item.id);
-  if (!ids.length) return;
-  for (const id of ids) changes.value[id] = { action };
-  try {
-    await bridge.manage_experience({ action, ids });
-    selected.value = [];
-  } catch (error) { bridge.notify("error", error.message); }
-  finally { for (const id of ids) delete changes.value[id]; }
-}
-async function refine(items) {
-  try {
-    await bridge.refine_with_moss(items);
-    selected.value = selected.value.filter(id => !items.some(item => item.id === id));
-  } catch (error) { bridge.notify("error", error.message); }
-}
 let refreshing;
 function refresh() {
   refreshing ??= bridge.manage_experience()
@@ -469,21 +500,35 @@ function refresh() {
   return refreshing;
 }
 const log_expandable = row => row.source.cited === "scheduled" && report_items(row).length > 0;
+let candidate_opened = { ...props.restore?.candidate_opened };
+function remember_candidates(opened) { candidate_opened = { ...opened }; }
 function follow_source(source) {
-  emit("source", source, { scroll: page.value.scrollTop, tab: tab.value });
+  emit("source", source, { scroll: page.value.scrollTop, tab: tab.value, room_id: scope_room.value,
+    records_open: records_open.value, log_open: { ...log_open.value }, candidate_opened });
 }
 onMounted(async () => {
+  if (embedded_mode.value) {
+    const pending_refresh = refresh();
+    if (!available.value || (props.target && !props.restore && !target_element(props.target))) {
+      await pending_refresh;
+      await nextTick();
+    }
+  }
+  if (!page.value) return;
   if (props.restore) page.value.scrollTop = props.restore.scroll;
+  if (embedded_mode.value) {
+    if (!props.restore) focus_target();
+    return;
+  }
   focus_target();
-  await refresh();
+  await read_scope();
   const target = confirmed.value.entries.find(row => row.id === props.target);
-  const suggestion = data.value.suggestions.some(item => item.id === props.target);
+  const suggestion = candidates.value.some(item => item.id === props.target);
   if (props.target && !target && !suggestion) bridge.notify("info", t("这条经验已删除。"));
   else if (props.correcting && target) start(target);
   else focus_target();
 });
 
-// Suggestions shown here count as seen, so the sidebar dot lights again only for new ones.
 const review = computed(() => confirmed.value.review || { configured: false, enabled: false, at: "08:00" });
 // What MOSS looks at and what it may suggest. Each change shows at once and saves alone; a failure puts back only that field.
 const REVIEW_LENSES = [
@@ -559,7 +604,8 @@ async function save_review(enabled) {
   }
   finally { review_busy.value = null; }
 }
-const unseen = computed(() => confirmed.value.suggestions.filter(item => item.stage !== "intent" && !item.seen).map(item => item.id));
+const unseen = computed(() => embedded_mode.value === "reviews" || (!embedded_mode.value && (tab.value !== "host" || scope_room.value))
+  ? [] : candidates.value.filter(item => !item.seen).map(item => item.id));
 watch(() => unseen.value.join(","), async ids => {
   if (!ids) return;
   try { await bridge.manage_experience({ action: "seen", ids: ids.split(",") }); }
@@ -570,20 +616,17 @@ async function change(action, id, fields = {}) {
   const key = id || "new";
   if (pending.value[key]) return;
   pending.value[key] = true;
-  if (!admissions.value.some(job => job.id === id)) changes.value[key] = { action, ...fields };
   const original = draft.value;
   if (action === "add" || action === "edit") draft.value = null;
   try {
     const snapshot = await bridge.manage_experience({ action, id, ...fields });
-    delete edits.value[key];
-    if (action === "resolve") delete separation.value[key];
     // The rule that came into force from a suggestion is marked briefly in the list below.
     const settled = snapshot?.admissions?.find(row => row.id === id && ["effective", "unreviewed"].includes(row.status));
     if (settled) mark(settled.proposal?.merge_into || settled.entry_id);
   } catch (error) {
     if ((action === "add" || action === "edit") && !draft.value) draft.value = original;
     bridge.notify("error", error.message);
-  } finally { delete changes.value[key]; delete pending.value[key]; }
+  } finally { delete pending.value[key]; }
 }
 function confirm_remove() {
   const row = removing.value;
@@ -616,7 +659,7 @@ async function start(row) {
   }
   draft.value = { id: row?.id || "", text: row?.text || "" };
   await nextTick();
-  const field = document.querySelector(".experience-editor textarea");
+  const field = page.value?.querySelector(".experience-editor textarea");
   field?.scrollIntoView({ block: "nearest" });
   field?.focus();
 }
@@ -627,31 +670,40 @@ function save() {
 </script>
 
 <template>
-  <section ref="page" class="experience-page" :class="{ 'has-batch': selected_items.length, 'is-narrow': narrow }" :aria-label="t('经验')">
-    <p v-if="!available" class="experience-empty">{{ unavailable_reason }}</p>
-    <template v-else>
-      <!-- Left column (top row when narrow): one page per kind of thing, like the MOSS window's list. -->
-      <nav class="experience-nav" :aria-label="t('经验视图')">
-        <template v-for="name in TABS" :key="name">
-          <h3 v-if="NAV_GROUPS[name]" class="experience-nav-group">{{ NAV_GROUPS[name]() }}</h3>
-          <hr v-if="name === 'log'" class="experience-nav-rule" />
-          <button type="button" class="experience-nav-item" :class="{ 'is-gap': NAV_GROUPS[name] || name === 'log' }" :aria-current="tab === name ? 'page' : undefined" @click="tab = name">
-            <span class="experience-nav-name">{{ TAB_LABELS[name]() }}<span v-if="nav_count(name)" class="experience-count">{{ nav_count(name) }}</span></span>
-            <small class="experience-nav-note">{{ TAB_NOTES[name]() }}</small>
-          </button>
-        </template>
+  <section ref="page" class="experience-page" :aria-label="embedded_mode === 'workflows' ? t('工作流建议') : embedded_mode === 'reviews' ? t('每日复盘') : t('策略与提示词')">
+      <nav v-if="!embedded_mode" class="experience-nav" :aria-label="t('策略与提示词')">
+        <button v-for="name in PRIMARY_TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
+        <button type="button" class="experience-nav-item experience-history" @click="history_open = true"><UIcon name="i-lucide-history" />{{ t("版本历史") }}</button>
       </nav>
+      <StrategyHistory v-if="history_open" @close="close_history" />
       <div class="experience-main">
-      <header class="experience-head">
-        <div class="experience-head-text"><h2>{{ TAB_LABELS[tab]() }}</h2><p>{{ TAB_NOTES[tab]() }}</p></div>
-        <div id="experience-head-action" class="experience-head-action">
-          <UButton v-if="tab === 'host' || tab === 'members'" icon="i-lucide-eye" :label="t('预览')" size="sm" color="neutral" variant="ghost"
-            :title="tab === 'host' ? t('看主持人实际读到的全文') : t('看成员实际读到的全文')" @click="open_preview(tab === 'host' ? 'host' : 'member')" />
-          <UButton v-if="tab === 'host'" icon="i-lucide-plus" :label="t('添加')" size="sm" class="channel-primary-button" @click="start()" />
+      <header v-if="!embedded_mode" class="experience-head">
+        <div class="experience-head-text"><h2>{{ tab === "host" ? t("通用规则") : TAB_LABELS[tab]() }}</h2><p>{{ tab === 'host' && scope_room ? scope_note : available ? TAB_NOTES[tab]() : unavailable_reason }}</p></div>
+        <div :id="head_id" class="experience-head-action">
+          <UButton v-if="tab === 'host' && !scope_room" icon="i-lucide-plus" :label="t('添加')" size="sm" class="channel-primary-button" :disabled="!available" @click="start()" />
+          <UButton v-else-if="tab === 'host' && !trial_draft" icon="i-lucide-pencil" :label="t('编辑试用规则')" size="sm" :disabled="!room_scope || !!trial_action" @click="edit_trial" />
+          <UButton v-else-if="tab === 'host'" icon="i-lucide-plus" :label="t('添加')" size="sm" :disabled="!!trial_action" @click="add_trial_rule" />
         </div>
       </header>
+      <div v-if="!embedded_mode && tab === 'host'" class="strategy-scope">
+        <label>{{ t("查看范围") }}
+          <select class="experience-field" :value="scope_room" :disabled="scope_locked" @change="select_scope($event.target.value)">
+            <option value="">{{ t("默认配置") }}</option>
+            <option v-for="room in scope_options" :key="room.value" :value="room.value">{{ room.label }}</option>
+          </select>
+        </label>
+        <USelectMenu v-if="!scope_room" :items="trial_rooms" value-key="value" :model-value="null" :placeholder="t('在一间房试用')" :aria-label="t('在一间房试用')"
+          :disabled="!trial_rooms.length || scope_locked" size="sm" class="strategy-room-picker" @update:model-value="select_scope" />
+      </div>
+      <p v-if="embedded_mode && unreachable && !available" class="experience-meta">{{ unavailable_reason }}</p>
+      <div v-else-if="loading || (!embedded_mode && tab === 'host' && scope_room && !room_scope && scope_loading)" class="experience-section" role="status" :aria-label="t('正在读取…')">
+        <USkeleton class="h-12 w-full" />
+        <USkeleton class="h-4 w-24" />
+        <USkeleton class="h-9 w-full" />
+      </div>
+      <template v-else-if="available">
       <!-- ① MOSS's daily review: set up or not, on or off, when it ran last and what it found. -->
-      <section v-if="tab === 'overview'" class="experience-card experience-status" :class="`is-${moss_state}`" :aria-label="t('每日复盘')">
+      <section v-if="embedded_mode === 'reviews'" class="experience-card experience-status" :class="`is-${moss_state}`" :aria-label="t('每日复盘')">
         <button type="button" class="experience-moss" :title="moss_picture.title" @click="moss_state === 'unconfigured' ? setup_moss() : bridge.open_steward()">
           <img :src="moss_picture.src" alt="" class="experience-moss-avatar" />
           <i class="experience-moss-dot" :class="moss_state === 'unconfigured' ? 'is-off' : moss_busy ? 'is-busy' : attempt_warning(last_attempt) ? 'is-warning' : 'is-idle'" />
@@ -661,8 +713,8 @@ function save() {
             {{ moss_state === "unconfigured" ? t("还没有配置 MOSS") : moss_state === "off" ? t("MOSS · 每日复盘未开启") : t("MOSS · 每日复盘") }}
           </button>
           <p class="experience-status-detail" :class="{ 'is-split': moss_state === 'on' && (last_attempt || last_report) }">
-            <template v-if="moss_state === 'unconfigured'">{{ t("配置后，新经验会先由它检查再生效，它也可以每天替你复盘。") }}</template>
-            <template v-else-if="moss_state === 'off'">{{ t("开启后，MOSS 每天复盘你介入较多的房间，建议放到这里。") }}</template>
+            <template v-if="moss_state === 'unconfigured'">{{ t("配置 MOSS 后可以开启每日复盘。") }}</template>
+            <template v-else-if="moss_state === 'off'">{{ t("开启后，MOSS 每天复盘你介入较多的房间，报告显示在这里。") }}</template>
             <template v-else-if="last_attempt">
               <span class="experience-status-when">{{ t("每天 {time}", { time: review_at }) }}</span><span class="experience-status-sep"> · </span>
               <span class="experience-status-last" :class="{ 'is-warning': attempt_warning(last_attempt) }" :title="no_activity(last_attempt) && last_attempt.activity ? t('新任务链 {chains} 条，介入 {interventions} 次，不到唤醒门槛', { chains: last_attempt.activity.new_chains, interventions: last_attempt.activity.interventions }) : short_time(last_attempt.at || last_attempt.scheduled_for)">{{ attempt_text(last_attempt) }}</span>
@@ -687,42 +739,95 @@ function save() {
         </div>
       </section>
 
-      <!-- ② What waits for the owner: candidates to choose and submit, and the batch MOSS is merging. -->
-      <ExperienceCandidates v-if="tab === 'overview' || tab === 'workflows'" :workflows-only="tab === 'workflows'" @source="follow_source" @draft="open_draft" />
-
-      <!-- ③ The pages; the waiting suggestions above show on 总览 (all) and 工作流建议 (workflows only). -->
-      <button v-if="tab === 'host' && waiting_rules" type="button" class="experience-link experience-waiting-jump" @click="tab = 'overview'">{{ t("{count} 条待确认", { count: waiting_rules }) }} ›</button>
-      <ExperienceMembers v-if="tab === 'members'" :key="'members' + jump.key" :focus="jump.focus" :add="jump.add" head-target="#experience-head-action" />
-      <ExperienceBuiltin v-else-if="tab === 'builtin'" :key="'builtin' + jump.key" :focus="jump.focus" :in-use="preview_hosts" @write="write_model_rule" />
-
-      <!-- ④-A The rules, grouped by where they came from. -->
-      <template v-else-if="tab === 'host'">
-        <section v-for="group in entry_groups.filter(group => group.key === 'mine' || group.rows.length)" :key="group.key" class="experience-section">
-          <h2 class="experience-group-title">{{ group.title }}</h2>
-          <div v-if="group.key === 'mine' && !data.entries.length && !draft" class="experience-group experience-empty-card is-first">
-            <strong>{{ t("还没有经验") }}</strong>
-            <p>{{ t("写下你希望主持人一直记住的做法，或者等 MOSS 复盘后提出来。") }}</p>
-            <UButton icon="i-lucide-plus" size="sm" variant="soft" :label="t('添加')" @click="start()" />
+      <CandidateScope v-if="embedded_mode === 'workflows'">
+        <ExperienceCandidates workflows-only :initial-opened="candidate_opened" @opened-change="remember_candidates" @source="follow_source" @draft="open_draft" />
+      </CandidateScope>
+      <ExperienceMembers v-if="!embedded_mode && tab === 'members'" :head-target="'#' + head_id" @options="remember_hosts" />
+      <template v-else-if="!embedded_mode">
+        <template v-if="scope_room">
+          <UButton v-if="!room_scope && !scope_loading" variant="outline" :label="t('重试')" @click="read_scope" />
+          <section v-if="room_scope" class="experience-section">
+            <div v-if="trial_draft" class="experience-group">
+              <div v-for="(row, index) in trial_draft.entries" :key="row.id" class="experience-row">
+                <textarea v-model="row.text" class="experience-field experience-row-main" rows="3" maxlength="4000" :disabled="!!trial_action" :aria-label="t('经验正文')" />
+                <div class="experience-row-tools">
+                  <span v-if="expired(row)" class="experience-tag is-warning">{{ t("已到期") }}</span>
+                  <USwitch v-else v-model="row.enabled" size="sm" :disabled="!!trial_action" :aria-label="row.enabled ? t('停用这条经验') : t('启用这条经验')" />
+                  <UButton icon="i-lucide-trash-2" color="neutral" variant="ghost" size="xs" :aria-label="t('删除这条经验')" :disabled="!!trial_action" @click="trial_draft.entries.splice(index, 1)" />
+                </div>
+              </div>
+              <p v-if="trial_stale" class="experience-meta">{{ t("规则已变更。取消编辑后，请对照最新规则重新修改。") }}</p>
+              <div class="strategy-actions">
+                <UButton :label="t('取消')" variant="ghost" color="neutral" :disabled="!!trial_action" @click="trial_draft = null" />
+                <UButton :label="t('保存试用')" :loading="trial_action === 'trial_save'" :disabled="scope_loading || trial_stale || trial_draft.entries.some(row => !row.text.trim())" @click="write_trial('trial_save')" />
+              </div>
+            </div>
+            <template v-else>
+              <ul v-if="room_scope.entries.length" class="experience-group">
+                <li v-for="row in room_scope.entries" :key="row.id" class="experience-row" :class="{ 'is-off': !active_rule(row) }">
+                  <div class="experience-row-main">
+                    <p class="experience-text">{{ row.text }}</p>
+                    <small v-if="row.expires_at" class="experience-meta">{{ short_time(row.expires_at) }}</small>
+                  </div>
+                  <span v-if="expired(row)" class="experience-tag is-warning">{{ t("已到期") }}</span>
+                  <span v-else-if="!row.enabled" class="experience-tag">{{ t("已停用") }}</span>
+                  <span v-else-if="scope_changes.some(item => item.id === row.id)" class="experience-tag is-accent">{{ t("试用中") }}</span>
+                </li>
+              </ul>
+              <p v-else class="experience-meta">{{ t("还没有启用的通用规则") }}</p>
+            </template>
+            <template v-if="room_scope.trial">
+              <h2 class="experience-group-title">{{ t("与默认配置的差异") }}</h2>
+              <div v-for="item in scope_changes" :key="item.id" class="experience-group strategy-diff">
+                <strong v-if="item.conflict">{{ t("默认规则也已修改，请先解决冲突。") }}</strong>
+                <div v-for="side in ['before', 'after']" :key="side">
+                  <small>{{ side === 'before' ? t("默认配置") : t("本房间试用") }}</small>
+                  <p class="experience-text">{{ item[side]?.text ?? t("无此规则") }}</p>
+                  <span v-if="item[side] && expired(item[side])" class="experience-tag is-warning">{{ t("已到期") }}</span>
+                  <span v-else-if="item[side] && !item[side].enabled" class="experience-tag">{{ t("已停用") }}</span>
+                  <span v-if="item[side]?.expires_at" class="experience-tag">{{ short_time(item[side].expires_at) }}</span>
+                </div>
+                <UButton v-if="trial_draft" size="xs" color="neutral" variant="outline" :label="t('此项沿用默认')" :disabled="!!trial_action || trial_stale" @click="use_default_rule(item)" />
+              </div>
+              <div v-if="!trial_draft" class="strategy-actions">
+                <UButton :label="t('结束试用')" color="neutral" variant="outline" :loading="trial_action === 'trial_end'" :disabled="scope_loading || !!trial_action" @click="write_trial('trial_end')" />
+                <UButton :label="t('设为默认')" :disabled="trial_conflict || scope_loading || !!trial_action || !scope_changes.length" :loading="trial_action === 'trial_promote'" @click="write_trial('trial_promote')" />
+              </div>
+            </template>
+          </section>
+        </template>
+        <template v-else>
+        <RuleSuggestionCard v-for="item in cards_by_rule.get('')" :id="'experience-' + item.id" :key="item.id" :item="item" management />
+        <CandidateScope v-if="legacy.length || merge_pending">
+          <ExperienceCandidates :initial-opened="candidate_opened" @opened-change="remember_candidates" @source="follow_source" />
+        </CandidateScope>
+        <section v-if="organized && !organized.sections" class="experience-section">
+          <h2 class="experience-group-title">{{ t("主持人读到的") }}</h2>
+          <p class="experience-group experience-text">{{ organized.text }}</p>
+        </section>
+        <section v-for="group in entry_groups" :key="group.key" class="experience-section">
+          <h2 v-if="group.key === 'disabled'" class="experience-group-title">{{ t("已停用") }}</h2>
+          <div v-if="!group.rows.length" class="experience-group experience-empty-card is-first">
+            <strong>{{ t("还没有启用的通用规则") }}</strong>
+            <p>{{ t("添加一条规则，告诉主持人如何分工、选择模型或安排额度。") }}</p>
           </div>
           <ul v-if="group.rows.length" class="experience-group">
-            <li v-for="row in group.rows" :id="'experience-' + row.id" :key="row.id" class="experience-row" :class="{ 'is-off': !row.enabled, 'is-highlighted': highlighted === row.id }" tabindex="-1">
+            <template v-for="row in group.rows" :key="row.id">
+            <li :id="'experience-' + row.id" class="experience-row" :class="{ 'is-off': !active_rule(row), 'is-highlighted': highlighted === row.id }" tabindex="-1">
               <form v-if="draft && draft.id === row.id" class="experience-editor" @submit.prevent="save">
                 <label>{{ t("经验正文") }}<textarea v-model="draft.text" class="experience-field" rows="4" maxlength="4000" required /></label>
                 <div class="experience-actions"><UButton type="submit" size="sm" variant="soft" :label="t('保存')" :disabled="!draft.text.trim() || pending[row.id]" /><UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" @click="draft = null" /></div>
               </form>
               <template v-else>
                 <div class="experience-row-main">
-                  <ul v-if="bullet_lines(row.text)" class="experience-bullets" :class="{ 'is-folded': bullet_lines(row.text).length > FOLDED_LINES && !expanded[row.id] }">
-                    <li v-for="(line, index) in bullet_lines(row.text)" :key="index">{{ line }}</li>
-                  </ul>
-                  <p v-else class="experience-text" :class="{ 'is-folded': long_text(row.text) && !expanded[row.id] }">{{ row.text }}</p>
-                  <button v-if="(bullet_lines(row.text)?.length || 0) > FOLDED_LINES || (!bullet_lines(row.text) && long_text(row.text))" type="button" class="experience-link" @click="expanded[row.id] = !expanded[row.id]">{{ expanded[row.id] ? t("收起") : t("展开") }}</button>
+                  <p class="experience-text">{{ row.text }}</p>
                   <p class="experience-meta">
                     <button v-if="entry_sources(row).length" type="button" class="experience-link" :aria-expanded="Boolean(sources_open[row.id])" @click="sources_open[row.id] = !sources_open[row.id]">{{ t('出处 {count} 处', { count: entry_sources(row).length }) }}</button>
                     <span v-else-if="!row.distilled && learned(row)">{{ source_label(row.source) }}</span>
                     <span>{{ entry_sources(row).length || (!row.distilled && learned(row)) ? " · " : "" }}{{ short_date(row.updated_at) }}</span>
                     <template v-if="usage_label(row)"> · <button type="button" class="experience-link" :aria-expanded="Boolean(citations[row.id])" @click="toggle_citations(row)">{{ usage_label(row) }}</button></template>
-                    <span v-if="row.expires_at" class="experience-tag" :class="{ 'is-warning': expiry_soon(row.expires_at) }" :title="short_time(row.expires_at)">{{ expiry_label(row.expires_at) }}</span>
+                    <span v-if="expired(row)" class="experience-tag is-warning" :title="row.expires_at ? short_time(row.expires_at) : undefined">{{ t("已到期") }}</span>
+                    <span v-else-if="row.expires_at" class="experience-tag" :class="{ 'is-warning': expiry_soon(row.expires_at) }" :title="short_time(row.expires_at)">{{ expiry_label(row.expires_at) }}</span>
                     <span v-if="row.unreviewed" class="experience-tag">{{ t("未经整理") }}</span>
                     <span v-if="row.user_modified && learned(row)" class="experience-tag">{{ t("你改过") }}</span>
                   </p>
@@ -747,16 +852,26 @@ function save() {
                   </ul>
                 </div>
                 <div class="experience-row-tools">
-                  <USwitch :model-value="row.enabled" size="sm" :disabled="pending[row.id] || active_draft(row)" :title="active_draft(row) ? t('这条经验已有待入库的修改。') : undefined" :aria-label="row.enabled ? t('停用这条经验') : t('启用这条经验')" @update:model-value="change($event ? 'enable' : 'disable', row.id)" />
+                  <USwitch :model-value="active_rule(row)" size="sm" :disabled="expired(row) || pending[row.id] || active_draft(row)" :title="expired(row) ? t('已到期') : active_draft(row) ? t('这条经验已有待入库的修改。') : undefined" :aria-label="active_rule(row) ? t('停用这条经验') : t('启用这条经验')" @update:model-value="change($event ? 'enable' : 'disable', row.id)" />
                   <UDropdownMenu :items="row_menu(row)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
                     <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :disabled="pending[row.id] || active_draft(row)" :aria-label="t('更多操作')" :title="active_draft(row) ? t('这条经验已有待入库的修改。') : t('更多操作')" />
                   </UDropdownMenu>
                 </div>
               </template>
             </li>
+            <li v-for="item in cards_by_rule.get(row.id)" :key="item.id" class="experience-log-row">
+              <RuleSuggestionCard :id="'experience-' + item.id" :item="item" management />
+            </li>
+            </template>
           </ul>
         </section>
-        <section v-if="model_rules.length || (rule_draft && !model_rules.some(rule => rule.id === rule_draft.id))" class="experience-section">
+        </template>
+        <section class="experience-section">
+          <h2 class="experience-group-title">{{ t("主持策略") }}</h2>
+          <HostStrategySettings v-if="strategy_text !== null" :key="scope_room" management :model-value="strategy_text" />
+          <UButton v-else-if="room_scope && !scope_loading" :label="t('重试')" variant="outline" @click="read_scope" />
+        </section>
+        <section v-if="!scope_room && (model_rules.length || (rule_draft && !model_rules.some(rule => rule.id === rule_draft.id)))" class="experience-section">
           <h2 class="experience-group-title">{{ t("按模型") }}</h2>
           <ul class="experience-group">
             <li v-if="rule_draft && !model_rules.some(rule => rule.id === rule_draft.id)" :id="'experience-' + rule_draft.id" class="experience-row">
@@ -785,30 +900,51 @@ function save() {
             </li>
           </ul>
         </section>
+        <details v-if="!scope_room" class="experience-fold" @toggle="toggle_builtin">
+          <summary>{{ t("内置") }}</summary>
+          <ExperienceBuiltin v-if="builtin_open" :in-use="in_use_hosts || []" @write="write_model_rule" />
+        </details>
       </template>
 
-      <!-- ④-C The review log: each row opens where it happened. -->
-      <section v-else-if="tab === 'log' || tab === 'overview'" class="experience-section">
-        <div v-if="tab === 'overview'" class="experience-group-head"><h2 class="experience-group-title">{{ t("最近") }}</h2><button type="button" class="experience-link" @click="tab = 'log'">{{ t("全部") }} ›</button></div>
+      <details v-if="!embedded_mode && tab === 'host' && !scope_room" class="experience-fold" :open="records_open" @toggle="records_open = $event.target.open">
+        <summary>{{ t("旧记录") }}</summary>
+        <section v-if="records_open" class="experience-section">
+        <h2 v-if="change_log.length" class="experience-group-title">{{ t("改动") }}</h2>
+        <ul v-if="change_log.length" class="experience-group">
+          <li v-for="row in change_log" :key="row.key" class="experience-log-row">
+            <div class="experience-log-line">
+              <button type="button" class="experience-log-main" @click="log_open[row.key] = !log_open[row.key]">
+                <span class="experience-log-text">{{ row.title }}</span>
+                <span class="experience-tags"><span class="experience-tag">{{ short_time(row.at) }}</span></span>
+              </button>
+              <UButton v-if="row.job?.can_undo" size="xs" color="neutral" variant="ghost" :label="t('撤销')" :title="t('整批退回，这几条回到列表')" @click="undo_merge(row.job)" />
+              <UButton v-if="row.kind === 'expired'" size="xs" color="neutral" variant="ghost" :label="t('放回')" @click="restore_candidates(row.items)" />
+            </div>
+            <ExperienceMergeChanges v-if="log_open[row.key] && row.job" :job="row.job" />
+            <ul v-else-if="log_open[row.key]" class="experience-sources">
+              <li v-for="(line, index) in row.lines" :key="index" class="experience-meta">{{ line }}</li>
+            </ul>
+          </li>
+        </ul>
+          <p v-if="!change_log.length && !log_rows.length" class="experience-meta">{{ t("暂无记录") }}</p>
+          <ul v-if="log_rows.length" class="experience-group">
+            <li v-for="{ key, row } in log_rows" :key="key" class="experience-log-row">
+              <button type="button" class="experience-log-main" @click="follow_source(row.source)">
+                <span class="experience-log-text">{{ first_line(row.text) }}</span>
+                <span class="experience-meta">{{ short_time(row.created_at) }} · {{ row.source.kind === "host" ? room_name(row.source.room_id) : t("你") }}</span>
+              </button>
+            </li>
+          </ul>
+        </section>
+      </details>
+      <section v-if="embedded_mode === 'reviews'" class="experience-section">
         <p v-if="!log_rows.length" class="experience-group experience-empty-card">{{ t("还没有复盘记录。") }}</p>
         <ul v-else class="experience-group">
           <li v-for="item in log_rows" :key="item.key" class="experience-log-row">
-            <template v-if="item.kind === 'merge'">
-              <div class="experience-log-line">
-                <button type="button" class="experience-log-main" :aria-expanded="Boolean(log_open[item.key])" @click="log_open[item.key] = !log_open[item.key]">
-                  <span class="experience-log-text">{{ t("MOSS 合并 · {count} 条 · 已生效", { count: item.job.candidate_ids?.length || 0 }) }}</span>
-                  <span class="experience-tags"><span class="experience-tag">{{ short_time(item.at) }}</span></span>
-                </button>
-                <UButton v-if="item.job.can_undo" size="xs" color="neutral" variant="ghost" :label="t('撤销')" :title="t('整批退回，这几条回到列表')" @click="undo_merge(item.job)" />
-                <UIcon v-else :name="log_open[item.key] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="experience-history-arrow" />
-              </div>
-              <ExperienceMergeChanges v-if="log_open[item.key]" :job="item.job" />
-            </template>
-            <template v-else>
               <div class="experience-log-line">
                 <!-- Rows that expand toggle on a click; jumping away is the explicit entry at the end of the list, so a stray click never leaves the page. -->
                 <button type="button" class="experience-log-main" :aria-expanded="log_expandable(item.row) ? Boolean(log_open[item.row.source.message_id]) : undefined"
-                  @click="log_expandable(item.row) ? (log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]) : follow_source(item.row.source)">
+                  @click="log_expandable(item.row) ? toggle_report(item.row) : follow_source(item.row.source)">
                   <span class="experience-log-text">{{ first_line(item.row.text) }}</span>
                   <span class="experience-tags">
                     <span class="experience-tag">{{ item.row.source.kind === "moss" ? t("MOSS 每日复盘") : item.row.source.kind === "host" ? room_name(item.row.source.room_id) : t("你") }}</span>
@@ -819,18 +955,18 @@ function save() {
                 </button>
                 <!-- A plain button wearing the same arrow as the other rows, so every row's arrow sits in one column. -->
                 <button v-if="log_expandable(item.row)" type="button" class="experience-history-toggle"
-                  :aria-expanded="Boolean(log_open[item.row.source.message_id])" :aria-label="t('展开')" @click="log_open[item.row.source.message_id] = !log_open[item.row.source.message_id]">
+                  :aria-expanded="Boolean(log_open[item.row.source.message_id])" :aria-label="t('展开')" @click="toggle_report(item.row)">
                   <UIcon :name="log_open[item.row.source.message_id] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="experience-history-arrow" />
                 </button>
                 <UIcon v-else name="i-lucide-chevron-right" class="experience-history-arrow" />
               </div>
               <ul v-if="log_open[item.row.source.message_id]" class="experience-sources">
                 <li v-for="entry in report_items(item.row)" :key="entry.id">
-                  <button type="button" class="experience-history-item" @click="open_item(entry)">
+                  <div class="experience-history-item">
                     <UIcon :name="entry.kind === 'workflow' ? 'i-lucide-workflow' : 'i-lucide-lightbulb'" :class="entry.kind === 'workflow' ? 'is-workflow' : 'is-rule'" />
                     <span class="experience-history-text">{{ entry.situation || entry.text || entry.before }}</span>
                     <span class="experience-tag" :class="`is-${entry.status || 'pending'}`">{{ experience_status(entry.status) }}</span>
-                  </button>
+                  </div>
                 </li>
                 <li>
                   <button type="button" class="experience-history-item" @click="follow_source(item.row.source)">
@@ -839,34 +975,14 @@ function save() {
                   </button>
                 </li>
               </ul>
-            </template>
           </li>
         </ul>
       </section>
 
-      <section v-if="tab === 'log' && change_log.length" class="experience-section">
-        <h2 class="experience-group-title">{{ t("改动") }}</h2>
-        <ul class="experience-group">
-          <li v-for="row in change_log" :key="row.key" class="experience-log-row">
-            <div class="experience-log-line">
-              <button type="button" class="experience-log-main" @click="log_open[row.key] = !log_open[row.key]">
-                <span class="experience-log-text">{{ row.title }}</span>
-                <span class="experience-tags"><span class="experience-tag">{{ short_time(row.at) }}</span></span>
-              </button>
-              <UButton v-if="row.kind === 'expired'" size="xs" color="neutral" variant="ghost" :label="t('放回')" @click="restore_candidates(row.items)" />
-            </div>
-            <ExperienceMergeChanges v-if="log_open[row.key] && row.job" :job="row.job" />
-            <ul v-else-if="log_open[row.key]" class="experience-sources">
-              <li v-for="(line, index) in row.lines" :key="index" class="experience-meta">{{ line }}</li>
-            </ul>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="tab === 'workflows' && workflow_history.length" class="experience-section">
+      <section v-if="embedded_mode === 'workflows' && workflow_history.length" class="experience-section">
         <h2 class="experience-group-title">{{ t("已处理") }}</h2>
         <ul class="experience-group">
-          <li v-for="item in workflow_history" :key="item.id" class="experience-log-row">
+          <li v-for="item in workflow_history" :id="'experience-' + item.id" :key="item.id" class="experience-log-row" tabindex="-1">
             <div class="experience-log-line">
               <span class="experience-log-main">
                 <span class="experience-log-text">{{ item.text }}</span>
@@ -877,22 +993,9 @@ function save() {
         </ul>
       </section>
 
-      <div v-if="selected_items.length" class="experience-batch" role="toolbar" :aria-label="t('批量操作')">
-        <span>{{ t("已选 {count} 条", { count: selected_items.length }) }}</span>
-        <UButton size="sm" variant="soft" :label="t('应用 {count} 条', { count: selected_items.length })" @click="batch('accept')" />
-        <UButton size="sm" color="neutral" variant="ghost" :label="t('交给 MOSS')" @click="refine(selected_items)" />
-        <UButton size="sm" color="neutral" variant="ghost" :label="t('忽略')" @click="batch('dismiss')" />
-        <UButton size="sm" icon="i-lucide-x" color="neutral" variant="ghost" :aria-label="t('取消选择')" @click="selected = []" />
-      </div>
-      </div>
-    </template>
-    <USlideover :open="Boolean(preview_open)" :title="t('预览')" :description="t('某个 AI 读到的当前配置')" :ui="{ content: 'experience-preview-panel' }" @update:open="value => { if (!value) preview_open = ''; }">
-      <template #body>
-        <ExperiencePreview v-if="preview_open" :role="preview_role" :entries="data.entries" :revision="String(confirmed.revision ?? '')" :render-strategy="organized_html"
-          @go="preview_go" @entry="id => preview_go({ tab: 'host', focus: id })" @options="list => { preview_hosts = list.filter(item => item.role === 'host' && item.in_use).map(item => item.model); }" />
       </template>
-    </USlideover>
-    <USlideover v-model:open="review_open" :title="t('每日复盘')">
+      </div>
+    <USlideover v-if="embedded_mode === 'reviews'" v-model:open="review_open" :title="t('每日复盘')">
       <template #body>
         <div class="review-settings" :class="{ 'is-off': !review.configured || !(review_busy ?? review.enabled), 'is-unconfigured': !review.configured }">
           <div class="review-group">
@@ -952,7 +1055,7 @@ function save() {
         </div>
       </template>
     </USlideover>
-    <UModal v-model:open="add_open" :title="t('添加经验')" :ui="{ content: 'glass-panel studio-modal experience-add-modal', body: 'dialog-body' }">
+    <UModal v-if="!embedded_mode" v-model:open="add_open" :title="t('添加经验')" :ui="{ content: 'glass-panel studio-modal experience-add-modal', body: 'dialog-body' }">
       <template #body>
         <form v-if="adding" id="experience-add-form" class="experience-editor" @submit.prevent="save_new">
           <label>{{ t("经验正文") }}<textarea v-model="adding.text" class="experience-field" rows="6" maxlength="4000" required autofocus /></label>
@@ -969,52 +1072,45 @@ function save() {
         <UButton type="submit" form="experience-add-form" :label="t('保存')" :disabled="!adding?.text.trim() || pending.new" />
       </template>
     </UModal>
-    <ConfirmDialog :open="Boolean(removing)" :title="t('删除这条经验')" :confirm-label="t('删除')" danger
+    <ConfirmDialog v-if="!embedded_mode" :open="Boolean(removing)" :title="t('删除这条经验')" :confirm-label="t('删除')" danger
       :description="removing?.id === 'host' ? t('这是原主持人提示词全文，删除后无法恢复。') : [...String(removing?.text || '')].slice(0, 60).join('')"
       @update:open="value => { if (!value) removing = null; }" @confirm="confirm_remove" />
   </section>
 </template>
 
 <style>
-/* Not scoped: the page's tab components (成员, 内置, 预览) share these experience-/review- classes. */
+/* Not scoped: the page's tab components (成员, 内置) share these experience-/review- classes. */
 /* The page scrolls itself like 工作流; rules are paragraphs, so the column stays at 880px to keep lines readable. */
 .experience-page { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-content: start; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 24px max(28px, calc((100% - 880px) / 2)) 40px; overflow-wrap: anywhere; }
-/* 神 #24489: four regions, 14px apart, each a 12px-rounded container. */
 .experience-page { gap: 14px; }
-.experience-page:has(> .experience-nav) { grid-template-columns: 220px minmax(0, 880px); justify-content: center; column-gap: 24px; padding-inline: 28px; }
-.experience-page.is-narrow:has(> .experience-nav) { grid-template-columns: minmax(0, 880px); }
 .experience-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-width: 0; }
-.experience-nav { position: sticky; top: 0; align-self: start; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-bg)); }
-.experience-nav-rule { margin: 6px 4px; border: 0; border-top: 1px solid var(--ui-border-muted); }
-.experience-preview-panel { max-width: min(720px, 100vw); }
-.experience-preview-pick { display: flex; gap: 8px; }
-.experience-preview-pick .experience-preview-role { width: 110px; flex-shrink: 0; }
-.experience-preview-pick .experience-preview-target { flex: 1; min-width: 0; max-width: none; }
-.experience-nav-group { margin: 12px 10px 2px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 400; }
-.experience-nav-item { display: grid; gap: 2px; min-height: 52px; padding: 8px 10px; border-radius: 9px; text-align: left; }
+.experience-nav { display: flex; align-items: center; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--ui-border-muted); }
+.experience-history { margin-inline-start: auto; }
+.strategy-scope, .strategy-scope label, .strategy-actions { display: flex; align-items: center; gap: 8px; }
+.strategy-scope label { min-width: 0; flex: 1; gap: 10px; white-space: nowrap; color: var(--ui-text-muted); font-size: 13px; }
+.strategy-scope select.experience-field { min-width: 0; max-width: 340px; height: 34px; padding: 0 8px; text-overflow: ellipsis; }
+.strategy-room-picker { flex: none; max-width: 45%; }
+.strategy-actions { flex-wrap: wrap; justify-content: flex-end; padding: 10px 12px; }
+.experience-group.strategy-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }
+.strategy-diff small { color: var(--ui-text-muted); }
+.strategy-diff strong, .experience-group > .experience-meta { grid-column: 1 / -1; color: var(--ui-warning); font-size: 13px; }
+.experience-count { padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--channel-accent) 16%, transparent); color: var(--channel-accent); font-size: 12px; line-height: 18px; }
+.experience-fold > summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 8px 0; }
+.experience-fold[open] > summary { margin-bottom: 6px; }
+.experience-nav-item { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 8px; color: var(--ui-text-muted); font-size: 14px; white-space: nowrap; }
 @media (hover: hover) { .experience-nav-item:hover { background: color-mix(in srgb, var(--ui-text) 5%, transparent); } }
-.experience-nav-item[aria-current="page"] { background: color-mix(in srgb, var(--ui-text) 10%, transparent); }
-.experience-nav-item[aria-current="page"] .experience-nav-name { font-weight: 600; color: var(--ui-text-highlighted); }
-.experience-nav-name { display: flex; align-items: center; gap: 6px; color: var(--ui-text); font-size: 14px; }
-.experience-nav-note { overflow: hidden; color: var(--ui-text-dimmed); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.experience-page.is-narrow .experience-nav { position: static; display: flex; flex-shrink: 0; box-sizing: border-box; height: 42px; gap: 4px; padding: 3px; overflow-x: auto; scrollbar-width: none; }
-.experience-page.is-narrow .experience-nav-rule { display: none; }
-.experience-page.is-narrow .experience-nav-group, .experience-page.is-narrow .experience-nav-note { display: none; }
-.experience-page.is-narrow .experience-nav-item { flex-shrink: 0; min-height: 34px; padding: 6px 12px; white-space: nowrap; }
-.experience-page.is-narrow .experience-nav-item.is-gap { margin: 0 0 0 10px; }
+.experience-nav-item[aria-current="page"] { background: color-mix(in srgb, var(--channel-accent) 12%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
 .experience-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
 .experience-head-text { min-width: 0; }
 .experience-head-text h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 16px; font-weight: 600; }
 .experience-head-text p { margin: 0; overflow: hidden; color: var(--ui-text-dimmed); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .experience-head-action { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
 .experience-none { padding: 4px 2px; }
-.experience-waiting-jump { justify-self: start; }
-.experience-head-action .experience-preview-target { min-width: 240px; max-width: none; }
 .experience-select-menu { width: max-content; min-width: var(--reka-select-trigger-width); max-width: calc(100vw - 32px); }
 .experience-select-menu .experience-select-label { white-space: normal; }
 @media (max-width: 640px) {
-  .experience-page:has(> .experience-nav) { padding-inline: 14px; }
-  .experience-head-action .experience-preview-target { min-width: 0; max-width: 62vw; }
+  .experience-group.strategy-diff { grid-template-columns: minmax(0, 1fr); }
+  .experience-nav-item { padding-inline: 8px; }
 }
 .experience-card { border: 1px solid var(--ui-border-muted); border-radius: 12px; }
 .experience-status { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: color-mix(in srgb, var(--channel-accent) 7%, transparent); }
@@ -1059,8 +1155,8 @@ function save() {
 .experience-empty-card.is-first { display: grid; justify-items: center; gap: 6px; padding: 36px 20px; text-align: center; }
 .experience-empty-card.is-first strong { color: var(--ui-text-highlighted); font-size: 14px; }
 .experience-empty-card.is-first p { margin: 0 0 8px; }
-.experience-panel .experience-organized :is(h1, h2, h3, h4, h5, h6), .experience-preview-part .experience-organized :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 4px; font-size: 13px; font-weight: 600; }
-.experience-panel .experience-organized > :first-child, .experience-preview-part .experience-organized > :first-child { margin-top: 0; }
+.experience-panel .experience-organized :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 4px; font-size: 13px; font-weight: 600; }
+.experience-panel .experience-organized > :first-child { margin-top: 0; }
 .experience-organized .experience-anchor { display: inline-flex; min-width: 18px; height: 16px; padding: 0 4px; justify-content: center; align-items: center; border-radius: 4px; background: color-mix(in srgb, var(--ui-text) 8%, transparent); color: var(--ui-text-muted); font-size: 11px; line-height: 1; vertical-align: 1px; }
 @media (hover: hover) { .experience-organized .experience-anchor:hover { color: var(--ui-text-highlighted); background: color-mix(in srgb, var(--ui-text) 14%, transparent); } }
 .experience-status-last { color: inherit; text-align: left; }
@@ -1104,10 +1200,6 @@ function save() {
 .experience-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
 .experience-toolbar-note { color: var(--ui-text-dimmed); font-size: 12px; }
 .experience-tab-count { margin-left: 4px; color: var(--ui-text-dimmed); font-size: 12px; }
-.experience-preview-target { min-width: 0; max-width: 60%; }
-.experience-group.experience-preview-part { display: grid; gap: 6px; padding: 12px 14px; }
-.experience-preview-part > .experience-link { justify-self: start; }
-.experience-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .experience-organized.is-folded { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
 .experience-fixed-head { justify-content: space-between; width: 100%; color: var(--ui-text-muted); font-size: 13px; text-align: left; }
 .experience-fixed-chevron { flex-shrink: 0; transition: transform .15s; }
@@ -1120,8 +1212,6 @@ function save() {
 .experience-tabs > button[aria-selected="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); box-shadow: 0 1px 3px rgb(0 0 0 / .2); }
 .experience-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
 .experience-empty-card { padding: 20px 14px; color: var(--ui-text-muted); font-size: 13px; text-align: center; }
-.experience-bullets { display: grid; gap: 2px; margin: 0; padding-left: 18px; list-style: disc; color: var(--ui-text); font-size: 14px; line-height: 1.6; }
-.experience-bullets.is-folded > li:nth-child(n + 5) { display: none; }
 .experience-panel { display: grid; gap: 8px; padding: 14px; }
 .experience-panel-title { margin: 0; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; }
 .experience-panel .experience-organized { line-height: 1.7; }
@@ -1161,7 +1251,6 @@ function save() {
 /* 待你确认 (#23659): one container per source like the rule groups below; each suggestion one line until opened. */
 .experience-waiting { gap: 16px; margin-bottom: 8px; }
 .experience-waiting-heading { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; }
-.experience-count { padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--channel-accent) 16%, transparent); color: var(--channel-accent); font-size: 12px; line-height: 18px; }
 .experience-history-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 2px 6px; border-radius: 6px; text-align: left; }
 @media (hover: hover) { .experience-history-item:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); } }
 .experience-history-text { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1182,6 +1271,7 @@ function save() {
 .experience-waiting-none { margin: 0; padding: 12px 16px; border-top: 1px solid var(--ui-border-muted); color: var(--ui-text-muted); font-size: 13px; }
 .experience-pending { display: grid; grid-template-columns: 20px 24px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--ui-border-muted); border-left: 3px solid transparent; transition: border-color .3s; }
 .experience-pending.is-highlighted { border-left-color: var(--channel-accent); }
+.experience-candidate:focus, .experience-log-row[tabindex]:focus { outline: 2px solid var(--channel-accent); outline-offset: -2px; }
 .experience-pending-check { padding-top: 2px; opacity: .45; transition: opacity .12s; }
 .experience-pending:hover .experience-pending-check, .experience-pending.is-selected .experience-pending-check { opacity: 1; }
 @media (hover: none) { .experience-pending-check { opacity: 1; } }
@@ -1235,11 +1325,6 @@ function save() {
 .experience-waiting-chevron.is-up { transform: rotate(180deg); }
 .experience-waiting-source { align-self: flex-start; }
 .experience-placeholder { visibility: hidden; }
-/* Shown only while suggestions are chosen: a floating bar at the bottom of the view; the page gains as much room below,
-   so the last suggestion is never hidden under it. */
-.experience-batch { position: sticky; bottom: 12px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; justify-self: center; padding: 8px 10px 8px 16px; border: 1px solid var(--ui-border-muted); border-radius: 999px; background: var(--ui-bg); box-shadow: 0 6px 20px #0004; }
-.experience-batch > span { margin-right: 4px; color: var(--ui-text-toned); font-size: 13px; }
-.experience-page.has-batch { padding-bottom: 96px; }
 .experience-quote { padding-left: 8px; border-left: 2px solid var(--ui-border-accented); color: var(--ui-text-toned); }
 .experience-previous { color: var(--ui-text-muted); }
 .experience-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1257,7 +1342,6 @@ function save() {
   .experience-pending { grid-template-columns: 20px 24px minmax(0, 1fr); }
   .experience-pending-tools { grid-column: 3; }
   .experience-admission { grid-template-columns: 24px minmax(0, 1fr); }
-  .experience-batch { border-radius: 14px; }
   .experience-main-action { min-height: 30px; padding-inline: 12px; }
 }
 </style>

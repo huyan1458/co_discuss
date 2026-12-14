@@ -6,10 +6,11 @@ import { createServer } from 'node:http';
 import { get as https_get } from 'node:https';
 import { BlockList, connect, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 import { account_project_name, PROJECT_CLONE_PREFIX } from './account_space.mjs';
 import { t } from './i18n.mjs';
+import { plain_absolute } from './remote_policy.mjs';
 
 // The hosted entry relay waits 30 seconds for response headers. Leave time to stop Git and clean up.
 const CLONE_TIMEOUT_MS = 22_000;
@@ -172,45 +173,68 @@ function run_git(args, directory, { signal, spawn_git }) {
   });
 }
 
-function verify_directory(path) {
-  if (relative(path, realpathSync.native(path))) throw clone_error('项目目录已重定向，无法克隆。');
+function verify_directory(path, expected) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) throw clone_error('文件夹不存在');
+  if (stat.isSymbolicLink() || relative(path, realpathSync.native(path))
+      || expected && (stat.dev !== expected.dev || stat.ino !== expected.ino)) {
+    throw clone_error('项目目录已重定向，无法克隆。');
+  }
+  if (!stat.isDirectory()) throw clone_error('文件夹不存在');
+  return stat;
 }
 
-function prepare_root(root) {
+/** Validate an existing local clone parent and retain its identity across network work. */
+export function clone_parent_directory(value) {
+  const separator = process.platform === 'win32' ? /[\\/]/ : '/';
+  if (!plain_absolute(value) || value.split(separator).includes('..')) {
+    throw clone_error('项目路径须为完整的绝对路径');
+  }
+  const path = resolve(value);
+  try { return { path, identity: verify_directory(path) }; }
+  catch (error) {
+    if (error.error_text) throw error;
+    throw clone_error('文件夹不存在');
+  }
+}
+
+function prepare_root(root, expected) {
+  if (expected) return verify_directory(root, expected);
   if (!lstatSync(root, { throwIfNoEntry: false })) {
     verify_directory(dirname(root));
     try { mkdirSync(root, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
-  verify_directory(root);
+  return verify_directory(root);
 }
 
-function remove_directory(root, directory) {
+function remove_directory(parent, directory, owned) {
   // Only remove a directory created by this call, after checking its resolved location.
-  verify_directory(root);
-  verify_directory(directory);
-  if (relative(root, dirname(directory))) throw clone_error('项目目录已重定向，无法克隆。');
+  verify_directory(parent.path, parent.identity);
+  verify_directory(directory, owned);
+  if (relative(parent.path, dirname(directory))) throw clone_error('项目目录已重定向，无法克隆。');
   rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
 }
 
-function publish_clone(root, checkout, path, name, publish) {
-  verify_directory(root);
+function publish_clone(parent, checkout, path, name, publish) {
+  verify_directory(parent.path, parent.identity);
   verify_directory(checkout);
   try { mkdirSync(path, { mode: 0o700 }); }
   catch (error) {
     if (error.code === 'EEXIST') throw clone_error('项目已存在：{name}', { name });
     throw error;
   }
+  const owned = verify_directory(path);
   try {
     for (const entry of readdirSync(checkout)) renameSync(join(checkout, entry), join(path, entry));
     return publish({ name, path });
   } catch (error) {
-    remove_directory(root, path);
+    remove_directory(parent, path, owned);
     throw error;
   }
 }
 
 /** Clone and check out the remote default branch before reserving and publishing the project directory. */
-export async function clone_project(root, raw_name, raw_url, { public_only, publish, spawn_git = spawn, timeout_ms = CLONE_TIMEOUT_MS }) {
+export async function clone_project(root, raw_name, raw_url, { public_only, publish, root_identity, spawn_git = spawn, timeout_ms = CLONE_TIMEOUT_MS }) {
   let name;
   try { name = account_project_name(raw_name); }
   catch { throw clone_error('请输入有效的项目名称。'); }
@@ -219,18 +243,19 @@ export async function clone_project(root, raw_name, raw_url, { public_only, publ
   const signal = AbortSignal.timeout(timeout_ms);
   const endpoint = await repository_endpoint(url, { public_only, signal });
   try {
-    return await perform_clone(root, name, url, { endpoint, signal, publish, spawn_git });
+    return await perform_clone(root, name, url, { endpoint, signal, publish, root_identity, spawn_git });
   } catch (error) {
     if (error.error_text) throw error;
     throw clone_error('无法保存 Git 项目，请检查项目目录和磁盘空间。');
   }
 }
 
-async function perform_clone(root, name, url, { endpoint, signal, publish, spawn_git }) {
-  prepare_root(root);
+async function perform_clone(root, name, url, { endpoint, signal, publish, root_identity, spawn_git }) {
+  const parent = { path: root, identity: prepare_root(root, root_identity) };
   const path = join(root, name);
   if (lstatSync(path, { throwIfNoEntry: false })) throw clone_error('项目已存在：{name}', { name });
   const staging = mkdtempSync(join(root, PROJECT_CLONE_PREFIX));
+  const owned_staging = verify_directory(staging);
   const checkout = join(staging, 'checkout');
   let proxy;
   try {
@@ -240,12 +265,16 @@ async function perform_clone(root, name, url, { endpoint, signal, publish, spawn
     const outcome = await run_git([...args, 'clone', '--single-branch', '--no-tags', '--no-recurse-submodules',
       '--template=', '--', url.href, checkout], staging, { signal, spawn_git });
     if (outcome !== 0) throw clone_error('无法克隆 Git 仓库，请检查地址是否可直接访问且无需登录。');
+    verify_directory(root, parent.identity);
+    verify_directory(staging, owned_staging);
+    verify_directory(checkout);
     if (await run_git(['-C', checkout, 'rev-parse', '--verify', 'HEAD'], staging, { signal, spawn_git }) !== 0) {
       throw clone_error('Git 仓库没有可检出的默认分支。');
     }
-    return publish_clone(root, checkout, path, name, publish);
+    verify_directory(staging, owned_staging);
+    return publish_clone(parent, checkout, path, name, publish);
   } finally {
     proxy?.close();
-    remove_directory(root, staging);
+    remove_directory(parent, staging, owned_staging);
   }
 }

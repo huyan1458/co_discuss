@@ -1,22 +1,23 @@
 <script setup>
 /**
  * 待你确认 on the experience page (design: room 06ca7288ddcb #25969; flow: #25960, #25966).
- * Suggestions from the owner, MOSS's daily review and room summaries are candidates: "采纳" only marks one as chosen;
+ * Verified rule suggestions use the room's confirmation card. For legacy candidates "采纳" only marks one as chosen;
  * "提交" hands the chosen batch to MOSS, which merges it with the current rules once, and then it takes effect. A card
  * above the list follows the batch while it still needs the owner: merging, conflict or failed; once in effect it moves
  * to 最近 on the overview (with 撤销 there). Workflow suggestions stay in the list with 查看草稿 and are never merged.
- * Props: `workflowsOnly` shows only workflow suggestions (the 工作流建议 page). Emits `source` (open where a suggestion
- * came from) and `draft` (open a workflow draft).
+ * Room strategies append to their source room on explicit approval. workflowsOnly limits the list to workflow drafts.
+ * initialOpened and opened-change preserve expanded evidence across source visits.
  */
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { t } from "./i18n.js";
 import { diff_parts } from "./experience-diff.js";
 import { calendar_day, format_datetime } from "./timezone.js";
+import RuleSuggestionCard, { is_card_rule } from "./RuleSuggestionCard.vue";
 
-const props = defineProps({ workflowsOnly: Boolean });
-const emit = defineEmits(["source", "draft"]);
+const props = defineProps({ workflowsOnly: Boolean, initialOpened: Object });
+const emit = defineEmits(["source", "draft", "opened-change"]);
 const { view, bridge } = inject("discussion");
-const data = computed(() => view.value.launch.host_experience || {});
+const data = computed(() => view.value.share || view.value.guest ? {} : view.value.launch.host_experience || {});
 const DAY = 86400000;
 
 const year_field = value => calendar_day(value).slice(0, 4) === calendar_day(Date.now()).slice(0, 4) ? {} : { year: "numeric" };
@@ -25,13 +26,29 @@ const short_date = value => value ? format_datetime(value, { ...year_field(value
 const room_name = room_id => bridge.room_title?.(room_id) || room_id;
 
 // Choices shown at once; the computer's answer replaces them (a failure puts them back).
-const picked = ref({}), opened = ref({}), sending = ref(null);
+const picked = ref({}), opened = ref({ ...props.initialOpened }), sending = ref(null);
+function toggle_details(id) {
+  opened.value[id] = !opened.value[id];
+  emit("opened-change", { ...opened.value });
+}
 const is_workflow = item => item.kind === "workflow";
+const is_room_strategy = item => item.kind === "room_strategy";
+const is_batch_rule = item => (item.kind || "rule") === "rule" && !is_card_rule(item);
 const candidates = computed(() => (data.value.suggestions || []).filter(item => item.stage !== "intent" && !item.merge_id && !item.decided_at));
 const chosen = item => picked.value[item.id] ?? Boolean(item.selected);
-const shown = computed(() => candidates.value.filter(item => props.workflowsOnly ? is_workflow(item) : true));
-const chosen_ids = computed(() => candidates.value.filter(item => !is_workflow(item) && item.status !== "refining" && chosen(item)).map(item => item.id));
-const mergeable = computed(() => candidates.value.some(item => !is_workflow(item)));
+// Keep the receipt in place for the rest of this visit, without counting it as a pending suggestion.
+const shown = computed((previous = []) => {
+  if (props.workflowsOnly) return candidates.value.filter(is_workflow);
+  const rows = [...candidates.value];
+  previous.forEach((item, index) => {
+    if (!is_card_rule(item) || rows.some(row => row.id === item.id)) return;
+    const receipt = data.value.history?.find(row => row.id === item.id && is_card_rule(row));
+    if (receipt) rows.splice(index, 0, { ...receipt, created_at: item.created_at });
+  });
+  return rows;
+});
+const batch = computed(() => candidates.value.filter(is_batch_rule));
+const chosen_ids = computed(() => batch.value.filter(item => item.status !== "refining" && chosen(item)).map(item => item.id));
 
 // One group per source: a MOSS review, a room summary, the owner's own suggestions, or ideas from a room.
 const groups = computed(() => {
@@ -70,10 +87,23 @@ async function act(input) {
   catch (error) { bridge.notify("error", error.message); return false; }
 }
 async function toggle(item) {
+  if (!is_batch_rule(item)) return;
   const next = !chosen(item);
   picked.value = { ...picked.value, [item.id]: next };
   if (!await act({ action: "select", ids: [item.id], selected: next })) picked.value = { ...picked.value, [item.id]: !next };
   else { const { [item.id]: _, ...rest } = picked.value; picked.value = rest; }
+}
+const strategy_busy = ref({});
+async function decide_strategy(item, action) {
+  if (strategy_busy.value[item.id]) return;
+  strategy_busy.value[item.id] = true;
+  try {
+    const done = await act({ action, id: item.admission_id || item.id });
+    // A failed append can leave an admission waiting for the owner's next confirmation.
+    if (!done) await bridge.manage_experience().catch(() => {});
+  } finally {
+    delete strategy_busy.value[item.id];
+  }
 }
 const menu = item => [[
   { label: t("和 MOSS 聊这条"), icon: "i-lucide-message-circle", disabled: item.status === "refining", onSelect: () => bridge.refine_with_moss([item]).catch(error => bridge.notify("error", error.message)) },
@@ -118,18 +148,18 @@ async function resubmit() {
   await act({ action: "retry-merge", id: job.id, entries_revision: data.value.entries_revision, ...(job.status === "conflict" ? { choices } : {}) });
 }
 const release = () => act({ action: "release-merge", id: card.value.id });
-// Opens MOSS's window with the conflict written out; MOSS asks there and merges again once the owner has decided.
+// Quote the whole batch without binding its candidates for refinement.
 function talk_conflict() {
   const job = card.value;
   const lines = (job.conflicts || []).map(item => t("· {scenario}：「{left}」和「{right}」", { scenario: item.scenario, left: item.left_text, right: item.right_text }));
-  bridge.chat_with_moss([t("这批经验合并有冲突（批次 {id}），我们理一下，确认后请替我重新合并：", { id: job.id }), ...lines].join(String.fromCharCode(10)), true);
+  bridge.chat_with_moss({ id: job.id, text: [t("经验合并冲突（批次 {id}）", { id: job.id }), ...lines].join("\n") });
 }
 const failure_text = job => ({ moss: t("MOSS 没有完成合并。"), timeout: t("等待 MOSS 超时。"), stale: t("规则在合并时变了，请重试。"),
   delivery: t("没有送到 MOSS，请检查软件登录或额度。"), not_configured: t("还没有配置 MOSS。") })[job.failure] || t("MOSS 没有完成合并。");
 const moss_configured = computed(() => Boolean(data.value.review?.configured));
 
 // Count for the nav: candidates still to decide, plus an unhandled conflict card.
-const waiting_count = computed(() => shown.value.length + (card.value?.status === "conflict" ? 1 : 0));
+const waiting_count = computed(() => shown.value.filter(item => !item.decided_at && !is_room_strategy(item)).length + (card.value?.status === "conflict" ? 1 : 0));
 defineExpose({ waiting_count });
 </script>
 
@@ -169,13 +199,16 @@ defineExpose({ waiting_count });
         <UIcon :name="group.kind === 'review' ? 'i-lucide-sparkles' : group.kind === 'owner' ? 'i-lucide-pencil-line' : 'i-lucide-messages-square'" class="experience-waiting-icon" />
         <div class="experience-waiting-title"><strong>{{ group_title(group) }}</strong></div>
       </header>
-      <article v-for="item in group.rows" :id="'experience-' + item.id" :key="item.id" class="experience-pending experience-admission experience-candidate" :class="{ 'is-chosen': !is_workflow(item) && chosen(item) }" tabindex="-1">
-        <span class="experience-kind" :class="is_workflow(item) ? 'is-workflow' : 'is-rule'"><UIcon :name="is_workflow(item) ? 'i-lucide-workflow' : 'i-lucide-lightbulb'" /></span>
+      <template v-for="item in group.rows" :key="item.id">
+      <RuleSuggestionCard v-if="is_card_rule(item)" :id="'experience-' + item.id" :item="{ ...item, entries_revision: data.entries_revision }" management />
+      <article v-else :id="'experience-' + item.id" class="experience-pending experience-admission experience-candidate" :class="{ 'is-chosen': is_batch_rule(item) && chosen(item), 'is-room-strategy': is_room_strategy(item) }" tabindex="-1">
+        <span class="experience-kind" :class="is_workflow(item) ? 'is-workflow' : 'is-rule'"><UIcon :name="is_workflow(item) ? 'i-lucide-workflow' : is_room_strategy(item) ? 'i-lucide-door-open' : 'i-lucide-lightbulb'" /></span>
         <div class="experience-pending-main">
-          <button type="button" class="experience-admission-line" :aria-expanded="Boolean(opened[item.id])" @click="opened[item.id] = !opened[item.id]">{{ headline(item) }}</button>
+          <strong v-if="is_room_strategy(item)" class="experience-strategy-room">{{ t("房间策略 · {room}", { room: room_name(item.room_id || item.source.room_id) }) }}</strong>
+          <button type="button" class="experience-admission-line" :aria-expanded="Boolean(opened[item.id])" @click="toggle_details(item.id)">{{ is_room_strategy(item) ? item.text : headline(item) }}</button>
           <div class="experience-admission-foot">
             <div class="experience-tags">
-              <span class="experience-tag">{{ is_workflow(item) ? t("工作流") : op_label(item) }}</span>
+              <span v-if="!is_room_strategy(item)" class="experience-tag">{{ is_workflow(item) ? t("工作流") : op_label(item) }}</span>
               <span v-if="item.status === 'refining'" class="experience-tag">{{ t("深化中") }}</span>
               <span v-if="sources_of(item).length" class="experience-tag">{{ t("依据 {count} 处", { count: sources_of(item).length }) }}</span>
               <span v-if="item.expires_at" class="experience-tag">{{ t("到 {date}", { date: short_date(item.expires_at) }) }}</span>
@@ -184,9 +217,14 @@ defineExpose({ waiting_count });
             </div>
             <div class="experience-pending-tools">
               <UButton v-if="is_workflow(item)" size="sm" color="neutral" variant="outline" :label="t('查看草稿')" @click="emit('draft', item)" />
-              <UButton v-else size="sm" :color="chosen(item) ? 'primary' : 'neutral'" :variant="chosen(item) ? 'soft' : 'outline'" :icon="chosen(item) ? 'i-lucide-check' : undefined"
+              <template v-else-if="is_room_strategy(item)">
+                <UButton v-if="!item.application_pending" size="sm" color="neutral" variant="ghost" :label="t('不要了')" :disabled="strategy_busy[item.id]" @click="decide_strategy(item, 'reject')" />
+                <UButton size="sm" variant="outline" :label="item.application_pending || item.admission_id ? t('确认追加') : t('采纳并追加')" :disabled="strategy_busy[item.id]"
+                  @click="decide_strategy(item, item.application_pending || item.admission_id ? 'confirm' : 'accept')" />
+              </template>
+              <UButton v-else-if="is_batch_rule(item)" size="sm" :color="chosen(item) ? 'primary' : 'neutral'" :variant="chosen(item) ? 'soft' : 'outline'" :icon="chosen(item) ? 'i-lucide-check' : undefined"
                 :class="{ 'is-chosen': chosen(item) }" :label="chosen(item) ? t('已选') : t('采纳')" :aria-pressed="chosen(item)" :disabled="item.status === 'refining'" @click="toggle(item)" />
-              <UDropdownMenu :items="menu(item)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+              <UDropdownMenu v-if="!is_room_strategy(item)" :items="menu(item)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
                 <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :aria-label="t('更多操作')" :title="t('更多操作')" />
               </UDropdownMenu>
             </div>
@@ -199,7 +237,7 @@ defineExpose({ waiting_count });
                 <p class="experience-previous"><small>{{ t("改前") }}</small><span class="experience-removed">{{ item.before }}</span></p>
                 <p><small>{{ t("改后：移除该条") }}</small></p>
               </template>
-              <p v-else-if="own(item)">{{ item.text }}</p>
+              <p v-else-if="own(item) || is_room_strategy(item)">{{ item.text }}</p>
               <template v-else-if="item.before != null">
                 <p class="experience-previous"><small>{{ t("改前") }}</small><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).removed" :key="k" :class="{ 'experience-removed': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.before }}</template></p>
                 <p><small>{{ t("改后") }}</small><template v-if="diff_of(item)"><span v-for="(part, k) in diff_of(item).added" :key="k" :class="{ 'experience-added': part.changed }">{{ part.text }}</span></template><template v-else>{{ item.after }}</template></p>
@@ -222,10 +260,11 @@ defineExpose({ waiting_count });
           </div>
         </div>
       </article>
+      </template>
     </div>
 
     <!-- Bottom bar: sticks to the bottom of the content while there are candidates. -->
-    <div v-if="mergeable && !workflowsOnly && !['conflict', 'failed'].includes(card?.status)" class="experience-submit-bar">
+    <div v-if="batch.length && !workflowsOnly && !['conflict', 'failed'].includes(card?.status)" class="experience-submit-bar">
       <span>{{ busy ? t("上一批处理完才能再提交") : !chosen_ids.length ? t("还没选")
         : moss_configured ? t("已选 {count} 条 · 交给 MOSS 合并后生效", { count: chosen_ids.length }) : t("已选 {count} 条 · 原样加入，不合并", { count: chosen_ids.length }) }}</span>
       <UButton size="sm" :class="{ 'channel-primary-button': !busy && card?.status !== 'conflict' }" :color="busy || !chosen_ids.length ? 'neutral' : 'primary'"
@@ -233,3 +272,9 @@ defineExpose({ waiting_count });
     </div>
   </section>
 </template>
+
+<style scoped>
+.experience-strategy-room, .is-room-strategy .experience-admission-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-room-strategy .experience-admission-foot { flex-wrap: wrap; }
+.is-room-strategy .experience-pending-tools { margin-left: auto; }
+</style>

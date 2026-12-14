@@ -33,7 +33,7 @@ function inside(root, target) {
 }
 
 /** Reject network shares, device names, stream suffixes and relative paths before touching the disk. */
-function plain_absolute(path) {
+export function plain_absolute(path) {
   if (typeof path !== 'string' || !path.trim() || path.includes('\0')) return false;
   // \\server\share and \\?\ or \\.\ device paths would make Windows contact other machines or raw devices.
   if (/^[\\/]{2}/.test(path)) return false;
@@ -42,11 +42,13 @@ function plain_absolute(path) {
 }
 
 /** The real folders other devices may work in: the saved projects that still exist here. */
-export function remote_roots(projects) {
+export function remote_roots(projects, { unredirected = false } = {}) {
   const roots = [];
   for (const project of projects || []) {
     try {
+      if (unredirected && !plain_absolute(project.path)) continue;
       const real = realpathSync(project.path);
+      if (unredirected && relative(project.path, real)) continue;
       if (statSync(real).isDirectory()) roots.push({ name: project.name, path: real });
     } catch { /* A project moved away grants nothing. */ }
   }
