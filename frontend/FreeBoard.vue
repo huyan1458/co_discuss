@@ -523,17 +523,23 @@ async function save_batch(members, entries, label, model_setting) {
   const names = members.map(member => bridge.display_name(member.name));
   const room_id = room.value.id;
   const failures = [], pending = [];
-  await Promise.all(entries.map(async (item, index) => {
-    if (item.checked) return;
+  // All members share the same non-waiting configuration-edit lock on the runner.
+  for (const [index, item] of entries.entries()) {
+    if (room.value?.id !== room_id) return;
+    if (item.checked) continue;
     try {
-      if (!await item.onSelect()) return failures.push(names[index]);
+      if (!await item.onSelect()) {
+        failures.push(names[index]);
+        continue;
+      }
       const models = view.value.launch.room_models;
       if (model_setting && models?.room_id === room_id && models.participants?.[members[index].name]?.model_pending === "window")
         pending.push(names[index]);
     } catch (error) {
       failures.push(t("{name}（{reason}）", { name: names[index], reason: error.message }));
     }
-  }));
+  }
+  if (room.value?.id !== room_id) return;
   if (failures.length) bridge.notify("error", t("以下成员未能更新{setting}：{names}", { setting: label, names: failures.join(", ") }));
   else bridge.notify("info", t("已为 {count} 位成员设置{setting}", { count: members.length, setting: label }));
   if (pending.length) bridge.notify("warning", t("以下成员仍使用已打开窗口的模型：{names}", { names: pending.join(", ") }));
@@ -783,10 +789,10 @@ watch(() => room.value.id, () => { starting.value = false; });
       <button v-if="goal.objective.length > GOAL_PREVIEW_LENGTH" type="button" class="pb-link" @click="goal_expanded = !goal_expanded">{{ goal_expanded ? t('收起') : t('展开') }}</button>
       <p class="pb-goal-usage">{{ goal_usage }}</p>
       <div v-if="view.access?.can_manage && !room.archived" class="pb-goal-actions">
-        <UButton :label="goal.status === 'active' ? t('暂停') : t('继续')" :icon="goal.status === 'active' ? 'i-lucide-pause' : 'i-lucide-play'" size="xs" color="neutral" variant="outline" class="pb-action" :data-tone="goal.status === 'active' ? 'warning' : 'success'"
+        <UButton :label="goal.status === 'active' ? t('暂停') : t('继续')" :icon="goal.status === 'active' ? 'i-lucide-pause' : 'i-lucide-play'" size="xs" color="neutral" variant="outline" class="pb-action" :data-tone="goal.status === 'active' ? 'accent' : 'primary'"
           :title="goal.status === 'active' ? t('房间空闲时不再唤醒主持人，正在进行的工作不受影响') : t('继续推进，房间空闲时唤醒主持人')"
           :loading="is_running('goal_control')" @click="act('goal_control', goal.status === 'active' ? 'pause' : 'resume')" />
-        <UButton :label="t('编辑')" icon="i-lucide-pencil" size="xs" color="neutral" variant="outline" class="pb-action" data-tone="accent" @click="goal_dialog = true" />
+        <UButton :label="t('编辑')" icon="i-lucide-pencil" size="xs" color="neutral" variant="outline" class="pb-action" @click="goal_dialog = true" />
         <UButton :label="t('结束')" icon="i-lucide-square" size="xs" color="neutral" variant="outline" class="pb-action" data-tone="danger" :title="t('结束 Goal，主持人不再自动推进；正在进行的工作不受影响')"
           :loading="is_running('goal_control')" @click="act('goal_control', 'clear')" />
       </div>
@@ -920,8 +926,10 @@ watch(() => room.value.id, () => { starting.value = false; });
 .pb-workflow-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pb-workflow-heading > .pb-link { margin-top: 0; font-size: 11px; line-height: 17px; font-weight: 400; letter-spacing: 0; }
 .pb-goal-usage { margin: 4px 0 0 16px; color: var(--ui-text-muted); font-size: 11px; line-height: 17px; }
-.pb-goal-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 16px; }
-.pb-goal-actions > * { min-width: 5.25rem; justify-content: center; }
+/* Same three equal columns as the discussion controls, so the row never wraps and pause/continue swap in place. */
+.pb-goal-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 0 16px; }
+.pb-goal-actions > * { min-width: 0; justify-content: center; }
+.pb-goal-actions:lang(en) > * { padding-inline: 4px; gap: 4px; white-space: normal; overflow-wrap: anywhere; }
 .pb-continue-chain { font-size: 12px; }
 .pb-status-popover { display: grid; gap: 10px; width: min(19rem, calc(100vw - 24px)); max-height: 60dvh; overflow: auto; padding: 12px; }
 .pb-popover-note { margin: 0; color: var(--ui-text-toned); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }

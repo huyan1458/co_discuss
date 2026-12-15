@@ -79,9 +79,9 @@ async function finish() {
     </div>
   </section>
   <section v-if="!room.archived" class="pb-actions pb-discussion-actions" :aria-label="t('讨论操作')">
-    <UButton v-if="paused" icon="i-lucide-play" :label="t('继续')" size="sm" color="neutral" variant="outline" class="pb-action" data-tone="success" :disabled="!can_control" :loading="is_running('restart_discussion')" @click="act('restart_discussion')" />
-    <UButton v-else icon="i-lucide-pause" :label="t('暂停')" size="sm" color="neutral" variant="outline" class="pb-action" data-tone="warning" :title="t('停止本次讨论执行，继续时由主持人重新安排')" :disabled="!can_control" :loading="is_running('pause_discussion')" @click="act('pause_discussion')" />
-    <UButton icon="i-lucide-skip-forward" :label="t('跳过')" size="sm" color="neutral" variant="outline" class="pb-action" data-tone="info" :title="paused ? t('讨论已暂停') : turn ? t('跳过 {value1} 本次发言', { value1: bridge.display_name(turn.expert) }) : t('等待主持人安排下一步')" :disabled="!can_control || !turn || paused" :loading="is_running('skip_turn')" @click="act('skip_turn')" />
+    <UButton v-if="paused" icon="i-lucide-play" :label="t('继续')" size="sm" color="neutral" variant="outline" class="pb-action" data-tone="primary" :disabled="!can_control" :loading="is_running('restart_discussion')" @click="act('restart_discussion')" />
+    <UButton v-else icon="i-lucide-pause" :label="t('暂停')" size="sm" color="neutral" variant="outline" class="pb-action" data-tone="accent" :title="t('停止本次讨论执行，继续时由主持人重新安排')" :disabled="!can_control" :loading="is_running('pause_discussion')" @click="act('pause_discussion')" />
+    <UButton icon="i-lucide-skip-forward" :label="t('跳过')" size="sm" color="neutral" variant="outline" class="pb-action" :title="paused ? t('讨论已暂停') : turn ? t('跳过 {value1} 本次发言', { value1: bridge.display_name(turn.expert) }) : t('等待主持人安排下一步')" :disabled="!can_control || !turn || paused" :loading="is_running('skip_turn')" @click="act('skip_turn')" />
     <UButton icon="i-lucide-flag" :label="t('结束')" size="sm" color="neutral" variant="outline" class="pb-action pb-end" data-tone="danger" :disabled="!can_control" @click="ending = true" />
   </section>
   <section v-if="focus" class="pb-section" :aria-label="t('当前焦点')">

@@ -15,7 +15,7 @@ import { audit, device_id_of, machine_fingerprint, raw_point, registered_device_
 import { site_fetch } from './entry_client.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
-import { claim_relayed_command } from './remote_policy.mjs';
+import { claim_relayed_command, COMMAND_MAX_AGE_MS } from './remote_policy.mjs';
 import { repo_grep, repo_list, repo_pull, repo_read, repo_stat } from './repo_read.mjs';
 import { b64url, from_b64url } from './webauthn.mjs';
 
@@ -63,7 +63,11 @@ class GatewayError extends Error {
 }
 
 /** Wait briefly for the registry lock, then run `task` on the registry with expired invites dropped, and save it. */
-function with_registry(home, task) {
+function with_registry(home, task, lease) {
+  if (lease) {
+    if (!lease.live()) throw new GatewayError(403, '外部租约验证失败');
+    return task(lease.registry, Date.now());
+  }
   const path = join(home, LOCK_FILE), deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try { writeFileSync(path, String(process.pid), { flag: 'wx' }); break; } catch (error) {
@@ -116,7 +120,7 @@ function proof_from_hash(code_hash, machine_id, jwk) {
 }
 
 /** Verify an ECDSA P-256 signature (IEEE P1363, base64url) over `text`. */
-async function verify_signature(jwk, signature, text) {
+export async function verify_signature(jwk, signature, text) {
   try {
     const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, from_b64url(signature), new TextEncoder().encode(text));
@@ -271,8 +275,9 @@ export async function invite_site_state(home) {
  * Issue an invite for one room: a 12-character code valid ten minutes, kept here only as its hash, and the link that
  * carries it with this computer's key fingerprint. The code and link are returned this once.
  */
-export async function create_invite(home, { room_id, token, level = 'read', folders, site_url, member_id, by = 'computer' }, { fetcher, device } = {}) {
+export async function create_invite(home, { room_id, token, level = 'read', folders, site_url, member_id, by = 'computer' }, { fetcher, device, lease } = {}) {
   const room = await owned_room(home, room_id, token, fetcher, device);
+  if (lease && (room.host || member_id || room.id !== lease.room_id)) throw new GatewayError(403, '外部租约验证失败');
   if (room.host) token = room.token;
   if (member_id) {
     const path = `/api/rooms/${encodeURIComponent(room_id)}/external-members/${member_id}`;
@@ -313,12 +318,16 @@ export async function create_invite(home, { room_id, token, level = 'read', fold
     member_id = created.member.member_id;
   }
   let site, link;
-  try { ({ site, link } = await invite_site(home, site_url, false, room)); }
+  try { ({ site, link } = lease ?? await invite_site(home, site_url, false, room)); }
   catch (error) {
     if (!['site_missing', 'site_required'].includes(error.code)) throw error;
     return { room_id, member_id, pending: true, reason: error.message, reason_text: error.error_text };
   }
   const seat = await call('POST', `${base}/${member_id}`, { action: 'invite' });
+  if (lease) {
+    lease.seat = (method, body) => local_call(room, method, `${base}/${member_id}`, { token: room.token, fetcher, body });
+    lease.version = seat.invite_version;
+  }
   let room_name = '';
   try { const view = await local_call(room, 'GET', `/api/rooms/${encodeURIComponent(room_id)}`, { token, fetcher }); room_name = String(view.body?.title ?? view.body?.room?.title ?? '').slice(0, 80); } catch { /* The name is only shown. */ }
   const code = Array.from(randomBytes(CODE_LENGTH), byte => CODE_ALPHABET[byte & 31]).join('');
@@ -331,11 +340,12 @@ export async function create_invite(home, { room_id, token, level = 'read', fold
     for (const [key, previous] of Object.entries(registry.invites)) {
       if (previous.room_id === room_id && previous.member_id === member_id) delete registry.invites[key];
     }
-    registry.invites[invite_id] = { member_id, invite_version: seat.invite_version, code_hash: invite_code_hash(code), room_id, level, folders: chosen, site, by, created_at: now, expires_at: now + INVITE_MS, failures: 0 };
+    const expires_at = lease?.deadline ?? now + INVITE_MS;
+    registry.invites[invite_id] = { member_id, invite_version: seat.invite_version, code_hash: invite_code_hash(code), room_id, level, folders: chosen, site, by, created_at: now, expires_at, failures: 0 };
     // Kept after the seat ends, so inviting the same member back starts from this computer's own record.
     if (room.host) (registry.seat_grants ||= {})[member_id] = chosen.map(index => room.directories[index]);
-    return { invite_id, member_id, expires_at: now + INVITE_MS };
-  });
+    return { invite_id, member_id, expires_at };
+  }, lease);
   audit(home, { event: 'invite.created', room: room_id, invite: invite.invite_id, level, by });
   if (room.host) await publish(home);
   const payload = { v: 1, site, machine: link.id, machine_name: link.name, fp: fingerprint, code, room_name, level, expires_at: invite.expires_at };
@@ -383,6 +393,11 @@ export function external_entries(home, site) {
  * may renew itself back (the room backend's `/expiry`), and the key still lapses on its own after KEY_DAYS unused.
  */
 async function drop_external(home, ctx, external_id, reason) {
+  if (ctx.lease) {
+    if (reason === 'left') ctx.leaving = true;
+    else ctx.lease.close();
+    return;
+  }
   if (reason === 'expired') return;
   const dropped = with_registry(home, registry => {
     const existed = Boolean(registry.externals[external_id]);
@@ -396,8 +411,18 @@ async function drop_external(home, ctx, external_id, reason) {
   }
 }
 
+function claim_external(home, ctx, id, sent_at) {
+  if (!ctx.lease) return claim_relayed_command(home, id, sent_at);
+  const now = Date.now(), seen = ctx.lease.registry?.seen;
+  if (!ctx.lease.live() || !id || !Number.isFinite(sent_at) || Math.abs(now - sent_at) > COMMAND_MAX_AGE_MS
+      || seen.has(id)) throw new GatewayError(403, '外部租约验证失败');
+  for (const [key, until] of seen) if (until < now) seen.delete(key);
+  seen.set(id, sent_at + COMMAND_MAX_AGE_MS);
+}
+
 /** Take a proven invite; failed guesses cool down the signer without consuming any invitation. */
-function take_invite(home, machine_id, public_key, proof, chosen_end) {
+function take_invite(home, ctx, public_key, proof, chosen_end) {
+  const { machine_id, lease } = ctx;
   const taken = with_registry(home, (registry, now) => {
     const supplied = Buffer.from(String(proof || ''));
     registry.redemptions ||= {};
@@ -423,14 +448,14 @@ function take_invite(home, machine_id, public_key, proof, chosen_end) {
           throw new GatewayError(409, '这把密钥已经加入过房间，请为新的邀请生成新密钥', {}, 'key_used');
         }
         registry.redemptions[id] = { ...invite, external_id,
-          member_expires_at: membership_end(chosen_end, invite.duration, Date.now()) };
+          member_expires_at: lease ? Math.min(membership_end(chosen_end, null, now), lease.until) : membership_end(chosen_end, invite.duration, now) };
         delete registry.invites[id];
         return { invite_id: id, ...registry.redemptions[id] };
       }
     }
     attempt.count++;
     return null;
-  });
+  }, lease);
   if (!taken) throw new GatewayError(400, '邀请码不对或已过期，请让对方重新生成邀请', {}, 'invite_invalid');
   return taken;
 }
@@ -447,20 +472,24 @@ function external_name(platform, taken) {
  */
 async function redeem(home, ctx, id, sealed, request) {
   const { public_key, proof, label, platform, adapter, model, expires_at } = request.payload || {};
+  const expected = ctx.lease?.expected_pubkey;
+  if (ctx.lease && (!expected || public_key?.x !== expected.x || public_key?.y !== expected.y)) {
+    throw new GatewayError(403, '外部租约验证失败');
+  }
   let external_id;
   try { external_id = device_id_of(public_key); } catch { throw new GatewayError(400, '外部成员公钥须为 P-256'); }
   if (!await verify_signature(public_key, sealed.signature, `${id}\n${sealed.body}`)) throw new GatewayError(400, '外部成员签名无效', {}, 'bad_signature');
   // Only a signed redemption is remembered against replay: unsigned ones, which anyone can make, never grow that record.
-  claim_relayed_command(home, id, request.sent_at);
+  claim_external(home, ctx, id, request.sent_at);
   if (typeof platform !== 'string' || !/^[A-Za-z]{2,20}$/.test(platform)) throw new GatewayError(400, '请说明派来的是哪个 AI');
-  const previous = read_registry(home).externals[external_id];
+  const previous = !ctx.lease && read_registry(home).externals[external_id];
   if (previous?.kind === 'guest') throw guest_error();
   if (previous) {
     const previous_room = await room_of(home, previous.room_id);
     const status = await local_call(previous_room, 'GET', `/api/rooms/${encodeURIComponent(previous.room_id)}/external-members/${previous.member_id}`, { token: previous_room.token, fetcher: ctx.fetcher });
     if (status.status === 404 || status.body?.status === 'removed') await drop_external(home, ctx, external_id, 'ended');
   }
-  const invite = take_invite(home, ctx.machine_id, public_key, proof, expires_at);
+  const invite = take_invite(home, ctx, public_key, proof, expires_at);
   const room = local_room(home, invite.room_id, ctx.host);
   if (!room) throw new GatewayError(404, '邀请对应的房间已不在这台电脑上');
   const directories = invite.folders.map(index => room.directories[index]);
@@ -469,6 +498,7 @@ async function redeem(home, ctx, id, sealed, request) {
   const view = await local_call(room, 'GET', base, { token: room.token, fetcher: ctx.fetcher });
   const token = createHmac('sha256', invite.code_hash).update(`seat-token-v1:${invite.invite_id}:${external_id}`).digest('hex');
   const clean_label = String(label || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, LABEL_LIMIT);
+  if (ctx.lease && !ctx.lease.live()) throw new GatewayError(403, '外部租约验证失败');
   const binding = { invite_version: invite.invite_version, token, machine: `ext:${external_id}`,
     machine_label: clean_label, adapter: String(adapter || '').slice(0, 40), platform, model: String(model || '').slice(0, MODEL_LIMIT),
     expires_at: invite.member_expires_at };
@@ -481,9 +511,10 @@ async function redeem(home, ctx, id, sealed, request) {
     registry.externals[external_id] = { public_key: { kty: 'EC', crv: 'P-256', x: public_key.x, y: public_key.y }, room_id: room.id, member_id: member.member_id,
       member_name: member.name, token_hash: sha256(token), label: clean_label, site: invite.site, created_at: now, key_expires_at: now + KEY_DAYS * DAY_MS,
       ...(room.host ? { grant: { directories } } : {}) };
-  });
+  }, ctx.lease);
   const activated = await local_call(room, 'POST', seat_path, { token: room.token, fetcher: ctx.fetcher, body: { action: 'activate', ...binding } });
   if (activated.status !== 200) return { status: activated.status, body: activated.body };
+  ctx.lease?.activate(invite.member_expires_at);
   audit(home, { event: 'external.joined', room: room.id, external: external_id, member: member.name, invite: invite.invite_id });
   await ctx.on_change?.();
   return { status: 200, body: { external_id, site: invite.site, machine: { id: ctx.machine_id, name: ctx.link?.name ?? '', fingerprint: ctx.link ? machine_fingerprint(ctx.link) : '' },
@@ -496,9 +527,9 @@ export function allows_external_action(kind, action) {
   return kind === 'guest' ? action === 'guest-api' : (kind === undefined || kind === 'external') && EXTERNAL_SIGNED_ACTIONS.has(action);
 }
 
-async function open_external(home, id, sealed, machine_id) {
+async function open_external(home, id, sealed, { machine_id, lease }) {
   const request = JSON.parse(sealed.body);
-  const entry = read_registry(home).externals[sealed.external_id];
+  const entry = (lease ? lease.registry : read_registry(home))?.externals[sealed.external_id];
   if (!entry || !(entry.key_expires_at > Date.now())) throw new GatewayError(403, '这位外部成员未登记或已移除', {}, 'external_ended');
   if (!await verify_signature(entry.public_key, sealed.signature, `${id}\n${sealed.body}`)) throw new GatewayError(403, '外部成员签名无效', {}, 'bad_signature');
   if (request.machine !== machine_id) throw new GatewayError(403, '这条请求是发给另一台电脑的', {}, 'wrong_machine');
@@ -514,6 +545,7 @@ function check_token(entry, token) {
 
 /** Keep a key in use on the website's list: extend it when it nears its end. */
 async function keep_key(home, ctx, external_id) {
+  if (ctx.lease) return;
   const extended = with_registry(home, (registry, now) => {
     const entry = registry.externals[external_id];
     if (!entry || entry.key_expires_at - now > KEY_REFRESH_DAYS * DAY_MS) return false;
@@ -527,18 +559,22 @@ async function keep_key(home, ctx, external_id) {
 async function external_api(home, ctx, external_id, entry, room, payload) {
   const { method = 'GET', path, body, token, etag } = payload || {};
   const prefix = `/api/external/rooms/${encodeURIComponent(entry.room_id)}/`;
+  const target = typeof path === 'string' && path.match(/^\/api\/(?:external\/)?rooms\/([^/?]+)/);
+  if (target && target[1] !== encodeURIComponent(entry.room_id)) throw new GatewayError(403, '外部成员只能访问自己加入的房间', {}, 'wrong_room');
   const rest = typeof path === 'string' && path.startsWith(prefix) ? path.slice(prefix.length) : null;
   const [sub, query = ''] = rest === null ? [] : rest.split(/(?=\?)/);
   if (!['GET', 'POST'].includes(method) || rest === null || sub?.includes('..') || !SUB_PATH.test(sub || '') || !QUERY.test(query)) {
     throw new GatewayError(400, '外部成员请求地址无效', {}, 'bad_path');
   }
+  if (ctx.lease && sub === 'expiry') throw new GatewayError(403, '该操作不对外部成员开放', {}, 'action_forbidden');
   check_token(entry, token);
   const answer = await local_call(room, method, path, { token, external: true, fetcher: ctx.fetcher, body: method === 'POST' ? (body ?? {}) : undefined,
     etag: method === 'GET' && typeof etag === 'string' && /^"[0-9a-f]{1,64}"$/.test(etag) ? etag : undefined });
   if (answer.status === 304) return { status: 304, etag: answer.etag };
   if (!answer.json) return { status: 415, body: text_of('外部成员只能读取 JSON 回答') };
   if (answer.status === 403 && answer.body?.code === 'external_ended') await drop_external(home, ctx, external_id, answer.body?.reason || 'ended');
-  else if (answer.status < 400) await keep_key(home, ctx, external_id);
+  else if (ctx.lease && answer.status < 400 && sub === 'leave') ctx.leaving = true;
+  else if (!ctx.lease && answer.status < 400) await keep_key(home, ctx, external_id);
   return { status: answer.status, body: answer.body, ...(answer.etag ? { etag: answer.etag } : {}) };
 }
 
@@ -654,6 +690,9 @@ export function is_external_request(sealed) {
 export async function answer_external(home, ctx, id, sealed) {
   let request = {}, response;
   try {
+    if (ctx.lease && (!ctx.lease.live() || !EXTERNAL_ACTIONS.has(JSON.parse(sealed.body).action))) {
+      throw new GatewayError(403, '该操作不对外部成员开放', {}, 'action_forbidden');
+    }
     if (sealed.device_id) throw new GatewayError(400, '请求同时带有设备与外部成员签名');
     if (sealed.external_id === undefined) {
       request = JSON.parse(sealed.body);
@@ -661,9 +700,9 @@ export async function answer_external(home, ctx, id, sealed) {
       if (request.machine !== ctx.machine_id) throw new GatewayError(403, '这条请求是发给另一台电脑的', {}, 'wrong_machine');
       response = request.action === 'guest-redeem' ? await guest_redeem(home, ctx, id, sealed, request) : await redeem(home, ctx, id, sealed, request);
     } else {
-      const opened = await open_external(home, id, sealed, ctx.machine_id);
+      const opened = await open_external(home, id, sealed, ctx);
       request = opened.request;
-      claim_relayed_command(home, id, request.sent_at);
+      claim_external(home, ctx, id, request.sent_at);
       const room = local_room(home, opened.entry.room_id, ctx.host);
       if (!room) throw new GatewayError(404, '房间已不在这台电脑上');
       const handler = { 'guest-api': guest_api, 'external-api': external_api, 'external-repo': external_repo, 'external-leave': external_leave }[request.action];

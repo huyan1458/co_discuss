@@ -16,7 +16,7 @@ import sys
 from urllib.parse import quote, urlencode
 import xml.etree.ElementTree as ElementTree
 
-from browser_common import (ChallengeError, describe_error, NotFoundError, NotLoggedInError, RateLimitError, ReadResponse,
+from browser_common import (ChallengeError, NotFoundError, NotLoggedInError, RateLimitError, ReadResponse,
                             SessionError, Site)
 from common import STATE_ROOT, emit, require_writable, excerpt, find_chrome, html_digest, local_time, resolve_proxy
 
@@ -26,10 +26,12 @@ from common import STATE_ROOT, emit, require_writable, excerpt, find_chrome, htm
 SITE = Site(
     name="Linux.do", state_dir=STATE_ROOT / "linux-do", base_url="https://linux.do",
     min_interval=10, rate_limit_pause=300, challenge_pause=300, home_settle_ms=5000,
-    headful_key="linuxdo_headful",
+    headful_key="linuxdo_headful", desktop_headful=False,
     challenge_hint="Cloudflare 验证尚未恢复，暂不重试本站；先用公开搜索索引继续，人工恢复见 login。",
 )
 LOGIN_TIMEOUT = 600
+LOGIN_PROFILE = "chrome-profile"
+ANONYMOUS_PROFILE = "anonymous-profile"
 POST_BATCH = 100
 SEARCH_HITS_PER_TOPIC = 3
 FEED_PATTERN = re.compile(r"latest|top/(daily|weekly|monthly)|tag/[\w\-]+")
@@ -81,7 +83,7 @@ def validate_response(response):
     challenged = title and title.group(1).strip().lower().startswith(("just a moment", "attention required"))
     if response.headers.get("cf-mitigated") == "challenge" or challenged:
         SITE.record_challenge()
-        raise ChallengeError("Cloudflare 验证页，登录状态未知；停止本站请求，先查公开索引。人工恢复用 login。")
+        raise ChallengeError("Cloudflare 返回验证页，无法判断论坛登录状态；已停止本站请求。")
     return response
 
 
@@ -132,12 +134,13 @@ def current_identity(session, manual=False):
 
 def login(session, anonymous=False):
     """打开可见窗口，等用户完成登录或真人验证，确认身份后关闭并保存。"""
+    LOGGER.info("请在 Chrome 完成验证或登录，等待终端报告成功且窗口自动关闭，不要手动关窗。")
     page = session.context.new_page()
     wait_for_request(manual=True)
     page.goto(SITE.base_url + ("/" if anonymous or has_login_cookie(session) else "/login"),
               wait_until="domcontentloaded", timeout=SITE.request_timeout)
     page.wait_for_timeout(SITE.home_settle_ms)
-    LOGGER.info("请在弹出的 Chrome 窗口中完成登录或真人验证；确认后自动保存并关闭，最长等待 10 分钟。")
+    LOGGER.info("正在核验会话，最长等待 %d 分钟。", LOGIN_TIMEOUT // 60)
 
     def check(current):
         if not (anonymous or has_login_cookie(session)) or current.title().lower().startswith("just a moment"):
@@ -215,28 +218,29 @@ def read_topic(session, topic_id, read_all, raw):
     return result
 
 
-def read_topics(args, proxy):
-    """先匿名读取；匿名 404 的帖子自动改用登录会话重试一次。"""
-    results, retry = {}, list(args.topic_ids) if args.authenticated else []
-    if not args.authenticated:
-        with browser_session(SITE.state_dir / "anonymous-profile", proxy) as session:
-            for topic_id in args.topic_ids:
-                try:
-                    results[topic_id] = read_topic(session, topic_id, args.all, args.raw)
-                except NotFoundError:
-                    retry.append(topic_id)
-    if retry:
-        with browser_session(SITE.state_dir / "chrome-profile", proxy) as session:
-            logged_in = has_login_cookie(session)
-            for topic_id in retry:
-                if not logged_in:
-                    results[topic_id] = {"id": topic_id, "error": "匿名读取 404，独立会话未登录，无法用登录重试"}
-                    continue
-                try:
-                    results[topic_id] = read_topic(session, topic_id, args.all, args.raw) | {"via": "login"}
-                except NotFoundError:
-                    results[topic_id] = {"id": topic_id, "error": "登录后仍 404：可能已删除、无权限或不存在"}
-    return {"topics": [results[topic_id] for topic_id in args.topic_ids]}
+def profile_for(args):
+    """搜索与状态使用登录目录；读帖和列表默认复用已有登录目录。"""
+    profile = SITE.state_dir / LOGIN_PROFILE
+    if getattr(args, "anonymous", False):
+        return SITE.state_dir / ANONYMOUS_PROFILE
+    if args.command in {"topic", "feed"} and not getattr(args, "authenticated", False) and not profile.is_dir():
+        return SITE.state_dir / ANONYMOUS_PROFILE
+    return profile
+
+
+def read_topics(args, session, profile):
+    """只用选定会话读帖；将 404 与成功楼层分开报告。"""
+    topics = []
+    for topic_id in args.topic_ids:
+        try:
+            result = read_topic(session, topic_id, args.all, args.raw)
+            if profile.name == LOGIN_PROFILE:
+                result["via"] = "login"
+        except NotFoundError:
+            result = {"id": topic_id, "error_type": "not_found",
+                      "error": "HTTP 404：帖子可能已删除、不存在或当前会话无权查看。"}
+        topics.append(result)
+    return {"topics": topics}
 
 
 def search(session, args):
@@ -284,38 +288,37 @@ def digest_feed_item(item):
     }
 
 
-def read_feeds(feeds, proxy):
-    """在持久匿名会话的同一网页中依次读取多个 RSS 源。"""
+def read_feeds(feeds, session):
+    """在选定会话的同一网页中读取 RSS。"""
     results = {}
-    with browser_session(SITE.state_dir / "anonymous-profile", proxy) as session:
-        for feed in feeds:
-            if not FEED_PATTERN.fullmatch(feed):
-                raise SessionError(f"不支持的 RSS 源：{feed}")
-            response = fetch_response(session, "/" + quote(feed) + ".rss")
-            if response.status != 200:
-                raise SessionError(f"RSS {feed} HTTP {response.status}，请求未成功。")
-            try:
-                root = ElementTree.fromstring(response.body)
-            except ElementTree.ParseError:
-                raise SessionError(f"RSS {feed} 不是可解析的 XML。") from None
-            results[feed] = [digest_feed_item(item) for item in root.findall("./channel/item")]
+    for feed in feeds:
+        if not FEED_PATTERN.fullmatch(feed):
+            raise SessionError(f"不支持的 RSS 源：{feed}")
+        response = fetch_response(session, "/" + quote(feed) + ".rss")
+        if response.status != 200:
+            raise SessionError(f"RSS {feed} HTTP {response.status}，请求未成功。")
+        try:
+            root = ElementTree.fromstring(response.body)
+        except ElementTree.ParseError:
+            raise SessionError(f"RSS {feed} 不是可解析的 XML。") from None
+        results[feed] = [digest_feed_item(item) for item in root.findall("./channel/item")]
     return {"source": "rss", "feeds": results}
 
 
-def execute(args, proxy):
-    """按命令选择匿名或独立登录会话并执行。"""
-    check_cooldown(manual=args.command == "login")
-    if args.command == "feed":
-        return read_feeds(args.feeds, proxy)
-    if args.command == "topic":
-        return read_topics(args, proxy)
-    anonymous = args.command == "login" and args.anonymous
-    profile = SITE.state_dir / ("anonymous-profile" if anonymous else "chrome-profile")
-    with browser_session(profile, proxy, visible=args.command == "login") as session:
-        if args.command == "login":
-            return login(session, anonymous)
+def execute(args, proxy, profile=None):
+    """在启动浏览器前检查冷却，再用选定会话执行命令。"""
+    manual = args.command == "login"
+    check_cooldown(manual=manual)
+    profile = profile if profile is not None else profile_for(args)
+    with browser_session(profile, proxy, visible=manual) as session:
+        if manual:
+            return login(session, args.anonymous)
         if args.command == "status":
             return current_identity(session)
+        if args.command == "topic":
+            return read_topics(args, session, profile)
+        if args.command == "feed":
+            return read_feeds(args.feeds, session)
         return search(session, args)
 
 
@@ -334,22 +337,37 @@ def parse_args():
     topic_parser = commands.add_parser("topic")
     topic_parser.add_argument("topic_ids", type=int, nargs="+")
     topic_parser.add_argument("--all", action="store_true", help="补齐全部楼层")
-    topic_parser.add_argument("--authenticated", action="store_true", help="跳过匿名读取，直接用登录会话")
-    commands.add_parser("feed").add_argument(
-        "feeds", nargs="*", default=["latest"], help="latest、top/daily|weekly|monthly、tag/<标签>，可多个")
+    profile_options = topic_parser.add_mutually_exclusive_group()
+    profile_options.add_argument("--authenticated", action="store_true", help="显式使用登录会话")
+    profile_options.add_argument("--anonymous", action="store_true", help="仅用匿名会话，不回退登录会话")
+    feed_parser = commands.add_parser("feed")
+    feed_parser.add_argument("feeds", nargs="*", default=["latest"],
+                             help="latest、top/daily|weekly|monthly、tag/<标签>，可多个")
+    feed_parser.add_argument("--anonymous", action="store_true", help="仅用匿名会话")
     return parser.parse_args()
 
 
-def failure_result(args, error):
-    """输出可判读的失败与后续入口，不伪装成零命中或自动调用第三方。"""
-    kind = "session_error"
-    if isinstance(error, ChallengeError):
-        kind = "challenge"
-    elif isinstance(error, NotLoggedInError):
-        kind = "not_logged_in"
-    elif isinstance(error, RateLimitError):
-        kind = "rate_limited"
-    result = {"ok": False, "error_type": kind, "message": str(error)}
+def recovery_hint(kind, context):
+    """按失败类型与会话给出恢复动作，不重试验证或限流。"""
+    if kind == "rate_limited":
+        return "等待站点冷却结束，本轮不重试；可先查公开索引。"
+    if kind in {"challenge", "not_logged_in"} or context["command"] == "login":
+        option = " --anonymous" if context["profile"] == ANONYMOUS_PROFILE else ""
+        return (f'在技能目录运行 uv run scripts/linuxdo.py login{option}，在弹出的 Chrome 完成验证或登录，'
+                "等待终端报告成功且窗口自动关闭，再复测原命令。")
+    if kind == "not_found":
+        return "核对帖子 ID 和所选会话权限，不按封禁或登录失效处理。"
+    return "运行 python scripts/check.py --site linuxdo 检查 Chrome、代理和会话。"
+
+
+def failure_result(args, error, context=None):
+    """输出失败分类、选定会话与具体恢复动作。"""
+    if context is None:
+        context = {"command": args.command, "profile": profile_for(args).name,
+                   "browser_mode": "headful" if SITE.resolve_visibility(args.command == "login") else "headless"}
+    kind = error.kind
+    result = {"ok": False, "error_type": kind, "message": str(error), **context,
+              "recovery": recovery_hint(kind, context)}
     if kind in {"challenge", "not_logged_in", "rate_limited"}:
         query = re.sub(r"\b(?:order|in|tags|category):\S+", "", getattr(args, "query", ""))
         result["fallback"] = {
@@ -359,8 +377,16 @@ def failure_result(args, error):
     return result
 
 
+def report_failure(args, error, context, result=None):
+    """标准错误和 JSON 同时报出失败，保留已取得的部分结果。"""
+    failure = failure_result(args, error, context)
+    emit((result or {}) | failure, args.output)
+    LOGGER.error("%s [%s / %s / %s] %s %s", failure["error_type"], failure["command"],
+                 failure["profile"], failure["browser_mode"], failure["message"], failure["recovery"])
+
+
 def main():
-    """运行 CLI；凭据只保存在独立 Chrome profile，错误不输出原始请求。"""
+    """运行 CLI；错误不输出原始请求或凭据。"""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -369,20 +395,28 @@ def main():
     args = parse_args()
     if not require_writable(SITE.state_dir, args.output):
         return 2
+    profile = profile_for(args)
+    context = {"command": args.command, "profile": profile.name, "browser_mode": None}
     try:
         if not find_chrome():
-            raise SessionError("未找到 Google Chrome：Linux.do 需要本机安装 Chrome（https://www.google.com/chrome/）。")
+            raise SessionError("未找到 Google Chrome，请先安装后复测。")
         with session_lock():
-            result = execute(args, resolve_proxy(args.proxy))
-        emit(result, args.output)
+            profile = profile_for(args)
+            context.update(profile=profile.name,
+                           browser_mode="headful" if SITE.resolve_visibility(args.command == "login") else "headless")
+            result = execute(args, resolve_proxy(args.proxy), profile)
+        if args.command == "status" and not result["logged_in"]:
+            raise NotLoggedInError("所选会话没有登录凭据，未向站点验证。")
+        if args.command == "topic" and any(topic.get("error_type") for topic in result["topics"]):
+            report_failure(args, NotFoundError("部分或全部请求的帖子返回 HTTP 404。"), context, result)
+            return 2
+        emit(result | context, args.output)
         return 0
     except SessionError as error:
-        emit(failure_result(args, error), args.output)
-        LOGGER.error("%s", error)
+        report_failure(args, error, context)
         return 2
     except Exception as error:
-        LOGGER.error("执行失败（%s）；未输出可能含凭据的异常详情。运行 scripts/check.py 检查环境与网络。",
-                     describe_error(error))
+        report_failure(args, SessionError(f"执行失败（{type(error).__name__}），未输出敏感异常详情。"), context)
         return 3
 
 

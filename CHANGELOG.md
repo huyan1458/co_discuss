@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.73 (2026-12-15 03:02)
+
+- Fixed: In the light theme, opening the media panel no longer dims all text on the page.
+- Fixed: Setting the model or effort for several members at once no longer fails for some of them.
+- Changed: The Goal buttons for pause, continue and edit sit in one row of equal width, and stay in place when switching between pause and continue.
+
 ## 0.6.72 (2026-12-15 00:35)
 
 - New: After you choose “Select” on members in the right sidebar's speaking order, you can change their project access, model, reasoning effort and speed in one go.

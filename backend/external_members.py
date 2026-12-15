@@ -92,9 +92,14 @@ def guard_route(connect, headers, parts):
     marked = headers.get(EXTERNAL_HEADER) is not None
     if marked and headers.get(BRIDGE_HEADER) is not None:
         raise classified(PermissionError, Text("外部成员请求不能经设备中转"), "external_route_forbidden")
-    if parts[:3] == EXTERNAL_PREFIX:
-        return
     hashed = token_hash(headers.get("X-Discussion-Token", ""))
+    if parts[:3] == EXTERNAL_PREFIX:
+        if hashed and len(parts) >= 4:
+            with connect() as connection:
+                bound = connection.execute("SELECT room_id FROM external_members WHERE token_hash=?", (hashed,)).fetchone()
+            if bound and bound["room_id"] != parts[3]:
+                raise classified(PermissionError, Text("外部成员只能使用成员范围接口"), "wrong_room")
+        return
     if not marked and hashed:
         with connect() as connection:
             marked = connection.execute("SELECT 1 FROM external_members WHERE token_hash=?", (hashed,)).fetchone() is not None
@@ -318,6 +323,8 @@ def update_external(connection, room_id, member_id, token, payload, now):
     if action == "reopen":
         return reopen_member(connection, row, now)
     if action == "revoke":
+        if "invite_version" in payload and payload["invite_version"] != row["invite_version"]:
+            raise FileExistsError(Text("房间成员已变化，请重新读取外部成员名单后再提交"))
         if row["status"] == "active":
             end_member(connection, row, "revoked")
         return owner_view(connection, external_row(connection, room_id, member_id))

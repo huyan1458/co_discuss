@@ -36,7 +36,7 @@ ${t("下架后服务链接立即失效，对方不能再提交或追问；已经
   } catch (failure) { notify("error", failure.message); }
   finally { const { [link.link_id]: _, ...rest } = revoking.value; revoking.value = rest; }
 }
-const STATES = { active: ["is-green", t("上架中")], paused: ["is-gray", t("已暂停")], revoked: ["is-gray", t("已下架")] };
+const STATES = { active: ["is-green", t("服务中")], paused: ["is-gray", t("已暂停")], revoked: ["is-gray", t("已下架")] };
 </script>
 
 <template>

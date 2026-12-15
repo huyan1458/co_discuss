@@ -44,6 +44,33 @@ test("batch model settings require the same adapter and verified API source", ()
   assert.equal(same_model_source([{ adapter: "codex_cli" }, { adapter: "claude" }]), false);
 });
 
+test("batch settings wait for each room write, continue after failure and never follow a room switch", async () => {
+  const board = readFileSync(new URL("../frontend/FreeBoard.vue", import.meta.url), "utf8");
+  const room = { value: { id: "first" } };
+  const notices = [], calls = [];
+  const bridge = { display_name: name => name, notify: (...args) => notices.push(args) };
+  const context = vm.createContext({ room, bridge, t, view: { value: { launch: {} } } });
+  vm.runInContext(board.slice(board.indexOf("async function save_batch("), board.indexOf("function batch_setting(")), context);
+  const members = ["A", "B", "C"].map(name => ({ name }));
+  const first = Promise.withResolvers();
+  const entries = members.map(({ name }) => ({ onSelect() {
+    calls.push(name);
+    return name === "A" ? first.promise : Promise.resolve(true);
+  } }));
+  const saving = context.save_batch(members, entries, "access", false);
+  await Promise.resolve();
+  assert.deepEqual(calls, ["A"]);
+  first.reject(new Error("refused"));
+  await saving;
+  assert.deepEqual(calls, ["A", "B", "C"]);
+  assert.equal(notices[0][0], "error");
+  assert.match(notices[0][1], /A.*refused/);
+  calls.length = 0;
+  entries[0].onSelect = async () => { calls.push("A"); room.value = { id: "second" }; return true; };
+  await context.save_batch(members, entries, "model", true);
+  assert.deepEqual(calls, ["A"]);
+});
+
 test("batch choices retain unavailable levels and only apply the intersection", () => {
   const menu = (...children) => ({ children });
   const read = { value: "read", checked: true }, write = { value: "write" };

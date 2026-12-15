@@ -351,15 +351,17 @@ async function relay_send_once(target, identity, action, payload, { fetcher = fe
   const data = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(id) }, key, encoder.encode(JSON.stringify(plain)));
   const { kty, crv, x, y } = await subtle.exportKey('jwk', ephemeral.publicKey);
   const envelope = { key: { kty, crv, x, y }, iv: Buffer.from(iv).toString('base64'), data: Buffer.from(data).toString('base64') };
-  const route = `/api/machines/${encodeURIComponent(target.machine)}/${redeem ? 'pair' : 'relay'}`;
+  const route = target.relay_token ? `/api/external_only/${encodeURIComponent(target.machine)}`
+    : `/api/machines/${encodeURIComponent(target.machine)}/${redeem ? 'pair' : 'relay'}`;
   const headers = { 'Content-Type': 'application/json' };
-  if (!redeem) {
+  if (target.relay_token) headers['X-CoDiscuss-External-Relay'] = target.relay_token;
+  else if (!redeem) {
     const seconds = String(Math.floor(Date.now() / 1000));
     headers['X-CoDiscuss-Device'] = `${target.machine}.${identity.key_id}.${seconds}.${await sign_text(identity.private_key, `POST\n${route}\n${seconds}`)}`;
   }
   let response;
   try {
-    response = await fetcher(`${target.site}${route}`, { method: 'POST', headers, body: JSON.stringify({ id, envelope, wait }),
+    response = await fetcher(`${target.site}${route}`, { ...(target.relay_token ? { redirect: 'error' } : {}), method: 'POST', headers, body: JSON.stringify({ id, envelope, wait }),
       signal: AbortSignal.timeout(wait + REQUEST_TIMEOUT_MS) });
   } catch (error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') throw Object.assign(failure('unconfirmed', '对方电脑未在限时内答复，结果待确认'), { unconfirmed: true });

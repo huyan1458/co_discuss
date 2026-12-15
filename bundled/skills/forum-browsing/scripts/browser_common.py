@@ -14,6 +14,7 @@ from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
+import sys
 import time
 from urllib.parse import urlparse
 
@@ -133,7 +134,7 @@ class Site:
     """一个站点的会话参数与共用操作。
 
     direct 为真表示国内站：未显式给代理时，Chrome 加 --no-proxy-server，不走系统代理。
-    headful_key 是本机配置里强制可见窗口的键（Linux.do 服务器部署用）。
+    headful_key 指定显式模式配置，desktop_headful 让该站在桌面默认使用可见窗口。
     """
 
     name: str
@@ -148,6 +149,7 @@ class Site:
     home_settle_ms: int = 5000
     headful_key: str = ""
     challenge_hint: str = "需要立即恢复时由用户运行 login。"
+    desktop_headful: bool = False
 
     def prepare_state(self):
         """创建仅供本工具使用的状态目录，并限制凭据目录的本地权限。"""
@@ -241,12 +243,24 @@ class Site:
             except BrowserError:
                 pass
 
+    def resolve_visibility(self, visible=False, config=None):
+        """交互登录强制可见，普通读取优先用明确配置，其次使用桌面默认。"""
+        if visible:
+            return True
+        config = load_config() if config is None else config
+        override = config.get(self.headful_key)
+        if isinstance(override, bool):
+            return override
+        return self.desktop_headful and (
+            sys.platform in {"win32", "darwin"} or bool(config.get("linuxdo_display") or os.environ.get("DISPLAY"))
+        )
+
     def start_session(self, profile, proxy, visible):
         """按站点参数构造 StealthySession（尚未启动）。"""
         config = load_config()
         if config.get("linuxdo_display"):
             os.environ["DISPLAY"] = config["linuxdo_display"]
-        visible = visible or bool(self.headful_key and config.get(self.headful_key, False))
+        visible = self.resolve_visibility(visible, config)
         flags = ["--no-proxy-server"] if self.direct and not proxy else []
         return StealthySession(
             user_data_dir=str(profile), real_chrome=True, headless=not visible,

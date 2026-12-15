@@ -947,9 +947,10 @@ function role_disabled(item, role) {
   opacity: .5;
 }
 
-/* Greyed text on the light theme's white fell below a readable contrast; the labels stay legible, the fields look off. */
-:global(:root[data-theme="channel-light"]) .media-head-btn:disabled,
-:global(:root[data-theme="channel-light"]) .media-panel .is-off {
+/* Greyed text on the light theme's white fell below a readable contrast; the labels stay legible, the fields look off.
+   Plain selector, not :global(): scoped :global(X) .y compiles to bare X and would dim the whole page. */
+:root[data-theme="channel-light"] .media-head-btn:disabled,
+:root[data-theme="channel-light"] .media-panel .is-off {
   opacity: .68;
 }
 

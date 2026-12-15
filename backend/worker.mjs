@@ -527,11 +527,32 @@ async function finish_machine_command(database, machine_id, command_id, token, p
   return { id: command_id, status: "done" };
 }
 
-/**
- * Authenticate relay traffic, then hand it to the computer's relay object: the computer's socket by its token, a device's
- * socket and requests by the administrator session. Credentials travel as WebSocket subprotocols, never in the URL.
- * Without the RELAY binding the route is absent and both sides keep the D1 command queue.
- */
+/** Role-specific, short-lived credentials never authorize a regular machine or device. */
+async function handle_external_only(env, request, lease_id) {
+  const socket = request.method === "GET" && request.headers.get("Upgrade") === "websocket";
+  const protocols = (request.headers.get("Sec-WebSocket-Protocol") || "").split(",").map(value => value.trim());
+  const token = socket ? protocols.find(value => value.startsWith("external_only."))?.slice(14)
+    : request.headers.get("X-CoDiscuss-External-Relay");
+  const match = /^(\d{10})\.([0-9a-f]{64})$/.exec(token || "");
+  const forbidden = new HttpError(403, "电脑编号或凭据无效");
+  if (!env.EXTERNAL_RELAY_SECRET || !env.RELAY || !/^[A-Za-z0-9_-]{1,80}$/.test(lease_id)
+      || !match || Number(match[1]) * 1000 <= Date.now()
+      || (socket ? !protocols.includes(RELAY_PROTOCOL) : request.method !== "POST" || request.headers.has("Upgrade"))) throw forbidden;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(env.EXTERNAL_RELAY_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const signature = Uint8Array.from(match[2].match(/../g), hex => parseInt(hex, 16));
+  const message = `external_only\n${socket ? "machine" : "request"}\n${lease_id}\n${match[1]}`;
+  if (!await crypto.subtle.verify("HMAC", key, signature, encoder.encode(message))) throw forbidden;
+  // Formal relay names always contain a region suffix separated by a colon.
+  const target = env.RELAY.get(env.RELAY.idFromName("external_only/" + lease_id));
+  if (!socket) return forward_relay(target, await read_payload(request));
+  const forwarded = new Request(request);
+  forwarded.headers.set("X-Relay-Role", "machine");
+  forwarded.headers.set("Sec-WebSocket-Protocol", RELAY_PROTOCOL);
+  return target.fetch(forwarded);
+}
+
+/** Authenticate the paired computer or device before handing its traffic to the relay object. */
 async function handle_relay(env, request, machine_id) {
   const started = performance.now();
   if (!env.RELAY) throw new HttpError(404, "中转未配置");
@@ -757,6 +778,7 @@ async function fetch_request(request, env) {
     if (url.pathname === "/robots.txt") return respond("User-agent: *\nAllow: /\n", 200, true);
     if (parts[0] !== "api") return env.ASSETS.fetch(request);
     if (!["GET", "POST"].includes(request.method)) return new Response(null, { status: 501 });
+    if (parts.length === 3 && parts[1] === "external_only") return await handle_external_only(env, request, parts[2]);
     if (parts.length === 4 && parts[1] === "machines" && parts[3] === "relay") return await handle_relay(env, request, parts[2]);
     if (parts.length === 4 && parts[1] === "machines" && parts[3] === "pair") return await handle_pairing(env, request, parts[2]);
     // Where the hosted accounts' entry Worker of this site is (deployed with it, `ENTRY_URL` in the private config), so a

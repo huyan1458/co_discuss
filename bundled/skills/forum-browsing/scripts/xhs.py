@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 from common import STATE_ROOT, emit, require_writable, html_digest, local_time
+from video_common import clock, transcript_lines
 
 
 SERVICE_DIR = Path(os.environ.get("XHS_MCP_DIR") or Path.home() / ".xiaohongshu-mcp")
@@ -42,6 +43,9 @@ MIN_INTERVAL = 20
 CHALLENGE_PAUSE = 1800
 ALL_COMMENTS_LIMIT = 100
 NOTE_PATH_PREFIXES = ("/explore/", "/discovery/item/", "/search_result/")
+# 字幕按此顺序挑选：source 是视频原语言，其后是中文、英文
+SUBTITLE_KEYS = ("source", "zh-CN", "en-US")
+SUBTITLE_TIMEOUT = 30
 LOGGER = logging.getLogger("forum_browsing")
 
 
@@ -206,6 +210,40 @@ def digest_comment(comment, number, reply_to):
             "links": links, "images": len(comment.get("pictures") or []), "ip": comment.get("ipLocation")}
 
 
+def pick_mp4(media):
+    """从各编码档里挑一个带音轨的 MP4；fmp4 档常没有音轨，不选。"""
+    for streams in (media.get("stream") or {}).values():
+        for stream in streams or []:
+            if stream.get("format") == "mp4" and stream.get("audioCodec") and stream.get("masterUrl"):
+                return stream["masterUrl"]
+    return None
+
+
+def fetch_subtitle(subtitles):
+    """下载一份 SRT 字幕，返回 (来源说明, 原文)；没有或下载失败时原文为空。"""
+    for key in SUBTITLE_KEYS + tuple(k for k in subtitles if k not in SUBTITLE_KEYS):
+        entry = next((item for item in subtitles.get(key) or [] if item.get("url")), None)
+        if not entry:
+            continue
+        label = f"小红书平台字幕（{key}，{entry.get('language') or '未知语言'}）"
+        try:
+            with urlopen(Request(entry["url"]), timeout=SUBTITLE_TIMEOUT) as response:
+                return label, response.read().decode("utf-8", "replace")
+        except (URLError, OSError) as error:
+            return f"{label}下载失败：{error}", ""
+    return "无字幕", ""
+
+
+def digest_video(video):
+    """视频笔记的时长、MP4 地址与带时间戳的字幕；地址带签名，过一段时间会失效。"""
+    media = video.get("media") or {}
+    seconds = (video.get("capa") or {}).get("duration") or (media.get("video") or {}).get("duration")
+    label, text = fetch_subtitle(video.get("subtitles") or {})
+    lines = transcript_lines(text) if text else []
+    return {"duration": clock(seconds) if seconds else None, "video_url": pick_mp4(media),
+            "transcript_source": label + ("（解析为空）" if text and not lines else ""), "transcript": lines}
+
+
 def read_note(url, read_all, raw):
     """读取一篇笔记的正文与评论；read_all 时加载全部一级评论并展开回复。"""
     note_id, token = parse_note_url(url)
@@ -234,6 +272,8 @@ def read_note(url, read_all, raw):
         "complete": total is not None and len(posts) - 1 >= total and not comments.get("hasMore"),
         "related": [], "posts": posts,
     }
+    if note.get("video"):
+        result.update(digest_video(note["video"]))
     if raw:
         result["raw"] = data
     return result

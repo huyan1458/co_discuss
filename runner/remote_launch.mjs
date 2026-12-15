@@ -152,7 +152,7 @@ function p256_pair() {
 }
 
 /** One key pair to decrypt relayed commands and one to sign the device list the website checks devices against. */
-function command_keys() {
+export function command_keys() {
   const command = p256_pair(), signing = p256_pair();
   return { public_key: command.public, private_key: command.private, sign_public_key: signing.public, sign_private_key: signing.private };
 }

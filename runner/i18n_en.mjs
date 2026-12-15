@@ -1548,6 +1548,8 @@ export default {
   "外部成员只能访问自己加入的房间": "An external member can only access the room it joined",
   "外部成员只能读取 JSON 回答": "External members can only receive JSON answers",
   "外部成员登记表正被占用，请稍后重试": "The external member registry is busy. Try again shortly",
+  "外部租约验证失败": "External lease verification failed",
+  "外部专家暂时满员": "No external expert slots available",
   "外部成员签名无效": "Invalid external member signature",
   "外部成员请求地址无效": "Invalid external member request path",
   "外部成员资格已结束": "This external membership has ended",

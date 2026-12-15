@@ -1,6 +1,9 @@
 /** External members (子Task2): invites, redemption, the gateway's four actions, and the website letting their keys through. */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHmac, sign } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +15,9 @@ import { DEVICE_ACTIONS, device_command, machine_fingerprint, pairing_passkey_ch
 import { create_invite, external_entries, invite_proof, list_invites, revoke_invite } from '../runner/external_gateway.mjs';
 import { answer_request } from '../runner/relay_channel.mjs';
 import { guard_remote_request } from '../runner/remote_policy.mjs';
-import { keyed_links, machine_link, RELAYED_ACTIONS, relay_cipher, seal } from '../runner/remote_launch.mjs';
+import { relay_send } from '../runner/external_client.mjs';
+import { hire_external } from '../runner/external_hire.mjs';
+import { command_keys, unseal, keyed_links, machine_link, RELAYED_ACTIONS, relay_cipher, seal } from '../runner/remote_launch.mjs';
 import { software_device, software_passkey } from './passkey_authenticator.mjs';
 
 // Messages are asserted in their Chinese source text, whatever this computer's language.
@@ -22,9 +27,9 @@ let sequence = 0;
 const next_id = () => `external-request-${String(++sequence).padStart(6, '0')}`;
 
 /** A computer bound to SITE with one local room whose project folder holds a source file and a secret. */
-function computer(t) {
+function computer(t, cleanup = true) {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-external-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  if (cleanup) t.after(() => rmSync(home, { recursive: true, force: true }));
   const project = join(home, 'project');
   mkdirSync(join(project, 'src'), { recursive: true });
   writeFileSync(join(project, 'src', 'app.js'), 'export const answer = 42;\n');
@@ -259,7 +264,13 @@ test('an external signer reaches only the external actions, never the device act
 
 test('external-api forwards only the member\'s own room routes with its own credential; an ended membership drops the key', async t => {
   const { env } = await joined(t);
-  for (const path of [`/api/rooms/${ROOM}/messages`, `/api/external/rooms/other/view`, `/api/external/rooms/${ROOM}/../../local/settings`, '/api/local/settings',
+  for (const prefix of ['/api/rooms', '/api/external/rooms']) {
+    for (const route of ['view', 'messages', 'events']) {
+      const path = `${prefix}/other/${route}`;
+      assert.equal((await env.send('external-api', { path, token: env.token })).status, 403, path);
+    }
+  }
+  for (const path of [`/api/rooms/${ROOM}/messages`, `/api/external/rooms/${ROOM}/../../local/settings`, '/api/local/settings',
     `http://evil.test/api/external/rooms/${ROOM}/view`, `/api/external/rooms/${ROOM}/view?x=<script>`]) {
     assert.equal((await env.send('external-api', { path, token: env.token })).status, 400, path);
   }
@@ -286,6 +297,8 @@ test('a replayed request is not run twice', async t => {
 
 test('external-repo returns content only after the read is recorded and charged; refusals are recorded too', async t => {
   const { env } = await joined(t);
+  // An isolated Git root keeps the outer repository's .test-tmp exclusion out of the fixture.
+  execFileSync('git', ['init', '-q'], { cwd: env.project, windowsHide: true });
   assert.deepEqual((await env.send('external-repo', { op: 'ls', token: env.token })).body, { directories: [{ root: 0, name: 'project' }] });
   const read = await env.send('external-repo', { op: 'read', root: 0, path: 'src/app.js', token: env.token });
   assert.equal(read.status, 200, read.body.error);
@@ -402,8 +415,8 @@ test('a paired device manages this computer\'s invited rooms as the computer doe
 
 test('the local website\'s own page issues and lists invites without a credential, through the owner stand-in it adds', async t => {
   const { start_python_site, create_room, site_json } = await import('./external_harness.mjs');
-  const env = computer(t);
-  const site = await start_python_site(t, env.home, {}, { local_launch: true });
+  const env = computer(t, false);
+  const site = await start_python_site(t, env.home, {}, { local_launch: true, cleanup_home: true });
   const room = await create_room(site.url);
   writeFileSync(env.config, JSON.stringify({ room: room.room.id, site: site.url, token: room.owner, cwd: env.project, extra_directories: [] }));
   // What the page sends: same-origin, marked local, no room credential; the website stands in for the owner.
@@ -428,4 +441,184 @@ test('a paired device may set every invited-room setting, unrestricted included,
     }
     assert.doesNotThrow(() => policy('invited-join', { invite: 'https://b.pages.dev/join#x', adapter: 'claude' }));
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+const seconds = () => Math.floor(Date.now() / 1000);
+const signed_ticket = (key, fields) => ({ ...fields, sig: sign('sha256', Buffer.from(JSON.stringify(fields)),
+  { key, format: 'jwk', dsaEncoding: 'ieee-p1363' }).toString('base64url') });
+
+function authority(t) {
+  const root = command_keys(), node = command_keys();
+  const old = process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY;
+  process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY = JSON.stringify(root.sign_public_key);
+  t.after(() => {
+    if (old === undefined) delete process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY;
+    else process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY = old;
+  });
+  const node_cert = signed_ticket(root.sign_private_key, { node_id: 'node', node_enc_pubkey: node.public_key,
+    node_sign_pubkey: node.sign_public_key, not_before: seconds() - 1, not_after: seconds() + 3600 });
+  const reserve = (lease_id, client_nonce, lease_sign_pubkey) => {
+    const expires_at = seconds() + 100;
+    const lease_attestation = signed_ticket(node.sign_private_key, { lease_id, client_nonce, lease_sign_pubkey, expires_at });
+    return { lease_id, expires_at, lease_attestation, node_cert, reserve_token: 'reserved', relay_url: SITE,
+      relay_token: (seconds() + 3600) + '.' + 'a'.repeat(64) };
+  };
+  return { reserve, node };
+}
+
+test('capacity, a substituted certificate, expired ticket and old nonce fail before seat creation', async t => {
+  const { reserve } = authority(t), { home } = computer(t);
+  const key = command_keys().public_key;
+  for (const scenario of ['capacity', 'certificate', 'expired', 'nonce', 'signature']) {
+    const fetcher = async (_, options) => {
+      if (scenario === 'capacity') return Response.json({}, { status: 429 });
+      const ticket = reserve('id', scenario === 'nonce' ? 'old' : JSON.parse(options.body).client_nonce, key);
+      if (scenario === 'certificate') ticket.node_cert = { ...ticket.node_cert, node_id: 'changed' };
+      if (scenario === 'expired') ticket.expires_at = ticket.lease_attestation.expires_at = seconds() - 1;
+      if (scenario === 'signature') ticket.lease_attestation.lease_sign_pubkey = command_keys().public_key;
+      return Response.json(ticket);
+    };
+    await assert.rejects(hire_external(home, { gateway: SITE, code: 'trial', token: OWNER, room_id: ROOM },
+      { fetcher, local_fetch: () => assert.fail('unexpected seat') }), { status: scenario === 'capacity' ? 429 : 403 });
+  }
+});
+
+async function leased(t, authority, id) {
+  const { home, project } = computer(t), website = local_website(project);
+  const before = readFileSync(join(home, 'machine-links.json'));
+  const link = { id }, member = await invitee(link);
+  let socket, code;
+  class Socket extends EventTarget {
+    readyState = WebSocket.OPEN;
+    constructor() {
+      super();
+      socket = this;
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    close() { this.readyState = WebSocket.CLOSED; }
+    input(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) })); }
+    send(data) { this.dispatchEvent(new MessageEvent('sent', { data })); }
+  }
+  const fetcher = async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url === SITE + '/api/reserve') return Response.json(authority.reserve(id, body.client_nonce, member.key.public_key));
+    assert.equal(url, SITE + '/api/dispatch');
+    link.public_key = body.public_key;
+    const key = await relay_cipher(authority.node.private_key, body.public_key);
+    const opened = await unseal(key, body.envelope, 'external-hire:' + id);
+    assert.equal(opened.room_id, ROOM);
+    assert.equal(opened.lease_id, id);
+    code = opened.invite_code;
+    assert.ok(code && !options.body.includes(code));
+    return Response.json({});
+  };
+  let changes;
+  const local_fetch = (url, options) => {
+    if (!url.endsWith('/api/updates')) return website.fetcher(url, options);
+    return new Response(new ReadableStream({ start(controller) {
+      changes = () => controller.enqueue(Buffer.from('event: change\ndata: {}\n\n'));
+      options.signal.addEventListener('abort', () => controller.close(), { once: true });
+    } }));
+  };
+  const handle = await hire_external(home, { gateway: SITE, code: 'trial', room_id: ROOM, token: OWNER },
+    { Socket, fetcher, local_fetch });
+  t.after(handle.revoke);
+  assert.deepEqual(readFileSync(join(home, 'machine-links.json')), before);
+  assert.equal(existsSync(join(home, 'external.json')), false);
+  const deliver = async ({ shared, frame }) => {
+    const sent = once(socket, 'sent', { signal: AbortSignal.timeout(2000) });
+    socket.input({ ...frame, type: 'request' });
+    const answer = JSON.parse((await sent)[0].data);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Buffer.from(answer.envelope.iv, 'base64'),
+      additionalData: Buffer.from(frame.id + ':response') }, shared, Buffer.from(answer.envelope.data, 'base64'));
+    return JSON.parse(gunzipSync(Buffer.from(plain)).toString());
+  };
+  return { member, link, code, deliver, socket, handle, website, changes };
+}
+
+test('two leases on one node reject key swaps and replay but allow a fresh same-key retry', async t => {
+  const issuer = authority(t);
+  const pair = await Promise.all(['lease1', 'lease2'].map(id => leased(t, issuer, id)));
+  await Promise.all(pair.map(async ({ member, link, code, deliver }) => {
+    const wrong = await invitee(link);
+    assert.equal((await deliver(await wrong.redeem(next_id(), code))).status, 403);
+    const first = await member.redeem(next_id(), code);
+    const joined = await deliver(first);
+    assert.equal(joined.status, 200);
+    assert.equal((await deliver(first)).status, 403);
+    const retry = await deliver(await member.redeem(next_id(), code));
+    assert.equal(retry.body.token, joined.body.token);
+  }));
+});
+
+test('local seat revocation closes an idle temporary socket without a remote request', async t => {
+  const { socket, website, changes } = await leased(t, authority(t), 'idle');
+  website.state.ended = true;
+  changes();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(socket.readyState, WebSocket.CLOSED);
+});
+
+test('the reservation deadline closes an unredeemed socket', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { socket } = await leased(t, authority(t), 'deadline');
+  t.mock.timers.tick(101000);
+  assert.equal(socket.readyState, WebSocket.CLOSED);
+});
+
+test('temporary member leaves with its own token and receives the final answer before disconnection', async t => {
+  const { socket, member, code, deliver } = await leased(t, authority(t), 'leave');
+  const joined = await deliver(await member.redeem(next_id(), code));
+  const result = await deliver(await member.signed(next_id(), { action: 'external-leave', payload: { token: joined.body.token } }));
+  assert.equal(result.status, 200);
+  assert.equal(socket.readyState, WebSocket.CLOSED);
+});
+
+test('temporary sockets drop bypass frames, reject device actions and disconnect on revocation', async t => {
+  const { socket, member, deliver, handle, website } = await leased(t, authority(t), 'lease3');
+  const count = website.calls.length;
+  for (const type of ['entry', 'entry-start', 'bot_mcp', 'order_link']) socket.input({ type, id: next_id() });
+  assert.equal((await deliver(await member.signed(next_id(), { action: 'room-api', payload: {} }))).status, 403);
+  assert.equal(website.calls.length, count);
+  handle.revoke();
+  assert.equal(socket.readyState, WebSocket.CLOSED);
+  assert.equal(website.calls.at(-1).body.action, 'revoke');
+});
+
+test('the external client and Worker carry only a sealed lease request to the dedicated object', async () => {
+  const node = command_keys(), link = command_keys(), until = seconds() + 120;
+  const secret = 'request-test', machine = 'isolated';
+  const mac = createHmac('sha256', secret).update(`external_only\nrequest\n${machine}\n${until}`).digest('hex');
+  const target = { site: SITE, machine, machine_key: link.public_key, relay_token: until + '.' + mac };
+  const identity = { private_key: node.sign_private_key };
+  const env = { EXTERNAL_RELAY_SECRET: secret, RELAY: { idFromName: name => name, get: name => ({
+    async fetch(_, options) {
+      assert.equal(name, 'external_only/isolated');
+      assert.equal(options.headers['X-Relay-Role'], 'request');
+      const { id, envelope } = JSON.parse(options.body);
+      const key = await relay_cipher(link.private_key, envelope.key);
+      const opened = await unseal(key, envelope, id);
+      assert.equal(JSON.parse(opened.body).action, 'external-redeem');
+      return Response.json({ status: 'done', response: await seal(key, { status: 200 }, id + ':response') });
+    },
+  }) } };
+  const fetcher = (url, options) => worker.fetch(new Request(url, options), env);
+  const result = await relay_send(target, identity, 'external-redeem', {}, { fetcher, retry_delays: [] });
+  assert.equal(result.status, 200);
+});
+
+test('Worker binds external_only tokens to the lease, role and expiry in a separate relay namespace', async () => {
+  const secret = 'test-secret', url = SITE + '/api/external_only/lease';
+  const env = { EXTERNAL_RELAY_SECRET: secret, RELAY: { idFromName: name => name,
+    get: name => ({ fetch: request => Response.json({ name, role: request.headers.get('X-Relay-Role') }) }) } };
+  const connect = (role, id, until) => {
+    const mac = createHmac('sha256', secret).update(`external_only\n${role}\n${id}\n${until}`).digest('hex');
+    return worker.fetch(new Request(url, { headers: { Upgrade: 'websocket',
+      'Sec-WebSocket-Protocol': `codiscuss-relay, external_only.${until}.${mac}` } }), env);
+  };
+  const future = seconds() + 100;
+  assert.equal((await connect('request', 'lease', future)).status, 403);
+  assert.equal((await connect('machine', 'other', future)).status, 403);
+  assert.equal((await connect('machine', 'lease', seconds() - 1)).status, 403);
+  assert.deepEqual(await (await connect('machine', 'lease', future)).json(), { name: 'external_only/lease', role: 'machine' });
 });

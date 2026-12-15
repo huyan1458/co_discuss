@@ -101,6 +101,12 @@ python scripts/check.py --site hackernews,v2ex --deep
      - 建议用小号，因为同一个账号的网页端只能登录一处。
   3. 服务第一次启动时会自己下载浏览器，可能要等几分钟。
 
+## 聚合搜索接口
+
+在 [Monid 控制台](https://app.monid.ai/access/api-keys) 创建 API key，把它作为一行纯文本存到 `~/.forum-browsing/monid.key`。设置了 `FORUM_STATE_DIR` 时，将文件放在该目录。也可通过本机环境变量 `MONID_API_KEY` 提供密钥，其值优先于文件。凭据只保存在本机，分享 Skill 时勿附带本机状态目录。
+
+运行 `python scripts/aggregate.py --provider monid status` 查看配置、余额和当日用量。网络需要代理时沿用公共代理配置，也可以加 `--proxy`。各平台的命令和免费额度见 [聚合搜索接口](aggregate.md)。
+
 ## 可选增强
 
 本技能只读文字。下面的能力由其他技能提供，不装不影响查帖；用户需要时再装，不替用户自动安装。
@@ -139,7 +145,7 @@ uv pip install --python venv/bin/python "scrapling[fetchers]==0.5.1" "twscrape==
 
 - `proxy`：需要代理才能访问时才填。也可以用环境变量 `FORUM_PROXY`。
 - `utc_offset`：用户所在时区。只在机器的系统时区和用户所在时区不一致时才需要填。
-- 已有 Linux 图形环境可配置 `linuxdo_display`（如 `:91`）与 `linuxdo_headful: true`，让日常读取沿用登录时的显示环境；没有这个环境时不要照抄。Windows 日常读取默认隐藏，只有 `login` 打开可见窗口。
+- Linux.do 日常读取默认无头（`login` 仍始终弹出可见窗口）；如确需可见窗口排查，可在配置中显式设 `linuxdo_headful: true`（Linux 图形环境可配合 `linuxdo_display`，如 `:91`；无图形环境时不要照抄）。
 - 状态根目录默认是 `~/.forum-browsing`，可以用环境变量 `FORUM_STATE_DIR` 改。
 - **不要放在 AppData 下**：MSIX 打包的宿主（Claude、Codex 桌面版等）会把写入 AppData 的内容重定向到各自的包目录，结果是每个宿主各存一份会话，一边登录了，另一边看不到。
 - **合规与隐私边界**：仅使用用户本人授权的本机会话做只读检索，遵守各目标站点的服务条款及脚本内置的请求间隔与冷却限制；分享或打包 Skill 时只包含技能目录本身，`~/.forum-browsing` 和 `~/.xiaohongshu-mcp` 含有本机登录状态，严禁随包分发。

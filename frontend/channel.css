@@ -2045,14 +2045,23 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 :root[data-effects="reduced"] * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 :root[data-theme^="channel"] :is(.channel-search-input input, .channel-surface-button:not(:hover), .pb-action:not(:hover)) { border-color: var(--channel-edge-control); }
 :root[data-theme^="channel"] :is(.channel-search-input input, .channel-surface-button, .pb-action:not(:disabled)) { box-shadow: var(--channel-shadow-control); }
-/* Discussion and Goal run controls carry their intent as a tint (pause amber, continue green, edit accent, end red) with a hairline edge and top highlight instead of a heavy neutral outline. */
-.pb-action[data-tone="warning"] { --pb-tone: var(--ui-warning); }
-.pb-action[data-tone="success"] { --pb-tone: var(--ui-success); }
-.pb-action[data-tone="accent"] { --pb-tone: var(--channel-accent); }
-.pb-action[data-tone="info"] { --pb-tone: var(--ui-info); }
-.pb-action[data-tone="danger"] { --pb-tone: var(--ui-error); }
-:root[data-theme^="channel"] .pb-action[data-tone] { border-color: color-mix(in srgb, var(--pb-tone) 26%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--pb-tone) 18%, transparent), color-mix(in srgb, var(--pb-tone) 9%, transparent)); color: color-mix(in srgb, var(--pb-tone) 82%, var(--ui-text-highlighted)); font-weight: 500; box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 9%, transparent), 0 1px 2px #0000001f; }
-:root[data-theme^="channel"] .pb-action[data-tone]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--pb-tone) 42%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--pb-tone) 28%, transparent), color-mix(in srgb, var(--pb-tone) 16%, transparent)); color: color-mix(in srgb, var(--pb-tone) 90%, var(--ui-text-highlighted)); }
+/* Discussion and Goal run controls follow the site button language instead of one hue per button:
+   continue = solid primary (same as .channel-primary-button), pause = accent tint (same as .pb-restart "开启讨论"),
+   skip / edit = neutral surface, end = neutral surface with a muted red label that only turns into a red tint on hover. */
+:root[data-theme^="channel"] .pb-action[data-tone] { font-weight: 500; }
+:root[data-theme^="channel"] .pb-action[data-tone="accent"] { border-color: color-mix(in srgb, var(--channel-accent) 45%, transparent); background: color-mix(in srgb, var(--channel-accent) 14%, transparent); color: var(--channel-accent); }
+:root[data-theme^="channel"] .pb-action[data-tone="accent"]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--channel-accent) 60%, transparent); background: color-mix(in srgb, var(--channel-accent) 24%, transparent); color: var(--channel-accent); }
+:root[data-theme^="channel"] .pb-action[data-tone="accent"]:active:not(:disabled) { background: color-mix(in srgb, var(--channel-accent) 30%, transparent); }
+:root[data-theme^="channel"] .pb-action[data-tone="primary"] { border-color: #ffffff0b; background: #5865f2; color: #fff; box-shadow: 0 1px 2px #0003; }
+:root[data-theme^="channel"] .pb-action[data-tone="primary"]:hover:not(:disabled) { border-color: #ffffff0b; background: #6874fa; color: #fff; }
+:root[data-theme^="channel"] .pb-action[data-tone="primary"]:active:not(:disabled) { background: #4752c4; }
+:root[data-theme="channel-light"] .pb-action[data-tone="primary"] { border-color: #0969da; background: #0969da; box-shadow: 0 1px 2px #00000012; }
+:root[data-theme="channel-light"] .pb-action[data-tone="primary"]:hover:not(:disabled) { border-color: #075bbd; background: #075bbd; }
+:root[data-theme="channel-light"] .pb-action[data-tone="primary"]:active:not(:disabled) { background: #064c9e; }
+:root[data-theme^="channel"] .pb-action[data-tone="danger"] { color: color-mix(in srgb, var(--ui-error) 70%, var(--ui-text-muted)); }
+:root[data-theme^="channel"] .pb-action[data-tone="danger"]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ui-error) 45%, transparent); background: color-mix(in srgb, var(--ui-error) 12%, transparent); color: var(--ui-error); }
+:root[data-theme^="channel"] .pb-action[data-tone="danger"]:active:not(:disabled) { background: color-mix(in srgb, var(--ui-error) 18%, transparent); }
+:root[data-theme^="channel"] .pb-action:not([data-tone]):active:not(:disabled) { background: var(--ui-bg-accented); }
 :root[data-theme^="channel"] .pb-action[data-tone]:disabled { box-shadow: none; }
 :root[data-theme^="channel"] :is(.channel-message:not(:hover), .channel-composer, .turn-panel, .summary-form) { border-color: var(--channel-edge-panel); }
 :root[data-theme^="channel"] :is(.channel-message, .turn-panel, .summary-form) { box-shadow: var(--channel-shadow-panel); }

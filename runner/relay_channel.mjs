@@ -480,12 +480,58 @@ export async function answer_request(home, site, link, frame, { run = run_launch
   return finish_response(response);
 }
 
-/** Pass the local website's change notices to the devices while the relay is connected. */
-async function forward_changes(home, socket, signal) {
+/** A temporary socket never installs the paired connection's frame handlers or sends room events. */
+export async function connect_external_only(home, lease, { fetcher, Socket = WebSocket } = {}) {
+  const url = lease.site.replace(/^https:/, 'wss:') + '/api/external_only/' + lease.link.id;
+  const socket = new Socket(url, [RELAY_PROTOCOL, 'external_only.' + lease.token]);
+  let last = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - last >= SILENCE_MS || !lease.live()) return lease.close();
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send('ping');
+      lease.check().catch(lease.close);
+    }
+  }, PING_MS);
+  lease.signal.addEventListener('abort', () => {
+    clearInterval(timer);
+    socket.close();
+  }, { once: true });
+  socket.addEventListener('message', async ({ data }) => {
+    if (!lease.live()) return;
+    if (data === 'pong') { last = Date.now(); return; }
+    try {
+      const frame = JSON.parse(data);
+      if (frame?.type !== 'request' || typeof frame.id !== 'string' || !frame.envelope?.key) return;
+      const key = await relay_cipher(lease.link.private_key, frame.envelope.key);
+      const sealed = await unseal(key, frame.envelope, frame.id);
+      const ctx = { lease, link: lease.link, machine_id: lease.link.id, fetcher };
+      const { response } = await answer_external(home, ctx, frame.id, sealed);
+      try {
+        const envelope = await seal_compressed(key, response, frame.id + ':response');
+        if (lease.live()) socket.send(JSON.stringify({ type: 'response', id: frame.id, envelope }));
+      } finally {
+        if (ctx.leaving) lease.close();
+      }
+    } catch { /* Malformed ciphertext cannot select any other handler. */ }
+  });
+  return new Promise((resolve, reject) => {
+    lease.signal.addEventListener('abort', () => reject(new Error('external_only')), { once: true });
+    socket.addEventListener('close', lease.close);
+    socket.addEventListener('error', lease.close);
+    socket.addEventListener('open', () => {
+      forward_changes(home, socket, lease.signal, lease, fetcher);
+      resolve();
+    }, { once: true });
+  });
+}
+
+/** Temporary leases only recheck the local seat, never forward notices. */
+async function forward_changes(home, socket, signal, lease, fetcher = site_fetch) {
   while (!signal.aborted && socket.readyState === WebSocket.OPEN) {
     try {
-      const response = await site_fetch(`http://127.0.0.1:${local_settings(home).port || 8765}/api/updates`, { signal, headers: { accept: 'text/event-stream' } });
+      const response = await fetcher(`http://127.0.0.1:${local_settings(home).port || 8765}/api/updates`, { signal, headers: { accept: 'text/event-stream' } });
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+      if (lease) await lease.check();
       const decoder = new TextDecoder();
       let buffer = '';
       for await (const chunk of response.body) {
@@ -497,6 +543,10 @@ async function forward_changes(home, socket, signal) {
           let change = {};
           try { change = JSON.parse(frame.match(/^data: (.*)$/m)?.[1] ?? '{}') ?? {}; } catch { /* Every room may have changed. */ }
           const rooms = change.rooms ?? null;
+          if (lease) {
+            if (!Array.isArray(rooms) || rooms.includes(lease.room_id)) await lease.check();
+            continue;
+          }
           socket.send(JSON.stringify({ type: 'event', rooms, update: change.update }));
           if (await refresh_guest_entries(home, { rooms: Array.isArray(rooms) ? rooms : null })) await sync_remote_launches(home);
         }

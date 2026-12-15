@@ -9,6 +9,7 @@ Agent 只使用 ready/partial 的站点；用户补齐环境后重新运行本�
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -33,7 +34,7 @@ UV_URL = "https://docs.astral.sh/uv/getting-started/installation/"
 PROXY_FIX = f"网络不通时，在 {CONFIG_FILE} 写入 {{\"proxy\": \"http://127.0.0.1:端口\"}}，或设置环境变量 FORUM_PROXY"
 
 
-UV_SCRIPTS = ("linuxdo.py", "x.py", "bilibili.py", "youtube.py", "weixin.py", "douyin.py", "zhihu.py", "jike.py")
+UV_SCRIPTS = ("linuxdo.py", "x.py", "bilibili.py", "youtube.py", "weixin.py", "douyin.py", "zhihu.py", "jike.py", "tieba.py")
 UV_FIX = f"征得用户同意后安装 uv（当前账号即可，不需要管理员），命令见 references/setup.md 首配第 2 步；官方说明 {UV_URL}"
 
 
@@ -187,6 +188,16 @@ def check_channel(site):
     code, output, message = run_script(script, "status")
     output = output or {}
     login = f'uv run "{SCRIPTS / script}" login'
+    if site == "tieba":
+        if code or output.get("error_type"):
+            return failure(site, output.get("error_type") or "unavailable",
+                           output.get("message") or message or "贴吧状态检查失败", "unavailable")
+        if not output.get("logged_in"):
+            return {"status": "unavailable", "error_type": "not_logged_in",
+                    "detail": "未登录（匿名无法读完整评论楼层）", "fix": [login]}
+        if not output.get("search_ok"):
+            return failure(site, "empty_results", "已登录但贴吧探测词未取得结果", "unavailable")
+        return {"status": "ready", "detail": "已登录，站内搜索通过"}
     if code or "logged_in" not in output:
         return {"status": "unavailable", "detail": output.get("message") or output.get("error") or message
                 or "未取得会话状态", "fix": [f"见 references/{site}.md"]}
@@ -201,9 +212,58 @@ def check_channel(site):
 
 FAST = {"linuxdo": check_linuxdo, "v2ex": check_v2ex, "xhs": check_xhs, "x": check_x,
         "bilibili": check_bilibili, "youtube": check_youtube}
-SITES = (*FAST, "hackernews", "reddit", "weixin", "zhihu", "douyin", "jike")
+SITES = (*FAST, "hackernews", "reddit", "weixin", "zhihu", "douyin", "jike", "tieba")
+AUTH_SITES = ("linuxdo", "xhs", "x", "bilibili", "zhihu", "douyin", "jike", "tieba")
+TAG_VOCAB = {
+    "lang": ("中文", "英文"),
+    "domain": ("AI", "开发", "数码", "消费", "生活", "产品", "职场", "游戏"),
+    "value": ("亲历口碑", "讨论争鸣", "故障排查", "实测演示", "深度分析", "一手动态"),
+}
+TAG_DIM = {tag: dim for dim, words in TAG_VOCAB.items() for tag in words}
+TAG_ALIASES = {
+    "海外": "英文",
+    "硬件": "数码", "硬件折腾": "数码",
+    "消费选购": "消费", "消费口碑": "消费", "日用消费": "消费", "日常消费": "消费",
+    "本地生活": "生活",
+    "技术": "开发", "开源": "开发", "开发者": "开发", "开发工具": "开发", "开发与开源": "开发",
+    "SaaS": "产品", "软件与SaaS": "产品", "创业": "产品",
+    "避坑": "亲历口碑", "避坑口碑": "亲历口碑", "口碑": "亲历口碑", "真实口碑": "亲历口碑",
+    "使用体验": "亲历口碑", "购买避坑": "亲历口碑",
+    "评测": "实测演示", "教程": "实测演示", "体验评测": "实测演示", "对比实测": "实测演示",
+    "实测教程": "实测演示", "使用演示": "实测演示",
+    "长文": "深度分析", "深度长析": "深度分析", "选型分析": "深度分析", "行业分析": "深度分析",
+    "行业动态": "一手动态", "科技圈动态": "一手动态", "产品动态": "一手动态",
+    "故障折腾": "故障排查", "社区讨论": "讨论争鸣",
+}
+SITE_TAGS = {
+    "linuxdo": ["中文", "AI", "开发", "数码", "讨论争鸣", "故障排查", "亲历口碑"],
+    "v2ex": ["中文", "开发", "数码", "产品", "职场", "讨论争鸣", "故障排查", "亲历口碑"],
+    "xhs": ["中文", "消费", "生活", "数码", "亲历口碑"],
+    "bilibili": ["中文", "数码", "游戏", "AI", "实测演示", "亲历口碑"],
+    "zhihu": ["中文", "AI", "数码", "消费", "职场", "深度分析", "亲历口碑"],
+    "douyin": ["中文", "消费", "生活", "实测演示", "亲历口碑"],
+    "weixin": ["中文", "AI", "产品", "开发", "深度分析", "一手动态"],
+    "tieba": ["中文", "数码", "游戏", "消费", "亲历口碑", "故障排查", "讨论争鸣"],
+    "jike": ["中文", "AI", "产品", "一手动态", "亲历口碑"],
+    "x": ["中文", "英文", "AI", "开发", "产品", "一手动态", "亲历口碑"],
+    "reddit": ["英文", "开发", "AI", "数码", "消费", "产品", "亲历口碑", "故障排查", "讨论争鸣"],
+    "hackernews": ["英文", "开发", "AI", "产品", "讨论争鸣", "深度分析"],
+    "youtube": ["英文", "数码", "消费", "AI", "游戏", "实测演示", "深度分析"],
+    "tiktok": ["英文", "消费", "生活", "实测演示"],
+    "instagram": ["英文", "消费", "生活", "一手动态"],
+}
+SITE_CAPS = {
+    "weixin": {"comments": False},
+    "zhihu": {"comments": False},
+    "tiktok": {"via": "aggregate"},
+    "instagram": {"via": "aggregate", "search": False},
+}
+for _site, _tags in SITE_TAGS.items():
+    for _tag in _tags:
+        if _tag not in TAG_DIM:
+            raise AssertionError(f"SITE_TAGS[{_site!r}] 含未登记标签: {_tag!r}")
 QUERIES = {"reddit": "Claude", "hackernews": "Ask HN", "weixin": "Python",
-           "douyin": "咖啡", "zhihu": "咖啡"}
+           "douyin": "咖啡", "zhihu": "咖啡", "tieba": "迷你主机"}
 
 
 def cooldown(site):
@@ -369,29 +429,141 @@ def redact_proxy(value):
     return f"{parts.scheme}://{netloc}" if has_scheme else netloc
 
 
+def normalize_tag(raw):
+    """将用户输入或旧词归一化为受控标准词，未知词抛 ValueError。"""
+    token = raw.strip()
+    mapped = TAG_ALIASES.get(token, token)
+    if mapped not in TAG_DIM:
+        vocab_text = "；".join(f"{dim}: {', '.join(words)}" for dim, words in TAG_VOCAB.items())
+        raise ValueError(f"未知标签 {token!r}。可用标准词：{vocab_text}")
+    return mapped
+
+
+def select_sites_by_tags(raw_tags, lang=None, limit=None):
+    """三维度正交筛选：语言硬过滤不计分，领域与信息价值跨维度同时命中才入选，按总命中数降序。"""
+    grouped = {"lang": [], "domain": [], "value": []}
+    if lang:
+        for item in lang.split(","):
+            if item.strip():
+                canon = normalize_tag(item)
+                if TAG_DIM[canon] != "lang":
+                    raise ValueError(f"--lang 只接受语言词：{', '.join(TAG_VOCAB['lang'])}")
+                if canon not in grouped["lang"]:
+                    grouped["lang"].append(canon)
+    if raw_tags:
+        for item in raw_tags.split(","):
+            if item.strip():
+                canon = normalize_tag(item)
+                dim = TAG_DIM[canon]
+                if canon not in grouped[dim]:
+                    grouped[dim].append(canon)
+    if not any(grouped.values()):
+        return []
+    site_order = list(SITE_TAGS)
+    scored = []
+    for site, tags in SITE_TAGS.items():
+        tag_set = set(tags)
+        if grouped["lang"] and not any(t in tag_set for t in grouped["lang"]):
+            continue
+        matched = []
+        ok = True
+        for dim in ("domain", "value"):
+            if grouped[dim]:
+                dim_hits = [t for t in grouped[dim] if t in tag_set]
+                if not dim_hits:
+                    ok = False
+                    break
+                matched.extend(dim_hits)
+        if ok:
+            scored.append((len(matched), site_order.index(site), site, matched))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if limit is not None and limit > 0:
+        scored = scored[:limit]
+    return [{"site": site, "score": score, "matched": matched,
+             "via": SITE_CAPS.get(site, {}).get("via", "local"),
+             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"}}
+            for score, _, site, matched in scored]
+
+
 def main():
     """运行全站或指定渠道的体检，合并结果到本机缓存。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", help="逗号分隔的站点：" + ", ".join(SITES))
+    parser.add_argument("--tags", help="按三维度受控标签筛选（如：数码,消费,亲历口碑；支持常见同义词）")
+    parser.add_argument("--lang", help="语言硬过滤（中文 / 英文，不参与计分）")
+    parser.add_argument("--limit", type=int, help="限制 --tags 筛选返回的渠道数量（如 5）")
+    parser.add_argument("--list-tags", action="store_true",
+                        help="列出词表与各渠道标签（配合 --tags/--lang 可纯本地预览选站结果，不发请求）")
+    parser.add_argument("--preflight", action="store_true",
+                        help="派活前一键并发预检（未指定 --site/--tags 时检测全部登录态渠道）")
     parser.add_argument("--deep", action="store_true", help="验证真实搜索和首条结果")
     args = parser.parse_args()
-    sites = list(dict.fromkeys(s.strip() for s in args.site.split(","))) if args.site is not None else SITES
-    if set(sites) - set(SITES):
-        parser.error("未知站点，可选 " + ", ".join(SITES))
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    tag_matches = None
+    if args.tags is not None or args.lang is not None:
+        try:
+            tag_matches = select_sites_by_tags(args.tags, lang=args.lang, limit=args.limit)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.list_tags:
+        payload = {
+            "vocab": {dim: list(words) for dim, words in TAG_VOCAB.items()},
+            "sites": {site: {"tags": tags, "requires_auth": site in AUTH_SITES,
+                             "via": SITE_CAPS.get(site, {}).get("via", "local"),
+                             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"}}
+                      for site, tags in SITE_TAGS.items()},
+        }
+        if tag_matches is not None:
+            payload["matched"] = tag_matches
+        emit(payload, None)
+        return 0
+    aggregate_matches = []
+    if args.site is not None:
+        sites = list(dict.fromkeys(s.strip() for s in args.site.split(",") if s.strip()))
+        if set(sites) - set(SITES):
+            parser.error("未知站点，可选 " + ", ".join(SITES))
+    elif tag_matches is not None:
+        sites = [m["site"] for m in tag_matches if m["site"] in SITES]
+        aggregate_matches = [m for m in tag_matches if m["site"] not in SITES]
+        if not sites and not aggregate_matches:
+            parser.error("没有匹配该标签组合的渠道，可用 --list-tags 查看完整词表")
+    elif args.preflight:
+        sites = list(AUTH_SITES)
+    else:
+        sites = list(SITES)
     config = load_config()
+    now_str = local_time(datetime.now(timezone.utc).isoformat())
     records = {}
+    if args.preflight and not args.deep and len(sites) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(sites))) as pool:
+            futures = {site: pool.submit(inspect_site, site, False) for site in sites}
+            for site in sites:
+                records[site] = futures[site].result()
+    else:
+        for site in sites:
+            records[site] = inspect_site(site, args.deep)
     for site in sites:
-        records[site] = inspect_site(site, args.deep)
-        if args.site is not None or args.deep:
-            records[site]["checked_at"] = local_time(datetime.now(timezone.utc).isoformat())
-    result = {"checked_at": local_time(datetime.now(timezone.utc).isoformat()),
+        records[site]["tags"] = SITE_TAGS.get(site, [])
+        if args.site is not None or tag_matches is not None or args.preflight or args.deep:
+            records[site]["checked_at"] = now_str
+    result = {"checked_at": now_str,
               "config": {"file": str(CONFIG_FILE), "proxy": redact_proxy(resolve_proxy("")),
                          "utc_offset": config.get("utc_offset") or "未设置，使用系统时区"},
               "sites": records}
-    save_result(result, args.site is not None)
+    if tag_matches is not None:
+        result["matched"] = tag_matches
+    if aggregate_matches:
+        result["aggregate_matches"] = aggregate_matches
+    if args.preflight:
+        result["preflight"] = {
+            "ready": [s for s in sites if records[s].get("status") == "ready"],
+            "partial": [s for s in sites if records[s].get("status") == "partial"],
+            "blocked": [s for s in sites if records[s].get("status") == "unavailable"],
+        }
+    if sites:
+        save_result(result, args.site is not None or tag_matches is not None or args.preflight)
     emit(result, None)
     return 0
 

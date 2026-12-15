@@ -50,6 +50,7 @@ const current = ref("");
 const submitting = ref(false);
 const loading = ref(false);
 const creating = ref(false);
+const service_list = ref(null);
 const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", channel: "site", mode: "time",
   timeout_minutes: TIMEOUT_DEFAULT });
 const form = ref(blank_form());
@@ -167,7 +168,10 @@ async function create_link() {
     const { title, intro, contact } = submitted;
     const result = await order_command(bridge, "order-link-create", "", { ...setup.value, revision: check.value.revision, title, intro, contact });
     keep_link(result.link);
-    if (creating.value && form.value === submitted) open_service(result.link);
+    if (creating.value && form.value === submitted) {
+      open_service(result.link);
+      service_list.value?.scrollTo({ top: 0 });
+    }
     bridge.notify("info", t("已上架，服务链接可以发给对方了"));
   } catch (failure) {
     bridge.notify("error", failure.message);
@@ -184,22 +188,22 @@ async function delete_link(link) {
 
 <template>
   <div class="services-page">
-    <div class="services-layout" :class="{ 'show-detail': creating || detail_open }">
+    <div class="services-layout" :class="{ 'show-detail': detail_open }">
       <div class="order-manage" :aria-busy="loading">
         <div class="order-manage-bar">
-          <strong class="order-manage-name">{{ t("{count} 项服务在架", { count: links.length }) }}</strong>
+          <strong class="order-manage-name">{{ t("{count} 项服务", { count: links.length }) }}</strong>
           <div class="order-manage-tools">
-            <UButton size="sm" color="primary" variant="soft" icon="i-lucide-plus" :label="t('上架服务')" :disabled="creating" @click="start_creating" />
-            <UButton v-if="!selected && !creating" icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="loading" :aria-label="t('刷新')" :title="t('刷新')" @click="refresh" />
+            <UButton size="sm" color="primary" variant="soft" icon="i-lucide-plus" :label="t('上架服务')" aria-haspopup="dialog" @click="start_creating" />
+            <UButton v-if="!selected" icon="i-lucide-refresh-cw" size="sm" color="neutral" variant="ghost" :loading="loading" :aria-label="t('刷新')" :title="t('刷新')" @click="refresh" />
           </div>
         </div>
-        <div class="order-manage-panel">
+        <div ref="service_list" class="order-manage-panel">
           <p v-if="!links.length" class="order-link-empty">{{ order_links_state.links ? t("暂无已上架的服务。") : t("正在读取…") }}</p>
-          <article v-for="link in links" :key="link.link_id" class="order-manage-card is-link" :aria-pressed="!creating && selected === link" :class="{ selected: !creating && selected === link }" role="button" tabindex="0" :aria-label="t('打开服务「{name}」', { name: link.title })"
+          <article v-for="link in links" :key="link.link_id" class="order-manage-card is-link" :aria-pressed="selected === link" :class="{ selected: selected === link }" role="button" tabindex="0" :aria-label="t('打开服务「{name}」', { name: link.title })"
             @click="open_service(link)" @keydown.space.self.prevent="open_service(link)" @keydown.enter.self="open_service(link)">
             <div class="order-manage-card-head">
               <strong class="order-manage-name">{{ link.title }}</strong>
-              <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("上架中") }}</UBadge>
+              <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
             </div>
             <small class="order-manage-meta">{{ t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
             <small v-if="!link.intro?.trim()" class="order-manage-missing">{{ t("没写对外简介") }}</small>
@@ -218,13 +222,18 @@ async function delete_link(link) {
           </ul>
         </div>
       </div>
-      <OrderServiceDetail v-if="selected && !creating" :key="selected.link_id" :link-id="selected.link_id"
+      <OrderServiceDetail v-if="selected" :key="selected.link_id" :link-id="selected.link_id"
         :loading="loading" @refresh="refresh" @back="detail_open = false" @watch-room="emit('watch-room', $event.room_id)" />
-      <section v-else-if="creating" class="order-manage-new">
-        <div class="order-manage-bar">
-          <strong class="order-manage-name">{{ t("上架服务") }}</strong>
-          <UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" @click="creating = false" />
-        </div>
+      <div v-else-if="order_links_state.links" class="services-empty">
+        <p class="order-link-empty">{{ t("上架服务后可以发使用码。") }}</p>
+        <UButton size="sm" color="primary" variant="soft" icon="i-lucide-plus" :label="t('上架服务')" aria-haspopup="dialog" @click="start_creating" />
+      </div>
+    </div>
+  </div>
+  <UModal v-model:open="creating" :title="t('上架服务')"
+    :ui="{ content: 'glass-panel studio-modal channel-folder-modal order-new-dialog', body: 'dialog-body order-new-body' }">
+    <template #body>
+      <div class="order-manage-new">
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">0</span>{{ t("名称与描述") }}</legend>
           <div class="order-link-form">
@@ -288,28 +297,38 @@ async function delete_link(link) {
           <li v-for="item in checks" :key="item.id">
             <UIcon :name="!check ? 'i-lucide-circle-dashed' : item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" class="order-link-check-icon" :class="{ 'is-ok': check && item.ok, 'is-bad': check && !item.ok }" />
             <span class="order-link-check-text"><strong>{{ item.label }}</strong><small v-if="check && !item.ok">{{ (item.problems || []).map(problem_text).join("；") }}</small></span>
-            <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="emit('settings', item.target)" />
+            <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="creating = false; emit('settings', item.target)" />
           </li>
         </ul>
         <p class="order-link-note">{{ t("访客与房间之间的消息经 Cloudflare 中转，与远程访问相同。") }}</p>
-        <div class="order-manage-actions">
-          <UButton color="primary" size="sm" icon="i-lucide-link" :label="t('上架')" :loading="submitting || checking" :disabled="Boolean(create_reason)" :title="create_reason" @click="create_link" />
-          <small v-if="create_reason" class="order-link-reason">{{ create_reason }}</small>
-        </div>
-      </section>
-      <p v-else class="order-link-empty services-empty">{{ t("上架服务后可以发使用码。") }}</p>
-    </div>
-  </div>
+      </div>
+    </template>
+    <template #footer>
+      <div class="order-manage-actions">
+        <small v-if="create_reason" class="order-link-reason">{{ create_reason }}</small>
+        <UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" @click="creating = false" />
+        <UButton color="primary" size="sm" icon="i-lucide-link" :label="t('上架')" :loading="submitting || checking" :disabled="Boolean(create_reason)" :title="create_reason" @click="create_link" />
+      </div>
+    </template>
+  </UModal>
   <ConfirmDialog :open="Boolean(deleting_link)" :title="t('删除这项服务')" :description="t('连同它的使用码一起彻底删除，不能恢复；这些码开的房间也不再列在这里。对方再输入这些码会提示使用码不对。')"
     :confirm-label="t('删除')" danger @update:open="(value) => { if (!value) deleting_link = null; }" @confirm="delete_link(deleting_link)" />
 </template>
 
 <style scoped>
 .services-page { flex: 1; min-width: 0; container: services / inline-size; }
-.services-layout { height: 100%; display: grid; grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.services-layout {
+  --service-list-width: 260px;
+  max-width: calc(var(--service-list-width) + var(--channel-reading-width));
+  margin-inline: auto;
+  height: 100%;
+  display: grid;
+  grid-template-columns: var(--service-list-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
 .order-manage { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 14px; border-right: 1px solid var(--ui-border); min-width: 0; }
 .order-manage-card.selected { background: color-mix(in srgb, var(--channel-accent) 10%, transparent); border-color: var(--channel-accent); }
-.services-empty { padding: 24px; }
+.services-empty { padding: 24px; display: grid; justify-items: start; align-content: start; gap: 12px; }
 @container services (max-width: 820px) {
   .services-layout { grid-template-columns: minmax(0, 1fr); }
   .services-layout.show-detail > .order-manage, .services-layout:not(.show-detail) > :not(.order-manage) { display: none; }
@@ -325,8 +344,9 @@ async function delete_link(link) {
 }
 /* Rows keep their full height when the panel overflows; a squeezed row let the wrapped status chips stick out above it. */
 .order-manage-panel { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
-.order-manage-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.order-manage-new { display: grid; align-content: start; gap: 14px; padding: 14px 20px 28px; overflow: auto; min-width: 0; }
+.order-manage-actions { display: flex; width: 100%; align-items: center; justify-content: flex-end; gap: 8px; }
+.order-link-reason { min-width: 0; margin-inline-end: auto; overflow-wrap: anywhere; }
+.order-manage-new { display: grid; align-content: start; gap: 14px; min-width: 0; }
 .order-manage-card { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .order-manage-card-head .order-manage-name { flex: 1; }
 .order-manage-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
@@ -374,4 +394,10 @@ async function delete_link(link) {
   .order-link-row { flex-wrap: wrap; }
   .order-link-row-main { flex-basis: 100%; }
 }
+</style>
+
+<style>
+html[data-theme^="channel"] .channel-folder-modal.order-new-dialog { background: var(--ui-bg) !important; max-width: 700px; max-height: calc(100dvh - 32px); display: flex; flex-direction: column; }
+html[data-theme^="channel"] .order-new-dialog .order-new-body { min-height: 0; overflow-y: auto; }
+html[data-theme^="channel"] .order-new-dialog [data-slot="footer"] { padding: 12px 24px; }
 </style>

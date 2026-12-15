@@ -32,7 +32,7 @@ phone_media.addEventListener("change", track_phone);
 onBeforeUnmount(() => phone_media.removeEventListener("change", track_phone));
 
 const busy = ref(new Set());
-const tabs = { codes: t("使用码"), rooms: t("服务房间"), config: t("服务配置") };
+const tabs = { codes: t("使用码"), config: t("服务配置"), rooms: t("服务房间") };
 const tab = ref("codes");
 const links = computed(() => order_links_state.links || []);
 const link_of = (link_id) => links.value.find((link) => link.link_id === link_id) || null;
@@ -186,7 +186,7 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
     <div class="order-detail-bar">
       <UButton class="service-back" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="t('返回服务列表')" @click="emit('back')" />
       <h2 class="order-detail-name" :title="link.title">{{ link.title }}</h2>
-      <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("上架中") }}</UBadge>
+      <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
       <div class="order-detail-tools">
         <UButton size="sm" color="neutral" variant="soft" :icon="link.state === 'paused' ? 'i-lucide-play' : 'i-lucide-pause'" :label="phone ? undefined : link.state === 'paused' ? t('恢复') : t('暂停')"
           :aria-label="link.state === 'paused' ? t('恢复服务') : t('暂停服务')" :title="link.state === 'paused' ? t('恢复服务') : t('暂停服务')"
@@ -295,7 +295,7 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
         <dt>{{ t("联系方式") }}</dt><dd>{{ link.contact || "—" }}</dd>
         <dt>{{ t("给主持人的服务说明") }}</dt><dd>{{ link.brief || "—" }}</dd>
         <dt>{{ t("计费方式") }}</dt><dd>{{ delivery_text(link.delivery) }}</dd>
-        <dt>{{ t("上架方式") }}</dt><dd>{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("上架中") }}</dd>
+        <dt>{{ t("上架方式") }}</dt><dd>{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
       </dl>
     </div>
   </section>

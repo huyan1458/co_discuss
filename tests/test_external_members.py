@@ -429,7 +429,10 @@ class MemberScopeTests(ExternalMemberTests):
         self.assertEqual(self.call(f"{self.ext_path}/view", token=self.member, external=True)[1].get("code"), "external_credential_required")
         other = self.request("/api/rooms", {"title": "另一个", "goal": "g", "mode": "free", "submission_id": "other-room",
                                             "members": [{"name": "Codex", "adapter": "codex_cli", "token": uuid.uuid4().hex}]}, uuid.uuid4().hex)[1]
-        self.assertEqual(self.call(f"/api/external/rooms/{other['id']}/view", token=self.external, external=True)[0], 403)
+        for prefix in ("api/external/rooms", "api/rooms"):
+            for route in ("view", "messages", "events"):
+                path = f"/{prefix}/{other['id']}/{route}"
+                self.assertEqual(self.call(path, token=self.external, external=True)[0], 403, path)
         self.assertEqual(self.ext("leave", {})[1], {"left": True})
         listed = self.request(f"{self.owner_path}/{member['member_id']}", token=self.owner)[1]
         self.assertEqual(listed["end_reason"], "left")

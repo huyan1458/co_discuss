@@ -89,7 +89,7 @@ const status = computed(() => {
         <p class="invited-pending-text">{{ t("{by}点名了你的 AI（{messages}）", { by: BY[approval.created_by] || t("对方"), messages: (approval.message_ids || []).map((id) => `#${id}`).join(" ") }) }}</p>
         <small v-if="approval.expires_at">{{ t("{time} 前不确认视为拒绝", { time: date(approval.expires_at) }) }}</small>
         <div class="invited-pending-actions">
-          <UButton :label="t('同意并唤醒')" icon="i-lucide-play" size="xs" color="neutral" variant="outline" class="pb-action" data-tone="success" :loading="busy === `decide:${approval.id}`" :disabled="Boolean(busy)" @click="invited.approve(record.id, approval.id)" />
+          <UButton :label="t('同意并唤醒')" icon="i-lucide-play" size="xs" color="neutral" variant="outline" class="pb-action" data-tone="primary" :loading="busy === `decide:${approval.id}`" :disabled="Boolean(busy)" @click="invited.approve(record.id, approval.id)" />
           <UButton :label="t('拒绝')" size="xs" color="neutral" variant="ghost" :disabled="Boolean(busy)" @click="invited.refuse(record.id, approval.id)" />
         </div>
       </div>
@@ -124,7 +124,7 @@ const status = computed(() => {
       <div class="invited-actions">
         <UButton :label="t('调整设置')" icon="i-lucide-shield" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block" data-tone="accent" @click="start_edit" />
         <div class="invited-action-row">
-          <UButton :label="record.paused ? t('恢复唤醒') : t('暂停')" :icon="record.paused ? 'i-lucide-play' : 'i-lucide-pause'" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block" :data-tone="record.paused ? 'success' : 'warning'"
+          <UButton :label="record.paused ? t('恢复唤醒') : t('暂停')" :icon="record.paused ? 'i-lucide-play' : 'i-lucide-pause'" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block" :data-tone="record.paused ? 'primary' : 'accent'"
             :title="record.paused ? t('恢复后，对方点名按设置处理') : t('暂停期间不领取也不唤醒；已在等你确认的请求到时照常算作未同意')" :loading="busy === 'pause'" :disabled="Boolean(busy)"
             @click="invited.set_paused(record.id, !record.paused)" />
           <UButton :label="t('退出房间')" icon="i-lucide-log-out" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block invited-leave" data-tone="danger" :disabled="Boolean(busy)" @click="leaving = true" />
