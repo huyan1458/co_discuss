@@ -158,8 +158,8 @@ def record_diagnostics(connection, execution_id, payload, now):
         connection.execute("DELETE FROM execution_diagnostics WHERE execution_id=?", (execution_id,))
 
 
-def diagnostic_detail(connection, row, owner=False):
-    """Expose file counts to execution readers and paths only where file patches are already authorized."""
+def diagnostic_detail(connection, row, include_paths=False):
+    """Expose file counts to execution readers and paths to the owner, host and seated observer."""
     data = stored_diagnostics(connection, row["id"])
     omitted = data.pop("omitted_files", None)
     if row["changes"]:
@@ -167,7 +167,7 @@ def diagnostic_detail(connection, row, owner=False):
         edited = set(json.loads(row["edited"])) if row["edited"] else None
         files = {"observed": len(changes), "recorded_writes": len(edited) if edited is not None else None,
                  "provisional": bool(row["changes_provisional"]), "omitted": omitted}
-        if owner:
+        if include_paths:
             files["paths"] = [{"path": path, "recorded_write": path in edited if edited is not None else None} for path in changes]
         data["file_attribution"] = files
     return data

@@ -171,6 +171,8 @@ The CLI uses the same checks and permissions as the website.
 
 ## Notes
 
+If you assign an [observer](members.md#observer-seat), the observer checks all rounds of work and fixes together when the task ends. Only batches returned to the host with file changes qualify. During a Goal, the check runs when the Goal ends or pauses for your confirmation.
+
 On a phone, swipe the message list to browse the conversation. The composer stays in place. When a draft grows taller than the text field, swipe inside the field to scroll through it.
 
 - **Notice when a room's work ends.** When all work in another room ends (it changes from "Running" to idle) and stays ended for a few seconds, the page shows "Work in room \"Room name\" has ended" in the lower-right corner. The room you are viewing is not announced, and neither is work that stops and resumes at once, as with an interjection or a retry. The page must be open.

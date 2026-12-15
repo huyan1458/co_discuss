@@ -40,7 +40,9 @@ In member management, the room owner can use “Make observer” to assign or re
 
 For other settings, create a preset such as a target user, screenwriter, or reviewer. A member using that preset can take the seat if it meets the same read-only requirements. The host cannot change the observer’s settings, remove them, or interrupt them.
 
-You or the host can mention the observer to ask for advice. It does not take implementation tasks. It also checks batches that report file changes when they return to the host, without blocking the host or using a task round. It posts a single observation if it finds an issue. An automatic check with no findings shows “Looked, no findings” on the execution card without posting a message.
+You or the host can mention the observer to ask for advice. It does not take implementation tasks. When the task ends, the observer checks all batches returned to the host with file changes in one pass, without blocking the host or using a task round. No file changes means no automatic check. During a Goal, the check waits until the Goal ends or waits for your confirmation. The observer posts a single observation if it finds an issue. An automatic check with no findings shows “Looked, no findings” on the execution card without posting a message.
+
+Like the host, the seated observer can read execution details in this room, including file paths and whether a write was recorded. These details exclude patch contents and private chats. Removing the observer from the seat immediately revokes access to other members’ execution details.
 
 From the CLI, read the seat and revision with `codiscuss room observer ROOM`, then pass `--revision REV` and either `--member NAME` or `--clear` to change it.
 

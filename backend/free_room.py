@@ -2955,7 +2955,7 @@ def send_detached(connection, room_id, host, message_id, chain_id, detach):
         insert_request(connection, room_id, member_id, message_id, chain_id, "ask", "host")
 
 
-def settle_batches(connection, room_id):
+def settle_batches(connection, room_id, *, stopping=False):
     """Hand each finished batch back to its host once, a failed one included; a batch that was only stopped halts its chain.
 
     Ends by waking a host that asked to continue once the room is idle.
@@ -2978,6 +2978,8 @@ def settle_batches(connection, room_id):
     advance_queues(connection, room_id)
     resume_host(connection, room_id)
     wake_for_mentions(connection, room_id)
+    if not stopping:
+        observer.enqueue_observation(connection, room_id)
 
 
 def hand_back_batch(connection, room_id, batch, host, statuses):
@@ -4169,7 +4171,7 @@ def stop_room_work(connection, room_id, reason, cancel_reason):
     connection.execute("UPDATE room_goals SET status='paused',paused_at=? WHERE room_id=? AND status='active'", (int(time.time()), room_id))
     # A relay waiting for the owner has nothing running to cancel; stopping everything ends it too.
     connection.execute("UPDATE free_sequences SET status='stopped' WHERE room_id=? AND status='checkpoint' AND handoff_request=0", (room_id,))
-    settle_batches(connection, room_id)
+    settle_batches(connection, room_id, stopping=True)
     connection.execute("DELETE FROM observer_handoffs WHERE room_id=? AND request_id IS NULL", (room_id,))
 
 
@@ -4300,7 +4302,8 @@ def inbox_needs_maintenance(connection, room_id):
     from .service_rooms import overdue
 
     now = int(time.time())
-    if overdue(connection, room_id, now):
+    # Goal controls and queue removals can finish a task outside batch settlement.
+    if overdue(connection, room_id, now) or observer.ready_handoffs(connection, room_id):
         return True
     earliest = connection.execute("""SELECT MIN(lease_until) FROM member_executions
         WHERE room_id=? AND status IN ('dispatched','started') AND lease_until<=?""", (room_id, now)).fetchone()[0]
@@ -4375,6 +4378,7 @@ def inbox(connection, room_id, token):
         # Reuse the server's normal posting path under the writer lock.
         from .server import drain_room_queue
         drain_room_queue(connection, room_id)
+    observer.enqueue_observation(connection, room_id)
     return inbox_view(connection, room_id)
 
 
@@ -5112,26 +5116,27 @@ def execution_delivery(connection, room_id, row):
 
 
 def require_execution_reader(connection, room_id, row, token):
-    """Allow the owner, present host or executing member to read an execution's details."""
+    """Authorize execution details and return whether the reader may see file paths."""
     if not row:
         raise LookupError(Text("执行不存在"))
     try:
         require_owner(connection, room_id, token)
-        owner = True
+        return True
     except PermissionError:
-        owner = False
         member = require_member(connection, room_id, token)
-        if member["id"] != row["member_id"] and member["role"] != "host":
+        if member["role"] == "host" or member["id"] == observer.seat_id(connection, room_id):
+            return True
+        if member["id"] != row["member_id"]:
             raise
-    return owner
+        return False
 
 
 def view_execution(connection, room_id, execution_id, token):
     """Return details after checking access to the execution."""
     row = connection.execute("SELECT * FROM member_executions WHERE room_id=? AND id=?", (room_id, execution_id)).fetchone()
-    owner = require_execution_reader(connection, room_id, row, token)
+    include_paths = require_execution_reader(connection, room_id, row, token)
     return {**execution_detail(connection, row), "delivery": {"last_submission": execution_delivery(connection, room_id, row)},
-            "diagnostics": diagnostic_detail(connection, row, owner)}
+            "diagnostics": diagnostic_detail(connection, row, include_paths)}
 
 
 def validated_delivered_files(files):

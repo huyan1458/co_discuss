@@ -34,7 +34,7 @@ from backend.entry_guard import browser_cookie_name, proof
 from backend.object_storage import (DEFAULT_RETENTION_DAYS, QUOTA_NAME, SETTINGS_NAME, ManagedStorageOffline,
                                     StorageUnavailable, configured_storage)
 from backend.server import (ATTACHMENT_POLICY, DiscussionServer, HttpReadConnections, attachment_path, page_host,
-                            connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments, order_waiting,
+                            connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments,
                             require_room, sweep_attachments, thumbnail_path)
 from backend.texts import Text, incoming_text, load_texts, save_text
 
@@ -650,7 +650,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(self.request(url + "/changes"), files)
         host = self.request(url, token=self.member_tokens["Claude"])[1]["diagnostics"]
         self.assertEqual(host["workspace_issues"], expected)
-        self.assertNotIn("paths", host["file_attribution"])
+        self.assertEqual(host["file_attribution"], prior["file_attribution"])
         self.assertNotIn(private_path, json.dumps(self.request(path + "/events")[1]))
 
     def assert_legacy_execution_diagnostics(self, url):
@@ -668,6 +668,7 @@ class DiscussionTests(unittest.TestCase):
             credential = Path(directory) / "access.json"
             credential.write_text(json.dumps({"site": self.base, "room": room, "token": self.owner}), encoding="utf-8")
             result = subprocess.run([sys.executable, str(cli), "execution", "view", room, str(execution), "--access-file", str(credential)],
+                                    env={**os.environ, "DISCUSS_ACCESS_FILE": str(credential), "DISCUSS_URL": self.base},
                                     capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["data"]["diagnostics"], diagnostics)
@@ -689,12 +690,15 @@ class DiscussionTests(unittest.TestCase):
             "paths": [{"path": "observed.txt", "recorded_write": False}, {"path": "written.txt", "recorded_write": True}]})
 
     def assert_diagnostic_visibility(self, url, path, room_id):
-        """Check authorized metadata, owner file names, and exclusion from public and event reads."""
+        """Check role-specific paths and exclusion from public and event reads."""
         owner = self.request(url)[1]["diagnostics"]
         for reader in ("Claude", "Codex"):
             detail = self.request(url, token=self.member_tokens[reader])[1]["diagnostics"]
             self.assertEqual(detail["last_heartbeat_at"], owner["last_heartbeat_at"])
-            self.assertNotIn("paths", detail["file_attribution"])
+            if reader == "Claude":
+                self.assertEqual(detail["file_attribution"], owner["file_attribution"])
+            else:
+                self.assertNotIn("paths", detail["file_attribution"])
         for token in (self.member_tokens["Qwen"], "anonymous"):
             self.assertEqual(self.request(url, token=token)[0], 403)
             self.assertEqual(self.request(url, {"action": "report", "changes": []}, token=token)[0], 403)
@@ -963,6 +967,18 @@ class DiscussionTests(unittest.TestCase):
                                       "submission_id": f"user-{key}", "queue": True})
         self.assertEqual(status, 201, posted)
         self.assertIn("message", posted)
+        source = self.observer_dispatch(base, key, None if late else changes, direct)
+        if not direct:
+            self.assertEqual(self.request(base + "/messages", {
+                "author": "Codex", **self.reserve_member("Codex"), "text": "Accepted", "submission_id": f"host-{key}",
+            })[0], 201)
+        if changes is not None and late:
+            endpoint = base + f"/executions/{source['execution_ids'][0]}"
+            self.assertEqual(self.request(endpoint, {"action": "report", "changes": changes})[0], 200)
+        return source
+
+    def observer_dispatch(self, base, key, changes, direct=False):
+        """Run one batch and leave the next decision to the host."""
         status, result = self.request(base + "/messages", {
             "author": "Codex", **self.reserve_member("Codex"), "text": "Implementation",
             "submission_id": f"dispatch-{key}", "to": ["Antigravity"], "no_handoff": direct,
@@ -971,18 +987,60 @@ class DiscussionTests(unittest.TestCase):
         batch = result["message"]["id"]
         binding = self.reserve_member("Antigravity")
         endpoint = base + f"/executions/{binding['execution_id']}"
-        if changes is not None and not late:
+        if changes is not None:
             self.assertEqual(self.request(endpoint, {"action": "report", "changes": changes})[0], 200)
         self.assertEqual(self.request(base + "/messages", {
             "author": "Antigravity", **binding, "text": "Implementation result", "submission_id": f"answer-{key}",
         })[0], 201)
-        if changes is not None and late:
-            self.assertEqual(self.request(endpoint, {"action": "report", "changes": changes})[0], 200)
-        if not direct:
-            self.assertEqual(self.request(base + "/messages", {
-                "author": "Codex", **self.reserve_member("Codex"), "text": "Accepted", "submission_id": f"host-{key}",
-            })[0], 201)
         return {"batch_id": batch, "handoff_message_id": batch, "execution_ids": [binding["execution_id"]]}
+
+    def test_observer_waits_for_host_to_finish_multiple_batches(self):
+        base, _ = self.observer_room()
+        self.assertEqual(self.post("Implement", "observe-task")[0], 201)
+        sources = []
+        for key in ("first", "second"):
+            sources.append(self.observer_dispatch(base, key, [key + ".py"]))
+            self.assertEqual(self.observer_pending(base), [])
+        self.assertEqual(self.request(base + "/messages", {"author": "Codex", **self.reserve_member("Codex"),
+                         "text": "Done", "submission_id": "task-done"})[0], 201)
+        self.assertEqual([item["observation_sources"] for item in self.observer_pending(base)], [sources])
+
+    def test_observer_waits_for_goal_end_or_user_decision(self):
+        for action in ("clear", "state"):
+            with self.subTest(action=action):
+                base, _ = self.observer_room()
+                goal = base + "/goal"
+                start = {"action": "start", "objective": "Implement", "revision": self.request(goal)[1]["revision"]}
+                self.assertEqual(self.request(goal, start)[0], 200)
+                source = self.observer_dispatch(base, action, ["work.py"])
+                self.assertEqual(self.request(base + "/messages", {"author": "Codex", **self.reserve_member("Codex"),
+                                 "text": "Delivered", "submission_id": "delivered"})[0], 201)
+                self.assertEqual(self.observer_pending(base), [])
+                if action == "clear":
+                    self.assertEqual(self.request(goal, {"action": action})[0], 200)
+                else:
+                    state = {"action": action, "state": "pending", "revision": self.request(goal)[1]["revision"]}
+                    self.assertEqual(self.request(goal, state, token=self.member_tokens["Codex"])[0], 200)
+                self.assertEqual([item["observation_sources"] for item in self.observer_pending(base)], [[source]])
+
+    def test_observer_execution_paths_end_with_seat_and_late_report_wakes_once(self):
+        base, _ = self.observer_room()
+        source = self.observer_batch(base, "late")
+        self.assertEqual(self.observer_pending(base), [])
+        url = base + f"/executions/{source['execution_ids'][0]}"
+        report = {"action": "report", "changes": ["work.py", "other.py"], "edited": ["work.py"],
+                  "diffs": [{"path": "work.py", "added": 1, "removed": 0, "patch": "+private-patch\n"}]}
+        self.assertEqual(self.request(url, report)[0], 200)
+        self.assertEqual([item["observation_sources"] for item in self.observer_pending(base)], [[source]])
+        token = self.member_tokens["Claude"]
+        status, detail = self.request(url, token=token)
+        self.assertEqual(status, 200)
+        self.assertNotIn("private-patch", json.dumps(detail))
+        self.assertCountEqual(detail["diagnostics"]["file_attribution"]["paths"],
+                         [{"path": "work.py", "recorded_write": True}, {"path": "other.py", "recorded_write": False}])
+        seat = base + "/observer"
+        self.assertEqual(self.request(seat, {"member": None, "revision": self.request(seat)[1]["revision"]})[0], 200)
+        self.assertEqual(self.request(url, token=token)[0], 403)
 
     def test_observer_seat_is_owner_only_and_versioned(self):
         base, members = self.observer_room(seated=False)
@@ -1132,7 +1190,8 @@ class DiscussionTests(unittest.TestCase):
         for duplicate in (False, True):
             status, result = self.request(base + "/messages", finish, token=token)
             self.assertEqual(status, 200, result)
-            self.assertEqual(result, {**execution, "result": "no_finding", "duplicate": duplicate})
+            self.assertEqual((result["execution_id"], result["result"], result["duplicate"]),
+                             (execution["execution_id"], "no_finding", duplicate))
         self.assertEqual(self.request(base + "/messages")[1], before)
         detail = self.request(base + f"/executions/{execution['execution_id']}")[1]
         self.assertEqual((detail["status"], detail["result"]), ("completed", "no_finding"))
@@ -5302,6 +5361,8 @@ class DiscussionTests(unittest.TestCase):
         listed = {room["id"]: room for room in self.request("/api/rooms")[1]["rooms"]}
         self.assertEqual(listed[second]["folder_id"], folders[0]["id"])
         # The count comes from the runner's file and only the site manager's listing carries it.
+        from backend.server import order_waiting
+
         self.assertEqual(directory["order_waiting"], 0)
         home = Path(tempfile.mkdtemp(dir=self.database.parent))
         self.assertEqual(order_waiting(home), 0)

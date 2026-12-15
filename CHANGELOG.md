@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.74 (2026-12-15 06:44)
+
+- New: Opening a single-file web page from a project away from the computer now also supports cloud acceleration and shows reading progress.
+- Changed: The observer now reviews all batches with file changes together when a task finishes, and can view room execution details while seated.
+
 ## 0.6.73 (2026-12-15 03:02)
 
 - Fixed: In the light theme, opening the media panel no longer dims all text on the page.

@@ -75,7 +75,7 @@ def member_busy(connection, member_id):
 def clear_work(connection, member_id):
     """Invalidate outstanding observer work before returning a member to normal work."""
     from .free_room import stop_member_work
-    stop_member_work(connection, member_id, Text("已撤下旁观席"), "observer_cleared")
+    stop_member_work(connection, member_id, Text("已撤下旁观席"), "user_stop")
     connection.execute("DELETE FROM observer_handoffs WHERE member_id=? AND request_id IS NULL", (member_id,))
 
 
@@ -118,7 +118,6 @@ def record_handoff(connection, room_id, batch_id, message_id):
     if member_id:
         connection.execute("""INSERT OR IGNORE INTO observer_handoffs(room_id,batch_id,handoff_message_id,member_id)
             VALUES(?,?,?,?)""", (room_id, batch_id, message_id, member_id))
-        enqueue_observation(connection, room_id, batch_id)
 
 
 def notice_handoff(connection, room_id, batch_id, key):
@@ -128,17 +127,39 @@ def notice_handoff(connection, room_id, batch_id, key):
         record_handoff(connection, room_id, batch_id, notice[0])
 
 
-def enqueue_observation(connection, room_id, batch_id):
-    """Merge one qualifying batch into the single pending automatic request."""
-    source = connection.execute("""SELECT h.member_id,h.handoff_message_id FROM observer_handoffs h
+def ready_handoffs(connection, room_id):
+    """Return changed, unseen batches only after the room has finished its task."""
+    from .free_room import open_sequence
+
+    if not seat_id(connection, room_id):
+        return []
+    busy = connection.execute("""SELECT 1 FROM member_requests WHERE room_id=?1 AND status IN ('pending','delivering')
+            AND NOT (purpose='observe' AND created_by='system')
+        UNION ALL SELECT 1 FROM free_host_continues WHERE room_id=?1
+        UNION ALL SELECT 1 FROM free_batches WHERE room_id=?1 AND settled=0
+        UNION ALL SELECT 1 FROM free_chain_holds WHERE room_id=?1 AND message_id>0
+        UNION ALL SELECT 1 FROM free_queue_waiting WHERE room_id=?1
+        UNION ALL SELECT 1 FROM queued_messages WHERE room_id=?1
+        UNION ALL SELECT 1 FROM room_goals WHERE room_id=?1 AND status='active' AND phase<>'pending'
+        LIMIT 1""", (room_id,)).fetchone()
+    if busy or open_sequence(connection, room_id):
+        return []
+    return connection.execute("""SELECT h.member_id,h.handoff_message_id,h.batch_id FROM observer_handoffs h
         JOIN room_observer_seats s ON s.room_id=h.room_id AND s.member_id=h.member_id
-        WHERE h.room_id=? AND h.batch_id=? AND h.request_id IS NULL
+        WHERE h.room_id=? AND h.request_id IS NULL
         AND EXISTS(SELECT 1 FROM member_requests r JOIN member_executions e ON e.id=r.execution_id
                    WHERE r.room_id=h.room_id AND r.batch_id=h.batch_id AND json_array_length(NULLIF(e.changes,''))>0)
-        AND NOT EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=h.handoff_message_id)""",
-                                (room_id, batch_id)).fetchone()
-    if not source:
+        AND NOT EXISTS(SELECT 1 FROM message_withdrawals w WHERE w.message_id=h.handoff_message_id)
+        ORDER BY h.batch_id DESC""", (room_id,)).fetchall()
+
+
+def enqueue_observation(connection, room_id):
+    """Bind all ready handoffs to one pending request under the room write lock."""
+    sources = ready_handoffs(connection, room_id)
+    if not sources:
         return
+    source = sources[0]
+    batch_id = source["batch_id"]
     request = connection.execute("""SELECT id FROM member_requests WHERE member_id=? AND purpose='observe'
         AND created_by='system' AND status='pending'""", (source["member_id"],)).fetchone()
     if request:
@@ -154,14 +175,15 @@ def enqueue_observation(connection, room_id, batch_id):
         chain = connection.execute("SELECT chain_id FROM free_batches WHERE room_id=? AND batch_id=?", (room_id, batch_id)).fetchone()
         request_id = connection.execute("""INSERT INTO member_requests(room_id,member_id,message_id,chain_id,purpose,created_by,created_at)
             VALUES(?,?,?,?,'observe','system',?)""", (room_id, source["member_id"], anchor[0], chain[0], int(time.time()))).lastrowid
-    connection.execute("UPDATE observer_handoffs SET request_id=? WHERE room_id=? AND batch_id=?", (request_id, room_id, batch_id))
+    connection.executemany("UPDATE observer_handoffs SET request_id=? WHERE room_id=? AND batch_id=?",
+                           [(request_id, room_id, item["batch_id"]) for item in sources])
 
 
 def report_changes(connection, room_id, execution_id):
     """Revisit handoffs that settled before this execution reported its changes."""
-    for row in connection.execute("SELECT DISTINCT batch_id FROM member_requests WHERE room_id=? AND execution_id=? AND batch_id>0",
-                                  (room_id, execution_id)).fetchall():
-        enqueue_observation(connection, room_id, row[0])
+    if connection.execute("SELECT 1 FROM member_requests WHERE room_id=? AND execution_id=? AND batch_id>0",
+                          (room_id, execution_id)).fetchone():
+        enqueue_observation(connection, room_id)
 
 
 def merge_requeued(connection, execution_id):
