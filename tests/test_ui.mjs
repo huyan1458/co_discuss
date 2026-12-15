@@ -351,6 +351,111 @@ test("room file links open only within the current room's configured project roo
   assert.deepEqual(warnings.map(([level]) => level), ["warning", "warning", "warning"]);
 });
 
+test("single-file project page reports progress, opens through the cloud and falls back to the relay", async () => {
+  const html = "<p>大页面🎨</p>", bytes = Buffer.from(html, "utf8");
+  const calls = [], switches = [];
+  const CLOUD_SWITCH = Symbol("switch");
+  const context = vm.createContext({
+    TextDecoder, URL, Uint8Array, AbortController, Blob, setTimeout, CLOUD_SWITCH, CLOUD_TASK_POLL_MS: 0, CLOUD_COPY_POLL_LIMIT_MS: 60_000, t,
+    localStorage: { getItem: () => null }, server_text: (text, error) => text || error,
+    base64_to_bytes: data => Buffer.from(data, "base64"),
+    uses_direct_project_preview: () => false, can_cloud_open_project_page: () => true,
+    async local_launch_request(action, payload, signal) {
+      signal?.throwIfAborted();
+      calls.push(action);
+      if (action === "project-cloud") {
+        assert.equal(payload.purpose, "outbound");
+        if (context.cloud_fails) throw new Error("cloud full");
+        return { status: "running", task_id: "task" };
+      }
+      if (context.abort_after === payload.offset) context.reading.abort();
+      return { version: "v1", total: bytes.length, data: bytes.subarray(payload.offset, payload.offset + 4).toString("base64") };
+    },
+    async project_cloud_status() { calls.push("status"); return { status: "completed", cloud_file: { id: "c1", size: bytes.length } }; },
+    async cloud_link(file) { assert.equal(file.kind, "cloud_file"); return "https://storage.test/c1"; },
+    async cloud_attachment_blob(_url, _signal, on_progress) { on_progress(0.5); on_progress(1); return new Blob([bytes]); },
+    attachment_switch: (_file, _direction, on_switch) => context.switch_now ? {
+      preflight: on_switch, progress() {}, stop() {}, finish: result => switches.push(result) } : null,
+  });
+  const source = readFileSync(new URL("../web/app.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const component = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  for (const [script, name] of [[source, "decode_project_html"], [source, "read_project_page_via_cloud"], [source, "read_room_page"],
+    [component, "load_page"], [component, "stop_page_read"], [component, "cloud_project_page"]]) {
+    const start = script.indexOf(`function ${name}(`);
+    const declaration = script.slice(start - 6, start) === "async " ? start - 6 : start;
+    vm.runInContext(script.slice(declaration, script.indexOf("\n}", start) + 2), context);
+  }
+  const read = async (options = {}) => {
+    calls.length = 0;
+    const progress = [], cloud = [];
+    const page = await context.read_room_page("room", "big.html", 0, { on_progress: share => progress.push(share),
+      on_cloud: enabled => cloud.push(enabled), ...options });
+    return { page, progress, cloud };
+  };
+
+  // Through the relay, each part reports how far the page has come.
+  let result = await read();
+  assert.equal(result.page.text, html);
+  assert.ok(result.progress.length > 2 && result.progress.at(-1) === 1, "relay parts report rising progress up to the whole page");
+  assert.ok(result.progress.every((share, index) => !index || share >= result.progress[index - 1]));
+  assert.deepEqual(result.cloud, []);
+
+  // By hand through the cloud: the computer's outbound copy, read from the storage, no relay parts.
+  result = await read({ via_cloud: true });
+  assert.equal(result.page.text, html);
+  assert.equal(result.page.via_cloud, true);
+  assert.deepEqual(result.cloud, [true]);
+  assert.deepEqual(calls, ["project-cloud", "status"]);
+  assert.equal(result.progress.at(-1), 1);
+
+  // The cloud failing goes back to the relay once.
+  context.cloud_fails = true;
+  result = await read({ via_cloud: true });
+  assert.equal(result.page.text, html);
+  assert.equal(result.page.via_cloud, undefined);
+  assert.deepEqual(result.cloud, [true, false]);
+  assert.equal(calls[0], "project-cloud");
+  assert.ok(calls.slice(1).every(action => action === "room-page"));
+
+  // A slow relay read switches by itself after its first part; a failed switch reads the relay again.
+  context.switch_now = true;
+  result = await read();
+  assert.equal(result.page.text, html);
+  assert.deepEqual(result.cloud, [true, false]);
+  assert.deepEqual(switches, ["failed"]);
+  context.cloud_fails = false;
+  result = await read();
+  assert.equal(result.page.via_cloud, true);
+  assert.deepEqual(calls, ["room-page", "project-cloud", "status"]);
+  assert.deepEqual(switches, ["failed", "complete"]);
+  context.switch_now = false;
+
+  // The preview tab: progress and the cloud route land on the current read only; a newer read cancels the older one.
+  context.bridge = { can_cloud_open_project_page: () => true, local_page_info: async () => null,
+    read_room_page: (...args) => context.read_room_page(...args) };
+  context.selection_bridge = () => "";
+  const item = { room_id: "room", path: "big.html", request: 1, metadata: { html_kind: "single", size: bytes.length } };
+  await context.load_page(item, 1, { via_cloud: true });
+  assert.equal(item.page.text, html);
+  assert.equal(item.loaded_via_cloud, true);
+  assert.equal(item.loading_cloud, true, "the tab shows the cloud route while its read is current");
+  assert.equal(item.read_progress, 1);
+  item.request = 2;
+  context.abort_after = 4;
+  const stale = context.load_page(item, 2);
+  context.reading = item.page_read;
+  await stale;
+  assert.equal(item.page.text, html, "a cancelled read leaves the tab as it was");
+  assert.equal(item.page_error, "");
+  assert.equal(item.page_read, null);
+  context.abort_after = undefined;
+  item.page_read = new AbortController();
+  const older = item.page_read;
+  context.stop_page_read(item);
+  assert.equal(older.signal.aborted, true);
+  assert.equal(item.page_read, null);
+});
+
 test("project HTML preview uses local tickets and probes remote multi-file previews", async () => {
   const calls = [], url = "http://p0123456789abcdef.localhost:8765/__codiscuss_start/ticket";
   const view_url = new URL("/index.html", url).href, tree_url = "https://p-abcdefghijklmnop.preview.test/__codiscuss_shell";
@@ -359,7 +464,7 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
   const state = { admin: { local: true }, launch: {}, entry_account: "", remote_rooms: false };
   const location = { hostname: "127.0.0.1" };
   const context = vm.createContext({
-    state, location, SHARE: false, local_connection: null, relay_machine: null, TextDecoder, URL,
+    state, location, SHARE: false, local_connection: null, relay_machine: null, TextDecoder, URL, AbortController,
     write_tab_loading() {},
     localStorage: { getItem: () => null },
     base64_to_bytes: data => Buffer.from(data, "base64"),
@@ -399,7 +504,8 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
   for (const [script, name] of [[source, "opened_on_this_computer"], [source, "local_page_info"], [source, "local_page_url"],
     [source, "direct_project_preview"], [source, "uses_direct_project_preview"], [source, "direct_project_preview_request"],
     [source, "decode_project_html"], [source, "read_direct_room_page"], [source, "read_room_page"],
-    [component("FilePreview"), "load_page"], [component("FilePreview"), "mount_tree_preview"], [component("AnswerFiles"), "open_tab"]]) {
+    [component("FilePreview"), "load_page"], [component("FilePreview"), "stop_page_read"], [component("FilePreview"), "cloud_project_page"],
+    [component("FilePreview"), "mount_tree_preview"], [component("AnswerFiles"), "open_tab"]]) {
     const start = script.indexOf(`function ${name}(`);
     const declaration = script.slice(start - 6, start) === "async " ? start - 6 : start;
     vm.runInContext(script.slice(declaration, script.indexOf("\n}", start) + 2), context);
@@ -677,10 +783,19 @@ test("HTML preview keeps one keyed loading overlay across file, references, and 
     if (multi) tab.value.page = { tree_opening: true };
     else tab.value.data = { text: "<h1>HTML</h1>" };
     const references = snapshot();
+    // A single-file page whose first part is shown keeps the reading view with its real progress (user #34463).
+    if (!multi) {
+      tab.value.read_progress = 0.42;
+      assert.equal(snapshot().props.label, t("正在读取文件… {percent}%", { percent: 42 }));
+      assert.equal(snapshot().props.progress, 0.42);
+      tab.value.loading_cloud = true;
+      assert.equal(snapshot().props.label, t("正在通过云盘加速打开… {percent}%", { percent: 42 }));
+      Object.assign(tab.value, { read_progress: 0, loading_cloud: false });
+    }
     tab.value.page = multi ? { tree: true, url: "https://preview.test/", frame_ready: false } : { text: "<h1>HTML</h1>" };
     const opening = snapshot();
     assert.deepEqual([reading, references, opening].map(node => [node.type, node.props.key, node.props.label]),
-      [["PreviewLoading", "html", t("正在读取文件…")], ["PreviewLoading", "html", t("正在载入页面引用的文件…")],
+      [["PreviewLoading", "html", t("正在读取文件…")], ["PreviewLoading", "html", multi ? t("正在载入页面引用的文件…") : t("正在读取文件…")],
         ["PreviewLoading", "html", t("正在打开…")]]);
     if (multi) tab.value.page.frame_ready = true;
     else frame_ready.value = true;

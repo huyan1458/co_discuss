@@ -236,7 +236,7 @@ const file_loading_label = computed(() => {
   const item = tab.value, percent = Math.round((item?.read_progress || 0) * 100);
   if (item?.loading_cloud) return percent ? t('正在通过云盘加速打开… {percent}%', { percent }) : t('正在通过云盘加速打开…');
   if (item?.attachment && !(item.attachment.url || item.resolved_url)) return percent ? t('正在读取附件… {percent}%', { percent }) : t('正在读取附件…');
-  return t('正在读取文件…');
+  return percent ? t('正在读取文件… {percent}%', { percent }) : t('正在读取文件…');
 });
 // Keep the same overlay mounted as one tab moves from reading to drawing.
 const html_loading = computed(() => {
@@ -245,7 +245,9 @@ const html_loading = computed(() => {
   if (format.value !== "html" || source.value) return null;
   if (page_url.value) return html_frame_waiting.value ? { label: t('正在打开…'), drawing: true } : null;
   if (!preview.value) return item?.loading ? { label: file_loading_label.value, cloud: Boolean(item.loading_cloud), progress: item.read_progress || 0 } : null;
-  if (item?.loading && !item.page) return { label: t('正在载入页面引用的文件…') };
+  // A single-file page's first part is here but the page itself is still on its way: the same reading view, with its
+  // progress, not a claim that referenced files are loading (2026-12-15 user #34463).
+  if (item?.loading && !item.page) return { label: file_loading_label.value, cloud: Boolean(item.loading_cloud), progress: item.read_progress || 0 };
   if (!can_render.value || frame_ready.value) return null;
   const cloud = Boolean(item?.loaded_via_cloud);
   return { label: cloud ? t('正在通过云盘加速打开…') : t('正在打开…'), drawing: true, cloud };
@@ -413,9 +415,15 @@ const cloud_block = computed(() => {
   if (item.cloud_copied_key && item.cloud_copied_key === project_cloud_key(item)) return t("已转存到云盘");
   return "";
 });
+// A single-file HTML page of the project opened away from the computer can be read through the cloud space too.
+function cloud_project_page(item) {
+  return Boolean(item && !item.attachment && !item.visual && !item.archive && !item.metadata?.stage_only
+    && /\.html?$/i.test(item.path || "") && item.metadata?.html_kind !== "multi" && !item.page?.multi_file
+    && bridge.can_cloud_open_project_page?.(item.metadata?.size ?? item.data?.size));
+}
 const can_cloud_load_tab = computed(() => Boolean(
-  tab.value?.attachment && !tab.value.archive
-  && bridge.can_cloud_open_attachment?.(tab.value.attachment)
+  tab.value?.attachment ? !tab.value.archive && bridge.can_cloud_open_attachment?.(tab.value.attachment)
+    : cloud_project_page(tab.value)
 ));
 const attachment_preview_status = computed(() => {
   const item = tab.value, request = item?.request, streaming = media_kind.value || office_kind.value === "pdf";
@@ -654,6 +662,7 @@ async function load(item, { via_cloud = false } = {}) {
     item.data = null;
   }
   const is_project_html = !item.attachment && (item.metadata?.stage_only || /\.html?$/i.test(item.path));
+  if (via_cloud && is_project_html) item.page = null;
   if (is_project_html && (item.metadata?.stage_only || bridge.uses_direct_project_preview?.())) {
     await load_page(item, request);
     if (item.request === request) {
@@ -665,7 +674,7 @@ async function load(item, { via_cloud = false } = {}) {
     return;
   }
   if (is_project_html) item.page_error = "";
-  const page_read = is_project_html ? load_page(item, request) : null;
+  const page_read = is_project_html ? load_page(item, request, { via_cloud }) : null;
   try {
     // The tab is already open with its loading animation; an attachment's address (through the relay for the
     // computer's rooms) is fetched only now.
@@ -773,9 +782,19 @@ function archive_blob(bytes, path) {
   return new Blob([bytes], /\.svg$/i.test(path) ? { type: "image/svg+xml" } : undefined);
 }
 
-async function load_page(item, request) {
+async function load_page(item, request, { via_cloud = false } = {}) {
   item.close_tree_preview?.();
   item.close_tree_preview = null;
+  stop_page_read(item);
+  const reading = new AbortController();
+  item.page_read = reading;
+  const current = () => item.request === request && !reading.signal.aborted;
+  // Progress and the cloud switch reach the tab only while this read is still its current one.
+  const cloud = cloud_project_page(item) ? {
+    on_cloud: (enabled) => { if (current()) Object.assign(item, { loading_cloud: enabled, read_progress: 0 }); },
+    via_cloud,
+  } : {};
+  const on_progress = (share) => { if (current()) item.read_progress = share; };
   try {
     // On this computer a project page loads straight from disk on its own origin, with the selection bridge, instead
     // of being read whole and put together first (2026-11-26 user #12553: a 17 MB page kept the preview waiting).
@@ -787,16 +806,23 @@ async function load_page(item, request) {
     }
     if (item.request !== request) return;
     const { preview_open, ...page } = item.metadata?.html_kind === "multi"
-      ? { multi_file: true } : await bridge.read_room_page(item.room_id, item.path, item.root || 0);
+      ? { multi_file: true } : await bridge.read_room_page(item.room_id, item.path, item.root || 0, { signal: reading.signal, on_progress, ...cloud });
     if (item.request !== request) return;
-    if (!page.multi_file) { Object.assign(item, { page, page_error: "" }); return; }
+    if (!page.multi_file) { Object.assign(item, { page, page_error: "", loaded_via_cloud: Boolean(page.via_cloud) }); return; }
     Object.assign(item, { page: { ...page, tree_opening: true }, page_error: "" });
     try {
       const session = await bridge.open_project_preview(item.room_id, item.path, item.root || 0, stage_id, preview_open);
       if (item.request !== request) return;
       Object.assign(item, { page: { ...page, tree: true, session, url: session.url, frame_ready: false }, page_error: "" });
     } catch (error) { if (item.request === request) Object.assign(item, { page, page_error: error.message }); }
-  } catch (error) { if (item.request === request) Object.assign(item, { page: null, page_error: error.message }); }
+  } catch (error) { if (current()) Object.assign(item, { page: null, page_error: error.message }); }
+  finally { if (item.page_read === reading) item.page_read = null; }
+}
+
+/** Cancel a project page still being read, when the tab reads it again or closes. */
+function stop_page_read(item) {
+  item?.page_read?.abort();
+  if (item) item.page_read = null;
 }
 
 /** Give each mounted shell its own handshake, without treating a hidden tab as a failed session. */
@@ -1051,6 +1077,7 @@ function close_tab(id) {
   if (index < 0) return;
   const shown_index = shown_tabs.value.findIndex(item => item.id === id);
   stop_attachment_read(tabs.value[index]);
+  stop_page_read(tabs.value[index]);
   tabs.value[index].close_tree_preview?.();
   tabs.value[index].request++;
   release_media(tabs.value[index]);
@@ -1913,7 +1940,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", place_file_marks);
   globalThis.CSS?.highlights?.delete(MARKED_HIGHLIGHT);
   hold_selection(null);
-  for (const item of tabs.value) { stop_attachment_read(item); item.request++; }
+  for (const item of tabs.value) { stop_attachment_read(item); stop_page_read(item); item.request++; }
   document.removeEventListener("selectionchange", schedule_offer);
   document.removeEventListener("pointerdown", press);
   document.removeEventListener("pointerup", release);

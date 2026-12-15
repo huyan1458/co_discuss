@@ -695,6 +695,7 @@ const RELAY_COMMAND_POLL_MS = 250;
 const RELAY_SETTINGS_WAIT_MS = 20000;
 // The computer allows each operation 60 seconds, as the local website does.
 const RELAY_COMMAND_WAIT_MS = 75000;
+const RELAY_HIRE_WAIT_MS = 100000; // Allow the computer's 95-second hire timeout to return.
 // The website answers a relayed request within its wait (9 seconds unless asked for more); a request still unanswered
 // this much later is stuck in the network and is given up, so a hung connection cannot hold back reconnecting.
 const RELAY_DEFAULT_WAIT_MS = 9000;
@@ -7623,6 +7624,7 @@ async function local_launch_request(action, payload, signal) {
   // `code` names a refusal the page acts on (e.g. a workflow changed since it was loaded); the text alone is for people.
   // `files` and `spots` list what a website deploy refused (runner/site_deploy.mjs).
   if (!response.ok) throw Object.assign(new Error(server_text(result.error_text, result.error) || t('本机启动请求失败')), { status: response.status, launch: result.launch, code: result.code, files: result.files, spots: result.spots,
+    retry_after_sec: result.retry_after_sec,
     ...(action === "room-patch" ? { conflicts: result.conflicts ?? result.details?.conflicts } : {}) });
   return result;
 }
@@ -8142,7 +8144,9 @@ async function open_relay_response(key, id, sealed, purpose = "response") {
 async function relay_exchange(action, payload, wait, trace, signal) {
   const machine = relay_machine;
   if (!machine) throw new Error(t('没有可用的已配对电脑，请在电脑上运行 codiscuss 并连接网站'));
-  const id = crypto.randomUUID();
+  // The relay cannot inspect the sealed action. Mark the longer wait in the authenticated request ID.
+  const extended = action === "room-invite" && wait === RELAY_HIRE_WAIT_MS;
+  const id = (extended ? "long_" : "") + crypto.randomUUID();
   if (trace) {
     if (trace.id) trace.log("discarded:retried");
     trace.id = id;
@@ -8228,7 +8232,8 @@ async function relay_command(action, payload, signal) {
 async function relay_command_once(action, payload, signal) {
   // The folder dialog would open on the computer where nobody sees it.
   if (action === "pick-directory") throw new Error(t('请直接输入电脑上的完整路径'));
-  const limit = payload === undefined ? RELAY_SETTINGS_WAIT_MS : MODEL_CATALOG_ACTIONS.has(action)
+  const hire = action === "room-invite" && payload?.service && !payload.preview && !payload.progress;
+  const limit = hire ? RELAY_HIRE_WAIT_MS : payload === undefined ? RELAY_SETTINGS_WAIT_MS : MODEL_CATALOG_ACTIONS.has(action)
     ? MODEL_CATALOG_TIMEOUT_MS + RELAY_SETTINGS_WAIT_MS : RELAY_COMMAND_WAIT_MS;
   let answer;
   // A website without the relay, or a computer not connected to it (an older codiscuss), still serves the queue.
@@ -8239,6 +8244,7 @@ async function relay_command_once(action, payload, signal) {
   }
   const { status, body } = answer ?? await queued_relay_command(action, payload, limit, signal);
   if (status >= 400) throw Object.assign(new Error(server_text(body.error_text, body.error) || t('本机操作失败')), { status, launch: body.launch, need: body.need, room_id: body.room_id, code: body.code,
+    retry_after_sec: body.retry_after_sec,
     ...(action === "room-patch" ? { conflicts: body.conflicts ?? body.details?.conflicts } : {}) });
   return body;
 }
@@ -11025,24 +11031,97 @@ async function read_direct_room_page(room_id, path, root) {
   return { text: decode_project_html(parts), html_kind, size };
 }
 
+/** Whether a single-file project page of this size can be opened through the cloud space from a page away from the computer. */
+function can_cloud_open_project_page(size) {
+  return Boolean(can_use_attachment_cloud() && !uses_direct_project_preview() && !(Number(size) > OBJECT_MAX_BYTES));
+}
+
+/**
+ * Read a single-file project page through the cloud space: the computer puts a transfer copy there (`project-cloud`,
+ * purpose outbound, the copy the cloud download uses), then the page reads it straight from the storage with progress.
+ */
+async function read_project_page_via_cloud(room_id, path, root, { signal, on_progress } = {}) {
+  const task = await local_launch_request("project-cloud", { room: room_id, path, root, kind: "file", purpose: "outbound",
+    token: localStorage.getItem(`discuss-access:${room_id}`) }, signal);
+  let done = task;
+  for (const started = Date.now(); done.status !== "completed";) {
+    if (done.status === "failed") throw new Error(server_text(done.error_text, done.error) || t('页面读取失败'));
+    if (Date.now() - started > CLOUD_COPY_POLL_LIMIT_MS) throw new Error(t('附件临时中转超时，请重试'));
+    await new Promise(resolve => setTimeout(resolve, CLOUD_TASK_POLL_MS));
+    signal?.throwIfAborted();
+    done = await project_cloud_status(task.task_id);
+  }
+  const file = done.cloud_file;
+  if (!file?.id) throw new Error(t('页面读取失败'));
+  const url = await cloud_link({ ...file, kind: "cloud_file" });
+  signal?.throwIfAborted();
+  const blob = await cloud_attachment_blob(url, signal || new AbortController().signal, on_progress, Number(file.size) || 0);
+  return { text: decode_project_html([new Uint8Array(await blob.arrayBuffer())]), missing: [], skipped: [], modified_at: done.modified_at, via_cloud: true };
+}
+
 /**
  * Read an HTML entry as written through the relay, or get a marker that its resources require local preview.
+ *
+ * Options: `signal` cancels the read; `on_progress(share)` reports how much has arrived. `on_cloud(enabled)`, given only
+ * where the cloud space can be used, lets a slow relay read switch to the cloud by itself (as attachments do) and says when
+ * it does; `via_cloud` goes there at once. Either way a failed cloud read falls back to the relay once.
  */
-async function read_room_page(room_id, path, root = 0) {
+async function read_room_page(room_id, path, root = 0, { signal, on_progress, on_cloud, via_cloud = false } = {}) {
   if (uses_direct_project_preview() && /\.html?$/i.test(path)) return read_direct_room_page(room_id, path, root);
+  const cloud_read = async () => {
+    on_cloud?.(true);
+    on_progress?.(0);
+    return read_project_page_via_cloud(room_id, path, root, { signal, on_progress });
+  };
+  const relay_again = () => {
+    signal?.throwIfAborted();
+    on_cloud?.(false);
+    on_progress?.(0);
+    return read_room_page(room_id, path, root, { signal, on_progress });
+  };
+  if (via_cloud && on_cloud) {
+    try { return await cloud_read(); } catch { return relay_again(); }
+  }
+  const reading = new AbortController();
+  const stop = () => reading.abort(signal.reason);
+  signal?.addEventListener("abort", stop, { once: true });
   const parts = [];
-  let offset = 0, answer, version = "";
-  do {
-    answer = await local_launch_request("room-page", { room_id, path, root, offset, ...(offset > 0 && version ? { version } : {}), token: localStorage.getItem(`discuss-access:${room_id}`) });
-    if (answer.multi_file === true) return { multi_file: true, html_kind: "multi", text: null, modified_at: answer.modified_at };
-    if (version && answer.version !== version) throw new Error(t('页面在读取时发生了变化，请重试'));
-    version = answer.version;
-    const bytes = base64_to_bytes(answer.data || "");
-    if (!bytes.length && offset < answer.total) throw new Error(t('页面读取失败'));
-    if (bytes.length) parts.push(bytes);
-    offset += bytes.length;
-  } while (offset < answer.total);
-  return { text: decode_project_html(parts), missing: answer.missing || [], skipped: answer.skipped || [], modified_at: answer.modified_at };
+  let offset = 0, answer, version = "", transfer = null, base = 0;
+  try {
+    do {
+      reading.signal.throwIfAborted();
+      answer = await local_launch_request("room-page", { room_id, path, root, offset, ...(offset > 0 && version ? { version } : {}), token: localStorage.getItem(`discuss-access:${room_id}`) }, signal || on_cloud ? reading.signal : undefined);
+      if (answer.multi_file === true) return { multi_file: true, html_kind: "multi", text: null, modified_at: answer.modified_at };
+      if (version && answer.version !== version) throw new Error(t('页面在读取时发生了变化，请重试'));
+      version = answer.version;
+      const bytes = base64_to_bytes(answer.data || "");
+      if (!bytes.length && offset < answer.total) throw new Error(t('页面读取失败'));
+      if (bytes.length) parts.push(bytes);
+      offset += bytes.length;
+      on_progress?.(answer.total > 0 ? Math.min(1, offset / answer.total) : 0);
+      // The page's size is known from its first part: the rest is measured the way an attachment's read is.
+      if (on_cloud && !transfer && offset < answer.total && can_cloud_open_project_page(answer.total)) {
+        base = offset;
+        transfer = attachment_switch({ size: answer.total - base }, "read", () => reading.abort(CLOUD_SWITCH));
+        transfer?.preflight();
+      } else transfer?.progress((offset - base) / (answer.total - base), 0, offset - base);
+    } while (offset < answer.total);
+    return { text: decode_project_html(parts), missing: answer.missing || [], skipped: answer.skipped || [], modified_at: answer.modified_at };
+  } catch (error) {
+    if (!transfer || reading.signal.reason !== CLOUD_SWITCH) throw error;
+    const started = Date.now();
+    try {
+      const page = await cloud_read();
+      transfer.finish("complete", (Date.now() - started) / 1000, true);
+      return page;
+    } catch {
+      transfer.finish(signal?.aborted ? "cancelled" : "failed");
+      return relay_again();
+    }
+  } finally {
+    transfer?.stop();
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /**
@@ -14876,7 +14955,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
-  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
+  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,
   rooms_read_seq: () => state.rooms_read_seq || 0 };
