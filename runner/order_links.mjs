@@ -1,18 +1,22 @@
 /** List public services, manage usage codes, and route their scoped relay requests. */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 
-import { member_default_label } from './adapters/index.mjs';
+import { create_lease_limiter, lending_guarantees, member_default_label, open_lender_roots } from './adapters/index.mjs';
 import { adapter_capabilities } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
 import { t } from './i18n.mjs';
 import { canonical_json } from './order_fields.mjs';
 import { day_start, link_store, local_site, order_decide, order_error, RUN_LIMIT_MS, sha256, with_ledger, write_transaction } from './orders.mjs';
-import { machine_links } from './remote_launch.mjs';
+import { command_keys, machine_links, relay_cipher, unseal } from './remote_launch.mjs';
 import { read_room_templates } from './room_templates.mjs';
 import { REFUSED_DAILY_LIMIT, SERVICE_ACTIONS, service_gate, service_room_call, service_room_list, service_code_usage } from './service_rooms.mjs';
 import { assert_workflow_enabled, folder_revision, get_workflow, room_workflow_store, transfer_workflow, workflow_directory } from './workflows.mjs';
 
+const DEFAULT_DAILY_USD = 5;
+const DEFAULT_WEB_CALLS = 30;
+const DEFAULT_WEB_USD = 0.01;
+const MICROS = 1_000_000;
 const DAY_MS = 86_400_000;
 const CODE_DAYS_MAX = 365;
 const CODE_CREDITS_MAX = 1000;
@@ -21,7 +25,7 @@ const CODE_BATCH_MAX = 100;
 const MISS_LIMIT = 10;
 const NEVER = Number.MAX_SAFE_INTEGER;
 const LINK_ID = /^lnk_[a-f0-9]{16}$/;
-const CODE_ID = /^key_[a-f0-9]{16}$/;
+const CODE_ID = /^(?:key|hire)_[a-f0-9]{16}$/;
 const ORDER_ID = /^ord_[a-f0-9]{16}$/;
 export const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const TEXT_LIMITS = { title: 80, intro: 1000, note: 80, brief: 2000, contact: 200 };
@@ -137,10 +141,36 @@ function delivery_of(body) {
   return { mode, timeout_minutes };
 }
 
-/** Where the service is offered: only the website for now (B2 §0 #31004: the API and bots are listed, greyed out). */
+function hire_settings(home, body, ctx) {
+  if (ctx.by_host) throw order_error('owner_only', 403, '进房服务只允许房主管理');
+  const input = body.hire || {};
+  const settings = { public_web: input.public_web === true, lender_read_roots: input.lender_read_roots ?? [] };
+  if (!Array.isArray(settings.lender_read_roots) || settings.lender_read_roots.some(root => typeof root !== 'string' || !root.trim()))
+    throw order_error('invalid_request', 400, '进房服务配置无效');
+  const checked = open_lender_roots(settings.lender_read_roots, { service_home: home });
+  if (checked.rejected.length) throw order_error('invalid_request', 400, '进房服务配置无效');
+  settings.lender_read_roots = checked.roots;
+  for (const [name, fallback, max] of [['capacity', 2, 1000], ['minutes', 60, 1440], ['answers', 30, 10000],
+    ['attempts', 60, 10000], ['max_web_calls', DEFAULT_WEB_CALLS, 10000], ['code_days', 7, CODE_DAYS_MAX]]) {
+    settings[name] = whole(input[name], fallback, 1, max);
+    if (!settings[name]) throw order_error('invalid_request', 400, '进房服务配置无效');
+  }
+  if (input.daily_cost !== undefined && (!Number.isFinite(input.daily_cost) || input.daily_cost <= 0))
+    throw order_error('invalid_request', 400, '进房服务配置无效');
+  settings.daily_cost = input.daily_cost ?? DEFAULT_DAILY_USD;
+  if (!Number.isSafeInteger(Math.round(settings.daily_cost * MICROS)) || settings.daily_cost * MICROS < 1)
+    throw order_error('invalid_request', 400, '进房服务配置无效');
+  settings.web_call_cost_usd = input.web_call_cost_usd ?? DEFAULT_WEB_USD;
+  if (!Number.isFinite(settings.web_call_cost_usd) || settings.web_call_cost_usd < 1 / MICROS
+      || !Number.isSafeInteger(Math.ceil(settings.web_call_cost_usd * MICROS)))
+    throw order_error('invalid_request', 400, '进房服务配置无效');
+  return settings;
+}
+
+
 function channel_of(body) {
   const channel = body?.channel ?? 'site';
-  if (channel !== 'site') throw order_error('channel_unsupported', 400, '上架方式暂时只支持网站');
+  if (!['site', 'hire'].includes(channel)) throw order_error('channel_unsupported', 400, '上架方式须为网站或进房');
   return channel;
 }
 
@@ -171,15 +201,19 @@ export async function link_check(home, ctx, body = {}) {
     { item: 'workflow', ok: !workflow_problems.length, problems: workflow_problems, unisolated: people.unisolated.workflow },
     { item: 'site', ok: Boolean(base), problems: base ? [] : [{ rule: 'site_unbound' }] },
   ];
+  const hire = channel === 'hire' ? hire_settings(home, body, ctx) : null;
+  if (hire && (body.workflow || template?.members.length !== 1 || Object.keys(people.participants).length !== 1))
+    throw order_error('invalid_request', 400, '进房服务须选择单成员模板且不带工作流');
   const strategy = service_strategy(brief);
-  const snapshot = template ? { service_room: true, template_id, template_name: template.name,
+  const snapshot = template ? { service_room: !hire, ...(hire ? { hire } : {}), template_id, template_name: template.name,
     host: people.host, participants: people.participants, host_strategy: strategy,
     ...(flow.workflow ? { workflow: { id: flow.workflow.id, label: flow.workflow.label || flow.workflow.id, description: flow.workflow.description || '',
       revision: folder_revision(flow.workflow.directory, true), members: people.cards } } : {}),
     timeout_minutes: delivery.timeout_minutes } : null;
   const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
   return { ready: checks.every(item => item.ok), checks, revision,
-    setup: { host: people.host || '', members: Object.keys(people.participants), cards: people.cards },
+    setup: { host: people.host || '', members: Object.keys(people.participants), cards: people.cards,
+      ...(hire ? { guarantees: lending_guarantees(Object.values(people.participants)[0].adapter) } : {}) },
     _snapshot: snapshot, _base: base, _store: flow.store, _delivery: delivery, _brief: brief };
 }
 
@@ -206,7 +240,8 @@ async function link_view(home, row, base) {
   const snapshot = row.snapshot ? JSON.parse(row.snapshot) : {};
   const delivery = delivery_view(row);
   const template = snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id) : null;
-  return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: 'site',
+  return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: snapshot.hire ? 'hire' : 'site',
+    ...(snapshot.hire ? { hire: snapshot.hire, leases: lease_list(home, row.link_id) } : {}),
     followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name: template?.name || null,
     brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
@@ -287,6 +322,12 @@ export async function link_delete(home, ctx, body) {
     if (db.prepare('SELECT 1 FROM orders WHERE link_id=? AND active=1').get(link.link_id))
       throw order_error('order_active', 409, '这项服务还有订单在进行，结束后再删除');
     const codes = "SELECT code_id FROM order_codes WHERE link_id=?";
+    if (JSON.parse(link.snapshot).hire) {
+      hire_schema(db);
+      db.prepare(`DELETE FROM order_issues WHERE issuer IN (${codes})`).run(link.link_id);
+      db.prepare('DELETE FROM order_hire_costs WHERE link_id=?').run(link.link_id);
+      db.prepare('DELETE FROM order_leases WHERE link_id=?').run(link.link_id);
+    }
     db.prepare(`DELETE FROM order_turns WHERE order_id IN (SELECT order_id FROM orders WHERE link_id=?)`).run(link.link_id);
     for (const table of ['order_service_rooms', 'service_code_refusals'])
       db.prepare(`DELETE FROM ${table} WHERE code_id IN (${codes})`).run(link.link_id);
@@ -340,9 +381,10 @@ function code_view(db, row, now, reveal = false) {
   // A code of an unlisted service stays listed as no longer valid rather than deleted (B2 §0.2, owner #31151).
   const unlisted = !row.revoked_at && db.prepare('SELECT revoked_at FROM order_links WHERE link_id=?').get(row.link_id)?.revoked_at;
   const state = row.revoked_at ? 'revoked' : unlisted ? 'invalid' : row.expires_at <= now ? 'expired' : 'active';
-  return { code_id: row.code_id, link_id: row.link_id, tail: row.code_tail, ...(reveal && row.code ? { code: show_code(row.code) } : {}),
+  const purpose = row.code_id.startsWith('hire_') ? (row.credits === 0 ? 'distribution' : 'personal') : null;
+  return { ...(purpose ? { purpose, unlimited: purpose === 'distribution' } : {}), code_id: row.code_id, link_id: row.link_id, tail: row.code_tail, ...(reveal && row.code ? { code: show_code(row.code) } : {}),
     note: row.note, ...code_mode(row), credits: row.credits, used: row.used,
-    remaining: code_remaining(db, row, now), state, ...(unlisted ? { reason: 'unlisted' } : {}), created_at: row.created_at, expires_at: row.expires_at,
+    remaining: purpose === 'distribution' ? null : code_remaining(db, row, now), state, ...(unlisted ? { reason: 'unlisted' } : {}), created_at: row.created_at, expires_at: row.expires_at,
     ...(row.revoked_at ? { revoked_at: row.revoked_at } : {}), ...(row.last_used_at ? { last_used_at: row.last_used_at } : {}) };
 }
 
@@ -374,6 +416,14 @@ export function key_create(home, ctx, body, now = Date.now()) {
   return with_ledger(home, db => write_transaction(db, () => {
     const link = owned_link(db, ctx, body.link_id);
     if (link.revoked_at) throw order_error('link_revoked', 409, '服务已下架');
+    const hire = JSON.parse(link.snapshot).hire;
+    if (hire && ctx.by_host) throw order_error('owner_only', 403, '进房服务只允许房主管理');
+    if (body.purpose !== undefined && (!hire || !['personal', 'distribution'].includes(body.purpose)))
+      throw order_error('invalid_request', 400, '进房服务配置无效');
+    if (hire) {
+      hire_schema(db);
+      return { codes: Array.from({ length: count }, () => issue_hire(db, link, { ...body, note }, now)) };
+    }
     const { days, credits, minutes } = code_terms(link, body);
     const codes = [];
     for (let index = 0; index < count; index += 1) {
@@ -509,7 +559,7 @@ export async function owner_action(home, command, body, ctx) {
   if (command === 'order-key-create') return key_create(home, ctx, body);
   if (command === 'order-key-list') {
     const { codes } = key_list(home, ctx, body);
-    return { codes: await Promise.all(codes.map(code => service_code_usage(home, code))) };
+    return { codes: await Promise.all(codes.map(code => code.purpose ? code : service_code_usage(home, code))) };
   }
   if (command === 'order-key-revoke') {
     const link_id = with_ledger(home, db => db.prepare('SELECT link_id FROM order_codes WHERE code_id=?').get(body?.code_id || ''))?.link_id;
@@ -534,6 +584,308 @@ export function link_request(home, action, body) {
 // ---- The person with the link and a code ----
 
 const reply = (status, body) => ({ status, body });
+const HIRE_ACTIONS = new Set(['code-issue', 'lease-reserve', 'lease-activate', 'lease-release', 'lease-preview']);
+const RESERVE_MS = 120_000;
+const outstanding = new Map();
+const limiters = new Map();
+
+function hire_schema(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS order_leases (
+    lease_id TEXT PRIMARY KEY, code_id TEXT NOT NULL, link_id TEXT NOT NULL, nonce TEXT NOT NULL,
+    state TEXT NOT NULL, created_at INTEGER NOT NULL, deadline INTEGER NOT NULL, ended_at INTEGER, reason TEXT,
+    UNIQUE(code_id,nonce));
+    CREATE TABLE IF NOT EXISTS order_hire_costs (
+      link_id TEXT NOT NULL, day INTEGER NOT NULL, lease_id TEXT NOT NULL, execution_id INTEGER NOT NULL,
+      micros INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(lease_id, execution_id));
+    CREATE INDEX IF NOT EXISTS hire_cost_day ON order_hire_costs(link_id, day);
+    CREATE UNIQUE INDEX IF NOT EXISTS lease_current ON order_leases(code_id) WHERE state IN ('reserved','active');
+    CREATE TABLE IF NOT EXISTS order_issues (issuer TEXT, request_id TEXT, code_id TEXT, PRIMARY KEY(issuer,request_id))`);
+}
+
+function daily_remaining(db, link_id, hire, now) {
+  const { spent } = db.prepare('SELECT COALESCE(SUM(micros),0) AS spent FROM order_hire_costs WHERE link_id=? AND day=?')
+    .get(link_id, day_start(now));
+  return Math.round((hire.daily_cost ?? DEFAULT_DAILY_USD) * MICROS) - spent;
+}
+
+/** Check between attempts. The final check and debit run together in reserve_hire_attempt. */
+export function daily_exhausted(home, hire, now = Date.now()) {
+  return hire_transaction(home, db => daily_remaining(db, hire.link_id, hire, now) <= 0);
+}
+
+/** One live limiter per lease. Web charges share the daily ledger with model deliveries. */
+export function hire_limiter(home, hire, started_at) {
+  const { lease_id, link_id } = hire;
+  if (limiters.has(lease_id)) return limiters.get(lease_id).settings;
+  const limits = { max_web_calls: hire.max_web_calls ?? DEFAULT_WEB_CALLS,
+    web_call_cost_usd: hire.web_call_cost_usd ?? DEFAULT_WEB_USD };
+  const limiter = create_lease_limiter({ ...limits, max_minutes: hire.minutes, started_at,
+    max_attempts: hire.attempts, max_replies: hire.answers, max_cost_usd: hire.daily_cost });
+  const shared = { settings: { ...limits, limiter }, attempt: null };
+  const record_web = limiter.check_and_record_web_call;
+  limiter.check_and_record_web_call = (_estimate, _now, call_id) => hire_transaction(home, db => {
+    const now = Date.now(), micros = Math.ceil(limits.web_call_cost_usd * MICROS);
+    const active = db.prepare("SELECT 1 FROM order_leases WHERE lease_id=? AND state='active' AND deadline>?").get(lease_id, now);
+    const attempt = shared.attempt;
+    if (!active || !hire.public_web || !attempt || attempt.settled) return { allowed: false, reason: t('外部租约验证失败') };
+    if (daily_remaining(db, link_id, hire, now) < micros) return { allowed: false, limit: 'cost', reason: t('今日额度已用完') };
+    const result = record_web(micros / MICROS, now, call_id);
+    if (result.allowed && !result.duplicate) {
+      db.prepare(`UPDATE order_hire_costs SET micros=micros+? WHERE lease_id=? AND execution_id=? AND settled=0`)
+        .run(micros, lease_id, attempt.execution_id);
+      attempt.web_micros += micros;
+    }
+    return result;
+  });
+  limiters.set(lease_id, shared);
+  return shared.settings;
+}
+
+/** Persist the reservation before delivery. Missing costs, crashes and retries retain one debit. */
+export function reserve_hire_attempt(home, hire, execution_id, now = Date.now()) {
+  const { lease_id, link_id } = hire;
+  const { limiter } = hire_limiter(home, hire, hire.started_at ?? now);
+  const reserved = hire_transaction(home, db => {
+    const active = db.prepare(`SELECT 1 FROM order_leases WHERE lease_id=? AND link_id=? AND state='active' AND deadline>?`)
+      .get(lease_id, link_id, now);
+    if (!active) return false;
+    const remaining = daily_remaining(db, link_id, hire, now);
+    if (remaining <= 0) return false;
+    // No per-model quote yet. Allocate one share of the service budget per allowed attempt.
+    const share = Math.ceil((hire.daily_cost ?? DEFAULT_DAILY_USD) * MICROS / hire.attempts);
+    const amount = Math.min(remaining, share);
+    if (db.prepare('SELECT 1 FROM order_hire_costs WHERE lease_id=? AND execution_id=?').get(lease_id, execution_id)) return false;
+    if (!limiter.reserve_attempt(execution_id, amount / MICROS, now).allowed) return false;
+    return db.prepare(`INSERT INTO order_hire_costs(link_id,day,lease_id,execution_id,micros)
+      VALUES(?,?,?,?,?) ON CONFLICT(lease_id,execution_id) DO NOTHING`)
+      .run(link_id, day_start(now), lease_id, execution_id, amount).changes === 1;
+  });
+  if (!reserved) return null;
+  const attempt = { execution_id, web_micros: 0, settled: false };
+  limiters.get(lease_id).attempt = attempt;
+  return actual => {
+    if (attempt.settled) return;
+    if (!Number.isFinite(actual) || actual < 0 || !Number.isSafeInteger(Math.round(actual * MICROS))) {
+      limiter.settle_attempt(execution_id, null);
+      return;
+    }
+    // on_cost reports the full delivery, including web calls already counted by the limiter.
+    const total = Math.max(attempt.web_micros, Math.round(actual * MICROS));
+    limiter.settle_attempt(execution_id, (total - attempt.web_micros) / MICROS);
+    hire_transaction(home, db => db.prepare(`UPDATE order_hire_costs SET micros=?,settled=1
+      WHERE lease_id=? AND execution_id=? AND settled=0`)
+      .run(total, lease_id, execution_id));
+    attempt.settled = true;
+  };
+}
+
+function lease_list(home, id) {
+  return with_ledger(home, db => {
+    hire_schema(db);
+    return db.prepare('SELECT lease_id,code_id,state,created_at,deadline,ended_at,reason FROM order_leases WHERE link_id=? ORDER BY created_at DESC').all(id);
+  });
+}
+
+function issue_hire(db, link, body, now) {
+  const unlimited = body.purpose === 'distribution', code = new_code(), id = 'hire_' + randomBytes(8).toString('hex');
+  const days = whole(body.days, JSON.parse(link.snapshot).hire.code_days, 1, CODE_DAYS_MAX);
+  if (!days) throw order_error('invalid_request', 400, '进房服务配置无效');
+  db.prepare(`INSERT INTO order_codes(code_id,link_id,code_hash,code_tail,code,note,credits,created_at,expires_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(id, link.link_id, sha256(code), code.slice(-4), code, body.note || '', unlimited ? 0 : 1,
+      now, unlimited ? NEVER : now + days * DAY_MS);
+  return code_view(db, db.prepare('SELECT * FROM order_codes WHERE code_id=?').get(id), now, true);
+}
+
+function distribute(db, link, code, payload, now) {
+  const id = payload.request_id;
+  if (typeof id !== 'string' || !/^[\w-]{16,100}$/.test(id)) return reply(400, { error: 'invalid_request' });
+  const prior = db.prepare('SELECT c.* FROM order_issues i JOIN order_codes c USING(code_id) WHERE issuer=? AND request_id=?').get(code.code_id, id);
+  if (prior) return reply(200, code_view(db, prior, now, true));
+  const issued = issue_hire(db, link, {}, now);
+  db.prepare('INSERT INTO order_issues VALUES(?,?,?)').run(code.code_id, id, issued.code_id);
+  return reply(200, issued);
+}
+
+function relay_ticket(link, role, id, until) {
+  const mac = createHmac('sha256', sha256(link.token)).update(['external_only', role, id, until].join('\n')).digest('hex');
+  return until + '.' + mac;
+}
+
+function reserve(db, link, code, payload, options) {
+  const { now, site, link: machine } = options, nonce = payload.client_nonce;
+  if (!machine?.token || !site) return reply(503, { error: 'computer_offline' });
+  if (typeof nonce !== 'string' || !/^[\w-]{16,100}$/.test(nonce)) return reply(400, { error: 'invalid_request' });
+  const prior = db.prepare('SELECT * FROM order_leases WHERE code_id=? AND nonce=?').get(code.code_id, nonce);
+  if (prior?.state === 'reserved' && outstanding.has(prior.lease_id)) return reply(200, outstanding.get(prior.lease_id).ticket);
+  if (prior || code.used || db.prepare("SELECT 1 FROM order_leases WHERE code_id=? AND state IN ('reserved','active')").get(code.code_id))
+    return reply(409, { error: 'code_busy_or_used' });
+  const snapshot = JSON.parse(link.snapshot), { hire, participants } = snapshot;
+  if (daily_remaining(db, link.link_id, hire, now) <= 0)
+    return reply(429, { error: 'daily_limit', reason: t('今日额度已用完') });
+  const slots = db.prepare("SELECT count(*) AS n, min(deadline) AS first FROM order_leases WHERE link_id=? AND state IN ('reserved','active')").get(link.link_id);
+  if (slots.n >= hire.capacity) return reply(429, { error: 'full', retry_after_sec: Math.max(1, Math.ceil((slots.first - now) / 1000)) });
+  const lease_id = machine.id + '_' + randomBytes(16).toString('hex'), keys = command_keys();
+  const deadline = Math.min(now + RESERVE_MS, code.expires_at);
+  const until = Math.ceil((deadline + hire.minutes * 60000) / 1000);
+  const [name, profile] = Object.entries(participants)[0];
+  const ticket = { lease_id, client_nonce: nonce, deadline, relay_url: site, expected_pubkey: keys.sign_public_key,
+    enc_pubkey: keys.public_key, relay_token: relay_ticket(machine, 'machine', lease_id, until),
+    expert: { name, model: profile.model || '', minutes: hire.minutes } };
+  db.prepare("INSERT INTO order_leases(lease_id,code_id,link_id,nonce,state,created_at,deadline) VALUES(?,?,?,?,'reserved',?,?)")
+    .run(lease_id, code.code_id, link.link_id, nonce, now, deadline);
+  outstanding.set(lease_id, { ticket, keys, relay_token: relay_ticket(machine, 'request', lease_id, until), profile, hire, brief: link.brief });
+  return reply(200, ticket);
+}
+
+/**
+ * What a personal code would borrow, read before reserving (plan §3 step 2 `lease-preview`): no place is held and the code
+ * is not charged. A full service still answers, with when to retry; a code that could not reserve now says why.
+ */
+function preview(db, link, code, now) {
+  if (link.paused_at || code.expires_at <= now) return reply(403, { error: link.paused_at ? 'paused' : 'code_expired' });
+  if (code.used || db.prepare("SELECT 1 FROM order_leases WHERE code_id=? AND state IN ('reserved','active')").get(code.code_id))
+    return reply(409, { error: 'code_busy_or_used' });
+  const { hire, participants } = JSON.parse(link.snapshot);
+  if (daily_remaining(db, link.link_id, hire, now) <= 0) return reply(429, { error: 'daily_limit', reason: t('今日额度已用完') });
+  const slots = db.prepare("SELECT count(*) AS n, min(deadline) AS first FROM order_leases WHERE link_id=? AND state IN ('reserved','active')").get(link.link_id);
+  const [name, profile] = Object.entries(participants)[0];
+  return reply(200, { expert: { name, model: profile.model || '', minutes: hire.minutes },
+    ...(slots.n >= hire.capacity ? { full: true, retry_after_sec: Math.max(1, Math.ceil((slots.first - now) / 1000)) } : {}) });
+}
+
+function expire_leases(db, now) {
+  const expired = db.prepare(`UPDATE order_leases SET state='ended',ended_at=?,reason='expired'
+    WHERE state IN ('reserved','active') AND (deadline<=? OR NOT EXISTS (
+    SELECT 1 FROM order_codes c JOIN order_links l USING(link_id) WHERE c.code_id=order_leases.code_id
+    AND c.revoked_at IS NULL AND l.revoked_at IS NULL)) RETURNING lease_id`).all(now, now);
+  for (const row of expired) outstanding.delete(row.lease_id);
+}
+
+function hire_transaction(home, work) {
+  return with_ledger(home, db => write_transaction(db, () => {
+    hire_schema(db);
+    return work(db);
+  }));
+}
+
+function check_hire(db, link_id, payload, options) {
+  const { action, lease_id, client_nonce } = payload, { now } = options;
+  const link = db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link_id);
+  if (!link || link.revoked_at) return reply(404, { error: 'link_invalid' });
+  const checked = code_of(db, link, payload.code, now);
+  if (checked.refusal) return checked.refusal;
+  const { code } = checked;
+  if (!code.code_id.startsWith('hire_') || (code.credits === 0) !== (action === 'code-issue'))
+    return reply(403, { error: 'wrong_purpose' });
+  expire_leases(db, now);
+  if (action === 'lease-preview') return preview(db, link, code, now);
+  if (['code-issue','lease-reserve'].includes(action)) {
+    if (link.paused_at || code.expires_at <= now) return reply(403, { error: link.paused_at ? 'paused' : 'code_expired' });
+    return action === 'code-issue' ? distribute(db, link, code, payload, now) : reserve(db, link, code, payload, options);
+  }
+  if (typeof lease_id !== 'string' || typeof client_nonce !== 'string') return reply(400, { error: 'invalid_request' });
+  const row = db.prepare('SELECT * FROM order_leases WHERE code_id=? AND lease_id=? AND nonce=?').get(code.code_id, lease_id, client_nonce);
+  if (!row) return reply(403, { error: 'wrong_lease' });
+  if (action === 'lease-release') {
+    db.prepare("UPDATE order_leases SET state='ended',ended_at=?,reason='released' WHERE lease_id=? AND state!='ended'").run(now, lease_id);
+    outstanding.delete(lease_id);
+    return reply(200, { lease_id, state: 'ended' });
+  }
+  if (row.state === 'active') return receipt(row);
+  if (row.state !== 'reserved' || !outstanding.has(lease_id)) return reply(409, { error: 'lease_expired' });
+  return { row };
+}
+
+const receipt = row => reply(200, { lease_id: row.lease_id, state: 'active', expires_at: row.deadline });
+
+function charge_lease(home, row, until, now, publish) {
+  return hire_transaction(home, db => {
+    expire_leases(db, now);
+    const active = db.prepare(`UPDATE order_leases SET state='active',deadline=?
+      WHERE lease_id=? AND code_id=? AND state='reserved' AND deadline>? AND ?>?
+      RETURNING *`).get(until, row.lease_id, row.code_id, now, until, now);
+    if (!active) return reply(409, { error: 'lease_expired' });
+    const charged = db.prepare(`UPDATE order_codes SET used=1,last_used_at=? WHERE code_id=? AND used=0 AND credits=1
+      AND revoked_at IS NULL AND expires_at>?`).run(now, row.code_id, now);
+    if (charged.changes !== 1) throw order_error('lease_expired', 409, '外部租约验证失败');
+    // A synchronous store failure or process death before COMMIT rolls back both debit and activation.
+    publish();
+    return receipt(active);
+  });
+}
+
+async function activate_lease(home, row, pending, payload, options) {
+  const { ticket, keys } = pending;
+  const key = await relay_cipher(keys.private_key, payload.public_key);
+  const invitation = await unseal(key, payload.envelope, 'external-hire:' + row.lease_id);
+  const client = await import('./external_client.mjs');
+  const joined = await client.redeem_lease(home, pending, invitation, payload, options);
+  let result;
+  try {
+    result = charge_lease(home, row, joined.expires_at, options.now ?? Date.now(),
+      () => client.publish_lease(home, joined, pending, row.link_id));
+  } catch (error) {
+    outstanding.delete(row.lease_id);
+    hire_transaction(home, db => db.prepare("UPDATE order_leases SET state='ended',ended_at=?,reason='activation_failed' WHERE lease_id=? AND state='reserved'")
+      .run(Date.now(), row.lease_id));
+    await client.cleanup_lease(home, row.lease_id, 'released', options).catch(() => {});
+    await joined.leave().catch(() => {});
+    throw error;
+  }
+  if (result.status !== 200) {
+    await joined.leave().catch(() => {});
+    return result;
+  }
+  outstanding.delete(ticket.lease_id);
+  return result;
+}
+
+async function hire_call(home, link, payload, options) {
+  if (!HIRE_ACTIONS.has(payload?.action)) return reply(403, { error: 'wrong_channel' });
+  const checked = hire_transaction(home, db => check_hire(db, link.link_id, payload, { ...options, now: options.now ?? Date.now() }));
+  if (checked.status) {
+    if (payload.action === 'lease-release' && checked.status === 200)
+      await (await import('./external_client.mjs')).cleanup_lease(home, payload.lease_id);
+    return checked;
+  }
+  const pending = outstanding.get(checked.row.lease_id);
+  if (!pending) return reply(409, { error: 'lease_expired' });
+  pending.activating ??= activate_lease(home, checked.row, pending, payload, options)
+    .catch(error => { options.on_error?.(error, 'activation'); return reply(409, { error: 'activation_failed' }); }).finally(() => { delete pending.activating; });
+  return pending.activating;
+}
+
+/** On restart, invalidate every previous ephemeral connection, including rows with no local record. */
+export function restart_leases(home, registered) {
+  hire_transaction(home, db => {
+    const rows = db.prepare("SELECT lease_id,code_id,state FROM order_leases WHERE state IN ('reserved','active')").all();
+    for (const row of rows) {
+      if (row.state === 'active' && !registered.has(row.lease_id)) {
+        // Legacy versions could commit before publication. Never refund an attempt that already ran.
+        db.prepare(`UPDATE order_codes SET used=0,last_used_at=NULL WHERE code_id=? AND used=1 AND credits=1
+          AND NOT EXISTS (SELECT 1 FROM order_hire_costs WHERE lease_id=?)`).run(row.code_id, row.lease_id);
+      }
+      outstanding.delete(row.lease_id);
+      limiters.delete(row.lease_id);
+    }
+    db.prepare("UPDATE order_leases SET state='ended',ended_at=?,reason='restart' WHERE state IN ('reserved','active')").run(Date.now());
+  });
+}
+
+export function sweep_leases(home) {
+  if (outstanding.size) hire_transaction(home, db => expire_leases(db, Date.now()));
+}
+
+/** Check the authoritative slot before starting work or retiring local state. */
+export function lease_active(home, id, reason = '') {
+  return hire_transaction(home, db => {
+    const now = Date.now();
+    expire_leases(db, now);
+    if (reason) limiters.delete(id);
+    if (reason) db.prepare("UPDATE order_leases SET state='ended',ended_at=?,reason=? WHERE lease_id=? AND state='active'").run(now, reason, id);
+    return Boolean(db.prepare("SELECT 1 FROM order_leases WHERE lease_id=? AND state='active'").get(id));
+  });
+}
 
 // What the person sees of a turn: a few plain states, and the result once delivered.
 const OUTSIDE_TURN = { received: 'received', declined: 'declined', working: 'working', held: 'checking', done: 'done', failed: 'failed' };
@@ -610,6 +962,9 @@ export async function link_call(home, token, payload, options = {}) {
   // An unlisted service still lets its codes read their rooms (B2 §0.2); everything else about it is gone.
   if (!link || (link.revoked_at && !SERVICE_ACTIONS.has(action) && action !== 'info')) return reply(404, { error: 'link_invalid' });
   const now = options.now ?? Date.now();
+  const hire = JSON.parse(link.snapshot).hire;
+  if (hire) return hire_call(home, link, payload, options);
+  if (HIRE_ACTIONS.has(action)) return reply(403, { error: 'wrong_channel' });
   if (action === 'info') {
     const delivery = delivery_view(link);
     return reply(200, { title: link.title, intro: link.intro, contact: link.contact || '', delivery: { mode: delivery.mode }, members: service_people(link),
@@ -658,8 +1013,8 @@ export async function answer_order_link(home, frame, options = {}) {
 // ---- Command line: codiscuss order-link | order-key | order ----
 
 const CLI_USAGE = {
-  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
-  'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--credits N | --minutes M] [--days D] [--note TEXT]',
+  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--channel site|hire] [--hire JSON] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
+  'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--purpose personal|distribution] [--credits N | --minutes M] [--days D] [--note TEXT]',
   order: 'codiscuss order rooms|list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
 
@@ -667,7 +1022,9 @@ const CLI_USAGE = {
 function cli_service(values) {
   const delivery = values.delivery === 'count' ? { mode: 'count' }
     : { mode: values.delivery || 'time', timeout_minutes: values['timeout-minutes'] };
-  return { ...(values.template ? { template_id: values.template } : {}), delivery,
+  const channel = values.channel || 'site';
+  const hire = values.hire ? JSON.parse(values.hire) : {};
+  return { ...(channel !== 'site' ? { channel, hire } : {}), ...(values.template ? { template_id: values.template } : {}), delivery,
     ...(values.workflow ? { workflow: { id: values.workflow, scope: values.project ? 'project' : 'global', ...(values.project ? { project_id: values.project } : {}) } } : {}),
     ...(values.brief !== undefined ? { brief: values.brief } : {}) };
 }
@@ -680,7 +1037,7 @@ function cli_request(group, [step, ...rest], values) {
   if (group === 'order-link' && ['list', 'pause', 'resume', 'revoke'].includes(step) && !rest.length)
     return { command: `order-link-${step}`, body: pick([['link_id', 'link']]) };
   if (group === 'order-key' && ['create', 'list'].includes(step) && !rest.length)
-    return { command: `order-key-${step}`, body: pick([['link_id', 'link'], ['count', 'count'], ['credits', 'credits'], ['minutes', 'minutes'], ['days', 'days'], ['note', 'note']]) };
+    return { command: `order-key-${step}`, body: pick([['link_id', 'link'], ['count', 'count'], ['purpose', 'purpose'], ['credits', 'credits'], ['minutes', 'minutes'], ['days', 'days'], ['note', 'note']]) };
   if (group === 'order-key' && step === 'revoke' && rest.length === 1) return { command: 'order-key-revoke', body: { code_id: rest[0] } };
   if (group === 'order' && step === 'list' && !rest.length) return { command: 'order-list', body: pick([['link_id', 'link'], ['code_id', 'code']]) };
   if (group === 'order' && step === 'rooms' && !rest.length) return { command: 'order-room-list', body: pick([['link_id', 'link'], ['code_id', 'code']]) };
@@ -698,7 +1055,7 @@ export async function order_cli(group, args) {
   const { parseArgs } = await import('node:util');
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
     ['room', 'revision', 'title', 'intro', 'contact', 'followups', 'link', 'count', 'credits', 'days', 'note', 'code', 'turn', 'access-file',
-      'template', 'workflow', 'project', 'brief', 'delivery', 'minutes', 'timeout-minutes']
+      'template', 'workflow', 'project', 'brief', 'delivery', 'minutes', 'timeout-minutes', 'purpose', 'channel', 'hire']
       .map(name => [name, { type: 'string' }]).concat([['help', { type: 'boolean', short: 'h' }]])) });
   const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${t('主持人只在房主明确要求时上架服务或发使用码；房间和身份由任务凭据补齐。')}\n`;
   if (values.help || !positionals.length) return process.stdout.write(usage);

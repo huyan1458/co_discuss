@@ -8,6 +8,7 @@
  * Not covered: an open WorkBuddy desktop window, the account's quota (the CLI only reports the credits each turn used).
  */
 import { installed_program } from './common.mjs';
+import { open_lender_roots } from './lending.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -74,8 +75,10 @@ export function codebuddy_permissions(config, task) {
   const { project_access } = config;
   const project = project_directory(config);
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
+  const lender_roots = task.lending?.lender_read_roots?.length
+    ? open_lender_roots(task.lending.lender_read_roots, { service_home: task.lending.service_home || '' }).roots : [];
   const protected_dirs = [...(task.skill_directories || []), ...(task.attachment_directories || [])];
-  const added = [...new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...protected_dirs,
+  const added = [...new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...lender_roots, ...protected_dirs,
     ...extras.map(item => item.path)].filter(Boolean))];
   const add_dir = added.length ? ['--add-dir', ...added] : [];
   if (project_access === 'full') return [...add_dir, '--permission-mode', 'bypassPermissions'];
@@ -83,12 +86,16 @@ export function codebuddy_permissions(config, task) {
   const commands = [...TASK_SUBCOMMANDS, ...task_extra_commands(task)].flatMap(command => ['codiscuss', 'codiscuss.cmd']
     .flatMap(program => [`Bash(${program} ${command}:*)`, `PowerShell(${program} ${command}:*)`]));
   const edits = codebuddy_writable(config, task).flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
-  const read_only = extras.filter(item => item.access === 'read').map(item => item.path);
+  const read_only = [...extras.filter(item => item.access === 'read').map(item => item.path), ...lender_roots];
   const project_skills = project_skill_directories([project, ...writable_extras], project_access);
   const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...project_skills, ...read_only].filter(Boolean))], task.knowledge_directory)
     .flatMap(({ path, directory }) => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(path)}${directory ? '/**' : ''})`));
+  const web_on = !task.lending || task.lending.public_web === true;
+  const web_allowed = web_on ? ['WebSearch', 'WebFetch'] : [];
+  const web_denied = web_on ? [] : ['WebSearch', 'WebFetch'];
+  const all_denied = [...denied, ...web_denied];
   return [...add_dir, '--permission-mode', 'default', '--settings', HOOK_SETTINGS,
-    '--allowedTools', 'WebSearch', 'WebFetch', ...commands, ...edits, ...(denied.length ? ['--disallowedTools', ...denied] : [])];
+    '--allowedTools', ...web_allowed, ...commands, ...edits, ...(all_denied.length ? ['--disallowedTools', ...all_denied] : [])];
 }
 
 /** Whether one can_use_tool request is inside this tier: one room subcommand, or an edit inside a writable directory. */

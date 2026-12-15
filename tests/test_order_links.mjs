@@ -14,7 +14,7 @@ import { MachineRelay } from '../backend/updates.mjs';
 import { save_api_key } from '../runner/discussion_api.mjs';
 import { save_launch_settings } from '../runner/discussion_launch.mjs';
 import { t as translate } from '../runner/i18n.mjs';
-import { answer_order_link, key_create, link_call, link_check, link_create, link_list, link_set, owner_action } from '../runner/order_links.mjs';
+import { answer_order_link, hire_limiter, key_create, link_call, link_check, link_create, link_list, link_set, owner_action, reserve_hire_attempt } from '../runner/order_links.mjs';
 import { service_room_note } from '../runner/expert_prompts.mjs';
 import { HOST_ITEMS, host_permissions } from '../runner/host_permissions.mjs';
 import { link_store, strip_room_refs, with_ledger } from '../runner/orders.mjs';
@@ -613,4 +613,370 @@ test('once a code is read-only or the service paused, its unfinished files are d
   // After resuming, the part received before the pause is gone: the file starts over.
   await link_set(f.home, f.ctx, { link_id: f.link.link_id }, 'resume');
   assert.deepEqual((await part_at(f, other, other_room, 'before-pause-upload', { index: 1 })).body.missing, [0]);
+});
+
+async function hire_fixture(t, hire = {}) {
+  const { home, ctx, template } = fixture(t);
+  const setup = { template_id: template.id, channel: 'hire', hire: { capacity: 1, ...hire } };
+  const { revision } = await link_check(home, ctx(), setup);
+  const { link } = await link_create(home, ctx(), { ...setup, revision });
+  const token = link.url.split('/').at(-1);
+  const options = { site: 'https://site.test', link: { id: MACHINE, token: 'e'.repeat(64) } };
+  const call = (action, fields = {}, deps = {}) => link_call(home, token, { action, ...fields }, { ...options, ...deps });
+  const issue = purpose => key_create(home, ctx(), { link_id: link.link_id, purpose }).codes[0];
+  const codes = () => with_ledger(home, db => db.prepare('SELECT * FROM order_codes').all());
+  return { home, call, issue, codes, link, options };
+}
+
+test('hire codes cannot enter website routes and an unlimited issuer never occupies a slot', async t => {
+  const { issue, call, codes } = await hire_fixture(t);
+  const { code } = issue('distribution'), request_id = 'request-issue-1234';
+  const first = await call('code-issue', { code, request_id });
+  assert.equal(first.status, 200);
+  assert.equal((await call('code-issue', { code, request_id })).body.code, first.body.code);
+  assert.equal(codes().length, 2);
+  for (const action of ['info', 'redeem', 'room-create', 'message', 'upload', 'status', 'rooms', 'submit']) {
+    for (const value of [code, first.body.code]) assert.equal((await call(action, { code: value })).status, 403);
+  }
+  for (const action of ['lease-reserve', 'lease-release', 'lease-activate']) assert.equal((await call(action, { code })).status, 403);
+  assert.equal((await call('code-issue', { code: first.body.code, request_id })).status, 403);
+});
+
+test('hire reservations serialize competing claims, retry, expire and reject stale releases', async t => {
+  const { issue, call, codes } = await hire_fixture(t);
+  const { code } = issue('personal'), other = issue('personal');
+  const nonce = 'request-reserve-', now = Date.now();
+  const reserve = (suffix, value = code, time = now) => call('lease-reserve', { code: value, client_nonce: nonce + suffix }, { now: time });
+  const [first, second] = await Promise.all([reserve('a'), reserve('b')]);
+  assert.deepEqual([first.status, second.status], [200, 409]);
+  assert.deepEqual((await reserve('a')).body, first.body);
+  assert.equal((await reserve('c', other.code)).status, 429);
+  assert.deepEqual(codes().map(item => item.used), [0, 0]);
+  const later = now + 121000;
+  const next = await reserve('d', code, later);
+  assert.equal(next.status, 200);
+  const old = { code, client_nonce: nonce + 'a', lease_id: first.body.lease_id };
+  assert.equal((await call('lease-activate', old, { now: later })).status, 409);
+  assert.equal((await call('lease-release', old, { now: later })).status, 200);
+  assert.equal((await reserve('d', code, later)).body.lease_id, next.body.lease_id);
+  assert.equal((await reserve('e', other.code, later)).status, 429);
+});
+
+test('hire tickets authenticate only the reserved machine socket at the Worker', async t => {
+  const { default: worker } = await import('../backend/worker.mjs');
+  const { issue, call, options } = await hire_fixture(t);
+  const { body } = await call('lease-reserve', { code: issue('personal').code, client_nonce: 'worker-machine-test' });
+  const token_hash = createHash('sha256').update(options.link.token).digest('hex');
+  const env = { DB: { prepare: () => ({ bind: id => ({ first: () => id === MACHINE ? { token_hash } : null }) }) },
+    RELAY: { idFromName: name => name, get: name => ({ fetch: () => Response.json({ name }) }) } };
+  const connect = id => worker.fetch(new Request(options.site + '/api/external_only/' + id, { headers: {
+    Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'codiscuss-relay, external_only.' + body.relay_token } }), env);
+  assert.equal((await connect('b'.repeat(32) + body.lease_id.slice(32))).status, 403);
+  assert.deepEqual(await (await connect(body.lease_id)).json(), { name: 'external_only/' + body.lease_id });
+});
+
+test('daily hire cost is per service and day, reserves unknown amounts and settles a late receipt once', async t => {
+  const f = await hire_fixture(t, { capacity: 4, attempts: 2 });
+  const now = Date.now(), hire = f.link.hire, link_id = f.link.link_id;
+  assert.equal(hire.daily_cost, 5);
+  const reserve = (code, suffix, time = now) => f.call('lease-reserve', { code, client_nonce: 'daily-cost-check-' + suffix }, { now: time });
+  const active = async suffix => {
+    const { body: { lease_id } } = await reserve(f.issue('personal').code, suffix);
+    with_ledger(f.home, db => db.prepare("UPDATE order_leases SET state='active' WHERE lease_id=?").run(lease_id));
+    return { ...hire, link_id, lease_id };
+  };
+  const first = await active('one'), second = await active('two'), next = f.issue('personal').code;
+  const late = reserve_hire_attempt(f.home, first, 1, now);
+  late(null);
+  assert.equal(reserve_hire_attempt(f.home, first, 1, now), null);
+  const settle = reserve_hire_attempt(f.home, second, 1, now);
+  assert.equal(reserve_hire_attempt(f.home, first, 2, now), null);
+  const limited = await reserve(next, 'full');
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.error, 'daily_limit');
+  const setup = { template_id: f.link.template_id, channel: 'hire', hire: { daily_cost: 2 } };
+  const { revision } = await link_check(f.home, ROOM, setup);
+  const { link } = await link_create(f.home, ROOM, { ...setup, revision });
+  const independent = key_create(f.home, ROOM, { link_id: link.link_id, purpose: 'personal' }).codes[0];
+  const claim = await link_call(f.home, link.url.split('/').at(-1),
+    { action: 'lease-reserve', code: independent.code, client_nonce: 'another-service-claim' }, f.options);
+  assert.equal(claim.status, 200);
+  late(1);
+  late(4);
+  settle(1);
+  assert.equal((await reserve(next, 'free')).status, 200);
+  reserve_hire_attempt(f.home, first, 2, now)(3);
+  const other = f.issue('personal').code;
+  assert.equal((await reserve(other, 'again')).status, 429);
+  const tomorrow = new Date(now);
+  tomorrow.setHours(24, 0, 0, 0);
+  assert.equal((await reserve(other, 'next', tomorrow.getTime())).status, 200);
+});
+
+function temporary_relay(f, before_receipt) {
+  const sockets = new Map(), replies = new Map();
+  class Socket extends EventTarget {
+    readyState = WebSocket.OPEN;
+    constructor(url) {
+      super();
+      sockets.set(url.split('/').at(-1), this);
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    close() { this.readyState = WebSocket.CLOSED; }
+    send(data) {
+      if (data === 'ping') return this.dispatchEvent(new MessageEvent('message', { data: 'pong' }));
+      const frame = JSON.parse(data);
+      replies.get(frame.id)?.(Response.json({ status: 'done', response: frame.envelope }));
+    }
+  }
+  const fetcher = async (url, init) => {
+    const socket = sockets.get(url.split('/').at(-1));
+    if (socket?.readyState !== WebSocket.OPEN) return Response.json({ status: 'offline' });
+    const frame = JSON.parse(init.body);
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => resolve(Response.json({ status: 'timeout' })), 3000);
+      replies.set(frame.id, value => { clearTimeout(timeout); replies.delete(frame.id); resolve(value); });
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ ...frame, type: 'request' }) }));
+    });
+  };
+  let lost = false;
+  const order = async (url, init) => {
+    assert.equal(url, f.link.url + '/api');
+    const payload = JSON.parse(init.body);
+    const deliver = async (...args) => {
+      const reply = await fetcher(...args);
+      await before_receipt?.(payload);
+      return reply;
+    };
+    const result = await f.call(payload.action, payload, { fetcher: deliver, retry_delays: [] });
+    if (payload.action === 'lease-activate' && !lost && result.status === 200) { lost = true; throw Error('lost reply'); }
+    return Response.json(result.body, { status: result.status });
+  };
+  return { Socket, fetcher, order, sockets };
+}
+
+test('hire restart frees orphaned reservations and refunds only unpublished active seats', async t => {
+  const f = await hire_fixture(t, { capacity: 3 });
+  const { start_external_client } = await import('../runner/external_client.mjs');
+  const codes = [f.issue('personal'), f.issue('personal'), f.issue('personal')];
+  const reserve = (n, nonce) => f.call('lease-reserve', { code: codes[n].code, client_nonce: 'restart-reserve-' + nonce });
+  const first = await reserve(0, 'reserved');
+  const next = await reserve(1, 'orphan');
+  const ran = await reserve(2, 'ran');
+  with_ledger(f.home, db => {
+    for (const claim of [next, ran]) {
+      db.prepare("UPDATE order_leases SET state='active' WHERE lease_id=?").run(claim.body.lease_id);
+      db.prepare('UPDATE order_codes SET used=1 WHERE code_id=(SELECT code_id FROM order_leases WHERE lease_id=?)').run(claim.body.lease_id);
+    }
+  });
+  reserve_hire_attempt(f.home, { ...f.link.hire, link_id: f.link.link_id, lease_id: ran.body.lease_id }, 1);
+  const stop = new AbortController();
+  const loop = start_external_client(f.home, { signal: stop.signal });
+  stop.abort();
+  await loop;
+  assert.deepEqual(f.codes().map(item => item.used), [0, 0, 1]);
+  assert.equal(with_ledger(f.home, db => db.prepare("SELECT count(*) AS n FROM order_leases WHERE state!='ended'").get().n), 0);
+  assert.equal((await reserve(1, 'retry')).status, 200);
+  // A reservation without its ephemeral keys must fail closed even if its ledger state is stale.
+  with_ledger(f.home, db => db.prepare("UPDATE order_leases SET state='reserved' WHERE lease_id=?").run(first.body.lease_id));
+  const late = await f.call('lease-activate', { code: codes[0].code, lease_id: first.body.lease_id, client_nonce: first.body.client_nonce });
+  assert.deepEqual([late.status, late.body.error], [409, 'lease_expired']);
+});
+
+async function local_hire(t, f) {
+  const { temp_home, create_room, start_python_site, register_room_config } = await import('./external_harness.mjs');
+  const { hire_external } = await import('../runner/external_hire.mjs');
+  const client = await import('../runner/external_client.mjs');
+  client.use_plain_secrets();
+  const home = temp_home(t, 'hire-client', { cleanup: false });
+  const local = await start_python_site(t, home, {}, { cleanup_home: true });
+  const room = await create_room(local.url);
+  register_room_config(home, { site: local.url, room: room.room.id, token: room.owner, cwd: home });
+  const relay = temporary_relay(f);
+  const { code } = f.issue('personal');
+  const borrow = () => hire_external(home, { service: f.link.url, code, room_id: room.room.id, token: room.owner },
+    { Socket: relay.Socket, fetcher: relay.order, local_fetch: (url, init) => fetch(url.endsWith('/api/updates') ? local.url + '/api/updates' : url, init) });
+  return { client, room, relay, borrow, code };
+}
+
+test('hire failed local publication rolls back payment and allows a fresh reservation', async t => {
+  const f = await hire_fixture(t);
+  const { borrow, code } = await local_hire(t, f);
+  mkdirSync(join(f.home, 'external', 'invited.json'), { recursive: true });
+  await assert.rejects(borrow(), error => error.code === 'activation_failed');
+  assert.equal(f.codes()[0].used, 0);
+  assert.equal((await f.call('lease-reserve', { code, client_nonce: 'retry-after-failure' })).status, 200);
+});
+
+test('hire charges web start and end once per call ID and leaves the second call available', async t => {
+  const f = await hire_fixture(t, { public_web: true, max_web_calls: 2, web_call_cost_usd: 0.1, attempts: 4, daily_cost: 5 });
+  const { body: { lease_id } } = await f.call('lease-reserve', { code: f.issue('personal').code, client_nonce: 'web-call-accounting' });
+  with_ledger(f.home, db => db.prepare("UPDATE order_leases SET state='active' WHERE lease_id=?").run(lease_id));
+  const hire = { ...f.link.hire, link_id: f.link.link_id, lease_id };
+  const settle = reserve_hire_attempt(f.home, hire, 1);
+  const { limiter, web_call_cost_usd } = hire_limiter(f.home, hire, Date.now());
+  const charge = id => limiter.check_and_record_web_call(web_call_cost_usd, Date.now(), id);
+  const micros = () => with_ledger(f.home, db => db.prepare('SELECT micros FROM order_hire_costs WHERE lease_id=?').get(lease_id).micros);
+  const reserved = micros();
+  assert.equal(charge('first').allowed, true);
+  const end = charge('first');
+  assert.equal(end.allowed, true);
+  assert.equal(end.duplicate, true);
+  assert.equal(limiter.status().web_calls, 1);
+  assert.equal(limiter.status().web_cost_usd, 0.1);
+  assert.equal(micros(), reserved + 100000);
+  assert.equal(charge('second').allowed, true);
+  assert.equal(charge('second').duplicate, true);
+  assert.equal(charge('third').allowed, false);
+  assert.equal(micros(), reserved + 200000);
+  settle(0);
+  assert.equal(micros(), 200000);
+});
+
+test('hire shares web limit and actual costs across two deliveries and retires before a third', async t => {
+  const { until } = await import('./external_harness.mjs');
+  const f = await hire_fixture(t, { public_web: true, max_web_calls: 1, web_call_cost_usd: 0.1, attempts: 4, daily_cost: 5 });
+  const { borrow, room, client, relay } = await local_hire(t, f);
+  const handle = await borrow();
+  t.after(handle.revoke);
+  const current = () => Object.values(client.read_store(f.home).records)[0];
+  const { id, member } = current();
+  const calls = [], shared = [];
+  const deps = { fetcher: relay.fetcher, retry_delays: [], deliver: async (_profile, _session, task) => {
+    const { limiter, service_home, max_web_calls, web_call_cost_usd } = task.lending;
+    shared.push({ limiter, service_home, max_web_calls, web_call_cost_usd });
+    calls.push(limiter.check_and_record_web_call(web_call_cost_usd).allowed);
+    assert.equal(task.lending.public_web, calls.length === 1);
+    task.on_cost(calls.length === 1 ? 2.1 : 2.9);
+    task.on_exit();
+  } };
+  for (let n = 1; n <= 2; n++) {
+    await room.say('@' + member + ' test ' + n, { to: [member] });
+    await client.poll_record(f.home, id, deps);
+    await until(() => !current()?.running);
+  }
+  await until(() => !current());
+  assert.deepEqual(calls, [true, false]);
+  assert.equal(shared[0].limiter, shared[1].limiter);
+  assert.deepEqual(shared[0], { limiter: shared[1].limiter, service_home: f.home, max_web_calls: 1, web_call_cost_usd: 0.1 });
+  assert.equal(with_ledger(f.home, db => db.prepare('SELECT SUM(micros) AS total FROM order_hire_costs').get().total), 5000000);
+  assert.equal(shared[0].limiter.status().total_cost_usd, 5);
+  assert.equal(shared[0].limiter.check_and_record_web_call().allowed, false);
+  await client.poll_record(f.home, id, deps);
+  assert.equal(calls.length, 2);
+});
+
+test('hire late check-in after the slot was replaced cannot debit or start the new lease', async t => {
+  const f = await hire_fixture(t);
+  const { temp_home, create_room, start_python_site, register_room_config } = await import('./external_harness.mjs');
+  const { hire_external } = await import('../runner/external_hire.mjs');
+  const { read_store } = await import('../runner/external_client.mjs');
+  const home = temp_home(t, 'late-borrower', { cleanup: false });
+  const local = await start_python_site(t, home, {}, { cleanup_home: true });
+  const room = await create_room(local.url), room_id = room.room.id, token = room.owner;
+  register_room_config(home, { site: local.url, room: room_id, token, cwd: home });
+  const { code } = f.issue('personal'), next = { code, client_nonce: 'next-reserve-request' };
+  let replacement;
+  const relay = temporary_relay(f, async payload => {
+    if (replacement) return;
+    await f.call('lease-release', { code, client_nonce: payload.client_nonce, lease_id: payload.lease_id });
+    replacement = await f.call('lease-reserve', next);
+  });
+  await assert.rejects(hire_external(home, { service: f.link.url, code, room_id, token }, { Socket: relay.Socket,
+    fetcher: relay.order, local_fetch: (url, init) => fetch(url.endsWith('/api/updates') ? local.url + '/api/updates' : url, init) }));
+  assert.equal(replacement.status, 200);
+  assert.equal((await f.call('lease-reserve', next)).body.lease_id, replacement.body.lease_id);
+  assert.equal(f.codes()[0].used, 0);
+  assert.deepEqual(Object.keys(read_store(f.home).records), []);
+});
+
+test('hire through a real local room: lost activation reply, separate leases, one attempt and retirement', async t => {
+  const f = await hire_fixture(t, { capacity: 2, attempts: 1 });
+  const { temp_home, create_room, start_python_site, register_room_config, until } = await import('./external_harness.mjs');
+  const { hire_external } = await import('../runner/external_hire.mjs');
+  const client = await import('../runner/external_client.mjs');
+  client.use_plain_secrets();
+  const home = temp_home(t, 'borrower', { cleanup: false });
+  const local = await start_python_site(t, home, {}, { cleanup_home: true });
+  const relay = temporary_relay(f);
+  const borrow = async () => {
+    const room = await create_room(local.url);
+    register_room_config(home, { site: local.url, room: room.room.id, token: room.owner, cwd: home });
+    const input = { service: f.link.url, code: f.issue('personal').code, room_id: room.room.id, token: room.owner };
+    const handle = await hire_external(home, input, { Socket: relay.Socket, fetcher: relay.order,
+      local_fetch: (url, init) => fetch(url.endsWith('/api/updates') ? local.url + '/api/updates' : url, init) });
+    t.after(handle.revoke);
+    return { room, handle };
+  };
+  const items = await Promise.all([borrow(), borrow()]);
+  assert.deepEqual(f.codes().map(item => item.used), [1, 1]);
+  const records = () => Object.values(client.read_store(f.home).records);
+  assert.equal(records().length, 2);
+  assert.equal(new Set(records().map(item => item.key_id)).size, 2);
+  let runs = 0;
+  const deps = { fetcher: relay.fetcher, retry_delays: [], deliver: async (profile, session, task) => {
+    assert.equal(session.session_id, '');
+    assert.equal(task.lending.max_attempts, 1);
+    task.on_cost(0);
+    assert.equal(task.lending.profile, undefined);
+    task.on_binding('test-' + task.lending.lease_id);
+    mkdirSync(join(task.draft_directory, 'mirror'));
+    writeFileSync(join(task.draft_directory, 'mirror', 'file'), task.lending.lease_id, { flag: 'wx' });
+    writeFileSync(join(task.directory, 'test-pi-context.json'), '{}', { flag: 'wx' });
+    writeFileSync(join(task.draft_directory, 'sample'), 'one', { flag: 'wx' });
+    runs++;
+    task.on_exit();
+  } };
+  const [one, two] = items.map(item => records().find(record => record.room === item.room.room.id));
+  assert.equal((await client.proxy_request(f.home, { access: { transport: 'external', record: one.id, room: one.room },
+    method: 'GET', path: '/api/rooms/' + two.room + '/messages' }, deps)).status, 403);
+  await items[0].room.say('@' + one.member + ' test', { to: [one.member] });
+  await client.poll_record(f.home, one.id, deps);
+  assert.equal(runs, 1);
+  await until(() => !records().some(record => record.id === one.id));
+  assert.equal(records()[0].id, two.id);
+  for (const folder of ['runtime', 'work', 'drafts']) assert.equal(readdirSync(join(f.home, 'external', folder)).includes(one.id), false);
+  const third = await borrow();
+  const three = records().find(item => item.id !== two.id);
+  assert.notEqual(three.id, one.id);
+  await Promise.all([items[1], third].map(async ({ room }, index) => {
+    const record = [two, three][index];
+    await room.say('@' + record.member + ' test', { to: [record.member] });
+    await client.poll_record(f.home, record.id, deps);
+  }));
+  await until(() => records().length === 0);
+  assert.equal(runs, 3);
+  // Two live seats share the service's budget. No cost report retains the entire one-attempt reservation.
+  const [paid, blocked] = await Promise.all([borrow(), borrow()]);
+  const [payer, idle] = [paid, blocked].map(item => records().find(record => record.room === item.room.room.id));
+  deps.deliver = async (_profile, _session, task) => { runs++; task.on_exit(); };
+  await paid.room.say('@' + payer.member + ' paid', { to: [payer.member] });
+  await client.poll_record(f.home, payer.id, deps);
+  await until(() => !records().some(record => record.id === payer.id));
+  await blocked.room.say('@' + idle.member + ' blocked', { to: [idle.member] });
+  await client.poll_record(f.home, idle.id, deps);
+  await until(() => records().length === 0);
+  assert.equal(runs, 4);
+  await assert.rejects(borrow(), error => error.status === 429 && error.code === 'daily_limit');
+  for (const folder of ['runtime', 'work', 'drafts']) assert.deepEqual(readdirSync(join(f.home, 'external', folder)), []);
+});
+
+// Plan 官方外部专家租借 §3 step 2 `lease-preview`: read before reserving.
+test('a personal code previews its expert without holding a place or charging, and a distribution code cannot preview', async t => {
+  const { issue, call, codes, home } = await hire_fixture(t);
+  const personal = issue('personal'), other = issue('personal'), distribution = issue('distribution');
+  const preview = await call('lease-preview', { code: personal.code });
+  assert.equal(preview.status, 200);
+  assert.ok(preview.body.expert.name);
+  assert.equal(preview.body.expert.minutes, 60);
+  assert.equal(preview.body.full, undefined);
+  assert.deepEqual(codes().map(item => item.used), [0, 0, 0]);
+  assert.equal(with_ledger(home, db => db.prepare('SELECT COUNT(*) AS n FROM order_leases').get().n), 0);
+  const refused = await call('lease-preview', { code: distribution.code });
+  assert.deepEqual([refused.status, refused.body.error], [403, 'wrong_purpose']);
+  assert.equal((await call('lease-reserve', { code: personal.code, client_nonce: 'preview-then-reserve' })).status, 200);
+  const full = await call('lease-preview', { code: other.code });
+  assert.deepEqual([full.status, full.body.full], [200, true]);
+  assert.ok(full.body.retry_after_sec > 0);
+  assert.equal((await call('lease-preview', { code: personal.code })).body.error, 'code_busy_or_used');
 });

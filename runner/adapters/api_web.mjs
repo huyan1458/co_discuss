@@ -62,6 +62,19 @@ export function is_private_address(address) {
   return local.check(address, family);
 }
 
+/**
+ * Lending-mode SSRF address check: blocks everything `is_private_address` blocks PLUS Clash TUN fake-ip (198.18.0.0/15,
+ * including IPv4-mapped IPv6 forms like ::ffff:198.18.0.1).
+ */
+export function is_lending_blocked_address(address) {
+  if (is_private_address(address)) return true;
+  const text = String(address || '').trim().toLowerCase();
+  const mapped = text.startsWith('::ffff:') ? text.slice(7) : text;
+  const family = isIP(mapped);
+  if (family === 4 && FAKE_IP.check(mapped, 'ipv4')) return true;
+  return isIP(text) === 6 && FAKE_IP.check(text, 'ipv6');
+}
+
 /** A DNS lookup that fails when any address of the name is private, so the checked address is the one connected to. */
 function guarded_lookup(is_blocked, on_checked) {
   return (hostname, options, callback) => lookup(hostname, { ...options, all: true }, (error, addresses) => {
@@ -146,7 +159,7 @@ class PageNetworkError extends Error {
  * @param {{signal?: AbortSignal, is_blocked?: function(string): boolean}} [options] - stops the request; which IPs to refuse.
  * @returns {Promise<{status: number, headers: object, url: string, body: Buffer, truncated: boolean}>} the final response.
  */
-export async function fetch_page(address, { signal, is_blocked = is_private_address } = {}) {
+export async function fetch_page(address, { signal, lending_mode = false, is_blocked = lending_mode ? is_lending_blocked_address : is_private_address } = {}) {
   const limit = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, limit]) : limit;
   let next = address;
@@ -384,6 +397,10 @@ export function is_web_tool(name) {
 /** Run one web tool; a failure is thrown for the caller to hand back to the model. */
 export async function run_web_tool(name, args, signal, search_key = '', fetch_options) {
   try {
+    if (fetch_options?.on_web_call) {
+      const check = fetch_options.on_web_call(name, args);
+      if (check && check.allowed === false) throw new Error(check.reason || '本租约联网调用已达上限');
+    }
     const result = await (name === 'web_search' ? run_search(args, signal, search_key) : run_fetch(args, signal, search_key, fetch_options));
     return search_key ? JSON.parse(JSON.stringify(result, (_field, value) => redact_key(value, search_key))) : result;
   } catch (error) {

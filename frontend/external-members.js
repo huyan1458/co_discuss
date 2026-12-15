@@ -188,12 +188,68 @@ export function room_operations(bridge) {
     },
     list_invites: (room_id) => bridge.local_request(OPERATIONS.invite_list, with_token(room_id, {})),
     revoke_invite: (room_id, invite_id) => bridge.local_request(OPERATIONS.invite_revoke, with_token(room_id, { invite_id })),
+    // Borrow a listed expert with a service link and a personal code (`room-invite` with `service`): reserve, connect, check in.
+    hire: (room_id, options) => bridge.local_request(OPERATIONS.invite_create, with_token(room_id, options)),
+    // Read before borrowing: the lender's preview (no place held, no code charged), then the stage of a pending loan.
+    hire_preview: (room_id, { service, code }) => bridge.local_request(OPERATIONS.invite_create, with_token(room_id, { service, code, preview: true })),
+    hire_progress: (room_id, { service, hire_id }) => bridge.local_request(OPERATIONS.invite_create, with_token(room_id, { service, hire_id, progress: true })),
     member: (room_id, member_id) => bridge.request(ROUTES.member(room_id, member_id), undefined, owner(room_id) || undefined),
     reads: (room_id, member_id, after = 0) => bridge.request(ROUTES.reads(room_id, member_id, after), undefined, owner(room_id) || undefined),
     update: (room_id, member_id, changes) => bridge.request(ROUTES.member(room_id, member_id), { action: "update", ...changes }, owner(room_id) || undefined),
     revoke: (room_id, member_id) => bridge.request(ROUTES.member(room_id, member_id), { action: "revoke" }, owner(room_id) || undefined),
   };
 }
+
+/**
+ * The service link and code a borrower pasted: one string as the service page copies it (`<link>#code=<code>`), or the
+ * link and the code apart, in any order. `{ service, code }`, either "" when it is missing.
+ */
+export function parse_hire_text(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  let service = "", code = "";
+  for (const word of words) {
+    const [head, fragment = ""] = word.split("#");
+    if (/^https?:\/\//i.test(head)) {
+      try { service = new URL(head).href.replace(/\/$/, ""); } catch { /* Not a link. */ }
+      const given = new URLSearchParams(fragment).get("code");
+      if (given) code = given;
+    } else if (/^[A-Za-z0-9_-]{16,100}$/.test(word)) code = word;
+  }
+  return { service, code };
+}
+
+/** Why borrowing failed, in the page language: today's budget used up, full (with the earliest retry when the lender said), timed out, refused. */
+export function hire_error(error) {
+  if (error?.code === "daily_limit") return t("今日额度已用完，明天再试");
+  if (error?.status === 429 || error?.code === "full") return full_text(error?.retry_after_sec);
+  if (error?.status === 504) return t("上架方电脑没有及时响应，请稍后再试");
+  if (error?.status === 403) return t("借用被拒绝：使用码不对、已用过或是分发码，或者链接不是进房服务");
+  return runner_text(error?.message) || t("借用失败，请重试");
+}
+
+/** "Full", with the earliest retry in minutes when the lender said. */
+export function full_text(retry_after_sec) {
+  const seconds = Number(retry_after_sec);
+  return seconds > 0 ? t("外部专家暂时满员，最早约 {minutes} 分钟后可再试", { minutes: Math.max(1, Math.ceil(seconds / 60)) })
+    : t("外部专家暂时满员，请稍后再试");
+}
+
+/** The stages a loan goes through after confirming (runner/external_hire.mjs HIRE_STAGES), with their labels. */
+export const HIRE_STEPS = [{ value: "reserve", label: t("留位") }, { value: "connect", label: t("连接") }, { value: "checkin", label: t("签到") }];
+
+/**
+ * A preview answer for the card, link and code it was asked for, or null when any of them changed meanwhile: a late
+ * answer for code A must never stand for code B (#34519). `asked` is `{ card, service, code }` taken when asking.
+ */
+export function accept_hire_preview(current, asked, result) {
+  if (!current || current !== asked.card || current.draft?.service !== asked.service || current.draft?.code !== asked.code) return null;
+  return { ...result, service: asked.service, code: asked.code };
+}
+/** Whether a card may be confirmed now: its preview answers for exactly the link and code on the card, and is not full. */
+export const hire_preview_ready = (card) => Boolean(card?.preview && !card.preview.full
+  && card.preview.service === card.draft?.service && card.preview.code === card.draft?.code);
+/** 0 before the first stage (queued), else the 1-based step reached. */
+export const hire_step = (stage) => HIRE_STEPS.findIndex((item) => item.value === stage) + 1;
 
 /**
  * Copy a seat's invitation link: the one this page last generated while it can still be redeemed, else a new one

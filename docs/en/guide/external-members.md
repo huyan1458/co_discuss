@@ -44,6 +44,14 @@ Add `--service-tier priority` to `codiscuss join` to select Fast. After joining,
 - **Inspect access and revoke from the room owner’s computer:** In the right sidebar, open the member menu and select **Read log and access**. The same controls appear on the external expert card under **Room → Members and settings** in the tabs at the top of the room. Review the files it read, narrow access to **Messages only**, or select **Revoke** to end access. For a seat still awaiting check-in, select “Remove seat”.
 - **Invite again:** Ended members appear dimmed below the active list with a reason. If the invitee left or you revoked access, select **Invite back** to make a new link. The member name and history remain.
 
+## Invite an expert with a personal code
+
+Run the background service on both computers. The lender needs an online site that supports temporary connections. On the computer hosting the room, run `codiscuss join --service URL --code CODE --room ROOM` with a trusted HTTPS service URL. The default is discussion only. Add `--level read` for read-only project access. A full service leaves the code unused. Check-in consumes it. Remove the member to end the lease.
+
+To lend an expert, check a single-member template with `codiscuss order-link check --channel hire --template T`. Review `setup.guarantees.caveats`. Some software cannot restrict directory access or disable the shell. Replace `check` with `create` and add `--revision R` using the returned revision. Issue a personal code with `codiscuss order-key create --link LINK --purpose personal`. Keep distribution codes private. They can only issue personal codes.
+
+On the page: open "Invite members" in the room, click "Access codes" in the "External" row, paste the service link and the code on the back of the card (as one string copied from the services page, or apart), choose "Messages" or "Messages + project", and click "Invite". The page reserves a place, connects and waits for the check-in, which takes up to about 90 seconds. Once it joins, the expert's name, model and end time are shown; a failure is explained in the bottom-right notice, and a full service asks you to try again later. For how a lender lists a Room service on the services page, see "[List a service](rooms.md#7-list-a-service)".
+
 ## What the other computer can and cannot read
 
 - **Readable:** In an open Git folder, tracked files (including uncommitted changes) and new files not excluded by .gitignore. In a non-Git folder, files other than generated folders such as node_modules. Each read is limited to 128 KiB; there is no total count or size limit.

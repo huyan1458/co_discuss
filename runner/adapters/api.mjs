@@ -15,7 +15,8 @@ import { command_tools, is_command_tool, run_command } from './api_commands.mjs'
 import { file_tools, is_file_tool, open_project, run_file_tool, WRITE_TOOLS } from './api_files.mjs';
 import { forget_sent_images, image_tools, is_image_tool, MAX_MESSAGE_ATTACHMENTS, run_image_tool, unsent_images } from './api_images.mjs';
 import { BASH_MISSING, events as pi_events, find_bash, pi_delivery, pi_home, recover_turn, session as pi_session, vision_profile } from './api_pi.mjs';
-import { is_web_tool, run_web_tool, web_search_key, web_tools } from './api_web.mjs';
+import { is_lending_blocked_address, is_web_tool, run_web_tool, web_search_key, web_tools } from './api_web.mjs';
+import { create_lease_limiter, is_lender_read_tool, lender_read_tools, open_lender_roots, run_lender_read_tool } from './lending.mjs';
 import { mark_question_public } from '../question_weixin.mjs';
 import { ensure_pi } from '../pi_runtime.mjs';
 import { log_entries, newest_record, not_sent, project_skill_directories } from './common.mjs';
@@ -39,7 +40,7 @@ const TERMINAL_STATUSES = ['completed', 'cancelled', 'failed'];
 // Tools that only read: their failures go back to the model instead of ending the execution (K20).
 const READ_TOOLS = new Set(['read_question', 'read_room', 'read_roster', 'read_review_roster', 'read_review_ready', 'read_sequence', 'read_goal',
   'read_decision', 'read_messages', 'read_message', 'read_execution', 'read_proposal', 'read_events', 'list_attachments', 'read_attachment', 'repo_list', 'repo_read', 'repo_grep', 'repo_status',
-  'web_search', 'web_fetch']);
+  'web_search', 'web_fetch', 'lender_read', 'lender_glob', 'lender_grep']);
 // An external task's read-only tools for the inviting computer's opened project, as `codiscuss repo ls / read / grep`.
 const REPO_OPS = { repo_list: ['ls', ['root', 'path', 'offset', 'limit']], repo_read: ['read', ['root', 'path', 'offset', 'max_bytes']],
   repo_grep: ['grep', ['root', 'query', 'path', 'case_sensitive', 'max_results']],
@@ -100,7 +101,13 @@ export function participant_tools(context) {
       item.parameters.properties.room = { type: 'string', pattern: '^[A-Za-z0-9_-]+$', description: '同站点目标房间编号，省略时读取本房间' };
     }
   }
-  return context.external_access ? tools.filter(item => EXTERNAL_TOOLS.has(item.name) || MIRROR_FILE_TOOLS.includes(item.name)) : tools;
+  if (context.external_access) {
+    return tools.filter(item => EXTERNAL_TOOLS.has(item.name)
+      || MIRROR_FILE_TOOLS.includes(item.name)
+      || is_lender_read_tool(item.name)
+      || (context.lending?.public_web === true && is_web_tool(item.name)));
+  }
+  return tools;
 }
 
 function project_tools(context) {
@@ -129,7 +136,7 @@ function role_tools(context) {
       { id: TEXT, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: MAX_ATTACHMENT_CHARS } }, ['id']),
     tool('read_goal', '读取 Goal 的目标、状态、续跑次数、用时与是否空闲'),
     // With Pi's own tools (a writable member) its read/edit/write/bash replace our file tools and registered commands.
-    ...repo_tools(context), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
+    ...repo_tools(context), ...lender_read_tools(context.lender_roots), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
   if (context.moss_experience_access) tools.push(tool('moss_experience', t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
     t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。') + ' ' +
     t('在 MOSS 主窗口用 propose 提交规则建议。填写本次房主消息的 room_id、message_id、建议全文 text 和理由 why。修改或删除时带原规则 id，删除时填 remove: true。') + ' ' +
@@ -565,10 +572,20 @@ async function run_tool(context, call) {
     if (WRITE_TOOLS.includes(call.name) && !result?.error && typeof args.file_path === 'string') context.on_edits?.([resolve(context.project.root, args.file_path)]);
     return { result };
   }
+  if (is_lender_read_tool(call.name)) return { result: run_lender_read_tool(context.lender_roots, call.name, args) };
   if (is_command_tool(call.name)) return { result: await run_command(context.project, context.commands, args, context.signal) };
   if (is_image_tool(call.name)) return { result: await run_image_tool(context, call.name, args) };
-  if (is_web_tool(call.name)) return { result: context.no_web ? { error: '本次任务不能联网' }
-    : await run_web_tool(call.name, args, context.signal, context.web_search_key) };
+  if (is_web_tool(call.name)) {
+    if (context.no_web) return { result: { error: '本次任务不能联网' } };
+    const fetch_options = context.lending ? {
+      lending_mode: true,
+      is_blocked: is_lending_blocked_address,
+      on_web_call: context.lease_limiter
+        ? () => context.lease_limiter.check_and_record_web_call(context.lending.web_call_cost_usd || 0, Date.now(), call.id || call.toolCallId || '')
+        : undefined,
+    } : undefined;
+    return { result: await run_web_tool(call.name, args, context.signal, context.web_search_key, fetch_options) };
+  }
   if (Object.hasOwn(REPO_OPS, call.name)) return { result: await run_repo_tool(context, call.name, args) };
   if (call.name === 'submit_chat' && context.image) {
     const generated = context.generated_attachments;
@@ -847,7 +864,15 @@ const PROFILE_FIELDS = ['adapter', 'base_url', 'api_protocol', 'model', 'effort'
 
 /** Rebuild an execution's tool context inside the Pi process from the setup the runner wrote. */
 export function extension_context(setup, key) {
-  const context = { ...setup, signal: new AbortController().signal, generated_attachments: [], pending_submissions: new Map(), image: room_image(setup.home, setup),
+  const lending = setup.lending || null;
+  const lender_roots = lending?.lender_read_roots?.length
+    ? open_lender_roots(lending.lender_read_roots, { service_home: setup.home }) : null;
+  const no_web = Boolean(setup.no_web || (setup.external_access && !lending?.public_web));
+  const lease_limiter = lending?.limiter
+    || (lending && (lending.max_web_calls || lending.max_cost_usd || lending.max_replies || lending.max_attempts || lending.max_minutes)
+      ? create_lease_limiter(lending) : null);
+  const context = { ...setup, lending, lender_roots, no_web, lease_limiter,
+    signal: new AbortController().signal, generated_attachments: [], pending_submissions: new Map(), image: room_image(setup.home, setup),
     project: open_project(setup, [setup.home, setup.directory]), image_input: takes_images(setup.profile),
     web_search_key: web_search_key(setup.home, setup.profile, key) };
   if (context.image) context.unsent_images = unsent_images(context);
@@ -918,7 +943,20 @@ async function native_delivery(profile, binding, task, spawn_process) {
   }
   const { confine, skill_directories } = task.api_context.external_access
     ? { confine: null, skill_directories: [] } : native_pi_permissions(profile, task, project_root);
-  const setup = { ...task.api_context, participant: task.participant, directory: task.directory, task_id: task.id,
+  const lending = task.lending || task.api_context?.lending || null;
+  let serialized_lending = lending;
+  if (lending?.limiter) {
+    const { limiter, ...rest } = lending;
+    const status = limiter.status?.() || {};
+    const remaining_web_calls = rest.max_web_calls > 0 ? Math.max(0, rest.max_web_calls - (status.web_calls || 0)) : rest.max_web_calls;
+    const remaining_cost = rest.max_cost_usd > 0 ? Math.max(0, rest.max_cost_usd - (status.total_cost_usd || 0)) : rest.max_cost_usd;
+    serialized_lending = {
+      ...rest,
+      ...(rest.max_web_calls > 0 ? { max_web_calls: remaining_web_calls, ...(remaining_web_calls === 0 ? { public_web: false } : {}) } : {}),
+      ...(rest.max_cost_usd > 0 ? { max_cost_usd: remaining_cost } : {}),
+    };
+  }
+  const setup = { ...task.api_context, ...(serialized_lending ? { lending: serialized_lending } : {}), participant: task.participant, directory: task.directory, task_id: task.id,
     confine, extra_commands: task.extra_commands || [],
     base_url: api_base_url(profile.base_url), profile: Object.fromEntries(PROFILE_FIELDS.filter(field => profile[field] !== undefined).map(field => [field, profile[field]])) };
   const context_file = join(task.directory, `${task.id}-pi-context.json`);
@@ -933,7 +971,7 @@ async function native_delivery(profile, binding, task, spawn_process) {
   // Its write and edit calls are tracked by path and its shell commands by the paths they write, as Claude's are.
   if (project_root) task.on_edits?.([]);
   return pi_delivery({ cli, profile, key, binding, task, context_file, system_file, prompt: task.prompt, images,
-    max_requests: max_requests(task.api_context), project_root, skill_directories,
+    max_requests: max_requests(task.api_context), project_root, skill_directories, lending,
     service_home: task.api_context.home, ...(spawn_process ? { spawn_process } : {}) });
 }
 

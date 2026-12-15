@@ -1,9 +1,9 @@
 /** External members (子Task2): invites, redemption, the gateway's four actions, and the website letting their keys through. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHmac, sign } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,12 +12,12 @@ import { gunzipSync } from 'node:zlib';
 
 import worker from '../backend/worker.mjs';
 import { DEVICE_ACTIONS, device_command, machine_fingerprint, pairing_passkey_challenge, pairing_proof, signed_device_list, start_pairing } from '../runner/device_auth.mjs';
-import { create_invite, external_entries, invite_proof, list_invites, revoke_invite } from '../runner/external_gateway.mjs';
+import { create_invite, external_entries, invite_command, invite_proof, list_invites, revoke_invite } from '../runner/external_gateway.mjs';
 import { answer_request } from '../runner/relay_channel.mjs';
 import { guard_remote_request } from '../runner/remote_policy.mjs';
 import { relay_send } from '../runner/external_client.mjs';
-import { hire_external } from '../runner/external_hire.mjs';
-import { command_keys, unseal, keyed_links, machine_link, RELAYED_ACTIONS, relay_cipher, seal } from '../runner/remote_launch.mjs';
+import { hire_external, hire_progress, queue_hire } from '../runner/external_hire.mjs';
+import { command_keys, unseal, keyed_links, machine_link, RELAYED_ACTIONS, relay_cipher, run_launch_command, seal } from '../runner/remote_launch.mjs';
 import { software_device, software_passkey } from './passkey_authenticator.mjs';
 
 // Messages are asserted in their Chinese source text, whatever this computer's language.
@@ -444,46 +444,53 @@ test('a paired device may set every invited-room setting, unrestricted included,
 });
 
 const seconds = () => Math.floor(Date.now() / 1000);
-const signed_ticket = (key, fields) => ({ ...fields, sig: sign('sha256', Buffer.from(JSON.stringify(fields)),
-  { key, format: 'jwk', dsaEncoding: 'ieee-p1363' }).toString('base64url') });
+const machine = 'b'.repeat(32);
+const service = SITE + '/o/' + machine + '/' + 'c'.repeat(43);
 
-function authority(t) {
-  const root = command_keys(), node = command_keys();
-  const old = process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY;
-  process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY = JSON.stringify(root.sign_public_key);
-  t.after(() => {
-    if (old === undefined) delete process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY;
-    else process.env.CODISCUSS_OFFICIAL_ROOT_PUBKEY = old;
-  });
-  const node_cert = signed_ticket(root.sign_private_key, { node_id: 'node', node_enc_pubkey: node.public_key,
-    node_sign_pubkey: node.sign_public_key, not_before: seconds() - 1, not_after: seconds() + 3600 });
-  const reserve = (lease_id, client_nonce, lease_sign_pubkey) => {
-    const expires_at = seconds() + 100;
-    const lease_attestation = signed_ticket(node.sign_private_key, { lease_id, client_nonce, lease_sign_pubkey, expires_at });
-    return { lease_id, expires_at, lease_attestation, node_cert, reserve_token: 'reserved', relay_url: SITE,
-      relay_token: (seconds() + 3600) + '.' + 'a'.repeat(64) };
-  };
-  return { reserve, node };
+function authority() {
+  const node = command_keys();
+  const reserve = (lease_id, client_nonce, expected_pubkey) => ({ lease_id, client_nonce, expected_pubkey,
+    deadline: Date.now() + 100000, enc_pubkey: node.public_key, relay_url: SITE, relay_token: (seconds() + 3600) + '.' + 'a'.repeat(64) });
+  return { node, reserve };
 }
 
-test('capacity, a substituted certificate, expired ticket and old nonce fail before seat creation', async t => {
-  const { reserve } = authority(t), { home } = computer(t);
-  const key = command_keys().public_key;
-  for (const scenario of ['capacity', 'certificate', 'expired', 'nonce', 'signature']) {
+test('full hire retains HTTP 429 and retry seconds through the local website and panel', async t => {
+  const { start_python_site, create_room, site_json, until } = await import('./external_harness.mjs');
+  const { error_body } = await import('../runner/admin_panel.mjs');
+  const env = computer(t, false);
+  const site = await start_python_site(t, env.home, {}, { local_launch: true, cleanup_home: true });
+  const room = await create_room(site.url);
+  writeFileSync(env.config, JSON.stringify({ room: room.room.id, site: site.url, token: room.owner, cwd: env.project, extra_directories: [] }));
+  const body = { room_id: room.room.id, service: SITE + '/o/' + 'a'.repeat(32) + '/' + 'b'.repeat(43), code: 'test' };
+  const response = site_json(site.url, '/api/local/room-invite', { body, headers: { 'X-CoDiscuss-Local': '1' } });
+  const dir = join(env.home, 'external', 'hire-requests');
+  await until(() => existsSync(dir) && readdirSync(dir).some(file => file.endsWith('.request')));
+  const request = readdirSync(dir).find(file => file.endsWith('.request'));
+  const full = { status: 429, error: 'full', retry_after_sec: 73 };
+  writeFileSync(join(dir, request.replace('.request', '.reply')), JSON.stringify(full));
+  const result = await response;
+  assert.deepEqual([result.status, result.body.code, result.body.retry_after_sec], [429, 'full', 73]);
+  assert.equal(error_body(Object.assign(new Error('full'), full)).retry_after_sec, 73);
+});
+
+test('capacity, wrong origin, expired reservation and old nonce fail before seat creation', async t => {
+  const { reserve } = authority(), { home } = computer(t);
+  for (const scenario of ['capacity', 'origin', 'expired', 'nonce']) {
     const fetcher = async (_, options) => {
       if (scenario === 'capacity') return Response.json({}, { status: 429 });
-      const ticket = reserve('id', scenario === 'nonce' ? 'old' : JSON.parse(options.body).client_nonce, key);
-      if (scenario === 'certificate') ticket.node_cert = { ...ticket.node_cert, node_id: 'changed' };
-      if (scenario === 'expired') ticket.expires_at = ticket.lease_attestation.expires_at = seconds() - 1;
-      if (scenario === 'signature') ticket.lease_attestation.lease_sign_pubkey = command_keys().public_key;
+      const ticket = reserve(machine + '_' + 'a'.repeat(32), JSON.parse(options.body).client_nonce, command_keys().public_key);
+      if (scenario === 'origin') ticket.relay_url = 'https://other.test';
+      if (scenario === 'expired') ticket.deadline = Date.now() - 1;
+      if (scenario === 'nonce') ticket.client_nonce = 'old';
       return Response.json(ticket);
     };
-    await assert.rejects(hire_external(home, { gateway: SITE, code: 'trial', token: OWNER, room_id: ROOM },
+    await assert.rejects(hire_external(home, { service, code: 'trial', token: OWNER, room_id: ROOM },
       { fetcher, local_fetch: () => assert.fail('unexpected seat') }), { status: scenario === 'capacity' ? 429 : 403 });
   }
 });
 
-async function leased(t, authority, id) {
+async function leased(t, authority, label, extra = {}) {
+  const id = machine + '_' + Buffer.from(label).toString('hex').padEnd(32, '0');
   const { home, project } = computer(t), website = local_website(project);
   const before = readFileSync(join(home, 'machine-links.json'));
   const link = { id }, member = await invitee(link);
@@ -501,8 +508,10 @@ async function leased(t, authority, id) {
   }
   const fetcher = async (url, options) => {
     const body = JSON.parse(options.body);
-    if (url === SITE + '/api/reserve') return Response.json(authority.reserve(id, body.client_nonce, member.key.public_key));
-    assert.equal(url, SITE + '/api/dispatch');
+    assert.equal(url, service + '/api');
+    if (body.action === 'lease-release') return Response.json({});
+    if (body.action === 'lease-reserve') return Response.json(authority.reserve(id, body.client_nonce, member.key.public_key));
+    assert.equal(body.action, 'lease-activate');
     link.public_key = body.public_key;
     const key = await relay_cipher(authority.node.private_key, body.public_key);
     const opened = await unseal(key, body.envelope, 'external-hire:' + id);
@@ -510,7 +519,11 @@ async function leased(t, authority, id) {
     assert.equal(opened.lease_id, id);
     code = opened.invite_code;
     assert.ok(code && !options.body.includes(code));
-    return Response.json({});
+    const wrong = await invitee(link);
+    assert.equal((await deliver(await wrong.redeem(next_id(), code))).status, 403);
+    const first = await deliver(await member.redeem(next_id(), code));
+    assert.equal(first.status, 200);
+    return Response.json({ lease_id: id, state: 'active', expires_at: first.body.expires_at * 1000 });
   };
   let changes;
   const local_fetch = (url, options) => {
@@ -520,12 +533,12 @@ async function leased(t, authority, id) {
       options.signal.addEventListener('abort', () => controller.close(), { once: true });
     } }));
   };
-  const handle = await hire_external(home, { gateway: SITE, code: 'trial', room_id: ROOM, token: OWNER },
-    { Socket, fetcher, local_fetch });
+  const handle = await hire_external(home, { service, code: 'trial', room_id: ROOM, token: OWNER },
+    { Socket, fetcher, local_fetch, ...extra });
   t.after(handle.revoke);
   assert.deepEqual(readFileSync(join(home, 'machine-links.json')), before);
   assert.equal(existsSync(join(home, 'external.json')), false);
-  const deliver = async ({ shared, frame }) => {
+  async function deliver({ shared, frame }) {
     const sent = once(socket, 'sent', { signal: AbortSignal.timeout(2000) });
     socket.input({ ...frame, type: 'request' });
     const answer = JSON.parse((await sent)[0].data);
@@ -559,10 +572,10 @@ test('local seat revocation closes an idle temporary socket without a remote req
   assert.equal(socket.readyState, WebSocket.CLOSED);
 });
 
-test('the reservation deadline closes an unredeemed socket', async t => {
+test('the membership deadline closes an idle socket', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const { socket } = await leased(t, authority(t), 'deadline');
-  t.mock.timers.tick(101000);
+  t.mock.timers.tick(3601000);
   assert.equal(socket.readyState, WebSocket.CLOSED);
 });
 
@@ -621,4 +634,61 @@ test('Worker binds external_only tokens to the lease, role and expiry in a separ
   assert.equal((await connect('machine', 'other', future)).status, 403);
   assert.equal((await connect('machine', 'lease', seconds() - 1)).status, 403);
   assert.deepEqual(await (await connect('machine', 'lease', future)).json(), { name: 'external_only/lease', role: 'machine' });
+});
+
+// Plan 官方外部专家租借 §3 step 2: the page shows each stage of a loan after the borrower confirms.
+test('a loan reports reserve, connect and check-in in that order', async t => {
+  const stages = [];
+  await leased(t, authority(), 'stages', { on_stage: stage => stages.push(stage) });
+  assert.deepEqual(stages, ['reserve', 'connect', 'checkin']);
+});
+
+test('only relayed service invites allow the full hire queue to finish', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  for (const [command, input, expected] of [['room-invite', { service }, 95000], ['room-invite', {}, 60000],
+    ['room-invites', { service }, 60000]]) {
+    // No room credential: the subprocess exits immediately without creating a seat.
+    const result = run_launch_command({ command, input });
+    assert.equal(timer.mock.calls.at(-1).arguments[1], expected);
+    await result;
+  }
+});
+
+test('preview and progress require the room owner and progress cannot cross rooms or follow a junction', async t => {
+  const { home } = computer(t), hire_id = 'a'.repeat(32);
+  const input = { room_id: ROOM, service, hire_id };
+  for (const mode of ['preview', 'progress']) {
+    await assert.rejects(invite_command(home, 'room-invite', { ...input, [mode]: true }), error => error.code === 'owner_required');
+  }
+  const dir = join(home, 'external', 'hire-requests'), outside = join(home, 'outside');
+  mkdirSync(join(home, 'external'), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(outside, hire_id + '.progress'), JSON.stringify({ room_id: ROOM, stage: 'checkin' }));
+  symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
+  const query = () => invite_command(home, 'room-invite', { ...input, token: OWNER, progress: true });
+  assert.deepEqual(await query(), { stage: null });
+  rmSync(dir);
+  mkdirSync(dir);
+  const file = join(dir, hire_id + '.progress');
+  writeFileSync(file, JSON.stringify({ room_id: 'other', stage: 'connect' }));
+  assert.deepEqual(await query(), { stage: null });
+  writeFileSync(file, JSON.stringify({ room_id: ROOM, stage: 'connect' }));
+  assert.deepEqual(await query(), { stage: 'connect' });
+  for (const invalid of [[], [hire_id], '../outside', 'C:\\outside', 'x'.repeat(32)]) {
+    assert.deepEqual(hire_progress(home, invalid, ROOM), { stage: null });
+  }
+});
+
+test('the page reads a named loan stage from the queue until the loan answers', async t => {
+  const { home } = computer(t), hire_id = 'd'.repeat(32), dir = join(home, 'external', 'hire-requests');
+  const pending = queue_hire(home, { service, code: 'trial', room_id: ROOM, hire_id }).catch(error => error);
+  for (let tries = 0; !existsSync(join(dir, hire_id + '.request')) && tries < 50; tries++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(hire_progress(home, hire_id, ROOM).stage, 'queued');
+  writeFileSync(join(dir, hire_id + '.progress'), JSON.stringify({ room_id: ROOM, stage: 'connect' }));
+  assert.equal(hire_progress(home, hire_id, ROOM).stage, 'connect');
+  writeFileSync(join(dir, hire_id + '.reply'), JSON.stringify({ error: 'daily_limit', status: 429 }));
+  const failure = await pending;
+  assert.deepEqual([failure.code, failure.http_status], ['daily_limit', 429]);
+  assert.equal(hire_progress(home, hire_id, ROOM).stage, null);
+  assert.equal(hire_progress(home, '../x', ROOM).stage, null);
 });

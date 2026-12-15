@@ -6,6 +6,7 @@ const RELAY_WAIT_MS = 9000;
 const MAX_CONSECUTIVE_TIMEOUTS = 2;
 const CURRENT_CONNECTION = "current_machine_connection";
 const RELAY_MAX_WAIT_MS = 80000;
+const RELAY_HIRE_WAIT_MS = 100000;
 // A private order link's request (runner/order_links.mjs): a submission waits for the computer's intake judgment.
 const ORDER_LINK_WAIT_MS = 60000;
 // Requests answered on their own frame, apart from the paired devices' signed envelopes.
@@ -123,7 +124,10 @@ export class MachineRelay {
     }
     if (this.pending.has(id)) return { id, status: "duplicate" };
     return new Promise(resolve => {
-      const limit = Number.isInteger(wait) ? Math.min(Math.max(wait, 1000), RELAY_MAX_WAIT_MS) : RELAY_WAIT_MS;
+      // Only a timing hint from the paired client. The operation stays encrypted.
+      const extended = !guest && !bot_mcp && !order_link && wait === RELAY_HIRE_WAIT_MS && id.startsWith("long_");
+      const cap = extended ? RELAY_HIRE_WAIT_MS : RELAY_MAX_WAIT_MS;
+      const limit = Number.isInteger(wait) ? Math.min(Math.max(wait, 1000), cap) : RELAY_WAIT_MS;
       const timer = setTimeout(() => this.request_timeout(machine, id), limit);
       const isolated = bot_mcp ? "bot_mcp" : order_link ? "order_link" : null;
       this.pending.set(id, { resolve, timer, guest, machine, isolated, started: performance.now() });

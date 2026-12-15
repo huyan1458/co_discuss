@@ -205,6 +205,7 @@ export const ADAPTER_PROFILES = {
     sandbox_needs_desktop: true,
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       windows_sandbox_separate_user: true, system_prompt: 'session', native_image_gen: true, local_skills: true,
+      lend: { reads: 'unconfined', writes: 'confined', shell: 'sandboxed', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Codex CLI 0.163 records a command's output in its session about 0.1 s after reporting it done (2026-11-15).
       close_grace_ms: 1500 },
   },
@@ -214,7 +215,8 @@ export const ADAPTER_PROFILES = {
     platform: 'Codex', label: 'Codex App', kind: 'app', location: 'executable', fields: ['source_thread_id', 'project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true,
-    capabilities: { delivery: IN_APP, rewind: 'cut', project: true, chat: true, capture: false, local_skills: true },
+    capabilities: { delivery: IN_APP, rewind: 'cut', project: true, chat: true, capture: false, local_skills: true,
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   claude: {
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
@@ -238,6 +240,7 @@ export const ADAPTER_PROFILES = {
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       limits_directories: true, confines_reads: true, write_confines_reads: false, system_prompt: 'session', local_skills: true, service_room: true,
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
       schedule_reports: 'window' },
     // The card shows only Claude's text between tool calls, not its thinking; without this rule it wrote one line per
@@ -265,14 +268,16 @@ export const ADAPTER_PROFILES = {
     // confirmed by the CLI's reply to the interrupt; read and write confine shell reads with the lockdown hook (2026-12-03).
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, delivery: PROCESS, rewind: 'cut', project: true,
       access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
-      system_prompt: 'launch' },
+      system_prompt: 'launch',
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
     rules: [PROGRESS_RULE],
   },
   grok_bot: {
     platform: 'Grok', label: 'Grok Bot', kind: 'remote_bot', fields: [],
     models: false, efforts: null, access_levels: null, host_existing: false,
     capabilities: { delivery: { stoppable: false, progress: true }, rewind: 'kept', project: false,
-      images: false, remote_approval_wait_seconds: 45 },
+      images: false, remote_approval_wait_seconds: 45,
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   grok_cli: {
     setup_probe: { key: 'grok', commands: ['grok'], skills: ['.grok', 'skills'],
@@ -290,7 +295,8 @@ export const ADAPTER_PROFILES = {
       full: t('全放开：禁用 Grok 沙箱并自动批准工具调用'),
     },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
-      live_details: true, capture: FINAL_REMARK, close_grace_ms: 1500, chat: true, compact_context: true, system_prompt: 'session' },
+      live_details: true, capture: FINAL_REMARK, close_grace_ms: 1500, chat: true, compact_context: true, system_prompt: 'session',
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'partial' } },
     // In read and write, headless Grok cancels the whole turn on a command its rules do not allow (2.0.13, 2026-12-09).
     rules: [{ id: 'commands_only', when: 'read_only', text: cli => `无人值守下终端只能运行 ${cli} 的 subcommands 子命令，其他命令会被拦下，本轮任务随即中断；建目录、写文件、列目录、搜索或读取文件用你自带的文件工具，不要经终端。` },
       PROGRESS_RULE],
@@ -308,7 +314,8 @@ export const ADAPTER_PROFILES = {
       full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批'),
     },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
-      live_details: true, capture: FINAL_REMARK, limits_directories: true },
+      live_details: true, capture: FINAL_REMARK, limits_directories: true,
+      lend: { reads: 'unconfined', writes: 'confined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'partial' } },
     rules: [PROGRESS_RULE],
   },
   trae_cli: {
@@ -317,7 +324,8 @@ export const ADAPTER_PROFILES = {
     platform: 'TRAE', label: 'TRAE CLI', kind: 'cli', location: 'executable', fields: [],
     windows_executables: ['traex.exe', 'traecli.cmd'],
     access_levels: ['full'], host_existing: false,
-    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, capture: FINAL_REMARK },
+    capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, capture: FINAL_REMARK,
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'none' } },
     rules: [PROGRESS_RULE],
   },
   trae_app: {
@@ -326,7 +334,8 @@ export const ADAPTER_PROFILES = {
     platform: 'TRAE', label: 'TRAE CN', kind: 'app', location: 'executable', fields: [],
     windows_executables: ['Trae CN.exe'], access_levels: ['full'], host_existing: false,
     capabilities: { delivery: { stoppable: false, progress: true, ends: true }, rewind: 'kept', project: true,
-      access_env: true, capture: false },
+      access_env: true, capture: false,
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   antigravity_cli: {
     setup_probe: { key: 'antigravity', commands: ['agy'], skills: ['.gemini', 'config', 'skills'],
@@ -349,7 +358,8 @@ export const ADAPTER_PROFILES = {
     unsupported_hints: { auto: t('agy 只在交互窗口提供自动模式，后台运行（-p）不支持') },
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
-    capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true },
+    capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
     // thinking text, so without a word at each turning point the page cannot show how far it got.
     // A denied command ends headless agy's turn at once (1.5.16, 2026-11-25), so it must not list or read through the shell.
@@ -362,7 +372,8 @@ export const ADAPTER_PROFILES = {
     platform: 'Antigravity', label: 'Antigravity App', kind: 'app', location: 'ipc_directory', fields: ['project_id', 'project_name'],
     efforts: null, models: false, access_levels: null,
     client: 'antigravity', adopt: 'session', host_existing: true,
-    capabilities: { delivery: IN_APP, rewind: 'kept', project: true, chat: true, capture: false, local_skills: true },
+    capabilities: { delivery: IN_APP, rewind: 'kept', project: true, chat: true, capture: false, local_skills: true,
+      lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   api: {
     platform: '', label: '模型 API', kind: 'api', location: '', fields: ['base_url', 'api_protocol', 'api_key_ref', 'image_input'],
@@ -381,7 +392,8 @@ export const ADAPTER_PROFILES = {
     // the protocol: images are sent until the provider refuses them, then the model is remembered as text-only (api_pi.mjs).
     windows_command: 'codiscuss',
     capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
-      chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true },
+      chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true,
+      lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
   },
 };
 
@@ -528,15 +540,53 @@ export function lockdown_support(id, config = {}) {
   return { supported: true, reason: '' };
 }
 
+const DEFAULT_LEND = Object.freeze({
+  reads: 'unconfined',
+  writes: 'unconfined',
+  shell: 'unrestricted',
+  web: 'uncontrolled',
+  secret_filter: false,
+  fresh_session: false,
+  env_whitelist: false,
+  cleanup: 'none',
+});
+
 /** What an adapter can do; an unknown adapter can do nothing. */
 export function adapter_capabilities(id) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false, write_confines_reads: false };
-  const defaults = { ...group_defaults, local_skills: false, service_room: false };
+  const defaults = { ...group_defaults, local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
   if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
-  const capabilities = { ...defaults, ...profile.capabilities };
+  const capabilities = { ...defaults, ...profile.capabilities, lend: { ...DEFAULT_LEND, ...(profile.capabilities?.lend || {}) } };
   return profile.sandbox_needs_desktop && no_desktop()
-    ? { ...capabilities, no_sandbox: true, enforces_read_only: false, limits_directories: false, sandbox_commands: false, ...group_defaults } : capabilities;
+    ? { ...capabilities, no_sandbox: true, enforces_read_only: false, limits_directories: false, sandbox_commands: false, ...group_defaults,
+      lend: { ...capabilities.lend, reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted' } }
+    : capabilities;
+}
+
+/**
+ * Lending-mode isolation guarantees for an adapter, plus structured caveat codes for anything it cannot enforce.
+ * UI renders warnings from these codes without branching on software names (AGENTS.md red line 9).
+ */
+export function lending_guarantees(id, options = {}) {
+  const caps = adapter_capabilities(id);
+  const lend = { ...caps.lend };
+  if (options.no_desktop && ADAPTER_PROFILES[id]?.sandbox_needs_desktop) {
+    lend.reads = 'unconfined';
+    lend.writes = 'unconfined';
+    lend.shell = 'unrestricted';
+  }
+  const caveats = [];
+  if (lend.reads !== 'confined') caveats.push('reads_unconfined');
+  if (!lend.secret_filter) caveats.push('no_secret_filter');
+  if (lend.writes !== 'confined') caveats.push('writes_unconfined');
+  if (lend.shell !== 'none') caveats.push(lend.shell === 'codiscuss_only' ? 'shell_codiscuss_only' : 'shell_not_disabled');
+  if (lend.web === 'toggle_only') caveats.push('web_no_ssrf_guard');
+  else if (lend.web !== 'controlled') caveats.push('web_uncontrolled');
+  if (!lend.fresh_session) caveats.push('session_not_isolated');
+  if (!lend.env_whitelist) caveats.push('env_not_whitelisted');
+  if (lend.cleanup !== 'full') caveats.push(lend.cleanup === 'partial' ? 'cleanup_partial' : 'cleanup_none');
+  return { lend, caveats };
 }
 
 /** Identify the model publisher independently of the software delivering the request. */

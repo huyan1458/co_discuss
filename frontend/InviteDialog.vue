@@ -1,15 +1,16 @@
 <script setup>
 import { short_clock_time } from "./timezone.js";
 /** Invite dialog shared by the discussion board and the free-room board: pick AIs, set up each card, then invite them one by one. */
-import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { renderSVG } from "uqr";
 import ExpertCard from "./ExpertCard.vue";
 import ExternalExpertCard from "./ExternalExpertCard.vue";
 import ExternalGuestCard from "./ExternalGuestCard.vue";
+import HireCodeCard from "./HireCodeCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
 import { access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
-import { copy_seat_link, external_of, room_operations, runner_text, seat_options } from "./external-members.js";
+import { HIRE_STEPS, accept_hire_preview, copy_seat_link, external_of, hire_error, hire_preview_ready, hire_step, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
 
@@ -56,6 +57,25 @@ const guest_card = ref(null);
 const invited_guest = ref(null), adding_guest = ref(false), guest_qr = ref(false);
 const guest = use_guest_state(bridge, () => room.value?.id);
 const guest_occupied = computed(() => ["waiting", "active"].includes(guest.state.value?.phase));
+// Borrowing a listed expert with a code (plan 官方外部专家租借 M3): one card at a time; 邀请 reserves, connects and waits
+// for the check-in in one step, then the row shows the expert, its model and when the loan ends.
+const HIRE_CHIP = "external:hire";
+const hire_card = ref(null);
+const hire_ready = computed(() => Boolean(hire_card.value?.draft.service && hire_card.value?.draft.code));
+const hired = ref(null), adding_hire = ref(false);
+// 邀请 first reads what the code borrows (no place held); a second press borrows. A pasted change asks the lender again.
+const previewing = ref(false), hire_stage = ref("");
+// The loan under way: the expert's name and the service host, known from the confirmed preview, so its row keeps its text.
+const hiring = ref(null);
+const HIRE_POLL_MS = 1200;
+watch(() => [hire_card.value?.draft.service, hire_card.value?.draft.code], () => { if (hire_card.value?.preview) hire_card.value.preview = null; });
+const hire_only = computed(() => Boolean(hire_card.value) && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value);
+const hire_submit = computed(() => hire_only.value && !props.workflowId && !invite_workflow.value);
+const HIRE_LABELS = [{ key: "look", text: t("查看专家") }, { key: "again", text: t("重新查看") }, { key: "confirm", text: t("确认借用") }];
+const hire_label = computed(() => hire_preview_ready(hire_card.value) ? "confirm" : hire_card.value?.preview?.full ? "again" : "look");
+const hire_progress_text = computed(() => hire_step(hire_stage.value)
+  ? t("第 {step}/{total} 步：{stage}…", { step: hire_step(hire_stage.value), total: HIRE_STEPS.length, stage: HIRE_STEPS[hire_step(hire_stage.value) - 1].label })
+  : t("正在排队…"));
 // Instance names of just-invited manual members; the dialog then shows their start step.
 const invited_manual = ref([]);
 // Member ids of just-added external seats, listed beside the manual members in that step.
@@ -64,10 +84,11 @@ const invited_external = ref([]);
 // row turns into its seat when it exists (user 2026-11-19); a failure puts the unadded cards back.
 const adding_seats = ref([]);
 const seat_record = (id) => (room.value.members || []).find((member) => member.id === id);
-const invited_any_seat = computed(() => (invited_manual.value.length || invited_external.value.length || adding_seats.value.length || invited_guest.value || adding_guest.value)
-  && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value);
+const invited_any_seat = computed(() => (invited_manual.value.length || invited_external.value.length || adding_seats.value.length || invited_guest.value || adding_guest.value || hired.value || adding_hire.value)
+  && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value);
 const launch_lead = computed(() => {
   const manual = invited_manual.value.length, external = invited_external.value.length + adding_seats.value.length;
+  if (!manual && !external && (hired.value || adding_hire.value)) return "";
   if (!manual && !external) return t("外部用户的邀请链接已生成，把链接或二维码发给对方；对方打开后进入房间，右栏显示在场卡，可随时断开。");
   if (manual && external) return t("成员已加入：手动成员把启动指令交给各自的 AI 会话，外部专家把邀请链接发给对方；注册或签到后才算到场。");
   if (external) return external > 1 ? t("{count} 个外部专家席位已加好，把邀请链接分别发给对方，对方签到后才算到场。", { count: external })
@@ -123,7 +144,8 @@ function invite_status(name) {
   return ready ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
 }
 // Woken picks need the local service and a runnable entry; manual ones need neither.
-const invite_blocked = computed(() => submitting.value || (!invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !invite_workflow.value?.existing.length && !Object.keys(invite_workflow.value?.members || {}).length)
+const invite_blocked = computed(() => submitting.value || (!invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value && !invite_workflow.value?.existing.length && !Object.keys(invite_workflow.value?.members || {}).length)
+  || Boolean(hire_card.value) && (!hire_ready.value || !view.value.launch.available && !view.value.launch.remote)
   || Boolean(guest_card.value) && (guest_occupied.value || !view.value.launch.available && !view.value.launch.remote)
   || invite_picks.value.some((pick) => pick.mode === "cli" && (!view.value.launch.available || invite_status(pick.name).tone === "warn")));
 // A fresh dialog starts with a clean choice; earlier notices belong to the board.
@@ -142,6 +164,8 @@ watch(inviting, async (open) => {
   invite_picks.value = [];
   external_drafts.value = [];
   guest_card.value = null;
+  hire_card.value = null;
+  hired.value = null;
   invited_guest.value = null;
   guest_qr.value = false;
   invite_tried.value = false;
@@ -195,11 +219,19 @@ const library_items = computed(() => [...invite_choices.value.map((name) => ({ v
     title: t("对方电脑上的 AI，只读本房间开放的内容"), aria_label: t("邀请外部专家") },
   { value: GUEST_CHIP, name: t("外部用户"), icon: "/icons/external-user.svg", style: "external", row: t("外部"),
     title: t("对方用浏览器打开链接，限时进入本房间直接和 AI 对话"), aria_label: t("邀请外部用户") },
+  { value: HIRE_CHIP, name: t("使用码"), icon: "/icons/external-expert.svg", style: "external", row: t("外部"),
+    title: t("凭服务链接和使用码借用别人上架的专家"), aria_label: t("用使用码借用专家") },
 ]);
 
 /** Add the platform or preset a chip names. */
 function add_library_item(value) {
   if (value === GUEST_CHIP) { guest_card.value ||= { draft: {} }; return; }
+  if (value === HIRE_CHIP) {
+    hire_card.value ||= { draft: {} };
+    // On a phone the new card opens below the fold: bring its whole back (what it opens, the warning) into view.
+    nextTick(() => document.querySelector(".pb-hire-card")?.scrollIntoView({ block: "nearest" }));
+    return;
+  }
   if (value === EXTERNAL_CHIP) { external_drafts.value = [...external_drafts.value, { id: ++external_seq, draft: {} }]; return; }
   if (value.startsWith(PROJECT_PRESET_PREFIX)) {
     const preset = project_preset(value);
@@ -317,13 +349,17 @@ async function submit_invitation() {
   invited_manual.value = [...invited_manual.value, ...manual_names];
   if (external_drafts.value.length && !invite_picks.value.length) invited_any = await add_external_seats() || invited_any;
   if (guest_card.value && !invite_picks.value.length && !external_drafts.value.length) await add_guest();
+  if (hire_card.value && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value) {
+    if (!hire_preview_ready(hire_card.value)) { await preview_hire(); return await refresh_after(invited_any); }
+    invited_any = await add_hire() || invited_any;
+  }
   // The workflow is bound once all its cards joined; a failure leaves the rest picked for a retry.
   if (workflow && Object.keys(workflow.members).length && !invite_picks.value.some((pick) => pick.card)) {
     if (!await act("enable_room_workflow", { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}), members: workflow.members })) return await refresh_after(invited_any);
     invite_workflow.value = null;
   }
   // A seat that failed keeps its card here for a retry instead of closing the dialog on it.
-  if (!invite_picks.value.length && !invited_manual.value.length && !invited_external.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value) inviting.value = false;
+  if (!invite_picks.value.length && !invited_manual.value.length && !invited_external.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value && !hire_card.value && !hired.value) inviting.value = false;
   await refresh_after(invited_any);
 }
 
@@ -372,6 +408,52 @@ async function copy_guest() {
   launch_copy_timer = setTimeout(() => { launch_copied.value = ""; }, COPY_FEEDBACK_MS);
 }
 
+/** Ask the lender what the pasted code borrows: expert, model, minutes, and whether it is full now. */
+async function preview_hire() {
+  const card = hire_card.value, asked = { card, service: card.draft.service, code: card.draft.code };
+  previewing.value = true;
+  try {
+    const result = await room_operations(bridge).hire_preview(room.value.id, { service: asked.service, code: asked.code });
+    // A late answer for another card, link or code is dropped: the card asks again (#34519).
+    const accepted = accept_hire_preview(hire_card.value, asked, result);
+    if (accepted) card.preview = accepted;
+  }
+  catch (error) { if (hire_card.value === card) bridge.notify("error", hire_error(error)); }
+  finally { previewing.value = false; }
+}
+const random_hex = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Borrow the expert the pasted code names; on failure the card stays for a retry and the reason is told. True once it joined. */
+async function add_hire() {
+  const card = hire_card.value;
+  hire_card.value = null;
+  adding_hire.value = true;
+  hire_stage.value = "";
+  const { service, code } = card.draft, room_id = room.value.id, hire_id = random_hex(), operations = room_operations(bridge);
+  hiring.value = { name: card.preview?.expert?.name || "", host: new URL(service).host };
+  // Read the stage of this loan while it runs; a stage never moves back.
+  let polling = true;
+  (async () => {
+    while (polling) {
+      await new Promise((resolve) => setTimeout(resolve, HIRE_POLL_MS));
+      if (!polling) return;
+      try {
+        const { stage } = await operations.hire_progress(room_id, { service, hire_id });
+        if (polling && hire_step(stage) > hire_step(hire_stage.value)) hire_stage.value = stage;
+      } catch { /* The loan itself reports failures. */ }
+    }
+  })();
+  try {
+    const result = await operations.hire(room_id, { service, code, hire_id, ...seat_options(card.draft, room_directories.value) });
+    hired.value = { ...result, service_host: hiring.value.host };
+    return true;
+  } catch (error) {
+    bridge.notify("error", hire_error(error));
+    hire_card.value = { ...card, preview: null };
+    return false;
+  } finally { polling = false; adding_hire.value = false; }
+}
+
 /** Invitations skip the per-member reload; the room is read once after the batch, also when it stopped part way. */
 async function refresh_after(invited_any) {
   if (invited_any) await act("refresh");
@@ -385,7 +467,12 @@ async function refresh_after(invited_any) {
       <div v-if="loading" class="pb-invite-cards" role="status" :aria-label="t('正在读取工作流成员')"><USkeleton v-for="card in 2" :key="card" class="pb-invite-skeleton w-full" /></div>
       <div v-else-if="failure" class="pb-invite" role="status"><p>{{ failure }}</p><UButton :label="t('重试')" icon="i-lucide-refresh-cw" color="neutral" variant="soft" @click="choose_workflow(workflowId)" /></div>
       <div v-else-if="invited_any_seat" class="pb-invite" :aria-label="t('启动新成员')">
-        <p class="pb-invite-lead">{{ launch_lead }}</p>
+        <p v-if="launch_lead" class="pb-invite-lead">{{ launch_lead }}</p>
+        <!-- A loan's lead keeps one height from queued to joined: both sentences share one cell, the other hidden. -->
+        <p v-else class="pb-invite-lead pb-lead-stack">
+          <span :class="{ 'is-hidden': !adding_hire }">{{ t("正在借用：留位、连接上架方电脑、等专家签到，最多约一分半钟。") }}</span>
+          <span :class="{ 'is-hidden': adding_hire }">{{ t("专家已进房，到期自动退出；可以随时在成员菜单里移除。") }}</span>
+        </p>
         <ul class="pb-invite-launches">
           <li v-for="name in invited_manual" :key="name">
             <UAvatar :src="bridge.identities[bridge.platform_of(name)]?.icon" :text="bridge.identities[bridge.platform_of(name)]?.initials" :alt="name" size="xs" class="channel-avatar" :class="bridge.identities[bridge.platform_of(name)]?.style" />
@@ -414,7 +501,17 @@ async function refresh_after(invited_any) {
             <small>{{ t('正在添加席位…') }}</small>
             <UButton icon="i-lucide-link" :label="t('复制邀请链接')" size="sm" color="primary" variant="soft" class="pb-launch-button" loading disabled />
           </li>
+          <li v-if="hired || adding_hire" class="pb-invite-hire" :role="adding_hire ? 'status' : undefined">
+            <UAvatar src="/icons/external-expert.svg" :alt="t('外部专家')" size="xs" class="channel-avatar external" />
+            <span class="pb-invite-hire-main">
+              <strong>{{ hired?.expert?.name || hiring?.name || t('外部专家') }}</strong>
+              <small :class="{ 'is-registered': hired }">{{ adding_hire ? hire_progress_text : [hired.expert?.model, t('{time} 到期', { time: short_clock_time(time_ms(hired.expires_at)) })].filter(Boolean).join(' · ') }}</small>
+            </span>
+            <UButton v-if="adding_hire" icon="i-lucide-loader" :label="t('借用中')" size="sm" color="primary" variant="soft" class="pb-launch-button" loading disabled />
+            <UBadge v-else color="success" variant="soft" class="pb-launch-button">{{ t("已签到") }}</UBadge>
+          </li>
         </ul>
+        <p v-if="hiring && (hired || adding_hire)" class="fine-print">{{ t("服务来自 {host}；专家和外部成员一样只看你开放的内容，改动需要你应用。", { host: hiring.host }) }}</p>
         <p v-if="invited_manual.length" class="fine-print">{{ t("指令含该成员的凭证，只交给对应的会话；关闭后仍可在参与者列表中复制。") }}</p>
         <p v-if="invited_guest" class="fine-print">{{ t("{time} 前打开有效，只能用一次，绑定第一个打开的浏览器。对方进入后右栏显示在场卡，可随时断开。", { time: short_clock_time(invited_guest.invite_expires_at) }) }}</p>
         <p v-if="invited_external.length || adding_seats.length" class="fine-print">{{ t("邀请链接只发给要邀请的人；关闭后仍可在输入框上方或成员菜单的“邀请详情”里复制。") }}</p>
@@ -426,25 +523,32 @@ async function refresh_after(invited_any) {
           <RosterAdd :label="t('选择 AI（可多选）')" :items="library_items" @add="add_library_item" @configure="configure_platform" @remove="remove_library_preset" @reorder="reorder_choices" />
         </template>
         <p v-for="member in invite_workflow?.existing || []" :key="member.card" class="fine-print">{{ bridge.display_name(member.name) }}{{ t('：') }}{{ record(member.name)?.status === 'away' ? t('确认后请回，保留原会话') : t('已在场，沿用原成员') }}</p>
-        <div v-if="invite_picks.length || (external_drafts.length || guest_card) && !invite_workflow" class="pb-invite-cards">
+        <div v-if="invite_picks.length || (external_drafts.length || guest_card || hire_card) && !invite_workflow" class="pb-invite-cards">
           <div v-for="pick in invite_picks" :key="pick.id" class="pb-invite-pick">
             <ExpertCard :key="pick.name" :name="pick.name" :mode="pick.mode" :choices="pick.card ? ['cli'] : ['cli', 'manual']" :status="invite_status(pick.name)" :directory="view.launch.room_models?.project_directory || ''" :workflow="pick.card ? invite_workflow?.label || '' : ''" @mode="pick.mode = $event" @remove="invite_picks = invite_picks.filter((item) => item !== pick)" @replace="replace_invite_pick(pick, $event)" @platform="change_pick_platform(pick, $event)" />
             <p v-if="pick_instances.get(pick) !== pick.name" class="fine-print">{{ t("同一 AI 已有实例，将以 {name} 加入，使用独立会话。", { name: pick_instances.get(pick) }) }}</p>
           </div>
           <template v-if="!invite_workflow"><ExternalExpertCard v-for="item in external_drafts" :key="`external-${item.id}`" v-model:draft="item.draft" :paths="room_directories" @remove="external_drafts = external_drafts.filter((entry) => entry !== item)" /></template>
           <ExternalGuestCard v-if="guest_card && !invite_workflow" v-model:draft="guest_card.draft" :occupied="guest_occupied" @remove="guest_card = null" />
+          <HireCodeCard v-if="hire_card && !invite_workflow" v-model:draft="hire_card.draft" class="pb-hire-card" :paths="room_directories" :preview="hire_card.preview" @remove="hire_card = null" />
         </div>
         <template v-if="invite_picks.length"><p v-if="invite_picks.some((pick) => pick.mode === 'manual') && invite_picks.some((pick) => pick.mode !== 'manual')" class="fine-print">{{ t("手动启动的成员排在程序启动的成员之后加入队列。") }}</p></template>
-        <p v-else-if="submitting" class="pb-invite-empty">{{ t("正在加入成员…") }}</p>
-        <p v-else-if="!invite_workflow && !external_drafts.length && !guest_card" class="pb-invite-empty">{{ t("选择一位或多位 AI（同一 AI 可重复添加），点卡片翻面设置软件、模型与项目权限。") }}</p>
-        <p v-if="invite_picks.some((pick) => pick.mode === 'cli') && !view.launch.available || guest_card && !view.launch.available && !view.launch.remote" role="alert" class="fine-print">{{ t("邀请需要本机服务，请在运行 AI 的电脑打开本机网站。") }}</p>
+        <!-- Not while a code card is shown: its preview keeps the card in place, and borrowing swaps to the progress view (#34546). -->
+        <p v-else-if="submitting && !hire_card" class="pb-invite-empty">{{ t("正在加入成员…") }}</p>
+        <p v-else-if="!invite_workflow && !external_drafts.length && !guest_card && !hire_card" class="pb-invite-empty">{{ t("选择一位或多位 AI（同一 AI 可重复添加），点卡片翻面设置软件、模型与项目权限。") }}</p>
+        <p v-if="invite_picks.some((pick) => pick.mode === 'cli') && !view.launch.available || (guest_card || hire_card) && !view.launch.available && !view.launch.remote" role="alert" class="fine-print">{{ t("邀请需要本机服务，请在运行 AI 的电脑打开本机网站。") }}</p>
       </form>
       </div>
       <div class="pb-invite-footer">
         <UButton v-if="invited_any_seat" :label="t('完成')" class="channel-primary-button" @click="inviting = false" />
         <template v-else>
           <UButton :label="t('取消')" color="neutral" variant="ghost" :disabled="submitting" @click="inviting = false" />
-          <UButton type="submit" form="pb-invite-form" icon="i-lucide-user-plus" :label="workflowId || invite_workflow ? t('确认成员并启用工作流') : invite_picks.length > 1 ? t('邀请 {count} 位', { count: invite_picks.length }) : t('邀请')" class="channel-primary-button" :title="loading ? t('正在读取工作流成员') : failure || undefined" :disabled="loading || Boolean(failure) || invite_blocked" :loading="submitting" />
+          <UButton type="submit" form="pb-invite-form" icon="i-lucide-user-plus" :label="workflowId || invite_workflow ? t('确认成员并启用工作流') : invite_picks.length > 1 ? t('邀请 {count} 位', { count: invite_picks.length }) : t('邀请')" class="channel-primary-button" :class="{ 'pb-hire-submit': hire_submit }" :title="loading ? t('正在读取工作流成员') : failure || undefined" :disabled="loading || Boolean(failure) || invite_blocked" :loading="submitting">
+            <!-- Borrowing: the three labels share one cell, so the button keeps the widest one's width in both languages (#34536). -->
+            <template v-if="hire_submit" #default>
+              <span class="pb-hire-labels"><span v-for="item in HIRE_LABELS" :key="item.key" :class="{ 'is-hidden': item.key !== hire_label }" :aria-hidden="item.key !== hire_label">{{ item.text }}</span></span>
+            </template>
+          </UButton>
         </template>
       </div>
     </template>
@@ -470,6 +574,19 @@ async function refresh_after(invited_any) {
 .pb-invite-launches:lang(en) li { flex-wrap: wrap; }
 .pb-invite-launches:lang(en) .pb-launch-button { max-inline-size: 100%; white-space: normal; }
 .pb-invite-launches .channel-avatar { flex-shrink: 0; width: 22px; height: 22px; font-size: 9px; }
+/* A loan's row: the name over its stage or end, so neither is cut on a phone; the same height in every state. */
+.pb-invite-launches li.pb-invite-hire { flex-wrap: nowrap; }
+.pb-invite-hire-main { display: grid; flex: 1; gap: 4px; justify-items: start; min-width: 0; }
+.pb-invite-hire-main > small { max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pb-invite-launches li.pb-invite-hire > .pb-launch-button { flex-shrink: 0; min-height: 32px; white-space: nowrap; }
+.pb-lead-stack { display: grid; }
+.pb-lead-stack > span { grid-area: 1 / 1; }
+.pb-lead-stack > .is-hidden { visibility: hidden; }
+/* The borrowing button: its labels stacked in one cell, the hidden ones keeping the width. */
+.pb-hire-submit { justify-content: center; }
+.pb-hire-labels { display: inline-grid; }
+.pb-hire-labels > span { grid-area: 1 / 1; text-align: center; white-space: nowrap; }
+.pb-hire-labels > .is-hidden { visibility: hidden; }
 .pb-invite-mode { display: flex; align-items: center; gap: 12px; color: var(--ui-text-muted); font-size: 12px; }
 .pb-invite-options { display: flex; gap: 3px; padding: 3px; border-radius: 6px; background: var(--ui-bg-muted); }
 .pb-invite-options label { position: relative; display: grid; place-items: center; min-width: 56px; min-height: 28px; border-radius: 4px; cursor: pointer; }

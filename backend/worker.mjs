@@ -535,11 +535,15 @@ async function handle_external_only(env, request, lease_id) {
     : request.headers.get("X-CoDiscuss-External-Relay");
   const match = /^(\d{10})\.([0-9a-f]{64})$/.exec(token || "");
   const forbidden = new HttpError(403, "电脑编号或凭据无效");
-  if (!env.EXTERNAL_RELAY_SECRET || !env.RELAY || !/^[A-Za-z0-9_-]{1,80}$/.test(lease_id)
+  if (!env.RELAY || !/^[A-Za-z0-9_-]{1,80}$/.test(lease_id)
       || !match || Number(match[1]) * 1000 <= Date.now()
       || (socket ? !protocols.includes(RELAY_PROTOCOL) : request.method !== "POST" || request.headers.has("Upgrade"))) throw forbidden;
   const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey("raw", encoder.encode(env.EXTERNAL_RELAY_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const machine = /^([a-f0-9]{32})_[a-f0-9]{32}$/.exec(lease_id);
+  const secret = machine ? (await env.DB.prepare("SELECT token_hash FROM local_machines WHERE id=?").bind(machine[1]).first())?.token_hash
+    : env.EXTERNAL_RELAY_SECRET;
+  if (!secret) throw forbidden;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const signature = Uint8Array.from(match[2].match(/../g), hex => parseInt(hex, 16));
   const message = `external_only\n${socket ? "machine" : "request"}\n${lease_id}\n${match[1]}`;
   if (!await crypto.subtle.verify("HMAC", key, signature, encoder.encode(message))) throw forbidden;

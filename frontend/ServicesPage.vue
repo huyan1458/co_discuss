@@ -7,13 +7,35 @@ import { use_workflow_library } from "./workflow-library.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import LimitPicker, { format_duration } from "./LimitPicker.vue";
 import OrderServiceDetail from "./OrderServiceDetail.vue";
+import ProjectDirectoryField from "./ProjectDirectoryField.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
 import WorkflowSelect from "./WorkflowSelect.vue";
 
 const emit = defineEmits(["settings", "watch-room"]);
-const { bridge } = inject("discussion");
+const { view, bridge } = inject("discussion");
 
 const BRIEF_MAX = 2000;
+// Lending one expert into the borrower's room ("进房"): defaults and bounds as the computer applies them (runner/order_links.mjs hire_settings).
+const HIRE_LIMITS = [
+  { key: "capacity", label: t("同时借出"), unit: t("份"), max: 1000 },
+  { key: "minutes", label: t("每份最长"), unit: t("分钟"), max: 1440 },
+  { key: "answers", label: t("每份回答"), unit: t("次"), max: 10000 },
+];
+const HIRE_ROOTS_MAX = 8;
+// What the expert's software cannot guarantee while lent (runner/adapters/profiles.mjs `lending_guarantees`); shown, never blocking.
+const CAVEATS = {
+  reads_unconfined: t("此软件无法把读取限制在指定目录"),
+  writes_unconfined: t("此软件无法把写入限制在临时目录"),
+  shell_codiscuss_only: t("此软件仍可运行 codiscuss 命令"),
+  shell_not_disabled: t("此软件无法关闭命令行工具"),
+  web_no_ssrf_guard: t("此软件联网时无法拦截内网地址"),
+  web_uncontrolled: t("此软件无法按开关关闭联网"),
+  session_not_isolated: t("此软件无法保证每次借用都用新会话"),
+  env_not_whitelisted: t("此软件无法只传白名单环境变量"),
+  cleanup_partial: t("借用结束后只能部分清理此软件的会话记录"),
+  cleanup_none: t("借用结束后无法清理此软件的会话记录"),
+  no_secret_filter: t("此软件无法逐个文件过滤密钥，请勿在资料目录放凭据"),
+};
 const TIMEOUT_DEFAULT = 30;
 const CHECK_DELAY_MS = 400;
 const CHECKS = {
@@ -23,6 +45,7 @@ const CHECKS = {
 };
 // Where a service is offered: only the website for now; the others are listed, greyed (B2 §0 #31004).
 const CHANNELS = [{ value: "site", label: t("网站"), icon: "i-lucide-globe" },
+  { value: "hire", label: t("进房"), icon: "i-lucide-log-in" },
   { value: "api", label: t("接口"), icon: "i-lucide-plug", reason: t("还不支持，下一批再做") },
   { value: "bot", label: t("机器人"), icon: "i-lucide-bot", reason: t("还不支持，下一批再做") }];
 // Why a check failed, one sentence per problem the computer named (runner/order_links.mjs `link_check`).
@@ -52,7 +75,7 @@ const loading = ref(false);
 const creating = ref(false);
 const service_list = ref(null);
 const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", channel: "site", mode: "time",
-  timeout_minutes: TIMEOUT_DEFAULT });
+  timeout_minutes: TIMEOUT_DEFAULT, hire: { capacity: 2, minutes: 60, answers: 30, public_web: false, lender_read_roots: [] } });
 const form = ref(blank_form());
 const deleting_link = ref(null);
 
@@ -64,6 +87,7 @@ const codes_of = (link_id) => (order_links_state.codes || []).filter((code) => c
 // A card counts usable codes from the codes read here, else the computer's count, and the rooms working or queued now.
 const usable_count = (link) => order_links_state.codes ? codes_of(link.link_id).filter((code) => code_state(code) === "active").length : link.codes ?? 0;
 const working_count = (link) => (order_links_state.rooms || []).filter((room) => room.link_id === link.link_id && (room.state === "working" || room.state === "queued")).length;
+const lent_count = (link) => (link.leases || []).filter((lease) => lease.state === "reserved" || lease.state === "active").length;
 
 const selected = computed(() => links.value.find(item => item.link_id === current.value) || links.value[0]);
 const detail_open = ref(false);
@@ -102,10 +126,28 @@ function choose_workflow(item) {
 }
 // What the check and the listing are made of; the revision binds the two (red line 1).
 const setup = computed(() => {
-  const { template_id, workflow, brief, channel, mode, timeout_minutes } = form.value;
+  const { template_id, workflow, brief, channel, mode, timeout_minutes, hire } = form.value;
   return { ...(template_id ? { template_id } : {}), workflow: workflow ? { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}) } : null,
-    brief, channel, delivery: { mode, timeout_minutes } };
+    brief, channel, delivery: { mode, timeout_minutes },
+    ...(channel === "hire" ? { hire: { capacity: hire.capacity, minutes: hire.minutes, answers: hire.answers, public_web: hire.public_web,
+      lender_read_roots: hire.lender_read_roots.map((root) => root.trim()).filter(Boolean) } } : {}) };
 });
+// "进房" lends one expert: the template must hold exactly one member, with no workflow (runner/order_links.mjs link_check).
+const chosen_template = computed(() => {
+  const id = form.value.template_id || view.value.launch.default_room_template_id;
+  return (view.value.launch.room_templates || []).find((template) => template.id === id) || null;
+});
+const hire_reason = computed(() => form.value.workflow ? t("进房只借出一位专家，不能带工作流")
+  : chosen_template.value && chosen_template.value.members?.length !== 1 ? t("进房只借出一位专家：所选模板须只有一位成员") : "");
+const hiring = computed(() => form.value.channel === "hire");
+const hire_expert = computed(() => check.value?.setup?.members?.[0] || "");
+const caveats = computed(() => (check.value?.setup?.guarantees?.caveats || []).map((code) => CAVEATS[code] || code));
+// Software that cannot confine reading makes "reads only these folders" untrue; the folder note then says so (#34524 item 2).
+const reads_unconfined = computed(() => (check.value?.setup?.guarantees?.caveats || []).includes("reads_unconfined"));
+function set_limit(key, value) {
+  const limit = HIRE_LIMITS.find((item) => item.key === key);
+  form.value.hire[key] = Math.min(limit.max, Math.max(1, Math.round(Number(value) || 1)));
+}
 const check = ref(null);
 const checking = ref(false);
 const checks = computed(() => Object.keys(CHECKS).map((id) => ({ id, ...CHECKS[id], ...(check.value?.checks || []).find((item) => item.item === id) })));
@@ -121,7 +163,8 @@ function isolation_hints(id) {
 }
 // The computer refuses a time of use under a minute; such a form is not checked until it is fixed.
 // The workflow is optional (§0.2): without one the room is a general one, and the name cannot come from it.
-const create_reason = computed(() => !form.value.workflow && !form.value.title.trim() ? t("没选工作流时要填名称") : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
+const create_reason = computed(() => !form.value.workflow && !form.value.title.trim() ? t("没选工作流时要填名称") : hiring.value && hire_reason.value ? hire_reason.value
+  : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
 let check_timer = null, check_serial = 0;
 /** Check the setup as it is now; a later edit makes an earlier answer stale, so only the latest is kept. */
 async function run_check() {
@@ -137,6 +180,8 @@ watch([creating, setup], () => {
   check_serial++;
   clearTimeout(check_timer);
   if (!creating.value) return;
+  // The computer refuses to check an unfit "进房" setup; the reason shows beside 上架 instead.
+  if (hiring.value && hire_reason.value) { check.value = null; checking.value = false; return; }
   checking.value = true;
   if (!check.value) run_check();
   else check_timer = setTimeout(run_check, CHECK_DELAY_MS);
@@ -205,7 +250,8 @@ async function delete_link(link) {
               <strong class="order-manage-name">{{ link.title }}</strong>
               <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
             </div>
-            <small class="order-manage-meta">{{ t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
+            <small class="order-manage-meta">{{ link.channel === "hire" ? t("{codes} 个可用码 · 借出 {busy}/{capacity}", { codes: usable_count(link), busy: lent_count(link), capacity: link.hire?.capacity ?? 0 })
+              : t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
             <small v-if="!link.intro?.trim()" class="order-manage-missing">{{ t("没写对外简介") }}</small>
           </article>
           <button v-if="unlisted_links.length" type="button" class="order-key-more order-code-fold" :aria-expanded="unlisted_open" @click="unlisted_open = !unlisted_open">
@@ -268,13 +314,39 @@ async function delete_link(link) {
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">4</span>{{ t("上架方式") }}</legend>
           <div class="order-new-choices" role="radiogroup" :aria-label="t('上架方式')">
-            <span v-for="item in CHANNELS" :key="item.value" :title="item.reason || ''">
+            <span v-for="item in CHANNELS" :key="item.value" :title="item.reason || (item.value === 'hire' ? hire_reason : '')">
               <UButton size="sm" color="neutral" :variant="form.channel === item.value ? 'solid' : 'outline'" :icon="item.icon" :label="item.label"
-                role="radio" :aria-checked="form.channel === item.value" :disabled="Boolean(item.reason)" @click="form.channel = item.value" />
+                role="radio" :aria-checked="form.channel === item.value" :disabled="Boolean(item.reason) || item.value === 'hire' && Boolean(hire_reason) && !hiring" @click="form.channel = item.value" />
             </span>
           </div>
+          <small class="order-new-hint">{{ hiring ? t("对方凭使用码把这位专家作为外部成员拉进自己电脑上的房间。") : t("对方在浏览器里打开服务链接，在这台电脑上开房间。") }}</small>
+          <small v-if="hiring && hire_reason" class="order-new-hint">{{ hire_reason }}</small>
         </fieldset>
-        <fieldset class="order-new-step">
+        <fieldset v-if="hiring" class="order-new-step">
+          <legend><span class="order-new-num">5</span>{{ t("借出设置") }}</legend>
+          <div class="order-hire-facts">
+            <span>{{ t("专家") }}</span><strong>{{ hire_expert ? bridge.display_name?.(hire_expert) || hire_expert : chosen_template?.name || "—" }}</strong>
+          </div>
+          <div class="order-hire-limits">
+            <label v-for="limit in HIRE_LIMITS" :key="limit.key" class="order-link-field">{{ limit.label }}
+              <UInput :model-value="form.hire[limit.key]" type="number" :min="1" :max="limit.max" @update:model-value="set_limit(limit.key, $event)"><template #trailing><span class="order-days-unit">{{ limit.unit }}</span></template></UInput>
+            </label>
+          </div>
+          <div class="order-link-field">{{ t("只读资料目录") }}
+            <ProjectDirectoryField v-for="(root, index) in form.hire.lender_read_roots" :key="index" :model-value="root" compact :placeholder="t('资料目录的完整路径')"
+              @update:model-value="form.hire.lender_read_roots[index] = $event">
+              <template #actions><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" class="self-center" :aria-label="t('移除目录 {path}', { path: root })" @click="form.hire.lender_read_roots.splice(index, 1)" /></template>
+            </ProjectDirectoryField>
+            <button v-if="form.hire.lender_read_roots.length < HIRE_ROOTS_MAX" type="button" class="order-key-more" @click="form.hire.lender_read_roots.push('')"><UIcon name="i-lucide-plus" />{{ t("添加目录") }}</button>
+            <small class="order-new-hint">{{ reads_unconfined ? t("此软件无法把读取限制在这些目录：它们只告诉专家资料在哪里，专家仍可能读到你电脑上的其他文件。") : t("专家只能读这些目录，不能改；不加就不读你电脑上的任何文件。") }}</small>
+          </div>
+          <USwitch v-model="form.hire.public_web" size="sm" :label="t('允许联网')" :description="t('只能访问公网，内网和本机地址一律拒绝。')" />
+          <ul v-if="caveats.length" class="order-hire-caveats" :aria-label="t('此软件保证不了的项')">
+            <li v-for="item in caveats" :key="item"><UIcon name="i-lucide-triangle-alert" />{{ item }}</li>
+          </ul>
+          <small v-if="caveats.length" class="order-new-hint">{{ t("只是提示，不影响上架。") }}</small>
+        </fieldset>
+        <fieldset v-else class="order-new-step">
           <legend><span class="order-new-num">5</span>{{ t("计费方式") }}</legend>
           <div class="order-new-choices" role="radiogroup" :aria-label="t('计费方式')">
             <UButton size="sm" color="neutral" :variant="form.mode === 'time' ? 'solid' : 'outline'" icon="i-lucide-timer" :label="t('按时间')" role="radio" :aria-checked="form.mode === 'time'" @click="form.mode = 'time'" />
@@ -389,8 +461,16 @@ async function delete_link(link) {
 .order-link-room-go { flex-shrink: 0; color: var(--ui-text-dimmed); }
 .order-new-workflow-clear { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; border-bottom: 1px solid var(--ui-border); color: var(--ui-text-muted); font-size: 13px; text-align: left; }
 .order-new-workflow-clear:hover { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
+.order-hire-facts { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.order-hire-facts > span { color: var(--ui-text-muted); font-size: 12px; }
+.order-hire-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.order-days-unit { color: var(--ui-text-muted); font-size: 12px; }
+.order-hire-caveats { display: grid; gap: 4px; margin: 0; padding: 8px 10px; list-style: none; border-radius: 8px; background: color-mix(in srgb, var(--ui-warning) 10%, transparent); color: var(--ui-text-toned); font-size: 12px; }
+.order-hire-caveats li { display: flex; align-items: center; gap: 6px; }
+.order-hire-caveats li > span { flex: none; width: 14px; height: 14px; color: var(--ui-warning); }
 @media (max-width: 640px) {
   .order-link-form { grid-template-columns: 1fr 1fr; }
+  .order-hire-limits { grid-template-columns: 1fr; }
   .order-link-row { flex-wrap: wrap; }
   .order-link-row-main { flex-basis: 100%; }
 }

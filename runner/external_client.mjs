@@ -17,6 +17,7 @@ import { gunzipSync } from 'node:zlib';
 import { adapter_capabilities, adapter_profile, API_PROVIDERS, lockdown_support } from './adapters/profiles.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { correctable_refusals, external_task_text, MAX_REFUSAL_RETRIES, refusal_retry_prompt, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
+import { queue_hire, serve_hires } from './external_hire.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings } from './launch_settings.mjs';
 import { t } from './i18n.mjs';
@@ -194,7 +195,7 @@ function record_settings(record, store) {
 /** A record as every command shows it: no key, no credential. */
 export function record_view(record, store) {
   const settings = record_settings(record, store);
-  const { session_id, machine_key, ai_reported, ...shown } = record;
+  const { session_id, machine_key, ai_reported, hire, ...shown } = record;
   return { ...shown, ...settings, lockdown: settings.confined, approvals: (record.approvals || []).filter(item => item.status === 'waiting') };
 }
 
@@ -383,6 +384,7 @@ function note_contact(home, id, state, error = null, ended = '') {
     with_store(home, (store, secrets, now) => {
       const record = store.records[id];
       if (!record) return;
+      if (record.hire && state === 'online') record.hire.last_seen = now;
       record.contact = { at: now, state, error: String(error?.message || '').slice(0, 300), ...failure_fields(error) };
       if (ended && record.status === 'active') { record.status = 'ended'; record.end_reason = ended; remember(record, { outcome: 'ended', reason: ended }, now); }
     });
@@ -396,7 +398,7 @@ async function record_send(home, id, action, payload, deps = {}) {
   if (!secret) throw failure('key_missing', '这条被邀请记录已没有密钥，请重新加入');
   let answer;
   try {
-    answer = await relay_send({ site: record.site, machine: record.machine, machine_key: record.machine_key },
+    answer = await relay_send({ site: record.site, machine: record.machine, machine_key: record.machine_key, relay_token: secret.relay_token },
       { key_id: record.key_id, private_key: secret.private_key, room: record.room }, action, { ...payload, token: secret.token }, deps);
   } catch (error) {
     note_contact(home, id, error.offline ? 'offline' : 'error', error);
@@ -756,6 +758,8 @@ export async function room_view(home, { id, cached = false, before }, deps = {})
  */
 export async function invited_command(home, action, input = {}, deps = {}) {
   const id = input?.id;
+  if (id && find_record(read_store(home), id).hire && !['invited-leave', 'invited-pause'].includes(action))
+    throw failure('lease_locked', '外部租约验证失败');
   if (action === 'invited-list') {
     const store = read_store(home);
     return { records: Object.values(store.records).map(record => record_view(record, store)).sort((a, b) => b.joined_at - a.joined_at),
@@ -808,6 +812,7 @@ function software_profile(home, ai) {
  */
 export async function wake(home, id, request_ids, deps = {}, { only = false } = {}) {
   const store = read_store(home), record = find_record(store, id);
+  if (record.hire && (!await check_loan(home, record, deps) || record.running)) return null;
   const confined = record_settings(record, store).confined;
   const refuse = async (reason, template, params) => {
     change_record(home, id, (current, now) => remember(current, { request_ids, outcome: reason, reason: t(template, params), reason_text: { template, params } }, now));
@@ -815,10 +820,10 @@ export async function wake(home, id, request_ids, deps = {}, { only = false } = 
     return null;
   };
   const support = lockdown_support(record.ai.adapter, { dpapi_current_user: true });
-  if (confined && !support.supported) {
+  if (!record.hire && confined && !support.supported) {
     return refuse('lockdown_unsupported', '该软件不能在本机以只读档服务，只能在“信任设备”等级下服务：{reason}', { reason: support.reason });
   }
-  const software = deps.software ?? software_profile(home, record.ai);
+  const software = record.hire?.profile ?? deps.software ?? software_profile(home, record.ai);
   if (!software) return refuse('ai_unavailable', '这台电脑还没有配置 {adapter}', { adapter: adapter_profile(record.ai.adapter)?.label || record.ai.adapter });
   // The AI is told what the other side opens now, not what it opened at joining.
   await refresh_grant(home, id, deps).catch(error => deps.log?.(error.message));
@@ -860,7 +865,7 @@ async function deliver_external(home, record, execution, { confined, software, t
     // A command refused for something the AI can correct (shell symbols in an inline answer): the same session is
     // resumed with every such refusal so far, up to MAX_REFUSAL_RETRIES times.
     const next = { attempts: tried.attempts + 1, refusals: [...tried.refusals, ...refusals] };
-    const retry = refusals.length && tried.attempts < MAX_REFUSAL_RETRIES ? () => deliver_external(home, find_record(read_store(home), record.id), execution,
+    const retry = !record.hire && refusals.length && tried.attempts < MAX_REFUSAL_RETRIES ? () => deliver_external(home, find_record(read_store(home), record.id), execution,
       { confined, software, tried: next }, deps) : null;
     finish(home, record.id, execution.id, reason, deps, retry).catch(error => deps.log?.(error.message));
   };
@@ -871,6 +876,7 @@ async function deliver_external(home, record, execution, { confined, software, t
 }
 
 async function start_run(home, record, execution, { confined, software, end, resume, take_denials }, deps) {
+  if (record.hire && !await check_loan(home, record, deps)) return;
   const base = join(external_home(home), 'runtime', record.id);
   // Remote repository roots are identifiers for repo commands, never local paths to mount.
   const workdir = join(external_home(home), 'work', record.id, String(execution.id));
@@ -899,23 +905,39 @@ async function start_run(home, record, execution, { confined, software, end, res
     ...(bound_access ? { access_env: 'DISCUSS_ACCESS_FILE' } : { access_file: access_path }), instructions });
   // 不受限 means the AI works on this computer as usual (全放开): a sandbox would run its commands as another Windows
   // account, which cannot open the record's credential (DPAPI, current user), so its `codiscuss` calls would all fail.
+  const loan = record.hire;
+  const orders = loan && await import('./order_links.mjs');
+  const lending = loan && { service_home: home, ...orders.hire_limiter(home, loan, record.joined_at), lease_id: loan.lease_id, link_id: loan.link_id, public_web: loan.public_web,
+    lender_read_roots: loan.lender_read_roots, temp_dir: workdir, max_minutes: loan.minutes, started_at: record.joined_at,
+    max_replies: loan.answers, max_attempts: loan.attempts, max_cost_usd: loan.daily_cost };
   const profile = { adapter: record.ai.adapter, ...software, model: record.ai.model || software.model || '', effort: record.ai.effort, cwd: workdir, project_access: confined ? 'read' : 'full',
     ...(adapter_profile(record.ai.adapter)?.service_tiers ? { service_tier: record.ai.service_tier ?? '' } : {}),
     // No own prompt, not even one left in an older record or in this software's local settings.
-    system_prompt: '' };
+    system_prompt: record.hire?.brief || '', ...(lending ? { lending } : {}) };
   const log_path = join(base, `external-${execution.id}.log`);
   const deliver = deps.deliver || (await import('./adapters/index.mjs')).deliver_task;
-  const result = await deliver(profile, { session_id: record.session_id || '' }, {
+  let on_cost;
+  if (loan) {
+    on_cost = orders.reserve_hire_attempt(home, loan, execution.id);
+    if (!on_cost) return cleanup_lease(home, loan.lease_id, 'daily_limit', deps);
+    const usage = lending.limiter.status();
+    if (usage.web_calls >= lending.max_web_calls || usage.total_cost_usd + lending.web_call_cost_usd > lending.max_cost_usd)
+      lending.public_web = false;
+  }
+  const result = await deliver(profile, { session_id: loan ? '' : record.session_id || '' }, {
     id: `external-${execution.id}`, participant: record.member, directory: base, member_directory: base, task_path, access_path,
     draft_directory: drafts, extra_directories: [], skill_directories: [skills_directory], prompt: resume || prompt, profile, images: [],
-    room_title: record.room_title,
+    room_title: record.room_title, ...(lending ? { lending, on_cost } : {}),
     // For the model API: its room and repo tools go through `proxy_request` / `repo_command` with `external_access`;
     // no member credential or key is passed (CONTRACT §5.1).
     api_context: { home, site: record.site, room: record.room, mode: 'free', role: 'member', execution_id: execution.id, requests,
       read_after: execution.read_until ?? null, cwd: workdir, project_access: profile.project_access, extra_directories: [], external_access: access,
       draft_directory: drafts, external_open_level: record.open_level },
     on_binding: session => bind_session(home, record.id, session),
-    on_process: handle => run_processes.set(execution.id, { handle, end }), on_activity: () => {}, on_note: () => {}, on_edits: () => {}, on_denials: take_denials,
+    on_process: handle => {
+      if (loan && (cleaning.has(loan.lease_id) || !read_store(home).records[record.id])) return handle.kill?.();
+      run_processes.set(record.id + ':' + execution.id, { handle, end });
+    }, on_activity: () => {}, on_note: () => {}, on_edits: () => {}, on_denials: take_denials,
     on_output: (path, chunk) => appendFileSync(log_path, chunk, { mode: 0o600 }),
     on_failure: error => end(String(error?.message || error || t('执行失败'))),
     // The adapter names an operation its rules refused (a run that cannot ask ends right after). The full text names
@@ -935,7 +957,7 @@ const run_processes = new Map();
 
 /** The inviting room no longer has this execution open: stop what still runs here and settle it as it ended there. */
 async function settle_closed_run(home, id, execution_id, deps) {
-  const run = run_processes.get(execution_id);
+  const run = run_processes.get(id + ':' + execution_id);
   try { run?.handle?.kill?.(); } catch (error) { deps.log?.(error.message); }
   // The run's own ending settles it once, whichever comes first; a run this service did not start is settled here.
   if (run) run.end('');
@@ -944,7 +966,12 @@ async function settle_closed_run(home, id, execution_id, deps) {
 
 function bind_session(home, id, session_id) {
   if (!session_id) return;
-  with_store(home, store => { if (store.records[id]) store.records[id].session_id = String(session_id); });
+  with_store(home, store => {
+    const record = store.records[id];
+    if (!record) return;
+    record.session_id = String(session_id);
+    if (record.hire) (record.hire.sessions ??= {})[session_id] = record.running?.execution_id;
+  });
 }
 
 /**
@@ -962,8 +989,9 @@ function run_output(home, id, execution_id) {
 }
 
 async function finish(home, id, execution_id, reason, deps, retry = null) {
-  run_processes.delete(execution_id);
-  change_record(home, id, record => { if (record.running?.execution_id === execution_id) record.running = null; });
+  run_processes.delete(id + ':' + execution_id);
+  if (!read_store(home).records[id]) return;
+  change_record(home, id, record => { if (!record.hire && record.running?.execution_id === execution_id) record.running = null; });
   const record = read_store(home).records[id];
   const answers = await member_api(home, id, 'GET', `${MEMBER_API.messages(record.room)}?${new URLSearchParams({ author: record.member })}`, undefined, deps)
     .catch(() => null);
@@ -984,10 +1012,18 @@ async function finish(home, id, execution_id, reason, deps, retry = null) {
   // `reason` is one text for both sides, or `{ local, shared }` when what this computer keeps must not leave it.
   const { local = reason, shared = reason } = reason && typeof reason === 'object' ? reason : {};
   const text = local || t('{member} 会话已结束，但未提交本次回答', { member: record.member });
+  if (record.hire && read_store(home).records[id]?.running?.execution_id !== execution_id) return;
   const output = answered ? '' : run_output(home, id, execution_id);
   change_record(home, id, (current, now) => remember(current, { execution_id, outcome, ...(output ? { output } : {}),
     ...(answer ? { answer: { id: answer.id, author: String(answer.author || record.member), text: clip(answer.text) } } : {}),
     ...(local ? { reason: local } : open ? { reason: text, reason_text: { template: '{member} 会话已结束，但未提交本次回答', params: { member: record.member } } } : {}) }, now));
+  if (record.hire) {
+    change_record(home, id, current => {
+      if (answered) current.hire.answered++;
+      current.running = null;
+    });
+    if (!await check_loan(home, read_store(home).records[id], deps)) return;
+  }
   if (!open) return;
   try { await member_api(home, id, 'POST', MEMBER_API.execution(record.room, execution_id), { action: 'fail', reason: (shared || text).slice(0, 400) }, deps); }
   catch (error) { if (error.status !== 409) deps.log?.(t('未能向对方上报执行 #{execution} 的结束：{reason}', { execution: execution_id, reason: error.message })); }
@@ -1023,6 +1059,7 @@ async function report_ai(home, record, deps) {
  * this member and wake the AI when the owner approved them or the trust level allows it, or queue them for consent.
  */
 export async function poll_record(home, id, deps = {}) {
+  if (!await check_loan(home, read_store(home).records[id], deps)) return { skipped: true };
   if (read_store(home).records[id]?.leave_pending) return deliver_leave(home, id, deps);
   const now = deps.now?.() ?? Date.now();
   await expire_approvals(home, id, deps, now);
@@ -1072,9 +1109,15 @@ export async function poll_record(home, id, deps = {}) {
  * the relay several times; one record's failure never holds up the others.
  */
 export function start_external_client(home, { log = () => {}, signal, deps = {} } = {}) {
+  serve_hires(home, signal);
   const loop = async () => {
+    const { restart_leases, sweep_leases } = await import('./order_links.mjs');
+    const records = Object.values(read_store(home).records).filter(item => item.hire);
+    restart_leases(home, new Set(records.map(record => record.hire.lease_id)));
+    for (const record of records) await cleanup_lease(home, record.hire.lease_id, 'restart', deps);
     while (!signal?.aborted) {
-      const ids = Object.values(read_store(home).records).filter(record => record.status === 'active' || record.leave_pending).map(record => record.id);
+      sweep_leases(home);
+      const ids = Object.values(read_store(home).records).filter(record => record.hire || record.status === 'active' || record.leave_pending).map(record => record.id);
       await Promise.all(ids.map(id => poll_record(home, id, { log, ...deps })
         .catch(error => { if (!error.offline) log(t('被邀请房间 {id} 拉取失败：{reason}', { id, reason: error.message })); })));
       await new Promise(done => { const timer = setTimeout(done, POLL_MS); signal?.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true }); });
@@ -1242,6 +1285,7 @@ export async function external_main(command, args, { home, deps = {}, write = te
   const service = home || (await import('./discussion_service.mjs')).service_home();
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     site: { type: 'string' }, machine: { type: 'string' }, adapter: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, 'service-tier': { type: 'string' },
+    room: { type: 'string' }, code: { type: 'string' }, level: { type: 'string' }, service: { type: 'string' },
     session: { type: 'string' }, duration: { type: 'string' },
     label: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     unconfined: { type: 'boolean' }, confined: { type: 'boolean' },
@@ -1263,6 +1307,11 @@ export async function external_main(command, args, { home, deps = {}, write = te
       ...(values.limit ? { limit: integer(values.limit) } : {}), ...(values['max-bytes'] ? { max_bytes: integer(values['max-bytes']) } : {}) };
     return out(await repo_command(service, op, options, access, deps));
   }
+  if (command === 'join' && values.service && !values.help) {
+    if (!values.room || !values.code || process.env.DISCUSS_ACCESS_FILE || values['access-file']) throw failure('owner_only', '进房服务只允许房主管理');
+    return out(await queue_hire(service, { room_id: values.room, service: values.service, code: values.code, level: values.level }));
+  }
+  if (command === 'join' && values.help) return write('codiscuss join --service URL --code CODE --room ROOM [--level discuss|read]\n' + HELP());
   if (values.help || (command === 'invited' && !positionals.length) || (command === 'join' && !positionals.length)) return write(HELP());
   const ai = { ...(values.adapter ? { adapter: values.adapter } : {}), ...(values.model !== undefined ? { model: values.model } : {}),
     ...(values.effort !== undefined ? { effort: values.effort } : {}), ...(values['service-tier'] !== undefined ? { service_tier: values['service-tier'] } : {}) };
@@ -1284,4 +1333,98 @@ export async function external_main(command, args, { home, deps = {}, write = te
   if (result.records) return write(`${result.records.length ? result.records.map(print_record).join('\n') : t('还没有外部房间')}\n`);
   if (result.removed) return write(`${t('已删除这条被邀请记录')}\n`);
   return write(`${print_record(result.record)}${result.record?.leave_pending ? `\n${t('暂时连不上对方电脑，常驻服务会继续通知它；通知送达或成员资格到期后删除本机密钥')}` : ''}${result.error ? `\n${t('读不到对方房间：{reason}', { reason: result.error })}` : ''}\n`);
+}
+
+/** Prove possession of the reserved key without exposing a pollable record. */
+export async function redeem_lease(home, pending, invitation, payload, deps) {
+  const { ticket, keys, profile, relay_token } = pending;
+  const { lease_id, relay_url: site } = ticket;
+  const { public_key, sign_public_key } = payload;
+  if (invitation.lease_id !== lease_id || !ROOM_ID.test(invitation.room_id) || public_key.d || sign_public_key.d
+      || fingerprint_of(public_key, sign_public_key) !== invitation.fp) throw failure('wrong_lease', '外部租约验证失败');
+  const target = { site, machine: lease_id, machine_key: public_key, relay_token };
+  const key_id = key_id_of(keys.sign_public_key);
+  const identity = { key_id, private_key: keys.sign_private_key, room: invitation.room_id };
+  const expires_at = Math.floor((Date.now() + pending.hire.minutes * 60000) / 1000);
+  const ai = ai_identity(home, profile);
+  const result = await relay_send(target, identity, 'external-redeem', { ...ai, label: ticket.expert.name,
+    public_key: keys.sign_public_key, proof: invite_proof(invitation.invite_code.replaceAll('-', ''), lease_id, keys.sign_public_key), expires_at }, deps);
+  const joined = result.body;
+  if (result.status !== 200 || joined?.room?.id !== identity.room || joined.external_id !== key_id || !joined.member?.name
+      || !joined.token || joined.expires_at > expires_at || !Number.isSafeInteger(joined.expires_at))
+    throw failure('wrong_lease', '外部租约验证失败');
+  return { joined, ai, target, identity, expires_at: joined.expires_at * 1000,
+    leave: () => relay_send(target, identity, 'external-leave', { token: joined.token }, deps) };
+}
+
+/** Write the local record before COMMIT. Only the committed ledger can authorize a wake. */
+export function publish_lease(home, result, pending, link_id) {
+  const { joined, ai, target, identity, expires_at } = result;
+  const { profile, hire, brief } = pending, lease_id = target.machine;
+  with_store(home, (store, secrets, now) => {
+    const id = randomBytes(8).toString('hex');
+    const { adapter, model, effort, service_tier } = profile;
+    store.records[id] = { id, site: target.site, machine: lease_id, machine_key: target.machine_key,
+      machine_name: pending.ticket.expert.name, room: identity.room, room_title: joined.room.name, member: joined.member.name,
+      member_id: joined.member.id, key_id: identity.key_id, open_level: joined.level, directories: joined.directories || [],
+      expires_at, ai: { adapter, model, effort, service_tier }, ai_reported: JSON.stringify(ai), status: 'active', paused: false,
+      hire: { ...hire, lease_id, link_id, profile, brief, answered: 0, last_seen: now },
+      approvals: [], running: null, wake: 'auto', confined: true, wakes: 0, history: [], joined_at: now };
+    secrets.get()[id] = { private_key: identity.private_key, token: joined.token, relay_token: target.relay_token };
+    secrets.changed = true;
+  });
+}
+
+const QUIET_MS = 120000;
+const cleaning = new Map();
+
+/** Retire only this lease, even when another lease has reused its code or execution number. */
+export async function cleanup_lease(home, lease_id, reason = 'released', deps = {}) {
+  if (cleaning.has(lease_id)) return cleaning.get(lease_id);
+  const record = Object.values(read_store(home).records).find(item => item.hire?.lease_id === lease_id);
+  if (!record) return;
+  const work = retire_lease(home, record, reason, deps).finally(() => cleaning.delete(lease_id));
+  cleaning.set(lease_id, work);
+  return work;
+}
+
+async function retire_lease(home, record, reason, deps) {
+  const { id, hire, running } = record;
+  const { lease_active } = await import('./order_links.mjs');
+  lease_active(home, hire.lease_id, reason);
+  change_record(home, id, current => { current.status = 'ended'; });
+  if (running) {
+    const key = id + ':' + running.execution_id;
+    run_processes.get(key)?.handle?.kill?.();
+    run_processes.delete(key);
+  }
+  if (reason !== 'released') await record_send(home, id, 'external-leave', {}, { ...deps, retry_delays: [] }).catch(() => {});
+  const adapters = await import('./adapters/index.mjs');
+  if (!RECORD_ID.test(id) || read_store(home).records[id]?.hire?.lease_id !== hire.lease_id) return;
+  const folder = name => join(external_home(home), name, id);
+  const options = { service_home: home };
+  for (const [session_id, execution] of Object.entries(hire.sessions || {})) {
+    adapters.cleanup_lease({ adapter: record.ai.adapter, session_id, cwd: join(folder('work'), String(execution)) }, options);
+  }
+  adapters.cleanup_lease({ lease_directory: folder('runtime'), draft_directory: folder('drafts'),
+    temp_directory: folder('work') }, options);
+  with_store(home, (store, secrets) => {
+    if (store.records[id]?.hire?.lease_id !== hire.lease_id) return;
+    delete store.records[id];
+    forget_keys(secrets, id);
+  });
+}
+
+async function check_loan(home, record, deps) {
+  const hire = record?.hire;
+  if (!hire) return true;
+  const { lease_active, daily_exhausted } = await import('./order_links.mjs');
+  const now = Date.now();
+  const reason = record.status !== 'active' || !lease_active(home, hire.lease_id) ? 'revoked'
+    : record.expires_at <= now ? 'expired' : now - hire.last_seen > QUIET_MS ? 'offline'
+    : !record.running && daily_exhausted(home, hire, now) ? 'daily_limit'
+    : !record.running && (record.wakes >= hire.attempts || hire.answered >= hire.answers) ? 'limit' : '';
+  if (!reason) return true;
+  await cleanup_lease(home, hire.lease_id, reason, deps);
+  return false;
 }

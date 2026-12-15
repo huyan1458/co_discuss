@@ -453,6 +453,20 @@ class LocalEntryTests(ExternalMemberTests):
         with response:
             return response.status, json.loads(response.read())
 
+    def test_only_service_invites_outlast_the_hire_queue(self):
+        self.server.local_launch = True
+        self.server.local_site = True
+        for command, service, expected in (
+            ("room-invite", "https://service.test", 95),
+            ("room-invite", "", 60),
+            ("room-invites", "https://service.test", 60),
+        ):
+            with self.subTest(command=command, service=service), mock.patch("backend.server.subprocess.run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = "{}"
+                self.assertEqual(self.local(command, {"room_id": self.room_id, "service": service}), (200, {}))
+                self.assertEqual(run.call_args.kwargs["timeout"], expected)
+
     def test_invite_and_invited_commands_are_routed(self):
         self.server.local_launch = True
         self.server.local_site = True

@@ -21,6 +21,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { marked, not_sent, prompt_text, remove_session_files, shell_written_paths, tree_killable } from './common.mjs';
 import { WRITE_TOOLS } from './api_files.mjs';
+import { lending_child_env } from './lending.mjs';
 import { turn_log_entries, turn_log_offset } from './cli.mjs';
 import { room_text } from '../room_text.mjs';
 import { adapter_profile, takes_images } from './profiles.mjs';
@@ -146,8 +147,8 @@ function session_file(sessions, session_id) {
 }
 
 /** The file holding one Pi session of this user's service directory, or '' when this machine has none by that ID. */
-export function session_path(session_id, { home = homedir() } = {}) {
-  return session_file(pi_home(join(home, '.codiscuss')).sessions, session_id);
+export function session_path(session_id, { home = homedir(), service_home = '' } = {}) {
+  return session_file(pi_home(service_home || join(home, '.codiscuss')).sessions, session_id);
 }
 
 /** Whether Pi stored a session by that ID. */
@@ -315,19 +316,20 @@ export function recover_turn(record) {
  * @returns {{status: string, session_id: string, capabilities: object, steer: function}}
  */
 export function pi_delivery({ cli, profile, key, binding, task, context_file, system_file, prompt, images = [], max_requests, project_root,
-  skill_directories = [], service_home, spawn_process = spawn }) {
+  skill_directories = [], lending = null, service_home, spawn_process = spawn }) {
   // A model sent images that its provider refuses is retried once without them, in the same session (Pi replaces the
   // images in its history with a placeholder for a text-only model); remembered as text-only when the refusal says so.
   let drop_images = takes_images(profile), sent_images = images.length > 0;
   const dirs = pi_home(service_home);
   for (const path of Object.values(dirs)) mkdirSync(path, { recursive: true });
   // A session created by the retired run mode may lack the shell, so it cannot run codiscuss.
-  const found = session_file(dirs.sessions, binding.session_id);
+  const is_lending = Boolean(lending || task.lending || task.api_context?.lending);
+  const found = is_lending ? '' : session_file(dirs.sessions, binding.session_id);
   // External sessions deliberately omit the shell. Their restricted tools are reset on every resume.
   const external = Boolean(task.api_context?.external_access);
-  const existing = found && (external || session_fits(found)) ? found : '';
+  const existing = !is_lending && found && (external || session_fits(found)) ? found : '';
   const session_id = existing ? binding.session_id : randomUUID();
-  if (binding.session_id && !existing) task.on_binding?.('');
+  if (binding.session_id && !existing && !is_lending) task.on_binding?.('');
   // The member loses what that session held, so its card says why rather than leaving it to look forgetful.
   if (found && !existing) task.on_note?.(room_text('旧会话与当前运行方式不兼容，已改用新会话'));
   const resources = [...skill_directories.flatMap(path => ['--skill', path]), ...(system_file ? ['--append-system-prompt', system_file] : [])];
@@ -339,12 +341,17 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
   // without a project, Pi's own directory. Never the room's: Windows cannot remove a running process's directory.
   const log_path = resolve(task.directory, `api-${task.id}.log`);
   const offset = task.on_recovery ? turn_log_offset(log_path) : 0;
+  const pi_extra_env = {
+    PI_CODING_AGENT_DIR: dirs.agent, PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0', PI_OFFLINE: '1',
+    CODISCUSS_PI_CONTEXT: context_file, CODISCUSS_PI_KEY: key,
+    ...(task.access_path ? { DISCUSS_ACCESS_FILE: task.access_path } : {}),
+  };
+  const child_env = is_lending
+    ? lending_child_env(process.env, { temp_dir: lending?.temp_dir || task.directory, home_dir: lending?.home_dir || '', extra: pi_extra_env })
+    : { ...soffice_env(process.env), ...pi_extra_env };
   let child;
   try { child = tree_killable(spawn_process(process.execPath, args, { cwd: project_root || dirs.agent, windowsHide: true, shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'], env: { ...soffice_env(process.env), PI_CODING_AGENT_DIR: dirs.agent, PI_SKIP_VERSION_CHECK: '1',
-      PI_TELEMETRY: '0', PI_OFFLINE: '1', CODISCUSS_PI_CONTEXT: context_file, CODISCUSS_PI_KEY: key,
-      // The room credential, as a CLI member gets it: its codiscuss commands take it from here.
-      ...(task.access_path ? { DISCUSS_ACCESS_FILE: task.access_path } : {}) } })); }
+    stdio: ['pipe', 'pipe', 'pipe'], env: child_env })); }
   catch (error) { throw not_sent(error); }
   const redact = text => (key ? String(text).replaceAll(key, '[已隐藏]') : String(text));
   // An upstream error can echo the key back and the log is shown to the owner, so it never holds the key. A room
@@ -353,7 +360,8 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     try { task.on_output?.(log_path, redact(text)); } catch { /* The room's directory is gone. */ }
   };
   const state = { running: true, terminal: false, stopped: false, failure: '', failure_details: {},
-    turns: 0, last_error: '', compaction_error: '', diagnostic: '', tools: new Map() };
+    turns: 0, last_error: '', compaction_error: '', diagnostic: '', tools: new Map(),
+    model_cost_usd: 0, has_model_cost: false, missing_model_cost: false, web_cost_usd: 0, cost_reported: false };
   const handle = new EventEmitter();
   const send = value => { if (child.stdin.writable) child.stdin.write(`${JSON.stringify(value)}\n`); };
   const finish = () => {
@@ -433,8 +441,14 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
         send({ type: 'abort' });
       } else task.on_activity?.('thinking');
     } else if (event.type === 'tool_execution_start') {
-      state.tools.set(event.toolCallId, { name: String(event.toolName || ''), args: event.args || {} });
-      task.on_activity?.(tool_phase(event.toolName), String(event.toolName || ''), event.toolCallId);
+      const tool_name = String(event.toolName || '');
+      state.tools.set(event.toolCallId, { name: tool_name, args: event.args || {} });
+      if (is_lending && ['web_fetch', 'web_search'].includes(tool_name)) {
+        const web_cost = Math.max(0, Number(lending?.web_call_cost_usd) || 0);
+        // Count the web call immediately on admission, deduped by toolCallId; failures never refund the quota.
+        lending?.limiter?.check_and_record_web_call?.(web_cost, Date.now(), event.toolCallId);
+      }
+      task.on_activity?.(tool_phase(event.toolName), tool_name, event.toolCallId);
     } else if (event.type === 'tool_execution_end') {
       const call = state.tools.get(event.toolCallId);
       state.tools.delete(event.toolCallId);
@@ -454,9 +468,21 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
         const written = shell_written_paths(call.args?.command).map(item => resolve(project_root, item));
         if (written.length) task.on_edits?.(written);
       }
+      if (is_lending && ['web_fetch', 'web_search'].includes(call?.name)) {
+        const web_cost = Math.max(0, Number(lending?.web_call_cost_usd) || 0);
+        lending?.limiter?.check_and_record_web_call?.(web_cost, Date.now(), event.toolCallId);
+        if (!event.isError) state.web_cost_usd += web_cost;
+      }
     } else if (event.type === 'message_end' && event.message?.role === 'assistant') {
       const text = assistant_text(event.message);
       if (text) task.on_note?.(text);
+      const total_cost = event.message?.usage?.cost?.total;
+      if (Number.isFinite(total_cost) && total_cost >= 0) {
+        state.model_cost_usd += total_cost;
+        state.has_model_cost = true;
+      } else {
+        state.missing_model_cost = true;
+      }
       state.last_error = event.message.stopReason === 'error' ? String(event.message.errorMessage || '模型请求失败') : '';
     } else if (event.type === 'compaction_end' && event.errorMessage && !state.compaction_error) {
       // Pi asks the same model for the summary under the same output cap, and the rolling summary grows with every
@@ -498,6 +524,10 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
   child.once('close', code => {
     clearInterval(heartbeat);
     state.running = false;
+    if (!state.cost_reported && state.has_model_cost && !state.missing_model_cost) {
+      state.cost_reported = true;
+      task.on_cost?.(state.model_cost_usd + state.web_cost_usd);
+    }
     if (!state.stopped && !state.terminal && !state.failure) fail(`Pi 未保存回答就退出了（退出码 ${code}）：${state.diagnostic.trim()}`);
     if (state.failure && !state.stopped) task.on_failure?.(redact(state.failure), state.failure_details);
     handle.emit('close', 0);

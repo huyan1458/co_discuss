@@ -88,12 +88,14 @@ import { deepseek_harness } from './deepseek_harness.mjs';
 import { trae_app } from './trae_app.mjs';
 import { trae_cli } from './trae_cli.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
-import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
+import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lending_guarantees, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
+import { cleanup_lease as cleanup_lease_impl, create_lease_limiter, lending_child_env, open_lender_roots, sweep_stale_leases as sweep_stale_leases_impl } from './lending.mjs';
 import { vision_profile } from './api_pi.mjs';
 
 export { close_log_worker } from './log_worker.mjs';
 export { execution_marker, project_skill_directories };
-export { adapter_capabilities as capabilities_of, lockdown_support };
+export { adapter_capabilities as capabilities_of, lending_guarantees, lockdown_support };
+export { create_lease_limiter, open_lender_roots };
 export { member_default_label, member_platform, PLATFORM_NICKNAMES, platform_label } from './profiles.mjs';
 
 /** Whether a member's delivery takes images, counting models this service directory found refusing them. */
@@ -218,6 +220,41 @@ export function sweep_adapters(service_home, user_home) {
   return Object.values(ADAPTERS).reduce((count, adapter) => count + (adapter.sweep?.(service_home, user_home) || 0), 0);
 }
 
+/** Clean up all local artifacts of one finished or aborted lending lease (session, *-pi-context.json, drafts, mirrors, temp dirs). */
+export function cleanup_lease(record, options = {}) {
+  return cleanup_lease_impl(record, { ...options, adapters: ADAPTERS });
+}
+
+/** Crash-recovery sweep: clean up leftover lease artifacts not in `active_lease_ids`. */
+export function sweep_stale_leases(service_home, active_lease_ids = [], options = {}) {
+  return sweep_stale_leases_impl(service_home, active_lease_ids, { ...options, adapters: ADAPTERS });
+}
+
+const LENDING_TASK_ENV_KEYS = [
+  'DISCUSS_ACCESS_FILE',
+  'CODISCUSS_EXTRA_COMMANDS',
+  'CODISCUSS_WRITABLE',
+  'CODISCUSS_PROTECTED_WORKSPACE_PATHS',
+  'DISABLE_AUTOUPDATER',
+];
+
+/** Wrap a spawn function so child processes receive only a whitelisted lending environment plus task-constructed restriction vars. */
+function with_lending_environment(spawn_process, lending, task) {
+  return (command, args, options = {}) => {
+    const extra = {};
+    for (const key of LENDING_TASK_ENV_KEYS) {
+      if (options.env && options.env[key] !== undefined) extra[key] = options.env[key];
+    }
+    if (task.access_path && !extra.DISCUSS_ACCESS_FILE) extra.DISCUSS_ACCESS_FILE = task.access_path;
+    const env = lending_child_env(options.env || process.env, {
+      temp_dir: lending.temp_dir || task.directory || '',
+      home_dir: lending.home_dir || '',
+      extra,
+    });
+    return spawn_process(command, args, { ...options, env });
+  };
+}
+
 /** Deliver one task through its member's adapter; only allowlisted adapters run. */
 export async function deliver_task(config, binding, task, spawn_process = spawn, user_home = homedir()) {
   const adapter = adapter_of(config.adapter);
@@ -226,7 +263,15 @@ export async function deliver_task(config, binding, task, spawn_process = spawn,
     try { task = { ...task, protected_workspace_paths: prepare_group_workspace(config.cwd) }; }
     catch (error) { throw not_sent(error); }
   }
-  const spawn_child = task.child_environment ? with_child_environment(spawn_process, task.child_environment) : spawn_process;
+  if (task.lending) {
+    const caps = adapter_capabilities(config.adapter);
+    // Lending forces a fresh session per lease and forbids resuming prior sessions.
+    if (caps.lend?.fresh_session) binding = { ...binding, session_id: '' };
+  }
+  let spawn_child = task.child_environment ? with_child_environment(spawn_process, task.child_environment) : spawn_process;
+  if (task.lending && adapter.id !== 'api' && adapter_capabilities(config.adapter).lend?.env_whitelist) {
+    spawn_child = with_lending_environment(spawn_child, task.lending, task);
+  }
   // A private chat turn (`task.chat`) goes through the adapter's own `chat` when it has one, else as a usual delivery.
   if (task.chat && adapter.chat) return adapter.chat(config, binding, task, spawn_child, user_home);
   return adapter.deliver(config, binding, task, spawn_child, user_home);

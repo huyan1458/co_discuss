@@ -32,6 +32,7 @@ export const COMMAND_WAIT_SECONDS = 20;
 const COMMAND_REQUEST_MARGIN_MS = 10000;
 // Matches LOCAL_LAUNCH_TIMEOUT in backend/server.py, which runs the same entrypoint for the local website.
 const COMMAND_TIMEOUT_MS = 60000;
+const HIRE_COMMAND_TIMEOUT_MS = 95000; // Includes the 90-second queue in external_hire.mjs.
 const MEDIA_TIMEOUT_MS = 960_000;
 const MEDIA_GENERATION_COMMANDS = ['image-generate', 'video-generate'];
 const MEDIA_ROOM_COMMANDS = [...MEDIA_GENERATION_COMMANDS, 'media-job'];
@@ -376,7 +377,8 @@ export function run_launch_command({ command, input, browser, device, member_cre
   return new Promise(resolve => {
     const media = MEDIA_ROOM_COMMANDS.includes(command);
     const patch = command === 'room-patch';
-    const structured_status = media || patch || command === 'room-daemons' || (command === 'settings' && input?.experience);
+    const hire = command === 'room-invite' && input?.service;
+    const structured_status = media || patch || hire || command === 'room-daemons' || (command === 'settings' && input?.experience);
     if (command === 'settings' && input?.experience && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE ||
         Object.hasOwn(input, '_moss_owner') || Object.hasOwn(input, 'access_file') || Object.hasOwn(input, 'token')))
       return resolve({ status: 403, body: { code: 'owner_required', error: t('只有用户能管理经验。') } });
@@ -416,7 +418,7 @@ export function run_launch_command({ command, input, browser, device, member_cre
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     const long_media = MEDIA_GENERATION_COMMANDS.includes(command) && input?.async !== true;
-    const timer = setTimeout(() => { timed_out = true; child.kill(); }, long_media ? MEDIA_TIMEOUT_MS : COMMAND_TIMEOUT_MS);
+    const timer = setTimeout(() => { timed_out = true; child.kill(); }, hire ? HIRE_COMMAND_TIMEOUT_MS : long_media ? MEDIA_TIMEOUT_MS : COMMAND_TIMEOUT_MS);
     child.on('error', error => { clearTimeout(timer); resolve({ status: 400, body: { error: error.message } }); });
     child.on('close', code => {
       clearTimeout(timer);

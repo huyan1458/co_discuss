@@ -14,6 +14,7 @@ import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
+import { open_lender_roots } from './lending.mjs';
 import { BackgroundTasks, carve_protected, DENIAL_FIELD, EDIT_TOOLS, json_line, launch_directory, MAX_DENIALS, model_entry, MODEL_PATTERN, not_sent, page_sessions, project_directory, project_skill_directories,
   prompt_title, query_catalog, read_json, remove_session_files, same_path, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, trim_preview } from './common.mjs';
 
@@ -312,13 +313,21 @@ export function antigravity_project(config, root = join(homedir(), '.gemini', 'c
  * Resolve only the user's selected folders, plus the room's other project directories (`task.extra_directories`); do
  * not inherit another project's grants or settings.
  */
+function agy_lender_roots(task, user_home) {
+  if (!task.lending?.lender_read_roots?.length) return [];
+  return open_lender_roots(task.lending.lender_read_roots, {
+    service_home: task.lending.service_home || '',
+    ...(user_home ? { user_home } : {}),
+  }).roots;
+}
+
 function agy_folders(config, task, root) {
   const selected = (config.project_id || config.project_name)
     ? (antigravity_project(config, root).projectResources?.resources || [])
       .map(resource => resource.gitFolder?.folderUri || resource.folder?.folderUri)
       .filter(uri => uri?.startsWith('file:')).map(uri => fileURLToPath(uri))
     : [launch_directory(config, task)];
-  return unique_paths([...selected, ...(task.extra_directories || []).map(item => item.path)]);
+  return unique_paths([...selected, ...agy_lender_roots(task), ...(task.extra_directories || []).map(item => item.path)]);
 }
 
 /**
@@ -326,7 +335,8 @@ function agy_folders(config, task, root) {
  * directories this member may only read are protected whatever its own access.
  */
 function agy_project_grants(config, task, folders, user_home) {
-  const read_only = (task.extra_directories || []).filter(item => item.access === 'read').map(item => item.path);
+  const read_only = [...(task.extra_directories || []).filter(item => item.access === 'read').map(item => item.path),
+    ...agy_lender_roots(task, user_home)];
   const writable_extras = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
   const projects = unique_paths([project_directory(config), ...folders]).filter(directory => !same_path(directory, task.draft_directory)
     && ![...read_only, ...writable_extras].some(path => same_path(path, directory)));

@@ -5,6 +5,7 @@ import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
 import { code_state, keep_link, load_order_detail, order_command, order_links_state } from "./order-links.js";
+import { time_ms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import LimitPicker, { format_duration } from "./LimitPicker.vue";
 
@@ -32,11 +33,20 @@ phone_media.addEventListener("change", track_phone);
 onBeforeUnmount(() => phone_media.removeEventListener("change", track_phone));
 
 const busy = ref(new Set());
-const tabs = { codes: t("使用码"), config: t("服务配置"), rooms: t("服务房间") };
 const tab = ref("codes");
 const links = computed(() => order_links_state.links || []);
 const link_of = (link_id) => links.value.find((link) => link.link_id === link_id) || null;
 const link = computed(() => link_of(props.linkId));
+// "进房" lends one expert into the borrower's own room: its third tab lists the leases, with no way into that room.
+const hiring = computed(() => link.value?.channel === "hire");
+const tabs = computed(() => ({ codes: t("使用码"), config: t("服务配置"), rooms: hiring.value ? t("借出记录") : t("服务房间") }));
+const PURPOSES = [{ value: "personal", label: t("个人码") }, { value: "distribution", label: t("分发码（不限）") }];
+const LEASE_STATES = { reserved: ["warning", t("留位中")], active: ["success", t("借出中")], ended: ["neutral", t("已结束")] };
+// Why a lease ended, as the computer records it (runner/order_links.mjs); an unknown reason shows as written.
+const LEASE_REASONS = { expired: t("到期或未签到"), released: t("已释放"), activation_failed: t("签到失败"), removed: t("被房主移除"),
+  left: t("专家退出"), limit: t("上限触顶"), daily_limit: t("今日额度已用完"), heartbeat: t("连接中断") };
+const leases = computed(() => link.value?.leases || []);
+const lent = computed(() => leases.value.filter((lease) => lease.state === "reserved" || lease.state === "active").length);
 
 function stored_amounts() {
   let saved = null;
@@ -49,7 +59,7 @@ function stored_amounts() {
   return { time: read("time"), count: read("count") };
 }
 const amounts = ref(stored_amounts());
-const key_form = ref({ count: 1, days: 30, note: "" });
+const key_form = ref({ count: 1, days: 30, note: "", purpose: "personal" });
 const key_open = ref(false);
 const key_more = ref(false);
 // The codes just made: on top, lit for a moment, and copyable together when there are several.
@@ -103,7 +113,11 @@ const settle_span = () => span_picker?.settle();
 const key_by_time = computed(() => link.value?.delivery?.mode === "time");
 const amount = computed(() => amounts.value[key_by_time.value ? "time" : "count"]);
 const amount_text = computed(() => key_by_time.value ? span_text(amount.value.value) : t("{count} 条", { count: amount.value.value }));
-const key_result = computed(() => key_by_time.value
+const key_result = computed(() => hiring.value
+  ? key_form.value.purpose === "distribution"
+    ? t("{count} 个分发码，只用于分发，不能直接借用，{days} 天内有效", { count: key_form.value.count || 0, days: key_form.value.days || 0 })
+    : t("{count} 个个人码，每个借用一次，{days} 天内有效", { count: key_form.value.count || 0, days: key_form.value.days || 0 })
+  : key_by_time.value
   ? t("{count} 个码，对方 {days} 天内开始用，可用 {span}", { count: key_form.value.count || 0, days: key_form.value.days || 0, span: amount_text.value })
   : t("{count} 个码，每个 {amount}，{days} 天内有效", { count: key_form.value.count || 0, days: key_form.value.days || 0, amount: amount_text.value }));
 function pick_amount(choice) {
@@ -134,8 +148,8 @@ function close_key_form() {
 function create_codes() {
   settle_span();
   return run("codes", async () => {
-    const { count, days, note } = key_form.value;
-    const terms = key_by_time.value ? { minutes: amount.value.value } : { credits: amount.value.value };
+    const { count, days, note, purpose } = key_form.value;
+    const terms = hiring.value ? { purpose } : key_by_time.value ? { minutes: amount.value.value } : { credits: amount.value.value };
     const result = await order_command(bridge, "order-key-create", "", { link_id: props.linkId, count, days, note, ...terms });
     const created = result.codes || [];
     const ids = new Set(created.map(code => code.code_id));
@@ -172,13 +186,21 @@ const link_with_code = (code) => `${link_of(code.link_id)?.url || ""}#code=${enc
 const delivery_text = (delivery) => delivery?.mode === "time"
   ? t("按时间：单任务最长 {limit}", { limit: span_text(delivery.timeout_minutes) })
   : t("按条数：单任务最长 {limit}", { limit: span_text(delivery?.timeout_minutes || TIMEOUT_DEFAULT) });
-const time_text = (value) => value ? format_datetime(value, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
+const time_text = (value) => value ? format_datetime(time_ms(value), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
 function code_terms_text(code) {
+  if (code.purpose === "distribution") return t("不限 · 只用于分发，不能直接借用 · {time} 到期", { time: time_text(code.expires_at) });
+  if (code.purpose === "personal") return t("借用一次 · {time} 到期", { time: time_text(code.expires_at) });
   if (code.mode !== "time") return t("剩余 {left}/{total} 条 · {time} 到期 · 最近使用 {used}", { left: code.remaining, total: code.credits, time: time_text(code.expires_at), used: time_text(code.last_used_at) });
   if (!code.started_at) return t("可用 {span}，还没开始用，须在 {time} 前开始", { span: span_text(code.minutes), time: time_text(code.expires_at) });
   return t("可用 {span}，{time} 结束 · 最近使用 {used}", { span: span_text(code.minutes), time: time_text(code.expires_at), used: time_text(code.last_used_at) });
 }
 const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.value.url, { border: 1 }) : "");
+const hire_text = (hire) => t("进房：同时 {capacity} 份 · 每份最长 {minutes} 分钟 · 每份 {answers} 次回答", { capacity: hire?.capacity ?? 0, minutes: hire?.minutes ?? 0, answers: hire?.answers ?? 0 });
+const lease_reason = (lease) => lease.reason ? LEASE_REASONS[lease.reason] || lease.reason : "";
+function lease_text(lease) {
+  if (lease.state === "ended") return t("{start} 开始 · {end} 结束 · {reason}", { start: time_text(lease.created_at), end: time_text(lease.ended_at), reason: lease_reason(lease) || t("原因未知") });
+  return t("{start} 开始 · {end} 到期", { start: time_text(lease.created_at), end: time_text(lease.deadline) });
+}
 </script>
 
 <template>
@@ -206,7 +228,8 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
       </UPopover>
       <UButton icon="i-lucide-external-link" size="xs" color="neutral" variant="soft" :aria-label="t('自己试试')" :title="t('自己试试')" :disabled="!link.url" :to="link.url || undefined" target="_blank" rel="noopener noreferrer" />
     </div>
-    <small class="order-manage-meta">{{ t("模板 {template} · 工作流 {workflow} · {rooms} 间房", { template: link.template_name || t("默认"), workflow: link.workflow || t("不用"), rooms: link.rooms ?? 0 }) }} · {{ delivery_text(link.delivery) }}</small>
+    <small v-if="hiring" class="order-manage-meta">{{ t("专家 {template}", { template: link.template_name || t("默认") }) }} · {{ hire_text(link.hire) }}</small>
+    <small v-else class="order-manage-meta">{{ t("模板 {template} · 工作流 {workflow} · {rooms} 间房", { template: link.template_name || t("默认"), workflow: link.workflow || t("不用"), rooms: link.rooms ?? 0 }) }} · {{ delivery_text(link.delivery) }}</small>
     <nav class="service-tabs">
       <button v-for="(label, id) in tabs" :key="id" type="button" :aria-pressed="tab === id" @click="tab = id">{{ label }}</button>
     </nav>
@@ -220,7 +243,18 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
           <div class="order-key-fields">
             <div class="order-key-main">
               <label class="order-link-field">{{ t("给谁") }}<UInput v-model="key_form.note" :maxlength="80" :placeholder="t('可不填')" /></label>
-              <div class="order-link-field">{{ key_by_time ? t("可用时长") : t("每个几条") }}
+              <div v-if="hiring" class="order-link-field">{{ t("码的用途") }}
+                <div class="order-new-choices" role="radiogroup" :aria-label="t('码的用途')">
+                  <UButton v-for="item in PURPOSES" :key="item.value" size="sm" color="neutral" :variant="key_form.purpose === item.value ? 'solid' : 'outline'" :label="item.label"
+                    role="radio" :aria-checked="key_form.purpose === item.value" @click="key_form.purpose = item.value" />
+                </div>
+                <!-- Both notes share one cell, the other hidden, so switching purpose never moves 生成 and 取消 (#34524 item 4). -->
+                <small class="order-new-hint order-purpose-hint">
+                  <span :class="{ 'is-hidden': key_form.purpose !== 'distribution' }">{{ t("分发码只用于分发，不能直接借用：交给分发方，由它替每个人生成个人码。") }}</span>
+                  <span :class="{ 'is-hidden': key_form.purpose === 'distribution' }">{{ t("个人码直接发给对方，借用一次，时长和次数按服务的上限。") }}</span>
+                </small>
+              </div>
+              <div v-else class="order-link-field">{{ key_by_time ? t("可用时长") : t("每个几条") }}
                 <div class="order-new-choices" role="radiogroup" :aria-label="key_by_time ? t('可用时长') : t('每个几条')">
                   <UButton v-for="preset in AMOUNT_PRESETS[key_by_time ? 'time' : 'count']" :key="preset.value" size="sm" color="neutral" :variant="amount.choice === preset.value ? 'solid' : 'outline'" :label="preset.label"
                     role="radio" :aria-checked="amount.choice === preset.value" @click="pick_amount(preset.value)" />
@@ -229,10 +263,10 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
                 </div>
               </div>
             </div>
-            <div v-if="amount.choice === 'custom' && key_by_time" class="order-span-wheel">
+            <div v-if="!hiring && amount.choice === 'custom' && key_by_time" class="order-span-wheel">
               <LimitPicker :ref="(picker) => { span_picker = picker; }" inline :duration="amount.value" duration-days :duration-label="t('可用时长')" @update:duration="set_amount" />
             </div>
-            <label v-else-if="amount.choice === 'custom'" class="order-link-field order-key-custom">{{ t("自定义条数") }}
+            <label v-else-if="!hiring && amount.choice === 'custom'" class="order-link-field order-key-custom">{{ t("自定义条数") }}
               <UInput :model-value="amount.value" type="number" :min="1" @update:model-value="set_amount"><template #trailing><span class="order-days-unit">{{ t("条") }}</span></template></UInput>
             </label>
             <button type="button" class="order-key-more" :aria-expanded="key_more" @click="toggle_key_more">
@@ -262,21 +296,22 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
             <li v-for="code in group.codes" :key="code.code_id" class="order-link-item">
               <div class="order-link-row" :class="{ 'is-fresh': fresh_lit && fresh.includes(code.code_id) }">
                 <div class="order-link-row-main">
-                  <button type="button" class="order-link-toggle" :aria-expanded="unfolded.includes(code.code_id)" :title="t('看这个码开的房间')" @click="toggle_code(code.code_id)">
+                  <strong v-if="hiring">{{ code.note || t("未备注") }}<UBadge size="sm" variant="soft" :color="code.purpose === 'distribution' ? 'info' : 'neutral'">{{ code.purpose === "distribution" ? t("分发码") : t("个人码") }}</UBadge><UBadge size="sm" variant="soft" :color="CODE_STATES[code_state(code)]?.[0] || 'neutral'">{{ CODE_STATES[code_state(code)]?.[1] || code.state }}</UBadge></strong>
+                  <button v-else type="button" class="order-link-toggle" :aria-expanded="unfolded.includes(code.code_id)" :title="t('看这个码开的房间')" @click="toggle_code(code.code_id)">
                     <strong><UIcon :name="unfolded.includes(code.code_id) ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" class="order-link-fold-icon" />{{ code.note || t("未备注") }}<UBadge size="sm" variant="soft" :color="CODE_STATES[code_state(code)]?.[0] || 'neutral'">{{ CODE_STATES[code_state(code)]?.[1] || code.state }}</UBadge></strong>
                   </button>
                   <small>
                     <button v-if="code.code" type="button" class="order-link-code" :title="t('复制使用码')"
                       @click.stop="copy(code.code, t('已复制使用码'))">{{ code.code }}</button>
                     <span v-else :title="copy_reason(code)">…{{ code.tail }}</span>
-                    · {{ t("{count} 间房", { count: code_rooms(code.code_id).length }) }}
+                    <template v-if="!hiring"> · {{ t("{count} 间房", { count: code_rooms(code.code_id).length }) }}</template>
                   </small>
                   <small>{{ code_terms_text(code) }}</small>
                 </div>
                 <span v-if="code.state !== 'invalid' && code.state !== 'revoked'" class="order-link-copy" :title="copy_reason(code)"><UButton size="xs" color="primary" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
                 <UButton v-if="code.state !== 'invalid'" size="xs" color="neutral" variant="ghost" icon="i-lucide-ban" :aria-label="t('作废使用码')" :title="code.state === 'revoked' ? t('已作废') : t('作废使用码')" :disabled="code.state === 'revoked' || busy.has(`code:${code.code_id}`)" @click="revoking_code = code" />
               </div>
-              <div v-if="unfolded.includes(code.code_id)" class="code-rooms">
+              <div v-if="!hiring && unfolded.includes(code.code_id)" class="code-rooms">
                 <p v-if="!code_rooms(code.code_id).length" class="order-link-empty">{{ order_links_state.rooms ? t("还没有房间。对方输入这个码后，开的房间会列在这里。") : t("正在读取…") }}</p>
                 <ServiceRooms v-else :rooms="code_rooms(code.code_id)" @watch-room="emit('watch-room', $event)" />
               </div>
@@ -284,10 +319,34 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
           </ul>
         </template>
       </template>
+      <template v-else-if="tab === 'rooms' && hiring">
+        <p class="order-manage-meta">{{ t("占用 {busy}/{capacity} · 借出的专家在对方电脑的房间里工作，这里不提供进入入口。", { busy: lent, capacity: link.hire?.capacity ?? 0 }) }}</p>
+        <ul v-if="leases.length" class="order-link-list">
+          <li v-for="lease in leases" :key="lease.lease_id" class="order-link-item">
+            <div class="order-link-row">
+              <div class="order-link-row-main">
+                <strong>{{ t("码 …{tail}", { tail: code_of(lease.code_id)?.tail || "" }) }}<UBadge size="sm" variant="soft" :color="LEASE_STATES[lease.state]?.[0] || 'neutral'">{{ LEASE_STATES[lease.state]?.[1] || lease.state }}</UBadge></strong>
+                <small>{{ lease_text(lease) }}</small>
+              </div>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="order-link-empty">{{ t("还没有借出记录。对方用个人码借用后会列在这里。") }}</p>
+      </template>
       <template v-else-if="tab === 'rooms'">
         <ServiceRooms v-if="rooms.length" :rooms="rooms" show-code @watch-room="emit('watch-room', $event)" />
         <p v-else class="order-link-empty">{{ order_links_state.rooms ? t("还没有服务房间。") : t("正在读取…") }}</p>
       </template>
+      <dl v-else-if="hiring" class="service-config">
+        <dt>{{ t("专家") }}</dt><dd>{{ link.template_name || t("默认") }}</dd>
+        <dt>{{ t("只读资料目录") }}</dt><dd>{{ (link.hire?.lender_read_roots || []).join("\n") || t("无") }}</dd>
+        <dt>{{ t("联网") }}</dt><dd>{{ link.hire?.public_web ? t("允许（只访问公网）") : t("关闭") }}</dd>
+        <dt>{{ t("上限") }}</dt><dd>{{ hire_text(link.hire) }}</dd>
+        <dt>{{ t("对外简介") }}</dt><dd>{{ link.intro || "—" }}</dd>
+        <dt>{{ t("联系方式") }}</dt><dd>{{ link.contact || "—" }}</dd>
+        <dt>{{ t("给主持人的服务说明") }}</dt><dd>{{ link.brief || "—" }}</dd>
+        <dt>{{ t("上架方式") }}</dt><dd>{{ t("进房") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
+      </dl>
       <dl v-else class="service-config">
         <dt>{{ t("房间模板") }}</dt><dd>{{ link.template_name || t("默认") }}</dd>
         <dt>{{ t("工作流") }}</dt><dd>{{ link.workflow || t("不用") }}</dd>
@@ -335,6 +394,9 @@ const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.
 .order-key-submit { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .order-key-fresh { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ui-text-muted); font-size: 12px; }
 .order-new-hint { color: var(--ui-text-muted); font-size: 12px; }
+.order-purpose-hint { display: grid; }
+.order-purpose-hint > span { grid-area: 1 / 1; }
+.order-purpose-hint > .is-hidden { visibility: hidden; }
 .order-new-choices { display: flex; gap: 6px; flex-wrap: wrap; }
 .order-span-wheel { padding: 0; }
 .order-days-unit { color: var(--ui-text-muted); font-size: 12px; }

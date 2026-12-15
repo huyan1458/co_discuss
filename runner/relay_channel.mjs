@@ -458,6 +458,8 @@ export async function answer_request(home, site, link, frame, { run = run_launch
     if (timing && action === 'room-api' && RELAY_READ_ID.test(id)) timing.route = relay_read_route(payload);
     claim_relayed_command(home, id, request.sent_at);
     device = opened.device_id;
+    if (['order-link-check', 'order-link-create'].includes(action) && payload?.hire?.lender_read_roots?.length)
+      guard_remote_directories(payload.hire.lender_read_roots, { projects: granted_projects(home), home });
     device_feedback(home, site, device, request.timing_reports);
     accept_timing(home, site, device, request.timing_reports);
     response = action === 'timing-report' && device ? { status: 200, body: {} } : DEVICE_ACTIONS.has(action) ? await device_command(home, { site, machine_id: link.id, link, device_id: device, on_change: () => sync_remote_launches(home) }, action, payload)
@@ -801,7 +803,7 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
         if (bot_mcp || order_link) {
           // A private order link's page (runner/order_links.mjs): its own frame, answered from the order ledger.
           const response = bot_mcp ? await answer_bot_mcp(home, frame)
-            : await (await import('./order_links.mjs')).answer_order_link(home, frame, {
+            : await (await import('./order_links.mjs')).answer_order_link(home, frame, { site, link,
               on_error: (error, step) => log(`${site}: service room request failed (${frame.id}, ${step}): ${error.message}`),
             });
           if (!finished && socket.readyState === WebSocket.OPEN) {

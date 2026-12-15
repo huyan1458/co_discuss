@@ -190,6 +190,7 @@ HTTP_DB_CACHE_SLOTS = 4
 HTTP_DB_CACHE_KIB = 4096
 HTTP_ROOM_ETAG_SLOTS = 16
 LOCAL_LAUNCH_TIMEOUT = 60
+HIRE_LAUNCH_TIMEOUT = 95  # Includes the 90-second queue in external_hire.mjs.
 MEDIA_GENERATION_TIMEOUT = 960
 MEDIA_GENERATION_COMMANDS = ("image-generate", "video-generate")
 MEDIA_ROOM_COMMANDS = MEDIA_GENERATION_COMMANDS + ("media-job",)
@@ -9535,7 +9536,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             arguments.append("--configuration-locked")
         if payload is not None:
             arguments.append("--stdin")
-        timeout = (DIRECTORY_PICKER_TIMEOUT if command == "pick-directory" else
+        timeout = (HIRE_LAUNCH_TIMEOUT if command == "room-invite" and (payload or {}).get("service") else
+                   DIRECTORY_PICKER_TIMEOUT if command == "pick-directory" else
                    MEDIA_GENERATION_TIMEOUT if command in MEDIA_GENERATION_COMMANDS and not (payload or {}).get("async") else LOCAL_LAUNCH_TIMEOUT)
         try:
             result = subprocess.run(arguments, input=json.dumps(payload) if payload is not None else None,

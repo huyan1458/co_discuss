@@ -1024,10 +1024,13 @@ function panel_error(template, params = {}) {
 }
 
 /** Preserve the legacy Chinese error and let the page choose its own language. */
-function error_body(error) {
+export function error_body(error) {
   const error_text = error.error_text || { template: error.message, params: {} };
   return { error: error_text.template.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(error_text.params, name) ? String(error_text.params[name]) : match),
-    error_text, ...(error.order_code ? { code: error.order_code, ...(error.details ? { details: error.details } : {}) } : {}) };
+    error_text, ...(Number.isSafeInteger(error.retry_after_sec) && error.retry_after_sec > 0
+      ? { retry_after_sec: error.retry_after_sec, ...(error.code === 'full' ? { code: error.code } : {}) } : {}),
+    ...(error.code === 'daily_limit' ? { code: error.code } : {}),
+    ...(error.order_code ? { code: error.order_code, ...(error.details ? { details: error.details } : {}) } : {}) };
 }
 
 function send_json(response, status, value) {

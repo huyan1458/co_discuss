@@ -219,7 +219,7 @@ test('a page pairs at the computer with a passkey, then runs operations on it en
     return body;
   };
   page_code = vm.runInNewContext([constants, source.slice(source.indexOf("const offline_notices"), source.indexOf("/** Show a transient notice")), source.slice(start, end), '({ relay_command, pair_this_device, device_credential })'].join('\n'),
-    { relay_files: new Map(), relay_file_queue: [], relay_cache_checks: new Map(), performance, crypto, TextEncoder, TextDecoder, btoa, atob, setTimeout, Uint8Array, JSON, Date, Object, Error, Promise, Math, request_json, relay_machine: machine,
+    { temporary_cloud_files: new Map(), relay_files: new Map(), relay_file_queue: [], relay_cache_checks: new Map(), performance, crypto, TextEncoder, TextDecoder, btoa, atob, setTimeout, Uint8Array, JSON, Date, Object, Error, Promise, Math, request_json, relay_machine: machine,
       t: translate, server_text: (payload, fallback) => payload?.template ? translate(payload.template, payload.params) : fallback,
       fetch: (url, options) => worker.fetch(new Request(new URL(url, 'https://discussion.test'), options), f.env), URL,
       localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) },
@@ -345,6 +345,46 @@ test('the machine relay hands requests to the computer, answers once, and never 
   const bounded = relay.relay({ id: 'request-6', envelope: {}, wait: 3600000 });
   t.mock.timers.tick(80000);
   assert.deepEqual(await bounded, { id: 'request-6', status: 'unknown' }, 'no device holds the relay longer than the bound');
+});
+
+test('remote hire covers the queue on both transports and keeps ordinary relay limits', async t => {
+  const source = await readFile(join(PROJECT_ROOT, 'web/app.js'), 'utf8');
+  const requests = [];
+  const browser = vm.createContext({
+    crypto, performance, relay_machine: { id: 'pc' }, state: { admin: {} },
+    relay_time_reports: [], computer_rooms_only: () => true, MODEL_CATALOG_ACTIONS: new Set(),
+    seal_relay_request: async () => ({ envelope: {} }), relay_recovered() {},
+    request_json: async (_, request) => { requests.push(request); return { status: 'done', response: {} }; },
+    open_relay_response: async () => ({ status: 200 }),
+    queued_relay_command: async (_, payload, wait) => ({ status: 200, body: wait }),
+  });
+  vm.runInContext([
+    source.slice(source.indexOf('const RELAY_COMMAND_WAIT_MS ='), source.indexOf('// The website answers a relayed request')),
+    source.slice(source.indexOf('async function relay_exchange('), source.indexOf('/** Queue one operation')),
+    source.slice(source.indexOf('async function relay_command_once('), source.indexOf('/** Read or write one room route')),
+  ].join('\n'), browser);
+  const hire = { service: 'example' };
+  for (const [action, payload] of [['room-invite', {}], ['room-invite', { ...hire, preview: true }],
+    ['room-invite', { ...hire, progress: true }], ['room-invites', hire], ['room-invite', hire]]) {
+    await browser.relay_command_once(action, payload);
+  }
+  assert.deepEqual(requests.map(item => item.wait), [75000, 75000, 75000, 75000, 100000]);
+  browser.state.admin.pairing = true;
+  assert.equal(await browser.relay_command_once('room-invite', hire), 100000);
+  assert.equal(await browser.relay_command_once('room-invite', {}), 75000);
+
+  const { ctx, socket } = relay_context();
+  const relay = new MachineRelay(ctx);
+  relay.accept(socket(), 'machine');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = relay.relay(requests.at(-1));
+  const ordinary = relay.relay({ ...requests[0], wait: 100000 });
+  t.mock.timers.tick(80000);
+  assert.equal((await ordinary).status, 'unknown');
+  t.mock.timers.tick(15000);
+  assert.ok(relay.pending.has(requests.at(-1).id));
+  t.mock.timers.tick(5000);
+  assert.equal((await pending).status, 'unknown');
 });
 
 test('two consecutive unanswered requests retire only their computer and restore phone delivery after reconnect', async t => {

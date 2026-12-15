@@ -15,7 +15,7 @@ import { audit, device_id_of, machine_fingerprint, raw_point, registered_device_
 import { site_fetch } from './entry_client.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
-import { claim_relayed_command, COMMAND_MAX_AGE_MS } from './remote_policy.mjs';
+import { claim_relayed_command, COMMAND_MAX_AGE_MS, guard_remote_request } from './remote_policy.mjs';
 import { repo_grep, repo_list, repo_pull, repo_read, repo_stat } from './repo_read.mjs';
 import { b64url, from_b64url } from './webauthn.mjs';
 
@@ -376,6 +376,17 @@ export async function revoke_invite(home, { room_id, token, invite_id }, { fetch
 /** `room-invite`, `room-invites` and `room-invite-revoke`, from this computer or relayed from a paired device. */
 export async function invite_command(home, command, input, { device } = {}) {
   if (command === 'guest-invite') return create_guest_invite(home, input, { device });
+  if (command === 'room-invite' && input.service) {
+    if (device) guard_remote_request('invited-join', { invite: input.service }, { home });
+    const room = await owned_room(home, input.room_id, input.token, undefined, device);
+    if (room.host || input.member_id) throw new GatewayError(403, '外部租约验证失败');
+    const hire = await import('./external_hire.mjs');
+    // Read before borrowing (plan §3 step 2): the lender's preview, and the stage of the page's own pending request.
+    if (input.preview) return hire.preview_hire({ service: input.service, code: input.code });
+    if (input.progress) return hire.hire_progress(home, input.hire_id, room.id);
+    return hire.queue_hire(home, { service: input.service, code: input.code,
+      room_id: room.id, level: input.level, folders: input.folders, hire_id: input.hire_id });
+  }
   if (command === 'room-invite') return create_invite(home, { ...input, by: device || 'computer' }, { device });
   if (command === 'room-invites') return list_invites(home, input, { device });
   if (command === 'room-invite-revoke') return revoke_invite(home, input, { device });
@@ -512,9 +523,11 @@ async function redeem(home, ctx, id, sealed, request) {
       member_name: member.name, token_hash: sha256(token), label: clean_label, site: invite.site, created_at: now, key_expires_at: now + KEY_DAYS * DAY_MS,
       ...(room.host ? { grant: { directories } } : {}) };
   }, ctx.lease);
-  const activated = await local_call(room, 'POST', seat_path, { token: room.token, fetcher: ctx.fetcher, body: { action: 'activate', ...binding } });
-  if (activated.status !== 200) return { status: activated.status, body: activated.body };
-  ctx.lease?.activate(invite.member_expires_at);
+  if (ctx.lease) ctx.lease.binding = binding;
+  else {
+    const activated = await local_call(room, 'POST', seat_path, { token: room.token, fetcher: ctx.fetcher, body: { action: 'activate', ...binding } });
+    if (activated.status !== 200) return { status: activated.status, body: activated.body };
+  }
   audit(home, { event: 'external.joined', room: room.id, external: external_id, member: member.name, invite: invite.invite_id });
   await ctx.on_change?.();
   return { status: 200, body: { external_id, site: invite.site, machine: { id: ctx.machine_id, name: ctx.link?.name ?? '', fingerprint: ctx.link ? machine_fingerprint(ctx.link) : '' },
@@ -700,6 +713,8 @@ export async function answer_external(home, ctx, id, sealed) {
       if (request.machine !== ctx.machine_id) throw new GatewayError(403, '这条请求是发给另一台电脑的', {}, 'wrong_machine');
       response = request.action === 'guest-redeem' ? await guest_redeem(home, ctx, id, sealed, request) : await redeem(home, ctx, id, sealed, request);
     } else {
+      if (ctx.lease && !ctx.lease.ready && JSON.parse(sealed.body).action !== 'external-leave')
+        throw new GatewayError(409, '外部租约验证失败');
       const opened = await open_external(home, id, sealed, ctx);
       request = opened.request;
       claim_external(home, ctx, id, request.sent_at);

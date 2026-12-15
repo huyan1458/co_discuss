@@ -6,7 +6,8 @@ import CardBackScroll from "./CardBackScroll.vue";
  * the choices, "完成" keeps them and "取消" (or Esc) asks the parent to restore what it saved on `open`.
  *
  * Props: `label` (the front button's accessible name), `title`, `subtitle`, `icon` (avatar image), `facts`
- * (`[{ label, value, tone?, dot?, title? }]`). Emits `remove`, `open` (before turning to the back), `cancel`.
+ * (`[{ label, value, tone?, dot?, title?, wrap? }]`; `wrap` lets a value take two lines, inside the card's fixed square),
+ * `startBack` (open on the back, for a card that is empty until filled in). Exposes `show_front()`. Emits `remove`, `open` (before turning to the back), `cancel`.
  * Slot `back`: the back's fields, under a heading of `title` + "设置".
  */
 import { ref } from "vue";
@@ -14,10 +15,12 @@ import { t } from "./i18n.js";
 
 const props = defineProps({
   label: { type: String, required: true }, title: { type: String, required: true }, subtitle: { type: String, default: "" },
-  icon: { type: String, required: true }, facts: { type: Array, default: () => [] },
+  icon: { type: String, required: true }, facts: { type: Array, default: () => [] }, startBack: { type: Boolean, default: false },
 });
 const emit = defineEmits(["remove", "open", "cancel"]);
-const back = ref(false);
+const back = ref(props.startBack);
+// The parent turns the card to its front when there is something new to read there (a borrowing preview).
+defineExpose({ show_front: () => { back.value = false; } });
 function open_back() { emit("open"); back.value = true; }
 function cancel() { emit("cancel"); back.value = false; }
 function escape(event) {
@@ -39,7 +42,7 @@ function escape(event) {
               <span class="expert-card-names"><span><strong>{{ props.title }}</strong></span><small :title="props.subtitle">{{ props.subtitle }}</small></span>
             </span>
             <dl class="expert-card-facts">
-              <div v-for="fact in props.facts" :key="fact.label"><dt>{{ fact.label }}</dt><dd :class="fact.tone ? ['expert-card-status', `is-${fact.tone}`] : ''" :title="fact.title || fact.value"><i v-if="fact.dot" aria-hidden="true" />{{ fact.value }}</dd></div>
+              <div v-for="fact in props.facts" :key="fact.label"><dt>{{ fact.label }}</dt><dd :class="[fact.tone ? ['expert-card-status', `is-${fact.tone}`] : '', { 'is-wrap': fact.wrap }]" :title="fact.title || fact.value"><i v-if="fact.dot" aria-hidden="true" />{{ fact.value }}</dd></div>
             </dl>
             <span class="expert-card-flip is-open"><UIcon name="i-lucide-settings-2" /><span>{{ t("设置") }}</span></span>
           </button>
@@ -91,8 +94,11 @@ function escape(event) {
 .expert-card-facts > div { display: grid; grid-template-columns: var(--flip-label, 3.5em) minmax(0, 1fr); gap: 8px; }
 .expert-card-facts .is-warn { color: var(--ui-warning, #e0a33a); }
 .expert-card-facts .is-danger { color: var(--ui-error); }
+.expert-card-facts .is-ready { color: var(--ui-success, #3fb27f); }
+.expert-card-facts .expert-card-status.is-ready > i { background: var(--ui-success, #3fb27f); }
 .expert-card-facts dt { color: var(--ui-text-dimmed); white-space: nowrap; }
 .expert-card-facts dd { overflow: hidden; margin: 0; color: var(--ui-text-toned); white-space: nowrap; text-overflow: ellipsis; }
+.expert-card-facts dd.is-wrap { display: -webkit-box; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .expert-card-facts .expert-card-status > i { display: inline-block; margin: 0 5px 1px 0; vertical-align: middle; width: 5px; height: 5px; border-radius: 50%; background: var(--ui-warning, #e0a33a); }
 .expert-card-flip { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 6px; border-radius: 4px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 .expert-card-flip :deep(.iconify) { flex-shrink: 0; width: 12px; height: 12px; }

@@ -4,6 +4,7 @@
  * --fork-session.
  */
 import { installed_program } from './common.mjs';
+import { open_lender_roots } from './lending.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -237,6 +238,7 @@ function claude_skill_directories(user_home = homedir()) {
 
 /** Build headless permissions from the project tier; read/write admit only the room's codiscuss shell commands. */
 export function claude_permissions(config, task, user_home = homedir()) {
+  if (task.lending) return claude_lending_permissions(config, task, user_home);
   if (task.service_room) return claude_service_permissions(config, task);
   const extras = task.extra_directories || [];
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
@@ -271,6 +273,37 @@ const SERVICE_ROOM_SETTINGS = JSON.stringify({
   disableClaudeAiConnectors: true,
   permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true },
 });
+
+const LENDING_SETTINGS = JSON.stringify({
+  disableClaudeAiConnectors: true,
+  permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true },
+  hooks: JSON.parse(COMMAND_HOOK_SETTINGS).hooks,
+});
+
+/** Lending mode: confine reads to draft + validated lender_read_roots, writes to draft only, shell to codiscuss only, web by public_web. */
+function claude_lending_permissions(_config, task, user_home = homedir()) {
+  const skills = task.skill_directories || [];
+  const lender_roots = open_lender_roots(task.lending?.lender_read_roots || [], {
+    service_home: task.lending?.service_home || '',
+    user_home,
+  }).roots;
+  const granted = [...new Set([task.member_directory, task.draft_directory, ...lender_roots, ...skills].filter(Boolean))];
+  const subcommands = [...TASK_SUBCOMMANDS, ...task_extra_commands(task)];
+  const commands = subcommands.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
+    [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
+  const web_allowed = task.lending?.public_web === true ? ['WebSearch', 'WebFetch'] : [];
+  const web_denied = task.lending?.public_web === true ? [] : ['WebSearch', 'WebFetch'];
+  const read_only_denials = [...new Set([task.member_directory, ...lender_roots, ...skills].filter(Boolean))]
+    .flatMap(dir => [`Edit(${claude_rule_path(dir)}/**)`, `Write(${claude_rule_path(dir)}/**)`]);
+  const draft_rules = task.draft_directory
+    ? [`Edit(${claude_rule_path(task.draft_directory)}/**)`, `Write(${claude_rule_path(task.draft_directory)}/**)`] : [];
+  return ['--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
+    '--settings', LENDING_SETTINGS, '--permission-mode', 'default', '--permission-prompts', 'none',
+    ...(granted.length ? ['--add-dir', ...granted] : []),
+    '--allowedTools', ...web_allowed, ...commands, ...draft_rules,
+    '--disallowedTools', 'mcp__*', ...(task.access_path ? [`Read(${claude_rule_path(task.access_path)})`] : []),
+    ...web_denied, ...read_only_denials];
+}
 
 /**
  * A writable service turn keeps the owner's startup customizations off and scopes Claude's native file tools.

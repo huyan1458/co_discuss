@@ -536,6 +536,7 @@
   "正在读取附件… {percent}%": "Reading attachment… {percent}%",
   "正在通过云盘加速打开… {percent}%": "Opening faster via cloud drive… {percent}%",
   "正在读取文件…": "Reading file…",
+  "正在读取文件… {percent}%": "Reading file… {percent}%",
   "正在经电脑读取… {value1}%": "Reading through the computer… {value1}%",
   "正在打开…": "Opening…",
   "这个格式只能下载后用本机软件打开": "Download this format and open it with a local app",
