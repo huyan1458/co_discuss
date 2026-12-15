@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { access_unoffered, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { access_unoffered, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, adapter_profile } from "../runner/adapters/profiles.mjs";
 import { is_platform_skill } from "../frontend/moss-skills.js";
@@ -35,6 +35,29 @@ vm.createContext = (sandbox = {}, ...rest) => {
   if (!("t" in sandbox)) sandbox.t = t;
   return create_context(sandbox, ...rest);
 };
+
+test("batch model settings require the same adapter and verified API source", () => {
+  const first = { adapter: "api", api_group: 1 };
+  assert.equal(same_model_source([first, { ...first, model: "other" }]), true);
+  assert.equal(same_model_source([first, { ...first, api_group: 2 }]), false);
+  assert.equal(same_model_source([{ adapter: "api" }, { adapter: "api" }]), false);
+  assert.equal(same_model_source([{ adapter: "codex_cli" }, { adapter: "claude" }]), false);
+});
+
+test("batch choices retain unavailable levels and only apply the intersection", () => {
+  const menu = (...children) => ({ children });
+  const read = { value: "read", checked: true }, write = { value: "write" };
+  const calls = [];
+  const options = shared_choices([menu(read, write), menu({ ...read, checked: false },
+    { ...write, disabled: true, description: "observer" }, { value: "full" })], entries => calls.push(entries));
+  assert.deepEqual(options.map(item => item.disabled), [false, true, true]);
+  assert.equal(options[0].checked, false);
+  assert.equal(options[1].description, "observer");
+  for (const item of options) item.onSelect();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 2);
+  assert.equal(shared_choices([menu(read), menu(read)])[0].checked, true);
+});
 
 test("an HTML attachment warns about missing files only when it loads files by its own paths", () => {
   assert.equal(html_loads_local_files('<style>body{background:url("data:image/png;base64,AA")}</style><img src="https://x.dev/a.png"><a href="next.html">n</a>'), false);
@@ -7403,34 +7426,33 @@ test("personal host strategy names are compared without letter case, in the page
 });
 
 test("project access options and rail submenu disable unsupported levels with a reason from the adapter profile", () => {
-  for (const adapter of ["deepseek_harness", "grok_cli"]) {
+  for (const [adapter, levels] of [
+    ["deepseek_harness", ["read", "write", "full"]],
+    ["grok_cli", ["read", "write", "auto", "full"]],
+    ["trae_cli", ["full"]],
+  ]) {
     const options = access_options(adapter);
-    assert.deepEqual(options.map(item => [item.value, Boolean(item.disabled)]), [
-      ["read", true], ["write", true], ["auto", true], ["full", false],
-    ]);
-    for (const item of options.filter(option => option.disabled)) {
-      assert.equal(item.hint, "此软件在本机不支持该档位，只能全放开");
-    }
+    assert.deepEqual(options.filter(item => !item.disabled).map(item => item.value), levels);
   }
   const agy_auto = access_options("antigravity_cli").find(item => item.value === "auto");
   assert.equal(agy_auto.disabled, true);
   assert.match(agy_auto.hint, /agy/);
   const free_board = readFileSync(new URL("../frontend/FreeBoard.vue", import.meta.url), "utf8");
-  const start = free_board.indexOf("function access_menu(member)");
+  const start = free_board.indexOf("function access_menu(");
   const end = free_board.indexOf("/** Switch one member's project files", start);
   const switched = [];
   const context = vm.createContext({
     t, access_options,
     view: { value: { access: { can_manage: true }, launch: { available: true, room_models: { room_id: "r1",
-      participants: { DSH: { adapter: "deepseek_harness", project_access: "full" } } } } } },
+      participants: { TRAE: { adapter: "trae_cli", project_access: "full" } } } } } },
     room: { value: { id: "r1" } },
-    bridge: { full_only_hint: () => "" },
+    bridge: { full_only_hint: () => "", restricted_access_hint: () => "" },
     protection_of: () => null,
     project_files: () => ({ value: "full", editable: true }),
     switch_access: (...args) => switched.push(args),
   });
   vm.runInContext(free_board.slice(start, end), context);
-  const [entry] = context.access_menu({ name: "DSH", observer: false });
+  const [entry] = context.access_menu({ name: "TRAE", observer: false });
   assert.equal(entry.disabled, false);
   assert.deepEqual(entry.children.map(item => [item.label, item.disabled, item.checked]), [
     ["只读", true, false], ["可写", true, false], ["自动", true, false], ["全放开", false, true],
@@ -7443,10 +7465,10 @@ test("project access options and rail submenu disable unsupported levels with a 
   assert.equal(switched.length, 0, "disabled access choices never trigger switch_access");
   const f = theme_fixture();
   f.context.window.discuss_backup = { adapter_profile };
-  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="read"\s+disabled/);
-  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="write"\s+disabled/);
-  assert.match(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="auto"\s+disabled/);
-  assert.doesNotMatch(f.context.access_options("full", "沿用本次设置", "deepseek_harness"), /value="full"[^>]*disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="read"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="write"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="auto"\s+disabled/);
+  assert.doesNotMatch(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="full"[^>]*disabled/);
 });
 
 test("auth failure advice uses generic credential guidance rather than assuming sign-in expiry", async () => {

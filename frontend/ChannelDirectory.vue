@@ -36,8 +36,6 @@ import { t } from "./i18n.js";
 import { expired_label } from "./sites.js";
 import moss_mark from "./moss-idle.png";
 import { room_attention } from "./moss.js";
-import { load_order_links, order_links_state } from "./order-links.js";
-import OrderLinkDialog from "./OrderLinkDialog.vue";
 
 const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions"]);
 const { view, bridge, act, is_running } = inject("discussion");
@@ -45,12 +43,12 @@ const directory_hovered = ref(false);
 const directory_focused = ref(false);
 let pointer_focus = false;
 const held_directory = ref(null);
-const props = defineProps({ stewardSetup: Boolean });
+const props = defineProps({ servicesOpen: Boolean, stewardSetup: Boolean });
 // While the workflow page, analytics page or an invited room fills the middle, no room row is shown as the open one.
 const { page_open: workflow_library_open } = use_workflow_library();
 const { page_open: invited_open } = use_invited_rooms();
 const { page_open: analytics_open } = use_analytics_page();
-const middle_page = computed(() => workflow_library_open.value || invited_open.value || analytics_open.value || props.stewardSetup);
+const middle_page = computed(() => workflow_library_open.value || invited_open.value || analytics_open.value || props.servicesOpen || props.stewardSetup);
 const project_rooms = computed(() => view.value.rooms.filter((room) => !room.system_kind));
 const rooms_by_id = computed(() => new Map(project_rooms.value.map(room => [room.id, room])));
 const current_room = (room) => rooms_by_id.value.get(room.id) || room;
@@ -677,16 +675,6 @@ function job_action(op, job) {
 }
 watch(shares_open, open => { if (open) act("share_job_refresh"); });
 watch(() => shared_rooms.value.length + jobs.value.length, count => { if (!count) shares_open.value = false; });
-// "已上架" (B2 §0.2): always under "已发布", counting the services listed now (paused included), like the counts beside it
-// and the dialog's "N 项服务在架" (owner #31470).
-const orders_open = ref(false);
-const order_listed = computed(() => (order_links_state.links || []).length);
-const order_links_ready = computed(() => !view.value.room_source?.computer || Boolean(view.value.room_source?.remote));
-watch(order_links_ready, (ready) => { if (ready) load_order_links(bridge).catch(() => { /* No local service here yet. */ }); }, { immediate: true });
-/** "去设置" from a failed check when listing a service: the new-room panel, the workflow page or Settings (ChannelWorkspace). */
-function order_settings({ room, target }) {
-  emit("manage", { room: room ? current_room(room) : null, action: "order_settings", target });
-}
 // Under a day left is marked so the owner sees which links are about to go.
 const SOON_MS = 24 * 3600 * 1000;
 const expires_soon = (link) => Date.parse(link.expires_at) - Date.now() < SOON_MS;
@@ -920,8 +908,6 @@ function unread_descendants(room) {
     <UButton v-show="rooms_open" icon="i-lucide-archive" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="emit('archives')"><span class="channel-archive-label">{{ t("已存档") }}</span><small v-if="archived_count" class="channel-archive-count">{{ archived_count }}</small></UButton>
     <UButton v-show="rooms_open && (shared_rooms.length || jobs.length)" :icon="active_job ? 'i-lucide-loader-circle' : 'i-lucide-share-2'" :ui="{ leadingIcon: active_job ? 'animate-spin' : '' }" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="shares_open = true"><span class="channel-archive-label">{{ t("已分享") }}</span><small class="channel-archive-count">{{ share_badge }}</small></UButton>
     <SitesPanel :visible="rooms_open" />
-    <UButton v-show="rooms_open" icon="i-lucide-store" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="orders_open = true"><span class="channel-archive-label">{{ t("已上架") }}</span><small class="channel-archive-count">{{ order_listed }}</small></UButton>
-    <OrderLinkDialog v-model:open="orders_open" @settings="order_settings" />
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"
       :description="t('将移除任务和 MOSS 图标，解除任务绑定。若房间来自群委托，进行中的委托会取消，群窗口不再续传或接收自动回报。消息和历史关联保留，此操作不可撤销。')"
       :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal' }">

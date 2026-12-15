@@ -2300,11 +2300,15 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
   .channel-working-strip .channel-corner-key { display: none; }
   .channel-working-strip > .channel-message-actions { inset-block: 6px; }
   .channel-message-corner { display: flex; position: static; }
-  /* Centre the visible buttons together, without reserving a slot for retract. */
+  /* "More" heads the column; private chat and retract close it at the bottom, without reserving a slot for retract. */
   .channel-message-toolbar > :last-child { order: -1; }
   .channel-message-toolbar > :is(.channel-private-chat-key, .channel-retract-key) { order: 1; }
+  /* The toolbar hangs from the card's top while its keys fit the card's height; only keys taller than the card
+     centre on it, spilling evenly past both edges (user 2026-11-08, reaffirmed 2026-12-15 #33981). The spacer takes
+     the free space when there is any, so centring only acts on an overflow. */
   .channel-message-stack { display: flex; flex-direction: column; justify-content: center; height: 100%; }
-  .channel-message-stack > .channel-message-toolbar { flex: none; bottom: 8px; }
+  .channel-message-stack > .channel-message-toolbar { flex: none; }
+  .channel-message-stack::after { content: ""; flex: 1 0 0; }
 }
 /* Dark composer matches the message cards (#313338, lit top rim) as one surface with its footer; the mention panel keeps the frosted float style. */
 :root[data-theme="channel"] .channel-composer { --composer-surface: #313338; background: #313338 !important; }

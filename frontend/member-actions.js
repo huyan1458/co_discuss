@@ -63,6 +63,30 @@ export function project_files(member, saved, view, held = null) {
   return { value: profile.project_access || "read", editable: view.access?.can_manage && view.launch.available };
 }
 
+/** Compare API sources only within the same room snapshot. Older runners omit the group. */
+export function same_model_source(drafts) {
+  const first = drafts[0];
+  if (!first?.adapter || !drafts.every(item => item?.adapter === first.adapter)) return false;
+  return adapter_profile(first.adapter)?.kind !== "api" || drafts.length === 1 ||
+    Boolean(first.api_group && drafts.every(item => item.api_group === first.api_group));
+}
+
+/** Keep the union visible, but enable and check only choices shared by every member. */
+export function shared_choices(menus, select) {
+  const options = menus.map(menu => new Map(menu.children.map(item => [item.value, item])));
+  const values = new Set(options.flatMap(items => [...items.keys()]));
+  return [...values].map(value => {
+    const entries = options.map(items => items.get(value));
+    const sample = entries.find(Boolean);
+    const checked = entries.every(item => item?.checked);
+    const disabled = entries.some(item => !item || item.disabled);
+    const reason = disabled ? entries.find(item => item?.disabled && item.description)?.description ||
+      t("部分所选成员不支持此选项") : undefined;
+    return { ...sample, checked, disabled, description: reason, title: reason,
+      onSelect: () => { if (!disabled && !checked) select(entries); } };
+  });
+}
+
 /** Resolve the member's saved model settings and the shared editor's availability. */
 export function member_model_settings(member, view, bridge) {
   const saved = view.launch.room_models;

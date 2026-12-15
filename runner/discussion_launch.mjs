@@ -699,8 +699,19 @@ export async function room_models(home, raw, { read_defaults = profile => cached
   try { if (paths.length) sessions = bound_sessions(config, paths[0]); } catch { /* No readable runtime yet: fall back to borrowed sessions. */ }
   let applied = {};
   try { if (paths.length) applied = settings_applied(config, paths[0]); } catch { /* No run yet: every change is still to apply. */ }
+  // Only a room-local group number crosses the bridge, never the endpoint or credential reference.
+  const sources = new Map();
   const participants = Object.fromEntries(await Promise.all(Object.entries(profiles).map(async ([name, profile]) => {
     const facts = adapter_profile(profile.adapter);
+    const api = {};
+    if (facts?.kind === 'api' && profile.base_url && profile.api_key_ref) {
+      const key = JSON.stringify([profile.base_url, profile.api_protocol, profile.api_key_ref]);
+      if (!sources.has(key)) sources.set(key, sources.size + 1);
+      api.api_group = sources.get(key);
+      const provider = API_PROVIDERS[platform_of(name)];
+      if (provider?.base_url === profile.base_url && provider.api_protocol === profile.api_protocol)
+        api.suggested_models = provider.models;
+    }
     // An App chooses its model itself; a CLI or API member's card sets it.
     const card_model = facts?.kind !== 'app';
     // A software read by running it to name its default model takes seconds; a quick read leaves that to a later full read.
@@ -713,7 +724,7 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     const access = restricted_access(profile);
     const availability = software_availability(profile);
     return [name, { ...(pending ? { defaults_pending: true } : {}), ...(model_pending ? { model_pending: in_window ? 'window' : 'next' } : {}),
-      adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
+      ...api, adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
       ...(access ? { restricted_access: access } : {}),
       ...(availability ? { software_availability: availability } : {}),
       effort: facts?.efforts ? profile.effort || '' : '', default_model: defaults.model, default_effort: defaults.effort,

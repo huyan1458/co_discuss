@@ -140,7 +140,9 @@ To change the default speaking order, drag a present member’s handle on the le
 - **“Leave”.** In the right sidebar, open the member menu and select “Leave”. The member becomes “Away”, stops receiving work, and its pending requests are canceled. Its session is kept.
 - **Invite an away member back.** Select “Invite” from that member’s menu, or open “Invite AI”, select the away member, and select “Invite”. The member returns with its existing session.
 - **“Remove”.** In the right sidebar, open the member menu and select “Remove” to take the member out of the room. During a discussion, the current host cannot leave or be removed.
-- **Leave or remove in bulk.** Under “Speaking order” in the right sidebar, open any member’s three-dot menu and choose “Select”. Check the members, then choose “Leave” at the bottom to keep their sessions, or choose “Remove” and confirm to take them off the roster. The host cannot be selected. Revoke external members’ access from their own menus. Choose “Cancel” or press Esc to exit selection.
+- **Edit multiple members.** Under “Speaking order” in the right sidebar, open a member’s three-dot menu and choose “Select”. Check members or choose “Select all”, then right-click any selected member or open their three-dot menu. External members are excluded. Revoke their access from their own menus.
+  - You can change project access across apps. Model, reasoning effort and speed require the same app or API configuration. Only options supported by everyone are available. Effort and speed depend on each current model. Members stay selected after changes.
+  - Deselect the host to use “Leave” or “Remove”. “Leave” keeps sessions. “Remove” requires confirmation. Either action ends selection on success. You can also choose “Cancel” or press Esc.
   You can also hold Ctrl (Cmd on Mac) or Shift and click a member row to enter selection mode and select that member. While selecting, hold Shift and click another member’s row or checkbox to select (or deselect) all selectable members in the range, or click normally to toggle a single member.
 
 ## What project permissions can enforce

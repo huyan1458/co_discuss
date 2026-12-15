@@ -42,7 +42,7 @@ const STATES = { active: ["is-green", t("上架中")], paused: ["is-gray", t("�
 <template>
   <section>
     <h3 class="panel-section-title"><UIcon name="i-lucide-store" />{{ t("已上架的服务") }}</h3>
-    <p class="panel-guide">{{ t("对方打开服务链接，凭你发的使用码下单。上架、发码、暂停和处理待办都在网页左栏的“已上架”里；这里列出全部服务，也可以下架。") }}</p>
+    <p class="panel-guide">{{ t("对方打开服务链接，凭你发的使用码下单。上架、发码、暂停和处理待办都在网页左栏的“服务”里；这里列出全部服务，也可以下架。") }}</p>
     <div class="panel-rows orders-links">
       <p v-if="links && !links.length" class="orders-empty">{{ t("还没有上架的服务。") }}</p>
       <div v-for="link in links || []" :key="link.link_id" class="panel-row orders-row">

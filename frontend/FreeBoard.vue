@@ -25,7 +25,7 @@ import MemberDescriptionDialog from "./MemberDescriptionDialog.vue";
 import MemberNameEdit from "./MemberNameEdit.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
-import { busy, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
+import { busy, same_model_source, shared_choices, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
 import { access_label, access_options } from "../runner/expert_prompts.mjs";
@@ -153,7 +153,7 @@ const selected_members = computed(() => (free.value.members || []).filter(member
 const can_select = computed(() => view.value.access?.can_manage && !room.value.archived);
 
 function selection_blocked(member) {
-  if (member?.role === "host") return t("主持人不能批量离开或移除");
+  if (!member) return t("成员不可用");
   if (external_of(member)) return t("外部成员请通过成员菜单撤销授权");
   return "";
 }
@@ -162,6 +162,13 @@ function start_selection() {
   menu_open.value = "";
   card_close();
   selection.value = new Set();
+}
+const selectable_names = computed(() => (speaking_order.value?.visible_names || [])
+  .filter(name => !selection_blocked(member_named(name))));
+const all_selected = computed(() => selectable_names.value.every(name => selection.value?.has(name)));
+function select_all() {
+  for (const name of selectable_names.value) selection.value.add(name);
+  selection_anchor.value = "";
 }
 function toggle_selected_member(name) {
   if (!selection.value || presence_pending.value === selection.value) return;
@@ -190,8 +197,10 @@ function select_member_range(name) {
   }
 }
 function select_member_checkbox(name, event) {
-  if (event.shiftKey && selection_anchor.value) return select_member_range(name);
-  toggle_selected_member(name);
+  if (event.shiftKey && selection_anchor.value) select_member_range(name);
+  else toggle_selected_member(name);
+  // Shift may keep the clicked endpoint selected even after the native checkbox toggled.
+  event.target.checked = selection.value.has(name);
 }
 /** A modified row click starts selection without changing the ordinary row or menu actions. */
 function select_order_member(name, event) {
@@ -235,6 +244,7 @@ watch(can_select, allowed => { if (!allowed) stop_selection(); });
 async function change_selected_presence(action) {
   const current = selection.value;
   if (!current || presence_pending.value === current || !selected_members.value.length) return;
+  if (selected_members.value.some(member => member.role === "host")) return;
   presence_pending.value = current;
   try {
     const saved = await act("change_members_presence", { action, members: selected_members.value });
@@ -413,13 +423,13 @@ function member_row_key(member, state) {
  * The member's project files as a submenu, so the owner switches them from the rail without opening 成员与设置
  * (user 2026-11-26, #13173); the same rules as that page's switch decide whether it can change.
  */
-function access_menu(member) {
+function access_menu(member, batch = false) {
   const saved = view.value.launch.room_models?.room_id === room.value.id ? view.value.launch.room_models : null;
   const held = protection_of(member);
   const files = project_files(member, saved, view.value, held);
   // Overridden by the conservative mode: the entry stays, greyed, saying why, so nothing here seems to change it.
   if (held) return [{ label: t("项目权限：{state}", { state: files.text }), icon: "i-lucide-folder-lock", disabled: true }];
-  if (!files.value) return [];
+  if (!files.value) return batch ? [{ disabled: true, description: files.hint }] : [];
   const profile = saved.participants[member.name];
   const adapter = profile.adapter;
   return [{ label: t("项目权限"), icon: "i-lucide-folder-lock", disabled: !files.editable,
@@ -432,9 +442,10 @@ function access_menu(member) {
         ? t("旁观席成员只能只读，撤下旁观席后再调高")
         : option.disabled && option.hint ? t(option.hint) : undefined;
       return {
-        type: "checkbox", slot: "access", label: t(option.label), checked: files.value === option.value, disabled,
+        type: "checkbox", value: option.value, slot: "access", label: t(option.label), checked: files.value === option.value, disabled,
         description: reason, title: reason || (option.hint ? t(option.hint) : undefined),
-        onSelect: () => { if (!disabled) switch_access(member, files.value, option.value); },
+        onSelect: () => batch ? bridge.set_member_access({ name: member.name, project_access: option.value })
+          : !disabled && switch_access(member, files.value, option.value),
       };
     }) }];
 }
@@ -451,15 +462,19 @@ async function switch_access(member, current, project_access) {
 /** Load the shared catalog only when the row menu opens. */
 function load_member_model_menu(member, open) {
   if (!open) return;
+  const targets = selection.value?.has(member.name) ? selected_members.value : [member];
+  for (const target of targets) load_model_catalog(target);
+}
+function load_model_catalog(member) {
   const { draft, typed, reason } = member_model_settings(member, view.value, bridge);
   if (!reason && !typed) bridge.load_launch_models(member.name, false, draft);
 }
 
 /** Keep both shortcuts in place when the current settings cannot be changed. */
-function model_menu(member) {
+function model_menu(member, batch = false) {
   const { draft, typed, reason } = member_model_settings(member, view.value, bridge);
   const state = !reason && bridge.launch_model_state(member.name, view.value.launch, draft);
-  const items = state?.items || [];
+  const items = batch && draft?.api_group ? api_model_choices(draft) : state?.items || [];
   const has_models = items.some(item => item.value !== "__default__" && !item.disabled);
   const unavailable = state?.loading ? t("正在读取软件模型列表…") : state?.error;
   const model_reason = reason || (!has_models && (unavailable || (typed
@@ -467,7 +482,9 @@ function model_menu(member) {
   const efforts = state ? member_efforts(draft, state) : [];
   const effort_reason = reason || (!efforts.length && (state?.effort_supported === false ? t("此软件不支持")
     : (unavailable || t("所选模型不支持"))));
-  const save = next => save_member_model(bridge, member.name, next, view);
+  const save = next => batch
+    ? bridge.set_member_model({ name: member.name, model: next.model, effort: next.effort, service_tier: next.service_tier })
+    : save_member_model(bridge, member.name, next, view);
   return [
     choice_submenu(t("模型"), "i-lucide-cpu", model_reason, items, draft?.model || "__default__",
       value => save(pick_member_model(member.name, draft, value, view.value.launch, bridge))),
@@ -491,9 +508,65 @@ function speed_menu(draft, state, reason, save) {
 /** Build a project-access-style submenu with a single checked choice. */
 function choice_submenu(label, icon, reason, items, current, select) {
   return { label, icon, disabled: Boolean(reason), description: reason || undefined,
-    children: items.map(item => ({ type: "checkbox", label: item.label, checked: item.value === current,
-      disabled: item.disabled, description: item.hint, onSelect: () => { if (item.value !== current) select(item.value); } })) };
+    children: items.map(item => ({ type: "checkbox", value: item.value, label: item.label, checked: item.value === current,
+      disabled: item.disabled, description: item.hint, onSelect: () => item.value !== current && select(item.value) })) };
 }
+
+/** API menus offer known IDs from this source without querying the provider. */
+function api_model_choices(draft) {
+  const profiles = Object.values(view.value.launch.room_models.participants);
+  const ids = profiles.filter(item => item.api_group === draft.api_group).map(item => item.model);
+  return [...new Set([...(draft.suggested_models || []), ...ids.filter(Boolean)])].map(value => ({ label: value, value }));
+}
+
+async function save_batch(members, entries, label, model_setting) {
+  const names = members.map(member => bridge.display_name(member.name));
+  const room_id = room.value.id;
+  const failures = [], pending = [];
+  await Promise.all(entries.map(async (item, index) => {
+    if (item.checked) return;
+    try {
+      if (!await item.onSelect()) return failures.push(names[index]);
+      const models = view.value.launch.room_models;
+      if (model_setting && models?.room_id === room_id && models.participants?.[members[index].name]?.model_pending === "window")
+        pending.push(names[index]);
+    } catch (error) {
+      failures.push(t("{name}（{reason}）", { name: names[index], reason: error.message }));
+    }
+  }));
+  if (failures.length) bridge.notify("error", t("以下成员未能更新{setting}：{names}", { setting: label, names: failures.join(", ") }));
+  else bridge.notify("info", t("已为 {count} 位成员设置{setting}", { count: members.length, setting: label }));
+  if (pending.length) bridge.notify("warning", t("以下成员仍使用已打开窗口的模型：{names}", { names: pending.join(", ") }));
+}
+
+function batch_setting(members, menus, source_reason, fallback) {
+  const first = fallback || menus.find(menu => menu?.label);
+  const { label, icon } = first;
+  const blocked = menus.find(menu => menu?.disabled);
+  const description = source_reason || (blocked && (blocked.description || blocked.label)) ||
+    (menus.some(menu => !menu?.children?.length) && t("部分所选成员不支持此选项"));
+  if (description) return { label, icon, disabled: true, description };
+  const children = shared_choices(menus, entries => save_batch(members, entries, label, !fallback));
+  if (children.every(item => item.disabled)) return { label, icon, disabled: true, description: t("所选成员没有共同支持的选项") };
+  return { label, icon, children };
+}
+
+const batch_menu = computed(() => {
+  const members = selected_members.value;
+  if (!members.length) return [];
+  const drafts = members.map(member => member_model_settings(member, view.value, bridge).draft);
+  const reason = same_model_source(drafts) ? "" : t("需使用同一软件，API 成员需使用同一配置");
+  const models = members.map(member => model_menu(member, true));
+  const settings = models[0].slice(0, 2).map((_, index) => batch_setting(members, models.map(menu => menu[index]), reason));
+  if (models.some(menu => menu[2])) settings.push(batch_setting(members, models.map(menu => menu[2]), reason));
+  settings.push(batch_setting(members, members.map(member => access_menu(member, true)[0]), "",
+    { label: t("项目权限"), icon: "i-lucide-folder-lock" }));
+  const description = members.some(member => member.role === "host") ? t("主持人不能批量离开或移除") : undefined;
+  const presence = { disabled: Boolean(description) || presence_pending.value === selection.value, description };
+  return [[{ type: "label", label: t("已选 {count} 位", { count: members.length }) }], settings,
+    [{ ...presence, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
+      { ...presence, label: t("移除"), icon: "i-lucide-trash-2", color: "error", onSelect: () => { confirming_removal.value = true; } }]];
+});
 
 /**
  * The row's menu ("…", right-click, and a tap on the row on a touch screen), led by locating the latest speech: a click
@@ -504,6 +577,7 @@ function choice_submenu(label, icon, reason, items, current, select) {
  * (folded into 手动接入 › for a local member; an external member keeps its entries flat), and removal alone at the bottom.
  */
 function member_menu(member) {
+  if (selection.value?.has(member.name)) return batch_menu.value;
   const locate = { label: t("定位最新发言"), icon: "i-lucide-locate-fixed", onSelect: () => locate_member(member.name) };
   const select = { label: t("多选"), icon: "i-lucide-list-checks", onSelect: start_selection };
   const description = !can_hover && room.value.descriptions?.[member.name];
@@ -734,11 +808,11 @@ watch(() => room.value.id, () => { starting.value = false; });
         <template #selection="{ memberName }">
           <span class="pb-member-check" :title="selection_blocked(member_named(memberName)) || undefined">
             <input type="checkbox" :checked="selection.has(memberName)" :disabled="presence_pending === selection || Boolean(selection_blocked(member_named(memberName)))"
-              :aria-label="selection_blocked(member_named(memberName)) || bridge.display_name(memberName)" @click.stop.prevent="select_member_checkbox(memberName, $event)" />
+              :aria-label="selection_blocked(member_named(memberName)) || bridge.display_name(memberName)" @click.stop="select_member_checkbox(memberName, $event)" />
           </span>
         </template>
         <template #default="{ item }">
-          <MemoBlock v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name]">
+          <MemoBlock v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name, selection?.has(member.name) && batch_menu]">
             <!-- Right-click opens the same menu as "…" (user 2026-11-25, #10549). -->
             <UContextMenu :items="member_menu(member)" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context">
             <UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />
@@ -768,9 +842,8 @@ watch(() => room.value.id, () => { starting.value = false; });
         </li>
       </ul>
       <div v-if="selection" class="pb-presence-bar">
-        <span aria-live="polite">{{ t('已选 {count} 位', { count: selected_members.length }) }}</span>
-        <UButton :label="t('离开')" size="xs" color="neutral" variant="soft" :disabled="!selected_members.length || presence_pending === selection" @click="change_selected_presence('away')" />
-        <UButton :label="t('移除')" size="xs" color="error" variant="soft" :disabled="!selected_members.length || presence_pending === selection" @click="confirming_removal = true" />
+        <span aria-live="polite" :data-total="t('已选 {count} 位', { count: free.members.length })">{{ t('已选 {count} 位', { count: selected_members.length }) }}</span>
+        <UButton :label="t('全选')" size="xs" color="neutral" variant="soft" :disabled="all_selected || presence_pending === selection" :title="all_selected ? t('已全选') : undefined" @click="select_all" />
         <UButton :label="t('取消')" size="xs" color="neutral" variant="ghost" @click="stop_selection" />
       </div>
       <UButton v-else-if="!room.archived" icon="i-lucide-plus" :label="t('邀请 AI 加入')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block pb-action-add" @click="invite_workflow_id = ''; inviting = true" />
@@ -828,6 +901,8 @@ watch(() => room.value.id, () => { starting.value = false; });
 .pb-member-check { display: grid; place-items: center; align-self: center; width: 18px; height: 24px; }
 .pb-member-check input { width: 14px; height: 14px; accent-color: var(--channel-accent, var(--ui-primary)); }
 .pb-member-check input:disabled { opacity: .45; pointer-events: none; }
+.pb-presence-bar > span { display: grid; font-variant-numeric: tabular-nums; }
+.pb-presence-bar > span::after { content: attr(data-total); visibility: hidden; height: 0; }
 .pb-presence-bar { display: flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 32px; margin-top: 8px; font-size: 12px; }
 .pb-member.is-away { opacity: .6; }
 .pb-member.is-locatable { cursor: pointer; }

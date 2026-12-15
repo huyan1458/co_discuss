@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.72 (2026-12-15 00:35)
+
+- New: After you choose “Select” on members in the right sidebar's speaking order, you can change their project access, model, reasoning effort and speed in one go.
+- Changed: While selecting, you can use “Select all”, and if the host is selected you're told to deselect them before “Leave” or “Remove”.
+
 ## 0.6.71 (2026-12-14 19:46)
 
 - Changed: Cloud storage for hosted accounts can only be set up by the administrator on the Storage page; the account's own web page no longer shows the setup.

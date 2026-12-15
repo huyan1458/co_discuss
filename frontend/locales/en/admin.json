@@ -727,7 +727,7 @@
   "标题": "Title",
   "说明（对方会看到）": "Description (shown to them)",
   "有效天数": "Days valid",
-  "对方打开服务链接，凭你发的使用码下单。上架、发码、暂停和处理待办都在网页左栏的“已上架”里；这里列出全部服务，也可以下架。": "People open the service link and order with an access code you give them. Listing, handing out codes, pausing and deciding waiting orders all happen under “Listed” in the web page's left column; this page lists every service and can unlist one.",
+  "对方打开服务链接，凭你发的使用码下单。上架、发码、暂停和处理待办都在网页左栏的“服务”里；这里列出全部服务，也可以下架。": "People open the service link and order with an access code you give them. Listing, handing out codes, pausing and deciding waiting orders all happen under “Services” in the web page's left column; this page lists every service and can unlist one.",
   "还没有上架的服务。": "No services listed yet.",
   "{codes} 个可用码 · {orders} 单 · {time} 上架": "{codes} usable codes · {orders} orders · listed {time}"
 }

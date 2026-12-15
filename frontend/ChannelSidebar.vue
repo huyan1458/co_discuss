@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, ref, watch } from "vue";
 import ChangelogDialog from "./ChangelogDialog.vue";
+import { services_title } from "./order-links.js";
 import ChannelDirectory from "./ChannelDirectory.vue";
 import InvitedRooms from "./InvitedRooms.vue";
 import { use_workflow_library, workflow_key, workflow_problem } from "./workflow-library.js";
@@ -12,7 +13,7 @@ import { order_mode } from "./order/order-mode.js";
 import OrderRecords from "./order/OrderRecords.vue";
 
 /** The room sidebar, shared by the docked desktop column and the tablet and phone drawer. */
-const emit = defineEmits(["order-forget", "order-create", "select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "invited", "analytics", "experience", "settings"]);
+const emit = defineEmits(["order-forget", "order-create", "select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "invited", "analytics", "services", "experience", "settings"]);
 const { view, bridge, field } = inject("discussion");
 const author = field("author-select");
 const { page_open: analytics_open } = use_analytics_page();
@@ -26,7 +27,7 @@ watch(() => view.value.admin?.loaded && can_view_analytics.value, (value) => {
   try { localStorage.setItem(ADMIN_TOOLS_KEY, value ? "1" : "0"); } catch { /* storage blocked */ }
 });
 const unavailable_tools = computed(() => view.value.admin?.loaded ? t("登录后可用") : t("正在确认访问权限…"));
-const props = defineProps({ stewardSetup: Boolean, experienceOpen: Boolean });
+const props = defineProps({ stewardSetup: Boolean, servicesOpen: Boolean, experienceOpen: Boolean });
 const moss_room = computed(() => view.value.rooms.find(room => room.system_kind === "steward" && !room.archived));
 // MOSS's lamp speaks for all its windows (主理人, 私信, groups), so a run in 私信 lights the entry too (#23958).
 const MOSS_RANK = { awaiting: 4, waiting_user: 3, failed: 2, new: 1.8, running: 1 };
@@ -51,7 +52,7 @@ const moss_menu = computed(() => [[
   { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !moss_unread_windows.value.length, onSelect: mark_moss_read },
 ]]);
 const moss_avatar = computed(() => moss_picture({ attention: ["waiting_user", "awaiting"].includes(moss_attention.value?.kind) ? "waiting_user" : "" }, Boolean(moss_attention.value?.running)));
-const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.experienceOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
+const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.servicesOpen && !props.experienceOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
 // The MOSS window last open is tracked in moss.js / ChannelWorkspace.vue so mobile tab switches are remembered too.
 /** An existing MOSS room opens at once like any room; only a first visit waits for this computer to set one up. */
 function open_moss() {
@@ -129,10 +130,11 @@ const account_status = computed(() => {
       <UContextMenu :items="workflows_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
         <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
       </UContextMenu>
+      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: servicesOpen }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="servicesOpen ? 'page' : undefined" @click="emit('services')"><UIcon name="i-lucide-store" /><span>{{ services_title }}</span></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: analytics_open }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="analytics_open ? 'page' : undefined" @click="emit('analytics')"><UIcon name="i-lucide-bar-chart-3" /><span>{{ t("统计") }}</span></button>
     </nav>
     <div v-keep-reading class="channel-sidebar-content">
-      <ChannelDirectory :steward-setup="stewardSetup" @select="emit('select', $event)" @manage="emit('manage', $event)" @create="emit('create', $event)" @create-folder="emit('create-folder')" @manage-folder="emit('manage-folder', $event)" @delete-folder="emit('delete-folder', $event)" @archive-folder="emit('archive-folder', $event)" @archives="emit('archives')" @destructions="emit('destructions')" />
+      <ChannelDirectory :services-open="servicesOpen" :steward-setup="stewardSetup" @select="emit('select', $event)" @manage="emit('manage', $event)" @create="emit('create', $event)" @create-folder="emit('create-folder')" @manage-folder="emit('manage-folder', $event)" @delete-folder="emit('delete-folder', $event)" @archive-folder="emit('archive-folder', $event)" @archives="emit('archives')" @destructions="emit('destructions')" />
       <InvitedRooms @open="emit('invited', $event)" />
     </div>
   <footer class="channel-sidebar-footer">

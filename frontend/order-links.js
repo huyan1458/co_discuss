@@ -3,10 +3,14 @@
  * public link, and the access codes handed out for it.
  * Everything lives on the computer (runner/order_links.mjs); the page reaches it with the local commands of §10.5
  * (`order-link-*`, `order-key-*`, `order-room-list`), which a paired device sends through the relay as any other
- * local command. Reads are cached here so the left column and the "已上架" management dialog show the last answer at once
+ * local command. Reads are cached here so the left column and the services page show the last answer at once
  * and refresh quietly (Design_UI设计说明.md principle 12).
  */
 import { reactive } from "vue";
+import { locale, t } from "./i18n.js";
+
+// The guest and speech settings use the singular “Service”.
+export const services_title = locale === "en" ? t("服务列表") : t("服务");
 
 export const order_links_state = reactive({
   /** Every link not revoked, newest first; null until first read. */
@@ -30,9 +34,11 @@ export function order_command(bridge, action, room_id, payload = {}) {
  */
 export function keep_link(link) {
   if (!link) return;
+  listing = null;
   const others = (order_links_state.links || []).filter((item) => item.link_id !== link.link_id);
   order_links_state.links = link.state === "revoked" ? others : [link, ...others];
   if (link.state !== "revoked") return;
+  detail_revision++;
   order_links_state.unlisted = [link, ...(order_links_state.unlisted || []).filter((item) => item.link_id !== link.link_id)];
   if (order_links_state.codes) order_links_state.codes = order_links_state.codes.map((code) => code.link_id === link.link_id && code.state !== "revoked"
     ? { ...code, state: "invalid", reason: "unlisted" } : code);
@@ -40,6 +46,8 @@ export function keep_link(link) {
 
 /** Take a deleted link out of every list here, with its codes and their rooms. */
 export function drop_link(link_id) {
+  listing = null;
+  detail_revision++;
   const other = (item) => item.link_id !== link_id;
   if (order_links_state.unlisted) order_links_state.unlisted = order_links_state.unlisted.filter(other);
   if (order_links_state.codes) order_links_state.codes = order_links_state.codes.filter(other);
@@ -47,19 +55,25 @@ export function drop_link(link_id) {
 }
 
 let listing = null;
+let detail_revision = 0;
 /** Read every open link again; one read at a time, later callers share it. */
 export function load_order_links(bridge) {
-  listing ||= order_command(bridge, "order-link-list", "", {}).then((result) => {
+  if (listing) return listing;
+  const request = order_command(bridge, "order-link-list", "", {}).then((result) => {
+    if (listing !== request) return order_links_state.links;
     order_links_state.links = (result.links || []).filter((link) => link.state !== "revoked");
     order_links_state.unlisted = (result.links || []).filter((link) => link.state === "revoked");
     return order_links_state.links;
-  }).finally(() => { listing = null; });
+  }).finally(() => { if (listing === request) listing = null; });
+  listing = request;
   return listing;
 }
 
 /** Read the codes and the rooms of every link (no `link_id`: the owner's lists of all of them). */
 export async function load_order_detail(bridge) {
+  const revision = ++detail_revision;
   const [codes, rooms] = await Promise.all([order_command(bridge, "order-key-list", ""), order_command(bridge, "order-room-list", "")]);
+  if (revision !== detail_revision) return;
   order_links_state.codes = codes.codes || [];
   order_links_state.rooms = rooms.rooms || [];
 }

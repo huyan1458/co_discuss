@@ -4108,6 +4108,12 @@ test('only the host of a room whose owner allowed it adopts a workflow, inviting
   const ledger = load_config(launched.config_path).participants['DeepSeek-inventory'];
   const pick = ({ adapter, base_url, api_protocol, model, api_key_ref: ref, project_access, effort }) => JSON.parse(JSON.stringify({ adapter, base_url, api_protocol, model, api_key_ref: ref, project_access, effort }));
   assert.deepEqual(pick(ledger), { adapter: 'api', base_url: API_PROVIDERS.DeepSeek.base_url, api_protocol: 'chat', model: API_PROVIDERS.DeepSeek.models[0], api_key_ref, project_access: 'full', effort: 'high' });
+  const snapshot = await room_models(f.home, input, { read_defaults: () => ({}), read_session: () => ({}) });
+  const source = snapshot.participants['DeepSeek-inventory'];
+  assert.ok(source.api_group);
+  assert.deepEqual(source.suggested_models, API_PROVIDERS.DeepSeek.models);
+  assert.equal(source.api_key_ref, undefined);
+  assert.equal(source.base_url, undefined);
   // An API member's effort changes alone, keeping its model; a level Pi would clamp is refused.
   await room_member_model(f.home, { ...input, name: 'DeepSeek-inventory', effort: 'medium' });
   assert.deepEqual(pick(load_config(launched.config_path).participants['DeepSeek-inventory']), { ...pick(ledger), effort: 'medium' });
