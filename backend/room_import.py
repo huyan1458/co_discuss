@@ -294,16 +294,17 @@ def import_statements(tables, room, maps, control_hash):
     return statements
 
 
-def import_room(connection, backup, control_token):
+def import_room(connection, backup, control_token, *, folder_id=""):
     """Recreate a backup under the importer's control credential, or skip a room that already exists.
 
     Args:
         connection: SQLite connection; the caller commits.
         backup: The `完整数据.json` object of one room backup.
         control_token: The importer's new room control credential.
+        folder_id: Optional existing non-system folder ID to assign the imported room to in the same transaction.
 
     Returns:
-        `{"id", "title", "imported": True, "attachments": {backup ID: new ID}}`, or `{"id", "title", "skipped": True}` when the room exists.
+        `{"id", "title", "imported": True, "attachments": {backup ID: new ID}, "folder_id"}`, or `{"id", "title", "skipped": True, "folder_id"}` when the room exists.
     """
     control_hash = token_hash(control_token)
     if not control_hash:
@@ -311,16 +312,23 @@ def import_room(connection, backup, control_token):
     tables, room = backup_tables(backup)
     begin_write(connection)
     if connection.execute("SELECT 1 FROM rooms WHERE id=?", (room["id"],)).fetchone():
-        return {"id": room["id"], "title": room["title"], "skipped": True}
+        return {"id": room["id"], "title": room["title"], "skipped": True, "folder_id": None}
+    target_folder = folder_id.strip() if isinstance(folder_id, str) else ""
+    if target_folder:
+        folder = connection.execute("SELECT id,system_kind FROM topic_folders WHERE id=?", (target_folder,)).fetchone()
+        if not folder or folder["system_kind"]:
+            target_folder = ""
     bases = {table: connection.execute(f"SELECT COALESCE(MAX(id),0) FROM {table}").fetchone()[0] for table in RENUMBERED}
     maps = id_maps(tables, bases)
     try:
         for sql, params in import_statements(tables, room, maps, control_hash):
             connection.execute(sql, params)
+        if target_folder:
+            connection.execute("UPDATE room_folder_assignments SET folder_id=? WHERE room_id=?", (target_folder, room["id"]))
     except (KeyError, sqlite3.Error) as error:
         raise ValueError(Text('备份内容不完整或与本站数据冲突，未导入：{value1}', value1=error)) from error
     return {"id": room["id"], "title": room["title"], "imported": True,
-            "attachments": maps["attachments"]}
+            "attachments": maps["attachments"], "folder_id": target_folder or None}
 
 
 def imported_attachment(connection, room_id, attachment_id, token, data):

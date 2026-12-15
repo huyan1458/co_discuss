@@ -87,17 +87,21 @@ test('model discovery initializes Codex and reads every catalog page without cre
 });
 
 test('skill catalogs use native discovery in the member directory without a model turn', async () => {
+  const extra = join(ROOT, 'docs');
   const codex = catalog_process((request, child) => {
-    const result = request.method === 'initialize' ? {} : request.method === 'skills/list' ? { data: [{ skills: [
-      { name: 'review', description: 'project', enabled: true }, { name: 'review', description: 'user', enabled: true },
-      { name: 'disabled', enabled: false },
-    ] }] } : null;
+    const result = request.method === 'initialize' ? {} : request.method === 'skills/list' ? { data: [
+      { skills: [{ name: 'review', description: 'project', enabled: true }, { name: 'review', description: 'user', enabled: true }, { name: 'disabled', enabled: false }] },
+      { skills: [{ name: 'review', description: 'extra', enabled: true }, { name: 'ssh', description: 'Extra SSH', enabled: true }] },
+    ] } : null;
     if (result) child.stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
   });
-  const skills = await software_skills({ adapter: 'codex_cli', executable: process.execPath, cwd: ROOT }, codex);
-  assert.deepEqual(skills.skills, [{ id: 'review', label: 'review', description: 'project', prompt: '$review ' }]);
+  const skills = await software_skills({ adapter: 'codex_cli', executable: process.execPath, cwd: ROOT, extra_directories: [extra] }, codex);
+  assert.deepEqual(skills.skills, [
+    { id: 'review', label: 'review', description: 'project', prompt: '$review ' },
+    { id: 'ssh', label: 'ssh', description: 'Extra SSH', prompt: '$ssh ' },
+  ]);
   assert.deepEqual(codex.requests.map(row => row.method), ['initialize', 'initialized', 'skills/list']);
-  assert.deepEqual(codex.requests.at(-1).params.cwds, [ROOT]);
+  assert.deepEqual(codex.requests.at(-1).params.cwds, [ROOT, extra]);
   assert.equal(codex.invocations[0][2].cwd, ROOT);
   assert.equal(codex.child.killed, true);
   const claude = catalog_process((request, child) => child.stdout.write(`${JSON.stringify({ type: 'control_response', response: {
@@ -105,11 +109,12 @@ test('skill catalogs use native discovery in the member directory without a mode
       { name: 'compact', builtin: true }, { name: 'plugin:review', description: 'Review changes' },
     ] },
   } })}\n`));
-  const native = await software_skills({ adapter: 'claude', executable: process.execPath, cwd: ROOT }, claude);
+  const native = await software_skills({ adapter: 'claude', executable: process.execPath, cwd: ROOT, extra_directories: [extra] }, claude);
   assert.deepEqual(native.skills, [{ id: 'plugin:review', label: 'plugin:review', description: 'Review changes', prompt: '/plugin:review ' }]);
   assert.equal(claude.requests.length, 1);
   assert.equal(claude.requests[0].request.subtype, 'initialize');
   assert.ok(claude.invocations[0][1].includes('{"disableAllHooks":true}'));
+  assert.deepEqual(claude.invocations[0][1].slice(-2), ['--add-dir', extra]);
   assert.equal(claude.child.killed, true);
   assert.equal((await software_skills({ adapter: 'api' })).available, false);
 });
@@ -117,19 +122,24 @@ test('skill catalogs use native discovery in the member directory without a mode
 test('agy skill discovery reads local manifests, filters excluded skills and prefers project copies', async t => {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-skills-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const project = join(home, 'project'), global = join(home, '.gemini', 'config');
+  const project = join(home, 'project'), extra = join(home, 'extra'), global = join(home, '.gemini', 'config');
   mkdirSync(join(project, '.git'), { recursive: true });
+  mkdirSync(join(extra, '.git'), { recursive: true });
   const write_skill = (directory, name, description) => {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nDo not expose this body.`);
   };
   write_skill(join(global, 'skills', 'review'), 'review', 'personal');
+  write_skill(join(extra, '.agents', 'skills', 'review'), 'review', 'Extra review');
+  write_skill(join(extra, '.agents', 'skills', 'ssh'), 'ssh', 'Extra SSH');
   write_skill(join(project, '.agents', 'skills', 'review'), 'review', '>\n  Project review\n  across lines');
   write_skill(join(home, 'shared', 'nested', 'report'), 'report', 'Shared report');
   write_skill(join(home, 'shared', 'hidden'), 'hidden', 'Excluded');
   writeFileSync(join(global, 'skills.json'), JSON.stringify({ entries: [{ path: join(home, 'shared'), include_only: ['nested/report', 'hidden'], exclude: ['hidden'] }] }));
-  const result = await software_skills({ adapter: 'antigravity_cli', cwd: project }, { home });
-  assert.deepEqual(result.skills.map(skill => [skill.id, skill.description]), [['review', 'Project review across lines'], ['report', 'Shared report']]);
+  const result = await software_skills({ adapter: 'antigravity_cli', cwd: project, extra_directories: [extra] }, { home });
+  assert.deepEqual(result.skills.map(skill => [skill.id, skill.description]), [
+    ['review', 'Project review across lines'], ['report', 'Shared report'], ['ssh', 'Extra SSH'],
+  ]);
   assert.doesNotMatch(JSON.stringify(result), /Do not expose this body/);
 });
 
@@ -2552,7 +2562,9 @@ test('the file page reaches an account\'s projects and drafts by id, and a folde
 
 test('room skills require owner authentication and hide protocol skills, locally and over relay', async t => {
   const f = await fixture(t);
-  const launched = await launch_discussion(f.home, { ...f.input, cwd: f.directory }, f.options);
+  const extra = mkdtempSync(join(tmpdir(), 'codiscuss-extra-'));
+  t.after(() => rmSync(extra, { recursive: true, force: true }));
+  const launched = await launch_discussion(f.home, { ...f.input, cwd: f.directory, extra_directories: [{ path: extra, access: 'read' }] }, f.options);
   const config = load_config(launched.config_path);
   const input = { site: f.site, room_id: config.room, token: config.token, name: 'Codex' };
   const calls = [];
@@ -2567,6 +2579,7 @@ test('room skills require owner authentication and hide protocol skills, locally
   const result = await room_skills(f.home, { ...input, cwd: join(f.directory, 'untrusted'), executable: 'untrusted', adapter: 'api' }, { read_skills });
   assert.deepEqual(result.skills, [{ id: 'review' }, { id: 'discuss-custom' }, { id: 'expert-distill' }]);
   assert.equal(calls[0].cwd, f.directory);
+  assert.deepEqual(calls[0].extra_directories, [extra]);
   assert.equal(calls[0].adapter, 'codex_cli');
   assert.equal(calls[0].executable, process.execPath);
   assert.equal((await room_skills(f.home, { ...input, name: 'absent' }, { read_skills })).available, false);

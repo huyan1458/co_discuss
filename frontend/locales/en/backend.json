@@ -263,6 +263,7 @@
   "文件夹名称必须是文本": "Folder name must be text",
   "文件夹名称须为 1–40 个字符": "Folder name must be 1–40 characters",
   "文件夹不存在": "Folder not found",
+  "不能将房间移入系统文件夹": "Rooms cannot be moved into system folders",
   "目标文件夹不存在或与当前文件夹相同": "Target folder does not exist or is the current folder",
   "房间模式只能为 free": "Room mode must be free",
   "建房须提供房主控制凭据": "Creating a room requires owner credentials",

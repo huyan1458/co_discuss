@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.71 (2026-12-14 19:46)
+
+- Changed: Cloud storage for hosted accounts can only be set up by the administrator on the Storage page; the account's own web page no longer shows the setup.
+- Changed: A room branched with “Branch from here” stays in the original folder, and tells you which members need to rejoin or register again.
+- Fixed: If creating a branch room fails partway, you now see the room ID and the reason.
+
 ## 0.6.70 (2026-12-14 18:13)
 
 - Changed: In “Room attachments” on the Storage page, “Select all” now selects instantly instead of waiting to read each room.

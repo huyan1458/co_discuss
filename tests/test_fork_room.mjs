@@ -1,15 +1,17 @@
 /** A forked room registers its local members on branches of the source room's sessions; the source stays as it was. */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { listen_local } from './local_port.mjs';
 import { fork_room } from '../runner/discussion_launch.mjs';
 import { DiscussionStore } from '../runner/discussion_runner.mjs';
 import { read_registry, register_room } from '../runner/discussion_service.mjs';
-import { execution_marker } from '../runner/adapters/index.mjs';
+import { adapter_of, execution_marker } from '../runner/adapters/index.mjs';
+import { prepare_agy_project } from '../runner/adapters/antigravity_cli.mjs';
 
 test('forking registers members on branches of their sessions without the executions left out', async t => {
   const home = mkdtempSync(join(tmpdir(), 'discussion-fork-'));
@@ -69,3 +71,69 @@ test('forking registers members on branches of their sessions without the execut
   assert.equal(readFileSync(claude_log, 'utf8').split('\n').filter(Boolean).length, 4, 'the source session is untouched');
   await assert.rejects(() => fork_room(home, input), /已在本机登记/);
 });
+
+test('agy room fork preserves adopted permissions and isolates a failed project record', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'discussion-fork-agy-'));
+  const variable = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const previous = process.env[variable];
+  process.env[variable] = home;
+  const names = ['Antigravity-broken', 'Antigravity', 'Antigravity-adopted'];
+  const server = createServer((request, response) => {
+    response.end(JSON.stringify({ free: { members: names.map(name => ({ name, access: 'runner', status: 'away' })) } }));
+  });
+  t.after(async () => {
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
+    await new Promise(close => server.close(close));
+    rmSync(home, { recursive: true, force: true });
+  });
+  await listen_local(server);
+  const site = `http://127.0.0.1:${server.address().port}`;
+  const path = create_agy_source(home, site, names);
+  const session = adapter_of('antigravity_cli').session;
+  const register = session.on_branch;
+  t.mock.method(session, 'on_branch', (directory, name, ...args) => {
+    if (name === names[0]) throw new Error('project write failed');
+    return register(directory, name, ...args);
+  });
+  const result = await fork_room(home, { site, room_id: 'forked', token: 'f'.repeat(32),
+    source_room_id: 'source', source_token: 's'.repeat(32) });
+  assert.deepEqual(result.members.map(member => member.status), ['failed', 'forked', 'forked'], JSON.stringify(result.members));
+  const forked = JSON.parse(readFileSync(read_registry(home).find(item => item !== resolve(path)), 'utf8'));
+  assert.ok(!forked.members[names[0]] && !forked.participants[names[0]]);
+  const directory = forked.data_directory;
+  const store = new DiscussionStore(directory);
+  const binding = store.binding(names[1]), adopted = store.binding(names[2]);
+  store.close();
+  assert.equal(forked.participants[names[2]].session_id, adopted.session_id);
+  assert.notEqual(adopted.session_id, '11111111-2222-3333-4444-555555555552');
+  assert.ok(!forked.participants[names[1]].session_id);
+  assert.equal(readdirSync(directory).filter(file => file.startsWith('agy-project-')).length, 1);
+  const prepared = prepare_agy_project(forked.participants[names[1]], binding,
+    { participant: names[1], directory, draft_directory: home, extra_directories: [], skill_directories: [] }, home);
+  assert.equal(prepared.project_id, 'outside-of-project');
+});
+
+function create_agy_source(home, site, names) {
+  const conversations = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const path = join(home, 'source.json'), data_directory = join(home, 'runtime');
+  const store = new DiscussionStore(data_directory);
+  const participants = {}, members = {};
+  for (const [index, name] of names.entries()) {
+    const session_id = `11111111-2222-3333-4444-55555555555${index}`;
+    const db = new DatabaseSync(join(conversations, `${session_id}.db`));
+    db.exec('CREATE TABLE trajectory_meta (cascade_id TEXT); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)');
+    db.prepare('INSERT INTO trajectory_meta VALUES (?)').run(session_id);
+    db.prepare('INSERT INTO steps VALUES (0,?)').run(Buffer.from('first'));
+    db.close();
+    members[name] = { token: name.repeat(4) };
+    participants[name] = { adapter: 'antigravity_cli', executable: process.execPath, project_access: 'full', cwd: home };
+    if (index === 2) participants[name].session_id = session_id;
+    store.bind(name, session_id);
+  }
+  store.close();
+  writeFileSync(path, JSON.stringify({ site, room: 'source', token: 's'.repeat(32), mode: 'free', data_directory, members, participants }));
+  register_room(home, path);
+  return path;
+}

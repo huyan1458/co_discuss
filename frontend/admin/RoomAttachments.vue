@@ -15,6 +15,8 @@ const chosen = reactive(new Map());
 const fetching = reactive(new Map());
 const clearing = reactive(new Set());
 const confirmation = ref(null);
+const CLEAR_BATCH_SIZE = 5;
+const progress = ref(null);
 const query = ref("");
 
 const bytes = (items) => items.reduce((size, file) => size + file.size, 0);
@@ -103,28 +105,37 @@ async function clear_confirmed() {
   const batch = confirmation.value;
   confirmation.value = null;
   for (const room of batch) clearing.add(room.room_id);
+  progress.value = { done: 0, total: batch.length };
+  let freed = 0;
+  const failures = [];
   try {
-    const results = await call("storage/attachments/clear-batch", {
-      rooms: batch.map(({ room_id, ids }) => ({ room_id, ids })),
-    });
-    let freed = 0;
-    const failures = [];
-    for (const result of results) {
-      const room = batch.find(item => item.room_id === result.room_id);
-      if (result.error) failures.push(t("{room}：{reason}", { room: room.title, reason: result.error }));
-      else {
-        accept_result(room, result);
-        freed += result.freed_bytes;
-        if (result.cleared.length < room.ids.length) {
-          clearing.delete(room.room_id);
-          await read_room(room.room_id).catch(failure => failures.push(t("{room}：{reason}", { room: room.title, reason: failure.message })));
+    for (let start = 0; start < batch.length; start += CLEAR_BATCH_SIZE) {
+      const rooms = batch.slice(start, start + CLEAR_BATCH_SIZE);
+      const results = await call("storage/attachments/clear-batch", {
+        rooms: rooms.map(({ room_id, ids }) => ({ room_id, ids })),
+      });
+      for (const result of results) {
+        const room = rooms.find(item => item.room_id === result.room_id);
+        if (result.error) failures.push(t("{room}：{reason}", { room: room.title, reason: result.error }));
+        else {
+          accept_result(room, result);
+          freed += result.freed_bytes;
+          if (result.cleared.length < room.ids.length) {
+            clearing.delete(room.room_id);
+            await read_room(room.room_id).catch(failure => failures.push(t("{room}：{reason}", { room: room.title, reason: failure.message })));
+          }
         }
       }
+      progress.value.done += results.length;
     }
     notify(failures.length ? "warning" : "info", [t("已释放 {size}", { size: format_storage_bytes(freed) }), ...failures].join("\n"));
     await load_storage({ quiet: true });
-  } catch (failure) { notify("error", failure.message); }
-  finally { for (const room of batch) clearing.delete(room.room_id); }
+  } catch (failure) {
+    notify("error", failure.message);
+  } finally {
+    for (const room of batch) clearing.delete(room.room_id);
+    progress.value = null;
+  }
 }
 
 /** Clear the selection of the rooms matching the search. */
@@ -141,9 +152,9 @@ function toggle_type(key) {
   <div class="attachment-tree">
     <div class="tree-actions">
       <input v-model="query" class="panel-input tree-search" type="search" :placeholder="t('按房间名搜索')" :aria-label="t('按房间名搜索')" spellcheck="false">
-      <button type="button" class="panel-button is-outline is-small" :disabled="!!clearing.size || !visible_rooms.length"
+      <button type="button" class="panel-button is-outline is-small" :disabled="!!progress || !visible_rooms.length"
         @click="select_all">{{ t("全选") }}</button>
-      <button type="button" class="panel-button is-plain is-small" :disabled="!!clearing.size || !selected.length"
+      <button type="button" class="panel-button is-plain is-small" :disabled="!!progress || !selected.length"
         @click="clear_visible">{{ t("取消全选") }}</button>
     </div>
     <fieldset class="tree-list">
@@ -203,9 +214,19 @@ function toggle_type(key) {
     </div>
     </fieldset>
     <footer class="tree-footer">
-      <span aria-live="polite">{{ summary }}</span>
-      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="!selected.length || !!clearing.size"
-        @click="confirmation = selected">{{ clearing.size ? t("清理中…") : t("清理所选附件") }}</button>
+      <div v-if="progress" class="tree-track" aria-hidden="true">
+        <div class="tree-fill" :style="{ transform: 'scaleX(' + progress.done / progress.total + ')' }"></div>
+      </div>
+      <span aria-live="polite">
+        <template v-if="!progress">{{ summary }}</template>
+        <template v-else-if="progress.done === progress.total">{{ t("正在刷新存储用量…") }}</template>
+        <template v-else>{{ t("已处理 {done} / {total} 个房间", progress) }}</template>
+      </span>
+      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="!selected.length || !!progress"
+        :aria-busy="!!progress" @click="confirmation = selected">
+        <span :class="{ invisible: progress }" :aria-hidden="!!progress">{{ t("清理所选附件") }}</span>
+        <span v-if="progress" class="tree-busy"><span class="tree-spinner" aria-hidden="true"></span>{{ t("清理中…") }}</span>
+      </button>
     </footer>
   </div>
   <UModal :open="!!confirmation" :title="t('清理所选附件')" @update:open="open => { if (!open) confirmation = null; }">
@@ -243,10 +264,23 @@ function toggle_type(key) {
 .tree-file { cursor: pointer; }
 .tree-file span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-footer { position: sticky; z-index: 1; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff; border-top: 1px solid var(--panel-line); min-height: 54px; padding: 8px 0; font-size: 13px; }
-.tree-footer button { flex: none; }
+.tree-footer button { flex: none; position: relative; }
+.tree-footer button[aria-busy="true"] { opacity: 1; color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; cursor: progress; }
+.tree-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.tree-spinner { width: 15px; height: 15px; border: 2px solid #bfdbfe; border-top-color: currentColor; border-right-color: currentColor; border-radius: 50%; animation: tree-spin .75s linear infinite; }
+.tree-track { position: absolute; inset: -1px 0 auto; height: 4px; overflow: hidden; border-radius: 4px; background: #dbeafe; }
+.tree-fill { height: 100%; background: var(--panel-blue); transform-origin: left; transition: transform .24s ease-out; }
+.tree-track::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ffffffbf, transparent); animation: tree-sweep 1.6s ease-in-out infinite; }
+@keyframes tree-spin { to { transform: rotate(1turn); } }
+@keyframes tree-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .tree-spinner, .tree-track::after { animation: none; }
+  .tree-fill { transition: none; }
+}
 .tree-confirm-list { max-height: 42vh; overflow: auto; margin-top: 12px; }
 .panel-button.tree-confirm, .panel-button.tree-confirm:hover:not(:disabled) { background: var(--panel-red); }
 @media (max-width: 540px) {
+  .tree-footer { min-height: calc(2lh + 17px); }
   .room-head > .panel-tile, .tree-file small:first-of-type { display: none; }
   .attachment-types { padding-left: 18px; }
   .tree-files { padding-left: 16px; }

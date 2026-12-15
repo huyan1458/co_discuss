@@ -1532,9 +1532,10 @@ function models(profile, options) {
 
 /** Read installed, user-invocable skills from initialization; no prompt, hooks, MCP servers or saved session. */
 function skills(profile, options = {}) {
+  const extras = (profile.extra_directories || []).map(item => typeof item === 'string' ? item : item?.path).filter(Boolean);
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--settings', '{"disableAllHooks":true}'];
+    '--settings', '{"disableAllHooks":true}', ...(extras.length ? ['--add-dir', ...extras] : [])];
   return query_catalog(profile, args, (send, finish) => ({
     start: () => send({ type: 'control_request', request_id: 'skills', request: { subtype: 'initialize' } }),
     line: line => {

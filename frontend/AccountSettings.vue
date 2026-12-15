@@ -31,8 +31,8 @@ const register_blocked = computed(() => state_key.value === "register" && !accou
 const via_entry = computed(() => Boolean(view.value.entry_account));
 // A self-hosted site keeps its own cloud space; its administrator sets it on the site rather than on a computer.
 const site_storage = computed(() => Boolean(account.value.pairing));
-const can_set_storage = computed(() => site_storage.value ? state_key.value === "profile"
-  : Boolean((via_entry.value || view.value.launch.projects_restricted) && view.value.launch.available));
+const can_set_storage = computed(() => !view.value.launch.projects_restricted &&
+  (site_storage.value ? state_key.value === "profile" : via_entry.value && view.value.launch.available));
 const storage = ref(null), storage_url = ref(""), storage_busy = ref("");
 // The storage kind being edited: the saved one until another is picked, which saves nothing until its keys are saved.
 const storage_providers = computed(() => object_storage_providers());

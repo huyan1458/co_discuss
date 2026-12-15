@@ -633,6 +633,8 @@
   "超过 {limit} 文件上限": "File limit of {limit} exceeded",
   "所在磁盘剩余 {free}（安全线 {reserve}）": "Free space on the drive: {free} (reserve: {reserve})",
   "仅删除已确认结束执行的 .scratch 临时目录，不删除房间记录、成品或旧草稿": "Clear only .scratch folders from confirmed finished runs. Room records, deliverables and old drafts are kept.",
+  "已处理 {done} / {total} 个房间": "Processed {done} of {total} rooms",
+  "正在刷新存储用量…": "Refreshing storage usage…",
   "清理中…": "Clearing…",
   "清理临时文件": "Clear temporary files",
   "全机草稿区": "Drafts on this computer",

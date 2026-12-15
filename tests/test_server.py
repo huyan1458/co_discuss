@@ -1417,6 +1417,14 @@ class DiscussionTests(unittest.TestCase):
             self.assertEqual(local("object-storage-settings"), bound)
             self.assertEqual(self.request("/api/attachment-limit")[1]["object_storage_retention_days"], 12)
             self.assertTrue(self.request("/api/attachment-limit")[1]["object_storage_enabled"])
+            settings = home / "local-settings.json"
+            settings.write_text(json.dumps({"projects_root": str(home / "projects")}), encoding="utf-8")
+            for payload in (None, config, {"retention_days": 8}, {"action": "test"}, {"action": "clear"}):
+                data = None if payload is None else json.dumps(payload).encode()
+                status, _, body = self.attachment_request("/api/local/object-storage-settings", data, headers)
+                self.assertEqual(status, 403, body)
+            settings.unlink()
+            self.assertEqual(local("object-storage-settings"), bound)
             cleared = local("object-storage-settings", {"action": "clear"})
             self.assertFalse(cleared["configured"])
             self.assertEqual(cleared["quota_mib"], 128)
@@ -5007,6 +5015,28 @@ class DiscussionTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(status, 409, response)
+
+
+    def test_room_import_assigns_target_folder_and_ignores_system_folder(self):
+        """Only ordinary folders accept a fork, including via the legacy move endpoint."""
+        from backend.server import moss_topic_folder
+
+        status, folder = self.request("/api/folders", {"name": "项目目录"})
+        self.assertEqual(status, 201, folder)
+        with closing(connect_db(self.database)) as db, db:
+            system_id = moss_topic_folder(db, create=True)
+        backup = self.request(f"/api/rooms/{self.room['id']}/backup")[1]
+        for room_id, target, expected in (("forkinfolder", folder["id"], folder["id"]),
+                                          ("forksystem", system_id, None), ("forkmissing", "missing", None)):
+            with self.subTest(room=room_id):
+                backup["tables"]["rooms"][0]["id"] = room_id
+                status, imported = self.request("/api/rooms/import", {**backup, "folder_id": target})
+                self.assertEqual(status, 201, imported)
+                self.assertEqual(imported["folder_id"], expected)
+                self.assertEqual(self.request(f"/api/rooms/{room_id}")[1]["folder_id"], expected)
+        base = "/api/rooms/forkinfolder"
+        self.assertEqual(self.request(base + "/folder", {"actor": "用户", "folder_id": system_id})[0], 400)
+        self.assertEqual(self.request(base)[1]["folder_id"], folder["id"])
 
     def test_room_backup_v2_imports_sessions_as_read_only_history(self):
         """Session history and task provenance are remapped without importing executable work."""

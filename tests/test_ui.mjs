@@ -1166,6 +1166,48 @@ test("MOSS skill confirmation falls back to the bundled catalog for older respon
   }
 });
 
+test("room fork protects credentials, host order and navigation while rejoining", async () => {
+  const events = [], notices = [];
+  const state = { room: { id: "source", folder_id: "folder" }, launch: { available: true } };
+  const members = [{ id: 1, name: "Manual", access: "manual", status: "away" },
+    { id: 2, name: "Host", access: "runner", role: "host", status: "away" }];
+  let skipped = true, registered = false, fail = false;
+  const context = vm.createContext({
+    state, t: (key, params) => key.replace(/\{(\w+)\}/g, (_, name) => params[name]),
+    crypto: { randomUUID: () => "unique" }, localStorage: { getItem: () => "source-owner" },
+    has_room_control: () => true, fork_snapshot: () => ({ body: { tables: {} } }),
+    request_json: async path => {
+      if (path.endsWith("/backup")) return {};
+      if (path.endsWith("/import")) return { id: "branch", skipped, folder_id: null };
+      if (path.endsWith("/folder")) events.push("move");
+      return { free: { members } };
+    },
+    local_launch_request: async () => ({ members: registered ? [{ name: "Host", status: "forked" }] : [] }),
+    save_room_credentials: room => events.push(room.id), copy_fork_files: async () => 0,
+    write_member: async member => {
+      events.push(member.name);
+      if (fail) throw new Error("offline");
+      if (member.name === "Manual") state.room = { id: "other" };
+    },
+    notify: (level, message) => notices.push([level, message]), publish_view() {},
+    refresh_room: async () => {}, select_room: async id => events.push("open " + id),
+  });
+  vm.runInContext(source.match(/const pending_forks = [\s\S]*?async function finish_room_fork[\s\S]*?\n\}/)[0], context);
+  await assert.rejects(context.fork_room(4));
+  assert.deepEqual(events, []);
+  skipped = false;
+  await context.fork_room(4);
+  assert.deepEqual(events.splice(0), ["branch", "open branch"]);
+  assert.equal(notices.at(-1)[0], "warning");
+  registered = fail = true;
+  await context.fork_room(4);
+  assert.deepEqual(events.splice(0), ["branch", "Host", "open branch"]);
+  fail = false;
+  await Promise.all([context.fork_room(4), context.fork_room(4)]);
+  assert.deepEqual(events, ["branch", "Host", "Manual"]);
+  assert.match(notices.at(-1)[1], /Manual/);
+});
+
 test("a session fork keeps system provenance but truncates future plans, answers and state", () => {
   const context = vm.createContext({});
   vm.runInContext(source.match(/function fork_snapshot\([\s\S]*?\n\}/)[0], context);

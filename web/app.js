@@ -12756,6 +12756,8 @@ async function copy_fork_files(source_id, room_id, token, mapping, source_token,
   return missing;
 }
 
+const pending_forks = new Set();
+
 /**
  * Branch the room into a new one at a message, as Codex branches a chat: the new room keeps the history up to it, each
  * local member continues its own session from there, and the members come back with new credentials. The source room
@@ -12764,41 +12766,77 @@ async function copy_fork_files(source_id, room_id, token, mapping, source_token,
 async function fork_room(message_id) {
   const source = state.room;
   if (!has_room_control(source.id)) throw new Error(t('此浏览器缺少房间控制凭据，请使用创建房间的浏览器或登录管理员'));
-  // Without the room credential the local service or the relay acts with this browser's administrator authority.
-  const source_token = localStorage.getItem(`discuss-access:${source.id}`) || "";
-  const snapshot = await request_json(`/api/rooms/${encodeURIComponent(source.id)}/backup`);
-  const room_id = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-  const { body, executions } = fork_snapshot(snapshot, message_id, room_id);
-  const token = crypto.randomUUID() + crypto.randomUUID();
-  const result = await request_json("/api/rooms/import", body, token);
-  save_room_credentials({ id: result.id }, token);
+  const key = `${source.id}:${message_id}`;
+  if (pending_forks.has(key)) return;
+  pending_forks.add(key);
+  try {
+    // Without the room credential the local service or the relay acts with this browser's administrator authority.
+    const source_token = localStorage.getItem(`discuss-access:${source.id}`) || "";
+    const snapshot = await request_json(`/api/rooms/${encodeURIComponent(source.id)}/backup`);
+    const room_id = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+    const { body, executions } = fork_snapshot(snapshot, message_id, room_id);
+    const token = crypto.randomUUID() + crypto.randomUUID();
+    const result = await request_json("/api/rooms/import", { ...body, ...(source.folder_id ? { folder_id: source.folder_id } : {}) }, token);
+    if (result.skipped) throw new Error(t('分支房间编号已存在，请重试。'));
+    try {
+      save_room_credentials({ id: result.id }, token);
+      await finish_room_fork(source, result, { message_id, token, source_token, body, executions });
+    } catch (error) {
+      throw new Error(t('分支房间 {id} 已创建，后续操作失败。请从房间目录打开并检查成员状态。原因：{reason}', { id: result.id, reason: error.message }));
+    }
+  } finally { pending_forks.delete(key); }
+}
+
+/** Bring back the host before any other member can be promoted by the server. */
+async function rejoin_fork_members(room_id, token, registered, problems) {
+  const created = await request_json(`/api/rooms/${encodeURIComponent(room_id)}`, undefined, token);
+  const away = (created.free?.members || []).filter(item => item.status === "away" && item.access !== "external")
+    .sort((left, right) => (right.role === "host") - (left.role === "host"));
+  const manual = [];
+  for (const member of away) {
+    if (member.access !== "runner" || registered.has(member.name)) {
+      try {
+        await write_member({ room_id, member_id: member.id, name: member.name, access: member.access, action: "rejoin", quiet: true });
+        if (member.access === "manual") manual.push(member.label || member.name);
+        continue;
+      } catch (error) {
+        problems.push(t('{value1} 未能请回：{value2}', { value1: member.label || member.name, value2: error.message }));
+      }
+    }
+    if (member.role === "host") {
+      problems.push(t('原主持人 {name} 未能请回，其余成员暂保持离开。', { name: member.label || member.name }));
+      break;
+    }
+  }
+  return manual;
+}
+
+/** Finish the imported room without overwriting a later navigation. */
+async function finish_room_fork(source, result, { message_id, token, source_token, body, executions }) {
   const problems = [];
   const missing = await copy_fork_files(source.id, result.id, token, result.attachments, source_token, body.tables.attachments || []);
   if (missing) problems.push(t('{value1} 个附件未能复制', { value1: missing }));
-  if (source.folder_id) await request_json(`/api/rooms/${result.id}/folder`, { actor: "用户", folder_id: source.folder_id })
-    .catch(error => problems.push(t('未放入原文件夹：{value1}', { value1: error.message })));
+  if (source.folder_id && !("folder_id" in result)) {
+    await request_json(`/api/rooms/${result.id}/folder`, { actor: "用户", folder_id: source.folder_id })
+      .catch(error => problems.push(t('未放入原文件夹：{value1}', { value1: error.message })));
+  }
   const local = state.launch.available
     ? await local_launch_request("room-fork", { room_id: result.id, token, source_room_id: source.id, source_token, executions })
       .catch(error => { problems.push(t('成员会话未分叉：{value1}', { value1: error.message })); return null; })
     : (problems.push(t('未连接本机服务，本机成员会话未分叉')), null);
-  // The directory learns of the new room before it can be opened.
-  await refresh_room();
-  await select_room(result.id);
   const registered = new Set((local?.members || []).filter(member => member.status !== "failed").map(member => member.name));
-  for (const member of (state.room.free?.members || []).filter(item => item.status === "away")) {
-    if (member.access === "external" || (member.access === "runner" && !registered.has(member.name))) continue;
-    // The fork's own notice below sums up who continues and who starts anew, so automatic members rejoin silently;
-    // a manual member still says it must register again with its new start command.
-    try { await change_member({ member_id: member.id, name: member.name, action: "rejoin", quiet: member.access === "runner" }); }
-    catch (error) { problems.push(t('{value1} 未能请回：{value2}', { value1: member.name, value2: error.message })); }
-  }
+  const manual = await rejoin_fork_members(result.id, token, registered, problems);
+  if (state.room?.id === source.id) await refresh_room({ room: false });
+  if (state.room?.id === source.id) await select_room(result.id);
   const fresh = (local?.members || []).filter(member => member.status === "fresh").map(member => member.name);
   const failed = (local?.members || []).filter(member => member.status === "failed").map(member => `${member.name}（${member.error}）`);
   if (failed.length) problems.push(t('未分叉、保持离开：{value1}', { value1: failed.join("、") }));
   const done = t('已从 #{value1} 分支出新房间，原房间不变', { value1: message_id });
-  // A partial fork says both the result and the problems in one warning instead of a separate notice.
-  if (problems.length) notify("warning", t('{value1}，但{value2}', { value1: done, value2: problems.join("；") }));
-  else notify("info", `${done}${fresh.length ? t('；{value1} 将以新会话开始', { value1: fresh.join("、") }) : ""}。`);
+  const notes = [done];
+  if (problems.length) notes.push(...problems);
+  else if (fresh.length) notes.push(t('{names} 将以新会话开始。', { names: fresh.join("、") }));
+  if (manual.length) notes.push(t('请用新启动指令让手动成员 {names} 重新注册。', { names: manual.join("、") }));
+  notify(problems.length ? "warning" : "info", notes.join("\n"));
   publish_view();
 }
 

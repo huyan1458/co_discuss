@@ -33,7 +33,7 @@ import { guard_remote_directories, guard_remote_request, keep_signed_approval, l
 import { applied_here, inspect_room_patch, patch_error, patch_root, record_applied_patch, run_room_patch } from './patch_apply.mjs';
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
-import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
+import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
@@ -287,7 +287,7 @@ execution-details 只读房间某次执行的过程细节（中间说明、命�
 models 按 adapter、executable 或 API profile 读取模型目录，不启动讨论或生成回答。
 sessions 浏览某个软件（adapter）保存在这台电脑上的历史会话，供挑选新成员要续接的会话，不启动 AI：action 为 list（默认；可选 cwd 只看该目录的会话、query 按标题 / 目录 / 会话 ID 筛选、offset 续读下一页，返回 sessions 与 next_offset）或 preview（须带 session_id，返回该会话末尾的对话）；软件不支持浏览时 available 为 false。其他设备只能看到常用项目目录内的会话。
 api-key 将 base_url、api_key 保存于本机私有目录，只返回 api_key_ref。
-${t('object-storage-settings 读取或保存本账号的云空间设置。绑定须提供 base_url 和 api_key_ref，保留天数和门槛可单独保存，空间上限只读。')}
+${t('object-storage-settings 读取或保存本账号的云空间设置。托管账号的云空间只能由管理员在管理面板配置。绑定须提供 base_url 和 api_key_ref，保留天数和门槛可单独保存，空间上限只读。')}
 api-check 用 API profile 向模型发送一次极短请求，核对地址、密钥、协议与模型是否可用。
 scheduler-check 用智能调度配置（provider、model、api_key_ref）向决策模型发送一道是非题，核对供应商、模型与密钥是否可用。
 image-settings 读取这台电脑的生图服务（base_url、图片模型 model、api_key_ref，configured 表示已配置 Key）；内容非空时保存。
@@ -774,7 +774,8 @@ export async function room_skills(home, raw, { read_skills = software_skills } =
   const { input, config } = await member_room_context(home, raw);
   const profile = config.participants?.[input.name];
   if (!profile) return { room_id: input.room_id, member: input.name, available: false, skills: [], reason: '本机没有此成员的软件配置，无法读取技能' };
-  const result = await read_skills({ ...profile, cwd: profile.cwd || config.cwd || '' });
+  const extra_directories = member_extra_directories(config, profile).map(item => item.path);
+  const result = await read_skills({ ...profile, cwd: profile.cwd || config.cwd || '', extra_directories });
   return { room_id: input.room_id, member: input.name, ...result, skills: result.skills.filter(skill => !PROTOCOL_SKILL_IDS.has(skill.id.toLowerCase())) };
 }
 
@@ -3879,6 +3880,11 @@ function runtime_read(config, path, read) {
  * Returns `local_members: null` when the room is not registered here.
  */
 export async function room_profiles(home, raw) {
+  return read_room_profiles(home, raw, false);
+}
+
+/** Keep fork-only provenance in the same snapshot as the exported profiles, outside the backup. */
+async function read_room_profiles(home, raw, for_fork) {
   const input = launch_input({ ...raw, entry: 'web' });
   if (!input.room_id || typeof input.token !== 'string' || !input.token.trim()) throw new Error('导出本机成员配置须提供房间编号和房间控制凭据');
   const path = registered_room_path(home, input.site, input.room_id);
@@ -3892,7 +3898,8 @@ export async function room_profiles(home, raw) {
     const session_id = sessions[name] || profile.session_id;
     return [name, session_id ? { ...kept, session_id } : kept];
   }));
-  return { room_id: input.room_id, drafts, local_members: { format: LOCAL_MEMBERS_FORMAT, version: 1, mode: 'free',
+  const provenance = for_fork ? fork_source_sessions(config, path) : {};
+  return { room_id: input.room_id, drafts, ...provenance, local_members: { format: LOCAL_MEMBERS_FORMAT, version: 1, mode: 'free',
     cwd: config.cwd, discussion_project: config.discussion_project, project_access: config.project_access, scheduler: config.scheduler,
     workflow: config.workflow, participants } };
 }
@@ -3948,6 +3955,8 @@ function register_copied_room(home, input, local, participants, keep_manual, see
   const key = createHash('sha256').update(`${input.site}/${input.room_id}`).digest('hex');
   // A leftover directory of a deleted room with the same ID would carry its old bindings, so a restore never reuses one.
   const base = join(home, 'launches', key), directory = existsSync(base) ? `${base}-${Date.now()}` : base;
+  // Seed before enumerating credentials so a failed branch has no entry in the new configuration.
+  seed(join(directory, 'runtime'));
   // Members arrive away; these placeholders are replaced by the credential issued when the owner brings each one back.
   const config = { site: input.site, room: input.room_id, token: input.token, mode: 'free', participants, keep_manual, api_home: home,
     members: Object.fromEntries(Object.keys(participants).map(name => [name, { token: `${randomUUID()}${randomUUID()}`, pending: '' }])),
@@ -3956,18 +3965,16 @@ function register_copied_room(home, input, local, participants, keep_manual, see
   validate_config(config, directory);
   mkdirSync(directory, { recursive: true });
   atomic_json(join(directory, 'config.json'), config);
-  seed(config.data_directory);
   register_room(home, join(directory, 'config.json'));
   return config.data_directory;
 }
 
 // Software whose session a fork branches; other local members start a new conversation in the forked room.
 
-/** Read only session markers needed to drop the prior host scope on a fork. */
-function fork_host_rule_sessions(home, site, room_id) {
-  const path = registered_room_path(home, site, room_id);
-  if (!path) return new Map();
-  return runtime_read(configuration_snapshot(path).config, path, db => {
+/** A configured session was adopted. Runtime bindings alone do not imply adoption. */
+function fork_source_sessions(config, path) {
+  const adopted = new Set(Object.keys(config.participants).filter(name => config.participants[name].session_id));
+  const host_rules = runtime_read(config, path, db => {
     const sessions = new Map();
     for (const row of db.prepare("SELECT key, value FROM metadata WHERE key LIKE 'expert-prompt:%'").all()) {
       try {
@@ -3977,6 +3984,35 @@ function fork_host_rule_sessions(home, site, room_id) {
     }
     return sessions;
   }) || new Map();
+  return { adopted, host_rules };
+}
+
+/** Isolate a failed adapter record or binding to its member before publishing the fork. */
+function seed_fork(directory, participants, members, branches) {
+  const store = new DiscussionStore(directory);
+  try {
+    for (const member of members) {
+      const { name } = member;
+      const branch = branches.get(name);
+      if (!branch) continue;
+      const { session_id, adopted, inherited, fork } = branch;
+      store.db.exec('SAVEPOINT member_branch');
+      try {
+        const profile = participants[name];
+        Object.assign(profile, register_branched_session(profile.adapter, directory, name, session_id, adopted));
+        store.bind(name, session_id);
+        if (inherited) store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)')
+          .run(`expert-prompt:${name}`, JSON.stringify({ session_id, hash: '', host_rule: true, host_rule_seen: true }));
+        // Claude's native fork happens on the next turn.
+        if (fork) store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)')
+          .run(`session-fork:${name}`, JSON.stringify(fork));
+      } catch (error) {
+        store.db.exec('ROLLBACK TO member_branch');
+        delete participants[name];
+        Object.assign(member, { status: 'failed', error: error.message });
+      } finally { store.db.exec('RELEASE member_branch'); }
+    }
+  } finally { store.close(); }
 }
 
 /**
@@ -3990,15 +4026,15 @@ export async function fork_room(home, raw) {
   if (!input.room_id || typeof input.token !== 'string' || !input.token.trim() || typeof raw.source_room_id !== 'string' || typeof raw.source_token !== 'string') {
     throw new Error('分支须提供新房间与原房间的编号和控制凭据');
   }
-  const local = (await room_profiles(home, { site: input.site, room_id: raw.source_room_id, token: raw.source_token })).local_members;
+  const { local_members: local, adopted, host_rules } = await read_room_profiles(home,
+    { site: input.site, room_id: raw.source_room_id, token: raw.source_token }, true);
   if (!local) return { room_id: input.room_id, registered: false, members: [] };
   await site_request(input.site, `/api/rooms/${input.room_id}/inbox`, input.token);
   const room = await site_request(input.site, `/api/rooms/${input.room_id}`, input.token);
   if (registered_room_path(home, input.site, input.room_id)) throw new Error('分支房间已在本机登记');
   const runners = new Set(room.free.members.filter(member => member.access === 'runner' && member.status !== 'removed').map(member => member.name));
   const left_out = raw.executions && typeof raw.executions === 'object' ? raw.executions : {};
-  const participants = {}, members = [], bindings = {}, forks = {}, inherited_rules = new Set();
-  const source_rule_sessions = fork_host_rule_sessions(home, input.site, raw.source_room_id);
+  const participants = {}, members = [], branches = new Map();
   for (const [name, exported] of Object.entries(local.participants)) {
     if (!runners.has(name)) continue;
     try {
@@ -4014,26 +4050,12 @@ export async function fork_room(home, raw) {
       const branch = await branch_session(located, profile.session_id, (left_out[name] || []).filter(Number.isInteger), { always: true });
       const { session_id, ...forked } = located;
       participants[name] = forked;
-      bindings[name] = branch.session_id;
-      if (branch.session_id && source_rule_sessions.get(name) === session_id) inherited_rules.add(name);
-      if (branch.fork) forks[name] = branch.fork;
+      branches.set(name, { ...branch, adopted: adopted.has(name), inherited: branch.session_id && host_rules.get(name) === session_id });
       members.push({ name, status: branch.session_id ? 'forked' : 'fresh' });
     } catch (error) { members.push({ name, status: 'failed', error: error.message }); }
   }
   if (!Object.keys(participants).length && !local.cwd && !local.scheduler) return { room_id: input.room_id, registered: false, members };
-  register_copied_room(home, input, local, participants, [], data_directory => {
-    const store = new DiscussionStore(data_directory);
-    try {
-      for (const [name, session_id] of Object.entries(bindings)) {
-        store.bind(name, session_id);
-        if (inherited_rules.has(name)) store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)')
-          .run(`expert-prompt:${name}`, JSON.stringify({ session_id, hash: '', host_rule: true, host_rule_seen: true }));
-      }
-      // A Claude fork happens on the member's next turn; the runner keeps it pending until that session exists.
-      for (const [name, fork] of Object.entries(forks)) store.db.prepare('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        .run(`session-fork:${name}`, JSON.stringify(fork));
-    } finally { store.close(); }
-  });
+  register_copied_room(home, input, local, participants, [], directory => seed_fork(directory, participants, members, branches));
   return { room_id: input.room_id, registered: true, members };
 }
 
@@ -8148,6 +8170,10 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'room-settings' && input) result = await room_settings(home, input);
   else if (positionals[0] === 'api-key' && input) result = save_api_key(home, { base_url: input.base_url, api_key: input.api_key });
   else if (positionals[0] === 'object-storage-settings') {
+    if (restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') {
+      throw Object.assign(new Error(t('托管账号的云空间只能由管理员在管理面板配置。')),
+        { code: 'storage_admin_required', http_status: 403, details: {} });
+    }
     result = await account_object_storage(home, input);
   }
   else if (positionals[0] === 'api-check' && input) result = await api_check(home, input);

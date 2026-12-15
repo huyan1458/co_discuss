@@ -240,19 +240,30 @@ function manifest_skills(path, base, visited = new Set()) {
   return { skills: skills.filter(skill => !manifest.exclude?.includes(skill.id)), exclude: manifest.exclude || [] };
 }
 
+/** Walk from one workspace folder up to its repository root, ordered outer-to-inner so closer folders win. */
+function agy_ancestors(root) {
+  const ancestors = [];
+  for (let directory = root; directory; directory = dirname(directory)) {
+    ancestors.push(directory);
+    if (existsSync(join(directory, '.git'))) break;
+    if (dirname(directory) === directory) { ancestors.splice(1); break; }
+  }
+  return ancestors.reverse();
+}
+
 /** Read agy's installed local skills and project manifests, without starting its model or creating a conversation. */
 export function agy_skills(profile, { home = homedir() } = {}) {
   const global = join(home, '.gemini', 'config');
   const personal = manifest_skills(join(global, 'skills.json'), global);
   const skills = [...skill_source(join(global, 'skills')), ...personal.skills];
   const excluded = new Set(personal.exclude);
-  const ancestors = [];
-  for (let directory = profile.cwd; directory; directory = dirname(directory)) {
-    ancestors.push(directory);
-    if (existsSync(join(directory, '.git'))) break;
-    if (dirname(directory) === directory) { ancestors.splice(1); break; }
-  }
-  for (const directory of ancestors.reverse()) {
+  const main_dirs = agy_ancestors(profile.cwd);
+  const extra_dirs = (profile.extra_directories || [])
+    .map(item => typeof item === 'string' ? item : item?.path)
+    .filter(Boolean)
+    .flatMap(agy_ancestors)
+    .filter(dir => !main_dirs.some(main => same_path(main, dir)));
+  for (const directory of [...unique_paths(extra_dirs), ...main_dirs]) {
     const project = manifest_skills(join(directory, '.agents', 'skills.json'), directory);
     skills.push(...skill_source(join(directory, '.agents', 'skills')), ...project.skills);
     project.exclude.forEach(name => excluded.add(name));
@@ -401,6 +412,14 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   const saved = { project_id: AGY_OUTSIDE_PROJECT, session_id: binding.session_id || record.session_id || '' };
   atomic_json(record_path, saved);
   return { project_id: AGY_OUTSIDE_PROJECT, settings_path, directories, bind: session_id => atomic_json(record_path, { ...saved, session_id }) };
+}
+
+/** Adopted conversations keep their own grants. Only room-created sessions use the room's settings. */
+export function register_branched_agy_session(directory, participant, session_id, adopted) {
+  if (adopted) return { session_id };
+  if (!directory || !participant || !session_id) return;
+  const key = createHash('sha256').update(participant).digest('hex');
+  atomic_json(join(directory, `agy-project-${key}.json`), { project_id: AGY_OUTSIDE_PROJECT, session_id });
 }
 
 /**
@@ -1179,7 +1198,7 @@ export const antigravity_cli = {
     }
     return agy_failure_class(reason);
   },
-  session: { path: session_path, exists: session_exists, owns: session_exists, branch, settings: session_settings,
+  session: { path: session_path, exists: session_exists, owns: session_exists, branch, on_branch: register_branched_agy_session, settings: session_settings,
     usage: session_usage, list: list_sessions, preview: preview_session,
     remove: (id, { home = homedir() } = {}) => remove_conversation(join(home, '.gemini', 'antigravity-cli'), id),
     history: ({ home = homedir() } = {}) => conversation_history(join(home, '.gemini', 'antigravity-cli')) },

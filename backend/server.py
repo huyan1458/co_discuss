@@ -2573,8 +2573,12 @@ def manage_room(connection, room_id, action, payload, *, automatic_archive=False
         folder_id = payload.get("folder_id")
         if folder_id is not None and not isinstance(folder_id, str):
             raise ValueError(Text('文件夹编号格式无效'))
-        if folder_id is not None and connection.execute("SELECT 1 FROM topic_folders WHERE id=?", (folder_id,)).fetchone() is None:
-            raise ValueError(Text('文件夹不存在'))
+        if folder_id is not None:
+            folder = connection.execute("SELECT system_kind FROM topic_folders WHERE id=?", (folder_id,)).fetchone()
+            if not folder:
+                raise ValueError(Text('文件夹不存在'))
+            if folder["system_kind"]:
+                raise ValueError(Text('不能将房间移入系统文件夹'))
         connection.execute("UPDATE room_folder_assignments SET folder_id=? WHERE room_id=?", (folder_id, room_id))
     elif action == "detach":
         # Display only: the parent link stays, so relay cards and `parent_room_id` keep working either way.
@@ -10285,7 +10289,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.respond(result)
         if parts == ["api", "rooms", "import"] and method == "POST":
             # Folder rows are export metadata, not imported site state (including the MOSS system folder).
-            result = import_room(connection, self.read_payload(MAX_IMPORT_BYTES), self.headers.get("X-Discussion-Token", ""))
+            payload = self.read_payload(MAX_IMPORT_BYTES)
+            result = import_room(connection, payload, self.headers.get("X-Discussion-Token", ""),
+                                 folder_id=payload.get("folder_id", "") if isinstance(payload, dict) else "")
             connection.commit()
             return self.respond(result, 200 if result.get("skipped") else 201)
         if parts == ["api", "folders"] and method == "POST":

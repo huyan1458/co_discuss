@@ -2197,7 +2197,11 @@ const skill_adapter = computed(() => {
 });
 const supports_member_skills = computed(() => adapter_capabilities(skill_adapter.value).local_skills);
 const can_read_member_skills = computed(() => supports_member_skills.value && Boolean(view.value.access?.can_manage && (view.value.launch?.available || view.value.launch?.remote)));
-const member_skill_key = computed(() => `${skill_member.value}:${skill_adapter.value}`);
+const member_skill_roots = computed(() => [
+  project_directory.value || "",
+  ...(room_models.value?.extra_directories || []).map(item => typeof item === "string" ? item : item?.path || ""),
+].filter(Boolean).join("\0"));
+const member_skill_key = computed(() => `${skill_member.value}:${skill_adapter.value}:${member_skill_roots.value}`);
 const selected_skill_catalog = computed(() => member_skill_catalog.value[member_skill_key.value]);
 const member_skill_group = computed(() => addressed_skill_member.value
   ? t('{value1} 的本机技能', { value1: bridge.display_name(addressed_skill_member.value) }) : t('主持人的本机技能'));

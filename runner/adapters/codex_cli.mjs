@@ -638,6 +638,8 @@ function models(profile, options) {
 /** Read Codex's enabled skills for this member's directory without creating a thread or starting a turn. */
 export function codex_skills(profile, options = {}) {
   const cwd = profile.cwd || homedir();
+  const extras = (profile.extra_directories || []).map(item => typeof item === 'string' ? item : item?.path).filter(Boolean);
+  const cwds = [...new Set([cwd, ...extras])];
   return query_catalog(profile, ['app-server', '--listen', 'stdio://'], (send, finish) => ({
     start: () => send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'codiscuss', version: '0.2.1' } } }),
     line: line => {
@@ -646,12 +648,12 @@ export function codex_skills(profile, options = {}) {
       if (reply.error) return finish(new Error('Codex 技能目录查询失败，请检查 CLI 版本'));
       if (reply.id === 0) {
         send({ method: 'initialized', params: {} });
-        send({ id: 1, method: 'skills/list', params: { cwds: [cwd], forceReload: true } });
+        send({ id: 1, method: 'skills/list', params: { cwds, forceReload: true } });
         return;
       }
-      const catalog = reply.result?.data?.[0];
-      if (!Array.isArray(catalog?.skills)) return finish(new Error('Codex 未返回技能目录'));
-      finish(null, catalog.skills.filter(skill => skill.enabled !== false).map(skill => ({
+      const catalogs = reply.result?.data;
+      if (!Array.isArray(catalogs) || !catalogs.some(catalog => Array.isArray(catalog?.skills))) return finish(new Error('Codex 未返回技能目录'));
+      finish(null, catalogs.flatMap(catalog => catalog?.skills || []).filter(skill => skill.enabled !== false).map(skill => ({
         id: skill.name, label: skill.interface?.displayName || skill.name, description: skill.description || '',
         prompt: `$${skill.name} `,
       })));

@@ -403,6 +403,12 @@ export async function branch_session(profile, session_id, executions, { always =
   return branch(profile, session_id, executions.map(execution_marker), { always, env, home, spawn_process });
 }
 
+/** Record branch metadata and return any profile fields the adapter needs to preserve the source permissions. */
+export function register_branched_session(adapter_id, directory, participant, session_id, adopted) {
+  if (!session_id) return;
+  return adapter_of(adapter_id)?.session?.on_branch?.(directory, participant, session_id, adopted);
+}
+
 /** Resolve the explicit model this delivery uses, or a confirmed ID of its actual bound session. */
 export function delivery_model_identity(profile, binding, { inbox = false, observed, default_model = () => '' } = {}) {
   const facts = adapter_profile(profile?.adapter);
