@@ -3,8 +3,9 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 
 import { create_lease_limiter, lending_guarantees, member_default_label, open_lender_roots } from './adapters/index.mjs';
-import { adapter_capabilities } from './adapters/profiles.mjs';
+import { API_PROVIDERS, adapter_capabilities, adapter_profile } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
+import { MAX_EXPERT_PROMPT } from './expert_prompts.mjs';
 import { t } from './i18n.mjs';
 import { canonical_json } from './order_fields.mjs';
 import { day_start, link_store, local_site, order_decide, order_error, RUN_LIMIT_MS, sha256, with_ledger, write_transaction } from './orders.mjs';
@@ -28,7 +29,7 @@ const LINK_ID = /^lnk_[a-f0-9]{16}$/;
 const CODE_ID = /^(?:key|hire)_[a-f0-9]{16}$/;
 const ORDER_ID = /^ord_[a-f0-9]{16}$/;
 export const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const TEXT_LIMITS = { title: 80, intro: 1000, note: 80, brief: 2000, contact: 200 };
+const TEXT_LIMITS = { title: 80, intro: 1000, note: 80, brief: 2000, contact: 200, label: 80, prompt: MAX_EXPERT_PROMPT };
 // A service by time (B2 §0 #31004): a code's time of use, and the longest one turn may run.
 const USE_MINUTES_MAX = 525_600;
 const TIMEOUT_MAX = 1440;
@@ -105,8 +106,8 @@ function service_workflow(home, ref, ctx) {
  * card named and set as the new-room panel adds them. The host is the template's, else its first member, else the
  * first card's.
  */
-function service_members(home, template, workflow) {
-  const defaults = Object.fromEntries(Object.entries(launch_settings(home).participants || {})
+function service_members(home, template, workflow, saved = launch_settings(home).participants || {}) {
+  const defaults = Object.fromEntries(Object.entries(saved)
     .map(([name, profile]) => { const { session_id: _session, source_thread_id: _thread, ...rest } = profile || {}; return [name, rest]; }));
   const participants = {}, cards = {}, people = [], card_problems = [], unisolated = { template: [], workflow: [] };
   for (const { name, mode, ...choice } of template.members) {
@@ -127,6 +128,41 @@ function service_members(home, template, workflow) {
   const host = template.host || template.members.find(member => member.mode === 'cli')?.name || Object.values(cards)[0] || '';
   if (!host) people.push({ rule: 'no_host' });
   return { host, participants, cards, people, card_problems, unisolated };
+}
+
+const MEMBER_FIELDS = ['platform', 'adapter', 'model', 'effort', 'service_tier', 'label', 'prompt'];
+
+// Only select a locally configured client. Never accept paths, API credentials or session bindings from the form.
+function direct_expert(home, member) {
+  if (!member || typeof member !== 'object' || Array.isArray(member) || !member.adapter
+      || Object.entries(member).some(([key, value]) => !MEMBER_FIELDS.includes(key) || typeof value !== 'string'))
+    throw order_error('invalid_request', 400, '进房专家配置无效，请选择已配置的软件');
+  const { adapter, platform, label, prompt, ...settings } = member;
+  const saved = launch_settings(home).participants || {};
+  const facts = adapter_profile(adapter);
+  const name = platform ?? facts?.platform;
+  const valid = facts?.kind === 'api' ? Object.hasOwn(API_PROVIDERS, name) : name === facts?.platform;
+  if (!name || !valid || !Object.hasOwn(saved, name) || saved[name]?.adapter !== adapter)
+    throw order_error('invalid_request', 400, '请选择已配置且与接入方式匹配的平台，模型 API 须指定平台');
+  const people = service_members(home, { members: [{ name, mode: 'cli', adapter, ...settings }] }, null, saved);
+  const profile = people.participants[name];
+  if (!profile) throw order_error('invalid_request', 400, '进房专家配置无效，请选择已配置的软件');
+  if (platform) profile.platform = name;
+  profile.label = text_field(member, 'label') || member_default_label(name);
+  if (prompt) profile.prompt = text_field(member, 'prompt');
+  return people;
+}
+
+// Older leases use the template's name-keyed map. Direct listings carry one profile in an array.
+function hire_expert(participants) {
+  const [name, profile] = Object.entries(participants)[0];
+  return { name: profile.label || name, profile };
+}
+
+function hire_details(snapshot, row) {
+  const { name, profile } = hire_expert(snapshot.participants);
+  const member = Object.fromEntries(MEMBER_FIELDS.filter(key => profile[key] !== undefined).map(key => [key, profile[key]]));
+  return { member: { ...member, label: name }, service_note: row.brief || '' };
 }
 
 /** How the service delivers: a number of opportunities with followups, or a stretch of time from a code's first use. */
@@ -184,15 +220,22 @@ function service_strategy(brief) {
 
 /**
  * Read step for listing a service (red line 1): every check by item, and the revision it must be made with. The setup is
- * a room template, a workflow and the note for the host; nothing is read from an existing room.
+ * one selected expert or a room template with an optional workflow. Nothing is read from an existing room.
  */
 export async function link_check(home, ctx, body = {}) {
-  const channel = channel_of(body), delivery = delivery_of(body), brief = text_field(body, 'brief');
-  const library = read_room_templates(home);
-  const template_id = body.template_id || library.default_id;
-  const template = library.templates.find(item => item.id === template_id);
+  const channel = channel_of(body), delivery = delivery_of(body);
+  const hire = channel === 'hire' ? hire_settings(home, body, ctx) : null;
+  const direct = body.member !== undefined;
+  if ((direct && !hire) || (hire && body.workflow))
+    throw order_error('invalid_request', 400, '仅进房服务可直接指定一位专家，且不能带工作流');
+  const brief = text_field(hire && body.service_note !== undefined ? { brief: body.service_note } : body, 'brief');
+  const library = direct ? null : read_room_templates(home);
+  const template_id = direct ? null : body.template_id || library.default_id;
+  const template = library?.templates.find(item => item.id === template_id);
   const flow = service_workflow(home, body.workflow, ctx);
-  const people = template ? service_members(home, template, flow.workflow) : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {}, unisolated: { template: [], workflow: [] } };
+  const people = direct ? direct_expert(home, body.member)
+    : template ? service_members(home, template, flow.workflow)
+    : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {}, unisolated: { template: [], workflow: [] } };
   const base = link_base(home);
   const workflow_problems = [...flow.problems, ...people.card_problems];
   const checks = [
@@ -201,18 +244,18 @@ export async function link_check(home, ctx, body = {}) {
     { item: 'workflow', ok: !workflow_problems.length, problems: workflow_problems, unisolated: people.unisolated.workflow },
     { item: 'site', ok: Boolean(base), problems: base ? [] : [{ rule: 'site_unbound' }] },
   ];
-  const hire = channel === 'hire' ? hire_settings(home, body, ctx) : null;
-  if (hire && (body.workflow || template?.members.length !== 1 || Object.keys(people.participants).length !== 1))
+  if (hire && !direct && (template?.members.length !== 1 || Object.keys(people.participants).length !== 1))
     throw order_error('invalid_request', 400, '进房服务须选择单成员模板且不带工作流');
-  const strategy = service_strategy(brief);
-  const snapshot = template ? { service_room: !hire, ...(hire ? { hire } : {}), template_id, template_name: template.name,
-    host: people.host, participants: people.participants, host_strategy: strategy,
+  const snapshot = direct ? { service_room: false, hire, template_id: null, template_name: null, service_note: brief,
+    participants: Object.values(people.participants), timeout_minutes: delivery.timeout_minutes }
+    : template ? { service_room: !hire, ...(hire ? { hire } : {}), template_id, template_name: template.name,
+    host: people.host, participants: people.participants, host_strategy: service_strategy(brief),
     ...(flow.workflow ? { workflow: { id: flow.workflow.id, label: flow.workflow.label || flow.workflow.id, description: flow.workflow.description || '',
       revision: folder_revision(flow.workflow.directory, true), members: people.cards } } : {}),
     timeout_minutes: delivery.timeout_minutes } : null;
   const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
   return { ready: checks.every(item => item.ok), checks, revision,
-    setup: { host: people.host || '', members: Object.keys(people.participants), cards: people.cards,
+    setup: { host: people.host || '', members: direct ? [snapshot.participants[0].label] : Object.keys(people.participants), cards: people.cards,
       ...(hire ? { guarantees: lending_guarantees(Object.values(people.participants)[0].adapter) } : {}) },
     _snapshot: snapshot, _base: base, _store: flow.store, _delivery: delivery, _brief: brief };
 }
@@ -241,7 +284,7 @@ async function link_view(home, row, base) {
   const delivery = delivery_view(row);
   const template = snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id) : null;
   return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: snapshot.hire ? 'hire' : 'site',
-    ...(snapshot.hire ? { hire: snapshot.hire, leases: lease_list(home, row.link_id) } : {}),
+    ...(snapshot.hire ? { hire: snapshot.hire, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id) } : {}),
     followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name: template?.name || null,
     brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
@@ -255,7 +298,7 @@ export async function link_create(home, ctx, body, now = Date.now()) {
   if (checked.revision !== body.revision) throw order_error('setup_changed', 409, '模板、工作流、服务说明或交付方式在检查后变了，请重新检查');
   if (!checked.ready) throw order_error('not_ready', 409, '前置检查没有全部通过', {}, { checks: checked.checks });
   const snapshot = checked._snapshot, delivery = checked._delivery;
-  const fallback = snapshot.workflow?.label || snapshot.template_name;
+  const fallback = snapshot.workflow?.label || snapshot.template_name || snapshot.participants[0]?.label;
   const title = text_field(body, 'title', fallback) || fallback;
   const intro = text_field(body, 'intro', snapshot.workflow?.description || '');
   const contact = text_field(body, 'contact');
@@ -727,13 +770,13 @@ function reserve(db, link, code, payload, options) {
   const lease_id = machine.id + '_' + randomBytes(16).toString('hex'), keys = command_keys();
   const deadline = Math.min(now + RESERVE_MS, code.expires_at);
   const until = Math.ceil((deadline + hire.minutes * 60000) / 1000);
-  const [name, profile] = Object.entries(participants)[0];
+  const { name, profile } = hire_expert(participants);
   const ticket = { lease_id, client_nonce: nonce, deadline, relay_url: site, expected_pubkey: keys.sign_public_key,
     enc_pubkey: keys.public_key, relay_token: relay_ticket(machine, 'machine', lease_id, until),
     expert: { name, model: profile.model || '', minutes: hire.minutes } };
   db.prepare("INSERT INTO order_leases(lease_id,code_id,link_id,nonce,state,created_at,deadline) VALUES(?,?,?,?,'reserved',?,?)")
     .run(lease_id, code.code_id, link.link_id, nonce, now, deadline);
-  outstanding.set(lease_id, { ticket, keys, relay_token: relay_ticket(machine, 'request', lease_id, until), profile, hire, brief: link.brief });
+  outstanding.set(lease_id, { ticket, keys, relay_token: relay_ticket(machine, 'request', lease_id, until), profile, hire, brief: [profile.prompt, link.brief].filter(Boolean).join('\n\n') });
   return reply(200, ticket);
 }
 
@@ -748,7 +791,7 @@ function preview(db, link, code, now) {
   const { hire, participants } = JSON.parse(link.snapshot);
   if (daily_remaining(db, link.link_id, hire, now) <= 0) return reply(429, { error: 'daily_limit', reason: t('今日额度已用完') });
   const slots = db.prepare("SELECT count(*) AS n, min(deadline) AS first FROM order_leases WHERE link_id=? AND state IN ('reserved','active')").get(link.link_id);
-  const [name, profile] = Object.entries(participants)[0];
+  const { name, profile } = hire_expert(participants);
   return reply(200, { expert: { name, model: profile.model || '', minutes: hire.minutes },
     ...(slots.n >= hire.capacity ? { full: true, retry_after_sec: Math.max(1, Math.ceil((slots.first - now) / 1000)) } : {}) });
 }
@@ -1013,7 +1056,7 @@ export async function answer_order_link(home, frame, options = {}) {
 // ---- Command line: codiscuss order-link | order-key | order ----
 
 const CLI_USAGE = {
-  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--channel site|hire] [--hire JSON] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
+  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--channel site|hire] [--adapter A] [--platform NAME] [--model M] [--effort E] [--service-tier T] [--label NAME] [--prompt TEXT] [--service-note TEXT] [--hire JSON] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
   'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--purpose personal|distribution] [--credits N | --minutes M] [--days D] [--note TEXT]',
   order: 'codiscuss order rooms|list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
@@ -1024,7 +1067,9 @@ function cli_service(values) {
     : { mode: values.delivery || 'time', timeout_minutes: values['timeout-minutes'] };
   const channel = values.channel || 'site';
   const hire = values.hire ? JSON.parse(values.hire) : {};
-  return { ...(channel !== 'site' ? { channel, hire } : {}), ...(values.template ? { template_id: values.template } : {}), delivery,
+  const member = Object.fromEntries(MEMBER_FIELDS.map(key => [key, values[key.replace('_', '-')]]).filter(([, value]) => value !== undefined));
+  return { ...(channel !== 'site' ? { channel, hire } : {}), ...(Object.keys(member).length ? { member } : {}),
+    ...(values['service-note'] !== undefined ? { service_note: values['service-note'] } : {}), ...(values.template ? { template_id: values.template } : {}), delivery,
     ...(values.workflow ? { workflow: { id: values.workflow, scope: values.project ? 'project' : 'global', ...(values.project ? { project_id: values.project } : {}) } } : {}),
     ...(values.brief !== undefined ? { brief: values.brief } : {}) };
 }
@@ -1055,9 +1100,11 @@ export async function order_cli(group, args) {
   const { parseArgs } = await import('node:util');
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
     ['room', 'revision', 'title', 'intro', 'contact', 'followups', 'link', 'count', 'credits', 'days', 'note', 'code', 'turn', 'access-file',
-      'template', 'workflow', 'project', 'brief', 'delivery', 'minutes', 'timeout-minutes', 'purpose', 'channel', 'hire']
+      'template', 'workflow', 'project', 'brief', 'delivery', 'minutes', 'timeout-minutes', 'purpose', 'channel', 'hire',
+      'adapter', 'platform', 'model', 'effort', 'service-tier', 'label', 'prompt', 'service-note']
       .map(name => [name, { type: 'string' }]).concat([['help', { type: 'boolean', short: 'h' }]])) });
-  const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${t('主持人只在房主明确要求时上架服务或发使用码；房间和身份由任务凭据补齐。')}\n`;
+  const hint = group === 'order-link' ? t('进房可用 --channel hire --adapter 指定一位专家，模型 API 加 --platform 平台名；也可用 --template 选择单成员模板。先 check，再用相同配置及 --revision 创建服务。') + '\n' : '';
+  const usage = `${t('用法：{usage}', { usage: CLI_USAGE[group] })}\n${hint}${t('主持人只在房主明确要求时上架服务或发使用码；房间和身份由任务凭据补齐。')}\n`;
   if (values.help || !positionals.length) return process.stdout.write(usage);
   const request = cli_request(group, positionals, values);
   if (!request) throw new Error(usage.trim());

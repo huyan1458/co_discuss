@@ -1100,7 +1100,7 @@ test('official roster uses the default group order and preserves the other row w
   const names = ['Custom', 'CodeBuddy', 'Qwen', 'DSH', 'DeepSeek', 'Antigravity', 'Grok', 'Codex', 'OpenAI', 'Anthropic', 'Claude'];
   const defaults = ordered_roster_platforms(names);
   assert.deepEqual(defaults.filter(name => roster_platform_group(name) === 'subscription'),
-    ['Claude', 'Codex', 'Antigravity', 'Grok', 'CodeBuddy', 'DSH']);
+    ['Claude', 'Codex', 'Antigravity', 'Grok', 'DSH', 'CodeBuddy']);
   assert.deepEqual(defaults.filter(name => roster_platform_group(name) === 'api'),
     ['Anthropic', 'OpenAI', 'DeepSeek', 'Qwen', 'Custom']);
   const saved = ['DeepSeek', 'Codex', 'Claude', 'OpenAI'];

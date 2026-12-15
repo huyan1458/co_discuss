@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { accept_hire_preview, hire_error, hire_preview_ready, parse_hire_text } from "../frontend/external-members.js";
-import { code_state } from "../frontend/order-links.js";
+import { code_state, hire_member } from "../frontend/order-links.js";
 
 // The service page copies `<link>#code=<code>`; a borrower may also paste the two apart (plan 官方外部专家租借 M3).
+test("hire requests keep the selected API platform without local connection details", () => {
+  for (const platform of ["DeepSeek", "Qwen"]) {
+    const member = { platform, adapter: "api", model: "shared-model" };
+    assert.deepEqual(hire_member({ ...member, base_url: "https://example.test", api_key_ref: "private", session_id: "local" }), member);
+  }
+});
+
 test("borrowing reads the service link and code from either form the lender hands out", () => {
   const link = "https://relay.example.pages.dev/o/0123456789abcdef0123456789abcdef/tok_abc";
   const code = "Abcd_efgh-1234ijkl";

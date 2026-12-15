@@ -454,6 +454,8 @@ function saved_api(home, ai) {
 function ai_identity(home, ai) {
   const profile = adapter_profile(ai.adapter);
   if (profile?.kind !== 'api') return { adapter: ai.adapter, platform: profile?.platform || 'Custom', model: String(ai.model || '').slice(0, MODEL_LIMIT) };
+  if (Object.hasOwn(API_PROVIDERS, ai.platform))
+    return { adapter: ai.adapter, platform: ai.platform, model: String(ai.model || '').slice(0, MODEL_LIMIT) };
   const [name, api] = saved_api(home, ai);
   const platform = String(name || '').split('-')[0];
   return { adapter: ai.adapter, platform: Object.hasOwn(API_PROVIDERS, platform) ? platform : 'Custom', model: String(ai.model || api?.model || '').slice(0, MODEL_LIMIT) };
@@ -1047,7 +1049,7 @@ async function expire_approvals(home, id, deps, now) {
  * answers; one that refuses (an older version has no such route) is not asked again for this AI.
  */
 async function report_ai(home, record, deps) {
-  const identity = ai_identity(home, record.ai), reported = JSON.stringify(identity);
+  const identity = ai_identity(home, record.hire?.profile ?? record.ai), reported = JSON.stringify(identity);
   if (record.ai_reported === reported) return;
   try { await member_api(home, record.id, 'POST', MEMBER_API.ai(record.room), identity, deps); }
   catch (error) { if (!(error.status >= 400 && error.status < 500)) return; }

@@ -200,7 +200,7 @@ const facts = computed(() => preset.value ? [
     : { label: t('模型'), value: profile.value.model || t('软件默认模型') },
   ...profile.value.effort ? [{ label: t('强度'), value: effort_label.value }] : [],
   ...speed_fact.value,
-  { label: t('项目'), value: access_label(access.value), ...(access.value !== "read" ? { tone: "warn" } : {}) },
+  ...props.joining ? [] : [{ label: t('项目'), value: access_label(access.value), ...(access.value !== "read" ? { tone: "warn" } : {}) }],
 ] : [
   ...automatic.value ? [{ label: t('状态'), value: props.status.text, tone: props.status.tone }] : [],
   { label: t('启动'), value: launch_fact.value },

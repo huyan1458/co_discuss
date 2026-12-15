@@ -4,7 +4,7 @@ import ServiceRooms from "./ServiceRooms.vue";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
-import { code_state, keep_link, load_order_detail, order_command, order_links_state } from "./order-links.js";
+import { code_state, hire_expert_name, keep_link, load_order_detail, order_command, order_links_state } from "./order-links.js";
 import { time_ms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import LimitPicker, { format_duration } from "./LimitPicker.vue";
@@ -37,6 +37,7 @@ const tab = ref("codes");
 const links = computed(() => order_links_state.links || []);
 const link_of = (link_id) => links.value.find((link) => link.link_id === link_id) || null;
 const link = computed(() => link_of(props.linkId));
+const expert = computed(() => hire_expert_name(link.value));
 // "进房" lends one expert into the borrower's own room: its third tab lists the leases, with no way into that room.
 const hiring = computed(() => link.value?.channel === "hire");
 const tabs = computed(() => ({ codes: t("使用码"), config: t("服务配置"), rooms: hiring.value ? t("借出记录") : t("服务房间") }));
@@ -195,7 +196,7 @@ function code_terms_text(code) {
   return t("可用 {span}，{time} 结束 · 最近使用 {used}", { span: span_text(code.minutes), time: time_text(code.expires_at), used: time_text(code.last_used_at) });
 }
 const qr_svg = computed(() => qr_open.value && link.value?.url ? renderSVG(link.value.url, { border: 1 }) : "");
-const hire_text = (hire) => t("进房：同时 {capacity} 份 · 每份最长 {minutes} 分钟 · 每份 {answers} 次回答", { capacity: hire?.capacity ?? 0, minutes: hire?.minutes ?? 0, answers: hire?.answers ?? 0 });
+const hire_text = (hire) => t("借出专家：同时 {capacity} 份 · 每份最长 {minutes} 分钟 · 每份 {answers} 次回答", { capacity: hire?.capacity ?? 0, minutes: hire?.minutes ?? 0, answers: hire?.answers ?? 0 });
 const lease_reason = (lease) => lease.reason ? LEASE_REASONS[lease.reason] || lease.reason : "";
 function lease_text(lease) {
   if (lease.state === "ended") return t("{start} 开始 · {end} 结束 · {reason}", { start: time_text(lease.created_at), end: time_text(lease.ended_at), reason: lease_reason(lease) || t("原因未知") });
@@ -228,7 +229,7 @@ function lease_text(lease) {
       </UPopover>
       <UButton icon="i-lucide-external-link" size="xs" color="neutral" variant="soft" :aria-label="t('自己试试')" :title="t('自己试试')" :disabled="!link.url" :to="link.url || undefined" target="_blank" rel="noopener noreferrer" />
     </div>
-    <small v-if="hiring" class="order-manage-meta">{{ t("专家 {template}", { template: link.template_name || t("默认") }) }} · {{ hire_text(link.hire) }}</small>
+    <small v-if="hiring" class="order-manage-meta">{{ t("专家 {template}", { template: expert }) }} · {{ hire_text(link.hire) }}</small>
     <small v-else class="order-manage-meta">{{ t("模板 {template} · 工作流 {workflow} · {rooms} 间房", { template: link.template_name || t("默认"), workflow: link.workflow || t("不用"), rooms: link.rooms ?? 0 }) }} · {{ delivery_text(link.delivery) }}</small>
     <nav class="service-tabs">
       <button v-for="(label, id) in tabs" :key="id" type="button" :aria-pressed="tab === id" @click="tab = id">{{ label }}</button>
@@ -338,14 +339,14 @@ function lease_text(lease) {
         <p v-else class="order-link-empty">{{ order_links_state.rooms ? t("还没有服务房间。") : t("正在读取…") }}</p>
       </template>
       <dl v-else-if="hiring" class="service-config">
-        <dt>{{ t("专家") }}</dt><dd>{{ link.template_name || t("默认") }}</dd>
+        <dt>{{ t("专家") }}</dt><dd>{{ expert }}</dd>
         <dt>{{ t("只读资料目录") }}</dt><dd>{{ (link.hire?.lender_read_roots || []).join("\n") || t("无") }}</dd>
         <dt>{{ t("联网") }}</dt><dd>{{ link.hire?.public_web ? t("允许（只访问公网）") : t("关闭") }}</dd>
         <dt>{{ t("上限") }}</dt><dd>{{ hire_text(link.hire) }}</dd>
         <dt>{{ t("对外简介") }}</dt><dd>{{ link.intro || "—" }}</dd>
         <dt>{{ t("联系方式") }}</dt><dd>{{ link.contact || "—" }}</dd>
-        <dt>{{ t("给主持人的服务说明") }}</dt><dd>{{ link.brief || "—" }}</dd>
-        <dt>{{ t("上架方式") }}</dt><dd>{{ t("进房") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
+        <dt>{{ t("给这位专家的说明") }}</dt><dd>{{ link.service_note || link.brief || "—" }}</dd>
+        <dt>{{ t("上架方式") }}</dt><dd>{{ t("借出专家") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
       </dl>
       <dl v-else class="service-config">
         <dt>{{ t("房间模板") }}</dt><dd>{{ link.template_name || t("默认") }}</dd>

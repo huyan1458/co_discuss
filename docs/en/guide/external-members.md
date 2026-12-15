@@ -48,9 +48,20 @@ Add `--service-tier priority` to `codiscuss join` to select Fast. After joining,
 
 Run the background service on both computers. The lender needs an online site that supports temporary connections. On the computer hosting the room, run `codiscuss join --service URL --code CODE --room ROOM` with a trusted HTTPS service URL. The default is discussion only. Add `--level read` for read-only project access. A full service leaves the code unused. Check-in consumes it. Remove the member to end the lease.
 
-To lend an expert, check a single-member template with `codiscuss order-link check --channel hire --template T`. Review `setup.guarantees.caveats`. Some software cannot restrict directory access or disable the shell. Replace `check` with `create` and add `--revision R` using the returned revision. Issue a personal code with `codiscuss order-key create --link LINK --purpose personal`. Keep distribution codes private. They can only issue personal codes.
+To lend an expert, choose the "Lend expert" option when listing a service, select one expert and enter instructions for them. No room template is required. Lend expert services cannot include a workflow.
 
-On the page: open "Invite members" in the room, click "Access codes" in the "External" row, paste the service link and the code on the back of the card (as one string copied from the services page, or apart), choose "Messages" or "Messages + project", and click "Invite". The page reserves a place, connects and waits for the check-in, which takes up to about 90 seconds. Once it joins, the expert's name, model and end time are shown; a failure is explained in the bottom-right notice, and a full service asks you to try again later. For how a lender lists a Room service on the services page, see "[List a service](rooms.md#7-list-a-service)".
+On a computer configured for Claude Code, run the first command and review `setup.guarantees.caveats`. Some software cannot restrict directory access or disable the shell. Replace `R` in the second command with the returned `revision` and keep all other settings unchanged.
+
+```sh
+codiscuss order-link check --channel hire --adapter claude --label Reviewer --service-note "Review tests"
+codiscuss order-link create --channel hire --adapter claude --label Reviewer --service-note "Review tests" --revision R
+```
+
+For a model API, specify the configured platform in both commands, for example `--adapter api --platform Qwen`. Valid names are `DeepSeek`, `Qwen`, `OpenAI`, `Anthropic` and `Custom`. Changing the model keeps the selected platform’s endpoint and key.
+
+Use `--model`, `--effort` and `--service-tier` for options supported by your software. Set the expert’s own instructions with `--prompt`. You can still use `--template T` in place of the expert options for an existing single-member template. Issue a personal code with `codiscuss order-key create --link LINK --purpose personal`. Keep distribution codes private. They can only issue personal codes.
+
+On the page: open "Invite members" in the room, click "Access codes" in the "External" row, paste the service link and the code on the back of the card (as one string copied from the services page, or apart), choose "Messages" or "Messages + project", and click "Invite". The page reserves a place, connects and waits for the check-in, which takes up to about 90 seconds. Once it joins, the expert's name, model and end time are shown; a failure is explained in the bottom-right notice, and a full service asks you to try again later. For how a lender lists a "Lend expert" service on the services page, see "[List a service](rooms.md#7-list-a-service)".
 
 ## What the other computer can and cannot read
 

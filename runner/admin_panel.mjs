@@ -47,7 +47,7 @@ import { admin_storage_granted, create_object_storage_signer, grant_admin_storag
 import { SKILLS, install_workflows, optional_skill_directory, optional_tree_hash, outdated_workflows, shipped_optional_skills, shipped_workflows } from './discussion_skills.mjs';
 import { BUNDLED_CATALOG_PATH } from './bundled_catalog.mjs';
 import { list_workflows, workflows_home } from './workflows.mjs';
-import { launch_settings, save_launch_settings, save_managed_prompt } from './discussion_launch.mjs';
+import { launch_settings, order_command, save_launch_settings, save_managed_prompt } from './discussion_launch.mjs';
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
 import { local_status, save_site_connection } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
@@ -1169,7 +1169,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     }
     // Orders (B1 first step): the owner's own jobs on this computer; the resident service runs them.
     if (section === 'orders' && method === 'POST' && parts.length === 2) {
-      // Order links (B2 §10): made from a room; the panel lists every link and can revoke one.
+      // Share the owner's validation, revision check and response filtering with the launch API.
+      if (name === 'link-check' || name === 'link-create') return order_command(data, `order-${name}`, body);
       if (name.startsWith('link-') || name === 'room-list') return (await import('./order_links.mjs')).link_request(data, name, body);
       const { order_request } = await import('./orders.mjs');
       return order_request(data, name, body);

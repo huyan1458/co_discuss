@@ -49,9 +49,20 @@
 
 双方都要运行常驻服务，上架方须绑定支持临时通道的线上站点。使用方在房间所在电脑运行 `codiscuss join --service URL --code CODE --room ROOM`。只使用可信的 HTTPS 服务链接。默认只讨论，添加 `--level read` 可开放项目只读权限。满员时不会扣码，签到后个人码即用完。移除成员即可结束租约。
 
-上架方先用 `codiscuss order-link check --channel hire --template T` 检查单成员模板。查看 `setup.guarantees.caveats`，部分软件无法限制目录读取或禁用 Shell。确认后将 `check` 改为 `create`，加 `--revision R` 并填入检查返回的版本号。用 `codiscuss order-key create --link LINK --purpose personal` 发个人码。分发码（`distribution`）只能签发个人码，请勿发给使用者。
+上架方可以在“上架服务”里先选“借出专家”，再选一位专家，填写“给这位专家的说明”。不用新建房间模板，也不能附带工作流。
 
-网页上：在房间里打开“邀请成员”，在“外部”一行点“使用码”，在卡片背面粘贴服务链接和使用码（服务页复制的一整串，或分开粘贴都可以），选“房间消息”或“消息和项目”，点“邀请”。网页依次完成留位、连接和签到，最多约一分半钟。成功后显示专家名、模型和到期时间，失败时右下角提示原因，满员时提示稍后再试。上架方在服务页上架“进房”的做法见“[上架服务](rooms.md#7-上架服务凭使用码对外提供)”。
+在已配置 Claude Code 的电脑上，也可以用命令行检查并上架。先运行第一条，查看 `setup.guarantees.caveats`。部分软件无法限制目录读取或禁用 Shell。确认后，把第二条的 `R` 换成检查返回的 `revision`，其他配置保持一致。
+
+```sh
+codiscuss order-link check --channel hire --adapter claude --label Reviewer --service-note "Review tests"
+codiscuss order-link create --channel hire --adapter claude --label Reviewer --service-note "Review tests" --revision R
+```
+
+使用模型 API 时，在检查和创建两步都指定已配置的平台，例如 `--adapter api --platform Qwen`。平台名可填 `DeepSeek`、`Qwen`、`OpenAI`、`Anthropic` 或 `Custom`。更换模型不会切换平台的地址或密钥。
+
+可用 `--model`、`--effort`、`--service-tier` 选择软件支持的模型、思考强度和服务档位，用 `--prompt` 设置专家专属提示词。已有单成员模板可继续用 `--template T` 代替专家参数。用 `codiscuss order-key create --link LINK --purpose personal` 发个人码。分发码（`distribution`）只能签发个人码，请勿发给使用者。
+
+网页上：在房间里打开“邀请成员”，在“外部”一行点“使用码”，在卡片背面粘贴服务链接和使用码（服务页复制的一整串，或分开粘贴都可以），选“房间消息”或“消息和项目”，点“邀请”。网页依次完成留位、连接和签到，最多约一分半钟。成功后显示专家名、模型和到期时间，失败时右下角提示原因，满员时提示稍后再试。上架方在服务页上架“借出专家”的做法见“[上架服务](rooms.md#7-上架服务凭使用码对外提供)”。
 
 ## 对方能读到什么，读不到什么
 

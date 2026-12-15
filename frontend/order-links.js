@@ -9,6 +9,19 @@
 import { reactive } from "vue";
 import { locale, t } from "./i18n.js";
 
+/** Keep local launch credentials and session settings out of service requests. */
+export function hire_member(profile) {
+  if (!profile?.adapter) return null;
+  const fields = ["platform", "adapter", "model", "effort", "service_tier", "label", "prompt"];
+  return Object.fromEntries(fields.filter(key => typeof profile[key] === "string").map(key => [key, profile[key]]));
+}
+
+/** Old listings may only have the template name. */
+export function hire_expert_name(link) {
+  const member = link?.member;
+  return [member?.label || member?.adapter || link?.template_name || "—", member?.model].filter(Boolean).join(" · ");
+}
+
 // The guest and speech settings use the singular “Service”.
 export const services_title = locale === "en" ? t("服务列表") : t("服务");
 

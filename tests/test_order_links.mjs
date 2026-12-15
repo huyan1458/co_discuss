@@ -1,6 +1,6 @@
 // Exercise the site relay and a temporary Python room database without invoking AI software.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -615,15 +615,152 @@ test('once a code is read-only or the service paused, its unfinished files are d
   assert.deepEqual((await part_at(f, other, other_room, 'before-pause-upload', { index: 1 })).body.missing, [0]);
 });
 
-async function hire_fixture(t, hire = {}) {
+test('direct hire checks and pins one expert through the panel without writing templates', async t => {
+  const { home } = fixture(t);
+  const { create_panel } = await import('../runner/admin_panel.mjs');
+  const { lending_guarantees } = await import('../runner/adapters/index.mjs');
+  const { read_room_templates } = await import('../runner/room_templates.mjs');
+  const before = read_room_templates(home);
+  const { api } = create_panel({ data: home, key: 'test', port: 0 });
+  const post = (step, data) => api('POST', '/api/orders/link-' + step, data);
+  const member = { adapter: 'claude', model: 'opus', effort: 'high', label: 'Reviewer', prompt: 'Review the tests.' };
+  const input = { channel: 'hire', member, service_note: 'Flag missing cases.' };
+  const checked = await post('check', input);
+  assert.equal(checked.ready, true);
+  assert.deepEqual(checked.setup.guarantees, lending_guarantees(member.adapter));
+  assert.equal(checked._snapshot, undefined);
+  const revision = checked.revision;
+  for (const change of [{ service_note: 'changed' }, { member: { ...member, label: 'Other' } }])
+    await assert.rejects(post('create', { ...input, ...change, revision }), error => error.order_code === 'setup_changed');
+  const { link } = await post('create', { ...input, revision });
+  assert.equal(link.template_id, null);
+  assert.equal(link.service_note, input.service_note);
+  assert.deepEqual(link.member, member);
+  assert.deepEqual((await post('list', {})).links[0].member, member);
+  const snapshot = with_ledger(home, db => JSON.parse(db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(link.link_id).snapshot));
+  assert.equal(snapshot.participants.length, 1);
+  assert.equal(snapshot.participants[0].adapter, member.adapter);
+  assert.deepEqual(read_room_templates(home), before);
+  const { code } = key_create(home, {}, { link_id: link.link_id, purpose: 'personal' }).codes[0];
+  for (const action of ['lease-preview', 'lease-reserve']) {
+    const result = await link_call(home, link.url.split('/').at(-1), { action, code, client_nonce: 'direct-hire-check' },
+      { site: 'https://site.test', link: { id: MACHINE, token: 'e'.repeat(64) } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.expert, { name: member.label, model: member.model, minutes: 60 });
+    assert.ok(!JSON.stringify(result.body).includes(member.prompt));
+  }
+});
+
+test('direct hire rejects workflows and arbitrary client settings, preserves single-member templates', async t => {
+  const { home, template } = fixture(t);
+  const input = { channel: 'hire', member: { adapter: 'claude' } };
+  for (const change of [{ channel: 'site' }, { workflow: { id: 'decision-council' } }, { member: {} },
+    { member: { adapter: 'missing' } }, { member: { adapter: 'claude', executable: process.execPath } },
+    { member: { adapter: 'claude', model: '--bad' } }, { service_note: 42 }]) {
+    await assert.rejects(link_check(home, {}, { ...input, ...change }), error => error.order_code === 'invalid_request');
+  }
+  await assert.rejects(link_check(home, { by_host: true }, input), error => error.order_code === 'owner_only');
+  const legacy = { channel: 'hire', template_id: template.id, brief: 'Original instruction' };
+  const { revision } = await link_check(home, {}, legacy);
+  const { link } = await link_create(home, {}, { ...legacy, revision });
+  assert.equal(link.template_id, template.id);
+  assert.equal(link.member.adapter, 'claude');
+  assert.equal(link.service_note, legacy.brief);
+  await assert.rejects(link_check(home, {}, { ...legacy, workflow: { id: 'decision-council' } }), error => error.status === 400);
+});
+
+function api_hire_fixture(t) {
+  const { home } = fixture(t);
+  const api = base_url => ({ adapter: 'api', base_url, api_protocol: 'chat', model: 'shared-model',
+    ...save_api_key(home, { base_url, api_key: 'test-only' }) });
+  const platforms = { DeepSeek: api('http://127.0.0.1:1/v1'), Qwen: api('http://127.0.0.1:2/v1') };
+  save_launch_settings(home, { participants: platforms });
+  return { home, platforms };
+}
+
+test('direct hire distinguishes two APIs with the same model and pins the selected endpoint and key', async t => {
+  const { home, platforms } = api_hire_fixture(t);
+  const setup = platform => ({ channel: 'hire', member: { platform, adapter: 'api', model: 'shared-model', label: 'Reviewer' } });
+  const first = await link_check(home, {}, setup('DeepSeek'));
+  const second = await link_check(home, {}, setup('Qwen'));
+  assert.notEqual(first.revision, second.revision);
+  await assert.rejects(link_create(home, {}, { ...setup('Qwen'), revision: first.revision }), error => error.order_code === 'setup_changed');
+  for (const [platform, api] of Object.entries(platforms)) {
+    const input = setup(platform);
+    const { revision } = await link_check(home, {}, input);
+    const { link } = await link_create(home, {}, { ...input, revision });
+    assert.deepEqual(link.member, input.member);
+    const snapshot = with_ledger(home, db => JSON.parse(db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(link.link_id).snapshot));
+    const [member] = snapshot.participants;
+    assert.equal(member.base_url, api.base_url);
+    assert.equal(member.api_key_ref, api.api_key_ref);
+  }
+});
+
+test('direct hire rejects missing, unknown, unconfigured and mismatched API platforms', async t => {
+  const { home } = api_hire_fixture(t);
+  for (const member of [{ adapter: 'api' }, { adapter: 'api', platform: 'not-a-platform' },
+    { adapter: 'api', platform: 'Custom' }, { adapter: 'claude', platform: 'DeepSeek' },
+    { adapter: 'api', platform: 'Claude' }, { adapter: 'api', platform: 'Qwen', base_url: 'http://127.0.0.1:1/v1' }]) {
+    await assert.rejects(link_check(home, {}, { channel: 'hire', member }), error => error.order_code === 'invalid_request');
+  }
+});
+
+test('CLI hire keeps the chosen API when switching to another platform’s configured model', async t => {
+  const { home, platforms } = api_hire_fixture(t);
+  platforms.DeepSeek.model = 'different-model';
+  save_launch_settings(home, { participants: platforms });
+  const flags = ['--channel', 'hire', '--adapter', 'api', '--platform', 'Qwen', '--model', 'different-model'];
+  const run = (step, ...args) => JSON.parse(execFileSync(process.execPath,
+    [join(ROOT, 'runner/codiscuss.mjs'), 'order-link', step, ...flags, ...args],
+    { encoding: 'utf8', env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: '' } }));
+  const { link } = run('create', '--revision', run('check').revision);
+  assert.equal(link.member.platform, 'Qwen');
+  const { borrow, room, client, relay } = await local_hire(t, hire_service(home, link, {}));
+  const handle = await borrow();
+  t.after(handle.revoke);
+  const [record] = Object.values(client.read_store(home).records);
+  assert.equal(JSON.parse(record.ai_reported).platform, 'Qwen');
+  await room.say('@' + record.member + ' test', { to: [record.member] });
+  let delivered;
+  await client.poll_record(home, record.id, { fetcher: relay.fetcher, retry_delays: [], deliver: async (profile, _session, task) => {
+    delivered = [profile.base_url, profile.api_key_ref, profile.model];
+    task.on_cost(0);
+    task.on_exit();
+  } });
+  assert.deepEqual(delivered, [platforms.Qwen.base_url, platforms.Qwen.api_key_ref, 'different-model']);
+  assert.equal(JSON.parse(client.read_store(home).records[record.id].ai_reported).platform, 'Qwen');
+});
+
+test('order-link CLI checks and creates a direct hire using the same revision', t => {
+  const { home } = fixture(t);
+  save_launch_settings(home, { participants: { Codex: { adapter: 'codex_cli', executable: process.execPath } } });
+  const flags = ['--channel', 'hire', '--adapter', 'codex_cli', '--model', 'gpt-5.4', '--effort', 'high', '--service-tier', 'priority',
+    '--label', 'Reviewer', '--prompt', 'Review tests', '--service-note', 'Check coverage'];
+  const run = (step, ...args) => JSON.parse(execFileSync(process.execPath,
+    [join(ROOT, 'runner/codiscuss.mjs'), 'order-link', step, ...flags, ...args],
+    { encoding: 'utf8', env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: '' } }));
+  const { revision } = run('check');
+  const { link } = run('create', '--revision', revision);
+  assert.equal(link.template_id, null);
+  assert.equal(link.service_note, 'Check coverage');
+  assert.deepEqual(link.member, { adapter: 'codex_cli', model: 'gpt-5.4', effort: 'high', service_tier: 'priority',
+    label: 'Reviewer', prompt: 'Review tests' });
+});
+
+async function hire_fixture(t, hire = {}, expert) {
   const { home, ctx, template } = fixture(t);
-  const setup = { template_id: template.id, channel: 'hire', hire: { capacity: 1, ...hire } };
+  const setup = { ...(expert ?? { template_id: template.id }), channel: 'hire', hire: { capacity: 1, ...hire } };
   const { revision } = await link_check(home, ctx(), setup);
   const { link } = await link_create(home, ctx(), { ...setup, revision });
+  return hire_service(home, link, ctx());
+}
+
+function hire_service(home, link, ctx) {
   const token = link.url.split('/').at(-1);
   const options = { site: 'https://site.test', link: { id: MACHINE, token: 'e'.repeat(64) } };
   const call = (action, fields = {}, deps = {}) => link_call(home, token, { action, ...fields }, { ...options, ...deps });
-  const issue = purpose => key_create(home, ctx(), { link_id: link.link_id, purpose }).codes[0];
+  const issue = purpose => key_create(home, ctx, { link_id: link.link_id, purpose }).codes[0];
   const codes = () => with_ledger(home, db => db.prepare('SELECT * FROM order_codes').all());
   return { home, call, issue, codes, link, options };
 }
@@ -798,6 +935,23 @@ async function local_hire(t, f) {
     { Socket: relay.Socket, fetcher: relay.order, local_fetch: (url, init) => fetch(url.endsWith('/api/updates') ? local.url + '/api/updates' : url, init) });
   return { client, room, relay, borrow, code };
 }
+
+test('direct hire delivers the selected model, private prompt and service note to the lending client', async t => {
+  const f = await hire_fixture(t, {}, { member: { adapter: 'claude', model: 'opus', label: 'Reviewer', prompt: 'Review tests' },
+    service_note: 'Flag missing cases' });
+  const { borrow, room, client, relay } = await local_hire(t, f);
+  const handle = await borrow();
+  t.after(handle.revoke);
+  const [{ id, member }] = Object.values(client.read_store(f.home).records);
+  await room.say('@' + member + ' test', { to: [member] });
+  let delivered;
+  await client.poll_record(f.home, id, { fetcher: relay.fetcher, retry_delays: [], deliver: async (profile, _session, task) => {
+    delivered = [profile.model, profile.system_prompt];
+    task.on_cost(0);
+    task.on_exit();
+  } });
+  assert.deepEqual(delivered, ['opus', 'Review tests\n\nFlag missing cases']);
+});
 
 test('hire failed local publication rolls back payment and allows a fresh reservation', async t => {
   const f = await hire_fixture(t);
