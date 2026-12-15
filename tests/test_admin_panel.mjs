@@ -982,6 +982,30 @@ async function serve(data, ops) {
   return { request, port };
 }
 
+test('admin attachment batch forwards thousands of explicit IDs and rejects oversized requests before clearing', async t => {
+  const { data, ops } = fixture();
+  const received = [];
+  const site = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { ids } = JSON.parse(body);
+    received.push(ids);
+    res.end(JSON.stringify({ cleared: ids, freed_bytes: 0 }));
+  });
+  await new Promise(done => site.listen(0, '127.0.0.1', done));
+  t.after(() => site.close());
+  writeFileSync(join(data, 'local-settings.json'), JSON.stringify({ port: site.address().port }));
+  const { request } = await serve(data, ops);
+  const cookie = (await request('/enter?key=owner-key')).headers.get('set-cookie').split(';')[0];
+  const clear = ids => request('/api/storage/attachments/clear-batch', {
+    cookie, body: { rooms: [{ room_id: 'demo', ids }] },
+  });
+  const ids = Array.from({ length: 5485 }, (_, index) => index.toString(16).padStart(32, '0'));
+  assert.equal((await clear(ids)).status, 200);
+  assert.equal((await clear(['x'.repeat(4 * 1024 * 1024)])).status, 400);
+  assert.deepEqual(received, [ids]);
+});
+
 test('admin status compares versions of direct sites and excludes Cloudflare bindings', async t => {
   const { data, ops } = fixture();
   writeFileSync(join(data, 'local-settings.json'), JSON.stringify({ hosting: false }));

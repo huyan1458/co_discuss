@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.70 (2026-12-14 18:13)
+
+- Changed: In “Room attachments” on the Storage page, “Select all” now selects instantly instead of waiting to read each room.
+
 ## 0.6.69 (2026-12-14 06:42)
 
 - Changed: “Policies and prompts” in the left sidebar is now “Experience”, and the Members page lists shared and per-platform prompts directly.

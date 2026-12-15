@@ -32,9 +32,10 @@ export async function panel_storage(home, local) {
   try {
     local_database(home, db => {
       // Sent files still holding their bytes, per room, largest first: what clearing attachments can free.
-      report.attachment_rooms = db.prepare(`SELECT a.room_id,r.title,COUNT(*) AS count,SUM(a.size) AS bytes,MAX(a.created_at) AS latest_at
-        FROM attachments a JOIN rooms r ON r.id=a.room_id WHERE a.message_id IS NOT NULL AND a.cleared_at IS NULL
-        GROUP BY a.room_id ORDER BY bytes DESC`).all().map(row => ({ ...row }));
+      report.attachment_rooms = db.prepare(`SELECT a.room_id,r.title,COUNT(*) AS count,SUM(a.size) AS bytes,MAX(a.created_at) AS latest_at,
+        json_group_array(json_object('id',a.id,'size',a.size)) AS items
+        FROM attachments a JOIN rooms r ON r.id=a.room_id WHERE a.message_id IS NOT NULL AND a.cleared_at IS NULL AND a.private_scope=0
+        GROUP BY a.room_id ORDER BY bytes DESC`).all().map(row => ({ ...row, items: JSON.parse(row.items) }));
     });
   } catch { /* An older site without cleared files has no list; the page shows none. */ }
   return report;

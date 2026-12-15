@@ -13,13 +13,9 @@ const opened = reactive(new Set());
 const opened_types = reactive(new Set());
 const chosen = reactive(new Map());
 const fetching = reactive(new Map());
-const selecting = reactive(new Set());
 const clearing = reactive(new Set());
 const confirmation = ref(null);
-const selecting_all = ref(false);
-const select_progress = ref({ done: 0, total: 0 });
 const query = ref("");
-const READ_BATCH_SIZE = 6;
 
 const bytes = (items) => items.reduce((size, file) => size + file.size, 0);
 const title = (room) => room.title || room.room_id;
@@ -36,8 +32,10 @@ const groups = computed(() => new Map([...files].map(([room_id, items]) => [
     return { type, label, items: matches, bytes: bytes(matches) };
   }).filter(group => group.items.length),
 ])));
+const room_items = room => files.get(room.room_id) ?? room.items;
+const room_count = room => selection_count(room.room_id, room_items(room));
 const selected = computed(() => props.rooms.flatMap((room) => {
-  const items = (files.get(room.room_id) || []).filter(file => checked(room.room_id, file.id));
+  const items = room_items(room).filter(file => checked(room.room_id, file.id));
   return items.length ? [{ room_id: room.room_id, title: title(room), ids: items.map(file => file.id), size: bytes(items) }] : [];
 }));
 const summary = computed(() => t("已选 {rooms} 个房间的 {count} 个附件，预计释放 {size}", {
@@ -66,27 +64,10 @@ async function load_files(room_id) {
     .sort((left, right) => right.size - left.size);
 }
 
-/** Publish one complete selection without re-rendering the list after every room. */
-async function select_all() {
-  selecting_all.value = true;
-  const ids = visible_rooms.value.map(room => room.room_id);
-  const snapshot = new Map();
-  select_progress.value = { done: 0, total: ids.length };
-  try {
-    for (let start = 0; start < ids.length; start += READ_BATCH_SIZE) {
-      await Promise.all(ids.slice(start, start + READ_BATCH_SIZE).map(async id => {
-        snapshot.set(id, await (fetching.get(id) || load_files(id)));
-        select_progress.value = { ...select_progress.value, done: select_progress.value.done + 1 };
-      }));
-    }
-    for (const [id, items] of snapshot) {
-      files.set(id, items);
-      select_files(id, items, true);
-    }
-  } catch (failure) { notify("error", failure.message); }
-  finally { selecting_all.value = false; }
+/** Select only IDs present in the displayed rooms, without loading file details. */
+function select_all() {
+  for (const room of visible_rooms.value) select_files(room.room_id, room_items(room), true);
 }
-
 /** Load a room once per in-flight read. Refreshing never selects newly arrived files. */
 function read_room(room_id) {
   if (!fetching.has(room_id)) {
@@ -108,20 +89,12 @@ function toggle_room(room_id) {
   if (!clearing.has(room_id)) read_room(room_id).catch(failure => notify("error", failure.message));
 }
 
-/** Select a collapsed room without expanding it. */
-async function select_room(room_id, on) {
-  if (!on || files.has(room_id)) return select_files(room_id, files.get(room_id) || [], on);
-  selecting.add(room_id);
-  try { select_files(room_id, await read_room(room_id), true); }
-  catch (failure) { notify("error", failure.message); }
-  finally { selecting.delete(room_id); }
-}
-
 /** Drop only attachments acknowledged as cleared, retaining failed selections for retry. */
 function accept_result(room, result) {
   const cleared = new Set(result.cleared);
-  const items = files.get(room.room_id) || [];
-  select_files(room.room_id, items.filter(file => cleared.has(file.id)), false);
+  const items = files.get(room.room_id);
+  for (const id of cleared) chosen.get(room.room_id)?.delete(id);
+  if (!items) return;
   files.set(room.room_id, items.filter(file => !cleared.has(file.id)));
 }
 
@@ -168,20 +141,20 @@ function toggle_type(key) {
   <div class="attachment-tree">
     <div class="tree-actions">
       <input v-model="query" class="panel-input tree-search" type="search" :placeholder="t('按房间名搜索')" :aria-label="t('按房间名搜索')" spellcheck="false">
-      <button type="button" class="panel-button is-outline is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size || !visible_rooms.length"
+      <button type="button" class="panel-button is-outline is-small" :disabled="!!clearing.size || !visible_rooms.length"
         @click="select_all">{{ t("全选") }}</button>
-      <button type="button" class="panel-button is-plain is-small" :disabled="selecting_all || !!selecting.size || !!clearing.size || !selected.length"
+      <button type="button" class="panel-button is-plain is-small" :disabled="!!clearing.size || !selected.length"
         @click="clear_visible">{{ t("取消全选") }}</button>
     </div>
-    <fieldset class="tree-list" :disabled="selecting_all" :aria-busy="selecting_all">
+    <fieldset class="tree-list">
     <p v-if="!visible_rooms.length" class="tree-type-row">{{ t("没有匹配的房间") }}</p>
     <div v-for="room in visible_rooms" :key="room.room_id" class="attachment-room">
-      <div class="panel-row room-head" :aria-busy="selecting.has(room.room_id) || clearing.has(room.room_id)">
+      <div class="panel-row room-head" :aria-busy="clearing.has(room.room_id)">
         <input type="checkbox" :aria-label="title(room)"
-          :checked="selecting.has(room.room_id) || (selection_count(room.room_id, files.get(room.room_id)) > 0 && selection_count(room.room_id, files.get(room.room_id)) === files.get(room.room_id)?.length)"
-          :indeterminate.prop="selection_count(room.room_id, files.get(room.room_id)) > 0 && selection_count(room.room_id, files.get(room.room_id)) < files.get(room.room_id)?.length"
-          :disabled="selecting.has(room.room_id) || clearing.has(room.room_id) || files.get(room.room_id)?.length === 0"
-          @change="select_room(room.room_id, $event.target.checked)">
+          :checked="room_items(room).length > 0 && room_count(room) === room_items(room).length"
+          :indeterminate.prop="room_count(room) > 0 && room_count(room) < room_items(room).length"
+          :disabled="clearing.has(room.room_id) || room_items(room).length === 0"
+          @change="select_files(room.room_id, room_items(room), $event.target.checked)">
         <div class="panel-tile"><UIcon name="i-lucide-paperclip" /></div>
         <div class="panel-main">
           <div class="panel-title">
@@ -230,8 +203,8 @@ function toggle_type(key) {
     </div>
     </fieldset>
     <footer class="tree-footer">
-      <span aria-live="polite">{{ selecting_all ? t("正在全选 {done} / {total}…", select_progress) : summary }}</span>
-      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="selecting_all || !selected.length || !!clearing.size || !!selecting.size"
+      <span aria-live="polite">{{ summary }}</span>
+      <button type="button" class="panel-button is-outline is-small is-danger" :disabled="!selected.length || !!clearing.size"
         @click="confirmation = selected">{{ clearing.size ? t("清理中…") : t("清理所选附件") }}</button>
     </footer>
   </div>

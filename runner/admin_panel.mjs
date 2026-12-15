@@ -115,6 +115,7 @@ const SKILL_RECORD = 'skills-manifest.json';
 const HANDOVER_VARIABLE = 'CODISCUSS_PANEL_HANDOVER';
 const SESSION_COOKIE = 'codiscuss_panel';
 const BODY_LIMIT = 64 * 1024;
+const ATTACHMENT_BATCH_LIMIT = 4 * 1024 * 1024;
 // An order carries its definition and up to 64 KiB of input (base64 in JSON).
 const ORDER_BODY_LIMIT = 256 * 1024;
 const UPLOAD_LIMIT = 40 * 1024 * 1024;
@@ -1034,11 +1035,27 @@ function send_json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+function panel_body_limit(path) {
+  if (path === '/api/storage/attachments/clear-batch') return ATTACHMENT_BATCH_LIMIT;
+  if (path === '/api/skill-library') return UPLOAD_LIMIT;
+  return path.startsWith('/api/orders/') ? ORDER_BODY_LIMIT : BODY_LIMIT;
+}
+
 function read_body(request, limit = BODY_LIMIT) {
   return new Promise((done, fail) => {
     let size = 0; const chunks = [];
-    request.on('data', chunk => { size += chunk.length; if (size > limit) { fail((limit > BODY_LIMIT ? panel_error('技能太大（上限 40 MB）') : panel_error('请求过大'))); request.destroy(); } else chunks.push(chunk); });
-    request.on('end', () => { try { done(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { fail(panel_error('请求不是 JSON')); } });
+    request.on('data', chunk => {
+      if (size > limit) return;
+      size += chunk.length;
+      if (size <= limit) return chunks.push(chunk);
+      // Drain the rest without buffering so the client can read the error response.
+      fail(limit === UPLOAD_LIMIT ? panel_error('技能太大（上限 40 MB）') : panel_error('请求过大'));
+    });
+    request.on('end', () => {
+      if (size > limit) return;
+      try { done(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { fail(panel_error('请求不是 JSON')); }
+    });
     request.on('error', fail);
   });
 }
@@ -1461,8 +1478,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
         if (request.method !== 'GET' && (!origin || !hosts.has(origin.replace(/^http:\/\//, '')) || request.headers['x-codiscuss-panel'] !== '1')) {
           return send_json(response, 403, error_body(panel_error('拒绝跨站请求')));
         }
-        // A dropped skill arrives whole (its files in base64), so that one request may be large.
-        const body = request.method === 'POST' ? await read_body(request, url.pathname === '/api/skill-library' ? UPLOAD_LIMIT : url.pathname.startsWith('/api/orders/') ? ORDER_BODY_LIMIT : BODY_LIMIT) : {};
+        const body = request.method === 'POST' ? await read_body(request, panel_body_limit(url.pathname)) : {};
         return send_json(response, 200, await api(request.method, url.pathname, body, url.searchParams.get('lang')));
       }
       const name = STATIC_FILES[url.pathname] || (url.pathname.startsWith('/icons/') && /^\/icons\/[\w.-]+$/.test(url.pathname) ? url.pathname.slice(1) : '');

@@ -7444,6 +7444,23 @@ test('steward storage inventory and cleanup stay within the selected CoDiscuss r
   assert.ok(!existsSync(backup));
 });
 
+test('admin attachment snapshot includes only selectable sent originals and their sizes', async t => {
+  const { panel_storage } = await import('../runner/admin_maintenance.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'panel-attachments-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, 'local'));
+  const db = new DatabaseSync(join(home, 'local', 'discuss.sqlite3'));
+  db.exec(`CREATE TABLE rooms(id,title);
+    INSERT INTO rooms VALUES ('one','Room');
+    CREATE TABLE attachments(id,room_id,message_id,private_scope,cleared_at,size,created_at);
+    INSERT INTO attachments VALUES ('sent','one',1,0,NULL,42,1),('private','one',2,1,NULL,3,2),
+      ('pending','one',NULL,0,NULL,4,3),('cleared','one',3,0,1,5,4);`);
+  db.close();
+  const { attachment_rooms } = await panel_storage(home, 'http://127.0.0.1:8765/');
+  assert.deepEqual(attachment_rooms, [{ room_id: 'one', title: 'Room', count: 1, bytes: 42,
+    latest_at: 1, items: [{ id: 'sent', size: 42 }] }]);
+});
+
 test('admin attachment batch validates all groups then returns independent room outcomes', async t => {
   const { panel_clear_attachment_batch } = await import('../runner/admin_maintenance.mjs');
   const calls = [];

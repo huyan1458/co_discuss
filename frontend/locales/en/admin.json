@@ -21,7 +21,6 @@
   "复制安装命令": "Copy install command",
   "已选 {rooms} 个房间的 {count} 个附件，预计释放 {size}": "{count} attachments selected in {rooms} rooms, estimated to free {size}",
   "清理所选附件": "Clear selected attachments",
-  "正在全选 {done} / {total}…": "Selecting all {done} / {total}…",
   "按房间名搜索": "Search rooms by name",
   "没有匹配的房间": "No matching rooms",
   "取消全选": "Deselect all",
