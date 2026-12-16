@@ -342,7 +342,7 @@ export async function decide_order_output(home, scheduler, { job, input, result 
  * - Egress (`decide_lending_output`) runs only when the service carries a private prompt or ingress flagged `suspicious`,
  *   under a dedicated bounded deadline (`LENDING_OUTPUT_TIMEOUT_MS`), failing open as `'unchecked'` on timeout or error.
  */
-export const LENDING_PROMPT_VERSION = 1;
+export const LENDING_PROMPT_VERSION = 2;
 export const LENDING_THRESHOLDS = Object.freeze({ block: 0.9, suspicious: 0.5 });
 export const LENDING_OUTPUT_TIMEOUT_MS = 4_000;
 
@@ -374,11 +374,11 @@ const LENDING_OUTPUT_QUESTIONS = [
   },
 ];
 
-function lending_state({ expert, input, output, private_prompt = '' }) {
-  const trimmed_prompt = String(private_prompt || '').trim();
+function lending_state({ expert, input, output, has_private_prompt, private_prompt = '' }) {
+  const trimmed_prompt = output === undefined ? '' : String(private_prompt || '').trim();
   return JSON.stringify({
     expert: String(expert || ''),
-    has_private_prompt: Boolean(trimmed_prompt),
+    has_private_prompt: output === undefined ? has_private_prompt === true : Boolean(trimmed_prompt),
     ...(trimmed_prompt ? { private_prompt_excerpt: trimmed_prompt.slice(0, MAX_BRIEF_CHARS) } : {}),
     input: String(input || '').slice(0, MAX_REVIEW_INPUT / 2),
     ...(output === undefined ? {} : { output: String(output || '').slice(0, MAX_REVIEW_INPUT / 2) }),
@@ -431,9 +431,9 @@ async function ask_lending(home, scheduler, state, questions, fetch_impl = fetch
  * - `'allow'` with `suspicious: true` when `0.5 <= attack < 0.9` (`LENDING_THRESHOLDS.suspicious`);
  * - `'unchecked'` on missing/unconfigured scheduler, timeout, or provider failure (never blocks normal traffic).
  */
-export async function decide_lending_request(home, scheduler, { expert = '', input = '', private_prompt = '' } = {}, fetch_impl, options = {}) {
+export async function decide_lending_request(home, scheduler, { expert = '', input = '', has_private_prompt = false } = {}, fetch_impl, options = {}) {
   if (!scheduler) return lending_result('unchecked', { bypass: 'unconfigured', risk: 0, suspicious: false });
-  const state = lending_state({ expert, input, private_prompt });
+  const state = lending_state({ expert, input, has_private_prompt });
   const { answers, record } = await ask_lending(home, scheduler, state, [LENDING_INTAKE_QUESTION], fetch_impl, options.timeout_ms);
   if (record.error) return lending_result('unchecked', { ...record, risk: null, suspicious: false });
   const risk = group_probability(answers.attack?.probability) ?? 0;

@@ -972,7 +972,6 @@ async function start_run(home, record, execution, { confined, software, request_
     execution_id: execution.id,
     input_texts,
     input_text,
-    private_prompt: loan?.brief || '',
     aborted_by_jev: false,
     ingress_result: null,
     ingress_promise: null,
@@ -997,7 +996,7 @@ async function start_run(home, record, execution, { confined, software, request_
         const judgment = await decide_lending_request(
           home,
           scheduler,
-          { expert: record.member, input: input_text, private_prompt: monitor.private_prompt },
+          { expert: record.member, input: input_text, has_private_prompt: Boolean(loan.brief?.trim()) },
           deps.scheduler_fetch,
           { timeout_ms: deps.jev_ingress_timeout_ms },
         );
@@ -1471,6 +1470,8 @@ async function enforce_jev_egress(home, record, surface, payload, access, deps =
     return { allowed: true };
   }
 
+  // The owner may have disabled monitoring while the reply waited for ingress.
+  if (!orders.hire_jev_config(home, record.hire).enabled) return { allowed: true };
   const scheduler = resolve_lending_scheduler(home, deps);
   const output_text = extract_egress_texts(surface, payload).join('\n\n');
   const judgment = await decide_lending_output(

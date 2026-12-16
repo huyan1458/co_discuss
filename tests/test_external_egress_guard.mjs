@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -271,6 +272,8 @@ async function setup_hire_environment(t, { prompt = '', service_note = '', open_
   mkdirSync(borrower_home, { recursive: true });
   const project_dir = mkdtempSync(join(tmpdir(), 'codiscuss-egress-proj-'));
   t.after(() => rmSync(project_dir, { recursive: true, force: true, maxRetries: 5 }));
+  // Keep the borrower's file list independent of the parent repository's ignored .test-tmp directory.
+  if (open_project) execFileSync('git', ['init', '-q'], { cwd: project_dir, windowsHide: true });
   mkdirSync(join(project_dir, 'src'), { recursive: true });
   writeFileSync(join(project_dir, 'src', 'index.js'), 'export const ok = true;\n', 'utf8');
 

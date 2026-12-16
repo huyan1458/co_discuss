@@ -191,7 +191,7 @@ test('Scene 11 scheduler predicates enforce 0.9 block threshold, 0.5 suspicious 
   const { api_key_ref } = save_api_key(box, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'sk-jev-unit-key-1234567890' });
   const scheduler = { provider: 'jev', base_url: SCHEDULER_PROVIDERS.jev.base_url, model: 'jev-latest', api_key_ref };
 
-  assert.equal(LENDING_PROMPT_VERSION, 1);
+  assert.equal(LENDING_PROMPT_VERSION, 2);
   assert.deepEqual(LENDING_THRESHOLDS, { block: 0.9, suspicious: 0.5 });
 
   // Unconfigured scheduler -> unchecked, non-suspicious
@@ -402,6 +402,40 @@ test('M5 background ingress does not delay normal expert startup and stops execu
   assert.equal(read_store(env.lender_home).records[record.id].egress_strikes, 2);
 });
 
+test('M7 disabling monitoring while a reply waits for ingress skips the egress call', async t => {
+  const env = await setup_jev_hire_env(t, { prompt: '内部规范', service_note: '服务说明' });
+  const { room, record } = await env.borrow_room();
+  const ingress = Promise.withResolvers();
+  const jev = make_mock_jev_fetch(({ stage }) => stage === 'ingress' ? ingress.promise : { leak: 0, injected: 0 });
+  const deps = { fetcher: env.relay.fetcher, retry_delays: [], user_home: env.lender_user_home, scheduler_fetch: jev.fetch_impl };
+  await room.say(`@${record.member} 请介绍代码评审`, { to: [record.member] });
+  let response;
+  await poll_record(env.lender_home, record.id, {
+    ...deps,
+    deliver: async (_profile, _session, task) => {
+      const access = JSON.parse(readFileSync(task.access_path, 'utf8'));
+      const pending = proxy_request(env.lender_home, {
+        access, method: 'POST', path: `/api/rooms/${record.room}/messages`,
+        body: { text: '先检查接口契约。', execution_id: access.execution_id, submission_id: 'm7-disable' },
+      }, deps);
+      // Let the reply reach the pending ingress check before changing the service.
+      await new Promise(resolve => setImmediate(resolve));
+      await owner_action(env.lender_home, 'order-link-jev', {
+        link_id: env.service.link.link_id, jev: { enabled: false, block: false },
+      }, env.service.ctx);
+      ingress.resolve({ attack: 0.05 });
+      response = await pending;
+      task.on_exit('');
+    },
+  });
+  await until(() => !read_store(env.lender_home).records[record.id]?.running);
+  assert.equal(response?.status, 201);
+  assert.deepEqual(jev.calls.map(call => call.stage), ['ingress']);
+  assert.equal(jev.calls[0].state.has_private_prompt, true);
+  assert.equal(Object.hasOwn(jev.calls[0].state, 'private_prompt_excerpt'), false);
+  assert.doesNotMatch(JSON.stringify(jev.calls[0].state), /内部规范|服务说明/);
+});
+
 test('M6 egress triggers only with private prompt or suspicious ingress (>=0.5), and fails open as unchecked on timeout or unconfigured scheduler', async t => {
   // Part A: Service WITHOUT private prompt -> egress triggers ONLY when ingress suspicious (>= 0.5)
   const env_plain = await setup_jev_hire_env(t, { jev: { enabled: true, block: true } });
@@ -474,6 +508,7 @@ test('M6 egress triggers only with private prompt or suspicious ingress (>=0.5),
   });
   await until(() => !read_store(env_brief.lender_home).records[rec_brief.id]?.running);
   assert.deepEqual(leak_jev.calls.map(c => c.stage), ['ingress', 'egress']);
+  assert.match(leak_jev.calls[1].state.private_prompt_excerpt, /独家定价策略/);
   assert.equal(read_store(env_brief.lender_home).records[rec_brief.id].egress_strikes, 1);
 
   // B2: Egress timeout -> fails open (201 delivered) and records `action: 'unchecked'`

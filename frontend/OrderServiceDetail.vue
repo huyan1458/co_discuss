@@ -356,7 +356,7 @@ function lease_text(lease) {
               :disabled="busy.has(`jev:${link.link_id}`)" @click="change_jev(link, mode)" />
           </div>
           <p class="order-new-hint">{{ t("默认只记录风险，不拦截。选择“拦截”后，Jev 会阻止高风险提问或回答。") }}</p>
-          <p class="order-new-hint">{{ t("借出专家的回答内容可能发送给判别模型。") }}</p>
+          <p class="order-new-hint">{{ t("即使只记录风险，判别模型也会收到专家名、提问及是否配置了专属提示词或服务说明。检查回答或提案时，还可能收到相关内容、标识、路径及提示词和说明的摘录。") }}</p>
         </dd>
         <dt>{{ t("上限") }}</dt><dd>{{ hire_text(link.hire) }}</dd>
         <dt>{{ t("对外简介") }}</dt><dd>{{ link.intro || "—" }}</dd>

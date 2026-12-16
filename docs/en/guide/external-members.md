@@ -46,7 +46,7 @@ Add `--service-tier priority` to `codiscuss join` to select Fast. After joining,
 
 ## Invite an expert with a personal code
 
-The expert’s replies may be sent to a model for risk assessment. The lender can enable checks on requests and replies for each service. Before borrowing, make sure you are comfortable sharing this content.
+The lender can configure risk checks for each service. Even in log-only mode, the expert’s name, questions, replies and proposals, including related IDs and paths, may be sent to a risk assessment model. Before borrowing, make sure you are comfortable sharing this content.
 
 Run the background service on both computers. The lender needs an online site that supports temporary connections. On the computer hosting the room, run `codiscuss join --service URL --code CODE --room ROOM` with a trusted HTTPS service URL. The default is discussion only. Add `--level read` for read-only project access. A full service leaves the code unused. Check-in consumes it. Remove the member to end the lease.
 

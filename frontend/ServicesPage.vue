@@ -368,6 +368,7 @@ async function delete_link(link) {
           <UTextarea v-else v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例：仅承接室内效果图；预算未明确时先行确认；交付前核对尺寸')" />
           <small v-if="!hiring" class="order-new-hint">{{ t("仅用于本服务的房间，不对访客显示。") }}</small>
           <small v-else class="order-new-hint">{{ t("对方可能从回答中读到专属提示词和这段说明，请勿填写敏感内容。") }}</small>
+          <small v-if="hiring" class="order-new-hint">{{ t("即使只记录风险，判别模型也会收到专家名、提问及是否配置了专属提示词或服务说明。检查回答或提案时，还可能收到相关内容、标识、路径及提示词和说明的摘录。") }}</small>
         </fieldset>
         <fieldset v-if="hiring" class="order-new-step">
           <legend><span class="order-new-num">4</span>{{ t("借出设置") }}</legend>

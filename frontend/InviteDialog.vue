@@ -532,7 +532,7 @@ async function refresh_after(invited_any) {
           <ExternalGuestCard v-if="guest_card && !invite_workflow" v-model:draft="guest_card.draft" :occupied="guest_occupied" @remove="guest_card = null" />
           <HireCodeCard v-if="hire_card && !invite_workflow" v-model:draft="hire_card.draft" class="pb-hire-card" :paths="room_directories" :preview="hire_card.preview" @remove="hire_card = null" />
         </div>
-        <p v-if="hire_card && !invite_workflow" class="fine-print">{{ t("借出专家的回答内容可能发送给判别模型。") }}</p>
+        <p v-if="hire_card && !invite_workflow" class="fine-print">{{ t("即使只记录风险，专家名、提问、回答及提案内容（含相关标识和路径）也可能发送给判别模型。") }}</p>
         <template v-if="invite_picks.length"><p v-if="invite_picks.some((pick) => pick.mode === 'manual') && invite_picks.some((pick) => pick.mode !== 'manual')" class="fine-print">{{ t("手动启动的成员排在程序启动的成员之后加入队列。") }}</p></template>
         <!-- Not while a code card is shown: its preview keeps the card in place, and borrowing swaps to the progress view (#34546). -->
         <p v-else-if="submitting && !hire_card" class="pb-invite-empty">{{ t("正在加入成员…") }}</p>
