@@ -240,7 +240,7 @@ export const ADAPTER_PROFILES = {
     capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       limits_directories: true, confines_reads: true, write_confines_reads: false, system_prompt: 'session', local_skills: true, service_room: true,
-      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', fresh_session: true, env_whitelist: true, cleanup: 'full' },
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Only the window's session log marks a fire; a `-p` process loses its schedules when it exits (2.1.326).
       schedule_reports: 'window' },
     // The card shows only Claude's text between tool calls, not its thinking; without this rule it wrote one line per
@@ -359,7 +359,7 @@ export const ADAPTER_PROFILES = {
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
     capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
-      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
     // thinking text, so without a word at each turning point the page cannot show how far it got.
     // A denied command ends headless agy's turn at once (1.5.16, 2026-11-25), so it must not list or read through the shell.
@@ -393,7 +393,7 @@ export const ADAPTER_PROFILES = {
     windows_command: 'codiscuss',
     capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
       chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true,
-      lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
+      lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', host_context: 'strip', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
   },
 };
 
@@ -525,19 +525,8 @@ export function takes_images(profile) {
  * Whether the adapter can use its read-only tier for an automatically restricted task: `{supported, reason}`.
  */
 export function lockdown_support(id, config = {}) {
-  const profile = ADAPTER_PROFILES[id];
-  if (!profile) return { supported: false, reason: t('不支持的软件适配器') };
-  if (!profile.access_levels?.includes('read')) return { supported: false, reason: t('权限由 App 决定，接入程序无法逐次收窄') };
-  if (profile.lockdown_reason) return { supported: false, reason: profile.lockdown_reason };
-  if (profile.sandbox_needs_desktop && (config.no_desktop || no_desktop())) return { supported: false, reason: t('当前运行环境未启用文件沙箱') };
-  if (config.project_access === 'own' || (profile.own_project_when_bound && config.session_id)) {
-    return { supported: false, reason: t('托管的已有会话沿用它自己的权限，无法收窄') };
-  }
-  const platform = config.platform || globalThis.process?.platform;
-  if (config.dpapi_current_user && platform === 'win32' && profile.capabilities.windows_sandbox_separate_user) {
-    return { supported: false, reason: t('Windows 沙箱使用独立系统账号，无法读取当前账号加密保存的外部房间密钥') };
-  }
-  return { supported: true, reason: '' };
+  const result = resolve_launch({ ...config, adapter: id }, { project_access: 'read' }, config);
+  return { supported: result.allowed, reason: result.reason };
 }
 
 const DEFAULT_LEND = Object.freeze({
@@ -545,6 +534,7 @@ const DEFAULT_LEND = Object.freeze({
   writes: 'unconfined',
   shell: 'unrestricted',
   web: 'uncontrolled',
+  host_context: 'inherit',
   secret_filter: false,
   fresh_session: false,
   env_whitelist: false,
@@ -552,13 +542,13 @@ const DEFAULT_LEND = Object.freeze({
 });
 
 /** What an adapter can do; an unknown adapter can do nothing. */
-export function adapter_capabilities(id) {
+export function adapter_capabilities(id, environment = {}) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false, write_confines_reads: false };
   const defaults = { ...group_defaults, local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
   if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
   const capabilities = { ...defaults, ...profile.capabilities, lend: { ...DEFAULT_LEND, ...(profile.capabilities?.lend || {}) } };
-  return profile.sandbox_needs_desktop && no_desktop()
+  return profile.sandbox_needs_desktop && (environment.no_desktop || no_desktop())
     ? { ...capabilities, no_sandbox: true, enforces_read_only: false, limits_directories: false, sandbox_commands: false, ...group_defaults,
       lend: { ...capabilities.lend, reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted' } }
     : capabilities;
@@ -569,13 +559,10 @@ export function adapter_capabilities(id) {
  * UI renders warnings from these codes without branching on software names (AGENTS.md red line 9).
  */
 export function lending_guarantees(id, options = {}) {
-  const caps = adapter_capabilities(id);
-  const lend = { ...caps.lend };
-  if (options.no_desktop && ADAPTER_PROFILES[id]?.sandbox_needs_desktop) {
-    lend.reads = 'unconfined';
-    lend.writes = 'unconfined';
-    lend.shell = 'unrestricted';
-  }
+  return resolve_launch({ adapter: id }, {}, options).guarantees;
+}
+
+function describe_guarantees(lend) {
   const caveats = [];
   if (lend.reads !== 'confined') caveats.push('reads_unconfined');
   if (!lend.secret_filter) caveats.push('no_secret_filter');
@@ -587,6 +574,52 @@ export function lending_guarantees(id, options = {}) {
   if (!lend.env_whitelist) caveats.push('env_not_whitelisted');
   if (lend.cleanup !== 'full') caveats.push(lend.cleanup === 'partial' ? 'cleanup_partial' : 'cleanup_none');
   return { lend, caveats };
+}
+
+const SHELL_LEVELS = ['none', 'codiscuss_only', 'sandboxed', 'unrestricted'];
+
+function confinement_issue(profile, caps, config, environment) {
+  if (!profile) return ['unknown_adapter', t('不支持的软件适配器')];
+  if (profile.lockdown_reason) return ['lockdown_unsupported', profile.lockdown_reason];
+  if (!profile.access_levels?.includes('read')) return ['lockdown_unsupported', t('权限由 App 决定，接入程序无法逐次收窄')];
+  if (profile.sandbox_needs_desktop && caps.no_sandbox) return ['no_desktop', t('当前运行环境未启用文件沙箱')];
+  if (config.project_access === 'own' || (profile.own_project_when_bound && config.session_id))
+    return ['bound_session', t('托管的已有会话沿用它自己的权限，无法收窄')];
+  if (environment.dpapi_current_user && (environment.platform || globalThis.process?.platform) === 'win32' && caps.windows_sandbox_separate_user)
+    return ['dpapi_current_user', t('Windows 沙箱使用独立系统账号，无法读取当前账号加密保存的外部房间密钥')];
+  return [];
+}
+
+function boundary_missing(lend, boundary) {
+  const missing = [];
+  for (const field of ['reads', 'writes']) {
+    if (boundary[field] && boundary[field] !== 'unconfined' && (boundary[field] !== 'confined' || lend[field] !== 'confined'))
+      missing.push(field + '_unconfined');
+  }
+  if (boundary.shell && (!SHELL_LEVELS.includes(lend.shell) || SHELL_LEVELS.indexOf(lend.shell) > SHELL_LEVELS.indexOf(boundary.shell)))
+    missing.push('shell_not_confined');
+  if (boundary.web && !(lend.web === 'controlled' && ['on', 'off'].includes(boundary.web)
+      || lend.web === 'toggle_only' && boundary.web === 'off'))
+    missing.push(boundary.web === 'on' && lend.web === 'toggle_only' ? 'web_no_ssrf_guard' : 'web_uncontrolled');
+  if (boundary.host_context && boundary.host_context !== 'inherit') {
+    if (boundary.host_context !== 'strip' || lend.host_context !== 'strip') missing.push('host_context_inherited');
+    if (!lend.fresh_session) missing.push('session_not_isolated');
+    if (!lend.env_whitelist) missing.push('env_not_whitelisted');
+    if (lend.cleanup !== 'full') missing.push(lend.cleanup === 'partial' ? 'cleanup_partial' : 'cleanup_none');
+  }
+  return missing;
+}
+
+/** Shared, browser-safe declaration checks. Local verification is only available via the runner entry point. */
+export function resolve_launch(config, requirement = {}, environment = {}, verify) {
+  const profile = adapter_profile(config.adapter);
+  const caps = adapter_capabilities(config.adapter, environment);
+  const [issue, reason = ''] = requirement.project_access === 'read' || requirement.boundary || !profile
+    ? confinement_issue(profile, caps, config, environment) : [];
+  const missing = boundary_missing(caps.lend, requirement.boundary || {});
+  if (issue) missing.unshift(issue);
+  if (requirement.verified && (missing.length || !verify?.(caps.lend))) missing.push('not_verified');
+  return { allowed: !missing.length, missing, reason, guarantees: describe_guarantees(caps.lend) };
 }
 
 /** Identify the model publisher independently of the software delivering the request. */

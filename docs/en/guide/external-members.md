@@ -46,6 +46,8 @@ Add `--service-tier priority` to `codiscuss join` to select Fast. After joining,
 
 ## Invite an expert with a personal code
 
+The expert’s replies may be sent to a model for risk assessment. The lender can enable checks on requests and replies for each service. Before borrowing, make sure you are comfortable sharing this content.
+
 Run the background service on both computers. The lender needs an online site that supports temporary connections. On the computer hosting the room, run `codiscuss join --service URL --code CODE --room ROOM` with a trusted HTTPS service URL. The default is discussion only. Add `--level read` for read-only project access. A full service leaves the code unused. Check-in consumes it. Remove the member to end the lease.
 
 To lend an expert, choose the "Lend expert" option when listing a service, select one expert and enter instructions for them. No room template is required. Lend expert services cannot include a workflow.

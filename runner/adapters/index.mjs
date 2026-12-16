@@ -67,14 +67,16 @@
  * `adapter_of` merges the two. The room runner, launch settings and the website use these, never a software name
  * (AGENTS.md red line 9).
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
+import { PI_VERSION } from '../pi_runtime.mjs';
 import { antigravity } from './antigravity_app.mjs';
 import { antigravity_cli } from './antigravity_cli.mjs';
 import { api } from './api.mjs';
@@ -88,7 +90,7 @@ import { deepseek_harness } from './deepseek_harness.mjs';
 import { trae_app } from './trae_app.mjs';
 import { trae_cli } from './trae_cli.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
-import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lending_guarantees, lockdown_support, quota_account, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
+import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lending_guarantees, lockdown_support, quota_account, resolve_launch as resolve_declared_launch, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
 import { cleanup_lease as cleanup_lease_impl, create_lease_limiter, lending_child_env, open_lender_roots, sweep_stale_leases as sweep_stale_leases_impl } from './lending.mjs';
 import { vision_profile } from './api_pi.mjs';
 
@@ -109,6 +111,144 @@ const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 
 /** The descriptor of a configured adapter, or null for a value this version does not support. */
 export function adapter_of(id) { return ADAPTERS[id] || null; }
+
+const VERSION_TIMEOUT_MS = 3000;
+const VERSION_OUTPUT_BYTES = 64 * 1024;
+const VERSION_PATTERN = /\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/;
+const launch_versions = new Map();
+
+/** Required for both invitation and service-code launches. Pi's tool boundary ships with the runner. */
+export function lending_requirement(profile, public_web = false) {
+  return { project_access: 'read', verified: adapter_profile(profile.adapter)?.kind !== 'api',
+    boundary: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: public_web ? 'on' : 'off', host_context: 'strip' } };
+}
+
+function executable_stamp(path) {
+  try {
+    const file = statSync(path, { bigint: true });
+    return file.isFile() ? [file.size, file.mtimeNs, file.ctimeNs, file.ino].join(':') : '';
+  } catch { return ''; }
+}
+
+function probe_launch_version(profile) {
+  const options = { timeout: VERSION_TIMEOUT_MS, windowsHide: true, encoding: 'utf8', maxBuffer: VERSION_OUTPUT_BYTES,
+    env: { ...lending_child_env(), ...adapter_profile(profile.adapter).setup_probe?.env } };
+  return new Promise(done => {
+    const child = execFile(profile.executable, ['--version'], options, (error, stdout) =>
+      done(error ? '' : stdout.match(VERSION_PATTERN)?.[1] || ''));
+    child.stdin?.end();
+  }).catch(() => '');
+}
+
+// The panel and runner are separate processes. Share only the file stamp and version, never a permission decision.
+function cached_version(file, stamp) {
+  if (!file) return '';
+  try {
+    const entry = JSON.parse(readFileSync(file, 'utf8'));
+    return entry.stamp === stamp && typeof entry.version === 'string' &&
+      entry.version.match(VERSION_PATTERN)?.[1] === entry.version ? entry.version : '';
+  } catch { return ''; }
+}
+
+function launch_version(profile, home) {
+  const { executable, adapter } = profile;
+  const kind = adapter_profile(adapter)?.kind;
+  if (kind === 'api') return { version: PI_VERSION };
+  if (kind !== 'cli' || typeof executable !== 'string' || !isAbsolute(executable)) return {};
+  const stamp = executable_stamp(executable);
+  if (!stamp) return {};
+  try { if (!valid_software_executable(adapter, executable)) return {}; } catch { return {}; }
+  if (executable === process.execPath) return { version: process.versions.node, stamp };
+  const key = createHash('sha256').update(JSON.stringify([adapter, executable])).digest('hex');
+  const file = home && join(home, 'launch-versions', key + '.json');
+  const previous = launch_versions.get(key);
+  if (previous?.stamp === stamp) return previous;
+  const entry = { stamp, version: cached_version(file, stamp) };
+  launch_versions.set(key, entry);
+  if (!entry.version) entry.pending = probe_launch_version(profile).then(version => {
+    if (launch_versions.get(key) !== entry) return;
+    if (!version || executable_stamp(executable) !== stamp) return launch_versions.delete(key);
+    entry.version = version;
+    delete entry.pending;
+    if (file) try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      atomic_json(file, { stamp, version });
+    } catch { /* A read-only service can still use its in-memory cache. */ }
+  });
+  return entry;
+}
+
+// Bind the test to the launch recipe, never to per-request paths, credentials or the text being answered.
+function launch_fingerprint(profile, requirement, environment, { version, stamp }) {
+  const { adapter, executable } = profile;
+  const boundary = Object.entries(requirement.boundary || {}).sort(([a], [b]) => a.localeCompare(b));
+  const hash = createHash('sha256').update(JSON.stringify([adapter, executable, stamp, version,
+    environment.platform || process.platform, process.arch, requirement.project_access, boundary]));
+  const files = ['index.mjs', 'profiles.mjs', 'lending.mjs', 'common.mjs', '../external_client.mjs',
+    '../expert_prompts.mjs', adapter + '.mjs'];
+  if (adapter === 'api') files.push('api_pi.mjs', 'api_pi_extension.mjs');
+  if (adapter === 'antigravity_cli') files.push('cli.mjs');
+  if (adapter_capabilities(adapter).lend.shell === 'codiscuss_only') files.push('claude_lockdown_hook.mjs');
+  for (const file of files) hash.update(readFileSync(new URL(file, import.meta.url)));
+  return hash.digest('hex');
+}
+
+function verified_launch(home, evidence) {
+  if (!home || !evidence.version || !evidence.fingerprint) return false;
+  try {
+    const path = join(home, 'launch-verifications', evidence.fingerprint + '.json');
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    return saved.adapter === evidence.adapter && saved.version === evidence.version && saved.fingerprint === evidence.fingerprint
+      && Array.isArray(saved.passed) && evidence.required.every(item => saved.passed.includes(item));
+  } catch { return false; }
+}
+
+function launch_decision(profile, requirement, environment) {
+  const config = typeof profile === 'string' ? { adapter: profile } : profile;
+  const { adapter } = config;
+  const evidence = { adapter, version: '', fingerprint: '', required: Object.keys(requirement.boundary || {}) };
+  let probe;
+  // Check declarations first. A refused dispatch must not start the CLI, even to ask for its version.
+  const result = resolve_declared_launch(config, requirement, environment, lend => {
+    probe = launch_version(config, environment.service_home);
+    evidence.version = probe.version || '';
+    if (!evidence.version) return false;
+    if (requirement.boundary?.host_context === 'strip') evidence.required.push('cross_lease', 'answer');
+    if (lend.shell === 'codiscuss_only' && requirement.boundary?.shell) evidence.required.push('hook_failure');
+    if (adapter_profile(adapter)?.sandbox_needs_desktop) evidence.required.push('sandbox_failure');
+    try { evidence.fingerprint = launch_fingerprint(config, requirement, environment, probe); }
+    catch { return false; }
+    return verified_launch(environment.service_home, evidence);
+  });
+  if (environment.report_version && !probe) {
+    probe = launch_version(config, environment.service_home);
+    evidence.version = probe.version || '';
+  }
+  return { decision: { ...result, version: evidence.version, verification: evidence }, probe };
+}
+
+/** A synchronous dispatch never waits for a child. Unknown or changed CLI versions stay unverified. */
+export function resolve_launch(profile, requirement = {}, environment = {}) {
+  return launch_decision(profile, requirement, environment).decision;
+}
+
+/** Verification can await the shared background probe before checking the current installation again. */
+export async function resolve_launch_async(profile, requirement = {}, environment = {}) {
+  const { decision, probe } = launch_decision(profile, requirement, environment);
+  if (!probe?.pending) return decision;
+  await probe.pending;
+  return probe.version ? resolve_launch(profile, requirement, environment) : decision;
+}
+
+/** Local-only readout for the admin panel, with the same defaults as a new service. */
+export function lending_status(home, participants) {
+  return Object.values(ADAPTERS).map(({ id, label }) => {
+    const profile = Object.values(participants).find(item => item?.adapter === id) || { adapter: id };
+    const { version, allowed, missing } = resolve_launch(profile, lending_requirement(profile),
+      { service_home: home, dpapi_current_user: true, report_version: true });
+    return { adapter: id, software: label, version, allowed, missing };
+  });
+}
 
 /** Runtime eligibility for restricted access, or null for adapters without a version requirement. */
 export function restricted_access(profile) {
@@ -236,6 +376,7 @@ const LENDING_TASK_ENV_KEYS = [
   'CODISCUSS_WRITABLE',
   'CODISCUSS_PROTECTED_WORKSPACE_PATHS',
   'DISABLE_AUTOUPDATER',
+  'AGY_CLI_DISABLE_AUTO_UPDATE',
 ];
 
 /** Wrap a spawn function so child processes receive only a whitelisted lending environment plus task-constructed restriction vars. */

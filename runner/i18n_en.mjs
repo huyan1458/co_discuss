@@ -1,5 +1,16 @@
 /** English CLI strings. */
 export default {
+  '  lending status  查看各软件的版本、借出准入结果和缺项\n': '  lending status  Show software versions, lending eligibility and unmet requirements\n',
+  '  lending verify <adapter> [model]  在本机实测借出隔离（会使用当前登录和模型额度）\n': '  lending verify <adapter> [model]  Test lending isolation locally using the current login and model quota\n',
+  '未找到该软件的本机配置': 'No local configuration found for this software',
+  '找不到借出实测脚本，请使用包含该脚本的安装包': 'Lending verification script unavailable. Use an installation that includes the script.',
+  '该软件暂不支持借出实测': 'Lending verification is unavailable for this software',
+  '借出实测正在进行': 'Lending verification is already in progress',
+  '借出专家必须限制本机权限': 'Lent experts must have restricted local permissions',
+  '借出专家只能显式提交回答': 'Lent experts must explicitly submit their replies',
+  '未通过借出检查，缺项为 {missing}。': 'Lending checks failed. Unmet requirements: {missing}.',
+  '未通过借出检查，本次请求未处理。': 'Lending checks failed. This request was not processed.',
+  '服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项并重新验证。缺项为 {missing}。': 'Service “{title}” failed lending checks and has paused new requests. Run codiscuss admin lending status and verify again. Unmet requirements: {missing}.',
   "TRAE CN 未发送本次任务（{stage}）。": "TRAE CN did not send this task ({stage}).",
   "TRAE CN 已结束，但房间没有收到本次执行的回答。": "The TRAE CN turn ended without a reply reaching the room for this execution.",
   "TRAE CN 正在核验另一个独立窗口。": "TRAE CN is verifying another dedicated window.",

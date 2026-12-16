@@ -7,9 +7,10 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { t } from '../i18n.mjs';
 import { program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
@@ -18,6 +19,7 @@ import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, launch_directory, l
   tree_killable, trim_preview } from './common.mjs';
 import { codex_limits, describe_rollout, preview_rollout, rollout_desktop, scan_observation } from './codex_rollout.mjs';
 import { log_scan } from './log_worker.mjs';
+import { is_inside, is_unc_path, open_lender_roots } from './lending.mjs';
 import { adapter_capabilities } from './profiles.mjs';
 
 /** Codex exec may linger after its final event; the finished turn is already saved, so stop it to free the session. */
@@ -25,6 +27,8 @@ const CLI_EXIT_GRACE_MS = 1500;
 const WINDOWS_BRIDGE_STOP_MS = 7_000;
 const windows_bridge_trees = new WeakMap();
 const CODEX_PERMISSIONS_MIN_MINOR = 163;
+const MXC_READY = 'CODISCUSS_MXC_READY';
+const MXC_ENV_KEYS = ['SYSTEMROOT', 'TEMP', 'TMP'];
 const FORK_TIMEOUT_MS = 60_000;
 const CODEX_BRIDGE = fileURLToPath(new URL('./codex_bridge.mjs', import.meta.url));
 
@@ -84,11 +88,60 @@ export function codex_sandbox_refusal(config, platform = process.platform, env =
   return '这台电脑的 Codex 还没有配置 Windows 沙箱，只读和可写权限无法生效，未交付任务。请在管理员终端运行 codex sandbox setup --elevated --current-user 配置沙箱，或把这位成员的项目权限改成“全放开”（Codex 将拥有当前 Windows 账号的全部权限）。';
 }
 
+function needs_confinement(config, task) {
+  return task.lending || config.lending || (task.boundary || config.boundary)?.reads === 'confined';
+}
+
+function mxc_refusal(missing) {
+  return not_sent(new Error(t('未通过借出检查，缺项为 {missing}。', { missing: 'MXC ' + missing })));
+}
+
+function mxc_filesystem(draft, lending) {
+  const paths = lending.lender_read_roots || [];
+  if (!draft || !isAbsolute(draft) || is_unc_path(draft) || !Array.isArray(paths)
+      || paths.some(path => typeof path !== 'string' || !isAbsolute(path))) throw mxc_refusal('filesystem');
+  const real = realpathSync.native(draft);
+  const { roots, rejected } = open_lender_roots(paths, { service_home: lending.service_home });
+  if (!same_path(real, draft) || is_unc_path(real) || dirname(real) === real || !statSync(real).isDirectory()
+      || rejected.length || roots.some(root => is_unc_path(root) || is_inside(root, real) || is_inside(real, root))) {
+    throw mxc_refusal('filesystem');
+  }
+  const filesystem = { [real.replaceAll('\\', '/')]: 'write' };
+  for (const root of roots) filesystem[root.replaceAll('\\', '/')] = 'read';
+  return filesystem;
+}
+
+function toml_entries(values) {
+  return Object.entries(values).map(([key, value]) => JSON.stringify(key) + '=' + JSON.stringify(value)).join(',');
+}
+
+/** A fresh, offline MXC profile. No built-in base profile, host workspace or ambient shell environment. */
+export function codex_lending_permissions(config, task, platform = process.platform) {
+  if (platform !== 'win32' || adapter_capabilities('codex_cli').no_sandbox) throw mxc_refusal('windows.sandbox');
+  const boundary = task.boundary || config.boundary || {};
+  const lending = task.lending || config.lending || {};
+  if ((boundary.web ?? (lending.public_web ? 'on' : 'off')) !== 'off') throw mxc_refusal('web');
+  let filesystem;
+  try { filesystem = mxc_filesystem(task.draft_directory, lending); }
+  catch { throw mxc_refusal('filesystem'); }
+  const name = 'codiscuss-' + randomUUID();
+  const profile = '{filesystem={' + toml_entries(filesystem) + '},network={enabled=false}}';
+  const drafts = resolve(task.draft_directory).replaceAll('\\', '/');
+  const env = { SYSTEMROOT: process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', TEMP: drafts, TMP: drafts };
+  const shell = '{inherit="none",include_only=' + JSON.stringify(MXC_ENV_KEYS) + ',set={' + toml_entries(env) + '}}';
+  return { name, mxc: { filesystem, env }, args: [
+    '-c', 'windows.sandbox="mxc"', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
+    '-c', 'default_permissions=' + JSON.stringify(name), '-c', 'permissions.' + name + '=' + profile,
+    '-c', 'shell_environment_policy=' + shell,
+  ] };
+}
+
 /**
  * Build a per-invocation profile without inheriting a user's custom profile of the same name. The room's other project
  * directories (`task.extra_directories`) get their own read or write entry.
  */
 export function codex_permissions(config, task, platform = process.platform) {
+  if (needs_confinement(config, task)) return codex_lending_permissions(config, task, platform);
   // Running without approval or sandbox, there is no profile to build or check.
   if (runs_unsandboxed(config)) return { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] };
   const name = `codiscuss-${randomUUID()}`;
@@ -106,7 +159,7 @@ export function codex_permissions(config, task, platform = process.platform) {
   const knowledge = task.knowledge_directory ? { [resolve(task.knowledge_directory).replaceAll('\\', '/')]: 'write' } : {};
   const protected_paths = Object.fromEntries((task.protected_workspace_paths || []).map(path => [path.replaceAll('\\', '/'), 'read']));
   const filesystem = { ':root': 'read', ...extras, [drafts]: 'write', ...knowledge, ...protected_paths };
-  const rules = Object.entries(filesystem).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',');
+  const rules = toml_entries(filesystem);
   const profile = `{extends=${JSON.stringify(base)},filesystem={${rules}},network={enabled=true}}`;
   // The Windows sandbox account cannot write the user's TEMP, so PowerShell starts in ConstrainedLanguage and Codex's
   // UTF-8 output setup fails silently, garbling Chinese; a TEMP inside the writable drafts keeps FullLanguage.
@@ -121,7 +174,6 @@ export function codex_permissions(config, task, platform = process.platform) {
   return { name, args: ['-c', `default_permissions=${JSON.stringify(name)}`, '-c', `permissions.${name}=${profile}`, ...approval, ...temp, ...defaults] };
 }
 
-/** Read effective Codex config through its local CLI; no thread or model is started. */
 /** End a private process and release inherited pipe handles without touching retained background work. */
 function drain_codex_process(child) {
   if (child.lingers?.()) return;
@@ -130,6 +182,7 @@ function drain_codex_process(child) {
   for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
 }
 
+/** Read effective Codex config through its local CLI; no thread or model is started. */
 function read_codex_config(config, task, permissions, spawn_process) {
   return new Promise((resolve_config, reject) => {
     const child = tree_killable(spawn_process(config.executable, ['app-server', ...permissions.args], {
@@ -169,6 +222,54 @@ function read_codex_config(config, task, permissions, spawn_process) {
   });
 }
 
+/** Reject host or managed configuration that widened the generated profile. */
+function check_mxc_config(effective, permissions) {
+  const profile = effective.permissions[permissions.name];
+  const { filesystem, env } = permissions.mxc;
+  const shell = effective.shell_environment_policy;
+  if (effective.windows?.sandbox !== 'mxc' || effective.features?.prefer_mxc || effective.approval_policy !== 'never') {
+    throw mxc_refusal('windows.sandbox');
+  }
+  if (profile.extends != null || profile.workspace_roots != null
+      || Object.entries(filesystem).some(([path, access]) => profile.filesystem?.[path] !== access)
+      || Object.entries(profile.filesystem).some(([path, value]) => value != null && !Object.hasOwn(filesystem, path))) {
+    throw mxc_refusal('filesystem');
+  }
+  if (profile.network?.enabled !== false || effective.web_search !== 'disabled') throw mxc_refusal('web');
+  if (shell?.inherit !== 'none' || !Array.isArray(shell.include_only) || shell.include_only.length !== MXC_ENV_KEYS.length
+      || MXC_ENV_KEYS.some(key => !shell.include_only.includes(key) || shell.set?.[key] !== env[key])) {
+    throw mxc_refusal('shell_environment_policy');
+  }
+}
+
+/** A parsed configuration alone does not prove Windows can actually start MXC under this service account. */
+function probe_mxc(config, task, permissions, spawn_process) {
+  const cmd = join(permissions.mxc.env.SYSTEMROOT, 'System32', 'cmd.exe');
+  const args = [...permissions.args, 'sandbox', '--include-managed-config', '--permission-profile', permissions.name,
+    '--', cmd, '/d', '/c', 'echo', MXC_READY];
+  return new Promise((resolve_probe, reject) => {
+    const child = tree_killable(spawn_process(config.executable, args, {
+      cwd: launch_directory(config, task), windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
+    }));
+    let output = '', settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      drain_codex_process(child);
+      if (ok) resolve_probe(); else reject(mxc_refusal('codex sandbox'));
+    };
+    const timer = setTimeout(() => finish(false), CALL_TIMEOUT_MS);
+    child.once('error', () => finish(false));
+    child.once('close', code => finish(code === 0 && output.trim() === MXC_READY));
+    child.stdout.on('data', data => { output += data; });
+    child.stderr.resume();
+    child.stdin.on('error', () => finish(false));
+    try { task.on_process(child); child.stdin.end(); }
+    catch { finish(false); }
+  });
+}
+
 /** Reject legacy overrides that would silently replace the requested filesystem policy. */
 async function check_codex_permissions(config, task, permissions, spawn_process) {
   const effective = await read_codex_config(config, task, permissions, spawn_process).catch(error => { throw not_sent(error); });
@@ -177,6 +278,10 @@ async function check_codex_permissions(config, task, permissions, spawn_process)
   }
   if (effective?.default_permissions !== permissions.name || !effective?.permissions?.[permissions.name]) {
     throw not_sent(new Error('Codex 未采用本次 permission profile，未交付讨论任务；请更新 CLI'));
+  }
+  if (permissions.mxc) {
+    check_mxc_config(effective, permissions);
+    await probe_mxc(config, task, permissions, spawn_process).catch(error => { throw not_sent(error); });
   }
 }
 
@@ -188,17 +293,18 @@ async function check_codex_permissions(config, task, permissions, spawn_process)
  * saved profile name, defined only for the run that wrote it, no longer loads (tested 0.174.0, §3.13-10).
  */
 function invocation(config, binding, task) {
-  const refusal = codex_sandbox_refusal(config);
+  const refusal = !needs_confinement(config, task) && codex_sandbox_refusal(config);
   if (refusal) throw not_sent(new Error(refusal));
   const permissions = codex_permissions(config, task);
-  const full = runs_unsandboxed(config);
+  const full = !permissions.name;
   // The bridge sets these only when it starts a thread; the runner sends the member's prompt only for a new one.
   const developer_instructions = [codex_developer_instructions(), task.system_text || ''].filter(Boolean).join('\n\n');
-  const input = `${JSON.stringify({ prompt: task.prompt, ...(task.on_followup ? { background: true } : {}), thread_id: binding.session_id || '', cwd: launch_directory(config, task),
+  const thread_id = permissions.mxc ? '' : binding.session_id || '';
+  const input = `${JSON.stringify({ prompt: task.prompt, ...(task.on_followup && !permissions.mxc ? { background: true } : {}), thread_id, cwd: launch_directory(config, task),
     model: config.model || '', effort: config.effort || '', service_tier: config.service_tier || '', full,
-    ...(permissions.name ? { permissions: permissions.name, ...(config.project_access === 'auto' ? { auto: true } : {}) } : {}),
+    ...(permissions.name ? { permissions: permissions.name, ...(!permissions.mxc && config.project_access === 'auto' ? { auto: true } : {}) } : {}),
     ...(developer_instructions ? { developer_instructions } : {}),
-    ...(task.images?.length ? { images: task.images.map(image => image.path) } : {}) })}\n`;
+    ...(!permissions.mxc && task.images?.length ? { images: task.images.map(image => image.path) } : {}) })}\n`;
   return { executable: process.execPath, args: [CODEX_BRIDGE, config.executable, ...(full ? [] : permissions.args)], input,
     steer: (text, interjection_id) => `${JSON.stringify({ steer: text, interjection_id })}\n`,
     ...(permissions.name ? { check: spawn_process => check_codex_permissions(config, task, permissions, spawn_process) } : {}) };
@@ -667,6 +773,7 @@ export function codex_skills(profile, options = {}) {
  * active writer when the session is open in an ordinary terminal. The daemon is never started or stopped here.
  */
 async function chat(config, binding, task, spawn_process, user_home) {
+  if (needs_confinement(config, task)) return deliver(config, binding, task, spawn_process, user_home);
   const link = await daemon_link(config.executable, binding.session_id, spawn_process);
   if (!link) return codex_cli.deliver(config, binding, task, spawn_process, user_home);
   return daemon_chat(link, binding.session_id, task);
@@ -728,6 +835,7 @@ function windows_codex_spawn(spawn_process, executable, task) {
 
 function deliver(config, binding, task, spawn_process, user_home) {
   const launch = process.platform === 'win32' ? windows_codex_spawn(spawn_process, config.executable, task) : spawn_process;
+  if (needs_confinement(config, task)) binding = { ...binding, session_id: '' };
   return cli_delivery(codex_cli, config, binding, task, launch, user_home);
 }
 

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { t } from "./i18n.js";
-import { code_state, drop_link, hire_expert_name, hire_member, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
+import { code_state, drop_link, hire_draft, hire_expert_name, hire_isolation, hire_member, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library } from "./workflow-library.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -25,8 +25,16 @@ const HIRE_LIMITS = [
   { key: "answers", label: t("每份回答"), unit: t("次"), max: 10000 },
 ];
 const HIRE_ROOTS_MAX = 8;
-// What the expert's software cannot guarantee while lent (runner/adapters/profiles.mjs `lending_guarantees`); shown, never blocking.
-const CAVEATS = {
+// Only the isolation verdict blocks listing. Some caveats share codes with required checks.
+const LENDING_REASONS = {
+  unknown_adapter: t("本机不支持所选软件"),
+  lockdown_unsupported: t("无法为这次借出单独限制软件权限"),
+  no_desktop: t("当前环境没有可用的桌面文件沙箱"),
+  bound_session: t("已有会话沿用原权限，请改用新会话"),
+  dpapi_current_user: t("Windows 沙箱使用其他系统账号，无法读取当前账号加密保存的房间密钥"),
+  shell_not_confined: t("此软件无法将命令限制在允许的范围内"),
+  host_context_inherited: t("此软件仍会加载本机个人规则、技能或记忆"),
+  not_verified: t("本机尚无当前版本和启动配置通过全部隔离测试的记录"),
   reads_unconfined: t("此软件无法把读取限制在指定目录"),
   writes_unconfined: t("此软件无法把写入限制在临时目录"),
   shell_codiscuss_only: t("此软件仍可运行 codiscuss 命令"),
@@ -76,7 +84,7 @@ const submitting = ref(false);
 const loading = ref(false);
 const creating = ref(false);
 const service_list = ref(null);
-const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", service_note: "", platform: "", member: null, channel: "site", mode: "time",
+const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", service_note: "", expert: "", member: null, channel: "site", mode: "time",
   timeout_minutes: TIMEOUT_DEFAULT, hire: { capacity: 2, minutes: 60, answers: 30, public_web: false, lender_read_roots: [] } });
 const form = ref(blank_form());
 const deleting_link = ref(null);
@@ -129,38 +137,54 @@ function choose_workflow(item) {
 // What the check and the listing are made of; the revision binds the two (red line 1).
 const setup = computed(() => {
   const { template_id, workflow, brief, channel, mode, timeout_minutes, hire, member, service_note } = form.value;
-  if (channel === "hire") return { channel, member: hire_member({ ...member, platform: form.value.platform }), service_note,
+  if (channel === "hire") return { channel, member: hire_member(member), service_note,
     hire: { ...hire, lender_read_roots: hire.lender_read_roots.map((root) => root.trim()).filter(Boolean) } };
   return { ...(template_id ? { template_id } : {}), workflow: workflow ? { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}) } : null,
     brief, channel, delivery: { mode, timeout_minutes } };
 });
 const hiring = computed(() => form.value.channel === "hire");
 const configuring = ref("");
-const experts = computed(() => Object.keys(bridge.launch_clients).map((name) => ({
-  value: name, name: bridge.default_name(name), ...bridge.identities[name], selected: form.value.platform === name,
-  aria_label: t("派 {name} 加入", { name: bridge.default_name(name) }),
-  ...(bridge.platform_configured(name) ? {} : { unconfigured: true, title: t("未配置，点击配置"), aria_label: t("配置 {value1}", { value1: bridge.default_name(name) }) }),
-})));
-function choose_expert(name) {
-  if (form.value.platform === name) return;
-  form.value.platform = name;
-  form.value.member = hire_member({ ...view.value.launch.profiles[name], platform: name, label: bridge.default_name(name) });
-  bridge.load_launch_models(name);
+function expert_item(platform, preset) {
+  const value = preset ? "preset:" + preset.name : platform;
+  const name = preset ? preset.label || preset.name : bridge.default_name(platform);
+  return {
+    value, name, platform, preset, ...bridge.identities[platform], selected: form.value.expert === value,
+    title: preset && (preset.description || t("专家预设")),
+    aria_label: preset ? t("添加预设 {name}", { name }) : t("派 {name} 加入", { name }),
+    ...(bridge.platform_configured(platform) ? {} : { unconfigured: true, title: t("未配置，点击配置"), aria_label: t("配置 {value1}", { value1: name }) }),
+  };
 }
-const caveats = computed(() => (check.value?.setup?.guarantees?.caveats || []).map((code) => CAVEATS[code] || code));
-// Software that cannot confine reading makes "reads only these folders" untrue; the folder note then says so (#34524 item 2).
-const reads_unconfined = computed(() => (check.value?.setup?.guarantees?.caveats || []).includes("reads_unconfined"));
+const experts = computed(() => view.value && [
+  ...Object.keys(bridge.launch_clients).map(platform => expert_item(platform)),
+  ...bridge.expert_presets().map(preset => ({ ...expert_item(bridge.platform_of(preset.name), preset), row: t("预设") })),
+]);
+function choose_expert(value) {
+  const item = experts.value.find(option => option.value === value);
+  if (!item || form.value.expert === value) return;
+  if (item.unconfigured) { configuring.value = item.platform; return; }
+  form.value.expert = value;
+  const { profiles, api_providers } = view.value.launch;
+  form.value.member = hire_draft(item.platform, profiles[item.platform], item.preset, item.name, api_providers?.[item.platform]);
+  bridge.load_launch_models(item.platform);
+}
+const isolation = computed(() => hire_isolation(check.value));
+const caveats = computed(() => (check.value?.setup?.guarantees?.caveats || [])
+  .filter(code => !isolation.value.missing.includes(code)).map(code => LENDING_REASONS[code] || code));
 function set_limit(key, value) {
   const limit = HIRE_LIMITS.find((item) => item.key === key);
   form.value.hire[key] = Math.min(limit.max, Math.max(1, Math.round(Number(value) || 1)));
 }
 const check = ref(null);
 const checking = ref(false);
-const checks = computed(() => (hiring.value ? ["template", "site"] : Object.keys(CHECKS)).map((id) => ({
-  id, ...CHECKS[id], ...(hiring.value && id === "template" ? { label: t("本机能直接启动这位专家") } : {}),
-  ...(check.value?.checks || []).find((item) => item.item === id),
-})));
-const ready = computed(() => Boolean(check.value?.ready));
+const checks = computed(() => {
+  const rows = (hiring.value ? ["template", "site"] : Object.keys(CHECKS)).map(id => ({
+    id, ...CHECKS[id], ...(hiring.value && id === "template" ? { label: t("本机能直接启动这位专家") } : {}),
+    ...(check.value?.checks || []).find(item => item.item === id),
+  }));
+  if (hiring.value) rows.push({ id: "isolation", label: t("借出隔离检查"), ...isolation.value });
+  return rows;
+});
+const ready = computed(() => check.value?.ready && (!hiring.value || isolation.value.ok));
 function isolation_hints(id) {
   const members = check.value?.checks?.find(item => item.item === id)?.unisolated || [];
   const global_context = members.flatMap(item => typeof item === "string" ? [item] : item.warnings.includes("global_context") ? [item.member] : []);
@@ -173,7 +197,8 @@ function isolation_hints(id) {
 const create_reason = computed(() => hiring.value && !setup.value.member ? t("请先选择一位专家")
   : !form.value.title.trim() && hiring.value ? t("请填写服务名称")
   : !form.value.title.trim() && !form.value.workflow ? t("没选工作流时要填名称")
-  : checking.value || !check.value ? t("正在检查…") : !ready.value ? t("先完成未通过的检查") : "");
+  : checking.value || !check.value ? t("正在检查…")
+  : hiring.value && !isolation.value.ok ? t("隔离检查未通过") : !ready.value ? t("先完成未通过的检查") : "");
 let check_timer = null, check_serial = 0;
 /** Check the setup as it is now; a later edit makes an earlier answer stale, so only the latest is kept. */
 async function run_check() {
@@ -314,9 +339,9 @@ async function delete_link(link) {
         <fieldset v-if="hiring" class="order-new-step">
           <legend><span class="order-new-num">2</span>{{ t("专家") }}</legend>
           <PlatformConfigDialog v-model="configuring" />
-          <RosterAdd :label="t('派哪个 AI')" :items="experts" @add="choose_expert" @configure="configuring = $event" />
+          <RosterAdd :label="t('派哪个 AI')" :items="experts" @add="choose_expert" @configure="choose_expert" />
           <small v-if="!experts.length" class="order-new-hint">{{ t("这台电脑还没有可派出的 AI 软件，请先在设置里配置。") }}</small>
-          <ExpertCard v-if="form.member" :key="form.platform" v-model:preset="form.member" :name="form.platform" mode="cli" class="order-hire-card"
+          <ExpertCard v-if="form.member" :key="form.expert" v-model:preset="form.member" :name="form.member.platform" mode="cli" class="order-hire-card"
             joining settings-only :status="{ text: t('已配置本机软件'), tone: 'ready' }" />
         </fieldset>
         <fieldset v-else class="order-new-step">
@@ -342,6 +367,7 @@ async function delete_link(link) {
           <UTextarea v-if="hiring" v-model="form.service_note" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('可不填')" />
           <UTextarea v-else v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例：仅承接室内效果图；预算未明确时先行确认；交付前核对尺寸')" />
           <small v-if="!hiring" class="order-new-hint">{{ t("仅用于本服务的房间，不对访客显示。") }}</small>
+          <small v-else class="order-new-hint">{{ t("对方可能从回答中读到专属提示词和这段说明，请勿填写敏感内容。") }}</small>
         </fieldset>
         <fieldset v-if="hiring" class="order-new-step">
           <legend><span class="order-new-num">4</span>{{ t("借出设置") }}</legend>
@@ -356,13 +382,12 @@ async function delete_link(link) {
               <template #actions><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" class="self-center" :aria-label="t('移除目录 {path}', { path: root })" @click="form.hire.lender_read_roots.splice(index, 1)" /></template>
             </ProjectDirectoryField>
             <button v-if="form.hire.lender_read_roots.length < HIRE_ROOTS_MAX" type="button" class="order-key-more" @click="form.hire.lender_read_roots.push('')"><UIcon name="i-lucide-plus" />{{ t("添加目录") }}</button>
-            <small class="order-new-hint">{{ reads_unconfined ? t("此软件无法把读取限制在这些目录：它们只告诉专家资料在哪里，专家仍可能读到你电脑上的其他文件。") : t("专家只能读这些目录，不能改；不加就不读你电脑上的任何文件。") }}</small>
+            <small class="order-new-hint">{{ t("只读仅限制修改。对方可以通过专家读走目录里的资料，请勿添加含敏感内容的目录。") }}</small>
           </div>
           <USwitch v-model="form.hire.public_web" size="sm" :label="t('允许联网')" :description="t('只能访问公网，内网和本机地址一律拒绝。')" />
           <ul v-if="caveats.length" class="order-hire-caveats" :aria-label="t('此软件保证不了的项')">
             <li v-for="item in caveats" :key="item"><UIcon name="i-lucide-triangle-alert" />{{ item }}</li>
           </ul>
-          <small v-if="caveats.length" class="order-new-hint">{{ t("只是提示，不影响上架。") }}</small>
         </fieldset>
         <fieldset v-else class="order-new-step">
           <legend><span class="order-new-num">5</span>{{ t("计费方式") }}</legend>
@@ -384,10 +409,15 @@ async function delete_link(link) {
           </div>
         </fieldset>
         <ul class="order-link-checks">
-          <li v-for="item in checks" :key="item.id">
+          <li v-for="item in checks" :key="item.id" :class="{ 'has-reasons': check && item.missing?.length }">
             <UIcon :name="!check ? 'i-lucide-circle-dashed' : item.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-x'" class="order-link-check-icon" :class="{ 'is-ok': check && item.ok, 'is-bad': check && !item.ok }" />
-            <span class="order-link-check-text"><strong>{{ item.label }}</strong><small v-if="check && !item.ok">{{ (item.problems || []).map(problem_text).join("；") }}</small></span>
-            <UButton size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="creating = false; emit('settings', item.target)" />
+            <span class="order-link-check-text"><strong>{{ item.label }}</strong>
+              <template v-if="check && !item.ok">
+                <small v-for="code in item.missing" :key="code" class="order-isolation-reason">{{ LENDING_REASONS[code] || t("未通过的检查项：{code}", { code }) }}</small>
+                <small v-if="item.problems?.length">{{ item.problems.map(problem_text).join("；") }}</small>
+              </template>
+            </span>
+            <UButton v-if="item.target" size="xs" color="neutral" variant="soft" :label="t('去设置')" :disabled="!check || item.ok" :title="!check || item.ok ? t('这一项已通过') : ''" @click="creating = false; emit('settings', item.target)" />
           </li>
         </ul>
         <p class="order-link-note">{{ t("访客与房间之间的消息经 Cloudflare 中转，与远程访问相同。") }}</p>
@@ -436,6 +466,7 @@ async function delete_link(link) {
 .order-manage-panel { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding-right: 2px; }
 .order-manage-actions { display: flex; width: 100%; align-items: center; justify-content: flex-end; gap: 8px; }
 .order-link-reason { min-width: 0; margin-inline-end: auto; overflow-wrap: anywhere; }
+.order-link-check-text .order-isolation-reason { display: list-item; margin-inline-start: 1.2em; list-style: disc; overflow-wrap: anywhere; }
 .order-manage-new { display: grid; align-content: start; gap: 14px; min-width: 0; }
 .order-manage-card { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .order-manage-card-head .order-manage-name { flex: 1; }
@@ -447,6 +478,7 @@ async function delete_link(link) {
 .order-link-checks li, .order-link-row { display: flex; align-items: center; gap: 8px; min-height: 40px; }
 .order-link-row { padding: 6px 0; border-bottom: 1px solid var(--ui-border); }
 .order-link-check-icon { flex: none; width: 18px; height: 18px; color: var(--ui-text-dimmed); }
+.order-link-checks .has-reasons .order-link-check-icon { align-self: flex-start; margin-top: 1px; }
 .order-link-check-icon.is-ok { color: var(--ui-success); }
 .order-link-check-icon.is-bad { color: var(--ui-error); }
 .order-link-check-text, .order-link-row-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }

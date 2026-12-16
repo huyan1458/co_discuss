@@ -1,7 +1,76 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { accept_hire_preview, hire_error, hire_preview_ready, parse_hire_text } from "../frontend/external-members.js";
-import { code_state, hire_member } from "../frontend/order-links.js";
+import { code_state, hire_draft, hire_isolation, hire_jev_mode, hire_member, order_links_state, set_hire_jev } from "../frontend/order-links.js";
+
+test("Jev defaults to logging and saves each choice only for the selected service", async t => {
+  const previous = order_links_state.links;
+  t.after(() => { order_links_state.links = previous; });
+  order_links_state.links = [{ link_id: "a", hire: {} }, { link_id: "b", hire: {} }];
+  const [first, second] = order_links_state.links;
+  assert.equal(hire_jev_mode(first), "record");
+  for (const [mode, enabled, block] of [["block", true, true], ["off", false, false], ["record", true, false]]) {
+    const saving = set_hire_jev({ local_request: async (action, body) => {
+      assert.equal(action, "order-link-jev");
+      assert.deepEqual(body, { link_id: "b", jev: { enabled, block } });
+      return { link: { link_id: "b", hire: { jev: body.jev } } };
+    } }, "b", mode);
+    assert.equal(hire_jev_mode(second), mode);
+    assert.equal(hire_jev_mode(first), "record");
+    await saving;
+    assert.equal(hire_jev_mode(second), mode);
+  }
+  const failed = set_hire_jev({ local_request: async () => { throw new Error("offline"); } }, "b", "off");
+  assert.equal(hire_jev_mode(second), "off");
+  await assert.rejects(failed, /offline/);
+  assert.equal(hire_jev_mode(second), "record");
+});
+
+test("a key-only API preset gets its provider model without sending local connection details", () => {
+  const provider = { base_url: "https://example.test", api_protocol: "openai", models: ["default-model"], api_key_ref: "private" };
+  const preset = { name: "Qwen-review", label: "Reviewer", system_prompt: "Review changes" };
+  const card = hire_draft("Qwen", undefined, preset, "Qwen", provider);
+  assert.deepEqual(hire_member(card), { platform: "Qwen", adapter: "api", label: "Reviewer", model: "default-model",
+    prompt: "Review changes", effort: "", service_tier: "" });
+  assert.equal(card.api_key_ref, undefined);
+  assert.equal(hire_draft("Qwen", {}, { ...preset, model: "chosen" }, "Qwen", provider).model, "chosen");
+  assert.equal(hire_draft("Qwen", undefined, preset, "Qwen"), null);
+});
+
+test("lending requires explicit isolation approval, lists all failures and ignores advisory caveats", () => {
+  const check = { ready: true, checks: [], setup: { guarantees: { caveats: ["no_secret_filter"] } } };
+  assert.equal(hire_isolation(check).ok, false);
+  const missing = ["web_no_ssrf_guard", "not_verified"];
+  check.checks.push({ item: "isolation", ok: false, missing });
+  assert.deepEqual(hire_isolation(check), { ok: false, missing });
+  check.checks[0].ok = true;
+  assert.equal(hire_isolation(check).ok, false);
+  check.checks[0].missing = [];
+  assert.equal(hire_isolation(check).ok, true);
+});
+
+test("a loan copies the preset into an editable card and sends only its public configuration fields", () => {
+  const profile = { adapter: "codex_cli", model: "other", executable: "local-path", api_key_ref: "secret", system_prompt: "private" };
+  const preset = Object.freeze({ name: "Codex-review", label: "Reviewer", model: "review-model", effort: "high",
+    service_tier: "priority", system_prompt: "Review changes", project_root: "local-path" });
+  const card = hire_draft("Codex", profile, preset);
+  const expected = { platform: "Codex", adapter: "codex_cli", label: "Reviewer", model: "review-model", effort: "high",
+    service_tier: "priority", prompt: "Review changes" };
+  assert.deepEqual(hire_member(card), expected);
+  card.system_prompt = "Check tests";
+  card.effort = "medium";
+  assert.deepEqual(hire_member(card), { ...expected, effort: "medium", prompt: "Check tests" });
+  assert.equal(preset.system_prompt, "Review changes");
+});
+
+test("switching presets on the same platform resets omitted choices and preserves an API's required model", () => {
+  const profile = { adapter: "api", model: "api-default", effort: "high", service_tier: "priority", system_prompt: "private" };
+  const preset = { name: "Qwen-review" };
+  assert.deepEqual(hire_member(hire_draft("Qwen", profile, preset)), {
+    platform: "Qwen", adapter: "api", label: "Qwen-review", model: "api-default", effort: "", service_tier: "",
+  });
+  assert.equal(hire_draft("Codex", { ...profile, adapter: "codex_cli" }, { name: "Codex-review" }).model, "");
+});
 
 // The service page copies `<link>#code=<code>`; a borrower may also paste the two apart (plan 官方外部专家租借 M3).
 test("hire requests keep the selected API platform without local connection details", () => {

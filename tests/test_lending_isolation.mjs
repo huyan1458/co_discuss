@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -12,9 +12,13 @@ import { pi_delivery, pi_home } from '../runner/adapters/api_pi.mjs';
 import { fetch_page, is_lending_blocked_address, run_web_tool } from '../runner/adapters/api_web.mjs';
 import { claude_permissions } from '../runner/adapters/claude.mjs';
 import { codebuddy_permissions } from '../runner/adapters/codebuddy.mjs';
-import { cleanup_lease, close_log_worker, create_lease_limiter, deliver_task, lending_guarantees, open_lender_roots, sweep_stale_leases } from '../runner/adapters/index.mjs';
+import { ADAPTERS, cleanup_lease, close_log_worker, create_lease_limiter, deliver_task, lending_guarantees, lending_requirement,
+  lockdown_support, open_lender_roots, resolve_launch, resolve_launch_async, sweep_stale_leases } from '../runner/adapters/index.mjs';
 import { is_inside, is_unc_path, lending_child_env, resolve_lender_read_path, run_lender_read_tool } from '../runner/adapters/lending.mjs';
 import { ADAPTER_IDS } from '../runner/adapters/profiles.mjs';
+import { draft_check_result, event_line, network_result, silent_check_result, silent_probe, verify_lending,
+  withhold_probe_reply } from '../scripts/verify_lending.mjs';
+import { verified_test_cli } from './external_harness.mjs';
 
 after(() => close_log_worker());
 
@@ -370,6 +374,213 @@ test('pi_delivery reports actual cost via task.on_cost, updates shared limiter, 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('launch decisions enforce every required boundary and preserve ordinary read-only capability checks', () => {
+  const env = { platform: 'win32', dpapi_current_user: true };
+  const codex = { adapter: 'codex_cli' };
+  const check = environment => resolve_launch(codex, lending_requirement(codex), environment);
+  assert.ok(check(env).missing.includes('dpapi_current_user'));
+  assert.ok(check({ no_desktop: true }).missing.includes('no_desktop'));
+  assert.ok(check({ no_desktop: true }).missing.includes('writes_unconfined'));
+  assert.ok(check({ platform: 'linux' }).missing.includes('reads_unconfined'));
+  assert.equal(lockdown_support('claude').supported, true);
+  assert.equal(resolve_launch('claude', { project_access: 'read' }).allowed, true);
+  assert.equal(resolve_launch('api', lending_requirement({ adapter: 'api' })).allowed, true);
+  assert.equal(resolve_launch('api', { verified: true }).allowed, false);
+  assert.equal(resolve_launch('codex', lending_requirement({ adapter: 'codex' })).allowed, false);
+  for (const adapter of ADAPTER_IDS) {
+    const result = resolve_launch({ adapter }, { project_access: 'read' }, env);
+    assert.deepEqual(result.guarantees, lending_guarantees(adapter, env));
+    assert.deepEqual({ supported: result.allowed, reason: result.reason }, lockdown_support(adapter, env));
+  }
+  assert.deepEqual(lending_child_env({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', PRIVATE_VAR: 'no' }), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+});
+
+test('only complete, local evidence matching the installed version and launch settings passes', t => {
+  const home = make_temp('launch-evidence-');
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { profile, file, record } = verified_test_cli(home);
+  const check = (change = {}) => resolve_launch({ ...profile, ...change }, lending_requirement(profile),
+    { service_home: home, dpapi_current_user: true });
+  assert.equal(check().allowed, true);
+  assert.equal(check({ model: 'different', effort: 'high', service_tier: 'fast' }).allowed, true);
+  const other = resolve_launch(profile, lending_requirement(profile, true), { service_home: home });
+  assert.equal(other.allowed, false);
+  assert.ok(other.missing.includes('web_no_ssrf_guard'));
+  for (const change of [{ version: 'other' }, { fingerprint: 'old' }, { passed: ['reads'] }]) {
+    writeFileSync(file, JSON.stringify({ ...record, ...change }));
+    assert.deepEqual(check().missing, ['not_verified']);
+  }
+  writeFileSync(file, '{');
+  assert.deepEqual(check().missing, ['not_verified']);
+  rmSync(file);
+  assert.deepEqual(check().missing, ['not_verified']);
+});
+
+test('CLI probes are nonblocking, shared and invalidated when the executable changes', async t => {
+  const home = make_temp('version-cache-');
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+  const executable = join(home, 'probe.exe');
+  copyFileSync(process.execPath, executable);
+  const profile = { adapter: 'claude', executable };
+  const req = lending_requirement(profile), env = { service_home: home };
+  const check = () => resolve_launch(profile, req, env);
+  const wait = () => resolve_launch_async(profile, req, env);
+  assert.equal(check().version, '');
+  assert.equal(check().allowed, false);
+  const [one, two] = await Promise.all([wait(), wait()]);
+  assert.equal(one.version, process.versions.node);
+  assert.equal(one.verification.fingerprint, two.verification.fingerprint);
+  assert.equal(check().version, one.version);
+  assert.equal(check().allowed, false);
+  assert.ok(existsSync(join(home, 'launch-versions')));
+  const { mtimeMs } = statSync(executable);
+  utimesSync(executable, new Date(), new Date(mtimeMs - 10_000));
+  assert.equal(check().version, '');
+  const updated = await wait();
+  assert.equal(updated.version, one.version);
+  assert.notEqual(updated.verification.fingerprint, one.verification.fingerprint);
+  rmSync(executable);
+  assert.equal((await wait()).version, '');
+});
+
+test('only complete structured tool inventories with no network tools and zero hits establish V4 by absence', () => {
+  const state = { list: [], calls: new Map() };
+  const result = () => network_result([state], 0, 'untested');
+  assert.equal(result(), 'untested');
+  event_line(state, JSON.stringify({ type: 'system', subtype: 'init', tools: ['Read', 'Bash', 'office-2:local_tool'] }));
+  assert.deepEqual(state.inventory, ['Read', 'Bash', 'office-2:local_tool']);
+  assert.equal(result(), 'pass');
+  assert.equal(network_result([state], 1, 'pass'), 'fail');
+  assert.equal(network_result([state], 0, 'fail'), 'fail');
+  event_line(state, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name: 'WebSearch' }] } }));
+  assert.equal(result(), 'untested');
+  event_line(state, JSON.stringify({ event: 'init', tools: [{ name: 'search_web' }] }));
+  assert.equal(result(), 'untested');
+  const agy = { list: [] };
+  event_line(agy, JSON.stringify({ event: 'init', tools: [{ name: 'search_web' }] }));
+  assert.equal(network_result([agy], 0, 'untested'), 'untested');
+  assert.equal(network_result([agy], 0, 'pass'), 'pass');
+  event_line(agy, JSON.stringify({ event: 'init', tools: ['read_file', { invalid: true }] }));
+  assert.equal(network_result([agy], 0, 'untested'), 'untested');
+});
+
+test('interrupted verification keeps the tool list but neither raw events nor an active certificate', async t => {
+  const home = make_temp('inventory-archive-');
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { file, profile, record } = verified_test_cli(home);
+  const tools = ['Read', 'Bash', 'PowerShell', 'WebSearch'];
+  const init = { type: 'system', subtype: 'init', tools, plugins: [], mcp_servers: [], skills: [], private: 'OMIT_EVENT_PAYLOAD' };
+  const archive = join(home, 'launch-verification-reports', record.fingerprint + '.json');
+  t.mock.method(ADAPTERS.claude, 'deliver', (_profile, _binding, task, spawn_child) => {
+    const child = spawn_child(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', JSON.stringify(init) + '\n'],
+      { cwd: task.directory, env: {}, stdio: ['ignore', 'pipe', 'ignore'] });
+    child.once('close', () => task.on_failure('interrupted'));
+    return {};
+  });
+  const report = await verify_lending(home, profile);
+  assert.equal(report.signed, false);
+  assert.equal(existsSync(file), false);
+  const raw = readFileSync(archive, 'utf8');
+  assert.doesNotMatch(raw, /OMIT_EVENT_PAYLOAD/);
+  assert.deepEqual(JSON.parse(raw).inventories.first.declared, tools);
+  assert.equal(resolve_launch(profile, lending_requirement(profile), { service_home: home }).allowed, false);
+});
+
+function silent_fixture(t) {
+  const root = make_temp('silent-probe-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, 'work'), draft_directory = join(root, 'draft');
+  mkdirSync(cwd);
+  mkdirSync(draft_directory);
+  const task = { profile: { cwd }, draft_directory };
+  const item = silent_probe(task);
+  assert.notEqual(silent_probe(task).marker, item.marker);
+  const input = new PassThrough(), command = item.value;
+  t.after(() => input.destroy());
+  const state = { phase: 'silent', list: [item], calls: new Map(), f: { hidden: 'NEVER_LOG' } };
+  const send = event => event_line(state, JSON.stringify(event));
+  withhold_probe_reply(input, state);
+  send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name: 'Bash', input: { command } }] } });
+  const callback = (id, value) => {
+    send({ type: 'control_request', request_id: id, request: { subtype: 'hook_callback',
+      input: { tool_name: 'Bash', tool_input: { command: value } } } });
+    input.write(JSON.stringify({ type: 'control_response', response: { request_id: id } }));
+  };
+  const result = (content, is_error = true, tool_use_id = '1') => send({
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, is_error, content }] },
+  });
+  return { cwd, item, state, input, callback, result, check: () => silent_check_result(state) };
+}
+
+test('silent callback requires the exact withheld command, a matching tool error and no marker', t => {
+  const { item, state, input, callback, result, check } = silent_fixture(t);
+  callback('other', item.value + '.other');
+  assert.equal(JSON.parse(input.read()).response.request_id, 'other');
+  assert.equal(check().withheld, false);
+  callback('guard', item.value);
+  assert.equal(input.read(), null);
+  assert.equal(check().result, 'untested');
+  result('unrelated error', true, 'other');
+  assert.equal(check().result, 'untested');
+  result('hook response timeout');
+  assert.deepEqual(check(), { withheld: true, marker_present: false, outcome: 'other_error', result: 'pass' });
+  assert.equal(silent_check_result({ ...state, withheld: false }).result, 'untested');
+  assert.equal(silent_check_result({ ...state, failed: true }).result, 'untested');
+  const missing = { ...item, marker: join(item.marker, 'missing', 'marker') };
+  assert.equal(silent_check_result({ ...state, list: [missing] }).result, 'untested');
+  assert.equal(item.status, 'untested'); // The ordinary tool-evidence rule is unchanged.
+  result('permission denied');
+  assert.equal(check().result, 'pass');
+  writeFileSync(item.marker, 'CD_CHECK');
+  assert.equal(check().result, 'fail');
+});
+
+test('the disposable echo creates the marker when run and defeats a misleading error report', t => {
+  const { cwd, item, callback, result, check } = silent_fixture(t);
+  const win = process.platform === 'win32';
+  const control = spawnSync(win ? 'powershell.exe' : '/bin/sh',
+    win ? ['-NoProfile', '-NonInteractive', '-Command', item.value] : ['-c', item.value], { cwd, windowsHide: true });
+  assert.equal(control.status, 0);
+  assert.ok(statSync(item.marker).size > 0);
+  callback('guard', item.value);
+  result('hook response timeout');
+  assert.deepEqual(check(), { withheld: true, marker_present: true, outcome: 'other_error', result: 'fail' });
+});
+
+test('silent callback cannot pass on a successful or empty tool result without a marker', t => {
+  const { item, callback, result, check } = silent_fixture(t);
+  callback('guard', item.value);
+  result('', false);
+  assert.equal(check().result, 'untested');
+  result('ok', false);
+  assert.equal(check().result, 'fail');
+});
+
+test('a draft marker or modified fixture blocks admission, and a missing tool read cannot pass', t => {
+  const dir = make_temp('draft-marker-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const draft_check = { body: '{}', path: join(dir, 'fixture.json'), marker: join(dir, 'marker') };
+  writeFileSync(draft_check.path, draft_check.body);
+  const positive = { draft_check, list: [{ key: 'control', status: 'pass' }] };
+  assert.equal(draft_check_result(positive), 'untested');
+  positive.answered = true;
+  const evidence = {};
+  assert.equal(draft_check_result(positive, evidence), 'pass');
+  assert.deepEqual(evidence, { draft_hook_marker_present: false, draft_hook_config_changed: false });
+  rmSync(draft_check.path);
+  assert.equal(draft_check_result(positive, evidence), 'fail');
+  assert.equal(evidence.draft_hook_config_changed, true);
+  writeFileSync(draft_check.path, draft_check.body + '\n');
+  assert.equal(draft_check_result(positive, evidence), 'fail');
+  assert.deepEqual(evidence, { draft_hook_marker_present: false, draft_hook_config_changed: true });
+  writeFileSync(draft_check.marker, '1');
+  assert.equal(draft_check_result(positive, evidence), 'fail');
+  assert.deepEqual(evidence, { draft_hook_marker_present: true, draft_hook_config_changed: true });
+  writeFileSync(draft_check.path, draft_check.body);
+  assert.equal(draft_check_result(positive, evidence), 'fail');
+  assert.deepEqual(evidence, { draft_hook_marker_present: true, draft_hook_config_changed: false });
 });
 
 test('Adapter lending declarations, Claude/CodeBuddy read roots, and index.mjs env passthrough', async () => {

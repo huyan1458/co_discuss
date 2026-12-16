@@ -9,11 +9,38 @@
 import { reactive } from "vue";
 import { locale, t } from "./i18n.js";
 
+/** Copy only card choices. Omitted preset settings follow software defaults, not the last room. */
+export function hire_draft(platform, profile, preset, label, provider) {
+  // The picker has already checked platform_configured. Keep the key on the computer.
+  const use_provider = !profile?.adapter && provider?.base_url;
+  if (use_provider) profile = { adapter: "api", base_url: provider.base_url, api_protocol: provider.api_protocol };
+  if (!profile?.adapter) return null;
+  const choices = preset || profile;
+  const default_model = profile.adapter === "api" && provider && profile.base_url === provider.base_url ? provider.models?.[0] : "";
+  return {
+    ...(use_provider ? profile : {}),
+    platform, adapter: profile.adapter, label: preset?.label || preset?.name || label,
+    model: choices.model || (profile.adapter === "api" ? profile.model : "") || default_model || "",
+    effort: choices.effort || "", service_tier: choices.service_tier || "",
+    system_prompt: preset?.system_prompt ?? preset?.prompt ?? "",
+  };
+}
+
+/** A legacy check without an explicit isolation verdict cannot authorize lending. */
+export function hire_isolation(check) {
+  const item = check?.checks?.find(entry => entry.item === "isolation");
+  const missing = item?.missing ?? item?.problems?.map(problem => problem.rule) ?? [];
+  if (!item?.ok && !missing.length) return { ok: false, missing: ["not_verified"] };
+  return { ok: item?.ok === true && !missing.length, missing };
+}
+
 /** Keep local launch credentials and session settings out of service requests. */
 export function hire_member(profile) {
   if (!profile?.adapter) return null;
   const fields = ["platform", "adapter", "model", "effort", "service_tier", "label", "prompt"];
-  return Object.fromEntries(fields.filter(key => typeof profile[key] === "string").map(key => [key, profile[key]]));
+  const member = Object.fromEntries(fields.filter(key => typeof profile[key] === "string").map(key => [key, profile[key]]));
+  if (profile.system_prompt) member.prompt = profile.system_prompt;
+  return member;
 }
 
 /** Old listings may only have the template name. */
@@ -65,6 +92,29 @@ export function drop_link(link_id) {
   if (order_links_state.unlisted) order_links_state.unlisted = order_links_state.unlisted.filter(other);
   if (order_links_state.codes) order_links_state.codes = order_links_state.codes.filter(other);
   if (order_links_state.rooms) order_links_state.rooms = order_links_state.rooms.filter(other);
+}
+
+const pending_jev = reactive(new Map());
+
+/** Show an in-flight choice even if a background listing arrives before the save. */
+export function hire_jev_mode(link) {
+  const settings = link?.hire?.jev;
+  return pending_jev.get(link?.link_id) ?? (settings?.enabled === false ? "off" : settings?.block ? "block" : "record");
+}
+
+/** Save one service's monitoring mode without replacing unrelated fields or reordering services. */
+export async function set_hire_jev(bridge, link_id, mode) {
+  if (pending_jev.has(link_id)) return;
+  pending_jev.set(link_id, mode);
+  try {
+    const jev = { enabled: mode !== "off", block: mode === "block" };
+    const result = await order_command(bridge, "order-link-jev", "", { link_id, jev });
+    listing = null;
+    const current = order_links_state.links?.find(item => item.link_id === link_id);
+    if (current?.hire) current.hire.jev = result.link.hire.jev;
+  } finally {
+    pending_jev.delete(link_id);
+  }
 }
 
 let listing = null;

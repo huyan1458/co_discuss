@@ -700,6 +700,8 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   if ((process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))) && !own_instance)
     throw new Error(t('托管账号的房间成员不能使用管理命令'));
   if (!command || values.help || command === 'help') return print(HELP +
+    t('  lending status  查看各软件的版本、借出准入结果和缺项\n') +
+    t('  lending verify <adapter> [model]  在本机实测借出隔离（会使用当前登录和模型额度）\n') +
     t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
     t('  daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]  管理房间后台服务\n'));
   if (command === 'shell') {
@@ -832,6 +834,12 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     hosting: () => {
       if (rest.length !== 1 || !['on', 'off'].includes(rest[0])) throw new Error(t('用法：codiscuss admin hosting on|off'));
       return call('hosting', { on: rest[0] === 'on' });
+    },
+    lending: () => {
+      if (rest.length === 1 && rest[0] === 'status') return call('lending/status');
+      if ([2, 3].includes(rest.length) && rest[0] === 'verify')
+        return call('lending/verify', { adapter: rest[1], ...(rest[2] ? { model: rest[2] } : {}) });
+      throw new Error(HELP);
     },
     update: () => (rest[0] === 'check' ? call('update/check') : rest[0] === 'versions' ? call('update/versions') : update(call, data, rest[0])),
     site: () => site_command(call, rest, values.subdomains),

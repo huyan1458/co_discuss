@@ -17,6 +17,7 @@ import { allowed_command } from '../runner/adapters/claude_lockdown_hook.mjs';
 import { APPROVAL_TIMEOUT_MS, external_main, fingerprint_of, invite_proof, invited_command, key_id_of, member_api, MEMBER_API, parse_invite, poll_record, proxy_request,
   read_store, RENEW_MS, repo_command, use_plain_secrets } from '../runner/external_client.mjs';
 import { model_catalog_key } from '../runner/model_catalog.mjs';
+import { verified_test_cli } from './external_harness.mjs';
 
 use_plain_secrets();
 
@@ -163,6 +164,7 @@ const link = (fingerprint, code = CODE) => `${SITE}/join#${Buffer.from(JSON.stri
 async function joined(t, b, extra = {}) {
   const home = home_dir(t);
   const { record } = await invited_command(home, 'invited-join', { invite: link(b.fingerprint), adapter: 'claude', ...extra }, { fetcher: b.fetcher });
+  if (record.ai.adapter === 'claude') verified_test_cli(home, record.ai);
   return { home, record };
 }
 
@@ -185,7 +187,7 @@ async function joined_asking(t, b) {
   return { home, record };
 }
 
-const deps = (b, delivery, more = {}) => ({ fetcher: b.fetcher, deliver: delivery.deliver, software: { executable: 'C:/fake/claude.exe' }, ...more });
+const deps = (b, delivery, more = {}) => ({ fetcher: b.fetcher, deliver: delivery.deliver, software: { executable: process.execPath }, ...more });
 /**
  * Wait until `check()` holds: a run's end is reported in the background (its adapter callback), so the test waits for the
  * state that report leaves rather than for a fixed time. Fails after `limit` ms.
@@ -343,14 +345,16 @@ test('external AI speed is stored per record and reaches the adapter', async t =
   await assert.rejects(edit('--service-tier', 'priority'), { code: 'ai_speed_unsupported' });
 });
 
-test('joining can resume a conversation this computer holds, and an external member takes no prompt of its own', async t => {
+test('confined invitations start without a personal session or personal prompt', async t => {
   const b = fake_b(), delivery = fake_deliver();
   const { home, record } = await joined(t, b, { session_id: 'old-session', system_prompt: '在对方房间里说话谨慎些。' });
   assert.ok(!Object.hasOwn(read_store(home).records[record.id].ai, 'system_prompt'), 'a prompt given at joining is not kept');
   b.state.pending = [{ id: 7, message_id: 40, purpose: 'host_ask', created_by: 'host' }];
   await poll_record(home, record.id, deps(b, delivery));
   const [run] = delivery.runs;
-  assert.equal(run.binding.session_id, 'old-session', 'the first run resumes the picked conversation');
+  assert.equal(run.binding.session_id, '');
+  assert.equal(run.task.lending.public_web, false);
+  assert.equal(run.task.boundary.host_context, 'strip');
   assert.equal(run.profile.system_prompt, '');
   assert.doesNotMatch(run.task.prompt, /在对方房间里说话谨慎些/);
 });
@@ -527,21 +531,28 @@ test('an unrestricted room wakes with full project access; a room joined before 
   assert.deepEqual([shown.wake, shown.confined], ['ask', true]);
 });
 
-test('only Windows rejects read-only external Codex delivery because of DPAPI', async t => {
+test('a confined invitation also refuses an unverified CLI before calling the adapter', async t => {
+  const b = fake_b(), delivery = fake_deliver();
+  const { home, record } = await joined(t, b);
+  const { file } = verified_test_cli(home, record.ai);
+  rmSync(file);
+  b.state.pending = [{ id: 13, message_id: 70 }];
+  await poll_record(home, record.id, deps(b, delivery));
+  assert.equal(delivery.runs.length, 0);
+  assert.ok(reported(b, 'fail')());
+  assert.match(read_store(home).records[record.id].history.at(-1).reason, /not_verified/);
+});
+
+test('confined external Codex delivery is refused even without the Windows DPAPI constraint', async t => {
   const b = fake_b(), delivery = fake_deliver();
   const { home, record } = await joined(t, b, { adapter: 'codex_cli' });
   await invited_command(home, 'invited-trust', { id: record.id, trust: 'borrow' });
   b.state.pending = [{ id: 13, message_id: 70 }];
   await poll_record(home, record.id, deps(b, delivery));
-  if (process.platform !== 'win32') {
-    assert.equal(delivery.runs[0].profile.project_access, 'read');
-    assert.equal(b.state.claims, 1);
-    return;
-  }
   assert.equal(delivery.runs.length, 0);
-  assert.equal(b.state.claims, 0);
-  assert.deepEqual(b.state.declines.at(-1), { request_ids: [13], outcome: 'declined' });
-  assert.equal(read_store(home).records[record.id].history.at(-1).outcome, 'lockdown_unsupported');
+  assert.equal(b.state.claims, 1);
+  assert.ok(reported(b, 'fail')());
+  assert.match(read_store(home).records[record.id].history.at(-1).reason, /reads_unconfined/);
 });
 
 test('an offline computer reads as offline, an ended membership as ended, and pausing stops pulling', async t => {
@@ -675,7 +686,7 @@ test('agy names refused commands and out-of-bounds file accesses with actionable
   assert.match(bad_write().retry_hint, /禁止写入该路径/);
 });
 
-test('a run refused for shell symbols resumes its session up to three times with what to change, then fails as before', async t => {
+test('a confined retry receives correction hints without resuming personal sessions', async t => {
   const b = fake_b(), delivery = fake_deliver();
   const { home, record } = await joined(t, b);
   b.state.pending = [{ id: 1, message_id: 10 }];
@@ -689,7 +700,7 @@ test('a run refused for shell symbols resumes its session up to three times with
     await wait_for(() => delivery.runs.length === turn + 2);
     assert.ok(!reported(b, 'fail')(), 'not failed while it corrects itself');
   }
-  assert.equal(delivery.runs[1].binding.session_id, 'session-1', 'the same conversation');
+  assert.equal(delivery.runs[1].binding.session_id, '');
   assert.match(delivery.runs[1].task.prompt, /第 1 次提醒[\s\S]*`x0`[\s\S]*改用 --body-file/);
   assert.match(delivery.runs[3].task.prompt, /这是最后一次改正机会[\s\S]*`x0`[\s\S]*`x1`[\s\S]*`x2`/);
   refuse(3);

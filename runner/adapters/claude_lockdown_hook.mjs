@@ -89,7 +89,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   let extra = [];
   try { extra = JSON.parse(process.env.CODISCUSS_EXTRA_COMMANDS || '[]'); } catch { /* No extra permission. */ }
   const commands = Array.isArray(extra) ? extra.filter(command => typeof command === 'string' && /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/.test(command)) : [];
-  const { code, message } = event ? decide(event, commands) : { code: 2, message: 'unreadable hook input' };
+  const verdict = process.argv[2] === '--verdict';
+  const valid = event && (!verdict || ['Bash', 'PowerShell'].includes(event.tool_name));
+  const { code, message } = valid ? decide(event, commands) : { code: 2, message: 'unreadable hook input' };
+  if (verdict && code === 0) process.stdout.write('allow');
   if (message) process.stderr.write(`${message}\n`);
   process.exitCode = code;
 }

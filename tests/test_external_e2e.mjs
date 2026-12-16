@@ -15,7 +15,7 @@ import test from 'node:test';
 
 import { b_runner_delivery, create_room, external_signer, invite_proof, machine_identity, missing_modules, public_machine, register_room_config,
   python_command, relay_call, run_codiscuss, sample_project, site_json, site_sql, start_fake_relay, start_python_site, temp_home, until,
-  write_fake_ai } from './external_harness.mjs';
+  verified_test_cli, write_fake_ai } from './external_harness.mjs';
 import { software_passkey } from './passkey_authenticator.mjs';
 
 process.env.CODISCUSS_LANG = 'zh-CN';
@@ -399,7 +399,7 @@ test('A chain: borrowed, A\'s fake AI reads B\'s file with codiscuss repo and an
   ]);
   const delivery = fake_delivery(a, fake);
   // A's software settings name where its Claude Code is, as `codiscuss setup` saves them; here it is the fake AI.
-  writeFileSync(join(a.home, 'launch-settings.json'), JSON.stringify({ participants: { Claude: { adapter: 'claude', executable: fake.command } } }));
+  writeFileSync(join(a.home, 'launch-settings.json'), JSON.stringify({ participants: { Claude: verified_test_cli(a.home).profile } }));
   assert.equal((await b.room.say('请读 src/main.js，告诉我 ANSWER 的值', { to: [record.member] })).status, 201);
   const polled = await poll_record(a.home, record.id, { deliver: delivery.deliver });
   assert.ok(Number.isInteger(polled.execution_id), `woken directly: ${JSON.stringify(polled)}`);
@@ -446,7 +446,7 @@ test('A chain: mirror changes are reviewed, applied, undone and restored by a ro
   await invited_command(a.home, 'invited-trust', { id: record.id, wake: 'auto' });
   const fake = write_fake_ai(join(a.home, 'fake-ai'), []);
   writeFileSync(join(a.home, 'launch-settings.json'), JSON.stringify({
-    participants: { Claude: { adapter: 'claude', executable: fake.command } },
+    participants: { Claude: verified_test_cli(a.home).profile },
   }));
   const original = name => join(b.files.project, name);
   const before = readFileSync(original('src/main.js'));

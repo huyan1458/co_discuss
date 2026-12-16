@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 import { listen_local } from './local_port.mjs';
+import { lending_requirement, resolve_launch } from '../runner/adapters/index.mjs';
 import { detect_python } from '../runner/discussion_runner.mjs';
 import { software_device } from './passkey_authenticator.mjs';
 
@@ -22,6 +23,19 @@ export const CLI = join(ROOT, 'runner', 'codiscuss.mjs');
 const PYTHON_START_MS = 20000;
 const REQUEST_TIMEOUT_MS = 15000;
 const RELAY_ROUTE = /^\/api\/machines\/([A-Za-z0-9_-]+)\/([a-z-]+)$/;
+
+/** Test evidence for the fake runner (Node), never an installed AI or the user's service directory. */
+export function verified_test_cli(home, settings = {}) {
+  const profile = { ...settings, adapter: 'claude', executable: process.execPath };
+  const { verification } = resolve_launch(profile, lending_requirement(profile), { service_home: home, dpapi_current_user: true });
+  if (!verification.fingerprint) throw new Error('Test executable did not report a version');
+  const directory = join(home, 'launch-verifications');
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, verification.fingerprint + '.json');
+  const record = { ...verification, passed: verification.required };
+  writeFileSync(file, JSON.stringify(record));
+  return { profile, file, record };
+}
 
 /** A fresh temporary service directory removed after the test; `local-settings.json` is written when a port is known. */
 export function temp_home(t, label, { cleanup = true } = {}) {

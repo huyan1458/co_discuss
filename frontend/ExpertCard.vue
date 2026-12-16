@@ -444,7 +444,8 @@ async function store_preset(label, target = {}) {
 }
 
 // The expert prompt adds guidance for this member alone; its own text, even empty, replaces the software's preset.
-const prompt_preset = computed(() => EXPERT_PROMPT_PRESETS[profile.value.adapter] || "");
+const lending = computed(() => props.joining && props.settingsOnly);
+const prompt_preset = computed(() => lending.value ? "" : EXPERT_PROMPT_PRESETS[profile.value.adapter] || "");
 const prompt_own = computed(() => preset.value ? Boolean(preset.value.system_prompt?.trim()) : Object.hasOwn(profile.value, "system_prompt"));
 const prompt_text = computed(() => (prompt_own.value ? profile.value.system_prompt : prompt_preset.value).trim());
 // The back has no room for a row, so the heading carries an icon whose tooltip states the prompt's source and first line.
@@ -455,6 +456,7 @@ const prompt_changed = computed(() => prompt_draft.value.trim() !== prompt_text.
 // The dialog says live whether the text being typed still follows the preset, replaces it, or leaves this expert without one.
 const prompt_note = computed(() => {
   const text = prompt_draft.value.trim();
+  if (lending.value) return t('仅修改本次借出的专属提示词，不改动专家预设。');
   if (preset.value) return text ? t('保存到这张工作流卡片，Ctrl + Enter 保存') : t('留空使用软件预设');
   if (!text) return prompt_preset.value ? t('留空：这位专家不使用预设，也没有专属提示词') : t('留空表示不使用');
   if (text === prompt_preset.value.trim()) return t('与软件预设一致，预设更新时自动跟随');
@@ -630,9 +632,9 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
       <div v-if="can_flip" class="expert-card-face expert-card-back" :inert="!visible_back" :aria-hidden="!visible_back">
         <CardBackScroll>
         <div class="expert-card-heading"><strong><span class="expert-card-heading-name" :title="member_label">{{ member_label }}</span><span v-if="member_label !== name" class="expert-card-heading-id" :title="name">{{ name }}</span><span class="expert-card-heading-caption">{{ t('设置') }}</span></strong>
-          <span v-if="!settingsOnly" class="expert-card-heading-tools">
+          <span v-if="!settingsOnly || lending" class="expert-card-heading-tools">
           <button v-if="!joining" type="button" class="expert-card-back-tool" :class="{ 'is-set': description }" :aria-label="t('编辑 {value1} 的名称与描述', { value1: name })" :title="describe_title" @click="describing = true"><UIcon name="i-lucide-user-pen" /></button>
-          <button v-if="(preset || profile.adapter) && !joining" type="button" class="expert-card-back-tool" :class="{ 'is-set': prompt_text, 'is-own': prompt_own && prompt_text }" :title="prompt_title" :aria-label="t('编辑 {value1} 的专属提示词', { value1: name })" @click="open_prompt"><UIcon name="i-lucide-scroll-text" /></button>
+          <button v-if="lending || (preset || profile.adapter) && !joining" type="button" class="expert-card-back-tool" :class="{ 'is-set': prompt_text, 'is-own': prompt_own && prompt_text }" :title="prompt_title" :aria-label="t('编辑 {value1} 的专属提示词', { value1: lending ? member_label : name })" @click="open_prompt"><UIcon name="i-lucide-scroll-text" /></button>
           <button v-if="skills_preset_info" type="button" class="expert-card-back-tool" :aria-label="t('{value1} 的高级配置', { value1: name })" :title="skills_preset_info.skilled ? t('高级配置：这位顾问的技能') : t('高级配置：给这位专家添加技能，带技能的预设就是顾问')" @click="advanced_open = true"><UIcon name="i-lucide-settings-2" /></button>
           <UButton v-if="api_mode" icon="i-lucide-zap" :aria-label="t('检查 {value1} 的 API 配置', { value1: name })" :title="t('检查配置：发送一次极短请求，核对地址、密钥、协议与模型')" size="xs" :color="api_check.state === 'ok' ? 'success' : api_check.state === 'error' ? 'error' : 'neutral'" variant="ghost" :loading="api_check.state === 'loading'" :disabled="!profile.api_key_ref || !profile.model || !view.launch.available" @click="check_api" /></span></div>
         <div v-if="platform_choices.length" class="expert-card-field">
@@ -691,8 +693,8 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
     </motion.div>
     <SessionBrowser v-if="browse_adapter" v-model:open="browsing" :name="name" :adapter="browse_adapter" :directory="browse_directory" :selected="profile.session_id || ''" @pick="resume_session" />
     <MemberDescriptionDialog v-model:open="describing" :name="name" :platform="preset ? '' : bridge.default_name(bridge.platform_of(name))" :default_label="bridge.default_name(name)" :text="description" :label="preset ? preset.label || '' : bridge.label_draft(name)" :template="preset ? '' : bridge.description_template(name)" @save="save_description" />
-    <MemberTextDialog v-model:open="prompt_open" v-model:draft="prompt_draft" :title="t('{value1} 的专属提示词', { value1: name })"
-      :description="workflow ? t('来自工作流「{value1}」，每次执行时按工作流里的这张卡片发送；请在“工作流”一行点“编辑”修改，修改会作用于所有启用它的房间。', { value1: workflow }) : t('只发给这位专家，补充它的做法与偏好；不改变权限和技能规则。')" :label="t('{value1} 的专属提示词', { value1: name })"
+    <MemberTextDialog v-model:open="prompt_open" v-model:draft="prompt_draft" :title="t('{value1} 的专属提示词', { value1: lending ? member_label : name })"
+      :description="workflow ? t('来自工作流「{value1}」，每次执行时按工作流里的这张卡片发送；请在“工作流”一行点“编辑”修改，修改会作用于所有启用它的房间。', { value1: workflow }) : t('只发给这位专家，补充它的做法与偏好；不改变权限和技能规则。')" :label="t('{value1} 的专属提示词', { value1: lending ? member_label : name })"
       :placeholder="t('例如：回答先给结论，控制在三段以内。')" :max="MAX_EXPERT_PROMPT" :rows="8" :readonly="Boolean(workflow)"
       :note="workflow ? t('只读') : prompt_note" :source="prompt_source" :fixed="prompt_fixed" :changed="prompt_changed" @save="save_prompt">
     </MemberTextDialog>

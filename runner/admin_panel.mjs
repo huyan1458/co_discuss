@@ -40,7 +40,7 @@ import { DIRECT_ACCOUNTS_FILE } from '../gateway/direct.mjs';
 import { hosted_cloud_base } from '../gateway/cloud_share.mjs';
 import { CLOUD_SHARE_BASE_HEADER } from '../backend/cloud_share_routes.mjs';
 import { apply_login, cancel_login, LOGIN_METHODS, login_progress, login_status, logout, start_login, submit_login } from './cli_login.mjs';
-import { cli_login_programs } from './adapters/index.mjs';
+import { cli_login_programs, lending_status } from './adapters/index.mjs';
 import { account_clis, cli_sources, pin_legacy_account_clis, save_account_clis, shared_cli_copied, shared_cli_complete, clear_instance_flag, create_os_user, install_shared_runtime, restrict_other_drives, instance_flag_set, instance_key_file, instance_storage_token, place_instance_key, read_os_users, remove_os_user, run_as_user, shared_cli_state, shared_executables, shared_paths,
   start_instance_as_user } from './os_users.mjs';
 import { admin_storage_granted, create_object_storage_signer, grant_admin_storage } from './object_storage_signer.mjs';
@@ -1162,6 +1162,16 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // Accounts follow the way external members can reach them, in the background (#5660).
     const after_change = () => { op.reconcile_external(data).catch(() => {}); };
     const hosting = hosting_enabled(data);
+    if (path === '/api/lending/status' && method === 'GET')
+      return { software: lending_status(data, read_launch_settings(data).participants || {}) };
+    if (path === '/api/lending/verify' && method === 'POST') {
+      const profile = Object.values(read_launch_settings(data).participants || {}).find(item =>
+        item?.adapter === body?.adapter && (body.model === undefined || item.model === body.model));
+      if (!profile) throw new Error(t('未找到该软件的本机配置'));
+      const { verify_lending } = await import('../scripts/verify_lending.mjs')
+        .catch(() => { throw new Error(t('找不到借出实测脚本，请使用包含该脚本的安装包')); });
+      return verify_lending(data, profile);
+    }
     if (path === '/api/daemon' && method === 'POST') {
       const { daemon_request } = await import('./room_daemons.mjs');
       const { action, room_id, id, lines, revision } = body;

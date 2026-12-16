@@ -45,6 +45,12 @@ export function agy_denial(step) {
     return { tool: kind, detail: path.slice(0, DENIAL_FIELD), rule: path ? `${kind}(${resolve(dirname(path)).replaceAll('\\', '/')})` : '',
       ...(retry_hint ? { retry_hint } : {}) };
   }
+  if (kind === 'read_url' || kind === 'execute_url' || kind === 'download_url' || kind === 'custom') {
+    const detail = String(parameters.url || parameters.query || step.tool_name || kind);
+    const rule = kind === 'custom' ? `custom(tool:${step.tool_name || 'search_web'})` : `${kind}(*)`;
+    return { tool: step.tool_name || kind, detail: detail.slice(0, DENIAL_FIELD), rule: rule.slice(0, DENIAL_FIELD),
+      retry_hint: '本次运行已关闭主动联网工具，请仅依据房间消息与已开放的目录内容完成任务，不要重试联网工具。' };
+  }
   const command = String(parameters.CommandLine || '');
   const unsandboxed = kind === 'unsandboxed' || kind === 'unsandboxed_command';
   const rule = `${unsandboxed ? 'unsandboxed_command' : 'command'}(${command})`;
@@ -309,6 +315,49 @@ export function antigravity_project(config, root = join(homedir(), '.gemini', 'c
   return matching[0];
 }
 
+const AGY_WEB_DENY_RULES = Object.freeze(['read_url(*)', 'execute_url(*)', 'download_url(*)', 'custom(tool:search_web)']);
+const AGY_WEB_TOOL_MATCHER = 'search_web|read_url_content|open_browser_url|read_browser_page|browser_.*';
+
+/**
+ * Derive the effective launch boundary (`host_context`, `web`) for this agy invocation from `task.boundary`,
+ * `config.boundary`, or `task.lending` without introducing separate scenario parameter generators.
+ */
+export function agy_launch_boundary(config = {}, task = {}) {
+  const boundary = task.boundary || config.boundary || {};
+  const host_context = boundary.host_context || (task.lending ? 'strip' : 'inherit');
+  const web = boundary.web || (task.lending ? (task.lending.public_web === true ? 'on' : 'off') : 'on');
+  return { host_context, web };
+}
+
+/** Resolve the isolated home directory used to strip `USERPROFILE` / `HOME` personal rules and skills while keeping system OAuth. */
+function agy_isolated_home(task, boundary) {
+  if (boundary.host_context !== 'strip') return '';
+  if (task.lending?.home_dir) return resolve(task.lending.home_dir);
+  const base = task.lending?.temp_dir || task.directory;
+  return base ? join(resolve(base), 'agy-home') : '';
+}
+
+/** Write a read-only workspace `.agents/hooks.json` in `cwd` that blocks built-in web tools (`search_web`) when `web: 'off'`. */
+function ensure_agy_web_off_hooks(cwd, task) {
+  if (!cwd) return '';
+  const agents_dir = join(cwd, '.agents');
+  mkdirSync(agents_dir, { recursive: true });
+  // agy can ignore a failed workspace hook. Each command independently returns a denial.
+  const deny = reason => ({
+    type: 'command', timeout: 5,
+    command: `"${process.execPath.replaceAll('\\', '/')}" -e "process.stdout.write(JSON.stringify({decision:'deny',reason:'${reason}'}))"`,
+  });
+  atomic_json(join(agents_dir, 'hooks.json'), {
+    'codiscuss-web-off': {
+      PreToolUse: [{
+        matcher: AGY_WEB_TOOL_MATCHER,
+        hooks: [deny('Web access is disabled for this session.'), deny('Web tools are disabled for this session.')],
+      }],
+    },
+  });
+  return agents_dir;
+}
+
 /**
  * Resolve only the user's selected folders, plus the room's other project directories (`task.extra_directories`); do
  * not inherit another project's grants or settings.
@@ -321,50 +370,62 @@ function agy_lender_roots(task, user_home) {
   }).roots;
 }
 
-function agy_folders(config, task, root) {
+function agy_folders(config, task, root, user_home) {
   const selected = (config.project_id || config.project_name)
     ? (antigravity_project(config, root).projectResources?.resources || [])
       .map(resource => resource.gitFolder?.folderUri || resource.folder?.folderUri)
       .filter(uri => uri?.startsWith('file:')).map(uri => fileURLToPath(uri))
     : [launch_directory(config, task)];
-  return unique_paths([...selected, ...agy_lender_roots(task), ...(task.extra_directories || []).map(item => item.path)]);
+  return unique_paths([...selected, ...agy_lender_roots(task, user_home), ...(task.extra_directories || []).map(item => item.path)]);
 }
 
 /**
  * Build native deny rules for protected directories, with separate writable answer storage. The room's project
  * directories this member may only read are protected whatever its own access.
  */
-function agy_project_grants(config, task, folders, user_home) {
+function agy_project_grants(config, task, folders, user_home, { boundary = agy_launch_boundary(config, task), extra_protected = [] } = {}) {
+  const strip_host = boundary.host_context === 'strip';
+  const web_off = boundary.web === 'off';
   const read_only = [...(task.extra_directories || []).filter(item => item.access === 'read').map(item => item.path),
     ...agy_lender_roots(task, user_home)];
   const writable_extras = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
   const projects = unique_paths([project_directory(config), ...folders]).filter(directory => !same_path(directory, task.draft_directory)
     && ![...read_only, ...writable_extras].some(path => same_path(path, directory)));
   const attachments = task.attachment_directories || [];
-  const read_only_project = config.project_access === 'read';
+  const read_only_project = config.project_access === 'read' || strip_host;
   const project_skills = project_skill_directories(unique_paths([...projects, ...writable_extras]), config.project_access);
   // At 全放开 the user's own global skills and agy config are no longer protected, like the project skills.
-  const user_owned = config.project_access === 'full' ? [] : [...agy_skill_directories(user_home), join(user_home, '.gemini')];
-  const protected_paths = [task.directory, ...task.skill_directories, ...user_owned,
-    ...project_skills, ...(task.protected_workspace_paths || []), ...(read_only_project ? projects : []), ...read_only];
-  if ([...protected_paths, ...attachments].some(directory => within_directory(directory, task.draft_directory))) {
+  // When host_context is stripped, personal skills are never mounted and agy runs under an isolated home whose .gemini is also write-denied.
+  const isolated_home = agy_isolated_home(task, boundary);
+  const user_owned = config.project_access === 'full' && !strip_host ? [] : [
+    ...(strip_host ? [] : agy_skill_directories(user_home)),
+    join(user_home, '.gemini'),
+    ...(isolated_home ? [join(isolated_home, '.gemini')] : []),
+  ];
+  const protected_paths = [task.directory, ...(task.skill_directories || []), ...user_owned, ...extra_protected,
+    ...project_skills, ...(task.protected_workspace_paths || []), ...(read_only_project ? projects : []), ...read_only].filter(Boolean);
+  if (task.draft_directory && [...protected_paths, ...attachments].some(directory => within_directory(directory, task.draft_directory))) {
     throw new Error('agy 草稿目录不能位于只读项目、运行目录、技能或 .gemini 配置目录中，未交付讨论任务');
   }
   const write_rule = directory => `write_file(${resolve(directory).replaceAll('\\', '/')})`;
   // 全放开 also allows commands outside agy's sandbox and MCP tools; deny rules are still written, but bypass may override them.
-  const full = config.project_access === 'full';
+  const full = config.project_access === 'full' && !strip_host;
   // The expert's own knowledge is written like its drafts, whatever its project access: a protected folder holding it
   // (its workflow) is denied entry by entry around it, since agy's deny wins over allow.
   const denied = [...carve_protected(protected_paths, task.knowledge_directory).map(item => item.path), ...attachments];
+  if (strip_host && task.draft_directory) {
+    denied.push(join(task.draft_directory, '.agents'), join(task.draft_directory, '.gemini'));
+  }
   if (task.knowledge_directory && denied.some(directory => within_directory(directory, task.knowledge_directory))) {
     throw new Error('agy 知识库目录不能位于只读项目、运行目录、技能或 .gemini 配置目录中，未交付讨论任务');
   }
   const writable = unique_paths([task.draft_directory, task.knowledge_directory, ...writable_extras, ...(read_only_project ? [] : projects)]);
   const extra_commands = task_extra_commands(task);
-  const saved_denials = full ? [] : agy_saved_denials(user_home, writable, denied, { protected_skills: project_skills,
+  const saved_denials = full || strip_host ? [] : agy_saved_denials(user_home, writable, denied, { protected_skills: project_skills,
     knowledge_directory: task.knowledge_directory, extra_commands });
+  const web_denials = web_off ? AGY_WEB_DENY_RULES : [];
   return { allow: [agy_rule(full ? [] : extra_commands), ...writable.map(write_rule), ...(full ? ['command(*)', 'unsandboxed_command(*)'] : [])],
-    deny: [...new Set([...denied.map(write_rule), ...(full ? [] : ['mcp(*)']), ...saved_denials])] };
+    deny: [...new Set([...denied.map(write_rule), ...(full ? [] : ['mcp(*)']), ...web_denials, ...saved_denials])] };
 }
 
 /** Whether two agy conversations start with the same step, as a `branch` copy of a conversation does. */
@@ -393,6 +454,9 @@ function ensure_outside_project(root) {
  * conversations keep their own project, so they are refused. Any legacy per-room project file is removed on upgrade.
  */
 export function prepare_agy_project(config, binding, task, user_home = homedir()) {
+  const boundary = agy_launch_boundary(config, task);
+  const strip_host = boundary.host_context === 'strip';
+  const isolated_home = agy_isolated_home(task, boundary);
   const key = createHash('sha256').update(task.participant).digest('hex');
   const record_path = join(task.directory, `agy-project-${key}.json`);
   const settings_path = join(task.directory, `agy-settings-${key}.json`);
@@ -402,26 +466,34 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   }
   // A rewind binds the member to a branch of its own conversation (`branch` keeps its first step), or to a fresh one.
   if (record.session_id && binding.session_id && record.session_id !== binding.session_id
-    && !same_branch(record.session_id, binding.session_id, user_home)) throw new Error('agy 项目记录与会话绑定不符，未交付讨论任务');
-  check_agy_shell(user_home, {
-    confined: config.project_access !== 'full',
-    extra_commands: task.extra_commands || [],
+    && !same_branch(record.session_id, binding.session_id, isolated_home || user_home)) throw new Error('agy 项目记录与会话绑定不符，未交付讨论任务');
+  if (!strip_host) {
+    check_agy_shell(user_home, {
+      confined: config.project_access !== 'full',
+      extra_commands: task.extra_commands || [],
+    });
+  }
+  const config_root = join(isolated_home || user_home, '.gemini', 'config');
+  const cwd = launch_directory(config, task);
+  const hook_agents_dir = boundary.web === 'off' ? ensure_agy_web_off_hooks(cwd, task) : '';
+  const directories = agy_folders(config, task, config_root, user_home);
+  const grants = agy_project_grants(config, task, directories, user_home, {
+    boundary,
+    extra_protected: hook_agents_dir ? [hook_agents_dir] : [],
   });
-  const root = join(user_home, '.gemini', 'config');
-  const directories = agy_folders(config, task, root);
-  const grants = agy_project_grants(config, task, directories, user_home);
   if (record.project_id && record.project_id !== AGY_OUTSIDE_PROJECT && !/^[a-f0-9-]{36}$/.test(record.project_id)) {
     throw new Error('agy 项目记录无效，未交付讨论任务');
   }
-  if (/^[a-f0-9-]{36}$/.test(record.project_id || '')) {
-    const legacy_path = join(root, 'projects', `${record.project_id}.json`);
+  if (!strip_host && /^[a-f0-9-]{36}$/.test(record.project_id || '')) {
+    const legacy_path = join(join(user_home, '.gemini', 'config'), 'projects', `${record.project_id}.json`);
     if (read_json(legacy_path).id === record.project_id) rmSync(legacy_path, { force: true });
   }
-  ensure_outside_project(root);
+  ensure_outside_project(config_root);
   atomic_json(settings_path, { permissions: grants });
   const saved = { project_id: AGY_OUTSIDE_PROJECT, session_id: binding.session_id || record.session_id || '' };
   atomic_json(record_path, saved);
-  return { project_id: AGY_OUTSIDE_PROJECT, settings_path, directories, bind: session_id => atomic_json(record_path, { ...saved, session_id }) };
+  return { project_id: AGY_OUTSIDE_PROJECT, settings_path, directories, isolated_home,
+    bind: session_id => atomic_json(record_path, { ...saved, session_id }) };
 }
 
 /** Adopted conversations keep their own grants. Only room-created sessions use the room's settings. */
@@ -455,34 +527,46 @@ export function remove_agy_projects(directory, user_home = homedir()) {
 
 /** Native agy arguments; an expert the owner chose to host keeps its own conversation's project and permissions. */
 function invocation(config, binding, task, user_home) {
+  const boundary = agy_launch_boundary(config, task);
+  const strip_host = boundary.host_context === 'strip';
   const project = config.session_id ? null : prepare_agy_project(config, binding, task, user_home);
   const cwd = launch_directory(config, task);
   const extra = (project ? project.directories : (task.extra_directories || []).map(item => item.path))
     .filter(directory => !same_path(directory, cwd));
   // Only the member's own runtime folder: the runtime directory holds every member's credential (凭据文件隔离).
-  const added = unique_paths([task.member_directory, task.draft_directory, ...task.skill_directories, ...extra,
-    task.knowledge_directory, ...agy_skill_directories(user_home), ...(task.attachment_directories || [])]);
+  // When `host_context === 'strip'`, personal skills under user_home are never mounted, leaving only bundled skill_directories.
+  const added = unique_paths([task.member_directory, task.draft_directory, ...(task.skill_directories || []), ...extra,
+    task.knowledge_directory, ...(strip_host ? [] : agy_skill_directories(user_home)), ...(task.attachment_directories || [])]);
   const args = ['--output-format', 'stream-json', '--print-timeout', '0',
+    ...(strip_host ? ['--disable-slash-commands'] : []),
     ...added.flatMap(directory => ['--add-dir', directory])];
   // Headless agy refuses `--mode auto` ("not available for this account", 1.4.10–1.4.11) though its interactive window
   // offers it; 全放开 uses the flag its own denial message suggests on top of the open session grants.
-  args.push('--mode', 'accept-edits', ...(config.project_access === 'full' ? ['--dangerously-skip-permissions'] : []),
+  args.push('--mode', 'accept-edits', ...(config.project_access === 'full' && !strip_host ? ['--dangerously-skip-permissions'] : []),
     ...(project ? ['--project', project.project_id, '--settings', project.settings_path] : []));
   if (binding.session_id) args.push('--conversation', binding.session_id);
   if (config.model) args.push('--model', config.model);
   args.push('-p', task.prompt);
-  return { args, env: agy_environment(), ...(project ? { on_session: project.bind } : {}) };
+  const isolated_home = project?.isolated_home || agy_isolated_home(task, boundary);
+  return { args, env: agy_environment(process.env, { isolated_home }), ...(project ? { on_session: project.bind } : {}) };
 }
 
 const AGY_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
 
-/** Prevent a headless invocation from opening the updater. */
-function agy_environment(env = process.env) {
+/** Prevent a headless invocation from opening the updater, and optionally redirect USERPROFILE/HOME to strip personal rules/skills. */
+function agy_environment(env = process.env, { isolated_home = '' } = {}) {
   const result = { ...env };
   if (process.platform === 'win32') {
-    for (const key of Object.keys(result)) if (key.toUpperCase() === AGY_UPDATE_ENV) delete result[key];
+    for (const key of Object.keys(result)) {
+      const upper = key.toUpperCase();
+      if (upper === AGY_UPDATE_ENV || (isolated_home && (upper === 'USERPROFILE' || upper === 'HOME'))) delete result[key];
+    }
   }
-  return { ...result, [AGY_UPDATE_ENV]: 'true' };
+  return {
+    ...result,
+    [AGY_UPDATE_ENV]: 'true',
+    ...(isolated_home ? { HOME: isolated_home, USERPROFILE: isolated_home } : {}),
+  };
 }
 
 // A run_command step still running after this long has gone to the background: agy moves a command there after its
@@ -584,7 +668,15 @@ function agy_stderr_line(state, line) {
 function record_agy_denial(state, denied) {
   if (!denied) return;
   if (!state.denials.some(item => item.detail === denied.detail) && state.denials.length < MAX_DENIALS) state.denials.push(denied);
-  const action = { write_file: '写入了未授权的文件', read_file: '读取了未授权的文件' }[denied.tool] || '运行了未授权的命令';
+  const action = {
+    write_file: '写入了未授权的文件',
+    read_file: '读取了未授权的文件',
+    search_web: '调用了未授权的联网搜索',
+    read_url: '访问了未授权的网页地址',
+    read_url_content: '访问了未授权的网页地址',
+    execute_url: '打开了未授权的浏览器地址',
+    download_url: '下载了未授权的网络地址',
+  }[denied.tool] || '运行了未授权的命令';
   state.denial = `${action}「${denied.detail.slice(0, 120)}」，无人值守模式下无法确认权限而被自动拒绝，随后本轮中断`;
 }
 
@@ -594,6 +686,9 @@ function silent_step_matches(step, action) {
   if (action === 'command' || action === 'unsandboxed' || action === 'unsandboxed_command') return name === 'run_command';
   if (action === 'write_file') return EDIT_TOOLS.test(name);
   if (action === 'read_file') return /^(?:read_file|view_file)$/.test(name);
+  if (action === 'custom') return name === 'search_web';
+  if (action === 'read_url') return /^(?:read_url_content|search_web)$/.test(name);
+  if (action === 'execute_url' || action === 'download_url') return /^(?:open_browser_url|read_browser_page|browser_)/.test(name);
   return false;
 }
 
@@ -1097,7 +1192,19 @@ function deliver(config, binding, task, spawn_process, user_home = homedir()) {
   if (binding.session_id && conversation_open_elsewhere(binding.session_id, user_home)) {
     throw not_sent(new Error('这个会话正在你的 agy 终端里打开，外部写入会被终端覆盖；请先关闭终端，或直接在终端里继续'));
   }
-  return cli_delivery(antigravity_cli, config, binding, task, spawn_process, user_home);
+  const boundary = agy_launch_boundary(config, task);
+  const isolated_home = agy_isolated_home(task, boundary);
+  if (isolated_home && task.lending && !task.lending.home_dir) {
+    // Mutate the lending reference read by deliver_task's with_lending_environment closure so USERPROFILE/HOME are redirected.
+    task.lending.home_dir = isolated_home;
+  }
+  const wrapped_spawn = isolated_home
+    ? (command, args, options = {}) => spawn_process(command, args, {
+      ...options,
+      env: agy_environment(options.env || process.env, { isolated_home }),
+    })
+    : spawn_process;
+  return cli_delivery(antigravity_cli, config, binding, task, wrapped_spawn, user_home);
 }
 
 /**
@@ -1210,7 +1317,12 @@ export const antigravity_cli = {
   },
   session: { path: session_path, exists: session_exists, owns: session_exists, branch, on_branch: register_branched_agy_session, settings: session_settings,
     usage: session_usage, list: list_sessions, preview: preview_session,
-    remove: (id, { home = homedir() } = {}) => remove_conversation(join(home, '.gemini', 'antigravity-cli'), id),
+    remove: (id, { home = homedir(), cwd = '' } = {}) => {
+      const primary = remove_conversation(join(home, '.gemini', 'antigravity-cli'), id);
+      if (!cwd) return primary;
+      const isolated = remove_conversation(join(cwd, 'agy-home', '.gemini', 'antigravity-cli'), id);
+      return { removed: primary.removed + isolated.removed, kept: primary.kept };
+    },
     history: ({ home = homedir() } = {}) => conversation_history(join(home, '.gemini', 'antigravity-cli')) },
   models: { list: models, defaults, defaults_stamp },
   quota,

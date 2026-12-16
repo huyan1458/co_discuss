@@ -4,7 +4,7 @@ import ServiceRooms from "./ServiceRooms.vue";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
 import { format_datetime } from "./timezone.js";
-import { code_state, hire_expert_name, keep_link, load_order_detail, order_command, order_links_state } from "./order-links.js";
+import { code_state, hire_expert_name, hire_jev_mode, keep_link, load_order_detail, order_command, order_links_state, set_hire_jev } from "./order-links.js";
 import { time_ms } from "./external-members.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import LimitPicker, { format_duration } from "./LimitPicker.vue";
@@ -40,6 +40,7 @@ const link = computed(() => link_of(props.linkId));
 const expert = computed(() => hire_expert_name(link.value));
 // "进房" lends one expert into the borrower's own room: its third tab lists the leases, with no way into that room.
 const hiring = computed(() => link.value?.channel === "hire");
+const jev_modes = { record: t("只记录"), block: t("拦截"), off: t("关闭监测") };
 const tabs = computed(() => ({ codes: t("使用码"), config: t("服务配置"), rooms: hiring.value ? t("借出记录") : t("服务房间") }));
 const PURPOSES = [{ value: "personal", label: t("个人码") }, { value: "distribution", label: t("分发码（不限）") }];
 const LEASE_STATES = { reserved: ["warning", t("留位中")], active: ["success", t("借出中")], ended: ["neutral", t("已结束")] };
@@ -89,7 +90,7 @@ const rooms = computed(() => (order_links_state.rooms || []).filter(room => room
 const code_rooms = (code_id) => rooms.value.filter(room => room.code_id === code_id);
 const toggle_code = (code_id) => { unfolded.value = unfolded.value.includes(code_id) ? unfolded.value.filter((id) => id !== code_id) : [...unfolded.value, code_id]; };
 
-/** Run one owner action under its own busy key; the shown state changes only with the computer's answer. */
+/** Run one owner action under its own busy key. */
 async function run(key, work) {
   if (busy.value.has(key)) return;
   busy.value.add(key);
@@ -105,6 +106,11 @@ function set_link_state(target, action) {
     keep_link(result.link);
     bridge.notify("info", { pause: t("服务已暂停：不能新开房间，已开的房间对方只能看不能发"), resume: t("服务已恢复"), revoke: t("服务已下架") }[action]);
   });
+}
+
+function change_jev(target, mode) {
+  if (mode === hire_jev_mode(target)) return;
+  return run(`jev:${target.link_id}`, () => set_hire_jev(bridge, target.link_id, mode));
 }
 
 // ---- Access codes, handed out by what the service bills: a number of messages, or a time of use from the first message ----
@@ -342,6 +348,16 @@ function lease_text(lease) {
         <dt>{{ t("专家") }}</dt><dd>{{ expert }}</dd>
         <dt>{{ t("只读资料目录") }}</dt><dd>{{ (link.hire?.lender_read_roots || []).join("\n") || t("无") }}</dd>
         <dt>{{ t("联网") }}</dt><dd>{{ link.hire?.public_web ? t("允许（只访问公网）") : t("关闭") }}</dd>
+        <dt>{{ t("Jev 风险监测") }}</dt>
+        <dd class="jev-settings">
+          <div role="group" :aria-label="t('Jev 风险监测')" class="order-new-choices">
+            <UButton v-for="(label, mode) in jev_modes" :key="mode" size="sm" variant="soft" :label="label"
+              :color="hire_jev_mode(link) === mode ? 'primary' : 'neutral'" :aria-pressed="hire_jev_mode(link) === mode"
+              :disabled="busy.has(`jev:${link.link_id}`)" @click="change_jev(link, mode)" />
+          </div>
+          <p class="order-new-hint">{{ t("默认只记录风险，不拦截。选择“拦截”后，Jev 会阻止高风险提问或回答。") }}</p>
+          <p class="order-new-hint">{{ t("借出专家的回答内容可能发送给判别模型。") }}</p>
+        </dd>
         <dt>{{ t("上限") }}</dt><dd>{{ hire_text(link.hire) }}</dd>
         <dt>{{ t("对外简介") }}</dt><dd>{{ link.intro || "—" }}</dd>
         <dt>{{ t("联系方式") }}</dt><dd>{{ link.contact || "—" }}</dd>
@@ -373,6 +389,7 @@ function lease_text(lease) {
 .service-config { display: grid; grid-template-columns: 30% minmax(0, 1fr); font-size: 13px; }
 .service-config > * { padding: 12px 0; border-bottom: 1px solid var(--ui-border); white-space: pre-wrap; overflow-wrap: anywhere; }
 .service-config dt { color: var(--ui-text-muted); padding-right: 10px; }
+.jev-settings { display: grid; gap: 6px; white-space: normal; }
 .code-rooms { padding-inline-start: 18px; }
 @container services (min-width: 821px) { .service-back { display: none; } }
 @container services (max-width: 820px) { .order-detail-page { padding: 12px 14px 0; } }

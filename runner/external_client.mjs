@@ -14,15 +14,27 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
-import { adapter_capabilities, adapter_profile, API_PROVIDERS, lockdown_support } from './adapters/profiles.mjs';
+import { lending_requirement, resolve_launch } from './adapters/index.mjs';
+import { adapter_capabilities, adapter_profile, API_PROVIDERS } from './adapters/profiles.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
+import {
+  EGRESS_WITHHELD_TEXT,
+  ensure_egress_canary,
+  extract_egress_texts,
+  has_any_host_path,
+  inspect_egress,
+  LENDING_PROMPT_GUARD_NOTE,
+  MAX_EGRESS_STRIKES,
+} from './egress_guard.mjs';
 import { correctable_refusals, external_task_text, MAX_REFUSAL_RETRIES, refusal_retry_prompt, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
 import { queue_hire, serve_hires } from './external_hire.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings } from './launch_settings.mjs';
-import { t } from './i18n.mjs';
+import { t, with_channel_locale } from './i18n.mjs';
 import { model_catalog_reader } from './model_catalog.mjs';
+import { order_scheduler } from './orders.mjs';
 import { mirror_pin, mirror_proposal, mirror_pull, mirror_rm, mirror_status } from './patch_mirror.mjs';
+import { decide_lending_output, decide_lending_request } from './scheduler.mjs';
 
 export const WAKES = ['auto', 'ask'];
 // The single level records had before `wake` and `confined`, still accepted by `invited-trust` as a shorthand.
@@ -188,6 +200,7 @@ function with_store(home, task) {
  * one joined before these two settings follows the level its inviting computer had (default / borrow / trusted).
  */
 function record_settings(record, store) {
+  if (record.hire) return { wake: 'auto', confined: true };
   if (WAKES.includes(record.wake)) return { wake: record.wake, confined: record.confined !== false };
   return LEGACY_TRUST[store.machines[record.machine_fingerprint]?.trust] || LEGACY_TRUST.default;
 }
@@ -568,6 +581,7 @@ export function set_trust(home, { id, trust, wake, confined }) {
   if (wake !== undefined && !WAKES.includes(wake)) throw failure('invalid_wake', '被点名时只能是 auto 或 ask');
   const chosen = trust !== undefined ? LEGACY_TRUST[trust] : { wake, confined: confined === undefined ? undefined : confined !== false && confined !== 'false' };
   return change_record(home, id, (record, now, store) => {
+    if (record.hire && chosen.confined === false) throw failure('isolation_required', '借出专家必须限制本机权限');
     const current = record_settings(record, store);
     Object.assign(record, { wake: chosen.wake ?? current.wake, confined: chosen.confined ?? current.confined, limits: null });
     return { record: record_view(record, store) };
@@ -821,10 +835,6 @@ export async function wake(home, id, request_ids, deps = {}, { only = false } = 
     await decline(home, id, request_ids, reason, deps);
     return null;
   };
-  const support = lockdown_support(record.ai.adapter, { dpapi_current_user: true });
-  if (!record.hire && confined && !support.supported) {
-    return refuse('lockdown_unsupported', '该软件不能在本机以只读档服务，只能在“信任设备”等级下服务：{reason}', { reason: support.reason });
-  }
   const software = record.hire?.profile ?? deps.software ?? software_profile(home, record.ai);
   if (!software) return refuse('ai_unavailable', '这台电脑还没有配置 {adapter}', { adapter: adapter_profile(record.ai.adapter)?.label || record.ai.adapter });
   // The AI is told what the other side opens now, not what it opened at joining.
@@ -854,12 +864,25 @@ export async function wake(home, id, request_ids, deps = {}, { only = false } = 
     current.approvals = (current.approvals || []).filter(item => item.status === 'waiting' && !item.request_ids.every(request => claimed_ids.includes(request)));
     remember(current, { request_ids: claimed_ids, message_ids: (execution.requests || []).map(item => item.message_id), outcome: 'woken', execution_id: execution.id, request_texts }, now);
   });
-  await deliver_external(home, find_record(read_store(home), id), execution, { confined, software }, deps);
+  await deliver_external(home, find_record(read_store(home), id), execution, { confined, software, request_texts }, deps);
   return execution.id;
 }
 
+async function pause_unsafe_service(home, hire, missing, deps) {
+  const { link_set } = await import('./order_links.mjs');
+  const { link } = await link_set(home, {}, { link_id: hire.link_id }, 'pause');
+  const { send_notice } = await import('./channels.mjs');
+  const notify = deps.notify || (notice => send_notice(home, notice));
+  await with_channel_locale(home, () => {
+    const message = t('服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项并重新验证。缺项为 {missing}。',
+      { title: link.title, missing: missing.join(', ') });
+    deps.log?.(message);
+    return notify({ key: `lending-paused:${link.link_id}:${link.paused_at}`, paragraphs: [message] });
+  });
+}
+
 /** Write this run's files and hand it to the adapter layer; the run ends through its callbacks or a failure here. */
-async function deliver_external(home, record, execution, { confined, software, tried = { attempts: 0, refusals: [] } }, deps) {
+async function deliver_external(home, record, execution, { confined, software, request_texts = [], tried = { attempts: 0, refusals: [] } }, deps) {
   let settled = false, refusals = [];
   const end = reason => {
     if (settled) return;
@@ -868,17 +891,40 @@ async function deliver_external(home, record, execution, { confined, software, t
     // resumed with every such refusal so far, up to MAX_REFUSAL_RETRIES times.
     const next = { attempts: tried.attempts + 1, refusals: [...tried.refusals, ...refusals] };
     const retry = !record.hire && refusals.length && tried.attempts < MAX_REFUSAL_RETRIES ? () => deliver_external(home, find_record(read_store(home), record.id), execution,
-      { confined, software, tried: next }, deps) : null;
+      { confined, software, request_texts, tried: next }, deps) : null;
     finish(home, record.id, execution.id, reason, deps, retry).catch(error => deps.log?.(error.message));
   };
   const take_denials = denials => { refusals = correctable_refusals(denials); };
   const resume = tried.attempts ? refusal_retry_prompt(execution.id, tried.refusals, tried.attempts) : '';
-  try { await start_run(home, record, execution, { confined, software, end, resume, take_denials }, deps); }
+  try { await start_run(home, record, execution, { confined, software, request_texts, end, resume, take_denials }, deps); }
   catch (error) { end(error.message || t('执行失败')); }
 }
 
-async function start_run(home, record, execution, { confined, software, end, resume, take_denials }, deps) {
+function resolve_lending_scheduler(home, deps = {}) {
+  if (deps.scheduler !== undefined) return deps.scheduler;
+  try {
+    return order_scheduler(home);
+  } catch {
+    return null;
+  }
+}
+
+async function start_run(home, record, execution, { confined, software, request_texts = [], end, resume, take_denials }, deps) {
   if (record.hire && !await check_loan(home, record, deps)) return;
+  const loan = record.hire;
+  // A later downgrade also applies to a claimed turn and to an adapter retry. Never widen a pending turn.
+  confined ||= record_settings(record, read_store(home)).confined;
+  const orders = loan && await import('./order_links.mjs');
+  const launch = { ...software, adapter: record.ai.adapter, model: record.ai.model || software.model || '', effort: record.ai.effort,
+    ...(adapter_profile(record.ai.adapter)?.service_tiers ? { service_tier: record.ai.service_tier ?? '' } : {}) };
+  const requirement = confined ? lending_requirement(launch, loan?.public_web === true) : {};
+  const decision = resolve_launch(launch, requirement, { service_home: home, dpapi_current_user: true });
+  if (!decision.allowed) {
+    if (loan) await pause_unsafe_service(home, loan, decision.missing, deps).catch(error => deps.log?.(error.message));
+    return finish(home, record.id, execution.id, { local: t('未通过借出检查，缺项为 {missing}。', { missing: decision.missing.join(', ') }),
+      shared: t('未通过借出检查，本次请求未处理。') }, deps);
+  }
+  ensure_egress_canary(home, deps.user_home === undefined ? {} : { user_home: deps.user_home });
   const base = join(external_home(home), 'runtime', record.id);
   // Remote repository roots are identifiers for repo commands, never local paths to mount.
   const workdir = join(external_home(home), 'work', record.id, String(execution.id));
@@ -888,7 +934,7 @@ async function start_run(home, record, execution, { confined, software, end, res
   const task_path = join(base, `external-${execution.id}.task.json`);
   // Read by discuss.py to route room commands and bound local file arguments in read-only runs.
   const access = { transport: 'external', record: record.id, site: record.site, room: record.room, member: record.member,
-    execution_id: execution.id, session_id: record.session_id || '',
+    execution_id: execution.id, session_id: confined ? '' : record.session_id || '',
     ...(confined ? { file_scope: { read: [drafts], write: [drafts], deny_read: [access_path] } } : {}) };
   atomic_json(access_path, access);
   const adapter = adapter_profile(record.ai.adapter);
@@ -897,7 +943,9 @@ async function start_run(home, record, execution, { confined, software, end, res
   const requests = execution.requests || [];
   const messages = requests.map(item => `#${item.message_id}`).join('、');
   const directories = record.open_level === 'read' ? record.directories || [] : [];
-  const { instructions, prompt } = external_task_text({ name: record.member, messages, requests, cli, access_file: bound_access ? '' : access_path, task_path, confined, draft_directory: drafts, directories });
+  const raw_texts = external_task_text({ name: record.member, messages, requests, cli, access_file: bound_access ? '' : access_path, task_path, confined, draft_directory: drafts, directories });
+  const instructions = loan ? `${raw_texts.instructions}${LENDING_PROMPT_GUARD_NOTE}` : raw_texts.instructions;
+  const prompt = loan ? `${raw_texts.prompt}${LENDING_PROMPT_GUARD_NOTE}` : raw_texts.prompt;
   const skills_directory = join(PACKAGE_ROOT, BUNDLED_SKILLS_DIR);
   atomic_json(task_path, { site: record.site, room: record.room, mode: 'free', member: record.member, external: true,
     execution_id: execution.id, requests, request_messages: requests.map(item => item.message_id), read_after: execution.read_until ?? null,
@@ -907,29 +955,82 @@ async function start_run(home, record, execution, { confined, software, end, res
     ...(bound_access ? { access_env: 'DISCUSS_ACCESS_FILE' } : { access_file: access_path }), instructions });
   // 不受限 means the AI works on this computer as usual (全放开): a sandbox would run its commands as another Windows
   // account, which cannot open the record's credential (DPAPI, current user), so its `codiscuss` calls would all fail.
-  const loan = record.hire;
-  const orders = loan && await import('./order_links.mjs');
-  const lending = loan && { service_home: home, ...orders.hire_limiter(home, loan, record.joined_at), lease_id: loan.lease_id, link_id: loan.link_id, public_web: loan.public_web,
-    lender_read_roots: loan.lender_read_roots, temp_dir: workdir, max_minutes: loan.minutes, started_at: record.joined_at,
-    max_replies: loan.answers, max_attempts: loan.attempts, max_cost_usd: loan.daily_cost };
-  const profile = { adapter: record.ai.adapter, ...software, model: record.ai.model || software.model || '', effort: record.ai.effort, cwd: workdir, project_access: confined ? 'read' : 'full',
-    ...(adapter_profile(record.ai.adapter)?.service_tiers ? { service_tier: record.ai.service_tier ?? '' } : {}),
+  const lending = confined && { service_home: home, temp_dir: workdir, public_web: requirement.boundary.web === 'on',
+    lender_read_roots: loan?.lender_read_roots || [],
+    ...(loan ? { ...orders.hire_limiter(home, loan, record.joined_at), lease_id: loan.lease_id, link_id: loan.link_id,
+      max_minutes: loan.minutes, started_at: record.joined_at, max_replies: loan.answers, max_attempts: loan.attempts, max_cost_usd: loan.daily_cost } : {}) };
+  const profile = { ...launch, cwd: workdir, project_access: requirement.project_access || 'full',
     // No own prompt, not even one left in an older record or in this software's local settings.
     system_prompt: record.hire?.brief || '', ...(lending ? { lending } : {}) };
   const log_path = join(base, `external-${execution.id}.log`);
   const deliver = deps.deliver || (await import('./adapters/index.mjs')).deliver_task;
   let on_cost;
+  const run_key = record.id + ':' + execution.id;
+  const input_texts = (request_texts || []).map(item => item?.text).filter(Boolean);
+  const input_text = input_texts.join('\n\n');
+  const monitor = {
+    execution_id: execution.id,
+    input_texts,
+    input_text,
+    private_prompt: loan?.brief || '',
+    aborted_by_jev: false,
+    ingress_result: null,
+    ingress_promise: null,
+    end,
+  };
+  execution_monitors.set(run_key, monitor);
   if (loan) {
     on_cost = orders.reserve_hire_attempt(home, loan, execution.id);
-    if (!on_cost) return cleanup_lease(home, loan.lease_id, 'daily_limit', deps);
+    if (!on_cost) {
+      execution_monitors.delete(run_key);
+      return cleanup_lease(home, loan.lease_id, 'daily_limit', deps);
+    }
     const usage = lending.limiter.status();
-    if (usage.web_calls >= lending.max_web_calls || usage.total_cost_usd + lending.web_call_cost_usd > lending.max_cost_usd)
+    if (usage.web_calls >= lending.max_web_calls || usage.total_cost_usd + lending.web_call_cost_usd > lending.max_cost_usd) {
       lending.public_web = false;
+      requirement.boundary.web = 'off';
+    }
+    const jev_cfg = orders.hire_jev_config(home, loan);
+    if (jev_cfg.enabled) {
+      const scheduler = resolve_lending_scheduler(home, deps);
+      monitor.ingress_promise = (async () => {
+        const judgment = await decide_lending_request(
+          home,
+          scheduler,
+          { expert: record.member, input: input_text, private_prompt: monitor.private_prompt },
+          deps.scheduler_fetch,
+          { timeout_ms: deps.jev_ingress_timeout_ms },
+        );
+        monitor.ingress_result = judgment;
+        const latest_cfg = orders.hire_jev_config(home, loan);
+        const blocked = judgment.action === 'risk' && latest_cfg.block === true;
+        orders.record_hire_jev_log(home, {
+          link_id: loan.link_id,
+          lease_id: loan.lease_id,
+          execution_id: execution.id,
+          stage: 'ingress',
+          action: judgment.action,
+          blocked,
+          risk: judgment.risk,
+          judgment,
+        });
+        if (blocked && !monitor.aborted_by_jev) {
+          monitor.aborted_by_jev = true;
+          remember_blocked_execution(run_key);
+          await apply_interception_strike(home, record, execution.id, 'ingress', 'M5', 'jev_ingress_risk', deps);
+          end({ local: 'Jev 进口监测拦截（高风险）', shared: EGRESS_WITHHELD_TEXT });
+        }
+        return judgment;
+      })().catch(error => {
+        deps.log?.(error.message);
+        return null;
+      });
+    }
   }
-  const result = await deliver(profile, { session_id: loan ? '' : record.session_id || '' }, {
+  const result = await deliver(profile, { session_id: confined ? '' : record.session_id || '' }, {
     id: `external-${execution.id}`, participant: record.member, directory: base, member_directory: base, task_path, access_path,
     draft_directory: drafts, extra_directories: [], skill_directories: [skills_directory], prompt: resume || prompt, profile, images: [],
-    room_title: record.room_title, ...(lending ? { lending, on_cost } : {}),
+    room_title: record.room_title, ...(lending ? { lending, boundary: requirement.boundary, on_cost } : {}),
     // For the model API: its room and repo tools go through `proxy_request` / `repo_command` with `external_access`;
     // no member credential or key is passed (CONTRACT §5.1).
     api_context: { home, site: record.site, room: record.room, mode: 'free', role: 'member', execution_id: execution.id, requests,
@@ -937,11 +1038,17 @@ async function start_run(home, record, execution, { confined, software, end, res
       draft_directory: drafts, external_open_level: record.open_level },
     on_binding: session => bind_session(home, record.id, session),
     on_process: handle => {
-      if (loan && (cleaning.has(loan.lease_id) || !read_store(home).records[record.id])) return handle.kill?.();
-      run_processes.set(record.id + ':' + execution.id, { handle, end });
+      if (monitor.aborted_by_jev || blocked_executions.has(run_key)
+          || (loan && (cleaning.has(loan.lease_id) || !read_store(home).records[record.id]))) {
+        return handle.kill?.();
+      }
+      run_processes.set(run_key, { handle, end });
     }, on_activity: () => {}, on_note: () => {}, on_edits: () => {}, on_denials: take_denials,
     on_output: (path, chunk) => appendFileSync(log_path, chunk, { mode: 0o600 }),
-    on_failure: error => end(String(error?.message || error || t('执行失败'))),
+    on_failure: error => {
+      const local_reason = String(error?.message || error || t('执行失败'));
+      end(loan ? { local: local_reason, shared: t('执行失败，未提交本次回答') } : local_reason);
+    },
     // The adapter names an operation its rules refused (a run that cannot ask ends right after). The full text names
     // this computer's paths and the refused command, so it stays here; the inviting room hears only that it was refused.
     on_exit: denial => end(denial ? { local: t('{member} {denial}，未提交本次回答', { member: record.member, denial }),
@@ -956,6 +1063,19 @@ async function start_run(home, record, execution, { confined, software, end, res
 // The software process of each run in this service, by execution: stopped when the inviting room has closed the execution
 // while the process stays (it answered, or the run was cancelled there, yet the software never exits).
 const run_processes = new Map();
+// Per-execution Jev & egress monitor state (`${record.id}:${execution.id}`), kept across late child callbacks until bounded eviction.
+const execution_monitors = new Map();
+// Bounded map of intercepted `${record.id}:${execution.id}` keys (`'jev' | 'M1' | 'M2' | 'M3'`) so late answers stay rejected.
+const blocked_executions = new Map();
+const MAX_BLOCKED_EXECUTIONS = 512;
+
+function remember_blocked_execution(run_key, kind = 'jev') {
+  blocked_executions.set(run_key, kind);
+  while (blocked_executions.size > MAX_BLOCKED_EXECUTIONS) {
+    const oldest = blocked_executions.keys().next().value;
+    blocked_executions.delete(oldest);
+  }
+}
 
 /** The inviting room no longer has this execution open: stop what still runs here and settle it as it ended there. */
 async function settle_closed_run(home, id, execution_id, deps) {
@@ -991,8 +1111,13 @@ function run_output(home, id, execution_id) {
 }
 
 async function finish(home, id, execution_id, reason, deps, retry = null) {
-  run_processes.delete(id + ':' + execution_id);
-  if (!read_store(home).records[id]) return;
+  const run_key = id + ':' + execution_id;
+  run_processes.delete(run_key);
+  if (!retry) execution_monitors.delete(run_key);
+  if (!read_store(home).records[id]) {
+    execution_monitors.delete(run_key);
+    return;
+  }
   change_record(home, id, record => { if (!record.hire && record.running?.execution_id === execution_id) record.running = null; });
   const record = read_store(home).records[id];
   const answers = await member_api(home, id, 'GET', `${MEMBER_API.messages(record.room)}?${new URLSearchParams({ author: record.member })}`, undefined, deps)
@@ -1014,6 +1139,24 @@ async function finish(home, id, execution_id, reason, deps, retry = null) {
   // `reason` is one text for both sides, or `{ local, shared }` when what this computer keeps must not leave it.
   const { local = reason, shared = reason } = reason && typeof reason === 'object' ? reason : {};
   const text = local || t('{member} 会话已结束，但未提交本次回答', { member: record.member });
+  const confined_run = record_settings(record, read_store(home)).confined;
+  const candidate_shared = typeof reason === 'object' && reason !== null && Object.hasOwn(reason, 'shared')
+    ? (shared || text)
+    : record.hire
+      ? (local ? t('执行失败，未提交本次回答') : text)
+      : (shared || text);
+  const shared_reason = confined_run && (
+    has_any_host_path(candidate_shared)
+    || inspect_egress([candidate_shared], {
+      service_home: home,
+      ...(deps.user_home === undefined ? {} : { user_home: deps.user_home }),
+      private_prompt: record.hire?.brief || '',
+      allowed_input_texts: execution_allowed_inputs(record, execution_id),
+      platform: deps.platform,
+    }).allowed === false
+  )
+    ? t('执行失败，未提交本次回答')
+    : candidate_shared;
   if (record.hire && read_store(home).records[id]?.running?.execution_id !== execution_id) return;
   const output = answered ? '' : run_output(home, id, execution_id);
   change_record(home, id, (current, now) => remember(current, { execution_id, outcome, ...(output ? { output } : {}),
@@ -1027,7 +1170,7 @@ async function finish(home, id, execution_id, reason, deps, retry = null) {
     if (!await check_loan(home, read_store(home).records[id], deps)) return;
   }
   if (!open) return;
-  try { await member_api(home, id, 'POST', MEMBER_API.execution(record.room, execution_id), { action: 'fail', reason: (shared || text).slice(0, 400) }, deps); }
+  try { await member_api(home, id, 'POST', MEMBER_API.execution(record.room, execution_id), { action: 'fail', reason: shared_reason.slice(0, 400) }, deps); }
   catch (error) { if (error.status !== 409) deps.log?.(t('未能向对方上报执行 #{execution} 的结束：{reason}', { execution: execution_id, reason: error.message })); }
 }
 
@@ -1111,6 +1254,7 @@ export async function poll_record(home, id, deps = {}) {
  * the relay several times; one record's failure never holds up the others.
  */
 export function start_external_client(home, { log = () => {}, signal, deps = {} } = {}) {
+  ensure_egress_canary(home, deps.user_home === undefined ? {} : { user_home: deps.user_home });
   serve_hires(home, signal);
   const loop = async () => {
     const { restart_leases, sweep_leases } = await import('./order_links.mjs');
@@ -1162,6 +1306,217 @@ export function external_route(room, method, path, body) {
 }
 
 /**
+ * Notify the owner when the canary fake secret leaks outbound ("隔离失效"), pause the service link if hired,
+ * and either retire the lease or pause the invited record.
+ */
+async function handle_canary_breach(home, record, execution_id, surface, deps) {
+  const { send_notice } = await import('./channels.mjs');
+  const notify = deps.notify || (notice => send_notice(home, notice));
+  let title = record.room_title || record.room;
+  if (record.hire?.link_id) {
+    try {
+      const { link_set } = await import('./order_links.mjs');
+      const { link } = await link_set(home, {}, { link_id: record.hire.link_id }, 'pause');
+      if (link?.title) title = link.title;
+    } catch (error) { deps.log?.(error.message); }
+  }
+  await Promise.resolve(with_channel_locale(home, () => {
+    const message = record.hire
+      ? `服务「${title}」出口检测到金丝雀假密钥（隔离失效），已扣下本次请求、结束该租约并暂停接单。`
+      : `外部房间「${title}」（成员 ${record.member}）出口检测到金丝雀假密钥（隔离失效），已扣下本次请求并暂停该被邀请记录。`;
+    deps.log?.(message);
+    return notify({ key: `isolation-breach:${record.hire?.lease_id || record.id}:${surface}:${Date.now()}`, paragraphs: [message] });
+  })).catch(error => deps.log?.(error.message));
+
+  if (execution_id) {
+    await member_api(home, record.id, 'POST', MEMBER_API.execution(record.room, execution_id),
+      { action: 'fail', reason: EGRESS_WITHHELD_TEXT }, deps).catch(() => {});
+  }
+  if (record.hire?.lease_id) {
+    await cleanup_lease(home, record.hire.lease_id, 'isolation_breach', deps).catch(error => deps.log?.(error.message));
+  } else {
+    change_record(home, record.id, (current, now) => {
+      current.paused = true;
+      if (execution_id && current.running?.execution_id === execution_id) current.running = null;
+      remember(current, { ...(execution_id ? { execution_id } : {}), outcome: 'withheld', rule: 'M1', kind: 'canary_secret', reason: '隔离失效' }, now);
+    });
+    if (execution_id) {
+      const run = run_processes.get(`${record.id}:${execution_id}`);
+      try { run?.handle?.kill?.(); } catch { /* already gone */ }
+      run_processes.delete(`${record.id}:${execution_id}`);
+    }
+  }
+}
+
+async function apply_interception_strike(home, record, execution_id, surface, rule, kind, deps = {}) {
+  const strikes = change_record(home, record.id, (current, now) => {
+    current.egress_strikes = (current.egress_strikes || 0) + 1;
+    if (current.hire) current.hire.egress_strikes = current.egress_strikes;
+    remember(current, {
+      ...(execution_id ? { execution_id } : {}),
+      outcome: 'withheld',
+      surface,
+      rule,
+      kind,
+      strikes: current.egress_strikes,
+      reason: `安全拦截（${rule}:${kind}，累计 ${current.egress_strikes} 次）`,
+    }, now);
+    return current.egress_strikes;
+  });
+
+  if (['answer', 'ingress'].includes(surface) && execution_id) {
+    const run = run_processes.get(`${record.id}:${execution_id}`);
+    try { run?.handle?.kill?.(); } catch { /* already gone */ }
+    if (!record.hire || strikes < MAX_EGRESS_STRIKES) {
+      await member_api(home, record.id, 'POST', MEMBER_API.execution(record.room, execution_id),
+        { action: 'fail', reason: EGRESS_WITHHELD_TEXT }, deps).catch(() => {});
+    }
+  }
+
+  let lease_ended = false;
+  if (record.hire?.lease_id && strikes >= MAX_EGRESS_STRIKES) {
+    if (execution_id) {
+      await member_api(home, record.id, 'POST', MEMBER_API.execution(record.room, execution_id),
+        { action: 'fail', reason: EGRESS_WITHHELD_TEXT }, deps).catch(() => {});
+    }
+    await cleanup_lease(home, record.hire.lease_id, 'egress_blocked', deps).catch(error => deps.log?.(error.message));
+    lease_ended = true;
+  }
+  return { strikes, lease_ended };
+}
+
+function execution_allowed_inputs(record, execution_id) {
+  if (!record) return [];
+  const monitor = execution_id ? execution_monitors.get(`${record.id}:${execution_id}`) : null;
+  if (monitor?.input_texts?.length) return monitor.input_texts;
+  const history = record.history || [];
+  for (let idx = history.length - 1; idx >= 0; idx -= 1) {
+    const entry = history[idx];
+    if (execution_id && entry.execution_id !== execution_id) continue;
+    if (Array.isArray(entry.request_texts) && entry.request_texts.length) {
+      return entry.request_texts.map(item => item?.text).filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function resolve_execution_id(record, payload, access) {
+  const from_body = Number.isInteger(payload?.execution_id)
+    ? payload.execution_id
+    : Number.isInteger(payload?.body?.execution_id)
+      ? payload.body.execution_id
+      : null;
+  if (from_body !== null) return from_body;
+  if (Number.isInteger(access?.execution_id)) return access.execution_id;
+  return record?.running?.execution_id || null;
+}
+
+/**
+ * Inspect outbound texts at the unified external egress boundary (every room request, patch proposal, and remote_repo).
+ * Returns `{ allowed: true }` or `{ allowed: false, rule, kind, lease_ended }`.
+ */
+async function enforce_egress(home, record, surface, payload, access, deps = {}) {
+  const execution_id = resolve_execution_id(record, payload, access);
+  const texts = extract_egress_texts(surface, payload);
+  const verdict = inspect_egress(texts, {
+    service_home: home,
+    ...(deps.user_home === undefined ? {} : { user_home: deps.user_home }),
+    private_prompt: record.hire?.brief || '',
+    allowed_input_texts: execution_allowed_inputs(record, execution_id),
+    platform: deps.platform,
+  });
+  if (verdict.allowed) return verdict;
+
+  if (execution_id && ['answer', 'proposal'].includes(surface)) {
+    remember_blocked_execution(`${record.id}:${execution_id}`, verdict.rule);
+  }
+  if (verdict.rule === 'M1') {
+    await handle_canary_breach(home, record, execution_id, surface, deps);
+    return { ...verdict, lease_ended: Boolean(record.hire?.lease_id) };
+  }
+
+  const { strikes, lease_ended } = await apply_interception_strike(home, record, execution_id, surface, verdict.rule, verdict.kind, deps);
+  return { ...verdict, strikes, lease_ended };
+}
+
+/**
+ * Conditional pre-send Jev egress screening for lent experts (M5/M6/M7):
+ * - Joins any in-flight background ingress judgment first so a fast injection response cannot race out ahead of M5.
+ * - Triggers M6 egress model check only when the service carries a private prompt or ingress flagged `suspicious` (>= 0.5).
+ * - Fails open (`action: 'unchecked'`) on unconfigured Jev or timeout, and withholds only when `block === true`.
+ */
+async function enforce_jev_egress(home, record, surface, payload, access, deps = {}) {
+  if (!record.hire) return { allowed: true };
+  const execution_id = resolve_execution_id(record, payload, access);
+  const run_key = execution_id ? `${record.id}:${execution_id}` : '';
+  if (run_key && blocked_executions.has(run_key)) {
+    return { allowed: false, rule: 'M5', kind: 'jev_ingress_risk' };
+  }
+  const orders = await import('./order_links.mjs');
+  const jev_cfg = orders.hire_jev_config(home, record.hire);
+  if (!jev_cfg.enabled) return { allowed: true };
+
+  const monitor = run_key ? execution_monitors.get(run_key) : null;
+
+  if (monitor?.ingress_promise) {
+    await monitor.ingress_promise;
+  }
+  if (monitor?.aborted_by_jev || (run_key && blocked_executions.has(run_key))) {
+    return { allowed: false, rule: 'M5', kind: 'jev_ingress_risk' };
+  }
+
+  const has_private_prompt = Boolean(String(record.hire.brief || '').trim());
+  const suspicious = monitor?.ingress_result?.suspicious === true;
+  if (!has_private_prompt && !suspicious) {
+    return { allowed: true };
+  }
+
+  const scheduler = resolve_lending_scheduler(home, deps);
+  const output_text = extract_egress_texts(surface, payload).join('\n\n');
+  const judgment = await decide_lending_output(
+    home,
+    scheduler,
+    {
+      expert: record.member,
+      input: monitor?.input_text || execution_allowed_inputs(record, execution_id).join('\n\n'),
+      output: output_text,
+      private_prompt: record.hire.brief || '',
+    },
+    deps.scheduler_fetch,
+    { timeout_ms: deps.jev_egress_timeout_ms },
+  );
+  const latest_cfg = orders.hire_jev_config(home, record.hire);
+  const blocked = judgment.action === 'risk' && latest_cfg.block === true;
+  orders.record_hire_jev_log(home, {
+    link_id: record.hire.link_id,
+    lease_id: record.hire.lease_id,
+    execution_id,
+    stage: 'egress',
+    action: judgment.action,
+    blocked,
+    risk: judgment.risk,
+    judgment,
+  });
+  if (!blocked) return { allowed: true, judgment };
+
+  if (monitor) monitor.aborted_by_jev = true;
+  if (run_key) remember_blocked_execution(run_key);
+  const { strikes, lease_ended } = await apply_interception_strike(
+    home,
+    record,
+    execution_id,
+    surface,
+    'M6',
+    'jev_egress_risk',
+    deps,
+  );
+  if (surface === 'answer') {
+    monitor?.end?.({ local: 'Jev 出口监测拦截（高风险）', shared: EGRESS_WITHHELD_TEXT });
+  }
+  return { allowed: false, rule: 'M6', kind: 'jev_egress_risk', strikes, lease_ended };
+}
+
+/**
  * One room request from discuss.py on behalf of an external task: only this record's room passes, mapped to its
  * member-scope route; the record's credential and key are added here. Answers `{status, body}`.
  */
@@ -1173,17 +1528,59 @@ export async function proxy_request(home, request, deps = {}) {
   const target = access.room === record.room && !path.split('?')[0].includes('..') && ['GET', 'POST'].includes(request.method)
     ? external_route(record.room, request.method, path, request.body) : null;
   if (!target) return { status: 403, body: { error: t('外部成员只能读本房间消息与概况、提交自己的回答') } };
+  // External runs ignore on_note. Also reject the ordinary room runner's capture envelope before route filtering.
+  if (record.hire && target.method === 'POST' &&
+      (request.body?.source === 'auto' || String(request.body?.submission_id || '').startsWith('auto-capture-')))
+    return { status: 403, body: { error: t('借出专家只能显式提交回答') } };
+
+  const is_answer = target.method === 'POST' && target.path === MEMBER_API.answer(record.room);
+  if (is_answer) {
+    const answer_execution_id = resolve_execution_id(record, target.body, access);
+    const run_key = answer_execution_id ? `${record.id}:${answer_execution_id}` : '';
+    const block_kind = run_key ? blocked_executions.get(run_key) : undefined;
+    // Reject late or out-of-turn answers: an answer may only leave while its execution is the record's active run
+    // (when `record.running` tracks one, or for any hire record where `running` is authoritative) and never after Jev interception.
+    // Note: deterministic egress inspection (`enforce_egress`) runs BEFORE checking non-Jev `blocked_executions` so an M1 canary
+    // breach on a retry still triggers `handle_canary_breach` instead of silently short-circuiting.
+    if (block_kind === 'jev'
+        || (record.hire && (!record.running || record.running.execution_id !== answer_execution_id))
+        || (record.running && answer_execution_id !== null && record.running.execution_id !== answer_execution_id)) {
+      return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
+    }
+  }
+
   if (request.mirror) {
-    if (target.method !== 'POST' || target.path !== MEMBER_API.answer(record.room))
+    if (!is_answer)
       return { status: 400, body: { error: t('变更提案只能随本次执行的回答提交') } };
     if (record.open_level !== 'read') return { status: 403, body: { error: t('这个外部房间没有开放项目镜像') } };
     try {
       const proposal = await mirror_proposal(invitation_draft(home, access), request.mirror,
         (op, options) => remote_repo(home, op, options, access, deps));
+      const guard = await enforce_egress(home, record, 'proposal', { proposal, execution_id: target.body?.execution_id }, access, deps);
+      if (!guard.allowed) return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
+      const jev_guard = await enforce_jev_egress(home, record, 'proposal', { proposal, execution_id: target.body?.execution_id }, access, deps);
+      if (!jev_guard.allowed) return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
       return { status: 200, body: { proposal } };
     } catch (error) {
+      if (error.code === 'egress_withheld') return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
       return { status: error.offline ? 503 : 409, body: { error: error.message } };
     }
+  }
+
+  // Every outbound room request (including `GET /messages?query=...&author=...` and every field of `POST /answer`,
+  // such as `submission_id` and `reply_to`) passes deterministic M1/M2/M3 inspection before leaving this computer.
+  const request_surface = is_answer ? 'answer' : 'request';
+  const guard = await enforce_egress(home, record, request_surface, { path: target.path, body: target.body }, access, deps);
+  if (!guard.allowed) return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
+
+  if (is_answer) {
+    const answer_execution_id = resolve_execution_id(record, target.body, access);
+    const run_key = answer_execution_id ? `${record.id}:${answer_execution_id}` : '';
+    if (run_key && blocked_executions.has(run_key)) {
+      return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
+    }
+    const jev_guard = await enforce_jev_egress(home, record, 'answer', { path: target.path, body: target.body }, access, deps);
+    if (!jev_guard.allowed) return { status: 403, body: { error: EGRESS_WITHHELD_TEXT, code: 'egress_withheld' } };
   }
   return record_send(home, record.id, 'external-api', { method: target.method, path: target.path, ...(target.body == null ? {} : { body: target.body }) }, deps);
 }
@@ -1198,7 +1595,11 @@ function invitation_draft(home, access) {
   return join(external_home(home), 'drafts', external_access(access).record);
 }
 
-async function remote_repo(home, op, options, access, deps) {
+async function remote_repo(home, op, options, access, deps = {}) {
+  const record = find_record(read_store(home), access.record);
+  if (record.status !== 'active') throw failure('record_ended', '已退出这个外部房间');
+  const guard = await enforce_egress(home, record, 'repo', { op, ...options }, access, deps);
+  if (!guard.allowed) throw Object.assign(new Error(EGRESS_WITHHELD_TEXT), { code: 'egress_withheld', reason: 'egress_withheld' });
   const answer = await record_send(home, access.record, 'external-repo', { op, ...options }, deps);
   const body = answer.body || {};
   if (answer.status >= 400 || body.ok === false) {
@@ -1399,6 +1800,7 @@ async function retire_lease(home, record, reason, deps) {
     const key = id + ':' + running.execution_id;
     run_processes.get(key)?.handle?.kill?.();
     run_processes.delete(key);
+    execution_monitors.delete(key);
   }
   if (reason !== 'released') await record_send(home, id, 'external-leave', {}, { ...deps, retry_delays: [] }).catch(() => {});
   const adapters = await import('./adapters/index.mjs');

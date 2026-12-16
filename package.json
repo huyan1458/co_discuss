@@ -98,6 +98,7 @@
     "!bundled/skills/{ANTHROPIC,THIRD_PARTY_NOTICES}.md",
     "!bundled/skills/forum-browsing/**/maintenance.md",
     "!bundled/skills/forum-browsing/**/test_*.py",
+    "scripts/verify_lending.mjs",
     "runner/*.mjs",
     "runner/vendor/node-telegram-bot-api/**",
     "runner/vendor/oceanic/**",

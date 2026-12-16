@@ -2,7 +2,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 
-import { create_lease_limiter, lending_guarantees, member_default_label, open_lender_roots } from './adapters/index.mjs';
+import { create_lease_limiter, lending_requirement, member_default_label, open_lender_roots, resolve_launch } from './adapters/index.mjs';
 import { API_PROVIDERS, adapter_capabilities, adapter_profile } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
 import { MAX_EXPERT_PROMPT } from './expert_prompts.mjs';
@@ -138,10 +138,12 @@ function direct_expert(home, member) {
       || Object.entries(member).some(([key, value]) => !MEMBER_FIELDS.includes(key) || typeof value !== 'string'))
     throw order_error('invalid_request', 400, '进房专家配置无效，请选择已配置的软件');
   const { adapter, platform, label, prompt, ...settings } = member;
-  const saved = launch_settings(home).participants || {};
+  const saved = { ...launch_settings(home).participants };
   const facts = adapter_profile(adapter);
   const name = platform ?? facts?.platform;
   const valid = facts?.kind === 'api' ? Object.hasOwn(API_PROVIDERS, name) : name === facts?.platform;
+  if (valid && facts?.kind === 'api' && !Object.hasOwn(saved, name))
+    saved[name] = card_profile(home, { name });
   if (!name || !valid || !Object.hasOwn(saved, name) || saved[name]?.adapter !== adapter)
     throw order_error('invalid_request', 400, '请选择已配置且与接入方式匹配的平台，模型 API 须指定平台');
   const people = service_members(home, { members: [{ name, mode: 'cli', adapter, ...settings }] }, null, saved);
@@ -177,10 +179,25 @@ function delivery_of(body) {
   return { mode, timeout_minutes };
 }
 
+function normalize_jev_settings(input = {}, fallback = { enabled: true, block: false }) {
+  if (input === undefined || input === null) return { ...fallback };
+  if (typeof input !== 'object' || Array.isArray(input)) throw order_error('invalid_request', 400, '进房服务配置无效');
+  const enabled = input.enabled === undefined ? fallback.enabled : input.enabled;
+  const block = input.block === undefined ? fallback.block : input.block;
+  if (typeof enabled !== 'boolean' || typeof block !== 'boolean') {
+    throw order_error('invalid_request', 400, '进房服务配置无效');
+  }
+  return { enabled, block: enabled ? block : false };
+}
+
 function hire_settings(home, body, ctx) {
   if (ctx.by_host) throw order_error('owner_only', 403, '进房服务只允许房主管理');
   const input = body.hire || {};
-  const settings = { public_web: input.public_web === true, lender_read_roots: input.lender_read_roots ?? [] };
+  const settings = {
+    public_web: input.public_web === true,
+    lender_read_roots: input.lender_read_roots ?? [],
+    jev: normalize_jev_settings(input.jev),
+  };
   if (!Array.isArray(settings.lender_read_roots) || settings.lender_read_roots.some(root => typeof root !== 'string' || !root.trim()))
     throw order_error('invalid_request', 400, '进房服务配置无效');
   const checked = open_lender_roots(settings.lender_read_roots, { service_home: home });
@@ -246,6 +263,13 @@ export async function link_check(home, ctx, body = {}) {
   ];
   if (hire && !direct && (template?.members.length !== 1 || Object.keys(people.participants).length !== 1))
     throw order_error('invalid_request', 400, '进房服务须选择单成员模板且不带工作流');
+  let isolation;
+  if (hire) {
+    const [profile] = Object.values(people.participants);
+    isolation = resolve_launch(profile, lending_requirement(profile, hire.public_web), { service_home: home, dpapi_current_user: true });
+    checks.push({ item: 'isolation', ok: isolation.allowed, missing: isolation.missing,
+      problems: isolation.missing.map(rule => ({ rule })) });
+  }
   const snapshot = direct ? { service_room: false, hire, template_id: null, template_name: null, service_note: brief,
     participants: Object.values(people.participants), timeout_minutes: delivery.timeout_minutes }
     : template ? { service_room: !hire, ...(hire ? { hire } : {}), template_id, template_name: template.name,
@@ -256,7 +280,7 @@ export async function link_check(home, ctx, body = {}) {
   const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
   return { ready: checks.every(item => item.ok), checks, revision,
     setup: { host: people.host || '', members: direct ? [snapshot.participants[0].label] : Object.keys(people.participants), cards: people.cards,
-      ...(hire ? { guarantees: lending_guarantees(Object.values(people.participants)[0].adapter) } : {}) },
+      ...(hire ? { guarantees: isolation.guarantees } : {}) },
     _snapshot: snapshot, _base: base, _store: flow.store, _delivery: delivery, _brief: brief };
 }
 
@@ -281,10 +305,11 @@ async function link_view(home, row, base) {
   }));
   const state = row.revoked_at ? 'revoked' : row.paused_at ? 'paused' : 'active';
   const snapshot = row.snapshot ? JSON.parse(row.snapshot) : {};
+  const hire_view = snapshot.hire ? { ...snapshot.hire, jev: normalize_jev_settings(snapshot.hire.jev) } : null;
   const delivery = delivery_view(row);
   const template = snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id) : null;
-  return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: snapshot.hire ? 'hire' : 'site',
-    ...(snapshot.hire ? { hire: snapshot.hire, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id) } : {}),
+  return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: hire_view ? 'hire' : 'site',
+    ...(hire_view ? { hire: hire_view, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id), jev_logs: hire_jev_logs(home, row.link_id) } : {}),
     followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name: template?.name || null,
     brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
@@ -374,6 +399,9 @@ export async function link_delete(home, ctx, body) {
     db.prepare(`DELETE FROM order_turns WHERE order_id IN (SELECT order_id FROM orders WHERE link_id=?)`).run(link.link_id);
     for (const table of ['order_service_rooms', 'service_code_refusals'])
       db.prepare(`DELETE FROM ${table} WHERE code_id IN (${codes})`).run(link.link_id);
+    if (JSON.parse(link.snapshot).hire) {
+      db.prepare('DELETE FROM order_hire_jev_logs WHERE link_id=?').run(link.link_id);
+    }
     for (const table of ['orders', 'order_codes', 'order_code_misses', 'order_links'])
       db.prepare(`DELETE FROM ${table} WHERE link_id=?`).run(link.link_id);
     rmSync(link_store(home, link.link_id).project_dir, { recursive: true, force: true });
@@ -578,7 +606,80 @@ export function order_settle(home, ctx, body) {
   return order_view(home, ctx, body);
 }
 
-const OWNER_ONLY = ['order-view', 'order-decide'];
+/** Update per-service Jev monitoring (`enabled`, `block`) on an existing hire service link (M7). */
+export async function link_jev_set(home, ctx, body) {
+  if (ctx.by_host) throw order_error('owner_only', 403, '进房服务只允许房主管理');
+  const row = await service_gate(home, body?.link_id, () => with_ledger(home, db => write_transaction(db, () => {
+    const link = owned_link(db, ctx, body?.link_id);
+    if (link.revoked_at) throw order_error('link_revoked', 409, '服务已下架');
+    const snapshot = link.snapshot ? JSON.parse(link.snapshot) : {};
+    if (!snapshot.hire) throw order_error('invalid_request', 400, '仅进房服务支持配置借出监测开关');
+    const current = normalize_jev_settings(snapshot.hire.jev);
+    const patch = body?.jev !== undefined ? body.jev : {
+      ...(body?.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body?.block !== undefined ? { block: body.block } : {}),
+    };
+    const next_jev = normalize_jev_settings(patch, current);
+    snapshot.hire = { ...snapshot.hire, jev: next_jev };
+    db.prepare('UPDATE order_links SET snapshot=? WHERE link_id=?').run(JSON.stringify(snapshot), link.link_id);
+    return db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link.link_id);
+  })));
+  return { link: await link_view(home, row) };
+}
+
+/** Read the authoritative per-service Jev monitoring config (`{ enabled, block }`) for a hire link, falling back to `hire.jev`. */
+export function hire_jev_config(home, hire) {
+  if (!hire) return { enabled: false, block: false };
+  const fallback = normalize_jev_settings(hire.jev);
+  if (!hire.link_id) return fallback;
+  try {
+    return with_ledger(home, db => {
+      const row = db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(hire.link_id);
+      if (!row?.snapshot) return fallback;
+      const snapshot = JSON.parse(row.snapshot);
+      return snapshot.hire ? normalize_jev_settings(snapshot.hire.jev, fallback) : fallback;
+    });
+  } catch {
+    return fallback;
+  }
+}
+
+/** Persist one Jev monitoring judgment (ingress or egress, blocked / recorded / unchecked) in the private order ledger. */
+export function record_hire_jev_log(home, entry) {
+  if (!entry?.link_id) return;
+  const now = entry.at ?? Date.now();
+  const kept = JSON.stringify(Object.fromEntries(Object.entries(entry.judgment || {})
+    .filter(([key]) => ['action', 'bypass', 'error', 'risk', 'confidence', 'suspicious', 'leak', 'injected', 'prompt_version', 'thresholds', 'detail'].includes(key))));
+  hire_transaction(home, db => {
+    db.prepare(`INSERT INTO order_hire_jev_logs(link_id, lease_id, execution_id, stage, action, blocked, risk, detail, created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(
+      entry.link_id,
+      String(entry.lease_id || ''),
+      Number.isInteger(entry.execution_id) ? entry.execution_id : 0,
+      String(entry.stage || 'ingress'),
+      String(entry.action || 'unchecked'),
+      entry.blocked ? 1 : 0,
+      typeof entry.risk === 'number' ? entry.risk : null,
+      kept,
+      now,
+    );
+  });
+}
+
+/** Read recorded Jev monitoring judgments for a hire service link (most recent first, bounded to 100). */
+export function hire_jev_logs(home, link_id, limit = 100) {
+  return with_ledger(home, db => {
+    hire_schema(db);
+    return db.prepare(`SELECT id, link_id, lease_id, execution_id, stage, action, blocked, risk, detail, created_at
+      FROM order_hire_jev_logs WHERE link_id=? ORDER BY id DESC LIMIT ?`).all(link_id, limit).map(row => ({
+      ...row,
+      blocked: Boolean(row.blocked),
+      detail: row.detail ? JSON.parse(row.detail) : {},
+    }));
+  });
+}
+
+const OWNER_ONLY = ['order-view', 'order-decide', 'order-link-jev'];
 
 /** The owner's actions by name, for the web page (`/api/local/<name>`) and the CLI. */
 export async function owner_action(home, command, body, ctx) {
@@ -594,6 +695,7 @@ export async function owner_action(home, command, body, ctx) {
   if (command === 'order-link-list') return link_list(home, ctx);
   if (command === 'order-link-pause') return link_set(home, ctx, body, 'pause');
   if (command === 'order-link-resume') return link_set(home, ctx, body, 'resume');
+  if (command === 'order-link-jev') return link_jev_set(home, ctx, body);
   if (command === 'order-link-revoke') return link_set(home, ctx, body, 'revoke');
   if (command === 'order-link-delete') {
     if (ctx.by_host) throw order_error('owner_only', 403, '删除服务只能由房主在网页或本机终端操作');
@@ -618,6 +720,7 @@ export async function owner_action(home, command, body, ctx) {
 /** The admin panel's overview (`orders/link-list`, `orders/link-revoke`, `orders/link-delete`): every link, the same as `order-link-list`. */
 export function link_request(home, action, body) {
   if (action === 'link-list') return link_list(home, {});
+  if (action === 'link-jev') return link_jev_set(home, {}, body);
   if (action === 'link-revoke') return link_set(home, {}, body, 'revoke');
   if (action === 'link-delete') return link_delete(home, {}, body);
   if (action === 'room-list') return room_list(home, {}, body);
@@ -642,7 +745,11 @@ function hire_schema(db) {
       micros INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(lease_id, execution_id));
     CREATE INDEX IF NOT EXISTS hire_cost_day ON order_hire_costs(link_id, day);
     CREATE UNIQUE INDEX IF NOT EXISTS lease_current ON order_leases(code_id) WHERE state IN ('reserved','active');
-    CREATE TABLE IF NOT EXISTS order_issues (issuer TEXT, request_id TEXT, code_id TEXT, PRIMARY KEY(issuer,request_id))`);
+    CREATE TABLE IF NOT EXISTS order_issues (issuer TEXT, request_id TEXT, code_id TEXT, PRIMARY KEY(issuer,request_id));
+    CREATE TABLE IF NOT EXISTS order_hire_jev_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, link_id TEXT NOT NULL, lease_id TEXT NOT NULL, execution_id INTEGER NOT NULL,
+      stage TEXT NOT NULL, action TEXT NOT NULL, blocked INTEGER NOT NULL DEFAULT 0, risk REAL, detail TEXT, created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS hire_jev_link ON order_hire_jev_logs(link_id, id DESC)`);
 }
 
 function daily_remaining(db, link_id, hire, now) {
@@ -1081,6 +1188,13 @@ function cli_request(group, [step, ...rest], values) {
     return { command: `order-link-${step}`, body: { ...cli_service(values), ...pick([['revision', 'revision'], ['title', 'title'], ['intro', 'intro'], ['contact', 'contact']]) } };
   if (group === 'order-link' && ['list', 'pause', 'resume', 'revoke'].includes(step) && !rest.length)
     return { command: `order-link-${step}`, body: pick([['link_id', 'link']]) };
+  if (group === 'order-link' && step === 'jev' && ['record', 'block', 'off'].includes(rest[0]) && rest.length === 1) {
+    const mode = rest[0];
+    return {
+      command: 'order-link-jev',
+      body: { ...pick([['link_id', 'link']]), jev: { enabled: mode !== 'off', block: mode === 'block' } },
+    };
+  }
   if (group === 'order-key' && ['create', 'list'].includes(step) && !rest.length)
     return { command: `order-key-${step}`, body: pick([['link_id', 'link'], ['count', 'count'], ['purpose', 'purpose'], ['credits', 'credits'], ['minutes', 'minutes'], ['days', 'days'], ['note', 'note']]) };
   if (group === 'order-key' && step === 'revoke' && rest.length === 1) return { command: 'order-key-revoke', body: { code_id: rest[0] } };
@@ -1113,7 +1227,7 @@ export async function order_cli(group, args) {
   const home = service_home(), access_file = values['access-file'] || process.env.DISCUSS_ACCESS_FILE || '';
   const body = { ...request.body, ...(values.room ? { room_id: values.room } : {}) };
   // pause, resume and revoke name the one service listed from the room when no --link is given.
-  if (['order-link-pause', 'order-link-resume', 'order-link-revoke'].includes(request.command) && !body.link_id) {
+  if (['order-link-pause', 'order-link-resume', 'order-link-revoke', 'order-link-jev'].includes(request.command) && !body.link_id) {
     const { links } = await order_command(home, 'order-link-list', body, { access_file, terminal: true });
     const live = links.filter(item => item.state !== 'revoked');
     if (!live.length) throw new Error(t('这个房间没有上架服务'));
