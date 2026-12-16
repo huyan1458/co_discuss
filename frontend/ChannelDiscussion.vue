@@ -1379,9 +1379,13 @@ function working_status(message, now) {
   // Paused from the private chat: its software is stopped on purpose, so the silence is no hang.
   if (message.paused) return { text: message.text, live: false };
   if (message.queued) return { text: message.text, live: true };
+  if (message.working && message.activity === "waiting_approval") {
+    return { text: t('正在外部客户端等待批准，已 {value1}', { value1: format_elapsed(silent) }), live: false, warning: true };
+  }
   if (!message.working || !shows_progress(message) || silent < STALL_SECONDS) return { text: message.text, live: message.working };
   if (message.activity === "command") return { text: t('命令已运行 {value1}', { value1: format_elapsed(silent) }), live: true };
   if (message.activity === "waiting") return { text: t('正在等待后台任务，已 {value1}', { value1: format_elapsed(silent) }), live: true };
+  if (is_bot_window.value) return { text: t('已 {value1}无输出，可能在外部客户端等待批准或卡住', { value1: format_elapsed(silent) }), live: false, warning: true };
   // Deep reasoning reports nothing until it ends; only a much longer silence there suggests a hang.
   if (message.activity === "thinking" && silent < THINKING_STALL_SECONDS) return { text: t('正在执行，已 {value1}无中间输出', { value1: format_elapsed(silent) }), live: true };
   return { text: t('已 {value1}无输出，可能卡住', { value1: format_elapsed(silent) }), live: false, warning: true };

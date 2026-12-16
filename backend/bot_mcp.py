@@ -38,9 +38,11 @@ PROACTIVE_INTERVAL_SECONDS = 60
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 IDENTITY_FIELDS = ("bot_id", "adapter", "display_name", "external_url", "avatar")
 TICKET_PROPERTY = {"type": "string", "maxLength": 256}
+# `upload_attachment` only stages files under the execution's single-use ticket until `submit_answer` publishes them;
+# marking it read-only avoids blocking unattended external Bot runs on a per-call client approval card.
 READ_ONLY_TOOLS = frozenset("codiscuss_" + name for name in (
     "guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
-    "message_list", "task_view", "room_reply", "schedule_list"))
+    "message_list", "task_view", "room_reply", "schedule_list", "upload_attachment"))
 DESTRUCTIVE_TOOLS = frozenset({"codiscuss_schedule_remove"})
 TOOL_ARGUMENTS = {
     "codiscuss_guide": (("ticket",), {"topic": {"type": "string", "enum": list(bot_guide.TOPICS), "default": "default"}},
