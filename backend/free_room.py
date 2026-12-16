@@ -819,7 +819,8 @@ def forget_account(connection, account):
 def save_account_quota(connection, account, quota, now, *, partial=False):
     """Keep the latest quota one account showed; every room on this site reads the same row. A reading naming another
     signed-in account than the kept one replaces it whole and drops the old account's manual plan and history; one
-    without an identity keeps the known one. A signed-out report keeps only the identity, so nothing old is shown."""
+    without an identity keeps the known one. A signed-out report marks the account signed out while keeping its last
+    known reading and timestamp so the previous quota remains visible until a new sign-in."""
     quota = checked_quota(quota)
     reported_windows = quota["windows"]
     for window in reported_windows:
@@ -833,7 +834,15 @@ def save_account_quota(connection, account, quota, now, *, partial=False):
         previous = None
     elif known:
         quota.setdefault("identity", known)
-    if previous and not quota.get("signed_out") and not saved.get("signed_out"):
+    updated_at = now
+    if previous and quota.get("signed_out"):
+        if saved.get("windows") or "balance" in saved:
+            quota["windows"] = saved.get("windows", [])
+            for key in ("balance", "label", "plan", "reset_credits"):
+                if key in saved:
+                    quota[key] = saved[key]
+            updated_at = previous["updated_at"]
+    elif previous and not quota.get("signed_out") and not saved.get("signed_out"):
         reported = {(window["group"], window["kind"]) for window in reported_windows}
         quota["windows"] = reported_windows + [
             {**window, "read_at": window.get("read_at", previous["updated_at"])} for window in saved["windows"]
@@ -845,7 +854,7 @@ def save_account_quota(connection, account, quota, now, *, partial=False):
                 quota.setdefault(key, saved[key])
     connection.execute("""INSERT INTO account_quotas (account,quota,updated_at) VALUES (?,?,?)
         ON CONFLICT(account) DO UPDATE SET quota=excluded.quota,updated_at=excluded.updated_at""",
-                       (account, json.dumps(quota, ensure_ascii=False), now))
+                       (account, json.dumps(quota, ensure_ascii=False), updated_at))
     connection.execute("DELETE FROM account_quota_history WHERE read_at < ?", (now - QUOTA_HISTORY_SECONDS,))
     for window in reported_windows:
         key = (account, window["group"], window["kind"], window["minutes"])

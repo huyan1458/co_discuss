@@ -408,7 +408,7 @@ class SingleMemberTests(FreeRoomTests):
         self.assertIsNone(self.request("/api/rooms")[1]["quota_plans"])
 
     def test_quota_reading_belongs_to_its_signed_in_account(self):
-        """Another account signed in drops the old reading, manual plan and history; a sign-out shows no old reading."""
+        """Another account signed in drops the old reading, manual plan and history; a sign-out keeps the last reading."""
         now = int(time.time())
         first, second = "a" * 32, "b" * 32
         window = {"kind": "seven_day", "minutes": 10080, "group": "Claude", "used": 1, "resets_at": now + 3600}
@@ -427,7 +427,12 @@ class SingleMemberTests(FreeRoomTests):
             self.assertEqual(free_room.quota_plans(connection), {})
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM account_quota_history").fetchone()[0], 1)
             free_room.save_account_quota(connection, "Claude", {"signed_out": True}, now)
-            self.assertEqual(free_room.account_quotas(connection), {"Claude": {"windows": [], "signed_out": True, "updated_at": now}})
+            self.assertEqual(free_room.account_quotas(connection), {
+                "Claude": {"windows": [{**window, "group": "", "used": 0.1, "models": []}], "signed_out": True, "updated_at": now - 10}
+            })
+            # An account signed out with no prior reading still records an empty signed-out entry.
+            free_room.save_account_quota(connection, "Codex", {"signed_out": True}, now)
+            self.assertEqual(free_room.account_quotas(connection)["Codex"], {"windows": [], "signed_out": True, "updated_at": now})
             connection.commit()
 
     def test_quota_usage_tracks_changed_windows_and_retains_early_reset_demand(self):

@@ -2,11 +2,10 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
 const MIN_THUMB_HEIGHT = 18;
-const SCROLL_HIDE_DELAY = 650;
 const body = ref(null), content = ref(null);
 const thumb_height = ref(0), thumb_top = ref(0), has_more = ref(false);
-const scrolling = ref(false), dragging = ref(false);
-let observer, scroll_timer, drag;
+const dragging = ref(false);
+let observer, drag;
 
 /** Match the floating indicator to the native scroll position. */
 function measure() {
@@ -17,14 +16,6 @@ function measure() {
   const progress = range > 0 ? Math.min(1, Math.max(0, scrollTop / range)) : 0;
   thumb_top.value = (clientHeight - thumb_height.value) * progress;
   has_more.value = clientHeight > 0 && range - scrollTop > 1;
-}
-
-/** Keep the thumb visible briefly during native wheel, keyboard, or touch scrolling. */
-function on_scroll() {
-  measure();
-  scrolling.value = true;
-  clearTimeout(scroll_timer);
-  scroll_timer = setTimeout(() => { scrolling.value = false; }, SCROLL_HIDE_DELAY);
 }
 
 /** Convert a captured pointer's movement into native scroll, including on a zoomed canvas. */
@@ -57,13 +48,12 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   observer.disconnect();
-  clearTimeout(scroll_timer);
 });
 </script>
 
 <template>
-  <div class="expert-card-back-scroll nowheel nopan nodrag" :class="{ 'is-scrolling': scrolling, 'is-dragging': dragging }">
-    <div ref="body" class="expert-card-back-body nowheel nopan nodrag" :class="{ 'has-more-below': has_more }" tabindex="0" @scroll.passive="on_scroll">
+  <div class="expert-card-back-scroll nowheel nopan nodrag" :class="{ 'is-dragging': dragging }">
+    <div ref="body" class="expert-card-back-body nowheel nopan nodrag" :class="{ 'has-more-below': has_more }" tabindex="0" @scroll.passive="measure">
       <div ref="content" class="expert-card-back-content"><slot /></div>
     </div>
     <div v-if="thumb_height" class="card-scroll-rail" aria-hidden="true">
@@ -83,10 +73,8 @@ onBeforeUnmount(() => {
 .expert-card-back-content { display: flex; flex-direction: column; gap: 10px; }
 .expert-card-back-body.has-more-below { mask-image: linear-gradient(#000 calc(100% - 12px), transparent); }
 .card-scroll-rail { justify-self: end; position: relative; width: 12px; margin-inline-end: -12px; pointer-events: none; }
-.card-scroll-handle { position: absolute; inset-inline: 0; opacity: 0; pointer-events: none; touch-action: none; cursor: ns-resize; }
-.card-scroll-handle::after { content: ""; position: absolute; inset-block: 0; inset-inline-end: 4px; width: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ui-text-dimmed) 45%, transparent); }
-.expert-card-back-scroll:is(:focus-within, .is-scrolling, .is-dragging) .card-scroll-handle { opacity: 1; pointer-events: auto; }
-@media (hover: hover) {
-  .expert-card-back-scroll:hover .card-scroll-handle { opacity: 1; pointer-events: auto; }
-}
+.card-scroll-handle { position: absolute; inset-inline: 0; pointer-events: auto; touch-action: none; cursor: ns-resize; }
+.card-scroll-handle::after { content: ""; position: absolute; inset-block: 0; inset-inline-end: 4px; width: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ui-text-dimmed) 45%, transparent); transition: background-color 150ms ease; }
+.expert-card-back-scroll:is(:focus-within, .is-dragging) .card-scroll-handle::after,
+.card-scroll-handle:hover::after { background: color-mix(in srgb, var(--ui-text-dimmed) 75%, transparent); }
 </style>

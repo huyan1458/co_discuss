@@ -255,11 +255,12 @@ export function quota_lines(view, now) {
     const quota = account_quota(view, account, now);
     const name = account_label(view, account);
     if (!quota) return [];
-    // The software says no one is signed in: no old reading is shown, only that it needs signing in again.
-    if (quota.signed_out) return [{ key: `${account}|`, account, name, group: '', five: null, seven: null, child_windows: [], balance: null,
+    const signed_out = Boolean(quota.signed_out);
+    // The software says no one is signed in: keep the last reading when one was saved, otherwise show only the sign-out state.
+    if (signed_out && !quota.balance && !quota.windows?.length) return [{ key: `${account}|`, account, name, group: '', five: null, seven: null, child_windows: [], balance: null,
       signed_out: true, auto_plan: '', plan: '', plan_options: [], updated_at: quota.updated_at, stale: false, level: '' }];
     if (quota.balance) return [{ key: `${account}|`, account, name, group: '', five: null, seven: null, child_windows: [], balance: quota.balance,
-      auto_plan: '', plan: '', plan_options: [], updated_at: quota.updated_at, stale: quota.stale, level: '' }];
+      signed_out, auto_plan: '', plan: '', plan_options: [], updated_at: quota.updated_at, stale: quota.stale, level: '' }];
     const auto_plan = quota.plan || '';
     const plan_options = auto_plan ? [] : account_plan_options(account);
     const plan = auto_plan || view?.quota_plans?.[account] || '';
@@ -274,7 +275,7 @@ export function quota_lines(view, now) {
       const used = Math.max(0, ...items.map((item) => item.used || 0));
       const child_windows = group ? [] : quota.windows.filter(item => child_groups.has(item.group));
       return { key: `${account}|${group || ''}`, account, name, group: group || '', five, seven, child_windows, balance: null,
-        auto_plan, plan, plan_options, updated_at: quota.updated_at, stale: quota.stale, level: used_level(used) };
+        signed_out, auto_plan, plan, plan_options, updated_at: quota.updated_at, stale: quota.stale, level: used_level(used) };
     });
   });
   // A group for another vendor's models inside one account (agy's "Claude and GPT models") is left out where that vendor

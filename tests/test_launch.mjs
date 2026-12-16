@@ -292,6 +292,66 @@ test('local room-config route edits only the authorized paused room and reports 
   assert.equal((await api(config, '/discussion')).session.status, 'paused');
 });
 
+/** Send signed requests through the paired computer's relay and real launch subprocess. */
+async function paired_order_client(t, home) {
+  const { machine_identity, open_answer, seal_for_machine } = await import('./external_harness.mjs');
+  const { answer_request } = await import('../runner/relay_channel.mjs');
+  const previous = process.env.DISCUSS_SERVICE_HOME;
+  process.env.DISCUSS_SERVICE_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+    else process.env.DISCUSS_SERVICE_HOME = previous;
+  });
+  const origin = 'https://site.test';
+  const machine = await machine_identity(home, origin);
+  const device = await pair_test_device(home, machine.id);
+  return async (action, payload, signer = device) => {
+    const id = randomUUID();
+    const { key, envelope } = await seal_for_machine(machine, id, { action, payload, target: 'computer' }, signer);
+    const response = await answer_request(home, origin, machine, { id, envelope });
+    return open_answer(key, id, response.envelope);
+  };
+}
+
+test('order-link-jev persists each mode across the local site and a signed paired device', async t => {
+  const { verified_test_cli } = await import('./external_harness.mjs');
+  const { owner_action } = await import('../runner/order_links.mjs');
+  const { SCHEDULER_PROVIDERS } = await import('../runner/scheduler.mjs');
+  const { home, site, input } = await fixture(t);
+  const remote = await paired_order_client(t, home);
+  save_launch_settings(home, { participants: input.participants,
+    create_preferences: { scheduler: { enabled: true, provider: 'jev', model: 'test', mode: 'guided' } } });
+  save_api_key(home, { base_url: SCHEDULER_PROVIDERS.jev.base_url, api_key: 'test' });
+  verified_test_cli(home);
+  const local = (action, body) => request(site, '/api/local/' + action, body, { 'X-CoDiscuss-Local': '1' });
+  const setup = { channel: 'hire', member: { adapter: 'claude' } };
+  const check = await local('order-link-check', setup);
+  assert.equal(check.body.ready, true, JSON.stringify(check.body.checks));
+  const created = await local('order-link-create', { ...setup, revision: check.body.revision });
+  assert.equal(created.status, 200, created.body.error);
+  const { link_id, hire } = created.body.link;
+  const record = { enabled: true, block: false };
+  assert.deepEqual(hire.jev, record);
+  const change = { link_id, jev: { enabled: true, block: true } };
+  assert.equal((await request(site, '/api/local/order-link-jev', change)).status, 403);
+  await assert.rejects(owner_action(home, 'order-link-jev', change, { by_host: true }),
+    error => error.status === 403 && error.order_code === 'owner_only');
+  const unsigned = await remote('order-link-jev', change, null);
+  assert.equal(unsigned.status, 400);
+  assert.equal(unsigned.body.need, 'pairing');
+  assert.deepEqual((await local('order-link-list', {})).body.links[0].hire.jev, record);
+  for (const [save, read] of [[local, remote], [remote, local]]) {
+    for (const jev of [change.jev, { enabled: false, block: false }, record]) {
+      const saved = await save('order-link-jev', { link_id, jev });
+      assert.equal(saved.status, 200, saved.body.error);
+      assert.deepEqual(saved.body.link.hire.jev, jev);
+      const listed = await read('order-link-list', {});
+      assert.equal(listed.status, 200, listed.body.error);
+      assert.deepEqual(listed.body.links.find(link => link.link_id === link_id).hire.jev, jev);
+    }
+  }
+});
+
 /** Run the real website in a temporary database; no actual AI software is invoked. */
 async function fixture(t, local_launch = true, entry_key = '', exposed = false) {
   const directory = mkdtempSync(join(tmpdir(), 'codiscuss-launch-'));

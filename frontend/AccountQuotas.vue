@@ -55,8 +55,12 @@ function plan_menu(line) {
     onSelect: () => { if (line.plan !== value) bridge.save_quota_plan(line.account, value); },
   }));
 }
-const line_text = (line) => line.signed_out ? t("{name}：登录已失效", { name: line_name(line) })
-  : line.balance ? `${line_name(line)} ${line.balance.amount} ${line.balance.currency}`.trim()
+const has_quota_data = (line) => Boolean(line.balance || line.five || line.seven);
+const line_text = (line) => line.signed_out && !has_quota_data(line) ? t("{name}：登录已失效", { name: line_name(line) })
+  : line.balance ? (line.signed_out
+    ? t("{name}（登录已失效）：{amount} {currency}", { name: line_name(line), amount: line.balance.amount, currency: line.balance.currency }).trim()
+    : `${line_name(line)} ${line.balance.amount} ${line.balance.currency}`.trim())
+  : line.signed_out ? t("{name}（登录已失效）：5h {five}，7d {seven}", { name: line_name(line), five: cell_detail(line.five), seven: cell_detail(line.seven) })
   : t("{name}：5h {five}，7d {seven}", { name: line_name(line), five: cell_detail(line.five), seven: cell_detail(line.seven) });
 const label = computed(() => pinned.value.length ? t("账号额度：{value1}", { value1: pinned.value.map(line_text).join("，") }) : t("账号额度"));
 const RING = { outer: 7, inner: 4.2 };
@@ -70,7 +74,7 @@ const level_of = (window) => used_level(window?.used);
 const reading_detail = (window) => window?.resets_at && !window.reset
   ? t("{reading}，{time} 重置", { reading: cell_detail(window), time: reset_time(window.resets_at) })
   : cell_detail(window);
-const reading_title = (window, line) => [reading_detail(window), quota_read_at(window?.read_at || line.updated_at)].filter(Boolean).join("\n");
+const reading_title = (window, line) => [line.signed_out ? t("登录已失效，请在原软件重新登录") : "", reading_detail(window), quota_read_at(window?.read_at || line.updated_at)].filter(Boolean).join("\n");
 /** Compact time remaining until the account window resets. */
 function reset_short(window) {
   if (!window?.resets_at) return "";
@@ -212,13 +216,14 @@ function move_by_key(line, step, event) {
                   <th scope="row">
                     <div class="account-quota-values">
                       <span>{{ line_name(line) }}</span>
-                      <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+                      <small v-if="line.signed_out && has_quota_data(line)" class="account-quota-plan is-warn" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</small>
+                      <small v-else-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
                     </div>
                   </th>
-                  <td v-if="line.signed_out" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
-                  <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
+                  <td v-if="line.signed_out && !has_quota_data(line)" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
+                  <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale || line.signed_out }" :title="[line.signed_out ? t('登录已失效，请在原软件重新登录') : '', quota_read_at(line.updated_at)].filter(Boolean).join('\n')">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
                   <template v-else>
-                    <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
+                    <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale || line.signed_out }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
                       <div class="account-quota-values">
                         <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
                         <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
@@ -227,7 +232,7 @@ function move_by_key(line, step, event) {
                     </td>
                   </template>
                   <td v-if="detail_column" class="account-quota-plan-cell">
-                    <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
+                    <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale || line.signed_out }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
                       <div class="account-quota-values">
                         <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
                         <small>{{ window.group }}</small>
@@ -253,13 +258,14 @@ function move_by_key(line, step, event) {
         <th scope="row">
           <div class="account-quota-values">
             <span>{{ line_name(line) }}</span>
-            <small v-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
+            <small v-if="line.signed_out && has_quota_data(line)" class="account-quota-plan is-warn" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</small>
+            <small v-else-if="line.plan" class="account-quota-plan" :title="plan_name(line)">{{ plan_name(line) }}</small>
           </div>
         </th>
-        <td v-if="line.signed_out" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
-        <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale }" :title="quota_read_at(line.updated_at)">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
+        <td v-if="line.signed_out && !has_quota_data(line)" colspan="2" class="account-quota-balance" :title="t('请在原软件重新登录；{time}', { time: quota_read_at(line.updated_at) })">{{ t("登录已失效") }}</td>
+        <td v-else-if="line.balance" colspan="2" class="account-quota-balance" :class="{ 'is-stale': line.stale || line.signed_out }" :title="[line.signed_out ? t('登录已失效，请在原软件重新登录') : '', quota_read_at(line.updated_at)].filter(Boolean).join('\n')">{{ t("余额 {amount} {currency}", { amount: line.balance.amount, currency: line.balance.currency }) }}</td>
         <template v-else>
-          <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
+          <td v-for="(window, slot) in [line.five, line.seven]" :key="slot" :class="{ 'is-stale': window?.stale || line.signed_out }" :title="reading_title(window, line)" :aria-label="reading_title(window, line)">
             <div class="account-quota-values">
               <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
               <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
@@ -268,7 +274,7 @@ function move_by_key(line, step, event) {
           </td>
         </template>
         <td v-if="child_column" class="account-quota-plan-cell">
-          <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
+          <div v-for="(window, slot) in line.child_windows" :key="slot" class="account-quota-child" :class="{ 'is-stale': window.stale || line.signed_out }" :title="child_title(window, line)" :aria-label="child_title(window, line)">
             <div class="account-quota-values">
               <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
               <small>{{ window.group }}</small>
@@ -329,6 +335,7 @@ function move_by_key(line, step, event) {
 .account-quota-table tbody tr.is-dragging > * { background: var(--ui-bg-elevated); }
 .account-quota-table tbody th { padding-right: 12px; font-weight: 500; text-align: left; color: var(--ui-text); }
 .account-quota-table tbody th small { margin-left: 5px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 400; }
+.account-quota-table tbody th small.is-warn { color: var(--quota-warn); }
 .account-quota-plan { display: inline-block; max-width: 78px; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
 .account-quota-table .account-quota-plan-cell { width: 1%; padding-block: 0; }
 .account-quota-plan-cell button { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ui-text-dimmed); cursor: pointer; }

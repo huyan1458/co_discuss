@@ -170,7 +170,7 @@ watch(query, () => { clearTimeout(search_timer); if (open.value) search_timer = 
           <ul ref="list" class="session-browser-rows" role="listbox" tabindex="0" :aria-label="loading && !loaded ? t('正在读取历史会话…') : t('历史会话')" :aria-busy="loading && !loaded" @keydown="move" @keydown.enter.prevent="pick">
             <li v-for="session in sessions" :key="session.id" role="option" :aria-selected="session.id === current" @click="select(session.id)" @dblclick="pick">
               <strong :title="session.title">{{ session.title || session.id }}</strong>
-              <small><span>{{ updated(session) }}</span><span :title="session.cwd">{{ folder(session.cwd) }}</span><span>{{ size(session.size) }}</span></small>
+              <small><span>{{ updated(session) }}</span><span :title="session.cwd">{{ folder(session.cwd) }}</span><span v-if="session.size != null">{{ size(session.size) }}</span></small>
             </li>
             <template v-if="loading && !loaded">
               <li v-for="row in 3" :key="row" class="session-browser-row-skeleton" aria-hidden="true">

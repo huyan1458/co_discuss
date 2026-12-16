@@ -258,6 +258,8 @@ SITE_CAPS = {
     "tiktok": {"via": "aggregate"},
     "instagram": {"via": "aggregate", "search": False},
 }
+# 渠道运行期备注：默认留空，仅在执行渠道遇到可复现的限流、掉登录或接口限制时按需补充。
+SITE_NOTES: dict[str, str] = {}
 for _site, _tags in SITE_TAGS.items():
     for _tag in _tags:
         if _tag not in TAG_DIM:
@@ -481,7 +483,8 @@ def select_sites_by_tags(raw_tags, lang=None, limit=None):
         scored = scored[:limit]
     return [{"site": site, "score": score, "matched": matched,
              "via": SITE_CAPS.get(site, {}).get("via", "local"),
-             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"}}
+             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"},
+             **({"notes": SITE_NOTES[site]} if SITE_NOTES.get(site) else {})}
             for score, _, site, matched in scored]
 
 
@@ -512,7 +515,8 @@ def main():
             "vocab": {dim: list(words) for dim, words in TAG_VOCAB.items()},
             "sites": {site: {"tags": tags, "requires_auth": site in AUTH_SITES,
                              "via": SITE_CAPS.get(site, {}).get("via", "local"),
-                             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"}}
+                             **{k: v for k, v in SITE_CAPS.get(site, {}).items() if k != "via"},
+                             **({"notes": SITE_NOTES[site]} if SITE_NOTES.get(site) else {})}
                       for site, tags in SITE_TAGS.items()},
         }
         if tag_matches is not None:
@@ -546,6 +550,8 @@ def main():
             records[site] = inspect_site(site, args.deep)
     for site in sites:
         records[site]["tags"] = SITE_TAGS.get(site, [])
+        if SITE_NOTES.get(site):
+            records[site]["notes"] = SITE_NOTES[site]
         if args.site is not None or tag_matches is not None or args.preflight or args.deep:
             records[site]["checked_at"] = now_str
     result = {"checked_at": now_str,
