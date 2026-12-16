@@ -63,10 +63,13 @@ const weekday_options = WEEKDAY_ORDER.map((day) => ({
   day,
   label: new Intl.DateTimeFormat(locale, { weekday: "short" }).format(new Date(2023, 0, 1 + day)),
 }));
+const SCHEDULE_PROMPT_MAX = 32000;
 const bot_schedules = computed(() => Array.isArray(bot_entry.value?.schedules) ? bot_entry.value.schedules : []);
 const schedule_open = ref(false);
 const schedule_saving = ref(false);
 const schedule_draft = reactive({ id: "", title: "", prompt: "", at: "09:00", weekdays: [], enabled: true });
+const schedule_prompt_length = computed(() => schedule_draft.prompt.trim().length);
+const schedule_prompt_over = computed(() => schedule_prompt_length.value > SCHEDULE_PROMPT_MAX);
 function open_schedule_dialog(item = null) {
   schedule_draft.id = item?.id || "";
   schedule_draft.title = item?.title || "";
@@ -103,7 +106,12 @@ async function persist_schedules(change) {
     await load_moss_bots(bridge, { fresh: true });
     return true;
   } catch (error) {
-    if (moss_scope_state.generation === connection) bridge.notify("error", error.message);
+    if (moss_scope_state.generation === connection) {
+      const message = error.message === "invalid_bot_schedules"
+        ? t("定时任务参数无效，请检查提示词长度和触发时间")
+        : error.message;
+      bridge.notify("error", message);
+    }
     return false;
   } finally { if (moss_scope_state.generation === connection) schedule_saving.value = false; }
 }
@@ -112,6 +120,10 @@ async function save_schedule() {
   const prompt = schedule_draft.prompt.trim();
   const at = schedule_draft.at.trim();
   if (!prompt || !/^\d{2}:\d{2}$/.test(at)) return;
+  if (prompt.length > SCHEDULE_PROMPT_MAX) {
+    bridge.notify("error", t("任务提示词不能超过 {limit} 字（当前 {count} 字）", { limit: SCHEDULE_PROMPT_MAX, count: prompt.length }));
+    return;
+  }
   const weekdays = [...new Set(schedule_draft.weekdays)].sort((a, b) => a - b);
   const entry = {
     id: schedule_draft.id || `sched_${Date.now().toString(36)}`,
@@ -612,12 +624,18 @@ const loaded_work = computed(() => {
               <UInput v-model="schedule_draft.title" variant="none" :placeholder="t('例如：每日 AI 热点')" class="w-full" maxlength="80" :ui="{ base: 'px-0' }" />
             </label>
             <label class="sched-field">
-              <span>{{ t("任务提示词") }}</span>
+              <span class="sched-field-head">
+                <span>{{ t("任务提示词") }}</span>
+                <span class="sched-count" :class="{ 'is-over': schedule_prompt_over }">{{ schedule_prompt_length }} / {{ SCHEDULE_PROMPT_MAX }}</span>
+              </span>
               <UTextarea v-model="schedule_draft.prompt" variant="none" :placeholder="t('到点后发给外部 Bot 的消息内容')" :rows="3" autoresize :maxrows="8" class="w-full" :ui="{ base: 'px-0' }" />
             </label>
           </div>
           <div class="sched-group">
-            <button type="button" class="sched-row sched-save" :disabled="schedule_saving || !schedule_draft.prompt.trim() || !/^\d{2}:\d{2}$/.test(schedule_draft.at)" @click="save_schedule">
+            <button type="button" class="sched-row sched-save"
+              :disabled="schedule_saving || !schedule_draft.prompt.trim() || schedule_prompt_over || !/^\d{2}:\d{2}$/.test(schedule_draft.at)"
+              :title="schedule_prompt_over ? t('任务提示词不能超过 {limit} 字（当前 {count} 字）', { limit: SCHEDULE_PROMPT_MAX, count: schedule_prompt_length }) : undefined"
+              @click="save_schedule">
               <UIcon v-if="schedule_saving" name="i-lucide-loader-circle" class="animate-spin" />{{ t("保存") }}
             </button>
           </div>
@@ -707,6 +725,9 @@ const loaded_work = computed(() => {
 .sched-foot { margin: 0 14px; color: var(--ui-text-dimmed); font-size: 12px; }
 .sched-field { display: grid; gap: 2px; padding: 10px 14px; font-size: 14px; }
 .sched-field > span { color: var(--ui-text-dimmed); font-size: 12px; }
+.sched-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sched-count { font-variant-numeric: tabular-nums; }
+.sched-count.is-over { color: var(--ui-error); font-weight: 500; }
 .sched-save { justify-content: center; gap: 6px; width: 100%; color: var(--channel-accent, var(--ui-primary)); font-weight: 600; }
 .sched-save:disabled { color: var(--ui-text-muted); cursor: not-allowed; }
 .sched-settings.is-off .sched-dim { opacity: .55; }

@@ -105,5 +105,7 @@
   "每次唤醒外部 Bot 时自动附在默认协作规则末尾，改完直接生效，无需更新 {platform} Routine": "Automatically appended to the default collaboration rules whenever the external bot is woken. Takes effect immediately without updating the {platform} Routine.",
   "检测到外部 Bot 仍在使用旧版指令骨架，建议复制最新版并按下方步骤更新": "This external bot is still using an older instruction template. Copy the latest instructions and follow the steps below to update it.",
   "任务指令有新版，去更新": "New routine instructions available — update",
-  "打开编辑配置复制最新指令": "Open settings to copy the latest instructions"
+  "打开编辑配置复制最新指令": "Open settings to copy the latest instructions",
+  "任务提示词不能超过 {limit} 字（当前 {count} 字）": "Prompt cannot exceed {limit} characters (currently {count})",
+  "定时任务参数无效，请检查提示词长度和触发时间": "Invalid schedule settings. Check the prompt length and trigger time."
 }

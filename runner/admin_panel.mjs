@@ -1041,6 +1041,7 @@ function send_json(response, status, value) {
 function panel_body_limit(path) {
   if (path === '/api/storage/attachments/clear-batch') return ATTACHMENT_BATCH_LIMIT;
   if (path === '/api/skill-library') return UPLOAD_LIMIT;
+  if (path === '/api/notify/moss-bots') return 512 * 1024;
   return path.startsWith('/api/orders/') ? ORDER_BODY_LIMIT : BODY_LIMIT;
 }
 

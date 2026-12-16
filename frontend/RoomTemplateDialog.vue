@@ -101,6 +101,9 @@ const summary = computed(() => {
       ? value.host ? t("{count} 位，{host} 主持", { count: members.length, host: bridge.display_name(value.host) }) : t("{count} 位，未指定主持人", { count: members.length })
       : t("不含成员，只套用设置"),
   }];
+  if (value.workflow) rows.push({ label: t("工作流"), text: workflow_blocked.value
+    ? t("「{name}」属于项目，要勾选“含项目目录”才能一起保存", { name: value.workflow.label || value.workflow.id })
+    : t("「{name}」，套用时按卡片加入成员", { name: value.workflow.label || value.workflow.id }) });
   let drive = DRIVE_LABELS[value.drive] || DRIVE_LABELS.free;
   if (value.drive === "discussion") {
     drive = t("创建后开启讨论：{rounds}，{minutes}", {
@@ -130,7 +133,9 @@ const directories = computed(() => {
   return [{ path: value.cwd, note: t("主目录") }, ...extras.map((item) => ({ path: item.path, note: item.access === "read" ? t("只读") : t("可写") }))];
 });
 
-const savable = computed(() => Boolean(trimmed.value) && Boolean(draft.value) && !saving.value && !loading.value);
+// A project's workflow lives in that project, so the template keeps it only together with the directories.
+const workflow_blocked = computed(() => draft.value?.workflow?.scope === "project" && !draft.value.include_directories);
+const savable = computed(() => Boolean(trimmed.value) && Boolean(draft.value) && !workflow_blocked.value && !saving.value && !loading.value);
 
 async function save() {
   if (!savable.value) return;

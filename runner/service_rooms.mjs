@@ -1,7 +1,7 @@
 /** Service link ingress. Room credentials stay in the local ledger and the website enforces quota. */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { attachment_limit } from './attachment_policy.mjs';
 import { launch_discussion } from './discussion_launch.mjs';
@@ -127,10 +127,21 @@ async function make_room(home, row, link, code, options) {
     : reply(404, { error: 'room_not_found' });
 }
 
+/**
+ * Where new rooms of a service read its workflow: the copy made at listing, or the separate copy a later change of template
+ * made (`workflow.store`). Each copy keeps its own folder, so rooms already opened from an earlier one read it unchanged.
+ */
+export function service_workflow_store(home, link_id, workflow) {
+  const base = link_store(home, link_id);
+  if (!workflow?.store) return base;
+  const project_dir = join(base.project_dir, 'versions', workflow.store);
+  return { service_home: home, project_dir, project_id: sha256(resolve(project_dir).toLowerCase()).slice(0, 16) };
+}
+
 async function launch_room(home, row, link, snapshot, options) {
   const cwd = join(home, 'orders', 'service-rooms', row.launch_id);
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
-  const store = snapshot.workflow ? link_store(home, link.link_id) : null;
+  const store = snapshot.workflow ? service_workflow_store(home, link.link_id, snapshot.workflow) : null;
   if (store && folder_revision(workflow_directory(store, snapshot.workflow.id), true) !== snapshot.workflow.revision)
     throw new Error('The pinned service workflow changed');
   const names = Object.keys(snapshot.participants);

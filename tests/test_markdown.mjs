@@ -29,9 +29,17 @@ test("experience-summary renders as a host command tag outside code", () => {
 });
 
 test("untrusted HTML and unsafe links never become executable markup", () => {
-  const html = render_markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n\n[危险](javascript:alert(1))\n\n[编码](jav&#x61;script:alert(1))\n\n[文件](file:///test)\n\n<svg onload=alert(1)>');
-  assert.doesNotMatch(html, /<(script|img|svg)\b|href="(?:javascript:|file:)/i);
+  const html = render_markdown('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\n<br onclick="alert(1)">\n\n[危险](javascript:alert(1))\n\n[编码](jav&#x61;script:alert(1))\n\n[文件](file:///test)\n\n<svg onload=alert(1)>');
+  assert.doesNotMatch(html, /<(script|img|svg)\b|<br\s+onclick|href="(?:javascript:|file:)/i);
   assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(html.includes("&lt;br onclick=&quot;alert(1)&quot;&gt;"));
+});
+
+test("bare <br> tags render as line breaks outside code while keeping table cell widths per line", () => {
+  const html = render_markdown("| 列一 | 列二 |\n| --- | --- |\n| 第一行<br>第二行<br />第三行 | `<br>` 与 \\<br> |");
+  assert.ok(html.includes("第一行<br>\n第二行<br>\n第三行"), html);
+  assert.ok(html.includes('style="--cell-text-width:3.0em"'), html);
+  assert.ok(html.includes("<code>&lt;br&gt;</code> 与 &lt;br&gt;"), html);
 });
 
 test("safe links open separately and mentions do not rewrite destinations", () => {

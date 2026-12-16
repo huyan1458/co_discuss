@@ -1,6 +1,6 @@
 /** List public services, manage usage codes, and route their scoped relay requests. */
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 
 import { create_lease_limiter, lending_requirement, member_default_label, open_lender_roots, resolve_launch } from './adapters/index.mjs';
 import { API_PROVIDERS, adapter_capabilities, adapter_profile } from './adapters/profiles.mjs';
@@ -11,7 +11,7 @@ import { canonical_json } from './order_fields.mjs';
 import { day_start, link_store, local_site, order_decide, order_error, RUN_LIMIT_MS, sha256, with_ledger, write_transaction } from './orders.mjs';
 import { command_keys, machine_links, relay_cipher, unseal } from './remote_launch.mjs';
 import { read_room_templates } from './room_templates.mjs';
-import { REFUSED_DAILY_LIMIT, SERVICE_ACTIONS, service_gate, service_room_call, service_room_list, service_code_usage } from './service_rooms.mjs';
+import { REFUSED_DAILY_LIMIT, SERVICE_ACTIONS, service_gate, service_room_call, service_room_list, service_code_usage, service_workflow_store } from './service_rooms.mjs';
 import { assert_workflow_enabled, folder_revision, get_workflow, room_workflow_store, transfer_workflow, workflow_directory } from './workflows.mjs';
 
 const DEFAULT_DAILY_USD = 5;
@@ -249,7 +249,8 @@ export async function link_check(home, ctx, body = {}) {
   const library = direct ? null : read_room_templates(home);
   const template_id = direct ? null : body.template_id || library.default_id;
   const template = library?.templates.find(item => item.id === template_id);
-  const flow = service_workflow(home, body.workflow, ctx);
+  // The template's own workflow, unless the request names one (or `null` for none), as the command line may.
+  const flow = service_workflow(home, body.workflow !== undefined || direct ? body.workflow : template?.workflow, ctx);
   const people = direct ? direct_expert(home, body.member)
     : template ? service_members(home, template, flow.workflow)
     : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {}, unisolated: { template: [], workflow: [] } };
@@ -277,7 +278,7 @@ export async function link_check(home, ctx, body = {}) {
     ...(flow.workflow ? { workflow: { id: flow.workflow.id, label: flow.workflow.label || flow.workflow.id, description: flow.workflow.description || '',
       revision: folder_revision(flow.workflow.directory, true), members: people.cards } } : {}),
     timeout_minutes: delivery.timeout_minutes } : null;
-  const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
+  const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || template?.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
   return { ready: checks.every(item => item.ok), checks, revision,
     setup: { host: people.host || '', members: direct ? [snapshot.participants[0].label] : Object.keys(people.participants), cards: people.cards,
       ...(hire ? { guarantees: isolation.guarantees } : {}) },
@@ -307,10 +308,12 @@ async function link_view(home, row, base) {
   const snapshot = row.snapshot ? JSON.parse(row.snapshot) : {};
   const hire_view = snapshot.hire ? { ...snapshot.hire, jev: normalize_jev_settings(snapshot.hire.jev) } : null;
   const delivery = delivery_view(row);
-  const template = snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id) : null;
+  // The name the service was listed (or last changed) with: the library's template may since be renamed or gone.
+  const template_name = snapshot.template_name
+    || (snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id)?.name : null) || null;
   return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: hire_view ? 'hire' : 'site',
     ...(hire_view ? { hire: hire_view, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id), jev_logs: hire_jev_logs(home, row.link_id) } : {}),
-    followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name: template?.name || null,
+    followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name,
     brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
     created_at: row.created_at, ...(row.paused_at ? { paused_at: row.paused_at } : {}), ...(row.revoked_at ? { revoked_at: row.revoked_at } : {}) };
@@ -377,6 +380,106 @@ export async function link_set(home, ctx, body, action, now = Date.now()) {
     return db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link.link_id);
   })));
   return { link: await link_view(home, row) };
+}
+
+// Codes already handed out carry minutes or messages by the billing, and a lent expert is another kind of service.
+const LOCKED_FIELDS = ['channel', 'delivery', 'member', 'hire', 'workflow'];
+
+function updatable_link(db, ctx, body) {
+  const link = owned_link(db, ctx, body?.link_id);
+  if (link.revoked_at) throw order_error('link_revoked', 409, '服务已下架');
+  return link;
+}
+
+/** The template check a change of template is made with: the service's own billing and note, the new template's members and workflow. */
+async function update_template_check(home, ctx, link, template_id) {
+  if (JSON.parse(link.snapshot).hire) throw order_error('field_locked', 400, '借出专家的服务只能改名称、简介和联系方式');
+  const { mode, timeout_minutes } = delivery_view(link);
+  const checked = await link_check(home, ctx, { channel: 'site', delivery: { mode, timeout_minutes }, brief: link.brief || '', template_id });
+  // Bound to the service as it is now too: once anyone else changes it, a revision read before is stale (#35218 item 2).
+  return { ...checked, revision: update_revision(link, checked.revision) };
+}
+
+const update_revision = (link, target) => sha256(canonical_json({ link_id: link.link_id, snapshot: link.snapshot, brief: link.brief || '',
+  delivery: link.delivery || '', target })).slice(0, 16);
+
+/**
+ * Read step for changing a listed service's template (red line 1): the same checks as listing, and the revision the change
+ * must carry. The link, its address and its codes stay; only rooms opened afterwards start from the new template.
+ */
+export async function link_update_check(home, ctx, body = {}) {
+  if (typeof body.template_id !== 'string' || !body.template_id) throw order_error('invalid_request', 400, '请指定房间模板');
+  const link = with_ledger(home, db => updatable_link(db, ctx, body));
+  const { _snapshot, _base, _store, _delivery, _brief, ...checked } = await update_template_check(home, ctx, link, body.template_id);
+  return checked;
+}
+
+/**
+ * Change a listed service in place (#35146): its name, intro, contact, the note for the host and the longest run take effect
+ * at once for new rooms and runs; a new template needs the revision `link_update_check` returned. Billing and channel stay.
+ */
+export async function link_update(home, ctx, body = {}, now = Date.now()) {
+  const locked = Object.keys(body || {}).find(key => LOCKED_FIELDS.includes(key));
+  if (locked) throw order_error('field_locked', 400, '计费方式和上架方式不能修改，请下架后重新上架');
+  const current = with_ledger(home, db => updatable_link(db, ctx, body));
+  const hire = Boolean(JSON.parse(current.snapshot).hire);
+  if (hire && ['brief', 'timeout_minutes', 'template_id'].some(key => body[key] !== undefined))
+    throw order_error('field_locked', 400, '借出专家的服务只能改名称、简介和联系方式');
+  let checked = null;
+  if (body.template_id !== undefined) {
+    if (typeof body.revision !== 'string' || !body.revision) throw order_error('missing_revision', 400, '更换模板须带前置检查返回的 revision');
+    checked = await update_template_check(home, ctx, current, body.template_id);
+    if (checked.revision !== body.revision) throw order_error('setup_changed', 409, '模板、工作流、服务说明或交付方式在检查后变了，请重新检查');
+    if (!checked.ready) throw order_error('not_ready', 409, '前置检查没有全部通过', {}, { checks: checked.checks });
+  }
+  // A new template's workflow goes into a folder of its own (#35218 item 1): the copies earlier rooms read are never touched,
+  // and the new one is removed again unless the change is written.
+  let copy = null;
+  if (checked?._snapshot.workflow) {
+    const workflow = { ...checked._snapshot.workflow, store: `${checked._snapshot.workflow.revision}-${randomBytes(4).toString('hex')}` };
+    copy = service_workflow_store(home, current.link_id, workflow);
+    transfer_workflow(checked._store, copy, workflow.id, { move: false, overwrite: false });
+    checked._snapshot = { ...checked._snapshot, workflow };
+    if (folder_revision(workflow_directory(copy, workflow.id), true) !== workflow.revision) {
+      rmSync(copy.project_dir, { recursive: true, force: true });
+      throw order_error('setup_changed', 409, '模板、工作流、服务说明或交付方式在检查后变了，请重新检查');
+    }
+  }
+  let row;
+  try {
+    row = await write_update(home, ctx, body, current, checked, hire);
+  } catch (error) {
+    if (copy && existsSync(copy.project_dir)) rmSync(copy.project_dir, { recursive: true, force: true });
+    throw error;
+  }
+  // Written: the new copy is the service's now, whatever reading it back for the reply does (#35240).
+  return { link: await link_view(home, row) };
+}
+
+/** The write of `link_update`, refused if the service changed since it was read; returns the written row. */
+async function write_update(home, ctx, body, current, checked, hire) {
+  const row = await service_gate(home, current.link_id, () => with_ledger(home, db => write_transaction(db, () => {
+    const link = updatable_link(db, ctx, body);
+    if (link.snapshot !== current.snapshot || link.brief !== current.brief || link.delivery !== current.delivery)
+      throw order_error('setup_changed', 409, '服务在检查后被改过，请重新检查');
+    const snapshot = checked ? { ...checked._snapshot, link_id: link.link_id } : JSON.parse(link.snapshot);
+    const delivery = delivery_view(link);
+    const brief = body.brief !== undefined ? text_field(body, 'brief') : link.brief || '';
+    if (!hire) snapshot.host_strategy = service_strategy(brief);
+    if (body.timeout_minutes !== undefined) {
+      const minutes = whole(body.timeout_minutes, undefined, 1, TIMEOUT_MAX);
+      if (!minutes) throw order_error('invalid_request', 400, '单任务最长须为 1–{max} 分钟的整数', { max: TIMEOUT_MAX });
+      delivery.timeout_minutes = minutes;
+      snapshot.timeout_minutes = minutes;
+    }
+    const title = body.title !== undefined ? text_field(body, 'title') : link.title;
+    if (!title) throw order_error('invalid_request', 400, '服务名称不能为空');
+    db.prepare('UPDATE order_links SET title=?, intro=?, contact=?, brief=?, delivery=?, snapshot=? WHERE link_id=?').run(title,
+      body.intro !== undefined ? text_field(body, 'intro') : link.intro, body.contact !== undefined ? text_field(body, 'contact') : link.contact || '',
+      brief, JSON.stringify(delivery), JSON.stringify(snapshot), link.link_id);
+    return db.prepare('SELECT * FROM order_links WHERE link_id=?').get(link.link_id);
+  })));
+  return row;
 }
 
 /**
@@ -692,6 +795,8 @@ export async function owner_action(home, command, body, ctx) {
     return checked;
   }
   if (command === 'order-link-create') return link_create(home, ctx, body);
+  if (command === 'order-link-update-check') return link_update_check(home, ctx, body);
+  if (command === 'order-link-update') return link_update(home, ctx, body);
   if (command === 'order-link-list') return link_list(home, ctx);
   if (command === 'order-link-pause') return link_set(home, ctx, body, 'pause');
   if (command === 'order-link-resume') return link_set(home, ctx, body, 'resume');
@@ -1163,7 +1268,7 @@ export async function answer_order_link(home, frame, options = {}) {
 // ---- Command line: codiscuss order-link | order-key | order ----
 
 const CLI_USAGE = {
-  'order-link': 'codiscuss order-link check|create|list|pause|resume|revoke [--room ROOM] [--template T] [--channel site|hire] [--adapter A] [--platform NAME] [--model M] [--effort E] [--service-tier T] [--label NAME] [--prompt TEXT] [--service-note TEXT] [--hire JSON] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
+  'order-link': 'codiscuss order-link check|create|update-check|update|list|pause|resume|revoke [--room ROOM] [--template T] [--channel site|hire] [--adapter A] [--platform NAME] [--model M] [--effort E] [--service-tier T] [--label NAME] [--prompt TEXT] [--service-note TEXT] [--hire JSON] [--workflow W] [--project P] [--brief TEXT] [--delivery count|time] [--timeout-minutes M] [--revision R] [--title T] [--intro T] [--contact T] [--link LINK]',
   'order-key': 'codiscuss order-key create|list|revoke [CODE_ID] [--link LINK] [--count K] [--purpose personal|distribution] [--credits N | --minutes M] [--days D] [--note TEXT]',
   order: 'codiscuss order rooms|list|view|decide [ORDER_ID] [--link LINK] [--code CODE_ID] [--turn N] [accept|decline|release|return]',
 };
@@ -1186,6 +1291,9 @@ function cli_request(group, [step, ...rest], values) {
   const pick = names => Object.fromEntries(names.filter(([, flag]) => values[flag] !== undefined).map(([key, flag]) => [key, values[flag]]));
   if (group === 'order-link' && ['check', 'create'].includes(step) && !rest.length)
     return { command: `order-link-${step}`, body: { ...cli_service(values), ...pick([['revision', 'revision'], ['title', 'title'], ['intro', 'intro'], ['contact', 'contact']]) } };
+  if (group === 'order-link' && ['update-check', 'update'].includes(step) && !rest.length)
+    return { command: `order-link-${step}`, body: pick([['link_id', 'link'], ['template_id', 'template'], ['revision', 'revision'], ['title', 'title'], ['intro', 'intro'],
+      ['contact', 'contact'], ['brief', 'brief'], ['timeout_minutes', 'timeout-minutes']]) };
   if (group === 'order-link' && ['list', 'pause', 'resume', 'revoke'].includes(step) && !rest.length)
     return { command: `order-link-${step}`, body: pick([['link_id', 'link']]) };
   if (group === 'order-link' && step === 'jev' && ['record', 'block', 'off'].includes(rest[0]) && rest.length === 1) {
@@ -1227,7 +1335,7 @@ export async function order_cli(group, args) {
   const home = service_home(), access_file = values['access-file'] || process.env.DISCUSS_ACCESS_FILE || '';
   const body = { ...request.body, ...(values.room ? { room_id: values.room } : {}) };
   // pause, resume and revoke name the one service listed from the room when no --link is given.
-  if (['order-link-pause', 'order-link-resume', 'order-link-revoke', 'order-link-jev'].includes(request.command) && !body.link_id) {
+  if (['order-link-pause', 'order-link-resume', 'order-link-revoke', 'order-link-jev', 'order-link-update-check', 'order-link-update'].includes(request.command) && !body.link_id) {
     const { links } = await order_command(home, 'order-link-list', body, { access_file, terminal: true });
     const live = links.filter(item => item.state !== 'revoked');
     if (!live.length) throw new Error(t('这个房间没有上架服务'));

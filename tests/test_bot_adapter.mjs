@@ -306,7 +306,9 @@ test('Bot schedules validate edits and claim a local minute before posting it', 
   const item = { id: 'daily', title: '', prompt: 'Daily report', enabled: true,
     schedule: { at: '09:00', weekdays: [now.getDay()] } };
   const update = schedules => change_moss_bot(home, 'update', { bot_id, schedules }, rooms);
-  await assert.rejects(update([{ ...item, schedule: { at: '29:00' } }]), /invalid_bot_schedules/);
+  await assert.rejects(update([{ ...item, schedule: { at: '29:00' } }]), /触发时间格式无效|Invalid trigger time/);
+  await assert.rejects(update([{ ...item, prompt: 'a'.repeat(32001) }]), /32000/);
+  await update([{ ...item, prompt: 'a'.repeat(12000) }]);
   await update([item, { ...item, id: 'off', enabled: false }, { ...item, id: 'other-day',
     schedule: { at: '09:00', weekdays: [(now.getDay() + 1) % 7] } }]);
   const calls = [];

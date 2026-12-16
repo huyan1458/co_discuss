@@ -1,9 +1,7 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { t } from "./i18n.js";
-import { code_state, drop_link, hire_draft, hire_expert_name, hire_isolation, hire_member, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
-import { picker_candidates } from "./workflow-categories.js";
-import { use_workflow_library } from "./workflow-library.js";
+import { check_problem_text as problem_text, code_state, drop_link, hire_draft, hire_expert_name, hire_isolation, hire_member, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import ExpertCard from "./ExpertCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
@@ -12,7 +10,6 @@ import LimitPicker, { format_duration } from "./LimitPicker.vue";
 import OrderServiceDetail from "./OrderServiceDetail.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
-import WorkflowSelect from "./WorkflowSelect.vue";
 
 const emit = defineEmits(["settings", "watch-room"]);
 const { view, bridge } = inject("discussion");
@@ -58,33 +55,13 @@ const CHANNELS = [{ value: "site", label: t("网站"), icon: "i-lucide-globe" },
   { value: "hire", label: t("借出专家"), icon: "i-lucide-log-in" },
   { value: "api", label: t("接口"), icon: "i-lucide-plug", reason: t("还不支持，下一批再做") },
   { value: "bot", label: t("机器人"), icon: "i-lucide-bot", reason: t("还不支持，下一批再做") }];
-// Why a check failed, one sentence per problem the computer named (runner/order_links.mjs `link_check`).
-const PROBLEMS = {
-  not_found: () => t("找不到这个房间模板"),
-  workflow_missing: () => t("还没有选工作流"),
-  workflow_off: () => t("这个工作流没有启用"),
-  card_unready: (item) => t("卡片「{card}」的成员「{member}」还没配好", item),
-  workflow_unreadable: (item) => t("工作流读不出来：{message}", { message: item.message || "" }),
-  unassigned: (item) => t("卡片「{card}」还没有指定成员", item),
-  member_unfit: (item) => t("卡片「{card}」的成员「{member}」不能进服务房间", item),
-  no_host: () => t("模板里没有能当主持人的成员"),
-  host_unfit: (item) => t("主持人「{member}」不能进服务房间", item),
-  manual: (item) => t("「{member}」是手动接入，服务房间要由本机直接启动", item),
-  own_window: (item) => t("「{member}」接的是原窗口，服务房间要由本机直接启动", item),
-  project_preset: (item) => t("「{member}」用的是项目预设，服务房间在空目录里跑，用不了", item),
-  project_files: (item) => t("「{member}」的软件不能在服务房间的空目录里工作", item),
-  subscription_cli: (item) => t("「{member}」的接入方式不能进服务房间", item),
-  unavailable: (item) => t("「{member}」现在用不了：{message}", { member: item.member, message: item.message || "" }),
-  site_unbound: () => t("这台电脑还没有接入线上站点，对方打不开链接"),
-};
-const problem_text = (item) => PROBLEMS[item.rule]?.(item) || item.message || item.rule;
 
 const current = ref("");
 const submitting = ref(false);
 const loading = ref(false);
 const creating = ref(false);
 const service_list = ref(null);
-const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", workflow: null, brief: "", service_note: "", expert: "", member: null, channel: "site", mode: "time",
+const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", brief: "", service_note: "", expert: "", member: null, channel: "site", mode: "time",
   timeout_minutes: TIMEOUT_DEFAULT, hire: { capacity: 2, minutes: 60, answers: 30, public_web: false, lender_read_roots: [] } });
 const form = ref(blank_form());
 const deleting_link = ref(null);
@@ -111,11 +88,12 @@ watch(selected, (link) => {
   current.value = link?.link_id || "";
 }, { immediate: true });
 // ---- Listing a website or lending one expert ----
-const workflow_library = use_workflow_library();
-const workflow_candidates = computed(() => picker_candidates(workflow_library.all_list.value
-  ? [...workflow_library.all_project.value, ...workflow_library.all_global.value] : workflow_library.global_workflows.value));
-const workflow_listed = computed(() => Boolean(workflow_library.all_list.value));
-const workflow_open = ref(false);
+// The workflow comes with the room template (#35146): the form shows it under the template and does not pick one.
+const chosen_template = computed(() => {
+  const templates = view.value.launch.room_templates || [];
+  return templates.find((item) => item.id === (form.value.template_id || view.value.launch.default_room_template_id)) || null;
+});
+const template_workflow = computed(() => chosen_template.value?.workflow || null);
 // Time rows (#31037): a value that opens its wheels in place, one row open at a time; an open wheel settles before sending.
 const span_open = ref("");
 const span_pickers = {};
@@ -130,17 +108,13 @@ async function toggle_span(key, event) {
 function settle_spans() {
   for (const picker of Object.values(span_pickers)) picker?.settle();
 }
-function choose_workflow(item) {
-  form.value.workflow = { id: item.id, scope: item.scope || "global", ...(item.scope === "project" ? { project_id: item.project_id } : {}), label: item.label };
-  workflow_open.value = false;
-}
 // What the check and the listing are made of; the revision binds the two (red line 1).
 const setup = computed(() => {
-  const { template_id, workflow, brief, channel, mode, timeout_minutes, hire, member, service_note } = form.value;
+  const { template_id, brief, channel, mode, timeout_minutes, hire, member, service_note } = form.value;
   if (channel === "hire") return { channel, member: hire_member(member), service_note,
     hire: { ...hire, lender_read_roots: hire.lender_read_roots.map((root) => root.trim()).filter(Boolean) } };
-  return { ...(template_id ? { template_id } : {}), workflow: workflow ? { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}) } : null,
-    brief, channel, delivery: { mode, timeout_minutes } };
+  // A template's workflow can change while the form is open; naming the template in the setup re-runs the check then.
+  return { ...(template_id ? { template_id } : {}), template_workflow: template_workflow.value?.id || null, brief, channel, delivery: { mode, timeout_minutes } };
 });
 const hiring = computed(() => form.value.channel === "hire");
 const configuring = ref("");
@@ -196,7 +170,7 @@ function isolation_hints(id) {
 }
 const create_reason = computed(() => hiring.value && !setup.value.member ? t("请先选择一位专家")
   : !form.value.title.trim() && hiring.value ? t("请填写服务名称")
-  : !form.value.title.trim() && !form.value.workflow ? t("没选工作流时要填名称")
+  : !form.value.title.trim() && !template_workflow.value ? t("模板没带工作流时要填名称")
   : checking.value || !check.value ? t("正在检查…")
   : hiring.value && !isolation.value.ok ? t("隔离检查未通过") : !ready.value ? t("先完成未通过的检查") : "");
 let check_timer = null, check_serial = 0;
@@ -205,7 +179,8 @@ async function run_check() {
   const serial = ++check_serial;
   checking.value = true;
   try {
-    const result = await order_command(bridge, "order-link-check", "", setup.value);
+    const { template_workflow: _workflow, ...listed } = setup.value;
+    const result = await order_command(bridge, "order-link-check", "", listed);
     if (serial === check_serial) check.value = result;
   } catch (failure) { if (serial === check_serial) { check.value = null; bridge.notify("error", failure.message); } }
   finally { if (serial === check_serial) checking.value = false; }
@@ -223,7 +198,6 @@ watch([creating, setup], ([, next], [, previous]) => {
 function start_creating() {
   creating.value = true;
   form.value = blank_form(); check.value = null; span_open.value = "";
-  workflow_library.load_all();
 }
 
 // ---- Reading and acting ----
@@ -245,7 +219,8 @@ async function create_link() {
   const submitted = form.value;
   try {
     const { title, intro, contact } = submitted;
-    const result = await order_command(bridge, "order-link-create", "", { ...setup.value, revision: check.value.revision, title, intro, contact });
+    const { template_workflow: _workflow, ...listed } = setup.value;
+    const result = await order_command(bridge, "order-link-create", "", { ...listed, revision: check.value.revision, title, intro, contact });
     keep_link(result.link);
     if (creating.value && form.value === submitted) {
       open_service(result.link);
@@ -331,8 +306,8 @@ async function delete_link(link) {
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">1</span>{{ t("名称与描述") }}</legend>
           <div class="order-link-form">
-            <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="!hiring && form.workflow ? t('默认用工作流名称') : t('必填')" /></label>
-            <label class="order-link-field is-wide is-key"><strong>{{ t("对外简介") }}</strong><span class="order-link-field-note">{{ t("访客进门第一眼看的就是这段，写清服务做什么、需要对方准备什么。") }}</span><UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="!hiring && form.workflow ? t('默认用工作流说明') : t('可不填')" /></label>
+            <label class="order-link-field is-wide">{{ t("名称") }}<UInput v-model="form.title" :maxlength="80" :placeholder="!hiring && template_workflow ? t('默认用工作流名称') : t('必填')" /></label>
+            <label class="order-link-field is-wide is-key"><strong>{{ t("对外简介") }}</strong><span class="order-link-field-note">{{ t("访客进门第一眼看的就是这段，写清服务做什么、需要对方准备什么。") }}</span><UTextarea v-model="form.intro" :maxlength="1000" :rows="2" :placeholder="!hiring && template_workflow ? t('默认用工作流说明') : t('可不填')" /></label>
             <label class="order-link-field is-wide">{{ t("联系方式") }}<UTextarea v-model="form.contact" :maxlength="200" :rows="1" :placeholder="t('可不填')" /></label>
           </div>
         </fieldset>
@@ -348,22 +323,12 @@ async function delete_link(link) {
           <legend><span class="order-new-num">2</span>{{ t("房间模板") }}</legend>
           <RoomTemplateBar v-model="form.template_id" />
           <small class="order-new-hint">{{ t("访客新建的房间按此模板配置成员与主持人。") }}</small>
-          <small v-for="hint in isolation_hints('template')" :key="hint" class="order-new-hint">{{ hint }}</small>
-        </fieldset>
-        <fieldset v-if="!hiring" class="order-new-step">
-          <legend><span class="order-new-num">3</span>{{ t("工作流") }}</legend>
-          <WorkflowSelect v-model:open="workflow_open" wide :selected="form.workflow" :items="workflow_candidates" :listed="workflow_listed" :empty-label="t('不用工作流（通用房间）')"
-            @pick="choose_workflow">
-            <template v-if="form.workflow" #panel-top>
-              <button type="button" class="order-new-workflow-clear" @click="form.workflow = null; workflow_open = false"><UIcon name="i-lucide-x" />{{ t("不用工作流") }}</button>
-            </template>
-          </WorkflowSelect>
-          <small class="order-new-hint">{{ t("选填。主持人按所选工作流推进房间；未选择时为通用房间。") }}</small>
-          <small class="order-new-hint">{{ t("工作流内容对成员可见，存在被访客获取的风险。") }}</small>
-          <small v-for="hint in isolation_hints('workflow')" :key="hint" class="order-new-hint">{{ hint }}</small>
+          <small class="order-new-hint">{{ template_workflow ? t("工作流：{name}（随模板，按卡片加入成员；内容对成员可见，存在被访客获取的风险）", { name: template_workflow.label || template_workflow.id })
+            : t("工作流：不用（通用房间）。要用工作流，请在新建房间里选好工作流后存为模板。") }}</small>
+          <small v-for="hint in new Set([...isolation_hints('template'), ...isolation_hints('workflow')])" :key="hint" class="order-new-hint">{{ hint }}</small>
         </fieldset>
         <fieldset class="order-new-step">
-          <legend><span class="order-new-num">{{ hiring ? 3 : 4 }}</span>{{ hiring ? t("给这位专家的说明") : t("给主持人的服务说明") }}</legend>
+          <legend><span class="order-new-num">3</span>{{ hiring ? t("给这位专家的说明") : t("给主持人的服务说明") }}</legend>
           <UTextarea v-if="hiring" v-model="form.service_note" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('可不填')" />
           <UTextarea v-else v-model="form.brief" :maxlength="BRIEF_MAX" :rows="3" :placeholder="t('例：仅承接室内效果图；预算未明确时先行确认；交付前核对尺寸')" />
           <small v-if="!hiring" class="order-new-hint">{{ t("仅用于本服务的房间，不对访客显示。") }}</small>
@@ -391,7 +356,7 @@ async function delete_link(link) {
           </ul>
         </fieldset>
         <fieldset v-else class="order-new-step">
-          <legend><span class="order-new-num">5</span>{{ t("计费方式") }}</legend>
+          <legend><span class="order-new-num">4</span>{{ t("计费方式") }}</legend>
           <div class="order-new-choices" role="radiogroup" :aria-label="t('计费方式')">
             <UButton size="sm" color="neutral" :variant="form.mode === 'time' ? 'solid' : 'outline'" icon="i-lucide-timer" :label="t('按时间')" role="radio" :aria-checked="form.mode === 'time'" @click="form.mode = 'time'" />
             <UButton size="sm" color="neutral" :variant="form.mode === 'count' ? 'solid' : 'outline'" icon="i-lucide-hash" :label="t('按条数')" role="radio" :aria-checked="form.mode === 'count'" @click="form.mode = 'count'" />
@@ -510,8 +475,6 @@ async function delete_link(link) {
 .order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
 .order-link-note, .order-link-empty { margin: 0; }
 .order-link-room-go { flex-shrink: 0; color: var(--ui-text-dimmed); }
-.order-new-workflow-clear { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; border-bottom: 1px solid var(--ui-border); color: var(--ui-text-muted); font-size: 13px; text-align: left; }
-.order-new-workflow-clear:hover { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 .order-hire-card { width: min(272px, 100%); }
 .order-channel-hint { display: grid; }
 .order-channel-hint > small { grid-area: 1 / 1; }

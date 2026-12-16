@@ -223,7 +223,7 @@ INVITED_COMMANDS = ("invited-list", "invited-join", "invited-trust", "invited-ai
                     "invited-lend", "invited-leave", "invited-remove", "invited-room")
 SITE_COMMANDS = ("site-stage", "site-publish", "site-list", "site-diagnose", "site-renew", "site-rollback", "site-revoke")
 # Order-link commands run on the runner side; the site only routes them with the room owner's credential.
-ORDER_COMMANDS = ("order-link-check", "order-link-create", "order-link-list", "order-link-pause", "order-link-resume", "order-link-jev", "order-link-revoke", "order-link-delete",
+ORDER_COMMANDS = ("order-link-check", "order-link-create", "order-link-update-check", "order-link-update", "order-link-list", "order-link-pause", "order-link-resume", "order-link-jev", "order-link-revoke", "order-link-delete",
                   "order-key-create", "order-key-list", "order-key-revoke", "order-room-list", "order-list", "order-view", "order-decide")
 ADMIN_OPERATIONS = ("rename", "archive", "restore", "delete", "auto-destroy", "auto-archive", "convert")
 WINDOW_SUMMARY_FIELDS = ("channel", "chat_id", "external_title", "alias", "member_count")

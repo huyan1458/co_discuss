@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.77 (2026-12-16 00:59)
+
+- New: Added “Members' default access” setting; when a member's software lacks that level, it is raised to the nearest supported one with a notice.
+- Changed: HTML attachments and remote single-file web pages open at dedicated preview URLs, and HTML attachments keep their own colors instead of the room theme.
+- Changed: Scheduled task prompts now support up to 32,000 characters and show a live character counter above the input.
+- Fixed: Line-break tags inside message tables now wrap lines properly instead of showing as raw text.
+
 ## 0.6.76 (2026-12-15 22:35)
 
 - New: Added support for Doubao CLI as a room member, with model and effort selection, private chat, progress tracking and resuming from “History”.

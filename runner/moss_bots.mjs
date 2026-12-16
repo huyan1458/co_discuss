@@ -20,7 +20,7 @@ const CLAIM_RECOVERY_MS = 5 * 60_000;
 const SCHEDULE_GRACE_MS = 30 * 60_000;
 const MAX_SCHEDULES = 32;
 const MAX_SCHEDULE_TITLE = 80;
-const MAX_SCHEDULE_PROMPT = 8000;
+const MAX_SCHEDULE_PROMPT = 32000;
 
 function bots_path(home) { return join(home, 'notify', 'moss-bots.json'); }
 
@@ -196,18 +196,26 @@ function webhook_values(bot, input) {
 
 function schedule_values(input, saved = []) {
   if (input === undefined) return saved;
-  if (!Array.isArray(input) || input.length > MAX_SCHEDULES) throw new Error('invalid_bot_schedules');
+  if (!Array.isArray(input)) throw new Error(t('定时任务列表格式无效'));
+  if (input.length > MAX_SCHEDULES) throw new Error(t('定时任务数量不能超过 {limit} 个', { limit: MAX_SCHEDULES }));
   const entries = new Map(saved.map(item => [item.id, item])), seen = new Set();
   return input.map(item => {
     const id = item?.id ?? randomBytes(12).toString('hex');
     const title = typeof item?.title === 'string' ? item.title.trim() : '';
     const prompt = typeof item?.prompt === 'string' ? item.prompt.trim() : '';
     const { at, weekdays } = item?.schedule || {};
-    if (typeof id !== 'string' || !BOT_ID.test(id) || seen.has(id)
-      || title.length > MAX_SCHEDULE_TITLE || !prompt || prompt.length > MAX_SCHEDULE_PROMPT
-      || typeof item.enabled !== 'boolean' || typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)
-      || (weekdays !== undefined && (!Array.isArray(weekdays) || weekdays.length > 7
-        || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)))) throw new Error('invalid_bot_schedules');
+    if (typeof id !== 'string' || !BOT_ID.test(id) || seen.has(id) || typeof item.enabled !== 'boolean')
+      throw new Error(t('定时任务参数无效'));
+    if (title.length > MAX_SCHEDULE_TITLE)
+      throw new Error(t('任务标题不能超过 {limit} 字', { limit: MAX_SCHEDULE_TITLE }));
+    if (!prompt) throw new Error(t('请填写任务提示词'));
+    if (prompt.length > MAX_SCHEDULE_PROMPT)
+      throw new Error(t('任务提示词不能超过 {limit} 字（当前 {count} 字）', { limit: MAX_SCHEDULE_PROMPT, count: prompt.length }));
+    if (typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at))
+      throw new Error(t('触发时间格式无效，请使用 HH:MM'));
+    if (weekdays !== undefined && (!Array.isArray(weekdays) || weekdays.length > 7
+      || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)))
+      throw new Error(t('重复星期格式无效'));
     seen.add(id);
     const previous = entries.get(id);
     return { id, title, prompt, enabled: item.enabled, schedule: { at, ...(weekdays?.length ? { weekdays: [...new Set(weekdays)].sort() } : {}) },

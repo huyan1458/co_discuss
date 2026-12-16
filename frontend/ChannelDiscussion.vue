@@ -6355,8 +6355,8 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                     <rect x="11.2" y="15.9" width="5.8" height="2.6" rx="1.3" opacity="0.58" />
                   </svg>
                 </span>
-                <UAvatar v-else :src="bridge.identities[option.name]?.icon" :text="bridge.identities[option.name]?.initials" :alt="bridge.display_name(option.name)" size="xs" :class="['channel-avatar', bridge.identities[option.name]?.style]" />
-                <span>{{ GROUP_MENTIONS[option.name] ? GROUP_MENTIONS[option.name].label : bridge.display_name(option.name) }}</span><small>@{{ mention_handle(option.name) }}</small>
+                <UAvatar v-else :src="author_identity(option.name)?.icon" :icon="author_identity(option.name)?.bot_icon || undefined" :text="author_identity(option.name)?.initials" :alt="author_display_name(option.name)" size="xs" :class="['channel-avatar', author_identity(option.name)?.style]" />
+                <span>{{ GROUP_MENTIONS[option.name] ? GROUP_MENTIONS[option.name].label : author_display_name(option.name) }}</span><small>@{{ mention_handle(option.name) }}</small>
               </template>
             </button>
             </template>

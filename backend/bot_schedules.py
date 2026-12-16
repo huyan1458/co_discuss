@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 MAX_SCHEDULES = 32
 MAX_BOT_SCHEDULES = 8
 MAX_TITLE = 80
-MAX_PROMPT = 8000
+MAX_PROMPT = 32000
 SCHEDULE_PREFIX = "moss-bot-schedule-"
 # Messages the platform posts as the owner: schedule runs and the window card of a Bot's own cross-room question.
 MACHINE_PREFIXES = (SCHEDULE_PREFIX, "bot-ask-")

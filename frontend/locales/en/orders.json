@@ -382,5 +382,15 @@
   "隔离检查未通过": "Isolation check failed",
   "未通过的检查项：{code}": "Failed check: {code}",
   "对方可能从回答中读到专属提示词和这段说明，请勿填写敏感内容。": "The borrower may see the custom prompt and these instructions in replies. Leave out sensitive information.",
-  "只读仅限制修改。对方可以通过专家读走目录里的资料，请勿添加含敏感内容的目录。": "Read-only prevents changes. The borrower can still ask the expert to share file contents. Leave out folders with sensitive data."
+  "只读仅限制修改。对方可以通过专家读走目录里的资料，请勿添加含敏感内容的目录。": "Read-only prevents changes. The borrower can still ask the expert to share file contents. Leave out folders with sensitive data.",
+  "改了会让已发出的使用码对不上，请下架后重新上架": "Changing this would no longer match the codes already handed out. Unlist the service and list it again.",
+  "服务配置已更新，链接和使用码不变": "Service settings updated. The link and codes stay the same.",
+  "使用码 {note} · …{tail} 开的房间": "Rooms opened with code {note} · …{tail}",
+  "看全部": "Show all",
+  "改动对之后新开的房间和任务生效，已开的房间不变": "Changes apply to rooms and tasks started from now on. Rooms already open stay as they are.",
+  "检查通过，保存后新开的房间按此模板配置成员与工作流": "Check passed. After saving, new rooms get their members and workflow from this template.",
+  "工作流随房间模板，换模板即可更换": "The workflow comes with the room template. Choose another template to change it.",
+  "模板没带工作流时要填名称": "Enter a name when the template has no workflow",
+  "工作流：{name}（随模板，按卡片加入成员；内容对成员可见，存在被访客获取的风险）": "Workflow: {name} (from the template; its cards add members. Members can see its content, so a visitor might obtain it.)",
+  "工作流：不用（通用房间）。要用工作流，请在新建房间里选好工作流后存为模板。": "Workflow: none (general room). To use one, choose the workflow in New room and save it as a template."
 }

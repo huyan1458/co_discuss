@@ -4066,6 +4066,33 @@ test('new-room choices stay in the draft while global preferences survive cancel
   await reloaded.context.flush_create_preferences();
 });
 
+test('a room template keeps its workflow but not the members its cards added, and hands the workflow back when applied', async () => {
+  const { context, state, nodes, roster } = create_preferences_fixture({ saved: {} });
+  const workflow = { id: 'decision', scope: 'global', label: '决策' };
+  const input = { id: 'flow', name: 'Flow', host: 'Codex', members: [{ name: 'Codex', mode: 'cli', adapter: 'codex_cli' }], workflow };
+  state.launch.room_templates = [input];
+  state.launch.default_room_template_id = input.id;
+  Object.assign(context, {
+    structuredClone,
+    render_host_options(id, names, selected) { nodes.get(id).value = selected; },
+    read_expert_inputs(id) { return roster[id] || {}; },
+  });
+  state.create_workflow = { id: 'other', scope: 'global', members: {}, auto: [] };
+  await context.reset_create_form();
+  assert.equal(state.create_workflow, null);
+  assert.deepEqual(JSON.parse(JSON.stringify({ ...state.create_template_workflow, nonce: undefined })), workflow);
+  context.clear_create_template_workflow();
+  assert.equal(state.create_template_workflow, null);
+  // The panel chose it again: the card's member came with it and is left out of the next save.
+  state.create_workflow = { ...workflow, members: { judge: 'Claude-judge' }, auto: ['Claude-judge'] };
+  roster['new-expert-modes'] = { Codex: 'cli', 'Claude-judge': 'cli' };
+  nodes.get('new-room-host').value = 'Codex';
+  const draft = context.capture_create_template_draft();
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.members.map(member => member.name))), ['Codex']);
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.workflow)), workflow);
+  assert.equal(draft.host, 'Codex');
+});
+
 test('room template drafts are reusable, keep the folder directory, and never update remembered collaboration choices', async () => {
   const store = { saved: { chain_rounds: 9 } };
   const { context, state, nodes, roster } = create_preferences_fixture(store);

@@ -9,6 +9,18 @@ const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
   .use(markdown_it_cjk_friendly)
   .use(katex, { delimiters: "all", throwOnError: false, trust: false, logger: () => "ignore" });
 
+// Allow bare `<br>` tags as line breaks (needed inside Markdown table cells where literal newlines break rows)
+// while keeping `html: false` so arbitrary HTML and attributes stay escaped.
+const SAFE_BR_PATTERN = /^<br\s*\/?>/i;
+markdown.inline.ruler.before("html_inline", "safe_br", (state, silent) => {
+  if (state.src.charCodeAt(state.pos) !== 0x3C) return false;
+  const match = SAFE_BR_PATTERN.exec(state.src.slice(state.pos, state.posMax));
+  if (!match) return false;
+  if (!silent) state.push("hardbreak", "br", 0);
+  state.pos += match[0].length;
+  return true;
+});
+
 // Parse file links so we can render their labels without exposing the destination as a browser link.
 const FILE_LINK = /^file:/i;
 const FILE_IMAGE = /^file:[^?#]*\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)([?#].*)?$/i;
@@ -156,7 +168,8 @@ markdown.renderer.rules.table_close = () => "</table></div>\n";
 // Cell content sits in a block whose floor width follows its text (markdown.css clamps it), so once a wide table
 // scrolls sideways a column of sentences keeps a readable line instead of shrinking to a few characters.
 const CJK_PATTERN = /[⺀-鿿가-힯＀-￯]/u;
-const cell_text_width = (text) => [...text].reduce((width, character) => width + (CJK_PATTERN.test(character) ? 1 : 0.55), 0);
+const line_text_width = (text) => [...text].reduce((width, character) => width + (CJK_PATTERN.test(character) ? 1 : 0.55), 0);
+const cell_text_width = (text) => Math.max(0, ...text.split(/<br\s*\/?>/i).map(line_text_width));
 for (const cell of ["th", "td"]) {
   markdown.renderer.rules[`${cell}_open`] = (tokens, index, options, environment, renderer) => {
     const inline = tokens[index + 1];

@@ -987,6 +987,9 @@ state.launch = { available: false, remote: false, local_open: false, relay: null
 state.create_host_workflows = false;
 // The workflow the new room starts with (#24780): `{ scope, project_id?, id, label, members: { card: name }, auto: [names] }`.
 state.create_workflow = null;
+// A template's workflow waiting for the new-room panel to choose it (the panel reads its cards): `{ ...workflow, nonce }`.
+state.create_template_workflow = null;
+let template_workflow_nonce = 0;
 state.create_host_permissions = null;
 // Mirrors DEFAULT_API_MAX_REQUESTS in runner/adapters/profiles.mjs; this classic script cannot import it.
 const DEFAULT_API_MAX_REQUESTS = 300;
@@ -3381,6 +3384,7 @@ function restore_create_defaults() {
   active_room_template_id = "";
   state.create_model_specialist = "";
   state.create_workflow = null;
+  state.create_template_workflow = null;
   element("room-form").reset();
   render_expert_inputs("new-expert-modes", default_experts());
   render_host_options("new-room-host", [], "");
@@ -3519,6 +3523,9 @@ function apply_room_template(id, { automatic = false } = {}) {
   }
   render_expert_inputs("new-expert-modes", roster);
   render_host_options("new-room-host", Object.keys(roster).filter(name => roster[name] === "cli"), template.host);
+  // The roster is the template's now; its workflow (if any) is chosen again by the panel, which adds the cards' members.
+  state.create_workflow = null;
+  state.create_template_workflow = template.workflow ? { ...structuredClone(template.workflow), nonce: ++template_workflow_nonce } : null;
   apply_create_preferences(structuredClone(template));
   render_launch_settings();
   create_form_edited = edited;
@@ -3555,10 +3562,14 @@ function template_permissions(permissions) {
 
 /** Synchronously capture the create form, without text, credentials, or session data. */
 function capture_create_template_draft({ include_directories = false } = {}) {
-  const experts = read_expert_inputs("new-expert-modes");
+  const flow = state.create_workflow;
+  // The members the chosen workflow's cards added come back with the workflow, so the template keeps only the others.
+  const cards = new Set(flow ? Object.values(flow.members || {}).filter(name => (flow.auto || []).includes(name)) : []);
+  const experts = Object.fromEntries(Object.entries(read_expert_inputs("new-expert-modes")).filter(([name]) => !cards.has(name)));
   const host = element("new-room-host").value;
   const goal = state.create_goal;
-  return { members: Object.entries(experts).map(([name, mode]) => template_member(name, mode, mode === "cli" ? state.launch.profiles[name] : null, preset_key(preset_origins[name]))),
+  return { ...(flow ? { workflow: { id: flow.id, scope: flow.scope || "global", ...(flow.scope === "project" && flow.project_id ? { project_id: flow.project_id } : {}), label: flow.label || flow.id } } : {}),
+    members: Object.entries(experts).map(([name, mode]) => template_member(name, mode, mode === "cli" ? state.launch.profiles[name] : null, preset_key(preset_origins[name]))),
     host: experts[host] === "cli" ? host : "", ...template_directories(state.launch.workspace, include_directories),
     scheduler: template_scheduler(state.launch.scheduler), image_generation: Boolean(state.create_image_generation),
     image_mode: state.create_image_mode, video_generation: state.create_video_generation, model_generation: state.create_model_generation,
@@ -11651,6 +11662,12 @@ function create_workflow_binding({ scope, project_id, id, members }) {
 }
 
 /** Choose (or clear, with null) the workflow the new room starts with; the panel adds and removes its cards' members. */
+/** The panel took the template's workflow (chose it, or said why it could not). */
+function clear_create_template_workflow() {
+  state.create_template_workflow = null;
+  publish_view();
+}
+
 function write_create_workflow(value) {
   state.create_workflow = value ? JSON.parse(JSON.stringify(value)) : null;
   create_form_edited = true;
@@ -13763,7 +13780,7 @@ function view_snapshot() {
       days: share_draft.days || SHARE_DEFAULT_DAYS, linked: Boolean(share_draft.linked || share_link(share_draft.room_id)), link: share_draft.link || null, cover_images: share_draft.cover_images || [], sites: share_draft.sites || [], card_defaults: share_draft.card_defaults || null, upload: share_draft.upload ? { ...share_draft.upload } : null } : null,
     share_links: SHARE ? {} : share_links(), share_days: SHARE_DAYS,
     tab: state.tab, split: state.split, snapshot_id: state.snapshot_id, context_dirty: state.context_dirty,
-    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
+    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_template_workflow: state.create_template_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
     create_host_strategy: state.create_host_strategy || "", host_strategies: state.launch.host_strategies || [],
     host_strategy_pending: Object.fromEntries([...(state.host_strategy_writes || [])].map(([room_id, write]) => [room_id, write.value])) };
 }
@@ -14957,7 +14974,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   attachment_preview_download_url, open_attachment_local,
   can_cloud_open_attachment, open_attachment_url, attachment_url_is_external,
   write_expert: write_view_expert, add_instance: add_view_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
-  reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
+  reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, clear_create_template_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
   write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset, open_strategy_manager,
   admin: { register: register_admin, login: login_admin, logout: logout_admin,
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,

@@ -73,12 +73,19 @@ function validate_template(template) {
       return Array.isArray(value.items);
     },
     host_strategy: value => typeof value === 'string' && value.length <= 4000,
+    // The workflow rooms from this template start with: its cards add members beside `members`, which never hold them.
+    workflow: value => {
+      fields(value, { id: item => string(item) && item.length > 0, scope: one_of('global', 'project'), project_id: string, label: string }, 'workflow');
+      return typeof value.id === 'string' && (value.scope !== 'project' || Boolean(value.project_id));
+    },
     image_generation: boolean, image_mode: one_of('api', 'codex', 'both'), video_generation: boolean, model_generation: boolean,
     drive: one_of('free', 'discussion', 'goal'), named_followup: boolean, host_workflows: boolean,
     ...Object.fromEntries(Object.entries(LIMITS).map(([key, range]) => [key, integer(...range)])),
   }, 'template');
   if (!Array.isArray(template.members)) fail('members');
   if (template.host && !template.members.some(member => member.name === template.host && member.mode === 'cli')) fail('host');
+  // A project's workflow lives in that project, so only a template that keeps its directories may name one.
+  if (template.workflow?.scope === 'project' && !template.include_directories) fail('workflow');
   directories_valid(template);
   return { host: '', include_directories: false, ...template };
 }

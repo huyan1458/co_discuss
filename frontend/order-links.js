@@ -52,6 +52,27 @@ export function hire_expert_name(link) {
 // The guest and speech settings use the singular “Service”.
 export const services_title = locale === "en" ? t("服务列表") : t("服务");
 
+// Why a check failed, one sentence per problem the computer named (runner/order_links.mjs `link_check`).
+const CHECK_PROBLEMS = {
+  not_found: () => t("找不到这个房间模板"),
+  workflow_missing: () => t("还没有选工作流"),
+  workflow_off: () => t("这个工作流没有启用"),
+  card_unready: (item) => t("卡片「{card}」的成员「{member}」还没配好", item),
+  workflow_unreadable: (item) => t("工作流读不出来：{message}", { message: item.message || "" }),
+  unassigned: (item) => t("卡片「{card}」还没有指定成员", item),
+  member_unfit: (item) => t("卡片「{card}」的成员「{member}」不能进服务房间", item),
+  no_host: () => t("模板里没有能当主持人的成员"),
+  host_unfit: (item) => t("主持人「{member}」不能进服务房间", item),
+  manual: (item) => t("「{member}」是手动接入，服务房间要由本机直接启动", item),
+  own_window: (item) => t("「{member}」接的是原窗口，服务房间要由本机直接启动", item),
+  project_preset: (item) => t("「{member}」用的是项目预设，服务房间在空目录里跑，用不了", item),
+  project_files: (item) => t("「{member}」的软件不能在服务房间的空目录里工作", item),
+  subscription_cli: (item) => t("「{member}」的接入方式不能进服务房间", item),
+  unavailable: (item) => t("「{member}」现在用不了：{message}", { member: item.member, message: item.message || "" }),
+  site_unbound: () => t("这台电脑还没有接入线上站点，对方打不开链接"),
+};
+export const check_problem_text = (item) => CHECK_PROBLEMS[item.rule]?.(item) || item.message || item.rule;
+
 export const order_links_state = reactive({
   /** Every link not revoked, newest first; null until first read. */
   links: null,

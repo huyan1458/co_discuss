@@ -1574,5 +1574,8 @@
   "磁盘上的文件夹名": "Folder name on disk",
   "克隆到": "Clone to",
   "更改": "Change",
-  "文件夹名称（房间分组）": "Folder name (room group)"
+  "文件夹名称（房间分组）": "Folder name (room group)",
+  "模板里的工作流「{name}」找不到或已停用，没有带出": "The template's workflow \"{name}\" is missing or turned off, so it was not applied",
+  "「{name}」属于项目，要勾选“含项目目录”才能一起保存": "\"{name}\" belongs to a project. Tick \"Include project directory\" to save it with the template",
+  "「{name}」，套用时按卡片加入成员": "\"{name}\"; applying the template adds a member per card"
 }
