@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -20,20 +20,26 @@ const NPM = process.env.npm_execpath || join(dirname(process.execPath), process.
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
 test('bundled catalog matches the skill sources, packaging and the fixed host digest scope', () => {
-  const { skills, steward_skills, workflows } = BUNDLED_CATALOG;
+  const { skills, steward_skills, workflows, experts } = BUNDLED_CATALOG;
   const required = skills.filter(skill => skill.install === 'required');
-  for (const [root, records] of [[BUNDLED_SKILLS_DIR, skills], ['bundled/steward-skills', steward_skills], ['bundled/workflows', workflows]]) {
+  for (const [root, records] of [[BUNDLED_SKILLS_DIR, skills], ['bundled/steward-skills', steward_skills],
+    ['bundled/workflows', workflows], ['bundled/experts', experts]]) {
     const dirs = readdirSync(join(ROOT, root), { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort();
     assert.deepEqual(records.map(skill => skill.id).sort(), dirs, root);
     for (const { id, source } of records) {
       assert.equal(source, `${root}/${id}`);
-      assert(existsSync(join(ROOT, source, 'SKILL.md')), source);
+      assert(existsSync(join(ROOT, source, records === experts ? id + '.md' : 'SKILL.md')), source);
     }
   }
   const packed = spawnSync(process.execPath, [NPM, 'pack', ROOT, '--dry-run', '--ignore-scripts', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(packed.status, 0, packed.stderr || packed.error?.message);
   const files = new Set(JSON.parse(packed.stdout)[0].files.map(file => file.path));
   assert(files.has('bundled/catalog.json'));
+  for (const { source } of experts) {
+    for (const entry of readdirSync(join(ROOT, source), { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) assert(files.has(relative(ROOT, join(entry.parentPath, entry.name)).replaceAll('\\', '/')), entry.name);
+    }
+  }
   assert(![...files].some(path => /^(?:\.agents|skills|workflows)\//.test(path)));
   for (const { source } of [...required, ...steward_skills, ...workflows]) {
     assert(files.has(`${source}/SKILL.md`), source);

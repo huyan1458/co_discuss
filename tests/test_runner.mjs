@@ -10151,6 +10151,26 @@ test('observer eligibility retries after 503, updates a changed roster and trust
   assert.equal(f.observer_attempts(), 2, 'a fresh snapshot showing server acceptance suppresses another request');
 });
 
+test('bundled advisor installs with its portrait and knowledge once and respects local copies', async t => {
+  const { change_project_expert, ensure_global_experts_migrated, project_experts } = await import('../runner/experts.mjs');
+  const home = task_fixture(t).config.directory;
+  ensure_global_experts_migrated(home);
+  const preset = project_experts(home, null).find(item => item.name === 'Claude-khazix');
+  assert.equal(preset.model, 'opus');
+  assert.match(preset.portrait, /^data:image\/webp;base64,UklGR/);
+  assert.deepEqual(preset.skills, ['project-review']);
+  assert.ok(readFileSync(join(home, 'experts/khazix/skills/sources/sources.md'), 'utf8').includes('Khazix0918'));
+  change_project_expert(home, null, { action: 'delete', name: preset.name });
+  ensure_global_experts_migrated(home);
+  assert(!project_experts(home, null).some(item => item.id === 'khazix'));
+
+  const existing = task_fixture(t).config.directory;
+  writeFileSync(join(existing, 'experts-migrated-v1'), '1\n');
+  change_project_expert(existing, null, { action: 'save', preset: { name: preset.name, system_prompt: 'Local' } });
+  ensure_global_experts_migrated(existing);
+  assert.equal(project_experts(existing, null).find(item => item.name === preset.name).system_prompt, 'Local');
+});
+
 test('observer architect preset seeds existing expert libraries once without restoring a deleted copy', async t => {
   const { config } = task_fixture(t);
   const { change_project_expert, ensure_global_experts_migrated, project_experts } = await import('../runner/experts.mjs');

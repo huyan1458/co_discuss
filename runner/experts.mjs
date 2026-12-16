@@ -1,8 +1,11 @@
-import { ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, LEGACY_SENIOR_DESIGNER, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
+import { ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, LEGACY_SENIOR_DESIGNER, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { expert_disk_key, expert_skills, parse_markdown, serialize_markdown } from './workflows.mjs';
@@ -162,8 +165,31 @@ function backup_legacy_skills(source, destination) {
   } finally { rmSync(staging, { force: true, recursive: true }); }
 }
 
-/** Migrate legacy definitions once, retaining the source and copies of shared platform skills. */
+/** Migrate existing definitions first so local presets take precedence over bundled advisors. */
 export function ensure_global_experts_migrated(home) {
+  migrate_global_presets(home);
+  for (const { id, source } of BUNDLED_CATALOG.experts) {
+    const marker = join(home, 'expert-bundled-' + id + '-installed');
+    if (existsSync(marker)) continue;
+    with_expert_lock(home, () => {
+      if (existsSync(marker)) return;
+      const directory = root_path(null, home);
+      mkdirSync(directory, { recursive: true });
+      const taken = readdirSync(directory).some(entry =>
+        entry.replace(/\.md$/i, '').replace(/^[a-z]+-/i, '').toLowerCase() === id.toLowerCase());
+      if (!taken) {
+        const staging = join(directory, '.' + randomUUID());
+        try {
+          cpSync(fileURLToPath(new URL('../' + source, import.meta.url)), staging, { recursive: true });
+          renameSync(staging, join(directory, id));
+        } finally { rmSync(staging, { recursive: true, force: true }); }
+      }
+      writeFileSync(marker, '1\n');
+    });
+  }
+}
+
+function migrate_global_presets(home) {
   const marker = join(home, 'experts-migrated-v1');
   const architect_marker = join(home, 'expert-architect-installed');
   const designer_marker = join(home, 'expert-senior-designer-installed');

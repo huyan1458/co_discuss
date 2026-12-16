@@ -28,6 +28,14 @@ On the back of a member card, select the bookmark to “Save as preset”. In �
 
 Presets carry no project permission: a member added from a preset starts read-only like any other, and you raise it on the card when needed. You can use presets from read-only project folders and save changes to a writable location.
 
+### Digital Life Khazix
+
+Add “数字生命卡兹克” from “Presets” to check assumptions, challenge a proposal with counterexamples or review a project. This advisor defaults to Claude Opus and draws on Khazix’s public posts. It does not represent the author. The first launch after installation or upgrade adds it to your global presets unless the ID is already taken. Deleting it prevents automatic reinstallation.
+
+### Poteto Advisor
+
+Add “土豆姐” from “Presets” to sharpen a vague brief before implementation or audit repository guardrails after a failure. This advisor defaults to Claude Opus and draws on Lauren Tan’s (@poteto / pstack) public posts. It does not represent the author. The first launch after installation or upgrade adds it to your global presets unless the ID is already taken. Deleting it prevents automatic reinstallation.
+
 ### Senior Designer
 
 The built-in “高级设计师” preset handles the visual design and layout of websites, documents and slides. Add it from “Presets” like any other preset. For a new page or document it first asks Juice to set the style, one version by default and several only when you want more than one direction; later pages extend the chosen style without calling Juice again. Before delivery it replaces placeholder content in the design with real content and checks desktop and mobile layouts. When this computer has a Juice key under “Taste model” (see [Rooms](rooms.md)), the key goes only to Senior Designer members. Without a key the preset can still join; it designs on its own judgment and says that Juice was not used. Each Juice generation takes about 1.5–4 minutes and is billed to the Juice account.

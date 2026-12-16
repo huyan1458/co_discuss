@@ -1,4 +1,8 @@
 {
+  "experts": [
+    { "id": "khazix", "source": "bundled/experts/khazix" },
+    { "id": "poteto_advisor", "source": "bundled/experts/poteto_advisor" }
+  ],
   "skills": [
     { "id": "discuss-host", "source": "bundled/skills/discuss-host", "kind": "protocol", "install": "required", "host_digest": true },
     { "id": "discuss-participant", "source": "bundled/skills/discuss-participant", "kind": "protocol", "install": "required", "host_digest": true },
