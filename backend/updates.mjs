@@ -232,13 +232,20 @@ export class MachineRelay {
     if (waiting?.machine !== socket) return;
     if (waiting.isolated) return this.settle(id, { id, status: "unknown" });
     const state = socket.deserializeAttachment() ?? {};
-    const timeouts = (state.timeouts || 0) + 1;
+    const timeouts = (state.timeouts || 0) + (waiting.timeout_counted ? 0 : 1);
     this.settle(id, { id, status: "unknown", ...(state.probes ? { connection: state.connection,
       ...(timeouts >= MAX_CONSECUTIVE_TIMEOUTS ? { relay_close: "unresponsive" } : {}) } : {}) });
+    if (waiting.timeout_counted) return;
     const current = this.machine();
     if (state.retired || (current !== socket && (!state.connection || current?.deserializeAttachment()?.connection !== state.connection))) return;
     socket.serializeAttachment({ ...state, timeouts });
-    if (timeouts < MAX_CONSECUTIVE_TIMEOUTS) return;
+    if (timeouts < MAX_CONSECUTIVE_TIMEOUTS) {
+      // Only a request sent after this timeout can confirm another unanswered round.
+      for (const pending of this.pending.values()) {
+        if (pending.machine === socket) pending.timeout_counted = true;
+      }
+      return;
+    }
     console.warn(JSON.stringify({ event: "relay_unresponsive", close_code: 4003, timeouts }));
     for (const [pending_id, pending] of this.pending) {
       if (pending.machine === socket || (state.connection && pending.machine.deserializeAttachment()?.connection === state.connection))
@@ -310,6 +317,7 @@ export class MachineRelay {
     let frame;
     try { frame = JSON.parse(message); } catch { return; }
     if (frame.type === "probe" && attachment.probes && Number.isSafeInteger(frame.seq)) {
+      if (attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
       socket.send(JSON.stringify({ type: "probe-reply", seq: frame.seq }));
       return;
     }
@@ -320,10 +328,11 @@ export class MachineRelay {
     }
     if (typeof frame.type === "string" && frame.type.startsWith("entry-") && typeof frame.id === "string") this.entry_frame(frame);
     else if (["response", ...ISOLATED_KINDS.map(kind => `${kind}_result`)].includes(frame.type) && typeof frame.id === "string") {
+      // Even a late response proves the connection is alive, but cannot reopen a settled request.
+      if (frame.type === "response" && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
       const waiting = this.pending.get(frame.id);
       // An answer only settles the kind of request it was sent for.
       if (!waiting || (waiting.isolated ? `${waiting.isolated}_result` : "response") !== frame.type) return;
-      if (!waiting.isolated && attachment.timeouts) socket.serializeAttachment({ ...attachment, timeouts: 0 });
       this.settle(frame.id, { id: frame.id, status: "done", response: frame.envelope,
         frame_bytes: message.length, roundtrip_ms: Math.round(performance.now() - waiting.started), machine_colo: socket.deserializeAttachment()?.colo || null });
     }

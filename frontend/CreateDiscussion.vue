@@ -608,6 +608,24 @@ watch(() => [view.value.launch.workspace?.cwd || "", view.value.launch.workspace
   bridge.notify("warning", t("已清除工作流「{name}」：它属于项目「{project}」，项目目录已更换", { name: current.label, project: current.project_name || current.project_id }));
 });
 
+/**
+ * Create requests whose result never came back (the computer missed them or did not answer in time), kept in this browser.
+ * Listed here rather than among the rooms (user #35777): retry replays the same request (no second room), view opens the
+ * room when one is known, remove drops only the record. The request still in flight shows as the room being created.
+ */
+const recoveries = computed(() => view.value.launch.recoveries.filter((item) => item.id !== view.value.creating_room?.submission_id));
+// Only the record being retried is locked; removing one is immediate, so other records stay usable.
+const recovery_busy = (id) => view.value.directory_pending.includes(`launch-${id}`);
+async function retry_recovery(id) {
+  await act("resume_launch", id);
+  // A replay that went through removes its record and opens the room.
+  if (!view.value.launch.recoveries.some((item) => item.id === id)) emit("cancel");
+}
+function view_recovery(room_id) {
+  act("room", room_id);
+  emit("cancel");
+}
+
 const summary = computed(() => {
   const names = Object.keys(selected.value);
   const parts = [chosen_workflow.value ? t("工作流「{name}」", { name: chosen_workflow.value.label }) : t("协作房间"), names.length ? t("{count} 位 AI", { count: names.length }) : t("暂无成员"), host.value ? t("{name} 主持", { name: bridge.member_label(host.value) }) : t("暂无主持人")];
@@ -623,6 +641,17 @@ const summary = computed(() => {
 <template>
   <div class="create-discussion">
     <form id="create-discussion-form" v-keep-reading class="create-scroll dialog-form" @submit.prevent="submit">
+      <section v-if="recoveries.length" class="create-recoveries" :aria-label="t('未确认的新建请求')">
+        <div v-for="item in recoveries" :key="item.id" class="create-recovery">
+          <UIcon name="i-lucide-circle-alert" class="create-recovery-icon" aria-hidden="true" />
+          <div class="create-recovery-text"><strong>{{ item.title }}</strong><small :title="item.error">{{ item.error || t("结果未确认，原请求已保存在此浏览器") }}</small></div>
+          <div class="create-recovery-actions">
+            <UButton :label="t('重试')" size="xs" color="neutral" variant="soft" :disabled="recovery_busy(item.id)" @click="retry_recovery(item.id)" />
+            <UButton v-if="item.room_id" :label="t('查看房间')" size="xs" color="neutral" variant="ghost" @click="view_recovery(item.room_id)" />
+            <UButton :label="t('移除')" size="xs" color="neutral" variant="ghost" :title="t('只移除这条记录，不删除房间')" :disabled="recovery_busy(item.id)" @click="act('discard_launch', item.id)" />
+          </div>
+        </div>
+      </section>
       <section class="create-section">
         <h3><span>1</span>{{ t("这次做什么") }}</h3>
         <UFormField class="create-title-field" :label="t('话题名称')" required><UInput :model-value="value('title')" :maxlength="80" required autofocus size="lg" :placeholder="t('这次要一起做什么？')" class="w-full" @update:model-value="write('title', $event)" /></UFormField>
@@ -780,6 +809,13 @@ const summary = computed(() => {
 /* A fixed height keeps the dialog still when switching room use or delivery adds or removes sections. */
 .create-discussion { display: flex; flex-direction: column; height: min(78dvh, 820px); }
 .create-scroll { flex: 1; min-height: 0; }
+.create-recoveries { display: flex; flex-direction: column; gap: 6px; }
+.create-recovery { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: var(--ui-bg-muted); font-size: 13px; }
+.create-recovery-icon { flex: none; width: 15px; height: 15px; color: var(--ui-warning); }
+.create-recovery-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.create-recovery-text strong, .create-recovery-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.create-recovery-text small { color: var(--ui-text-muted); font-size: 12px; }
+.create-recovery-actions { flex: none; display: flex; gap: 2px; }
 .create-drive { display: flex; align-items: center; gap: 10px; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-drive > span { flex-shrink: 0; }
 /* 主持策略 takes the same label column as 创建后 below it; its chips and note fill the rest. */

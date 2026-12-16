@@ -1092,7 +1092,8 @@ function offline_error(machine) {
   const message = machine.name ? t('电脑「{value1}」不在线，请确认它开机并运行 codiscuss', { value1: machine.name })
     : t('这台电脑不在线，请确认它开机并运行 codiscuss');
   if (!offline_notices.has(machine.id)) offline_notices.set(machine.id, { message, shown: false });
-  return Object.assign(new Error(message), { offline: true });
+  // The relay never handed the request to the computer, so nothing was started and no retry record is kept.
+  return Object.assign(new Error(message), { offline: true, launch: { stage: "not_started" } });
 }
 
 function relay_recovered(machine) {
@@ -3788,6 +3789,12 @@ function apply_presets_result(result, context = {}) {
 /** Load global + project presets for the given directory/project/room context. */
 async function load_project_presets({ cwd = "", extra_directories = [], project_id = "", room_id = "" } = {}) {
   if (!state.launch.available) return null;
+  // Another device names projects by number only: the computer refuses its paths (runner/remote_launch.mjs).
+  if (relay_machine && (!local_connection || computer_rooms_only())) {
+    if (!project_id && !room_id) { clear_project_presets(); return null; }
+    cwd = "";
+    extra_directories = [];
+  }
   const extras = (extra_directories || []).map(item => typeof item === "string" ? { path: item.trim() } : item).filter(item => item?.path);
   const payload = { action: "list", ...(room_id ? { room_id } : {}), ...(project_id ? { project_id } : {}),
     ...(cwd ? { cwd } : {}), ...(extras.length ? { extra_directories: extras } : {}) };
@@ -7361,14 +7368,14 @@ function room_creation_payload(folder_id) {
     ...(String(state.create_host_strategy || "").trim() ? { host_strategy: String(state.create_host_strategy).trim() } : {}) };
 }
 
-/** Retain an unresolved creation instead of silently replacing it with a new request. */
+/**
+ * The same form submitted again reuses its unresolved request, so it never makes a second room; a different room is a new
+ * request even while another one awaits confirmation (that one stays listed in the new-room panel, #35777).
+ */
 function prepare_room_request(signature) {
   if (state.pending_room?.signature === signature) return state.pending_room;
   const saved = stored_launches().find(record => record.signature === signature);
   if (saved) return state.pending_room = { signature, id: saved.id, token: saved.input.token, members: saved.input.room?.members };
-  if (state.pending_room && localStorage.getItem(LAUNCH_PENDING_PREFIX + state.pending_room.id)) {
-    throw new Error(t('上次启动结果尚未确认，请先继续原请求；如要放弃重试，请移除对应待办。原房间不会被删除。'));
-  }
   state.pending_room = { signature, id: new_submission_id(), token: crypto.randomUUID() };
   return state.pending_room;
 }
@@ -10112,7 +10119,7 @@ async function submit_local_launch(input, title, direct = false, signature, max_
   } catch (error) {
     const stage = error.launch?.stage || (record.direct && error.preflight ? "not_started" : undefined);
     const prefix = stage === "not_started" ? (previous ? t('本次请求未执行，原启动结果仍待确认：') : t('本次请求未执行：')) : stage === "created" ? t('房间已创建，启动结果待确认：')
-      : stage === "started" ? t('自动推进已启用，接入结果待确认：') : t('启动结果尚未确认，请沿用原请求重试：');
+      : stage === "started" ? t('自动推进已启用，接入结果待确认：') : t('启动结果尚未确认，可在“新建房间”里重试或移除：');
     error.message = prefix + error.message;
     const latest = localStorage.getItem(key);
     const owns_attempt = latest && JSON.parse(latest).attempt_id === record.attempt_id;

@@ -38,7 +38,7 @@ import moss_mark from "./moss-idle.png";
 import { room_attention } from "./moss.js";
 
 const emit = defineEmits(["select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions"]);
-const { view, bridge, act, is_running } = inject("discussion");
+const { view, bridge, act } = inject("discussion");
 const directory_hovered = ref(false);
 const directory_focused = ref(false);
 let pointer_focus = false;
@@ -333,23 +333,6 @@ const folder_menu_key = computed((previous) => {
  * Plain values for one room row. They are read here, in the row's own render, because the menu and tooltip slots are run
  * by those components, which would otherwise track the view and re-render every row on each publish.
  */
-/**
- * A create or start request whose result never came back (say the computer was offline), kept in this browser: listed
- * as a room that did not get made, like a message that failed to send; its menu retries the same request (no second
- * room), opens the room when one is known, or drops the record (user 2026-11-18, replacing the banner over every room).
- */
-function recovery_items(item) {
-  const busy = is_running("resume_launch") || is_running("discard_launch");
-  return [[
-    { label: t("重试"), icon: "i-lucide-rotate-cw", disabled: busy, onSelect: () => act("resume_launch", item.id) },
-    ...(item.room_id ? [{ label: t("查看房间"), icon: "i-lucide-arrow-right", onSelect: () => emit("select", item.room_id) }] : []),
-    { label: t("删除记录"), icon: "i-lucide-trash-2", disabled: busy, onSelect: () => act("discard_launch", item.id) },
-  ]];
-}
-
-// The request still in flight is saved as a record too, but it shows as the room being created until its result is known.
-const unconfirmed_launches = computed(() => view.value.launch.recoveries.filter((item) => item.id !== view.value.creating_room?.submission_id));
-
 // The open room is read up to its latest message as it arrives (the list's latest_id follows new messages).
 watch(() => {
   const room = (view.value.rooms || []).find((item) => item.id === view.value.room?.id);
@@ -843,12 +826,6 @@ function unread_descendants(room) {
       </UInput>
     </div>
     <nav v-show="rooms_open" :aria-label="t('协作房间列表')" class="channel-room-list" :class="{ 'is-recent': !manual_order }" data-room-directory>
-      <div v-for="item in unconfirmed_launches" :key="`launch-${item.id}`" class="channel-room-row channel-room-unconfirmed">
-        <UIcon name="i-lucide-circle-alert" class="channel-room-alert" />
-        <UDropdownMenu :items="recovery_items(item)" :content="{ align: 'start', side: 'bottom', sideOffset: 6 }" :ui="{ content: 'channel-menu channel-topic-menu' }">
-          <button type="button" class="channel-room-select" :title="item.error || t('结果未确认，点击重试或删除记录')"><span>{{ item.title }}</span><small class="channel-room-time">{{ t("未确认") }}</small></button>
-        </UDropdownMenu>
-      </div>
       <section v-for="(folder, folder_index) in shown_folders" :key="folder.order_id" class="channel-folder-section" :data-room-folder="folder.id" :data-drag-folder="folder.order_id">
        <template v-for="head in [folder_head(folder, folder_index)]" :key="folder.order_id">
        <MemoBlock v-if="folder.id" :deps="head.key">
@@ -983,5 +960,4 @@ function unread_descendants(room) {
 .share-job progress::-webkit-progress-value { border-radius: 999px; background: var(--channel-accent, var(--ui-primary)); }
 .share-job progress::-moz-progress-bar { border-radius: 999px; background: var(--channel-accent, var(--ui-primary)); }
 .order-waiting-text { color: var(--status-error); }
-.channel-room-alert { justify-self: center; width: 14px; height: 14px; color: var(--ui-error); }
 </style>

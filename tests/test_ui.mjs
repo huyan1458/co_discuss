@@ -4960,6 +4960,32 @@ test("a lost response is retained across reload while changed input cannot repla
   assert.equal(JSON.parse(fixture.storage.get('discuss-launch:lost')).input.token, 'original-owner');
 });
 
+test("an offline computer leaves no retry record and an unconfirmed room does not block creating another", async () => {
+  const fixture = theme_fixture();
+  const { context } = fixture;
+  context.local_launch_request = async () => { throw context.offline_error({ id: 'pc', name: 'Office' }); };
+  await assert.rejects(context.submit_local_launch({ room: { submission_id: 'offline', title: 'A' }, token: 't0' }, 'A'), /本次请求未执行/);
+  assert.equal(fixture.storage.get('discuss-launch:offline'), undefined);
+  const first = context.prepare_room_request('sig-a');
+  context.local_launch_request = async () => { throw new Error('response lost'); };
+  await assert.rejects(context.submit_local_launch({ room: { submission_id: first.id, title: 'A' }, token: first.token }, 'A', false, 'sig-a'), /结果尚未确认/);
+  const other = context.prepare_room_request('sig-b');
+  assert.notEqual(other.id, first.id);
+  assert.equal(context.prepare_room_request('sig-a').id, first.id, 'the same form reuses its unresolved request');
+});
+
+test("presets through the relay name projects by number and never send local paths", async () => {
+  const fixture = theme_fixture();
+  const { context } = fixture;
+  const sent = [];
+  context.test_state.launch.available = true;
+  Object.assign(context, { apply_presets_result() {}, local_launch_request: async (action, payload) => { sent.push({ action, payload }); return {}; } });
+  context.set_relay_machine({ id: 'pc' });
+  assert.equal(await context.load_project_presets({ cwd: 'C:\\project', extra_directories: ['D:\\extra'] }), null);
+  await context.load_project_presets({ cwd: 'C:\\project', extra_directories: ['D:\\extra'], project_id: 'p1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ action: 'presets', payload: { action: 'list', project_id: 'p1' } }]);
+});
+
 test("launch readback shows project access, per-AI overrides and never saves write access as a default", async () => {
   const fixture = theme_fixture();
   Object.assign(fixture.context.test_state.launch, { profiles: { Codex: { adapter: 'codex_cli' }, Claude: { adapter: 'claude', project_access: 'read' },

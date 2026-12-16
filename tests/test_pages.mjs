@@ -387,7 +387,49 @@ test('remote hire covers the queue on both transports and keeps ordinary relay l
   assert.equal((await pending).status, 'unknown');
 });
 
-test('two consecutive unanswered requests retire only their computer and restore phone delivery after reconnect', async t => {
+test('one burst of relay timeouts leaves a concurrent launch able to finish without replay', async t => {
+  const { ctx, socket } = relay_context();
+  const relay = new MachineRelay(ctx);
+  const pc = socket(), closes = [];
+  pc.close = code => closes.push(code);
+  relay.accept(pc, 'machine', null, null, true);
+  const { connection } = pc.sent.pop();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const launch = relay.relay({ id: 'launch', envelope: {}, wait: 75000 });
+  const requests = Array.from({ length: 12 }, (_, index) => {
+    t.mock.timers.tick(50);
+    return relay.relay({ id: String(index), envelope: {} });
+  });
+  t.mock.timers.tick(9000);
+  assert.deepEqual(closes, []);
+  assert.deepEqual(await Promise.all(requests), requests.map((_, index) => ({
+    id: String(index), status: 'unknown', connection,
+  })));
+  t.mock.timers.tick(60000);
+  relay.webSocketMessage(pc, JSON.stringify({ type: 'response', id: 'launch', envelope: {} }));
+  assert.equal((await launch).status, 'done');
+  assert.equal(pc.sent.filter(frame => frame.id === 'launch').length, 1);
+});
+
+test('a late response breaks the relay timeout streak without replaying the expired request', async t => {
+  const { ctx, socket } = relay_context();
+  const relay = new MachineRelay(ctx);
+  const pc = socket(), closes = [];
+  pc.close = code => closes.push(code);
+  relay.accept(pc, 'machine');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = relay.relay({ id: 'first', envelope: {} });
+  t.mock.timers.tick(9000);
+  assert.equal((await first).status, 'unknown');
+  const second = relay.relay({ id: 'second', envelope: {} });
+  relay.webSocketMessage(pc, JSON.stringify({ type: 'response', id: 'first', envelope: {} }));
+  t.mock.timers.tick(9000);
+  assert.equal((await second).status, 'unknown');
+  assert.deepEqual(closes, []);
+  assert.deepEqual(pc.sent.map(frame => frame.id), ['first', 'second']);
+});
+
+test('two consecutive unanswered waves retire only their computer and restore phone delivery after reconnect', async t => {
   const { ctx, socket } = relay_context();
   let relay = new MachineRelay(ctx);
   const pc = socket(), phone = socket(), closes = [];
@@ -405,12 +447,16 @@ test('two consecutive unanswered requests retire only their computer and restore
   const answered = relay.relay({ id: 'answered', envelope: {} });
   relay.webSocketMessage(pc, JSON.stringify({ type: 'response', id: 'answered', envelope: {} }));
   assert.equal((await answered).status, 'done');
+  const concurrent = relay.relay({ id: 'concurrent', envelope: {} });
   await timeout('two');
+  assert.equal((await concurrent).status, 'unknown');
   assert.deepEqual(closes, []);
-  relay = new MachineRelay(ctx); // Hibernation between timeouts must not reset the streak.
   relay.webSocketMessage(pc, JSON.stringify({ type: 'probe', seq: 7 }));
   assert.deepEqual(pc.sent.pop(), { type: 'probe-reply', seq: 7 });
-  await timeout('three', true);
+  await timeout('three');
+  assert.deepEqual(closes, []);
+  relay = new MachineRelay(ctx); // Hibernation between timeouts must not reset the streak.
+  await timeout('four', true);
   assert.deepEqual(closes, [[4003, 'unresponsive']]);
   assert.deepEqual(phone.sent.pop(), { type: 'presence', online: false });
   const replacement = socket();
