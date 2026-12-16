@@ -9,7 +9,7 @@ import ExternalGuestCard from "./ExternalGuestCard.vue";
 import HireCodeCard from "./HireCodeCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterAdd from "./RosterAdd.vue";
-import { access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
+import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { HIRE_STEPS, accept_hire_preview, copy_seat_link, external_of, hire_error, hire_preview_ready, hire_step, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
@@ -140,7 +140,7 @@ function invite_status(name) {
     : Boolean(profile.adapter && (profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable));
   const unavailable = ready && view.value.launch.available && bridge.software_unavailable?.(profile) || "";
   if (unavailable) return { text: unavailable, tone: "warn" };
-  if (ready && access_unoffered(profile, view.value.launch.workspace?.project_access)) return { text: t("待选择项目权限"), tone: "warn" };
+  if (ready && access_unoffered(profile, member_default_access(view.value.launch))) return { text: t("待选择项目权限"), tone: "warn" };
   return ready ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
 }
 // Woken picks need the local service and a runnable entry; manual ones need neither.
@@ -332,7 +332,7 @@ async function submit_invitation() {
     const manual = pick.mode === "manual";
     const instance = instances.get(pick);
     const invited = await act("invite_member", { name: pick.name, access: manual ? "manual" : "runner",
-      project_access: profile.project_access || view.value.launch.workspace?.project_access || "read",
+      project_access: profile.project_access || member_default_access(view.value.launch),
       ...(!manual && profile.session_id ? { session_id: profile.session_id } : {}),
       ...(pick.card && !manual ? { card: pick.card, workflow_members: workflow.members } : {}), refresh: false });
     // Admission may already be durable when a later label/description update fails. Do not invite it twice on retry.

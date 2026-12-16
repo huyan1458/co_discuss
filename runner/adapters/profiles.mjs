@@ -448,6 +448,17 @@ export function project_access_rank(level) {
   return ALL_ACCESS.indexOf(level);
 }
 
+/**
+ * The level a software runs at when asked for `level`: that level when it offers it, else the nearest stronger one
+ * (全放开 included, so software offering only 全放开 runs at it and its card says so), else the nearest weaker one.
+ * Access the runner does not set (an App, a taken-over session's `own`) comes back unchanged.
+ */
+export function resolved_access(adapter, level = 'read') {
+  const levels = ADAPTER_PROFILES[adapter]?.access_levels, rank = project_access_rank(level);
+  if (!levels?.length || rank < 0 || levels.includes(level)) return level;
+  return levels.find(item => project_access_rank(item) > rank) || levels.findLast(item => project_access_rank(item) < rank);
+}
+
 /** Return the runner-managed project access level, or null for a member whose access is managed elsewhere. */
 export function managed_project_access(profile, fallback = 'read') {
   const facts = adapter_profile(profile?.adapter);

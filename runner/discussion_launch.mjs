@@ -1583,7 +1583,7 @@ function validate_create_preferences(input) {
       valid = Number.isInteger(value) && value >= minimum && value <= maximum;
     } else if (field === 'drive') valid = ['free', 'discussion', 'goal'].includes(value);
     else if (field === 'image_mode') valid = ['api', 'codex', 'both'].includes(value);
-    else if (field === 'host_project_access') valid = ['read', 'write', 'auto', 'full'].includes(value);
+    else if (field === 'host_project_access' || field === 'member_project_access') valid = ['read', 'write', 'auto', 'full'].includes(value);
     else if (field === 'platform_order') valid = Array.isArray(value) && value.length <= MAX_PLATFORM_ORDER && new Set(value).size === value.length && value.every(name => typeof name === 'string' && name.length <= MAX_PREFERENCE_MODEL_LENGTH);
     else if (field === 'preset_order') valid = Array.isArray(value) && value.length <= MAX_PRESET_ORDER && new Set(value).size === value.length && value.every(name => typeof name === 'string' && name.length <= MAX_PREFERENCE_MODEL_LENGTH);
     else if (field === 'workflow_category_order') valid = Array.isArray(value) && value.length <= MAX_WORKFLOW_CATEGORIES && new Set(value).size === value.length && value.every(id => typeof id === 'string' && id.length <= MAX_PREFERENCE_MODEL_LENGTH);
@@ -4994,7 +4994,7 @@ async function order_owner(home, input, { access_file, terminal }) {
 }
 
 // The owner's order-link actions (runner/order_links.mjs), the same names as the local web commands (backend/server.py).
-export const ORDER_LINK_COMMANDS = ['order-link-check', 'order-link-create', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-jev', 'order-link-revoke', 'order-link-delete',
+export const ORDER_LINK_COMMANDS = ['order-link-check', 'order-link-create', 'order-link-update-check', 'order-link-update', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-jev', 'order-link-revoke', 'order-link-delete',
   'order-key-create', 'order-key-list', 'order-key-revoke', 'order-room-list', 'order-list', 'order-view', 'order-decide'];
 
 /** Run one order-link action for its room (see order_owner); refusals keep their stable code and HTTP status. */

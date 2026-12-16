@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { external_of } from './external-members.js';
-import { adapter_profile, platform_adapters } from '../runner/adapters/profiles.mjs';
+import { adapter_profile, platform_adapters, resolved_access } from '../runner/adapters/profiles.mjs';
 /**
  * What an owner can do with one free-room member. The rail's member menu is the quick entry and the room overview
  * lays the same actions out in full, so both read them from here instead of keeping two lists.
@@ -27,14 +27,17 @@ export function reorder_roster_platforms(current, order) {
   return current.map(name => reordered.has(name) ? order[index++] : name);
 }
 
+/** The level a new member's card asks for when it names none: this launch's setting, else the 房间偏好 member default. */
+export const member_default_access = (launch) => launch?.workspace?.project_access || launch?.create_preferences?.member_project_access || "read";
+
 /**
- * Whether a card would run at a project access level its software does not offer: its own level, else the shared one.
- * Such a level is never raised (a software offering only 全放开 waits for the owner to pick it), so the card asks first.
+ * Whether a card would still run at a project access level its software does not offer after raising it to the nearest
+ * one offered (resolved_access): its own level, else the shared one. Only software offering no level at all stays here.
  */
 export function access_unoffered(profile, shared = "read") {
   const levels = adapter_profile(profile?.adapter)?.access_levels;
   const level = profile?.project_access || shared || "read";
-  return Boolean(levels && level !== "own" && !levels.includes(level));
+  return Boolean(levels && level !== "own" && !levels.includes(resolved_access(profile.adapter, level)));
 }
 
 /** A member is busy while it has queued requests or a live execution. */

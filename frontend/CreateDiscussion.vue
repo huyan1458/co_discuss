@@ -23,9 +23,8 @@ import WorkflowSelect from "./WorkflowSelect.vue";
 import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
-import { access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
+import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
-import { access_options } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
 
 const emit = defineEmits(["submit", "cancel"]);
@@ -95,7 +94,7 @@ const launch_ready = (name) => {
 // A card whose level its software cannot run at waits for the owner's choice instead of being raised.
 // The local service's check of the chosen entry and program; a path changed since is checked again at launch.
 const software_blocked = (name) => bridge.software_unavailable?.(view.value.launch.profiles[name]) || "";
-const access_pending = (name) => access_unoffered(view.value.launch.profiles[name], view.value.launch.workspace?.project_access);
+const access_pending = (name) => access_unoffered(view.value.launch.profiles[name], member_default_access(view.value.launch));
 const launching = computed(() => automatic.value && launchable.value);
 const room_ready = computed(() => selected_names.value.length > 0 && woken_names.value.every(launch_ready) && (!woken_names.value.length || launchable.value));
 // Smart scheduling runs in the local service, so it is offered whenever the service is connected.
@@ -187,6 +186,7 @@ const DRIVE_OPTIONS = [{ value: "free", label: t("不开启") }, { value: "discu
 // Machine-wide room preferences: stored in the local service and never saved into or overwritten by room templates.
 const HOST_ACCESS_OPTIONS = [{ value: "read", label: t("只读") }, { value: "write", label: t("可写") }, { value: "auto", label: t("自动") }, { value: "full", label: t("全放开") }];
 const host_access = computed(() => view.value.launch.create_preferences?.host_project_access || "read");
+const member_access = computed(() => view.value.launch.create_preferences?.member_project_access || "read");
 const DRIVE_HINTS = {
   free: t("成员被点名时工作，做完就停下等你。讨论和 Goal 都可以建房后再开启。"),
   discussion: t("主持人安排成员轮流发言，到上限或结束时停止。"),
@@ -434,15 +434,17 @@ function add_expert(name) {
   ensure_host();
 }
 
-/** The first member of a new room starts with the 房间偏好 host access, unless its card already asks for more or its software lacks that level. */
+/**
+ * The first member of a new room asks for the 房间偏好 host access instead of the member default, unless its card already
+ * asks for more; a level its software lacks is raised where shown and sent, and the card says so.
+ */
 function apply_host_access() {
-  const level = view.value.launch.create_preferences?.host_project_access;
+  const level = view.value.launch.create_preferences?.host_project_access || "read";
   const [name] = selected_names.value;
-  if (!name || !level || level === "read" || !bridge.launch_can_set_access(name, view.value.launch)) return;
+  if (!name || !bridge.launch_can_set_access(name, view.value.launch)) return;
   const profile = view.value.launch.profiles[name] || {};
   if ((profile.project_access || "read") !== "read") return;
-  if (access_options(profile.adapter, bridge.full_only_hint(profile.adapter), bridge.restricted_access_hint(profile)).find((option) => option.value === level)?.disabled) return;
-  bridge.write_launch(name, "project_access", level);
+  if (level !== (profile.project_access || member_default_access(view.value.launch))) bridge.write_launch(name, "project_access", level);
 }
 
 /** A preset moved to another platform: take the old card out and add one from the moved preset, keeping the host. */
@@ -578,6 +580,17 @@ async function choose_workflow(target) {
     ...(project ? { project_id: target.project_id, saved_project_id: project.id, project_name: project.name } : {}), members, auto });
   nextTick(ensure_host);
 }
+
+// A template that keeps a workflow (#35146) brings it back: chosen as by hand, so its cards add their members. One that is
+// gone or switched off is not applied silently; the panel says so and the room starts without it.
+watch(() => view.value.create_template_workflow, async (pending) => {
+  if (!pending) return;
+  bridge.clear_create_template_workflow();
+  await workflow_library.load_all();
+  const target = workflow_candidates.value.find((item) => workflow_key(item) === workflow_key(pending));
+  if (!target) return bridge.notify("warning", t("模板里的工作流「{name}」找不到或已停用，没有带出", { name: pending.label || pending.id }));
+  choose_workflow(target);
+}, { immediate: true });
 
 // 新建房间并启用 from the 工作流 page hands its workflow over once the panel is open.
 watch(workflow_library.create_start, (target) => {
@@ -723,13 +736,18 @@ const summary = computed(() => {
           <div class="create-preferences">
             <p class="create-preferences-note">{{ t("保存在本机，修改即时生效，不随房间模板保存或覆盖。") }}</p>
             <div class="create-preference-item">
-              <div class="create-preference-row">
-                <span id="create-host-access-label" class="create-preference-title">{{ t("主持人默认权限") }}</span>
-                <div class="expert-card-modes create-host-access" :class="{ 'is-locked': !view.launch.available }" role="radiogroup" aria-labelledby="create-host-access-label">
-                  <button v-for="option in HOST_ACCESS_OPTIONS" :key="option.value" type="button" role="radio" :disabled="!view.launch.available" :aria-checked="host_access === option.value" @click="bridge.write_create_preferences({ host_project_access: option.value })">{{ option.label }}</button>
-                </div>
+              <span id="create-host-access-label" class="create-preference-title">{{ t("主持人默认权限") }}</span>
+              <div class="expert-card-modes create-host-access" :class="{ 'is-locked': !view.launch.available }" role="radiogroup" aria-labelledby="create-host-access-label">
+                <button v-for="option in HOST_ACCESS_OPTIONS" :key="option.value" type="button" role="radio" :disabled="!view.launch.available" :aria-checked="host_access === option.value" @click="bridge.write_create_preferences({ host_project_access: option.value })">{{ option.label }}</button>
               </div>
-              <small class="create-preference-help">{{ view.launch.available ? t("新建房间时主持人的项目权限；软件不支持时为只读。") : t("连接本机服务后可设置。") }}</small>
+              <small class="create-preference-help">{{ view.launch.available ? t("新建房间时主持人的项目权限；软件不支持时自动提到它支持的最近一档。") : t("连接本机服务后可设置。") }}</small>
+            </div>
+            <div class="create-preference-item">
+              <span id="create-member-access-label" class="create-preference-title">{{ t("普通专家默认权限") }}</span>
+              <div class="expert-card-modes create-host-access" :class="{ 'is-locked': !view.launch.available }" role="radiogroup" aria-labelledby="create-member-access-label">
+                <button v-for="option in HOST_ACCESS_OPTIONS" :key="option.value" type="button" role="radio" :disabled="!view.launch.available" :aria-checked="member_access === option.value" @click="bridge.write_create_preferences({ member_project_access: option.value })">{{ option.label }}</button>
+              </div>
+              <small class="create-preference-help">{{ view.launch.available ? t("新建房间和邀请时其他成员的项目权限，卡片或预设自带的除外；软件不支持时自动提到它支持的最近一档。") : t("连接本机服务后可设置。") }}</small>
             </div>
             <div class="create-preference-item">
               <ChainRoundsField no-help :title="t('关联房间互传上限')" :name="t('关联房间互传条数')" :unlimited-label="t('关联房间互传条数不限')" :unit="t('条')" :disabled="!view.launch.available" :model-value="view.create_relay_rounds ?? 0" @update:model-value="bridge.write_create_relay_rounds($event)" />
@@ -793,10 +811,13 @@ const summary = computed(() => {
 /* Machine-wide room defaults live in their own card below Advanced settings so users see they sit outside templates. */
 .create-preferences { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 35%, transparent); }
 .create-preferences-note { margin: 0; color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.5; }
-.create-preference-item { display: flex; flex-direction: column; gap: 4px; }
+/* Title over help on the left; the control on the right sits on the help's line, not between the two (user #35155). */
+.create-preference-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title control" "help control"; align-items: end; gap: 4px 12px; }
 .create-preference-item + .create-preference-item { padding-top: 12px; border-top: 1px solid var(--ui-border-muted); }
-.create-preference-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 28px; }
-.create-preference-title { color: var(--ui-text); font-size: 13px; }
+.create-preference-item :deep(.limit-field), .create-preference-item :deep(.limit-field-row) { display: contents; }
+.create-preference-title, .create-preference-item :deep(.limit-field-title) { grid-area: title; color: var(--ui-text); font-size: 13px; }
+.create-preference-item > .create-host-access, .create-preference-item :deep(.limit-field-controls) { grid-area: control; align-self: end; }
+.create-preference-help { grid-area: help; }
 .create-host-access { width: 280px; max-width: 100%; }
 .create-host-access.is-locked { opacity: 0.5; }
 .create-host-access button { padding: 0 8px; white-space: nowrap; }
@@ -858,6 +879,7 @@ const summary = computed(() => {
   .create-advanced { padding-top: 8px; }
   .create-preferences { padding: 12px; gap: 10px; }
   .create-preference-item + .create-preference-item { padding-top: 10px; }
+  .create-preference-item { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "control" "help"; }
   .create-host-access { width: 100%; }
   .create-modes { grid-template-columns: 1fr; }
   .create-footer { padding: 8px 14px 10px; }

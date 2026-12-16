@@ -3886,7 +3886,9 @@ function unique_instance(base, taken) {
 function apply_expert_preset(name, preset) {
   const platform = platform_of(name);
   const base = preset_platform_profile(platform, state.launch.profiles[platform]);
-  const profile = { ...structuredClone(base), project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, preset.project_access || "read") };
+  // The card keeps the level it asks for (the preset's, else the member default); it is resolved to one its software offers
+  // where shown and sent, so a raised level can be marked on the card.
+  const profile = { ...structuredClone(base), project_access: preset.project_access || default_member_access() };
   // A saved preset leaves out an empty model, effort or speed (the software's own default), so a missing one is "",
   // not the platform card's last choice.
   for (const field of ["model", "effort", "service_tier"]) profile[field] = preset[field] || "";
@@ -3964,7 +3966,7 @@ function switch_preset_platform(name, platform, taken) {
   const previous = state.launch.profiles[name] || {};
   const instance = unique_instance(platform, new Set([platform, ...taken]));
   state.launch.profiles[instance] = { ...structuredClone(base),
-    project_access: full_only_hint(base.adapter) ? "full" : supported_access(base.adapter, previous.project_access || "read"),
+    project_access: previous.project_access || default_member_access(),
     preset_scope: origin.scope, preset_source: origin.name,
     ...(origin.project_id ? { preset_project_id: origin.project_id } : {}),
     ...(previous.preset_origin ? { preset_origin: previous.preset_origin } : {}),
@@ -11321,16 +11323,17 @@ function access_settable(adapter) {
 }
 
 /**
- * The level a software runs at when asked for `level`: that level if it offers it, else the nearest stronger one short
- * of 全放开, else the nearest weaker one. 全放开 is never reached by substitution: a software offering only it keeps the
- * asked level, which the runner refuses until the owner picks 全放开 themselves.
+ * The level a software runs at when asked for `level`: that level if it offers it, else the nearest stronger one
+ * (全放开 included; the card then warns it was raised), else the nearest weaker one. See resolved_access in
+ * runner/adapters/profiles.mjs.
  */
 function supported_access(adapter, level = "read") {
-  const levels = window.discuss_backup?.adapter_profile(adapter)?.access_levels;
-  if (!levels || levels.includes(level)) return level;
-  const order = ["read", "write", "auto", "full"], rank = order.indexOf(level);
-  return levels.find(item => item !== "full" && order.indexOf(item) > rank)
-    || levels.findLast(item => order.indexOf(item) < rank) || level;
+  return window.discuss_backup?.resolved_access?.(adapter, level) ?? level;
+}
+
+/** The level a new member's card asks for when it names none: this launch's setting, else the 房间偏好 member default. */
+function default_member_access() {
+  return state.launch.workspace.project_access || state.launch.create_preferences?.member_project_access || "read";
 }
 const MODEL_SOURCE_LABELS = { "codex-app-server": t('来自 Codex CLI 模型列表'), "claude-cli": t('来自 Claude CLI 模型列表'), "antigravity-cli": t('来自 Antigravity CLI 模型列表') };
 
@@ -11628,7 +11631,13 @@ function launch_options() {
 /** A new room also carries the optional smart scheduling choice; only a complete, enabled choice is sent. */
 function creation_launch_options() {
   const { enabled, provider, model, api_key_ref } = state.launch.scheduler;
-  return { ...launch_options(), ...(enabled && provider && model && api_key_ref ? { scheduler: { provider, model, api_key_ref } } : {}),
+  const options = launch_options();
+  // Each card runs at the level it shows: the one it asks for, raised to the nearest its software offers.
+  for (const profile of Object.values(options.participants || {})) {
+    if (!access_settable(profile.adapter) || profile.project_access === "own") continue;
+    profile.project_access = full_only_hint(profile.adapter) ? "full" : supported_access(profile.adapter, profile.project_access || default_member_access());
+  }
+  return { ...options, ...(enabled && provider && model && api_key_ref ? { scheduler: { provider, model, api_key_ref } } : {}),
     ...(state.create_host_workflows ? { host_workflows: true, ...(state.create_host_permissions ? { host_permissions: state.create_host_permissions } : {}) } : {}),
     ...(state.create_workflow ? { workflow: create_workflow_binding(state.create_workflow) } : {}),
     ...(state.create_api_max_requests !== DEFAULT_API_MAX_REQUESTS ? { api_max_requests: state.create_api_max_requests } : {}),
@@ -12059,7 +12068,7 @@ function launch_can_set_access(name, launch = state.launch) {
 }
 
 function launch_access(name) {
-  return state.launch.profiles[name]?.project_access || state.launch.workspace.project_access || "read";
+  return supported_access(state.launch.profiles[name]?.adapter, state.launch.profiles[name]?.project_access || default_member_access());
 }
 
 /** Why only 全放开 can be chosen for this software here, or '' when every level it supports is open. */

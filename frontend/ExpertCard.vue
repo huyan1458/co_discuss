@@ -18,7 +18,7 @@ import SessionBrowser from "./SessionBrowser.vue";
 import WorkflowExperts from "./WorkflowExperts.vue";
 import { LEND_DURATIONS, SCOPES, WAKES, scope_label } from "./external-members.js";
 import { profile_quota, quota_peak, quota_text, quota_title } from "./quota.js";
-import { MAX_LABEL } from "./member-actions.js";
+import { MAX_LABEL, member_default_access } from "./member-actions.js";
 import { adapter_profile, effective_service_tier, same_session_family } from "../runner/adapters/profiles.mjs";
 import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, READ_RULE, access_label as access_source, access_options, free_task_text } from "../runner/expert_prompts.mjs";
 // The runner names the levels in Chinese; the page shows them in its own language.
@@ -181,7 +181,16 @@ const sets_access = computed(() => Boolean(preset.value) || automatic.value && b
 const local_connection = computed(() => !preset.value && automatic.value && profile.value.adapter !== "api");
 const full_only = computed(() => bridge.full_only_hint(profile.value.adapter));
 const restricted_hint = computed(() => bridge.restricted_access_hint(profile.value));
-const access = computed(() => full_only.value ? "full" : bridge.supported_access(profile.value.adapter, profile.value.project_access || view.value.launch.workspace?.project_access || "read"));
+// The level the card asks for (its own, else the member default) and the one it runs at: raised to the nearest its software offers.
+const wanted_access = computed(() => profile.value.project_access || member_default_access(view.value.launch));
+const access = computed(() => full_only.value ? "full" : bridge.supported_access(profile.value.adapter, wanted_access.value));
+const ACCESS_ORDER = ["read", "write", "auto", "full"];
+const raised = computed(() => ACCESS_ORDER.indexOf(access.value) > ACCESS_ORDER.indexOf(wanted_access.value) && ACCESS_ORDER.indexOf(wanted_access.value) >= 0);
+// The front's 项目 row; a raised level is marked there (red at 全放开) and explained on hover, without adding a row.
+const access_fact = (warn) => raised.value ? {
+  label: t('项目'), value: t('{level} · 已自动提权', { level: access_label(access.value) }), tone: access.value === "full" ? "error" : "warn",
+  title: t('本机这个软件不支持“{wanted}”，已自动提到它支持的“{level}”', { wanted: access_label(wanted_access.value), level: access_label(access.value) }),
+} : { label: t('项目'), value: access_label(access.value), ...(warn && access.value !== "read" ? { tone: "warn" } : {}) };
 // Who starts the member and whether it can host: the two things the delivery choice changes and a user must see before inviting.
 const launch_fact = computed(() => props.mode === "manual" ? t('你来启动 · 自主发言')
   : t('程序启动 · {value1}', { value1: resuming.value ? t('续接会话') : profile.value.adapter === "api" ? t('调用 API') : t('新会话') }));
@@ -200,7 +209,7 @@ const facts = computed(() => preset.value ? [
     : { label: t('模型'), value: profile.value.model || t('软件默认模型') },
   ...profile.value.effort ? [{ label: t('强度'), value: effort_label.value }] : [],
   ...speed_fact.value,
-  ...props.joining ? [] : [{ label: t('项目'), value: access_label(access.value), ...(access.value !== "read" ? { tone: "warn" } : {}) }],
+  ...props.joining ? [] : [access_fact(true)],
 ] : [
   ...automatic.value ? [{ label: t('状态'), value: props.status.text, tone: props.status.tone }] : [],
   { label: t('启动'), value: launch_fact.value },
@@ -213,7 +222,7 @@ const facts = computed(() => preset.value ? [
   ...configurable.value ? [{ label: t('强度'), value: effort_label.value }] : [],
   ...configurable.value ? speed_fact.value : [],
   // A workflow card that may change files is pointed out before it joins.
-  ...sets_access.value && !props.joining ? [{ label: t('项目'), value: access_label(access.value), ...(props.workflow && access.value !== "read" ? { tone: "warn" } : {}) }] : [],
+  ...sets_access.value && !props.joining ? [access_fact(Boolean(props.workflow))] : [],
   // The crown already offers hosting and the badge names the host, so only the refusal needs a row.
   ...props.hosting && !props.host && !props.hostable ? [{ label: t('主持'), value: host_fact.value }] : [],
   ...props.joining && trust.value ? [{ label: t('本机权限'), value: scope_label(trust.value.confined), ...(trust.value.confined ? {} : { tone: "warn" }) }] : [],

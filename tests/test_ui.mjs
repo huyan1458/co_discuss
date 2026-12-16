@@ -8,9 +8,9 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { access_unoffered, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { access_unoffered, member_default_access, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
-import { adapter_capabilities, adapter_profile } from "../runner/adapters/profiles.mjs";
+import { adapter_capabilities, adapter_profile, resolved_access } from "../runner/adapters/profiles.mjs";
 import { is_platform_skill } from "../frontend/moss-skills.js";
 import { slash_insertion } from "../runner/slash_names.mjs";
 import { format_duration, replay_follow_window, snapshot_at, step_follow_window, timeline_axis, timeline_rows, timeline_segments, timeline_summary } from "../frontend/timeline-model.js";
@@ -1127,16 +1127,16 @@ test('official roster uses the default group order and preserves the other row w
 
 test('API project access is chosen like a CLI, and switching software drops a level the new one may lack', async () => {
   const f = theme_fixture(), state = f.context.test_state, calls = [];
-  f.context.window.discuss_backup = { adapter_profile };
+  f.context.window.discuss_backup = { adapter_profile, resolved_access };
   Object.assign(f.context, { render_launch_settings() {}, render_launch_summaries() {}, refresh_room: async () => {},
     local_launch_request: async (route, payload) => { calls.push(payload); return { free: { members: [] } }; } });
   state.launch.workspace = { cwd: 'C:\\project', project_access: 'read' };
   state.launch.profiles.Codex = { adapter: 'codex_cli', project_access: 'full', cwd: 'C:\\project' };
   f.context.write_launch_field('Codex', 'adapter', 'api');
   assert.equal(f.context.launch_can_set_access('Codex'), true);
-  assert.equal(f.context.supported_access('trae_cli', 'read'), 'read', 'a software offering only 全放开 is never raised to it');
+  assert.equal(f.context.supported_access('trae_cli', 'read'), 'full', 'a software offering only 全放开 is raised to it');
   assert.equal(f.context.supported_access('trae_cli', 'full'), 'full', 'an explicit 全放开 stays');
-  assert.equal(f.context.supported_access('deepseek_harness', 'auto'), 'write', 'a missing level falls back below 全放开');
+  assert.equal(f.context.supported_access('deepseek_harness', 'auto'), 'full', 'a missing level is raised to the nearest offered one');
   assert.equal(state.launch.profiles.Codex.project_access, undefined, 'a CLI-only level does not carry over to the API');
   assert.equal(state.launch.profiles.Codex.cwd, 'C:\\project');
   assert.equal(f.context.launch_access('Codex'), 'read');
@@ -1149,7 +1149,13 @@ test('API project access is chosen like a CLI, and switching software drops a le
   assert.equal(calls[0].participants.Codex.project_access, 'write');
   state.launch.profiles.TRAE = { adapter: 'trae_cli' };
   await f.context.invite_member({ name: 'TRAE', access: 'runner' });
-  assert.equal(calls[1].participants.TRAE.project_access, 'read', 'inviting without choosing 全放开 does not grant it');
+  assert.equal(calls[1].participants.TRAE.project_access, 'full', 'a software offering only 全放开 joins at it, as its card shows');
+  // A new room sends each card at the level it shows: its own, else the 房间偏好 member default, raised where lacking.
+  state.launch.workspace = { cwd: 'C:\\project' };
+  state.launch.create_preferences = { member_project_access: 'write' };
+  state.launch.profiles = { 'Codex-2': { adapter: 'codex_cli' }, Doubao: { adapter: 'doubao' }, Claude: { adapter: 'codex_cli', project_access: 'read' } };
+  const sent = f.context.creation_launch_options().participants;
+  assert.deepEqual([sent['Codex-2'].project_access, sent.Doubao.project_access, sent.Claude.project_access], ['write', 'full', 'read']);
   assert.doesNotMatch(f.context.access_options('', '沿用本次设置', 'api'), /value="(write|read|full)"\s+disabled/);
   assert.match(f.context.access_options('', '沿用本次设置', 'api'), /value="auto"\s+disabled/);
 });
@@ -1188,13 +1194,17 @@ test('switching between entries that run different programs drops the other entr
   state.launch.profiles.Codex = { adapter: 'codex_cli', executable: 'C:\\codex\\codex.exe' };
   f.context.write_launch_field('Codex', 'adapter', 'codex');
   assert.equal(state.launch.profiles.Codex.executable, 'C:\\codex\\codex.exe', 'entries sharing a program keep it');
-  assert.equal(f.context.supported_access('trae_app', 'read'), 'read', 'TRAE CN is not raised to 全放开');
 });
 
-test('a card asks for a project access level its software offers instead of running at one it lacks', () => {
-  assert.equal(access_unoffered({ adapter: 'trae_app' }, 'read'), true, 'the shared 只读 is not raised to 全放开');
+test('a level a software lacks is raised to the nearest one it offers, so the card no longer waits for a pick', () => {
+  assert.equal(resolved_access('doubao', 'read'), 'full');
+  assert.equal(resolved_access('trae_app', 'write'), 'full');
+  assert.equal(resolved_access('deepseek_harness', 'write'), 'write', 'an offered level stays');
+  assert.equal(resolved_access('antigravity_cli', 'auto'), 'full', 'a missing 自动 goes up, not down');
+  assert.equal(resolved_access('codex', 'read'), 'read', 'an App keeps its own permissions');
+  assert.equal(access_unoffered({ adapter: 'doubao' }, 'read'), false, 'Doubao is no longer held back by the shared 只读');
   assert.equal(access_unoffered({ adapter: 'trae_app', project_access: 'full' }, 'read'), false);
-  assert.equal(access_unoffered({ adapter: 'trae_cli' }, 'write'), true);
+  assert.equal(access_unoffered({ adapter: 'trae_cli' }, 'write'), false);
   assert.equal(access_unoffered({ adapter: 'codex_cli' }, 'read'), false);
   assert.equal(access_unoffered({ adapter: 'codex' }, 'read'), false, 'an App keeps its own permissions');
   assert.equal(access_unoffered({ adapter: 'trae_app', project_access: 'own' }), false, 'a taken-over session keeps its own');
@@ -2783,14 +2793,14 @@ function expert_card_fixture(initial_preset = null) {
   const reads = [];
   const bridge = { launch_clients: { Codex: [{ value: "codex_cli", label: "Codex CLI" }, { value: "codex", label: "Codex App" }] },
     launch_can_set_access: (name, launch) => Boolean(adapter_profile(launch.profiles[name]?.adapter)?.access_levels),
-    supported_access: (adapter, level) => level,
+    supported_access: (adapter, level) => resolved_access(adapter, level),
     full_only_hint: () => '',
     launch_model_state: (name, launch, profile = launch.profiles[name]) => ({ supported: profile?.adapter === "codex_cli", efforts: ["low", "high"] }),
     load_launch_models: name => reads.push(name),
     write_launch: (name, field, value) => { view.value.launch.profiles[name][field] = value; },
     restore_launch_profile: (name, profile) => { view.value.launch.profiles[name] = profile; },
     description_draft: () => "", platform_of: name => name.split('-')[0], default_name: name => name, preset_origin_info: () => null };
-  const context = vm.createContext({ computed, ref, nextTick, defineProps: () => props, defineEmits: () => () => {}, access_label, access_source: access_label, access_options,
+  const context = vm.createContext({ computed, ref, nextTick, defineProps: () => props, defineEmits: () => () => {}, access_label, access_source: access_label, access_options, member_default_access,
     defineModel: () => preset, adapter_profile, EXPERT_PROMPT_PRESETS, profile_quota, quota_peak, quota_text, quota_title,
     inject: () => ({ view, bridge }), useSpring: () => angle, useReducedMotion: () => reduced, document,
     watch: (...args) => { const stop = watch(...args); cleanups.push(stop); return stop; },
@@ -2805,6 +2815,19 @@ function expert_card_fixture(initial_preset = null) {
   return { context, props, preset, view, reduced, angle, refs, document, calls, listeners, reads,
     cleanup: () => cleanups.forEach((callback) => callback()) };
 }
+
+test('a card raised above the member default says so on its front', () => {
+  const f = expert_card_fixture();
+  const project = () => vm.runInContext('facts.value.find(fact => fact.label === "项目")', f.context);
+  f.view.value.launch.create_preferences = { member_project_access: 'write' };
+  assert.equal(project().value, '可写', 'the 房间偏好 member default applies to a card naming no level');
+  assert.equal(project().tone, undefined);
+  f.view.value.launch.profiles.Codex = { adapter: 'doubao' };
+  assert.equal(project().value, '全放开 · 已自动提权');
+  assert.equal(project().tone, 'error');
+  assert.match(project().title, /不支持“可写”/);
+  f.cleanup();
+});
 
 test('expert card offers project permissions for CLI and API members', () => {
   const f = expert_card_fixture();
@@ -2864,7 +2887,7 @@ function create_form_fixture() {
       view.value.experts[id][`${name}-${number}`] = mode;
     } };
   const context = vm.createContext({ computed, ref, nextTick, defineProps: () => ({}), defineEmits: () => event => submissions.push(event),
-    access_unoffered, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
+    access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
     use_workflow_library: () => ({ all_list: ref(null) }),
     inject: () => ({ view, bridge, is_running: name => pending.value === name, act: () => {} }), onMounted: callback => callback(), onBeforeUnmount: () => {},
     window: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} }, document: { hidden: false },
@@ -4190,7 +4213,7 @@ function participant_connection_fixture(props = {}) {
   };
   // No external user in these rooms: the guest store stays empty.
   const dialog = vm.createContext({ computed, ref, watch, onBeforeUnmount() {}, defineProps: () => props, defineModel: () => ref(false),
-    use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
+    access_unoffered, member_default_access, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
     inject: () => ({ view, bridge: { launch_clients: {}, platform_of: (name) => name.split("-")[0],
       unique_instance: (base, taken) => { let name = base; for (let number = 2; taken.has(name); number++) name = `${base}-${number}`; return name; } }, pending, act }) });
   const invite_dialog = readFileSync(new URL("../frontend/InviteDialog.vue", import.meta.url), "utf8");
