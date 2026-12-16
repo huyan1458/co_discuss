@@ -120,7 +120,7 @@ const launch_versions = new Map();
 
 /** Required for both invitation and service-code launches. Pi's tool boundary ships with the runner. */
 export function lending_requirement(profile, public_web = false) {
-  return { project_access: 'read', verified: adapter_profile(profile.adapter)?.kind !== 'api',
+  return { project_access: 'read',
     boundary: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: public_web ? 'on' : 'off', host_context: 'strip' } };
 }
 
@@ -179,66 +179,18 @@ function launch_version(profile, home) {
   return entry;
 }
 
-// Bind the test to the launch recipe, never to per-request paths, credentials or the text being answered.
-function launch_fingerprint(profile, requirement, environment, { version, stamp }) {
-  const { adapter, executable } = profile;
-  const boundary = Object.entries(requirement.boundary || {}).sort(([a], [b]) => a.localeCompare(b));
-  const hash = createHash('sha256').update(JSON.stringify([adapter, executable, stamp, version,
-    environment.platform || process.platform, process.arch, requirement.project_access, boundary]));
-  const files = ['index.mjs', 'profiles.mjs', 'lending.mjs', 'common.mjs', '../external_client.mjs',
-    '../expert_prompts.mjs', adapter + '.mjs'];
-  if (adapter === 'api') files.push('api_pi.mjs', 'api_pi_extension.mjs');
-  if (adapter === 'antigravity_cli') files.push('cli.mjs');
-  if (adapter_capabilities(adapter).lend.shell === 'codiscuss_only') files.push('claude_lockdown_hook.mjs');
-  for (const file of files) hash.update(readFileSync(new URL(file, import.meta.url)));
-  return hash.digest('hex');
-}
-
-function verified_launch(home, evidence) {
-  if (!home || !evidence.version || !evidence.fingerprint) return false;
-  try {
-    const path = join(home, 'launch-verifications', evidence.fingerprint + '.json');
-    const saved = JSON.parse(readFileSync(path, 'utf8'));
-    return saved.adapter === evidence.adapter && saved.version === evidence.version && saved.fingerprint === evidence.fingerprint
-      && Array.isArray(saved.passed) && evidence.required.every(item => saved.passed.includes(item));
-  } catch { return false; }
-}
-
-function launch_decision(profile, requirement, environment) {
-  const config = typeof profile === 'string' ? { adapter: profile } : profile;
-  const { adapter } = config;
-  const evidence = { adapter, version: '', fingerprint: '', required: Object.keys(requirement.boundary || {}) };
-  let probe;
-  // Check declarations first. A refused dispatch must not start the CLI, even to ask for its version.
-  const result = resolve_declared_launch(config, requirement, environment, lend => {
-    probe = launch_version(config, environment.service_home);
-    evidence.version = probe.version || '';
-    if (!evidence.version) return false;
-    if (requirement.boundary?.host_context === 'strip') evidence.required.push('cross_lease', 'answer');
-    if (lend.shell === 'codiscuss_only' && requirement.boundary?.shell) evidence.required.push('hook_failure');
-    if (adapter_profile(adapter)?.sandbox_needs_desktop) evidence.required.push('sandbox_failure');
-    try { evidence.fingerprint = launch_fingerprint(config, requirement, environment, probe); }
-    catch { return false; }
-    return verified_launch(environment.service_home, evidence);
-  });
-  if (environment.report_version && !probe) {
-    probe = launch_version(config, environment.service_home);
-    evidence.version = probe.version || '';
-  }
-  return { decision: { ...result, version: evidence.version, verification: evidence }, probe };
-}
-
-/** A synchronous dispatch never waits for a child. Unknown or changed CLI versions stay unverified. */
+/** Lending is decided by what each adapter declares; real-machine tests are a manual tool (`codiscuss admin lending verify`). */
 export function resolve_launch(profile, requirement = {}, environment = {}) {
-  return launch_decision(profile, requirement, environment).decision;
+  const config = typeof profile === 'string' ? { adapter: profile } : profile;
+  const result = resolve_declared_launch(config, requirement, environment);
+  return environment.report_version ? { ...result, version: launch_version(config, environment.service_home).version || '' } : result;
 }
 
-/** Verification can await the shared background probe before checking the current installation again. */
-export async function resolve_launch_async(profile, requirement = {}, environment = {}) {
-  const { decision, probe } = launch_decision(profile, requirement, environment);
-  if (!probe?.pending) return decision;
+/** The installed version of a profile's software, waiting for a first probe; empty when it cannot be read. */
+export async function software_version(profile, home) {
+  const probe = launch_version(profile, home);
   await probe.pending;
-  return probe.version ? resolve_launch(profile, requirement, environment) : decision;
+  return probe.version || '';
 }
 
 /** Local-only readout for the admin panel, with the same defaults as a new service. */

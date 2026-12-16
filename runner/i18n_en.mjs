@@ -10,7 +10,7 @@ export default {
   '借出专家只能显式提交回答': 'Lent experts must explicitly submit their replies',
   '未通过借出检查，缺项为 {missing}。': 'Lending checks failed. Unmet requirements: {missing}.',
   '未通过借出检查，本次请求未处理。': 'Lending checks failed. This request was not processed.',
-  '服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项并重新验证。缺项为 {missing}。': 'Service “{title}” failed lending checks and has paused new requests. Run codiscuss admin lending status and verify again. Unmet requirements: {missing}.',
+  '服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项。缺项为 {missing}。': 'Service “{title}” failed lending checks and has paused new requests. Run codiscuss admin lending status to see what is unmet. Unmet requirements: {missing}.',
   "TRAE CN 未发送本次任务（{stage}）。": "TRAE CN did not send this task ({stage}).",
   "TRAE CN 已结束，但房间没有收到本次执行的回答。": "The TRAE CN turn ended without a reply reaching the room for this execution.",
   "TRAE CN 正在核验另一个独立窗口。": "TRAE CN is verifying another dedicated window.",

@@ -34,7 +34,7 @@ const LENDING_REASONS = {
   dpapi_current_user: t("Windows 沙箱使用其他系统账号，无法读取当前账号加密保存的房间密钥"),
   shell_not_confined: t("此软件无法将命令限制在允许的范围内"),
   host_context_inherited: t("此软件仍会加载本机个人规则、技能或记忆"),
-  not_verified: t("本机尚无当前版本和启动配置通过全部隔离测试的记录"),
+  not_verified: t("该软件尚未通过隔离实测，暂不支持借出"),
   reads_unconfined: t("此软件无法把读取限制在指定目录"),
   writes_unconfined: t("此软件无法把写入限制在临时目录"),
   shell_codiscuss_only: t("此软件仍可运行 codiscuss 命令"),

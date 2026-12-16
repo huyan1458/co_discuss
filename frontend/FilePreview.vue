@@ -72,10 +72,10 @@ function change_font_scale(steps) {
 }
 
 const name_of = (path) => path.split("/").pop() || t('文件预览');
-// Files show only within the room folder they were opened in, or within their room when it is in no folder (user
-// 2026-11-23): another folder's room shows its own tabs, and each scope keeps its own open tab and window state.
-const room_folders = computed(() => new Map(view.value.rooms.map((room) => [room.id, room.folder_id || ""])));
-const scope_of = (room_id) => { const folder = room_folders.value.get(room_id); return folder ? `folder:${folder}` : `room:${room_id}`; };
+// Files show only within the room they were opened in (user 2026-12-16 #35089/#35092): switching to another room—even
+// in the same folder—hides both the preview pane and its floating capsule, and returning restores that room's tabs and
+// window state.
+const scope_of = (room_id) => `room:${room_id || ""}`;
 const current_scope = computed(() => scope_of(view.value.share_draft?.room_id || view.value.room?.id || ""));
 const shown_tabs = computed(() => tabs.value.filter((item) => scope_of(item.room_id) === current_scope.value));
 const scope_states = new Map();

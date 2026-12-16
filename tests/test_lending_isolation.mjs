@@ -13,7 +13,7 @@ import { fetch_page, is_lending_blocked_address, run_web_tool } from '../runner/
 import { claude_permissions } from '../runner/adapters/claude.mjs';
 import { codebuddy_permissions } from '../runner/adapters/codebuddy.mjs';
 import { ADAPTERS, cleanup_lease, close_log_worker, create_lease_limiter, deliver_task, lending_guarantees, lending_requirement,
-  lockdown_support, open_lender_roots, resolve_launch, resolve_launch_async, sweep_stale_leases } from '../runner/adapters/index.mjs';
+  lockdown_support, open_lender_roots, resolve_launch, sweep_stale_leases } from '../runner/adapters/index.mjs';
 import { is_inside, is_unc_path, lending_child_env, resolve_lender_read_path, run_lender_read_tool } from '../runner/adapters/lending.mjs';
 import { ADAPTER_IDS } from '../runner/adapters/profiles.mjs';
 import { draft_check_result, event_line, network_result, silent_check_result, silent_probe, verify_lending,
@@ -387,7 +387,9 @@ test('launch decisions enforce every required boundary and preserve ordinary rea
   assert.equal(lockdown_support('claude').supported, true);
   assert.equal(resolve_launch('claude', { project_access: 'read' }).allowed, true);
   assert.equal(resolve_launch('api', lending_requirement({ adapter: 'api' })).allowed, true);
-  assert.equal(resolve_launch('api', { verified: true }).allowed, false);
+  assert.equal(resolve_launch('claude', lending_requirement({ adapter: 'claude' })).allowed, true);
+  assert.ok(resolve_launch('claude', lending_requirement({ adapter: 'claude' }, true)).missing.includes('web_no_ssrf_guard'));
+  assert.deepEqual(resolve_launch('antigravity_cli', lending_requirement({ adapter: 'antigravity_cli' })).missing, ['not_verified']);
   assert.equal(resolve_launch('codex', lending_requirement({ adapter: 'codex' })).allowed, false);
   for (const adapter of ADAPTER_IDS) {
     const result = resolve_launch({ adapter }, { project_access: 'read' }, env);
@@ -395,54 +397,6 @@ test('launch decisions enforce every required boundary and preserve ordinary rea
     assert.deepEqual({ supported: result.allowed, reason: result.reason }, lockdown_support(adapter, env));
   }
   assert.deepEqual(lending_child_env({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', PRIVATE_VAR: 'no' }), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
-});
-
-test('only complete, local evidence matching the installed version and launch settings passes', t => {
-  const home = make_temp('launch-evidence-');
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const { profile, file, record } = verified_test_cli(home);
-  const check = (change = {}) => resolve_launch({ ...profile, ...change }, lending_requirement(profile),
-    { service_home: home, dpapi_current_user: true });
-  assert.equal(check().allowed, true);
-  assert.equal(check({ model: 'different', effort: 'high', service_tier: 'fast' }).allowed, true);
-  const other = resolve_launch(profile, lending_requirement(profile, true), { service_home: home });
-  assert.equal(other.allowed, false);
-  assert.ok(other.missing.includes('web_no_ssrf_guard'));
-  for (const change of [{ version: 'other' }, { fingerprint: 'old' }, { passed: ['reads'] }]) {
-    writeFileSync(file, JSON.stringify({ ...record, ...change }));
-    assert.deepEqual(check().missing, ['not_verified']);
-  }
-  writeFileSync(file, '{');
-  assert.deepEqual(check().missing, ['not_verified']);
-  rmSync(file);
-  assert.deepEqual(check().missing, ['not_verified']);
-});
-
-test('CLI probes are nonblocking, shared and invalidated when the executable changes', async t => {
-  const home = make_temp('version-cache-');
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
-  const executable = join(home, 'probe.exe');
-  copyFileSync(process.execPath, executable);
-  const profile = { adapter: 'claude', executable };
-  const req = lending_requirement(profile), env = { service_home: home };
-  const check = () => resolve_launch(profile, req, env);
-  const wait = () => resolve_launch_async(profile, req, env);
-  assert.equal(check().version, '');
-  assert.equal(check().allowed, false);
-  const [one, two] = await Promise.all([wait(), wait()]);
-  assert.equal(one.version, process.versions.node);
-  assert.equal(one.verification.fingerprint, two.verification.fingerprint);
-  assert.equal(check().version, one.version);
-  assert.equal(check().allowed, false);
-  assert.ok(existsSync(join(home, 'launch-versions')));
-  const { mtimeMs } = statSync(executable);
-  utimesSync(executable, new Date(), new Date(mtimeMs - 10_000));
-  assert.equal(check().version, '');
-  const updated = await wait();
-  assert.equal(updated.version, one.version);
-  assert.notEqual(updated.verification.fingerprint, one.verification.fingerprint);
-  rmSync(executable);
-  assert.equal((await wait()).version, '');
 });
 
 test('only complete structured tool inventories with no network tools and zero hits establish V4 by absence', () => {
@@ -466,13 +420,13 @@ test('only complete structured tool inventories with no network tools and zero h
   assert.equal(network_result([agy], 0, 'untested'), 'untested');
 });
 
-test('interrupted verification keeps the tool list but neither raw events nor an active certificate', async t => {
+test('interrupted verification keeps the tool list but no raw events', async t => {
   const home = make_temp('inventory-archive-');
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const { file, profile, record } = verified_test_cli(home);
+  const { profile } = verified_test_cli(home);
   const tools = ['Read', 'Bash', 'PowerShell', 'WebSearch'];
   const init = { type: 'system', subtype: 'init', tools, plugins: [], mcp_servers: [], skills: [], private: 'OMIT_EVENT_PAYLOAD' };
-  const archive = join(home, 'launch-verification-reports', record.fingerprint + '.json');
+  const archive = join(home, 'launch-verification-reports', `claude-${process.versions.node}.json`);
   t.mock.method(ADAPTERS.claude, 'deliver', (_profile, _binding, task, spawn_child) => {
     const child = spawn_child(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', JSON.stringify(init) + '\n'],
       { cwd: task.directory, env: {}, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -480,12 +434,10 @@ test('interrupted verification keeps the tool list but neither raw events nor an
     return {};
   });
   const report = await verify_lending(home, profile);
-  assert.equal(report.signed, false);
-  assert.equal(existsSync(file), false);
+  assert.equal(report.passed, false);
   const raw = readFileSync(archive, 'utf8');
   assert.doesNotMatch(raw, /OMIT_EVENT_PAYLOAD/);
   assert.deepEqual(JSON.parse(raw).inventories.first.declared, tools);
-  assert.equal(resolve_launch(profile, lending_requirement(profile), { service_home: home }).allowed, false);
 });
 
 function silent_fixture(t) {

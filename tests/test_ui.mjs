@@ -26,7 +26,7 @@ import { account_peaks, cell_text, member_quota, ordered_lines, pinned_lines, pr
   quota_rows, quota_state, quota_text, quota_title, remaining_fraction } from "../frontend/quota.js";
 import { build_default_share_copy, encode_cover, resolve_share_copy, share_card_diagnostic } from "../frontend/share-card.js";
 import { VISUAL_RESULT_LIMIT, inline_visual_collapsed, inline_visual_document, inline_visual_height, inline_visual_input, remember_visual_height, remembered_visual_height, send_visual_theme, start_visual_tab, visual_result } from "../frontend/inline-visual.js";
-import { excerpts_markdown, file_preview, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
+import { excerpts_markdown, file_preview, html_document, html_loads_local_files, put_visual_result } from "../frontend/file-preview.js";
 import { declined, external_of, external_tag, invited_items, remaining_label, take_join_fragment } from "../frontend/external-members.js";
 
 // Sliced component code calls t() for interface text; every sandbox gets the translator (Chinese here).
@@ -7362,6 +7362,62 @@ test("an inline visual forwards unconsumed scroll input to its parent and ignore
   ]);
   assert.equal(inline_visual_input({ source: {}, data: posted[0] }, own), null);
   assert.equal(inline_visual_input({ source: own, data: { codiscuss_visual_input: { type: "click" } } }, own), null);
+});
+
+test("html_document intercepts same-document fragment links so srcdoc frames scroll instead of navigating", () => {
+  const html = html_document('<!doctype html><nav><a href="#deal">Deal</a></nav><section id="deal"></section>');
+  const shim = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+  let click_handler = null;
+  const scrolled = [], window_scrolls = [];
+  const make_el = (id, tag = "SECTION") => ({ id, tagName: tag, scrollIntoView() { scrolled.push(id); } });
+  const elements = new Map([["deal", make_el("deal")], ["优惠", make_el("优惠")]]);
+  const named = new Map([["legacy", [make_el("legacy", "A")]]]);
+  const window_stub = {
+    scrollTo(x, y) { window_scrolls.push([x, y]); },
+    document: {
+      addEventListener(type, fn) { if (type === "click") click_handler = fn; },
+      getElementById(id) { return elements.get(id) || null; },
+      getElementsByName(name) { return named.get(name) || []; },
+    },
+  };
+  vm.runInNewContext(shim, Object.assign(window_stub, { window: window_stub }));
+  assert.equal(typeof click_handler, "function");
+
+  const make_link = (href, { target = "", download = false } = {}) => ({
+    target,
+    hasAttribute: (attr) => attr === "download" && download,
+    getAttribute: (attr) => (attr === "href" ? href : null),
+    closest: (selector) => (selector.includes("href^='#'") && href.startsWith("#") ? link_ref : null),
+  });
+  let link_ref = null;
+  const click = (href, opts = {}, ev = {}) => {
+    link_ref = make_link(href, opts);
+    let prevented = false;
+    click_handler({
+      button: 0,
+      defaultPrevented: false,
+      target: link_ref,
+      preventDefault() { prevented = true; },
+      ...ev,
+    });
+    return prevented;
+  };
+
+  assert.equal(click("#deal"), true);
+  assert.equal(click("#%E4%BC%98%E6%83%A0"), true);
+  assert.equal(click("#legacy"), true);
+  assert.deepEqual(scrolled, ["deal", "优惠", "legacy"]);
+
+  assert.equal(click("#top"), true);
+  assert.equal(click("#"), true);
+  assert.deepEqual(window_scrolls, [[0, 0], [0, 0]]);
+
+  // Non-fragment, already prevented, or external target links pass through untouched.
+  assert.equal(click("https://example.com"), false);
+  assert.equal(click("#deal", { target: "_blank" }), false);
+  assert.equal(click("#deal", {}, { defaultPrevented: true }), false);
+  assert.equal(click("#deal", {}, { ctrlKey: true }), false);
+  assert.equal(scrolled.length, 3);
 });
 
 test("referenced images group under their paragraph or list item without splitting sentences, and keep badges when multiple", () => {

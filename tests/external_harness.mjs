@@ -24,17 +24,9 @@ const PYTHON_START_MS = 20000;
 const REQUEST_TIMEOUT_MS = 15000;
 const RELAY_ROUTE = /^\/api\/machines\/([A-Za-z0-9_-]+)\/([a-z-]+)$/;
 
-/** Test evidence for the fake runner (Node), never an installed AI or the user's service directory. */
-export function verified_test_cli(home, settings = {}) {
-  const profile = { ...settings, adapter: 'claude', executable: process.execPath };
-  const { verification } = resolve_launch(profile, lending_requirement(profile), { service_home: home, dpapi_current_user: true });
-  if (!verification.fingerprint) throw new Error('Test executable did not report a version');
-  const directory = join(home, 'launch-verifications');
-  mkdirSync(directory, { recursive: true });
-  const file = join(directory, verification.fingerprint + '.json');
-  const record = { ...verification, passed: verification.required };
-  writeFileSync(file, JSON.stringify(record));
-  return { profile, file, record };
+/** The fake runner (Node) as a lendable Claude profile, never an installed AI. */
+export function verified_test_cli(_home, settings = {}) {
+  return { profile: { ...settings, adapter: 'claude', executable: process.execPath } };
 }
 
 /** A fresh temporary service directory removed after the test; `local-settings.json` is written when a port is known. */

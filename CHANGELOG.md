@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.76 (2026-12-15 22:35)
+
+- New: Added support for Doubao CLI as a room member, with model and effort selection, private chat, progress tracking and resuming from “History”.
+- Changed: File previews are now isolated per room; switching to another room in the same folder hides the previous room's preview pane and floating bar, and restores them when you return.
+- Fixed: Clicking in-page anchor links while previewing an HTML page now scrolls to the target section instead of navigating away from the preview.
+
 ## 0.6.74 (2026-12-15 06:44)
 
 - New: Opening a single-file web page from a project away from the computer now also supports cloud acceleration and shows reading progress.

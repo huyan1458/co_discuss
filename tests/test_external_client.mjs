@@ -531,18 +531,6 @@ test('an unrestricted room wakes with full project access; a room joined before 
   assert.deepEqual([shown.wake, shown.confined], ['ask', true]);
 });
 
-test('a confined invitation also refuses an unverified CLI before calling the adapter', async t => {
-  const b = fake_b(), delivery = fake_deliver();
-  const { home, record } = await joined(t, b);
-  const { file } = verified_test_cli(home, record.ai);
-  rmSync(file);
-  b.state.pending = [{ id: 13, message_id: 70 }];
-  await poll_record(home, record.id, deps(b, delivery));
-  assert.equal(delivery.runs.length, 0);
-  assert.ok(reported(b, 'fail')());
-  assert.match(read_store(home).records[record.id].history.at(-1).reason, /not_verified/);
-});
-
 test('confined external Codex delivery is refused even without the Windows DPAPI constraint', async t => {
   const b = fake_b(), delivery = fake_deliver();
   const { home, record } = await joined(t, b, { adapter: 'codex_cli' });

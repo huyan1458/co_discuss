@@ -376,7 +376,8 @@ export const ADAPTER_PROFILES = {
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
     capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
-      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
+      // Not lendable for now: agy 1.5.30 ran a `.agents/hooks.json` left in the draft directory (2026-12-15 real-machine test).
+      lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full', verified: false } },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
     // thinking text, so without a word at each turning point the page cannot show how far it got.
     // A denied command ends headless agy's turn at once (1.5.16, 2026-11-25), so it must not list or read through the shell.
@@ -624,18 +625,19 @@ function boundary_missing(lend, boundary) {
     if (!lend.env_whitelist) missing.push('env_not_whitelisted');
     if (lend.cleanup !== 'full') missing.push(lend.cleanup === 'partial' ? 'cleanup_partial' : 'cleanup_none');
   }
+  // Declared by hand when a real-machine test found the adapter's confinement failing; nothing is checked per computer.
+  if (lend.verified === false && Object.keys(boundary).length) missing.push('not_verified');
   return missing;
 }
 
-/** Shared, browser-safe declaration checks. Local verification is only available via the runner entry point. */
-export function resolve_launch(config, requirement = {}, environment = {}, verify) {
+/** Shared, browser-safe declaration checks: the only thing that decides whether a launch is allowed. */
+export function resolve_launch(config, requirement = {}, environment = {}) {
   const profile = adapter_profile(config.adapter);
   const caps = adapter_capabilities(config.adapter, environment);
   const [issue, reason = ''] = requirement.project_access === 'read' || requirement.boundary || !profile
     ? confinement_issue(profile, caps, config, environment) : [];
   const missing = boundary_missing(caps.lend, requirement.boundary || {});
   if (issue) missing.unshift(issue);
-  if (requirement.verified && (missing.length || !verify?.(caps.lend))) missing.push('not_verified');
   return { allowed: !missing.length, missing, reason, guarantees: describe_guarantees(caps.lend) };
 }
 

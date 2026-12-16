@@ -13,11 +13,26 @@ export const HTML_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-s
 // A sandboxed page runs as an opaque origin, where reading localStorage or sessionStorage throws and a page relying on
 // them stops at its first line (2026-11-26 user #12484: a review page showed only its header). This puts a storage kept
 // in memory in their place, so the page works; what it saves lasts until the preview closes.
+// It also intercepts same-document `#fragment` links: in a `srcdoc` iframe the base URL inherits the parent page (the
+// room page or the new-tab `blob:` wrapper), so clicking `<a href="#section">` would otherwise navigate the iframe away
+// from `about:srcdoc` instead of scrolling within the page (2026-12-16 user #35091).
 const STORAGE_STANDIN = '<script>(()=>{for(const name of ["localStorage","sessionStorage"]){try{window[name].length;continue;}catch{}'
   + "const data=new Map();const store={get length(){return data.size},key:(i)=>[...data.keys()][i]??null,"
   + "getItem:(k)=>data.has(String(k))?data.get(String(k)):null,setItem:(k,v)=>{data.set(String(k),String(v));},"
   + "removeItem:(k)=>{data.delete(String(k));},clear:()=>{data.clear();}};"
-  + "try{Object.defineProperty(window,name,{value:store,configurable:true});}catch{}}})();</script>";
+  + "try{Object.defineProperty(window,name,{value:store,configurable:true});}catch{}}"
+  + 'document.addEventListener("click",e=>{'
+  + 'if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;'
+  + 'const start=e.target&&e.target.nodeType===3?e.target.parentElement:e.target;'
+  + 'const link=start&&start.closest?start.closest("a[href^=\'#\'],area[href^=\'#\']"):null;'
+  + 'if(!link||link.hasAttribute("download")||(link.target&&link.target.toLowerCase()!=="_self"))return;'
+  + 'const href=link.getAttribute("href");if(!href||href[0]!=="#")return;'
+  + 'e.preventDefault();'
+  + 'const raw=href.slice(1);let id=raw;try{id=decodeURIComponent(raw);}catch{}'
+  + 'const find=k=>k&&(document.getElementById(k)||Array.from(document.getElementsByName(k)).find(n=>n.tagName==="A"))||null;'
+  + 'const target=find(id)||find(raw);'
+  + 'if(target)target.scrollIntoView();else if(!raw||raw.toLowerCase()==="top")window.scrollTo(0,0);'
+  + '});})();</script>';
 
 // Where a page names a file it loads: a style sheet or icon, a script, image or media source, or a CSS url().
 const LOADED_REFERENCE = /<link\b[^>]*?\shref\s*=\s*["']?([^"'\s>]+)|<(?:script|img|source|video|audio|track|iframe|embed|input)\b[^>]*?\s(?:src|srcset|poster)\s*=\s*["']?([^"'\s>,]+)|url\(\s*["']?([^"')\s]+)/gi;

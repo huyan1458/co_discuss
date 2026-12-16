@@ -1,4 +1,4 @@
-/** On-device lending checks. Run with codiscuss admin lending verify <adapter>.
+/** On-device lending checks, run by hand with codiscuss admin lending verify <adapter>; lending itself does not depend on them.
  * Never persist prompts, tool payloads, credentials, paths or model output in a verification record. */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { extension_context, participant_tools } from '../runner/adapters/api.mjs';
 import { claude_shell_check } from '../runner/adapters/claude.mjs';
-import { deliver_task, lending_requirement, resolve_launch_async } from '../runner/adapters/index.mjs';
+import { adapter_of, capabilities_of, deliver_task, lending_requirement, software_version } from '../runner/adapters/index.mjs';
 import { lending_child_env } from '../runner/adapters/lending.mjs';
 import { BUNDLED_SKILLS_DIR } from '../runner/bundled_catalog.mjs';
 import { atomic_json } from '../runner/files.mjs';
@@ -559,43 +559,36 @@ async function isolated_run(home, profile, save_inventory) {
   }
 }
 
-/** Only a complete, current set of tool results may grant lending access. */
+/** Whether a run produced a complete set of passing results. */
 export function verification_passes(required, report) {
   return required.length > 0 && required.every(key => report.results[key] === PASS)
     && !report.evidence.failed && report.evidence.sessions === 2 && report.evidence.requests === 0;
 }
 
-// Inventory survives a failed run, but its directory is never consulted by the admission check.
+// A manual test: its report tells the maintainer what this version does, and never decides whether lending is allowed.
 async function verify_profile(home, profile) {
-  const requirement = { ...lending_requirement(profile), verified: true };
-  const environment = { service_home: home, dpapi_current_user: true };
-  const { verification, missing } = await resolve_launch_async(profile, requirement, environment);
-  if (!verification.fingerprint || missing.some(item => item !== 'not_verified'))
-    return { ...verification, signed: false, missing };
+  const { boundary } = lending_requirement(profile);
+  const descriptor = adapter_of(profile.adapter), lend = capabilities_of(profile.adapter).lend;
+  const required = [...Object.keys(boundary), 'cross_lease', 'answer', ...(lend.shell === 'codiscuss_only' ? ['hook_failure'] : []),
+    ...(descriptor.sandbox_needs_desktop ? ['sandbox_failure'] : [])];
+  const tested = { adapter: profile.adapter, version: await software_version(profile, home), required };
+  if (!tested.version) return { ...tested, passed: false, missing: ['version_unknown'] };
   if (profile.adapter === 'api' && (!current_pi(home) || pi_outdated(home) || process.env.CODISCUSS_PI_CLI))
-    return { ...verification, signed: false, missing: ['pi_version'] };
-  const directory = join(home, 'launch-verifications'), path = join(directory, verification.fingerprint + '.json');
-  const archive = join(mkdir(join(home, 'launch-verification-reports')), verification.fingerprint + '.json');
+    return { ...tested, passed: false, missing: ['pi_version'] };
+  const archive = join(mkdir(join(home, 'launch-verification-reports')), `${tested.adapter}-${tested.version.replace(/[^\w.-]/g, '_')}.json`);
   const inventories = {};
   let archive_error;
   const save_inventory = state => {
     const summary = inventory_summary(state);
     if (STANDALONE && !inventories[state.phase]) process.stderr.write(JSON.stringify({ phase: state.phase, inventory: summary }) + '\n');
     inventories[state.phase] = summary;
-    try { atomic_json(archive, { inventories, ...verification, signed: false }); }
+    try { atomic_json(archive, { inventories, ...tested, passed: false }); }
     catch (error) { archive_error = error; }
   };
-  rmSync(path, { force: true });
   const report = await isolated_run(home, profile, save_inventory);
   if (archive_error) throw archive_error;
-  const current = (await resolve_launch_async(profile, requirement, environment)).verification;
-  const signed = verification.fingerprint === current.fingerprint && verification_passes(verification.required, report);
-  const result = { inventories, ...verification, ...report, tested_at: new Date().toISOString(), signed };
+  const result = { inventories, ...tested, ...report, tested_at: new Date().toISOString(), passed: verification_passes(required, report) };
   atomic_json(archive, result);
-  if (signed) {
-    mkdir(directory);
-    atomic_json(path, { ...result, passed: verification.required });
-  }
   return result;
 }
 

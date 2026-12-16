@@ -616,25 +616,25 @@ test('once a code is read-only or the service paused, its unfinished files are d
   assert.deepEqual((await part_at(f, other, other_room, 'before-pause-upload', { index: 1 })).body.missing, [0]);
 });
 
-test('the panel, listing and admin CLI agree about a missing launch verification', async t => {
+test('the panel, listing and admin CLI agree about software declared not lendable', async t => {
   const { home } = fixture(t);
   const { create_panel } = await import('../runner/admin_panel.mjs');
   const { admin_cli } = await import('../runner/admin_cli.mjs');
   const { api } = create_panel({ data: home, key: 'test', port: 0 });
-  const input = { channel: 'hire', member: { adapter: 'claude' } };
-  const status = () => admin_cli(['lending', 'status'], { print() {}, client: async () => path => api('GET', '/api/' + path) });
+  save_launch_settings(home, { participants: { Claude: { adapter: 'claude', executable: process.execPath },
+    Antigravity: { adapter: 'antigravity_cli', executable: process.execPath } } });
+  const input = { channel: 'hire', member: { adapter: 'antigravity_cli' } };
+  const status = await admin_cli(['lending', 'status'], { print() {}, client: async () => path => api('GET', '/api/' + path) });
   const check = await api('POST', '/api/orders/link-check', input);
   const isolation = check.checks.find(row => row.item === 'isolation');
   assert.equal(check.ready, false);
   assert.deepEqual(isolation, { item: 'isolation', ok: false, missing: ['not_verified'], problems: [{ rule: 'not_verified' }] });
-  const entry = (await status()).software.find(row => row.adapter === input.member.adapter);
-  assert.equal(entry.version, process.versions.node);
+  const entry = status.software.find(row => row.adapter === input.member.adapter);
   assert.equal(entry.allowed, false);
   assert.deepEqual(entry.missing, isolation.missing);
   await assert.rejects(link_create(home, {}, { ...input, revision: check.revision }), error => error.order_code === 'not_ready');
-  verified_test_cli(home);
-  assert.equal((await status()).software.find(row => row.adapter === 'claude').allowed, true);
-  assert.equal((await link_check(home, {}, input)).ready, true);
+  assert.equal(status.software.find(row => row.adapter === 'claude').allowed, true);
+  assert.equal((await link_check(home, {}, { channel: 'hire', member: { adapter: 'claude' } })).ready, true);
 });
 
 test('key-only API hire uses the selected provider defaults and cannot reuse a different provider key', async t => {
@@ -1003,7 +1003,7 @@ test('direct hire delivers the selected model, private prompt and service note t
   assert.equal(client.read_store(f.home).records[id].history.at(-1).outcome, 'failed');
 });
 
-test('an existing lease cannot loosen permissions or dispatch after verification expires; pause and notify the lender', async t => {
+test('an existing lease cannot loosen permissions or submit a captured answer', async t => {
   const f = await hire_fixture(t);
   const { borrow, room, client, relay } = await local_hire(t, f);
   const handle = await borrow();
@@ -1014,18 +1014,6 @@ test('an existing lease cannot loosen permissions or dispatch after verification
   const auto = await client.proxy_request(f.home, { access, method: 'POST', path: '/api/rooms/' + record.room + '/messages',
     body: { text: 'unsubmitted', submission_id: 'auto-capture-12', source: 'auto' } });
   assert.equal(auto.status, 403);
-  const { file } = verified_test_cli(f.home);
-  rmSync(file);
-  const notices = [];
-  await room.say('@' + record.member + ' test', { to: [record.member] });
-  let deliveries = 0;
-  await client.poll_record(f.home, record.id, { fetcher: relay.fetcher, retry_delays: [], deliver: () => { deliveries++; },
-    notify: notice => notices.push(notice) });
-  assert.equal(deliveries, 0);
-  assert.equal((await link_list(f.home, {})).links[0].state, 'paused');
-  assert.equal(notices.length, 1);
-  assert.match(notices[0].paragraphs[0], /not_verified/);
-  assert.equal(client.read_store(f.home).records[record.id].running, null);
 });
 
 test('hire failed local publication rolls back payment and allows a fresh reservation', async t => {

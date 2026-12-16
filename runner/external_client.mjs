@@ -874,7 +874,7 @@ async function pause_unsafe_service(home, hire, missing, deps) {
   const { send_notice } = await import('./channels.mjs');
   const notify = deps.notify || (notice => send_notice(home, notice));
   await with_channel_locale(home, () => {
-    const message = t('服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项并重新验证。缺项为 {missing}。',
+    const message = t('服务「{title}」未通过借出检查，已暂停接单。请用 codiscuss admin lending status 查看缺项。缺项为 {missing}。',
       { title: link.title, missing: missing.join(', ') });
     deps.log?.(message);
     return notify({ key: `lending-paused:${link.link_id}:${link.paused_at}`, paragraphs: [message] });
