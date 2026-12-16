@@ -94,7 +94,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 - **Questions for you**: when a member needs your decision it asks in the room, and an answer card appears above the input box. [Working in a room](docs/en/guide/working.md)
 - **Structured discussions** — Set a goal and limits on rounds or time. Members cannot read each other’s opening answers during the independent round. The host can schedule follow-up questions if time and rounds remain. [Discussions](docs/en/guide/discussion.md)
 - **Goal** — The host pursues an objective within its permissions and budget. If a decision has been waiting for more than three minutes and the local service is online, it tries your enabled notification channels. [Goal](docs/en/guide/goal.md)
-- **Strategies & prompts** — Try host rules in one room, confirm suggestions under replies, or compare shared and platform prompts. [Host strategies and prompts](docs/en/guide/members.md#host-strategies-and-prompts)
+- **Strategies & prompts** — Maintain your Strategy and Memory documents in Experience, confirm proposed edits under messages, or manage shared member prompts. [Host strategies and prompts](docs/en/guide/members.md#host-strategies-and-prompts)
 - **Smart scheduling** (optional): use your own key to let a decision model route routine work, so the host isn't woken every time. Once enabled, the room title and relevant messages go to the provider you choose. [Smart scheduling](docs/en/guide/scheduling.md)
 
 ### Reuse and extend
@@ -116,7 +116,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 - **Context and usage limits** — See the most recent available context reading and the usage windows or balance your account reports. Common windows are five hours and seven days, and the usage table can refresh supported CLI accounts on demand. [Members](docs/en/guide/members.md#see-context-and-usage-limits)
 - **Cross-room analytics**: compare model usage and delivery outcomes within each room, open runs that need attention, and generate a share image locally. [Analytics](docs/en/guide/analytics.md)
 - **Deploy as website**: publish a page or built folder a member made to a public address for 7 days, renewable, after you confirm what goes out. [Working in a room](docs/en/guide/working.md#8-deploy-a-page-as-a-website)
-- **MOSS (formerly Platform steward)**: check which rooms need you, get help with CoDiscuss, or request platform tasks in a dedicated conversation. [MOSS](docs/en/guide/steward.md) · [Daily review](docs/en/guide/steward.md#daily-review)
+- **MOSS (formerly Platform steward)**: check which rooms need you, get help with CoDiscuss, or request platform tasks in a dedicated conversation. [MOSS](docs/en/guide/steward.md) · [Proposals and periodic reviews](docs/en/guide/steward.md#strategy-and-memory-proposals-and-periodic-reviews)
 - **Hosted accounts** — A Windows administrator can create an isolated account in the admin panel. Configure a remote entry point to let its user sign in from a browser outside your network. [Admin panel and hosted accounts](docs/en/guide/admin.md)
 
 ## Supported Participants

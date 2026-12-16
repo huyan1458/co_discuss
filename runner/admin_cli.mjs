@@ -700,6 +700,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   if ((process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))) && !own_instance)
     throw new Error(t('托管账号的房间成员不能使用管理命令'));
   if (!command || values.help || command === 'help') return print(HELP +
+    t('  experience document_read|document_save|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss [--file JSON]  先读文档或确认卡，写入时带 revision\n') +
     t('  lending status  查看各软件的版本、借出准入结果和缺项\n') +
     t('  lending verify <adapter> [model]  在本机实测借出隔离（会使用当前登录和模型额度）\n') +
     t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
@@ -853,6 +854,12 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     key: () => key_command(call, rest, values),
     skill: () => skill_command(call, rest, values.source, values.group),
     workflow: () => workflow_command(call, rest),
+    experience: () => {
+      if (process.env.DISCUSS_ACCESS_FILE || process.env.DISCUSS_ACCESS || values['access-file'])
+        throw new Error(t('只有用户能管理经验。'));
+      const body = values.file ? JSON.parse(readFileSync(values.file, 'utf8').replace(/^\uFEFF/, '')) : {};
+      return call('experience', { ...body, action: rest[0] || 'document_read' });
+    },
     prompt: () => prompt_command(call, rest, values),
   };
   if (!commands[command]) throw new Error(HELP);

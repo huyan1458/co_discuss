@@ -4409,6 +4409,203 @@ async function rule_fixture(t) {
   assert.ok(proposal_revision);
   assert.equal(source.excerpt, words);
   assert.equal(list.entries[0].text, before);
+test('host documents rebase pending edits after insertions and keep concurrent appends in order', async () => {
+  const { read_documents, document_view, edit_documents, propose_document } = await import('../runner/experience_documents.mjs');
+  const state = {};
+  const { revision, strategy } = read_documents(state);
+  const dated = text => text + '〔至 2099-12-31〕';
+  const original = ['A', 'B', 'C'].map(dated);
+  edit_documents(state, { action: 'document_save', strategy, revision, memory: original.join('\n') });
+  const propose = (start, end, before, after) => {
+    const change = { document: 'memory', start, end, before, after: dated(after), revision: read_documents(state).revision };
+    const { id } = propose_document(state, change, { message_id: start, execution_id: 1 });
+    const card = document_view(state).document_proposals.find(row => row.id === id);
+    return { action: 'document_confirm', id, revision: card.revision };
+  };
+  const insert = propose(1, 0, '', 'First');
+  const edit = propose(2, 3, original.slice(1).join('\n'), 'Edited');
+  const append = propose(4, 3, '', 'Last');
+  const append_again = propose(4, 3, '', 'Later');
+  edit_documents(state, insert);
+  const moved = document_view(state).document_proposals[1];
+  assert.deepEqual([moved.start, moved.end, moved.conflict], [3, 4, false]);
+  edit_documents(state, edit);
+  edit_documents(state, append);
+  edit_documents(state, append_again);
+  assert.equal(state.documents.memory, ['First', 'A', 'Edited', 'Last', 'Later'].map(dated).join('\n'));
+  const duplicate = propose(2, 2, dated('A'), 'Mistake');
+  const memory = ['A', 'Other', 'A'].map(dated).join('\n');
+  edit_documents(state, { action: 'document_save', memory, revision: read_documents(state).revision });
+  const card = document_view(state).document_proposals.at(-1);
+  assert.equal(card.conflict, true);
+  assert.throws(() => edit_documents(state, { ...duplicate, revision: card.revision, replace: true }),
+    { code: 'document_conflict', http_status: 409 });
+  assert.equal(state.documents.memory, memory);
+});
+
+test('host documents require a complete owner strategy to activate version one, even with a pending legacy card', async () => {
+  const { read_documents, document_view, edit_documents, propose_document } = await import('../runner/experience_documents.mjs');
+  const state = { entries: [{ id: 'host', text: 'Old advice', enabled: true }] };
+  const { revision, strategy } = read_documents(state);
+  const input = { document: 'memory', start: 1, end: 0, before: '', after: 'New〔至 2099-12-31〕', revision };
+  const inactive = { code: 'documents_inactive', http_status: 409 };
+  assert.throws(() => propose_document(state, input, { message_id: 1 }), inactive);
+  state.document_proposals = [{ ...input, id: 'old', base_version: 0, anchor: [null, null], status: 'pending' }];
+  const [card] = document_view(state).document_proposals;
+  assert.throws(() => edit_documents(state, { action: 'document_confirm', id: card.id, revision: card.revision }), inactive);
+  assert.throws(() => edit_documents(state, { action: 'document_save', revision, memory: input.after }), inactive);
+  assert.equal(read_documents(state).version, 0);
+  assert.equal(state.document_proposals[0].status, 'pending');
+  assert.equal(state.entries[0].text, 'Old advice');
+  edit_documents(state, { action: 'document_save', revision, strategy });
+  assert.equal(read_documents(state).version, 1);
+});
+
+async function document_fixture(t, insert = false) {
+  const f = await host_management_fixture(t);
+  await f.grant(['roster']);
+  const { member } = await f.control('invite', { name: 'Claude' });
+  const { home, config, access_file } = f;
+  save_launch_settings(home, { system_prompts: { host: 'Old advice' } });
+  const { message } = await api(config, '/messages', { author: '用户', text: 'Review first.', submission_id: randomUUID() });
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const execution = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  writeFileSync(access_file, JSON.stringify({ site: f.site, room: config.room, member: host.name,
+    token: config.members.Codex.token, execution_id: execution.id }));
+  const file = join(f.directory, 'documents.json');
+  const run = (args, input, access = '') => {
+    writeFileSync(file, JSON.stringify(input));
+    const result = spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', ...args, '--file', file],
+      { env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: access }, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const propose = input => run(['experience-propose', '--message', String(message.id)], input, access_file);
+  const { revision, strategy } = run(['experience', 'document_read'], {}).documents;
+  run(['experience', 'document_save'], { revision, strategy,
+    memory: insert ? 'Expired〔至 2000-01-01〕\nRecent〔至 2099-12-31〕' : '' });
+  const docs = propose({ action: 'document_read' });
+  const before = insert ? '' : docs.strategy.split('\n')[5];
+  const after = 'Review first.';
+  const change = { action: 'document_propose', document: 'strategy', start: 6, end: insert ? 5 : 6, before, after, revision: docs.revision };
+  const receipt = propose(change);
+  assert.equal(receipt.base_version, 1);
+  const settings = experience => request(f.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1' });
+  const read = async () => (await settings({ action: 'document_read' })).body.host_experience;
+  const [card] = (await read()).document_proposals;
+  assert.equal(card.id, receipt.id);
+  const confirm = { action: 'document_confirm', id: card.id, revision: card.revision };
+  return { ...f, docs, host, execution, member, settings, read, before, after, confirm, run, message };
+}
+
+test('host documents confirm, deliver numbered lines, validate a real dispatch and keep its original excerpt', async t => {
+  const { free_task_files, prompt_layers, FreeRoomRunner } = await import('../runner/free_runner.mjs');
+  const { host_documents } = await import('../runner/experience_documents.mjs');
+  const { home, config, host, execution: first, member, after, confirm, run } = await document_fixture(t, true);
+  assert.ok(!prompt_layers(home).host.includes(after));
+  await api(config, '/messages', { author: host.name, execution_id: first.id, submission_id: randomUUID(),
+    text: 'Proposed.' }, config.members.Codex.token);
+  const { documents: docs, entries } = run(['experience', 'document_confirm'], confirm);
+  assert.equal(entries[0].text, 'Old advice');
+  await api(config, '/messages', { author: '用户', text: 'Delegate.', submission_id: randomUUID() });
+  const execution = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  assert.notEqual(execution.id, first.id);
+  assert.deepEqual(docs.expired_lines, [1]);
+  assert.equal(docs.version, 2);
+  const scope = host_documents(docs);
+  const layers = prompt_layers(home);
+  assert.equal(layers.host, scope.host);
+  const actual = free_task_files(config, host, execution, {}, { prompt_layers: layers });
+  const text = actual.system_text ?? actual.prompt;
+  assert.ok(text.includes('[v2:strategy:6] ' + after));
+  assert.match(text, /v2:memory:2\] Recent/);
+  assert.doesNotMatch(text, /Old advice|Expired|## 求快|## 深入|## 省 Token|## Fast|## Thorough|## Save tokens/);
+  const { BUILTIN_HOST_STRATEGIES } = await import('../runner/expert_prompts.mjs');
+  for (const [index, mode] of BUILTIN_HOST_STRATEGIES.entries()) {
+    const sent = prompt_layers(home, undefined, config.room, mode.text).host;
+    const headings = [...sent.matchAll(/v2:strategy:(\d+)\] ## /g)].map(match => Number(match[1]));
+    const all = docs.strategy.split('\n').flatMap((line, i) => line.startsWith('## ') ? [i + 1] : []);
+    assert.deepEqual(headings, [all[0], all[index + 1], all.at(-1)]);
+  }
+  await FreeRoomRunner.prototype.send_host_experience.call({ config }, scope, execution.id);
+  const dispatch = (experience_id, submission_id = randomUUID()) => api(config, '/messages', { author: host.name, source: 'cli',
+    execution_id: execution.id, to: [member], text: 'Review this', submission_id, experience_id }, config.members.Codex.token);
+  for (const invalid of ['host', 'v1:strategy:6', 'v2:memory:1', 'v2:strategy:4', 'v2:strategy:5-999999', 'v2:strategy:36-41'])
+    await assert.rejects(dispatch(invalid));
+  const submission = randomUUID();
+  const { message } = await dispatch('v2:strategy:3-7', submission);
+  assert.equal((await dispatch('v2:strategy:3-7', submission)).message.id, message.id);
+  const expected = docs.strategy.split('\n').slice(2, 7).filter(Boolean).join('\n');
+  const history = run(['experience', 'document_history'], {}).document_history;
+  assert.deepEqual(history.versions.map(row => row.version), [2, 1]);
+  const id = history.versions[1].id;
+  const stable = run(['experience', 'document_stable'], { id, revision: docs.revision, stable: true });
+  assert.equal(stable.document_history.versions[1].stable, true);
+  const restored = run(['experience', 'document_restore'], { id, revision: docs.revision });
+  assert.equal(restored.documents.version, 3);
+  assert.ok(!restored.documents.strategy.includes(after));
+  assert.deepEqual((await api(config, '/messages/' + message.id)).experience, { id: 'v2:strategy:3-7', text: expected });
+});
+
+test('host documents keep citations bound to the retry and its keep-working continuation', async t => {
+  const { config, execution, host, member, docs } = await document_fixture(t);
+  const { host_documents } = await import('../runner/experience_documents.mjs');
+  const { FreeRoomRunner } = await import('../runner/free_runner.mjs');
+  const sync = id => FreeRoomRunner.prototype.send_host_experience.call({ config }, host_documents(docs), id);
+  await sync(execution.id);
+  await api(config, '/executions/' + execution.id, { action: 'fail', reason: 'test retry' });
+  await api(config, '/executions/' + execution.id, { action: 'retry' });
+  const retry = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  assert.notEqual(retry.id, execution.id);
+  const dispatch = extra => api(config, '/messages', { author: host.name, source: 'cli', execution_id: retry.id,
+    to: [member], text: 'Check', submission_id: randomUUID(), experience_id: 'v1:strategy:6', ...extra }, config.members.Codex.token);
+  await assert.rejects(dispatch({}), { status: 400 });
+  await sync(retry.id);
+  await dispatch({ keep_working: true });
+  const { message } = await dispatch({});
+  assert.notEqual(message.execution_id, retry.id);
+  assert.equal((await api(config, '/messages/' + message.id)).experience.text, docs.strategy.split('\n')[5]);
+});
+
+test('host documents reject stale changes even if a client still requests replacement', async t => {
+  const { docs, settings, read, before, after, confirm } = await document_fixture(t);
+  const current = 'Edited elsewhere.';
+  assert.equal((await settings({ action: 'document_save', memory: '' })).status, 400);
+  const result = await settings({ action: 'document_save', strategy: docs.strategy.replace(before, current), revision: docs.revision });
+  assert.equal(result.status, 200);
+  const stale = await settings(confirm);
+  assert.equal(stale.status, 409);
+  for (const value of [before, current, after]) assert.ok(JSON.stringify(stale.body).includes(value), JSON.stringify(stale.body));
+  const [card] = (await read()).document_proposals;
+  assert.equal(card.conflict, true);
+  assert.equal((await settings({ ...confirm, revision: card.revision })).status, 409);
+  assert.equal((await settings({ ...confirm, revision: card.revision, replace: true })).status, 409);
+  assert.equal((await read()).documents.strategy.split('\n')[5], current);
+});
+
+test('host documents allow unrelated edits and refuse member confirmation or withdrawn sources', async t => {
+  const { propose_experience } = await import('../runner/discussion_launch.mjs');
+  const { home, config, access_file, docs, message, settings, read, confirm, after } = await document_fixture(t);
+  const propose = input => propose_experience(home, access_file, message.id, input);
+  await assert.rejects(propose(confirm), { code: 'owner_required' });
+  await assert.rejects(propose({ action: 'document_propose', document: 'memory' }), { code: 'document_revision_required' });
+  const result = await settings({ action: 'document_save', memory: 'Keep〔至 2099-11-11〕', revision: docs.revision });
+  assert.equal(result.status, 200);
+  const changed = (await settings(confirm)).body.host_experience.documents;
+  assert.equal(changed.version, 3);
+  assert.equal(changed.strategy.split('\n')[5], after);
+  assert.equal(changed.memory, 'Keep〔至 2099-11-11〕');
+  const { message: later } = await api(config, '/messages', { author: '用户', text: 'Observed', submission_id: randomUUID() });
+  const { id } = await propose_experience(home, access_file, later.id, { action: 'document_propose',
+    revision: changed.revision, document: 'memory', start: 2, end: 1, before: '', after: 'Observed' });
+  const card = (await read()).document_proposals.find(row => row.id === id);
+  assert.match(card.after, /Observed〔至 \d{4}-\d{2}-\d{2}〕$/);
+  await api(config, '/messages/' + later.id + '/retract', {});
+  assert.equal((await settings({ action: 'document_confirm', id, revision: card.revision })).status, 409);
+  assert.equal((await settings({ action: 'document_dismiss', id, revision: card.revision })).status, 200);
+  assert.equal((await read()).documents.version, 3);
+});
+
   const confirm = { action: 'confirm_rule', id, entries_revision: list.entries_revision, proposal_revision };
   return { ...f, before, after, message, settings, confirm };
 }
@@ -5832,6 +6029,40 @@ test('MOSS accepts pending candidates like the owner’s 提交, only on the own
   const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: '同意，合并吧' })).message;
   const accept = { action: 'accept', ids: [candidate.id], message_id: user.id, acceptance: '同意，合并吧' };
   writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token }));
+test('host documents restrict MOSS to live proposals and keep owner cards out of legacy data', async t => {
+  const f = await fixture(t);
+  const { moss_experience, owner_documents, steward_command } = await import('../runner/discussion_launch.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'moss.access.json');
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const credential = { site: f.site, room: room_id, token: config.members[host.name].token };
+  const send = input => moss_experience(f.home, access, input);
+  const { message } = await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: 'Remember this.' });
+  writeFileSync(access, JSON.stringify(credential));
+  await assert.rejects(send({ action: 'document_read' }), { http_status: 403 });
+  const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
+  writeFileSync(access, JSON.stringify({ ...credential, execution_id: run.id }));
+  const draft = await send({ action: 'document_read' });
+  await assert.rejects(send({ action: 'document_propose', document: 'memory', start: 1, end: 0,
+    message_id: message.id, before: '', after: 'Observed', revision: draft.revision }), { code: 'documents_inactive' });
+  await assert.rejects(owner_documents(f.home, { action: 'document_confirm', id: 'old', revision: 'old' }),
+    { code: 'documents_inactive' });
+  await owner_documents(f.home, { action: 'document_save', revision: draft.revision, strategy: draft.strategy });
+  const { revision } = await send({ action: 'document_read' });
+  const { id } = await send({ action: 'document_propose', document: 'memory', start: 1, end: 0, message_id: message.id,
+    before: '', after: 'Observed', revision });
+  const legacy = await send({ action: 'data' });
+  assert.equal(legacy.document_proposals, undefined);
+  assert.equal(legacy.documents, undefined);
+  const [card] = (await owner_documents(f.home, { action: 'document_read' })).document_proposals;
+  const confirm = { action: 'document_confirm', id, revision: card.revision };
+  await assert.rejects(send(confirm), { http_status: 403 });
+  assert.match((await owner_documents(f.home, confirm)).documents.memory, /^Observed/);
+});
+
   await assert.rejects(moss_experience(f.home, access, accept), { http_status: 403 });
   const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
   writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token, execution_id: run.id }));

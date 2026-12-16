@@ -50,7 +50,7 @@ Open “Workflow ideas” at the top of the Workflows list or in the editor tool
 
 Expand an idea to check the proposed changes and their source. After visiting the source, use the return button to reopen the panel at the same position. If the editor asks about unsaved changes, cancel to stay with your draft. Opening the panel does not save or apply an idea.
 
-Select “View draft” to open the attached workflow, then edit and save it on the canvas. Find earlier decisions under “Handled”. To review proposed host rules, open [Experience](members.md#confirm-or-undo-a-suggestion-under-a-reply).
+Select “View draft” to open the attached workflow, then edit and save it on the canvas. Find earlier decisions under “Handled”. Proposed edits to Strategy or Memory are confirmed directly on [the card under the message](members.md#confirm-a-proposed-edit-under-a-message).
 
 ### 4. The canvas and SKILL.md
 

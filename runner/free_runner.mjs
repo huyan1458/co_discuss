@@ -17,6 +17,7 @@ import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
 import { applicable_text, citable_entries, experiences } from './host_experience.mjs';
+import { host_documents } from './experience_documents.mjs';
 import { strategy_scope } from './strategy_trials.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
@@ -1146,9 +1147,14 @@ function task_cli(adapter) {
 }
 
 // Resolve once so a concurrent settings write cannot split the host prompt from its citable rules.
-function prompt_context(home, settings, room_id) {
+function prompt_context(home, settings, room_id, selection = '') {
   try {
     settings ??= launch_settings(home);
+    const docs = settings.host_experience?.documents;
+    if (docs?.version) {
+      const scope = with_channel_locale(home, () => host_documents(docs, selection));
+      return { layers: { ...settings.system_prompts, host: scope.host }, scope };
+    }
     const scope = strategy_scope(settings, room_id);
     const state = scope.changes.length ? scope : experiences(settings);
     const host = with_channel_locale(home, () => applicable_text(state));
@@ -1157,8 +1163,8 @@ function prompt_context(home, settings, room_id) {
 }
 
 /** Resolve account prompts, optionally including one room's trial rules for the host. */
-export function prompt_layers(home, settings, room_id = '') {
-  return prompt_context(home, settings, room_id).layers;
+export function prompt_layers(home, settings, room_id = '', selection = '') {
+  return prompt_context(home, settings, room_id, selection).layers;
 }
 
 /** A member running in its own window keeps that window's user prompts. */
@@ -1290,7 +1296,7 @@ const group_chat_preamble = () => t('房主正在与群窗口的 MOSS 私聊。�
  * Write the member-only credential file for one private chat turn and describe it as a task: the member's own session,
  * profile and directories, with the owner's words as the prompt. No task file: the prompt is all the turn needs.
  */
-export function chat_task_files(config, member, chat, binding, { protection = '', prompt_record = null, files = [] } = {}) {
+export function chat_task_files(config, member, chat, binding, { protection = '', prompt_record = null, files = [], host_strategy = '' } = {}) {
   const id = `chat-${chat.id}`;
   const group = config.moss_window;
   const scope = group ? group_private_chat_key(member.name) : member.name;
@@ -1327,9 +1333,9 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   const relaunched = !group && Boolean(adapter?.capabilities.system_prompt) && profile.project_access !== 'own';
   const shares_host_history = prompt_record?.host_rule && prompt_record.session_id === binding.session_id;
   const delivery = builtin || shares_host_history ? expert_prompt_delivery(prompt, profile, adapter, binding, false, prompt_record, {
-    layers: prompt_layers(config.api_home, undefined, config.room), platform, role, builtin,
+    layers: prompt_layers(config.api_home, undefined, config.room, host_strategy), platform, role, builtin,
   }) : { prompt, ...(relaunched ? {
-    system_text: system_text(profile, prompt_layers(config.api_home, undefined, config.room), platform, PLATFORM_NICKNAMES[platform], role) || undefined,
+    system_text: system_text(profile, prompt_layers(config.api_home, undefined, config.room, host_strategy), platform, PLATFORM_NICKNAMES[platform], role) || undefined,
   } : {}) };
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
@@ -2503,9 +2509,10 @@ export class FreeRoomRunner {
           .catch(error => this.log(`MOSS channel context: ${error.message}`)));
       const strategy_key = `host-strategy-execution:${member.name}`;
       const prior_strategy = member.role === 'host' ? this.host_strategy_execution(strategy_key, execution.id) : null;
-      const { layers, scope } = service_room ? { layers: {} } : prompt_context(this.config.api_home, undefined, this.config.room);
-      if (member.role === 'host' && scope && !group && !prior_strategy && !resume)
-        await wait('host_experience', () => this.send_host_experience(scope));
+      const { layers, scope } = service_room ? { layers: {} } :
+        prompt_context(this.config.api_home, undefined, this.config.room, this.room?.host_strategy);
+      if (member.role === 'host' && scope && !group && !prior_strategy && (!resume || scope.version))
+        await wait('host_experience', () => this.send_host_experience(scope, execution.id));
       const latest = await wait('status_before_adapter', () => this.workspace_delivery_status(execution.id, signal));
       if (!continue_preparing()) return drop_capture();
       if (!this.can_deliver(latest)) return settle_unstarted(latest);
@@ -2519,7 +2526,7 @@ export class FreeRoomRunner {
       const retained_prompt_hash = resume && prior_strategy && !Object.hasOwn(prior_strategy, 'editable_text')
         && typeof prior_strategy.base_hash === 'string' && binding.session_id && binding.session_id === prompt_record?.session_id
         && prompt_record?.hash === prior_strategy.base_hash ? prior_strategy.base_hash : undefined;
-      const host_strategy = prior_strategy?.text ?? (resume ? '' : this.room?.host_strategy || '');
+      const host_strategy = prior_strategy?.text ?? (resume ? '' : scope?.custom ?? this.room?.host_strategy ?? '');
       const roster_runtime = member.role === 'host' && !group && !delivery_config.steward && !delivery_config.steward_private
         ? this.roster_runtime(protection) : null;
       const task = free_task_files(delivery_config, member, execution, binding, {
@@ -2775,8 +2782,12 @@ export class FreeRoomRunner {
     this.stop_member(member.name);
   }
   /** A synced list takes precedence over account defaults, even after a local trial ends. */
-  async send_host_experience(scope) {
+  async send_host_experience(scope, execution_id) {
     try {
+      if (scope.version) {
+        await api(this.config, '/host-experience', { execution_id, version: scope.version, experience: scope.entries });
+        return;
+      }
       if (own_website(this.config.site)) {
         const key = 'room-experience-synced';
         if (scope.trial) this.store.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?,?)').run(key, '1');
@@ -4454,7 +4465,9 @@ export class FreeRoomRunner {
       await this.bind_invited(member.name, profile, binding);
       this.pending_fork(member.name, profile, binding);
     }
-    const task = chat_task_files(this.config, member, chat, binding, { protection, prompt_record: this.prompt_record(chat_key), files });
+    const task = chat_task_files(this.config, member, chat, binding, {
+      protection, prompt_record: this.prompt_record(chat_key), files, host_strategy: this.room?.host_strategy,
+    });
     const remember = () => {
       if (task.expert_prompt_hash !== undefined) this.remember_prompt(chat_key, task.expert_prompt_hash);
     };

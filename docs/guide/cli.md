@@ -82,26 +82,21 @@
 
 主持人也可用 `codiscuss launch host-control invite --like <显示名或成员ID>` 复制本机成员，以新会话加入。可用 `--label`、`--description`、`--model`、`--effort`、`--service-tier`、`--access` 覆盖配置。需有成员进出权限。项目权限按新成员最终获得的档位检查，带 `--access` 时用指定档位，否则沿用来源档位。高于只读还需项目权限授权，且不能超过主持人自己的上限。外部用户在场时不可用。
 
-### 策略试用与版本历史
+### 经验文档与版本历史
 
-在运行共议的电脑上以房主身份操作。下面每条命令前加 `codiscuss launch experience`。`ROOM` 是普通房间编号，`ID` 是原建议编号，`FILE` 是 UTF-8 JSON 文件。先读再写，版本已变时重新读取并核对差异。
+在运行共议的电脑上以房主身份操作。下面每条命令前加 `codiscuss launch experience`。`FILE` 是 UTF-8 JSON 文件（不含 `action`）。遵循“先读再写”，修订凭据过期时重新读取并核对差异。
 
 | 操作 | 命令 | JSON 文件内容 |
 | --- | --- | --- |
-| 读取规则和建议 | `list` | 无需文件 |
-| 确认一条建议 | `confirm_rule --id ID --file FILE` | 上一步的 `entries_revision` 和该建议的 `proposal_revision`。新增或修改时可用 `text` 提交最终全文 |
-| 查看默认配置或某间房的规则 | `strategy_list` 或 `strategy_list --room ROOM` | 无需文件 |
-| 保存房间试用 | `trial_save --room ROOM --file FILE` | 同一房间的 `strategy_revision` 和编辑后的完整 `entries`，从 `strategy_scope.entries` 取得。漏掉的条目视为删除 |
-| 结束试用或设为默认 | `trial_end --room ROOM --file FILE` 或 `trial_promote --room ROOM --file FILE` | 重新读取同一房间的 `strategy_revision`。推广前检查 `strategy_scope.changes` 并解决冲突 |
-| 撤销一条已确认的建议 | `undo_rule --id ID --file FILE` | 不带 `--room` 运行 `strategy_list`，确认 `history` 中该建议的 `can_undo` 为 `true`，文件只填这次的 `strategy_revision` |
-| 列出账号历史 | `version_list` | 无需文件。若 `version_available` 为 `false`，检查本机 Git |
-| 查看恢复差异 | `version_diff --file FILE` | `version` 填 `versions` 中目标版本的完整 `id` |
-| 恢复账号配置 | `version_restore --file FILE` | 先核对上一步的 `changes`，提交相同的 `version` 和查看差异时返回的 `strategy_revision` |
-| 标记或取消稳定版 | `version_stable --file FILE` | `version`、最新的 `strategy_revision` 和布尔值 `stable`（`true` 标记，`false` 取消） |
+| 读取策略、记忆与待处理确认卡 | `document_read` | 无需文件 |
+| 保存策略与记忆全文 | `document_save --file FILE` | `revision`（取自 `documents.revision`），以及 `strategy`、`memory` 中的至少一份全文，可选 `summary` |
+| 确认或忽略消息下的修改提议 | `document_confirm --file FILE` 或 `document_dismiss --file FILE` | `id`（提议编号）、`revision`（该提议卡片自身的 `revision`）；确认记忆时可选传 `after` 调整到期日，冲突核对后明确替换当前范围时加 `replace: true` |
+| 列出文档版本历史 | `document_history` | 无需文件。若 `document_history.available` 为 `false`，检查本机 Git |
+| 读取历史版本对照目标 | `document_diff --file FILE` | `id` 填历史列表中的完整 Git 提交号，返回 `document_target` 供对比当前 `documents` |
+| 退回指定版本 | `document_restore --file FILE` | `id`（目标提交号）和最新的 `documents.revision`；只回退策略与记忆两份正文并新增一个版本 |
+| 标记或取消稳定版 | `document_stable --file FILE` | `id`（目标提交号）、最新的 `documents.revision` 和布尔值 `stable`（`true` 标记，`false` 取消） |
 
-若 `version_restore` 返回 `strategy_backup_failed`，原配置未变。检查 Git 和磁盘空间后重试。若恢复成功但 `strategy_version` 为空串，配置已恢复，新版本未能记录或核对。返回的 `strategy_revision` 对应恢复后的配置。若只是 Git 锁阻止记录且其他状态未变，锁释放后可用这次的修订凭据和恢复前的版本编号找回原配置。
-
-[试用、单条撤销和账号恢复的影响范围](members.md#主持策略与提示词)
+[经验文档、确认卡与版本回退说明](members.md#主持策略与提示词)
 
 ### 诊断与健康检查
 

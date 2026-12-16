@@ -49,10 +49,12 @@ function trial_fields(room_id, changes) {
 /** Project only owner-editable fields, including the legacy host paragraph as a single rule. */
 export function strategy_snapshot(settings) {
   const prompts = settings.system_prompts || {};
-  const entries = experiences(settings).entries.map(rule_fields);
+  const { entries: rules, documents } = experiences(settings);
+  const entries = rules.map(rule_fields);
+  const { version, strategy, memory, created_at, summary } = documents || {};
   const trials = selected_fields(settings.strategy_trials, trial_fields);
   return {
-    host_experience: { entries },
+    host_experience: { entries, ...(documents ? { documents: { version, strategy, memory, created_at, summary } } : {}) },
     ...(Object.keys(trials).length ? { strategy_trials: trials } : {}),
     host_strategies: (settings.host_strategies || []).filter(item =>
       typeof item?.name === 'string' && typeof item.text === 'string').map(({ name, text }) => ({ name, text })),
@@ -109,11 +111,15 @@ export function record_strategy_version(home, settings) {
     const data = JSON.stringify(strategy_snapshot(settings), null, 2);
     const directory = repository(home, true);
     const parent = strategy_version(home);
-    if (parent && git(directory, ['cat-file', 'blob', `${parent}:${FILE}`]) === data) return parent;
+    const previous = parent && git(directory, ['cat-file', 'blob', `${parent}:${FILE}`]);
+    if (previous === data) return parent;
+    const docs = settings.host_experience?.documents;
+    const record = docs && (!previous || JSON.parse(previous).host_experience?.documents?.version !== docs.version);
+    const subject = record ? 'CoDiscuss documents ' + JSON.stringify([docs.version, docs.created_at, docs.summary]) : 'CoDiscuss strategies';
     const blob = git(directory, ['hash-object', '-w', '--stdin'], data + '\n');
     const tree = git(directory, ['mktree'], `100644 blob ${blob}\t${FILE}\n`);
     const parents = parent ? ['-p', parent] : [];
-    const commit = git(directory, ['commit-tree', tree, ...parents, '-m', 'CoDiscuss strategies']);
+    const commit = git(directory, ['commit-tree', tree, ...parents, '-m', subject]);
     // Publish only a complete snapshot, and never replace a newer or unreadable tip.
     git(directory, ['update-ref', REF, commit, parent || '0'.repeat(commit.length)]);
     return commit;
@@ -134,6 +140,22 @@ function version_list(home) {
     });
     return { versions, version_available: true };
   } catch { return { versions: [], version_available: false }; }
+}
+
+/** List document saves without presenting unrelated profile or trial commits as new document versions. */
+export function document_history(home) {
+  const { versions, version_available: available } = version_list(home);
+  if (!versions.length) return { available, versions: [] };
+  const stable = new Set(versions.filter(row => row.stable).map(row => row.id));
+  try {
+    const prefix = 'CoDiscuss documents ';
+    const records = git(repository(home), ['log', '--format=%H %s', '--grep=^' + prefix, REF]);
+    return { available, versions: records ? records.split('\n').map(line => {
+      const id = line.slice(0, line.indexOf(' '));
+      const [version, created_at, summary] = JSON.parse(line.slice(id.length + 1 + prefix.length));
+      return { id, version, created_at, summary, stable: stable.has(id) };
+    }) : [] };
+  } catch { return { available: false, versions: [] }; }
 }
 
 /** List the account's published commit IDs, newest first. */

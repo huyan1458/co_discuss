@@ -6,7 +6,7 @@ MOSS (formerly Platform steward) is a local AI that handles platform tasks, answ
 
 1. Select “MOSS” in the sidebar, pick an AI app, set “Speed” if supported, then select “Start conversation”.
 2. Type a request such as “Which rooms need me?” or “Why did this run fail?” If “Room overview” is allowed, MOSS summarizes room status on request, checks details only when needed, and includes room links and references. Troubleshooting reads the guide, event records, execution details, and relevant logs. For a room-specific task, include the room link or ID. You can also start a request from the relevant page.
-   - **Review dispatches.** In Analytics, select “AI analysis” in the dispatch review section. The button is enabled only when the `dispatch-analysis` skill is available and allowed. The review runs on request only and reports its findings separately from the measured statistics. When the same kind of problem recurs, the report includes suggested edits to the host prompt, which you can apply yourself under “Experience” → “Host”.
+   - **Review dispatches.** In Analytics, select “AI analysis” in the dispatch review section. The button is enabled only when the `dispatch-analysis` skill is available and allowed. The review runs on request only and reports its findings separately from the measured statistics. When the same kind of problem recurs, MOSS can place a Strategy or Memory confirmation card under its reply for you to confirm, or you can edit the documents directly under “Experience”.
    - **Make a room share card.** In the target room’s menu, choose “Share → Make a share card with AI.” The request includes the target room so the steward knows where to find the source material.
    - **Install local speech.** In “Settings → Speech,” select “Ask MOSS to install” for local read-aloud or voice input if it is not installed. Each installation requires confirmation because it changes the computer running the local service.
    - **Set up notifications.** In “Settings → Notifications,” select “Ask MOSS to configure” and confirm. MOSS may change local notification settings. Enter channel credentials yourself in the notification settings.
@@ -142,26 +142,8 @@ Manage the Steward, Direct messages, and group windows separately. Open the wind
 - The “MOSS” section in “Analytics” shows task and project rooms created, work sent to existing rooms, rework, missing reports, work brought back to the main conversation, and run counts and durations. It also shows how often notification channels sent a queued-message acknowledgment.
 - For terminal use, see [Command Line](cli.md#platform-steward).
 
-## Rule suggestions
+## Strategy and Memory proposals and periodic reviews
 
-Tell MOSS about a lasting preference in its window. MOSS can suggest adding, editing or deleting a shared rule. Only the owner can [confirm or undo a suggestion under the reply](members.md#confirm-or-undo-a-suggestion-under-a-reply). To edit a rule directly, disable it or change its end date, open “Experience” → “Host” → “Defaults”.
+When you state a lasting assignment requirement or ask for a dispatch review in the Steward window, MOSS reads your current Strategy and Memory documents and places a confirmation card under the message (proposing only—never confirming on your behalf). Only the owner can [confirm or dismiss a proposed edit under the message](members.md#confirm-a-proposed-edit-under-a-message). Open “Experience” in the left sidebar to edit Strategy or Memory directly, extend or delete expired Memory lines, inspect diffs, or restore an earlier version. Save workflow drafts on the [Workflows page](workflows.md#workflow-ideas).
 
-For older candidates, select “Discuss this with MOSS”. Their references appear above the composer. Remove a reference with × and write your instructions in the message. The original card shows “Being refined” until MOSS updates it. During a batch merge, “Experience admission check” appears as an expandable dashed box. New suggestions with “Update default strategy” require individual approval by the owner. MOSS cannot merge them on your behalf. Save workflow drafts on the [Workflows page](workflows.md#workflow-ideas).
-
-## Daily review
-
-In MOSS, open “Main”. As the owner, select “Daily review” in the right sidebar or the phone’s side drawer. Private chats, groups and external bot windows do not show this control.
-
-1. Open “Daily review settings” with the gear. Turn “Daily review” on or off. Select the clock next to “Time” to open the hour and minute wheels, then select it again to save. Check the time zone shown below.
-2. Under “Look at”, choose one or more of “Stepped in often”, “Went well”, “Cost the most” and “Used rules”. The first two are selected by default. CoDiscuss picks up to six rooms, plus any in “Pinned rooms”. You can also use “Add to next review” in a room’s menu. Pins clear after the review is recorded. A room cannot be both pinned and in “Skipped rooms”.
-3. Under “Suggest”, keep at least one of “Experience” and “Workflows” enabled. Changes save automatically. “Review now” uses these settings even with the schedule off and leaves today’s scheduled review available.
-
-Check the latest result or failure reason at the top. Expand a report to inspect suggestions and their status, then select “View the review” to open the original. Use the return button to reopen the panel at your previous position. Confirm [rule suggestions](members.md#confirm-or-undo-a-suggestion-under-a-reply) under the reply. Open drafts under [Workflow ideas](workflows.md#workflow-ideas).
-
-### When scheduled reviews run
-
-You can remove the scheduled review from the MOSS duty list. After sleep, shutdown or a service outage, MOSS catches up only the latest missed review, at most once per calendar day in the schedule’s time zone. The brief uses the duty’s delivery channel and shows the review window in the time zone saved in the review settings.
-
-Each review looks back to the last successfully recorded review, up to seven days. The first check looks back 24 hours. A scheduled review wakes MOSS only if there are at least three new task chains with dispatches, you intervened or rated a dispatch, or you pinned a room. A short correction you send right after the host speaks (such as “没听懂”, “跑偏了” or “直接回答”) also counts as an intervention, and MOSS reads those messages. Suggestions it draws from them, such as how to report to you or checking against the goal, still take effect only after you accept them. If MOSS fails to finish a review (for example, its quota ran out), the review is sent again up to 3 times that day once MOSS can run. If activity is below the threshold, it skips the run, keeps the accumulated activity for next time, and does not count it as a failure. MOSS can also record why it has no suggestions. “Review now” bypasses this threshold and does not count toward the daily schedule. Scheduled reviews skip rooms summarized in the last seven days unless a new dispatch followed the summary or you pinned the room.
-
-From the CLI, run `codiscuss launch experience review status|on|off|set|run`. For example, `codiscuss launch experience review set --workflow off --lenses smooth` looks for what went well without suggesting workflows. Set the schedule with `--at HH:MM` and `--timezone IANA`. If no time zone has been set, it uses the computer’s system time zone.
+To review host dispatches on a schedule, give MOSS a regular scheduled duty as described under “Set up proactive reports” above (for example, analyzing recent dispatches at a set time every day or week). Any evidence-backed changes it proposes use the same confirmation card rather than a separate daily-review queue.

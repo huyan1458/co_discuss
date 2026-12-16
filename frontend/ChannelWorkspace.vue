@@ -28,6 +28,7 @@ import EventLog from "./EventLog.vue";
 import ProjectFiles from "./ProjectFiles.vue";
 import WorkflowLibrary from "./WorkflowLibrary.vue";
 import ExperiencePage from "./ExperiencePage.vue";
+import ExperienceDocsPage from "./ExperienceDocsPage.vue";
 import AnalyticsPage from "./AnalyticsPage.vue";
 import { use_analytics_page } from "./analytics-state.js";
 import RoomFindBar from "./RoomFindBar.vue";
@@ -1194,7 +1195,7 @@ function resize_nav_by_key(event) {
       <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary @open-suggestions="open_embedded('workflows')" /></div>
       <div v-else-if="invited_page" class="channel-body"><div class="channel-content"><InvitedRoomPage /></div></div>
       <div v-else-if="services_page" class="channel-body"><ServicesPage :key="view.file_cache_scope" @settings="order_settings" @watch-room="choose_room" /></div>
-      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperiencePage @source="open_experience_source" :key="view.file_cache_scope" :target="experience_target" :correcting="experience_correcting" :restore="experience_restore" /></div></div>
+      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="view.file_cache_scope" /></div></div>
       <div v-else-if="analytics_page" class="channel-body"><div class="channel-content"><AnalyticsPage @open-room="choose_room" @open-message="open_room_message" /></div></div>
       <!-- MOSS's first page, in the look of its conversation: its picture and one line in the middle, then the choice (#15610). -->
       <div v-if="steward_setup" class="channel-body"><div class="channel-content"><div class="steward-setup-page">

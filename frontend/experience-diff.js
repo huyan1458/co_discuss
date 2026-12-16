@@ -18,6 +18,23 @@ export function diff_parts(before, after) {
   }
   return { added: tidy(added), removed: tidy(removed) };
 }
+/** Line-by-line difference between two documents: `{ kind: "same" | "added" | "removed", text, before, after }`, with 1-based line numbers. */
+export function line_diff(before, after) {
+  const lines = text => text ? String(text).split("\n") : [];
+  const a = lines(before), b = lines(after);
+  const table = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--)
+    table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+  const rows = [];
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { rows.push({ kind: "same", text: a[i], before: i + 1, after: j + 1 }); i++; j++; }
+    else if (j < b.length && (i >= a.length || table[i][j + 1] > table[i + 1][j])) { rows.push({ kind: "added", text: b[j], after: j + 1 }); j++; }
+    else { rows.push({ kind: "removed", text: a[i], before: i + 1 }); i++; }
+  }
+  return rows;
+}
+
 // Two changes only a character or two apart read as one; a change of punctuation or spaces alone is not marked.
 const TRIVIAL = /^[\s\p{P}]*$/u;
 function tidy(parts) {

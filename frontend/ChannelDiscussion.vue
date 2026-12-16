@@ -87,6 +87,7 @@ import AttachmentUploadRing from "./loading/AttachmentUploadRing.vue";
 import QueuedMessages from "./QueuedMessages.vue";
 import QuestionCard from "./QuestionCard.vue";
 import RuleSuggestionCard, { is_card_rule } from "./RuleSuggestionCard.vue";
+import ExperienceDocProposal from "./ExperienceDocProposal.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
 import { workflow_problem } from "./workflow-library.js";
 import RoomEmpty from "./RoomEmpty.vue";
@@ -908,6 +909,16 @@ const experience_outputs = computed(() => {
     else group.links.push(experience_with_admission(item, data.admissions || []));
   }
   return reports;
+});
+// Document proposals (strategy or memory) under the owner's message they came from, in this room only.
+const document_proposals = computed(() => {
+  const by_message = new Map(), here = current_room_id.value;
+  for (const item of owner_experience.value?.document_proposals || []) {
+    if (item.room_id !== here) continue;
+    if (!by_message.has(item.message_id)) by_message.set(item.message_id, []);
+    by_message.get(item.message_id).push(item);
+  }
+  return by_message;
 });
 function answer_outputs(message) {
   if (!owner_experience.value || message.withdrawn || message.author !== host_at(message.id)) return;
@@ -5140,6 +5151,7 @@ function message_card(message) {
     experience_intent: intent_lines.value.get(message.execution_id),
     experience_outputs: outputs?.links || NO_ITEMS,
     rule_cards: outputs?.rules || NO_ITEMS,
+    document_cards: (!message.withdrawn && document_proposals.value.get(message.id)) || NO_ITEMS,
     channel_out: channel_out_label(message)[0], channel_out_title: channel_out_label(message)[1],
     bot_avatar: is_bot_window.value ? room.value?.external_bot?.avatar || "" : "",
     bot_name: is_bot_window.value ? room.value?.external_bot?.display_name || "" : "",
@@ -6175,6 +6187,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </div>
             <div v-if="card.scheduled_duty" class="channel-proactive-mute is-done"><UIcon name="i-lucide-alarm-clock" /><span :title="card.scheduled_duty">{{ t("定时汇报 · {text}", { text: card.scheduled_duty }) }}</span></div>
             <RuleSuggestionCard v-for="item in card.rule_cards" :key="`${view.file_cache_scope}:${current_room_id}:${item.id}`" :item="item" @review="open_experience(item.id)" />
+            <ExperienceDocProposal v-for="item in card.document_cards" :key="`${view.file_cache_scope}:${current_room_id}:doc:${item.id}`" :item="item" />
             <div v-if="card.experience_outputs.length && (card.scheduled_duty || message.author !== '用户')" class="channel-answer-summary channel-review-outputs">
               <small>{{ t("本次产出") }}</small>
               <ul class="channel-message-text">

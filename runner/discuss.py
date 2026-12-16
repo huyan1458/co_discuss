@@ -483,7 +483,7 @@ def message_commands(subcommands, registry):
     post.add_argument("--no-finding", action="store_true",
                       help="无声结束本次自动旁观 / Complete an automatic observation without posting")
     post.add_argument("--execution", type=positive_int, help="自由房间：本次执行编号；省略时用凭据绑定的执行。执行失效后不能改作普通发言；只被本机服务判失败、未被重试的执行仍收下回答")
-    post.add_argument("--experience", help="派活依据的经验编号 / Host experience ID for this dispatch")
+    post.add_argument("--experience", help="派活依据的版本和行号或经验编号 / Version and lines or experience ID, e.g. v1:strategy:6-7, v1:memory:1")
     post.add_argument("--to", type=member_handle, action="append", default=[],
                       help="自由房间：主持人点名派活，普通成员提出回应建议（须房主确认）；可重复")
     post.add_argument("--handoff", action="store_true",

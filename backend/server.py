@@ -52,7 +52,7 @@ from .free_room import (active_members, add_member, after_free_message, after_pr
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
                         room_failure_wakes, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
 from . import bot_mcp, bot_room_tools, moss_channel_sends
-from .free_room import execution_detail
+from .free_room import continuation_end, execution_detail
 from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
                         relay_execution_roots, relay_provenance, wake_host, MAX_INTERJECTION_LENGTH)
 from .free_room import ROOM_FAILURE_RESET_SQL, ROOM_WAITING_SINCE_SQL, STEWARD_SESSION_TEMPLATE, convert_suggestion, message_suggestions, replace_steward_member, save_suggestions, sync_participants
@@ -5679,10 +5679,19 @@ def save_host_experience(connection, room_id, token, payload):
         raise ValueError(Text("经验列表格式无效。"))
     saved = [{"id": item["id"], "text": item["text"], "enabled": True, "expires_at": item.get("expires_at")} for item in entries]
     begin_write(connection)
+    if "version" in payload:
+        execution = payload.get("execution_id")
+        version = payload["version"]
+        if (type(version) is not int or version < 1 or type(execution) is not int or not connection.execute(
+                "SELECT 1 FROM member_executions e JOIN room_members m ON m.id=e.member_id "
+                "WHERE e.room_id=? AND e.id=? AND m.role='host' AND e.status IN ('dispatched','started')",
+                (room_id, execution)).fetchone()):
+            raise ValueError(Text("经验列表格式无效。"))
+        saved = {"execution_id": execution, "version": version, "lines": {row["id"]: row["text"] for row in entries}}
     connection.execute("INSERT INTO room_host_experience (room_id,entries) VALUES (?,?) "
                        "ON CONFLICT(room_id) DO UPDATE SET entries=excluded.entries",
                        (room_id, json.dumps(saved, ensure_ascii=False)))
-    return {"count": len(saved)}
+    return {"count": len(entries)}
 
 
 def account_experience_entries(connection, room_id):
@@ -5703,17 +5712,40 @@ def account_experience_entries(connection, room_id):
         return []
     if "host_experience" not in settings and settings.get("system_prompts", {}).get("host"):
         return [{"id": "host", "text": settings["system_prompts"]["host"], "scope": "global", "enabled": True}]
-    return settings.get("host_experience", {}).get("entries", [])
+    state = settings.get("host_experience", {})
+    return [] if state.get("documents", {}).get("version") else state.get("entries", [])
 
 
-def dispatch_experience(connection, room_id, identifier):
+def document_excerpt(sent, identifier, execution_id):
+    """Resolve only consecutive, actually delivered lines from the specified host dispatch."""
+    match = re.fullmatch(r"v([1-9][0-9]{0,15}):(strategy|memory):([1-9][0-9]{0,5})(?:-([1-9][0-9]{0,5}))?", identifier)
+    if match and sent["execution_id"] == execution_id and sent["version"] == int(match[1]):
+        first, last = int(match[3]), int(match[4] or match[3])
+        if 0 <= last - first < len(sent["lines"]):
+            # Only explicitly synced blanks may be skipped. A missing line was outside this host's scope.
+            lines = (sent["lines"][f"v{match[1]}:{match[2]}:{number}"] for number in range(first, last + 1))
+            excerpt = "\n".join(line for line in lines if line.strip())
+            if excerpt:
+                return excerpt
+    raise ValueError(Text("经验编号不存在或已停用。"))
+
+
+def dispatch_experience(connection, room_id, identifier, execution_id=None):
     """Resolve an enabled rule sent for this room, else one from the account which controls this registered room."""
     error = ValueError(Text("经验编号不存在或已停用。"))
     if not isinstance(identifier, str):
         raise error
     try:
         sent = connection.execute("SELECT entries FROM room_host_experience WHERE room_id=?", (room_id,)).fetchone()
-        for item in json.loads(sent[0]) if sent else account_experience_entries(connection, room_id):
+        entries = json.loads(sent[0]) if sent else account_experience_entries(connection, room_id)
+        if isinstance(entries, dict):
+            if entries["execution_id"] != execution_id:
+                source = connection.execute("SELECT * FROM member_executions WHERE room_id=? AND id=?",
+                                            (room_id, entries["execution_id"])).fetchone()
+                if source and continuation_end(connection, source)["id"] == execution_id:
+                    entries["execution_id"] = execution_id
+            return document_excerpt(entries, identifier, execution_id)
+        for item in entries:
             if item["id"] == identifier and item["enabled"]:
                 expires = item.get("expires_at")
                 if not expires or datetime.fromisoformat(expires.replace("Z", "+00:00")) > datetime.now(timezone.utc):
@@ -5800,9 +5832,11 @@ def append_free_message(connection, room, payload, actor):
             if "dispatch_reason" not in payload and retry_reason and previous_reason == text.splitlines()[-1]:
                 previous_reason = retry_reason
             payload["text"] = expected["text"]
+        basis = connection.execute("SELECT experience_id FROM message_host_experience WHERE message_id=?",
+                                   (previous["id"],)).fetchone()
         previous = message_with_attachments(connection, previous)
         if ((previous.get("relay_room") or None) != (payload.get("relay") or {}).get("room_id")
-                or payload.get("experience_id") != (previous.get("experience") or {}).get("id")
+                or payload.get("experience_id") != (basis[0] if basis else None)
                 or retry_reason != previous_reason
                 or any(previous[key] != renumbered_expected(expected, payload, previous)[key] for key in ("author", "text", "reply_to", "kind", "submitted_by", "summary", "summary_by"))
                 or [item["id"] for item in previous["attachments"]] != identifiers
@@ -5845,7 +5879,8 @@ def append_free_message(connection, room, payload, actor):
         raise ValueError(Text("旁观任务须显式提交回答或无发现"))
     review_plan = checked_review_plan(connection, room_id, actor, payload)
     checked_sequence(actor, payload)
-    experience_text = dispatch_experience(connection, room_id, payload["experience_id"]) if "experience_id" in payload else None
+    experience_text = (dispatch_experience(connection, room_id, payload["experience_id"], payload.get("execution_id"))
+                       if "experience_id" in payload else None)
     dispatch_reason = None
     # Proactive work starts its own chain. Only a batch needs an existing chain to send its requests.
     if (has_host_dispatch_targets(actor, payload)

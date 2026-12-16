@@ -1841,6 +1841,33 @@ test('closing the other drives to hosted accounts is refused while what they run
   assert.deepEqual(blocking_paths(['C:\ProgramData\CoDiscuss'], 'C:'), []);
 });
 
+test('host documents share the same owner revision in admin and on a paired device', async t => {
+  const data = mkdtempSync(join(tmpdir(), 'panel-documents-'));
+  folders.push(data);
+  const { api } = create_panel({ data, key: KEY, port: 0 });
+  const run = (...args) => admin_cli(['experience', ...args], {
+    client: async () => (path, body) => api('POST', '/api/' + path, body), print() {},
+  });
+  const old_home = process.env.DISCUSS_SERVICE_HOME;
+  process.env.DISCUSS_SERVICE_HOME = data;
+  t.after(() => {
+    if (old_home === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+    else process.env.DISCUSS_SERVICE_HOME = old_home;
+  });
+  const { run_launch_command } = await import('../runner/remote_launch.mjs');
+  const paired = input => run_launch_command({ command: 'settings', input, device: 'paired-test-device' });
+  const { revision, strategy } = (await run('document_read')).documents;
+  const file = join(data, 'save.json');
+  writeFileSync(file, JSON.stringify({ revision, strategy, memory: 'One〔至 2099-12-31〕' }));
+  const { documents } = await run('document_save', '--file', file);
+  const experience = { action: 'document_save', revision, memory: '' };
+  assert.equal((await paired({ experience })).status, 409);
+  experience.revision = documents.revision;
+  assert.equal((await paired({ experience, access_file: 'member' })).status, 403);
+  assert.equal((await paired({ experience })).status, 200);
+  assert.equal((await run('document_read')).documents.version, 2);
+});
+
 test('admin and paired device share the platform schedule timezone', async t => {
   const data = mkdtempSync(join(tmpdir(), 'panel-timezone-'));
   folders.push(data);

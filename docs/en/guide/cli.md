@@ -82,26 +82,21 @@ The query returns only platform names, adapters, types, and the highest project 
 
 The host can use `codiscuss launch host-control invite --like <display-name-or-member-ID>` to copy a local member into a new session. Use `--label`, `--description`, `--model`, `--effort`, `--service-tier`, and `--access` to override settings. This requires permission to manage the roster. The permission check uses the new member's project access, taking `--access` when supplied and otherwise inheriting the source member's level. Access above read-only also requires project access permission and cannot exceed the host's own level. Copying is unavailable while a guest is present.
 
-### Strategy trials and version history
+### Experience documents and version history
 
-Run these commands as the owner on the computer running CoDiscuss. Prefix each command with `codiscuss launch experience`. Use an ordinary room ID for `ROOM`, the original suggestion ID for `ID` and a UTF-8 JSON file for `FILE`. Read before writing. If the revision changes, read again and check the differences.
+Run these commands as the owner on the computer running CoDiscuss. Prefix each command with `codiscuss launch experience`. `FILE` is a UTF-8 JSON file (without `action`). Read before writing; if a revision is stale, read again and review the differences.
 
 | Task | Command | JSON file contents |
 | --- | --- | --- |
-| Read rules and suggestions | `list` | No file |
-| Confirm one suggestion | `confirm_rule --id ID --file FILE` | The returned `entries_revision` and that suggestion’s `proposal_revision`. For an addition or edit, optionally supply the full final wording as `text` |
-| Inspect defaults or one room’s rules | `strategy_list` or `strategy_list --room ROOM` | No file |
-| Save a room trial | `trial_save --room ROOM --file FILE` | That room’s `strategy_revision` and the full edited `entries` array from `strategy_scope.entries`. Omitting an entry deletes it from the trial |
-| End a trial or make its changes the default | `trial_end --room ROOM --file FILE` or `trial_promote --room ROOM --file FILE` | Read a fresh `strategy_revision` for the same room. Check `strategy_scope.changes` and resolve conflicts before promotion |
-| Undo one confirmed suggestion | `undo_rule --id ID --file FILE` | Run `strategy_list` without `--room`. Check that the suggestion has `can_undo` set to `true` in `history`. Supply only the returned `strategy_revision` |
-| List account versions | `version_list` | No file. Check Git on this computer if `version_available` is `false` |
-| Compare before restoring | `version_diff --file FILE` | Set `version` to the full target `id` from `versions` |
-| Restore account settings | `version_restore --file FILE` | Review the returned `changes`, then supply the same `version` and the `strategy_revision` returned by the comparison |
-| Mark or unmark a stable version | `version_stable --file FILE` | Supply `version`, the latest `strategy_revision` and a boolean `stable` (`true` to mark, `false` to unmark) |
+| Read Strategy, Memory, and pending confirmation cards | `document_read` | No file |
+| Save full Strategy and Memory text | `document_save --file FILE` | `revision` (from `documents.revision`), plus at least one of `strategy` or `memory` in full, and an optional `summary` |
+| Confirm or dismiss a proposed edit under a message | `document_confirm --file FILE` or `document_dismiss --file FILE` | `id` (proposal ID) and `revision` (that card’s own `revision`). When confirming Memory, optionally pass `after` to change the expiration date; after reviewing a conflict, include `replace: true` to explicitly replace the current range |
+| List document version history | `document_history` | No file. Check Git on this computer if `document_history.available` is `false` |
+| Fetch a historical version for comparison | `document_diff --file FILE` | Set `id` to the full Git commit hash from history; returns `document_target` to compare against `documents` |
+| Restore a version | `document_restore --file FILE` | `id` (target commit hash) and the latest `documents.revision`; restores both Strategy and Memory as a new version |
+| Mark or unmark a stable version | `document_stable --file FILE` | `id` (target commit hash), the latest `documents.revision`, and a boolean `stable` (`true` to mark, `false` to unmark) |
 
-If `version_restore` fails with `strategy_backup_failed`, the current settings are unchanged. Check Git and available disk space before retrying. If the operation succeeds with an empty `strategy_version`, the settings were restored but the new version could not be recorded or verified. The returned `strategy_revision` reflects the restored settings. If only a Git lock prevented recording and nothing else has changed, you can use that revision with the previous version ID to reverse the restore once the lock clears.
-
-[What trials, individual undos and account restores affect](members.md#host-strategies-and-prompts)
+[How Strategy, Memory, confirmation cards, and version restores work](members.md#host-strategies-and-prompts)
 
 ### Diagnostics and health checks
 

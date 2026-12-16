@@ -25,7 +25,11 @@ async function delivery_fixture(context, settings) {
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
-    if (request.url.endsWith('/host-experience')) synced.push([request.url, JSON.parse(body).experience]);
+    if (request.url.endsWith('/host-experience')) {
+      const { experience, execution_id } = JSON.parse(body);
+      synced.push([request.url, experience, execution_id]);
+      if (request.url.includes('/offline/')) response.statusCode = 503;
+    }
     response.end(JSON.stringify({ status: 'dispatched', messages: [], links: [] }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -57,6 +61,27 @@ async function delivery_fixture(context, settings) {
   };
   return { make_task, synced };
 }
+
+test('host documents sync on new execution IDs, keeping a resumed delivery bound to its own version', async context => {
+  const settings = settings_fixture();
+  settings.host_experience.documents = { version: 1, strategy: '## 通用\nOriginal', memory: '' };
+  const { make_task, synced } = await delivery_fixture(context, settings);
+  assert.match((await make_task('alpha', 21)).prompt, /v1:strategy:2\] Original/);
+  settings.host_experience.documents = { version: 2, strategy: '## 通用\nRevised', memory: '' };
+  assert.match((await make_task('alpha', 21, 'host', 'Continue')).prompt, /v1:strategy:2\] Original/);
+  assert.match((await make_task('alpha', 22)).prompt, /v2:strategy:2\] Revised/);
+  assert.deepEqual(synced.map(([, rows, id]) => [id, rows.at(-1).text]), [[21, 'Original'], [22, 'Revised']]);
+  const recovered = await make_task('alpha', 23, 'host', 'Continue');
+  assert.match(recovered.prompt, /v2:strategy:2\] Revised/);
+  assert.equal(synced.at(-1)[2], 23);
+});
+
+test('host documents still reach the host if the citation endpoint is unavailable', async context => {
+  const settings = settings_fixture();
+  settings.host_experience.documents = { version: 1, strategy: '## 通用\nOriginal', memory: '' };
+  const { make_task } = await delivery_fixture(context, settings);
+  assert.match((await make_task('offline', 24)).prompt, /v1:strategy:2\] Original/);
+});
 
 test('two rooms keep separate prompts and citations through a trial, restart and next wake', async context => {
   const settings = settings_fixture();

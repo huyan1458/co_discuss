@@ -137,12 +137,14 @@ function role_tools(context) {
     tool('read_goal', '读取 Goal 的目标、状态、续跑次数、用时与是否空闲'),
     // With Pi's own tools (a writable member) its read/edit/write/bash replace our file tools and registered commands.
     ...repo_tools(context), ...lender_read_tools(context.lender_roots), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
-  if (context.moss_experience_access) tools.push(tool('moss_experience', t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
+  const document_help = t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。');
+  const document_fields = { document: TEXT, revision: TEXT, start: NUMBER, end: NUMBER, before: TEXT, after: TEXT, summary: TEXT };
+  if (context.moss_experience_access) tools.push(tool('moss_experience', document_help + ' ' + t('读取每日排查数据、提交建议，或先读取待入库草稿再回交本次检查结果。') + ' ' +
     t('处理冲突先读 conflict-read，再用 conflict-retry 带房主确认消息编号和账本版本提交。') + ' ' +
     t('在 MOSS 主窗口用 propose 提交规则建议。填写本次房主消息的 room_id、message_id、建议全文 text 和理由 why。修改或删除时带原规则 id，删除时填 remove: true。') + ' ' +
     t('带 proposal_revision 的建议只能由房主在建议卡上确认。MOSS 不能直接改规则、代为确认或用旧流程合并。') + ' ' +
     t('旧候选仅在房主逐项明确采纳时沿用原流程。'),
-    { action: TEXT, operation: TEXT, expires_at: { type: ['string', 'null'] }, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: NUMBER, view: TEXT,
+    { ...document_fields, action: TEXT, operation: TEXT, expires_at: { type: ['string', 'null'] }, room_id: TEXT, message_id: NUMBER, review_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, remove: { type: 'boolean' }, after: { type: ['number', 'string'] }, view: TEXT,
       attempt: TEXT, entries_revision: TEXT, outcome: TEXT, merge_into: TEXT, reason: TEXT,
       choices: { type: 'array', items: { type: 'object', properties: { left_id: TEXT, right_id: TEXT, keep_id: TEXT } } },
       edits: { type: 'array', items: { type: 'object', properties: { id: TEXT, text: TEXT } } },
@@ -150,9 +152,9 @@ function role_tools(context) {
       rules: { type: 'array', items: { type: 'object', properties: { id: TEXT, text: TEXT, merge_ids: { type: 'array', items: TEXT } } } },
       conflicts: { type: 'array', items: { type: 'object', properties: { id: TEXT, left_id: TEXT, right_id: TEXT, scenario: TEXT } } },
       kind: TEXT, workflow: TEXT, update: TEXT, extra_sources: { type: 'array', items: { type: 'object', properties: { room_id: TEXT, message_id: NUMBER } } } }, ['action']));
-  if (context.experience_access) tools.push(tool('propose_experience', t('建议须引用本房间的用户消息或派活记录。房主主动总结时，先核实来源，再提交发起消息编号与建议列表。'),
+  if (context.experience_access) tools.push(tool('propose_experience', document_help + ' ' + t('建议须引用本房间的用户消息或派活记录。房主主动总结时，先核实来源，再提交发起消息编号与建议列表。'),
     { message_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, scope: TEXT, id: TEXT, action: TEXT, stage: TEXT, intent: TEXT, complete: { type: 'boolean' }, kind: TEXT, workflow: TEXT,
-      summary_message_id: NUMBER, suggestions: { type: 'array', items: { type: 'object', properties: {
+      ...document_fields, summary_message_id: NUMBER, suggestions: { type: 'array', items: { type: 'object', properties: {
         message_id: NUMBER, text: TEXT, situation: TEXT, why: TEXT, kind: TEXT, id: TEXT, remove: { type: 'boolean' },
         expires_at: { type: ['string', 'null'] }, room_id: TEXT, workflow: TEXT, workflow_action: TEXT,
         extra_sources: { type: 'array', items: { type: 'object', properties: { message_id: NUMBER } } },
@@ -190,7 +192,7 @@ function role_tools(context) {
     { ...answer, ...(context.role === 'host' ? { to: { type: 'array', items: TEXT }, sequential: { type: 'boolean' }, loop: { type: 'boolean' }, parallel: { type: 'array', items: { type: 'array', items: TEXT } },
       gates: { type: 'array', items: { type: 'object', properties: { after: TEXT, repeat_from: TEXT, user: { type: 'boolean' } }, required: ['after'] } }, detach: { type: 'array', items: TEXT }, no_handoff: { type: 'boolean' }, continue: { ...TEXT, maxLength: 300 },
       need_rounds: { type: 'integer', minimum: 1, maximum: 100 }, rounds_reason: { ...TEXT, maxLength: 300 },
-      experience_id: { type: 'string', description: t('派活依据的经验编号。') },
+      experience_id: { type: 'string', description: t('派活依据的版本和行号或经验编号，如 v1:strategy:6-7、v1:memory:1。') },
       dispatch_reason: { ...answer.summary, description: t('主持人选择人选、模型或强度的依据，仅供派活复盘。') },
       next_review: TEXT, review_scope: { ...TEXT, maxLength: 2000 },
       proactive: { type: 'boolean', description: '只在 submit_chat 被拒、原因是本次执行已结束、被停止或已被重试（回答不能再关联它）时使用：加 proactive: true 不关联执行再提交一次结果（可同时派活）；其他情况不要用' } } : {}) }, ['text']);
