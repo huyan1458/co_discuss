@@ -29,7 +29,7 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-Setup can detect and configure Codex CLI, Claude Code CLI, Antigravity CLI (Gemini), Grok Build CLI, TRAE CLI, and CodeBuddy Code CLI. It checks PATH and known native install locations, then verifies each CLI with `--version` without signing in. To configure just Grok and CodeBuddy, run `codiscuss setup --clients grok,codebuddy`. Use `--grok PATH` or `--codebuddy PATH` to specify a native executable. Cursor CLI must be selected explicitly and installs skills for manual participation only.
+Setup can detect and configure Codex CLI, Claude Code CLI, Antigravity CLI (Gemini), Grok Build CLI, Doubao CLI, TRAE CLI, and CodeBuddy Code CLI. It checks PATH and known native install locations, then verifies each CLI with `--version` without signing in. To configure just Grok and CodeBuddy, run `codiscuss setup --clients grok,codebuddy`. Use `--grok PATH` or `--codebuddy PATH` to specify a native executable. Cursor CLI must be selected explicitly and installs skills for manual participation only.
 
 - **TRAE CN desktop for personal accounts.** Install TRAE CN on Windows. Setup detects `Trae CN.exe` without opening the app. Run `codiscuss setup --clients trae-cn` to configure just the desktop app. Sign in and quit all TRAE CN windows before the first mention. [Desktop connection steps](members.md#trae-cn)
 - **TRAE enterprise CLI.** Confirm CLI access with your enterprise administrator before installing and signing in. Run `codiscuss setup --clients trae` to configure just the CLI. [Enterprise CLI connection steps](members.md#trae-cli)

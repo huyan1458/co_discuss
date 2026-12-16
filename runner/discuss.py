@@ -73,7 +73,9 @@ MAX_SUMMARY_LENGTH = 1000
 MAX_INLINE_BODY_LENGTH = 200
 MAX_BRIEF_LENGTH = 1600
 MAX_MEMBER_HANDLE = 80
-PARTICIPANTS = ("用户", "Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "TRAE", "OpenAI", "Anthropic", "Custom")
+# The default manual roster fills all 12 seats. Registering more platforms must not grow it.
+DEFAULT_EXPERTS = ("Codex", "Claude", "CodeBuddy", "Antigravity", "DeepSeek", "DSH", "Qwen", "Grok", "TRAE", "OpenAI", "Anthropic", "Custom")
+PARTICIPANTS = ("用户", *DEFAULT_EXPERTS, "Doubao")
 # A platform is a type; `Claude-review` is a second Claude instance with its own session. Mirrors backend/identity.py.
 INSTANCE_PATTERN = re.compile(rf"({'|'.join(PARTICIPANTS[1:])})(?:-[0-9A-Za-z_]{{1,16}})?")
 KINDS = ("opinion", "moderation", "chat")
@@ -2373,7 +2375,11 @@ def prepare_creation_access(args, site, plan):
         "submission_id": payload.get("submission_id"), "members": {}}
     if access.get("site") != site or access.get("submission_id") != payload.get("submission_id"):
         raise CliError("建房凭据文件与本次站点或 submission_id 不符")
-    experts = payload.setdefault("experts", {name: "cli" for name in PARTICIPANTS[1:]})
+    roster = DEFAULT_EXPERTS
+    host = payload.get("host")
+    if host and host != PARTICIPANTS[0] and host not in roster:
+        roster = (*roster[:-1], host)
+    experts = payload.setdefault("experts", dict.fromkeys(roster, "cli"))
     members = []
     for name in experts:
         member = access["members"].setdefault(name, {"token": secrets.token_urlsafe(48)})

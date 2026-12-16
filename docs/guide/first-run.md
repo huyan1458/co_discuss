@@ -31,7 +31,7 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-安装器可检测并配置 Codex CLI、Claude Code CLI、Antigravity CLI（Gemini）、Grok Build CLI、TRAE CLI 和 CodeBuddy Code CLI。它先查命令路径，再查已知的原生安装位置，并用 `--version` 核对 CLI，不会登录。要单独配置 Grok 与 CodeBuddy，可以运行 `codiscuss setup --clients grok,codebuddy`，也可用 `--grok PATH` 或 `--codebuddy PATH` 指定原生程序。Cursor CLI 需显式选择，只安装手动参与的技能。
+安装器可检测并配置 Codex CLI、Claude Code CLI、Antigravity CLI（Gemini）、Grok Build CLI、豆包 CLI、TRAE CLI 和 CodeBuddy Code CLI。它先查命令路径，再查已知的原生安装位置，并用 `--version` 核对 CLI，不会登录。要单独配置 Grok 与 CodeBuddy，可以运行 `codiscuss setup --clients grok,codebuddy`，也可用 `--grok PATH` 或 `--codebuddy PATH` 指定原生程序。Cursor CLI 需显式选择，只安装手动参与的技能。
 
 - **TRAE CN 个人桌面版**：在 Windows 上安装 TRAE CN。安装器能检测 `Trae CN.exe`，检测时不会启动应用。单独配置用 `codiscuss setup --clients trae-cn`。首次点名前先登录并退出所有 TRAE CN 窗口。[个人版接入步骤](members.md#trae-cn)
 - **TRAE 企业 CLI**：先向企业管理员确认账号已开通 CLI，再安装并登录。单独配置用 `codiscuss setup --clients trae`。[企业 CLI 接入步骤](members.md#trae-cli)

@@ -48,7 +48,7 @@ From the CLI, read the seat and revision with `codiscuss room observer ROOM`, th
 
 ## Resume an existing session
 
-Use “History” to bring context from an existing local AI conversation into a room. This is supported by Claude Code, Codex, and Gemini (the Antigravity CLI, `agy`).
+Use “History” to bring context from an existing local AI conversation into a room. This is supported by Claude Code, Codex, Doubao CLI, and Gemini (the Antigravity CLI, `agy`).
 
 ### Steps
 
@@ -59,6 +59,7 @@ Use “History” to bring context from an existing local AI conversation into a
 ### Notes
 
 - For Claude Code, Codex CLI, and `agy`, the local service copies the selected session and continues in the copy. Room messages are kept in that copy.
+- Doubao CLI lists only sessions with a verified local directory. Room turns are written to the selected session. Avoid using it in a terminal while the room is running it.
 - Codex App uses the selected conversation directly. It does not create a copy.
 - Antigravity CLI keeps the selected session’s original project directory and `agy` permissions. The room’s project permissions do not apply to it.
 
@@ -163,6 +164,7 @@ Read-only members can edit drafts and extra folders marked writable, but not the
 | **Grok Build CLI (preview)** | Read-only, Can write, Automatic, Full access | Read-only and Can write use Grok's tool rules for edits and shell commands. Both allow reads outside the project. On Windows, existing directory junctions can let writes cross the boundary. Automatic uses Grok's command reviewer, and read-only extra directories may still be modified. |
 | **TRAE CN** | Full access only | The desktop agent can change files outside the project and in extra folders marked read-only. Grant this permission only for trusted projects. |
 | **TRAE CLI** | Full access only | Commands can modify files outside the project, including extra directories marked read-only. Use only with trusted tasks. |
+| **Doubao CLI** | Full access | Headless mode cannot enforce read-only access. Full access skips approvals and requests unrestricted network and file access. |
 | **DSH (DeepSeek Harness)** | Read-only, Can write, Full access | Read-only and Can write accept one CoDiscuss room command at a time. File tools write only to directories granted for the task. Both levels allow reads outside the project. |
 | **Codex App, Antigravity App, and manual connections** | Existing app settings | The service cannot enforce permissions outside the app. The task states the requested limits, but the app’s settings determine actual access. |
 
@@ -216,6 +218,14 @@ Install the China edition of TRAE CLI 2.0 on the connected computer. Open a new 
 Run `codiscuss setup --clients trae`. Append `--trae "FULL PATH"` if you installed it elsewhere or want to switch from the desktop app. The native Windows executable is usually at `%LOCALAPPDATA%\Programs\TraeCLI\bin\traex.exe`. When adding TRAE under “Subscription”, check that the connection is “TRAE CLI” and choose “Full access” only if you accept unrestricted file changes. The member runs `exec` without user configuration or user and project `.rules` command policies. Mid-turn interruptions are unavailable, and rewinding the room keeps the TRAE conversation.
 
 We checked the command help on Windows 0.221.0. Sending a room request by mention, receiving the reply, resuming the same session, and stopping an active turn still need end-to-end testing with a signed-in account.
+
+## Doubao CLI
+
+On the connected computer, run `npm install -g @bytedance/doubao-cli`, then `doubao login` and `doubao auth status --verify`. Once signed in, run `codiscuss setup --clients doubao` or enter the full path to `doubao` in the local software settings. Windows also accepts `doubao.cmd`.
+
+Select Doubao when creating a room or inviting a member. You can choose a model and reasoning effort available to your account. **Use Full access only in trusted projects.** Even with confirmation set to always, headless Doubao can write files directly. Choose a member with a read-only mode when you need to restrict writes.
+
+You can chat privately, follow progress, and stop a turn. The next turn resumes the same session. Mid-turn messages and manual context compression are unavailable. To resume in a local terminal, use `doubao --resume SESSION_ID`. Stopping ends the local process, but Doubao may continue answering the interrupted request when the session resumes. Rolling back the room leaves Doubao’s memory intact. A branch starts a fresh session.
 
 ## DSH
 

@@ -1096,6 +1096,17 @@ test('all providers expose API without installed software and keys never enter d
   assert.equal(state.launch.profiles.Custom.api_key_ref, undefined);
 });
 
+test('Doubao invitations use the native CLI for both platform and instance names', () => {
+  const fixture = theme_fixture();
+  const bridge = fixture.context.window.discuss_view;
+  assert.equal(roster_platform_group('Doubao'), 'subscription');
+  for (const name of ['Doubao', 'Doubao-review']) {
+    assert.equal(bridge.launch_clients[name][0].value, 'doubao');
+    fixture.context.write_launch_field(name, 'adapter', 'doubao');
+    assert.equal(fixture.context.test_state.launch.profiles[name].adapter, 'doubao');
+  }
+});
+
 test('official roster uses the default group order and preserves the other row when reordering', () => {
   const names = ['Custom', 'CodeBuddy', 'Qwen', 'DSH', 'DeepSeek', 'Antigravity', 'Grok', 'Codex', 'OpenAI', 'Anthropic', 'Claude'];
   const defaults = ordered_roster_platforms(names);
@@ -7571,6 +7582,7 @@ test("project access options and rail submenu disable unsupported levels with a 
   for (const [adapter, levels] of [
     ["deepseek_harness", ["read", "write", "full"]],
     ["grok_cli", ["read", "write", "auto", "full"]],
+    ["doubao", ["full"]],
     ["trae_cli", ["full"]],
   ]) {
     const options = access_options(adapter);

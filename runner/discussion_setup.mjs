@@ -145,12 +145,12 @@ export function detect_python(explicit = '') {
 }
 
 /** Probe the fixed --version argument; Cursor's Windows launcher runs through a fixed PowerShell command. */
-function probe_cli(executable, allow_cmd) {
-  const options = { encoding: 'utf8', windowsHide: true, timeout: PROBE_TIMEOUT };
+function probe_cli(executable, { allow_cmd, env }) {
+  const options = { encoding: 'utf8', windowsHide: true, timeout: PROBE_TIMEOUT, env: { ...process.env, ...env } };
   if (process.platform === 'win32' && /\.cmd$/i.test(executable) && allow_cmd) {
     return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       '& $env:DISCUSS_PROBE_PATH --version; exit $LASTEXITCODE'],
-    { ...options, env: { ...process.env, DISCUSS_PROBE_PATH: executable } });
+    { ...options, env: { ...options.env, DISCUSS_PROBE_PATH: executable } });
   }
   if (process.platform === 'win32' && !/\.exe$/i.test(executable)) return null;
   return spawnSync(executable, ['--version'], options);
@@ -179,7 +179,7 @@ function find_native_client(client, candidates, profile) {
         if (statSync(path).isFile()) return path;
       } catch { /* Continue when an installation candidate is missing or inaccessible. */ }
     } else {
-      const probe = probe_cli(path, client.allow_cmd);
+      const probe = probe_cli(path, client);
       if (probe?.status === 0 && !client.reject_version?.test((probe.stdout || probe.stderr || '').trim())) return path;
     }
   }

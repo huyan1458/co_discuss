@@ -787,6 +787,7 @@ const PLATFORM_IDENTITIES = {
   Antigravity: { label: "Gemini", initials: "GM", style: "gemini", icon: "/icons/gemini.svg", description: t('AI 身份') },
   DeepSeek: { label: t('DeepSeek API'), initials: "DS", style: "deepseek", icon: "/icons/deepseek.svg", description: t('AI 身份') },
   // DeepSeek Harness is its own software channel; DeepSeek stays the model API member run through Pi.
+  Doubao: { initials: "DB", style: "doubao", icon: "/icons/doubao.svg", no_api: true, description: t('AI 身份') },
   DSH: { label: "DSH", initials: "DSH", style: "deepseek", icon: "/icons/deepseek.svg", no_api: true, description: t('AI 身份') },
   Qwen: { initials: "QW", style: "qwen", icon: "/icons/qwen.svg", description: t('AI 身份') },
   Grok: { initials: "GK", style: "grok", icon: "/icons/grok.svg", description: t('AI 身份') },
@@ -1009,13 +1010,14 @@ const PLATFORM_CLIENTS = { Claude: [{ value: "claude", label: "Claude Code CLI" 
   Antigravity: [{ value: "antigravity_cli", label: "Antigravity CLI" }, { value: "antigravity", label: "Antigravity App" }],
   Grok: [{ value: "grok_cli", label: "Grok Build CLI" }],
   TRAE: [{ value: "trae_app", label: "TRAE CN" }, { value: "trae_cli", label: "TRAE CLI" }],
+  Doubao: [{ value: "doubao", label: t('豆包 CLI') }],
   DSH: [{ value: "deepseek_harness", label: "DeepSeek Harness" }] };
 for (const name of ["DeepSeek", "Qwen", "OpenAI", "Anthropic", "Custom"]) {
   PLATFORM_CLIENTS[name] = [{ value: "api", label: PLATFORM_IDENTITIES[name].label || `${name} API` }];
 }
 // A platform is a type; `Claude-review` is another instance of it. Lookups by instance name fall back to the
 // platform, while iteration still lists the platforms only.
-const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Qwen|Grok|TRAE|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
+const INSTANCE_PATTERN = /^(Codex|Claude|CodeBuddy|Antigravity|DeepSeek|DSH|Doubao|Qwen|Grok|TRAE|OpenAI|Anthropic|Custom)(?:-[0-9A-Za-z_]{1,16})?$/;
 /** The platform of an AI instance name, or null for the user and invalid names. */
 function platform_of(name) { return INSTANCE_PATTERN.exec(String(name))?.[1] ?? null; }
 /** Resolve instance names to their platform's entry without listing instances as keys. */

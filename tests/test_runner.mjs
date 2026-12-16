@@ -30,13 +30,13 @@ import { cli_installations, cli_login_methods } from '../runner/adapters/index.m
 import { install_shared_runtime, shared_cli_state } from '../runner/os_users.mjs';
 import { record_applied_patch } from '../runner/patch_apply.mjs';
 
-test('shared CLI installations discover all six distributions and copy required helpers and npm dependencies', () => {
+test('shared CLI installations discover distributions and copy required helpers and npm dependencies', () => {
   const home = mkdtempSync(join(tmpdir(), 'cli-distributions-'));
   try {
     const env = { APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), PATH: '' };
     const shared = join(home, 'shared');
     const sources = cli_installations(shared, { home, env });
-    assert.deepEqual(Object.values(sources).map(cli => cli.adapter).sort(), ['antigravity_cli', 'claude', 'codebuddy', 'codex_cli', 'deepseek_harness', 'grok_cli']);
+    assert.deepEqual(Object.values(sources).map(cli => cli.adapter).sort(), ['antigravity_cli', 'claude', 'codebuddy', 'codex_cli', 'deepseek_harness', 'doubao', 'grok_cli']);
     assert.equal(shared_cli_state(sources).programs.every(cli => !cli.installed && !cli.copied), true);
     for (const cli of Object.values(sources)) {
       const program = cli.program || cli.source;
@@ -53,7 +53,7 @@ test('shared CLI installations discover all six distributions and copy required 
     writeFileSync(dependency, 'npm dependency');
     const found = cli_installations(shared, { home, env });
     const result = install_shared_runtime('', { clis: found, runtime: false, run() {} });
-    assert.equal(result.installed.length, 6);
+    assert.equal(result.installed.length, 7);
     assert.deepEqual(result.warnings, []);
     assert.equal(readFileSync(join(found.codex.target, 'bin', 'helper.exe'), 'utf8'), 'codex helper');
     assert.equal(readFileSync(join(found.grok_cli.target, 'agent-host.exe'), 'utf8'), 'grok helper');
@@ -66,7 +66,7 @@ test('shared CLI installations discover all six distributions and copy required 
     assert.equal(shared_cli_state(found).programs.find(cli => cli.adapter === 'claude').outdated, true);
     const methods = cli_login_methods();
     assert.ok(methods.claude.some(method => method.key === 'subscription'));
-    for (const id of ['codebuddy', 'grok_cli', 'deepseek_harness']) assert.deepEqual(methods[id], []);
+    for (const id of ['codebuddy', 'grok_cli', 'deepseek_harness', 'doubao']) assert.deepEqual(methods[id], []);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -3079,14 +3079,18 @@ const DSH_SESSION = 'session-974df9d3-e504-4eae-9a66-6f420869bbe6';
 const DSH_OPEN = { type: 'session', sessionId: DSH_SESSION };
 const DSH_FINAL = { type: 'final', sessionId: DSH_SESSION, reason: { kind: 'completed' }, text: '中文答复 Ω' };
 
-async function dsh_test_turn(t, wire, { binding = {}, exit_code = 0, profile_patch, prepare } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'dsh-adapter-'));
+async function dsh_test_turn(t, wire, options) {
+  return headless_turn(t, 'deepseek_harness', wire, options);
+}
+
+async function headless_turn(t, adapter, wire, { binding = {}, exit_code = 0, profile_patch, prepare, stderr } = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'headless-adapter-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const access_path = join(cwd, 'access.json');
   writeFileSync(access_path, '{}');
-  const profile = { adapter: 'deepseek_harness', project_access: 'full', executable: process.execPath, cwd, ...profile_patch };
+  const profile = { adapter, project_access: 'full', executable: process.execPath, cwd, ...profile_patch };
   prepare?.(profile);
-  const cli = fake_cli(wire, { exit_code });
+  const cli = fake_cli(wire, { exit_code, stderr });
   const notes = [], phases = [], sessions = [], logs = [];
   const { promise, resolve: settle } = Promise.withResolvers();
   const prompt = '中文任务 Ω\n--session-id & | %PATH%';
@@ -3096,6 +3100,118 @@ async function dsh_test_turn(t, wire, { binding = {}, exit_code = 0, profile_pat
     on_failure: (error, details) => settle({ error, ...details }), on_exit: () => settle({ success: true }) }, cli.spawn_process);
   return { result, outcome: await promise, notes, phases, sessions, logs, cli, prompt, access_path };
 }
+
+test('Doubao setup enables invitations only under full access', async t => {
+  const { detect_clients } = await import('../runner/discussion_setup.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'doubao-setup-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const executable = process.platform === 'win32' ? join(home, 'doubao.cmd') : process.execPath;
+  if (executable !== process.execPath) {
+    writeFileSync(executable, '@if not "%DOUBAO_CLI_NO_UPDATE_CHECK%"=="1" exit /b 1\r\n@exit /b 0\r\n');
+    const entry = join(home, 'node_modules', '@bytedance', 'doubao-cli', 'scripts', 'run.cjs');
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    const command = adapter_of('doubao').invocation({ executable, cwd: home, project_access: 'full' }, {}, {});
+    assert.equal(command.executable, process.execPath);
+    assert.equal(command.args[0], entry);
+  }
+  const detected = detect_clients({ doubao: executable }, '', {}).find(client => client.key === 'doubao');
+  const defaults = { [detected.name]: { adapter: detected.adapter, executable: detected.executable } };
+  save_launch_settings(home, { participants: defaults });
+  assert.equal(card_platform_ready(home, 'Doubao-review'), true);
+  assert.deepEqual(participant_profile('Doubao-review', launch_settings(home).participants, { project_access: 'full' }), defaults.Doubao);
+  assert.throws(() => participant_profile('Doubao-review', defaults, { project_access: 'read' }));
+});
+
+test('Doubao resumes with native arguments and captures the terminal text once', async t => {
+  const session_id = '38460864837429506';
+  const turn = await headless_turn(t, 'doubao', [
+    { type: 'system', subtype: 'init', session_id },
+    { type: 'assistant', message: { content: [{ type: 'text', text: '正在检查' }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'call', input: { command: 'pwd' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call', content: 'dir' }] } },
+    { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '中' } } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: '中文' }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: '中文' }] } },
+    { type: 'result', subtype: 'success', session_id, is_error: false, result: { type: 'text', content: '中文' } },
+  ], { binding: { session_id }, profile_patch: { model: '9', effort: 'low' }, stderr: '[cli-chat] login_required=false' });
+  assert.deepEqual(turn.outcome, { success: true });
+  const [call] = turn.cli.calls;
+  assert.deepEqual(call.args, ['-C', dirname(turn.access_path), '-p', '-', '--output-format', 'stream-json',
+    '--dangerously-bypass-approvals-and-sandbox', '--resume', session_id, '--model', '9', '--effort', 'low']);
+  assert.equal(call.input, turn.prompt);
+  assert.equal(call.settings.env.DOUBAO_CLI_NO_UPDATE_CHECK, '1');
+  assert.deepEqual(turn.sessions, [session_id]);
+  assert.deepEqual(turn.phases, ['thinking', 'writing', 'command', 'thinking', 'writing', 'writing', 'writing']);
+  assert.deepEqual(turn.notes, ['正在检查', '中文']);
+  assert.equal(turn.result.steer, undefined);
+});
+
+test('Doubao only accepts explicit full access and classifies missing login', async t => {
+  const profile = adapter_profile('doubao');
+  assert.deepEqual(profile.access_levels, ['full']);
+  assert.equal(setup_clients().find(client => client.key === 'doubao').allow_cmd, true);
+  assert.equal(lockdown_support('doubao').supported, false);
+  assert.equal(profile.capabilities.capture, 'final_remark');
+  assert.equal(profile.capabilities.rewind, 'kept');
+  assert.equal(profile.capabilities.chat, true);
+  assert.equal(profile.copy_bound, false);
+  assert.equal(adapter_of('doubao').session.branch, undefined);
+  assert.equal(adapter_of('doubao').session.compact, undefined);
+  for (const project_access of [undefined, 'read', 'write', 'auto']) {
+    assert.throws(() => adapter_of('doubao').invocation({ project_access }, {}, {}), /全放开/);
+  }
+  const turn = await headless_turn(t, 'doubao', [], { stderr: 'login_required: sign in', exit_code: 4 });
+  assert.equal(turn.outcome.failure_class, 'auth');
+  assert.equal(turn.outcome.retryable, false);
+});
+
+test('Doubao confirms Edit and Write paths only on a successful tool result', () => {
+  const { edits } = adapter_of('doubao').events;
+  const pending = new Map();
+  for (const name of ['Edit', 'Write']) {
+    const input = { file_path: join(tmpdir(), name + '.txt') };
+    const call = { type: 'assistant', message: { content: [{ type: 'tool_use', id: name, name, input }] } };
+    for (const is_error of [true, false]) {
+      assert.deepEqual(edits(call, pending), []);
+      const result = { type: 'tool_result', tool_use_id: name, is_error };
+      assert.deepEqual(edits({ type: 'user', message: { content: [result] } }, pending), is_error ? [] : [input.file_path]);
+    }
+  }
+});
+
+test('Doubao lists only sessions with a verified local project and previews the selected export', () => {
+  const { session, resume_command } = adapter_of('doubao');
+  const id = '38460755507608322';
+  const row = { session_id: id, title: 'example', cwd: process.cwd(), updated_at: '2026-12-15T19:28:40-08:00' };
+  const options = { executable: process.execPath, run(_exe, args, settings) {
+    assert.equal(settings.env.DOUBAO_CLI_NO_UPDATE_CHECK, '1');
+    if (args[0] === '--list') return JSON.stringify({ subtype: 'success', result: { sessions: [
+      row, { ...row, session_id: '38460755507608323', cwd: undefined },
+    ] } });
+    assert.deepEqual(args, ['--export', id]);
+    return JSON.stringify([{ query: 'question', response: 'answer' }]);
+  } };
+  assert.equal(session.list({ ...options, accept: () => false }).sessions.length, 0);
+  assert.deepEqual(session.list({ ...options, cwd: process.cwd() }).sessions.map(item => item.id), [id]);
+  assert.equal(session.exists(id, options), true);
+  assert.equal(resume_command(id), 'doubao --resume ' + id);
+  assert.deepEqual(session.preview(id, options).messages.map(item => item.text), ['question', 'answer']);
+  assert.throws(() => session.preview('38460755507608323', options));
+});
+
+test('Doubao reads per-model efforts and defaults only from the stdout catalog', async () => {
+  const model = { id: '9', name: 'Auto', is_default: true, efforts: ['low', 'medium'], default_effort: 'medium' };
+  const result = await software_models({ adapter: 'doubao', executable: process.execPath }, {
+    spawn(executable, args, options) {
+      assert.deepEqual(args, ['model', 'list', '--json']);
+      assert.equal(options.env.DOUBAO_CLI_NO_UPDATE_CHECK, '1');
+      const event = { type: 'result', subtype: 'success', result: { type: 'model_list', models: [model] } };
+      return spawn(executable, ['-e', 'console.error("[cli-chat]");console.log(process.argv[1])', JSON.stringify(event)], options);
+    },
+  });
+  assert.deepEqual(result.models, [{ id: '9', label: 'Auto', efforts: model.efforts, is_default: true, default_effort: 'medium' }]);
+});
 
 test('DSH runs headless with exact stdin, binds the native session, and captures only the final reply', async t => {
   const wire = [DSH_OPEN, { type: 'status', phase: 'step_start', turn: 1, step: 1 },
@@ -4739,6 +4855,40 @@ test('quota panel nests model windows in the account row without changing pins o
     assert.equal(cell_text(rows.find(row => row.account === account).five), '∞');
     assert.equal(shown_windows(quotas[account])[0].open, true);
   }
+  const signed_out_rows = quota_lines({
+    quotas: {
+      Claude: { signed_out: true, updated_at: 9_000, windows: [{ kind: 'five_hour', used: .15 }, { ...week, used: .4 }] },
+      Codex: { signed_out: true, updated_at: 9_000, windows: [] },
+    },
+  }, 10_000);
+  const signed_out_claude = signed_out_rows.find(row => row.account === 'Claude');
+  assert.equal(signed_out_claude.signed_out, true);
+  assert.equal(cell_text(signed_out_claude.five), '85%');
+  assert.equal(cell_text(signed_out_claude.seven), '60%');
+  const signed_out_codex = signed_out_rows.find(row => row.account === 'Codex');
+  assert.equal(signed_out_codex.signed_out, true);
+  assert.equal(signed_out_codex.five, null);
+  assert.equal(signed_out_codex.seven, null);
+});
+
+test('claude quota keeps persisted CLAUDE_CODE_* login variables when reading auth status and usage', async () => {
+  const { claude } = await import('../runner/adapters/claude.mjs');
+  let auth_token = '', usage_token = '';
+  const reading = await claude.quota({ adapter: 'claude', executable: process.execPath }, {
+    env: { CLAUDE_CONFIG_DIR: 'isolated-persisted-test', CLAUDE_CODE_OAUTH_TOKEN: 'inherited-should-drop' },
+    persisted_env: { CLAUDE_CODE_OAUTH_TOKEN: 'persisted-token' },
+    run_auth_status: (_exec, _args, options) => {
+      auth_token = options.env.CLAUDE_CODE_OAUTH_TOKEN || '';
+      return { status: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', planTier: 'max', email: 'u@example.com', orgId: 'org-1' }) };
+    },
+    run: (_exec, _args, options, callback) => {
+      usage_token = options.env.CLAUDE_CODE_OAUTH_TOKEN || '';
+      callback(null, JSON.stringify(CLAUDE_USAGE_OUTPUT));
+    },
+  });
+  assert.equal(auth_token, 'persisted-token');
+  assert.equal(usage_token, 'persisted-token');
+  assert.ok(reading?.windows?.length > 0);
 });
 
 test('account quota joins an in-flight read, then suppresses another read for 30 seconds', async t => {

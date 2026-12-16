@@ -8,7 +8,7 @@ import { adapter_profile, platform_adapters } from '../runner/adapters/profiles.
 const LIVE = ["dispatched", "started"];
 /** Longest display name a member may be given. */
 export const MAX_LABEL = 32;
-const DEFAULT_PLATFORM_ORDER = ["Claude", "Codex", "Antigravity", "Grok", "DSH", "CodeBuddy", "TRAE", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Custom"];
+const DEFAULT_PLATFORM_ORDER = ["Claude", "Codex", "Antigravity", "Grok", "DSH", "Doubao", "CodeBuddy", "TRAE", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Custom"];
 
 /** Use saved positions first and append new platforms in the default presentation order. */
 export function ordered_roster_platforms(names, saved = []) {

@@ -87,6 +87,7 @@ import { codex_cli } from './codex_cli.mjs';
 import { grok_cli } from './grok_cli.mjs';
 import { grok_bot } from './grok_bot.mjs';
 import { deepseek_harness } from './deepseek_harness.mjs';
+import { doubao } from './doubao.mjs';
 import { trae_app } from './trae_app.mjs';
 import { trae_cli } from './trae_cli.mjs';
 import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
@@ -105,7 +106,7 @@ export function takes_images(profile, service_home = '') {
   return profile_takes_images(vision_profile(profile, service_home));
 }
 
-export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, grok_bot, deepseek_harness, trae_cli, trae_app, api]
+export const ADAPTERS = Object.fromEntries([codex_cli, codex, claude, codebuddy, antigravity_cli, antigravity, grok_cli, grok_bot, doubao, deepseek_harness, trae_cli, trae_app, api]
   .map(behaviour => [behaviour.id, { ...adapter_profile(behaviour.id), ...behaviour }]));
 const SESSION_PATTERN = /^[0-9A-Za-z_-]{8,128}$/;
 
@@ -377,6 +378,7 @@ const LENDING_TASK_ENV_KEYS = [
   'CODISCUSS_PROTECTED_WORKSPACE_PATHS',
   'DISABLE_AUTOUPDATER',
   'AGY_CLI_DISABLE_AUTO_UPDATE',
+  'DOUBAO_CLI_NO_UPDATE_CHECK',
 ];
 
 /** Wrap a spawn function so child processes receive only a whitelisted lending environment plus task-constructed restriction vars. */

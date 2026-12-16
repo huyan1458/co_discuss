@@ -127,6 +127,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 | **Model API** | OpenAI API · DeepSeek API · Anthropic API · Qwen · Custom API | [Pi](https://github.com/earendil-works/pi) runs on the connected computer and sends requests to the selected provider. Configuration and permissions determine its tools: web search requires setup, and unrestricted access allows general commands. Each member has its own session and can host. |
 | **External bot window** | Grok Bot | Chat in a dedicated window, exchange attachments, schedule tasks, or ask the Steward to delegate and report back. [Setup guide](docs/en/guide/steward.md#use-an-external-bot-window) |
 | **CLI preview** | Grok Build CLI 2.x | [Grok Build CLI](docs/en/guide/members.md#grok-build-cli-preview) uses the software's own sign-in and offers Read-only, Can write, Automatic, and Full access. |
+| **CLI** | Doubao CLI | [Doubao CLI](docs/en/guide/members.md#doubao-cli) uses your local sign-in and resumes the same session. Full access only. |
 | **CLI** | DSH (DeepSeek Harness) | [DSH](docs/en/guide/members.md#dsh) uses the native headless CLI and its own model credentials, with Read-only, Can write, and Full access. |
 | **Desktop preview** | TRAE CN for Windows | [Use a personal account](docs/en/guide/members.md#trae-cn). Each mention opens a fresh session. Full access and a compatible chat component are required. |
 | **CLI preview** | TRAE CLI | [Confirm enterprise CLI access](docs/en/guide/members.md#trae-cli) with your administrator. Full access is required. |

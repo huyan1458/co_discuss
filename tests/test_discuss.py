@@ -82,6 +82,19 @@ class CliTests(unittest.TestCase):
         room = self.cli("room", "view", self.room)
         self.assertTrue({"DSH", "CodeBuddy", "TRAE"} <= room["experts"].keys())
 
+    def test_doubao_room(self):
+        """A new platform and its named instance can join without expanding the default roster."""
+        names = ("Doubao", "Doubao-review")
+        room = self.cli("room", "create", "--title", "Doubao", "--as", names[1],
+                        "--experts-file", "-", "--submission-id", uuid.uuid4().hex,
+                        stdin=json.dumps(dict.fromkeys(names, "cli")))
+        self.assertEqual(room["host"], names[1])
+        self.assertEqual(set(room["member_access_files"]), set(names))
+        default = self.cli("room", "create", "--title", "Doubao host", "--as", names[0],
+                           "--submission-id", uuid.uuid4().hex)
+        self.assertEqual(default["host"], names[0])
+        self.assertEqual(len(default["member_access_files"]), 12)
+
     def test_cli_room_accepts_trae_platform_and_instance_names(self):
         """The CLI and test backend accept both forms and reject an invalid TRAE suffix."""
         names = ("TRAE", "TRAE-review_1")
