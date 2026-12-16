@@ -2959,8 +2959,13 @@ const MAX_EXPERT_PRESETS = 30;
 const MAX_PRESET_DESCRIPTION = 500;
 const MAX_PRESET_FIELD = 200;
 // name is the instance a preset adds (platform-suffix); label is the free name shown for it, on the add row and in the room.
-const PRESET_FIELDS = ['name', 'label', 'description', 'system_prompt', 'project_access', 'model', 'effort', 'service_tier'];
+const PRESET_FIELDS = ['name', 'label', 'description', 'system_prompt', 'project_access', 'model', 'effort', 'service_tier', 'portrait'];
 const MAX_PRESET_LABEL = 32;
+// A preset's card picture (2026-12-16, room #35702): one of the built-in cards (web/icons/card-NN.webp), or a picture the
+// user uploaded, shrunk by the page to 512 × 683 and kept inline. Without one the card shows its platform's pet.
+const BUILTIN_PORTRAIT = /^card-(?:0[1-9]|1[0-6])$/;
+const UPLOADED_PORTRAIT = /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
+const MAX_PRESET_PORTRAIT = 160000;
 
 /** Read canonical expert definitions, initializing the global library on its first use. */
 export function expert_presets(home) {
@@ -2990,7 +2995,7 @@ export function expert_presets(home) {
 
 /** Check one expert preset; a workflow's agent card is a preset and obeys the same rule. */
 export function validate_preset(preset) {
-  if (!preset || typeof preset !== 'object' || Object.keys(preset).some(key => !PRESET_FIELDS.includes(key))) throw new Error('预设只能包含名称、显示名、描述、提示词、项目权限、模型与强度');
+  if (!preset || typeof preset !== 'object' || Object.keys(preset).some(key => !PRESET_FIELDS.includes(key))) throw new Error('预设只能包含名称、显示名、描述、提示词、项目权限、模型、强度与形象图');
   if (!platform_of(preset.name) || !clients_of(preset.name)) throw new Error(`预设 ID 须为“平台名”或“平台名-后缀”，后缀只用英文、数字和下划线：${preset.name}`);
   if (Object.values(preset).some(value => typeof value !== 'string')) throw new Error(`${preset.name} 的字段必须为文本`);
   if ((preset.label || '').trim().length > MAX_PRESET_LABEL) throw new Error(`${preset.name} 的显示名最多 ${MAX_PRESET_LABEL} 字`);
@@ -2998,6 +3003,9 @@ export function validate_preset(preset) {
   if ((preset.system_prompt || '').length > MAX_EXPERT_PROMPT) throw new Error(`${preset.name} 的提示词最多 ${MAX_EXPERT_PROMPT} 字`);
   if (preset.project_access && !PROJECT_ACCESS.includes(preset.project_access)) throw new Error(`${preset.name} 的项目权限须为 read、write、auto 或 full`);
   if ([preset.model, preset.effort, preset.service_tier].some(value => (value || '').length > MAX_PRESET_FIELD)) throw new Error(`${preset.name} 的模型或强度过长`);
+  if (preset.portrait && !BUILTIN_PORTRAIT.test(preset.portrait) && !(preset.portrait.length <= MAX_PRESET_PORTRAIT && UPLOADED_PORTRAIT.test(preset.portrait))) {
+    throw new Error(`${preset.name} 的形象图须为内置卡面（card-01 至 card-16）或 160 KB 以内的 webp、png、jpeg 图片`);
+  }
 }
 
 /** Replace the user's presets, default descriptions or deleted built-ins (whichever the input carries); every field is checked first. */

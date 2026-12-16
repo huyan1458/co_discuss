@@ -16,7 +16,8 @@ export function use_model_search(get_items) {
 
 /** The same speed segments in expert cards, room cards, and model settings. */
 export const SpeedTierSwitch = defineComponent({
-  props: { items: { type: Array, default: () => [] }, value: String, label: { type: String, required: true }, locked: Boolean },
+  // `compact`: show each item's short label (`short`), keeping the full name in its tooltip, for the narrow card back.
+  props: { items: { type: Array, default: () => [] }, value: String, label: { type: String, required: true }, locked: Boolean, compact: Boolean },
   emits: ["change"],
   setup(props, { emit }) {
     const selected = item => item.value === (props.value || "__default__");
@@ -39,11 +40,12 @@ export const SpeedTierSwitch = defineComponent({
         return h("div", { class: "speed-tier-unavailable", role: "group", "aria-label": props.label, "aria-disabled": "true", title: reason }, reason);
       }
       const tabbable = props.items.find(item => selected(item) && !disabled(item)) || props.items.find(item => !disabled(item));
-      return h("div", { class: ["expert-card-modes", "speed-tier-switch", { "is-locked": props.locked }],
+      return h("div", { class: ["expert-card-modes", "speed-tier-switch", { "is-locked": props.locked, "is-compact": props.compact }],
         role: "radiogroup", "aria-label": props.label, onKeydown: on_key }, props.items.map(item =>
         h("button", { key: item.value, type: "button", role: "radio", "aria-checked": selected(item),
           tabindex: item === tabbable ? 0 : -1, disabled: disabled(item), title: item.hint || item.label,
-          onClick: () => { if (!selected(item)) select(item); } }, item.label)));
+          "aria-label": props.compact && item.short ? item.label : undefined,
+          onClick: () => { if (!selected(item)) select(item); } }, props.compact && item.short ? item.short : item.label)));
     };
   },
 });
@@ -67,7 +69,8 @@ import EffortSlider from "./EffortSlider.vue";
 import ModelRefresh from "./ModelRefresh.vue";
 import { t } from "./i18n.js";
 
-const props = defineProps({ name: { type: String, required: true }, profile: { type: Object, required: true }, portable: Boolean, hideSpeed: Boolean });
+// `compactSpeed`: the speed switch shows short labels (the member card back, 228px wide).
+const props = defineProps({ name: { type: String, required: true }, profile: { type: Object, required: true }, portable: Boolean, hideSpeed: Boolean, compactSpeed: Boolean });
 const emit = defineEmits(["model", "effort", "service-tier", "reset"]);
 const { view, bridge } = inject("discussion");
 
@@ -108,7 +111,7 @@ defineExpose({ load_models, models });
     </div>
     <div v-if="!hideSpeed" class="expert-card-field model-speed-slot">
       <span>{{ t('速度') }}</span>
-      <SpeedTierSwitch :value="profile.service_tier" :items="models.service_tier_items" :label="t('速度')" @change="emit('service-tier', $event)" />
+      <SpeedTierSwitch :value="profile.service_tier" :items="models.service_tier_items" :label="t('速度')" :compact="compactSpeed" @change="emit('service-tier', $event)" />
     </div>
     <button type="button" class="expert-card-defaults" :title="t('留空使用 CLI 默认值')" :aria-label="t('恢复 {value1} 的默认模型与强度', { value1: name })" :disabled="!profile.model && !profile.effort && (hideSpeed || !profile.service_tier)" @click="emit('reset')">{{ t('恢复默认') }}</button>
   </div>

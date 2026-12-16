@@ -3150,6 +3150,21 @@ test('expert preset speed survives writing and reloading the expert library', as
   assert.equal(expert_presets(f.home).presets.find(item => item.name === preset.name)?.service_tier, 'ultrafast');
 });
 
+test('expert preset portrait is optional: an old preset loads without one, a card or uploaded picture survives a reload', async t => {
+  const f = await fixture(t);
+  // Saved before portraits existed: the file has no such field, so the card falls back to its platform's pet.
+  save_expert_presets(f.home, { presets: [{ name: 'Codex-old', description: 'old' }] });
+  const picture = 'data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvAAAAAAA=';
+  save_expert_presets(f.home, { presets: [{ name: 'Codex-old', description: 'old' }, { name: 'Claude-card', portrait: 'card-06' }, { name: 'Claude-own', portrait: picture }] });
+  const saved = Object.fromEntries(expert_presets(f.home).presets.map(item => [item.name, item]));
+  assert.equal(Object.hasOwn(saved['Codex-old'], 'portrait'), false);
+  assert.equal(saved['Claude-card'].portrait, 'card-06');
+  assert.equal(saved['Claude-own'].portrait, picture);
+  for (const portrait of ['card-17', 'https://example.com/a.png', 'data:image/svg+xml;base64,PHN2Zz4=', `data:image/webp;base64,${'A'.repeat(160000)}`]) {
+    assert.throws(() => validate_preset({ name: 'Claude-bad', portrait }), /形象图/);
+  }
+});
+
 test('personal host strategies persist with normalized contents and reject reserved names', async t => {
   const f = await fixture(t);
   assert.deepEqual(launch_settings(f.home).host_strategies, []);
@@ -4394,21 +4409,6 @@ test('experience CLI checks source messages and refuses member management', asyn
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).host_experience.suggestions, []);
 });
 
-async function rule_fixture(t) {
-  const { propose_experience } = await import('../runner/discussion_launch.mjs');
-  const f = await host_management_fixture(t);
-  const before = 'Codex 后端用 Sol，前端用 Opus，讨论和审查用 Fable。';
-  const after = 'Codex 统一用 Astra 6.3，停用 Sol 和 DSH，前端用 Opus，讨论和审查用 Fable。';
-  save_launch_settings(f.home, { system_prompts: { host: before } });
-  const words = 'Codex 专家要用 Astra 6.3 了，Sol 都不用了。别用 DSH。';
-  const { message } = await api(f.config, '/messages', { author: '用户', text: words, submission_id: randomUUID() });
-  await propose_experience(f.home, f.access_file, message.id, { id: 'host', text: after, why: 'Owner correction' });
-  const settings = (experience, headers) => request(f.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1', ...headers });
-  const list = (await settings({ action: 'list' })).body.host_experience;
-  const [{ id, proposal_revision, source }] = list.suggestions;
-  assert.ok(proposal_revision);
-  assert.equal(source.excerpt, words);
-  assert.equal(list.entries[0].text, before);
 test('host documents rebase pending edits after insertions and keep concurrent appends in order', async () => {
   const { read_documents, document_view, edit_documents, propose_document } = await import('../runner/experience_documents.mjs');
   const state = {};
@@ -4606,6 +4606,21 @@ test('host documents allow unrelated edits and refuse member confirmation or wit
   assert.equal((await read()).documents.version, 3);
 });
 
+async function rule_fixture(t) {
+  const { propose_experience } = await import('../runner/discussion_launch.mjs');
+  const f = await host_management_fixture(t);
+  const before = 'Codex 后端用 Sol，前端用 Opus，讨论和审查用 Fable。';
+  const after = 'Codex 统一用 Astra 6.3，停用 Sol 和 DSH，前端用 Opus，讨论和审查用 Fable。';
+  save_launch_settings(f.home, { system_prompts: { host: before } });
+  const words = 'Codex 专家要用 Astra 6.3 了，Sol 都不用了。别用 DSH。';
+  const { message } = await api(f.config, '/messages', { author: '用户', text: words, submission_id: randomUUID() });
+  await propose_experience(f.home, f.access_file, message.id, { id: 'host', text: after, why: 'Owner correction' });
+  const settings = (experience, headers) => request(f.site, '/api/local/settings', { experience }, { 'X-CoDiscuss-Local': '1', ...headers });
+  const list = (await settings({ action: 'list' })).body.host_experience;
+  const [{ id, proposal_revision, source }] = list.suggestions;
+  assert.ok(proposal_revision);
+  assert.equal(source.excerpt, words);
+  assert.equal(list.entries[0].text, before);
   const confirm = { action: 'confirm_rule', id, entries_revision: list.entries_revision, proposal_revision };
   return { ...f, before, after, message, settings, confirm };
 }
@@ -6014,21 +6029,6 @@ test('experience refinement binds owner messages, accepts through the undoable m
   assert.deepEqual(jobs[0].candidate_ids, [candidate.id, extra.id]);
 });
 
-test('MOSS accepts pending candidates like the owner’s 提交, only on the owner message it is answering', async t => {
-  const f = await fixture(t);
-  const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
-  mkdirSync(f.home, { recursive: true });
-  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
-  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
-  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
-  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'accept.access.json');
-  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
-  const token = config.members[host.name].token;
-  const update = experience => save_launch_settings(f.home, { experience }).host_experience;
-  const candidate = update({ action: 'suggest', text: 'Short rule' }).suggestions[0];
-  const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: '同意，合并吧' })).message;
-  const accept = { action: 'accept', ids: [candidate.id], message_id: user.id, acceptance: '同意，合并吧' };
-  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token }));
 test('host documents restrict MOSS to live proposals and keep owner cards out of legacy data', async t => {
   const f = await fixture(t);
   const { moss_experience, owner_documents, steward_command } = await import('../runner/discussion_launch.mjs');
@@ -6063,6 +6063,21 @@ test('host documents restrict MOSS to live proposals and keep owner cards out of
   assert.match((await owner_documents(f.home, confirm)).documents.memory, /^Observed/);
 });
 
+test('MOSS accepts pending candidates like the owner’s 提交, only on the owner message it is answering', async t => {
+  const f = await fixture(t);
+  const { moss_experience, steward_command } = await import('../runner/discussion_launch.mjs');
+  mkdirSync(f.home, { recursive: true });
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  save_launch_settings(f.home, { participants: f.input.participants }, { adapter: 'codex_cli' });
+  const { room_id } = await steward_command(f.home, 'steward', { open: true }, f.options);
+  const config = load_config(read_registry(f.home)[0]), access = join(f.directory, 'accept.access.json');
+  const host = (await api(config, '')).free.members.find(row => row.role === 'host');
+  const token = config.members[host.name].token;
+  const update = experience => save_launch_settings(f.home, { experience }).host_experience;
+  const candidate = update({ action: 'suggest', text: 'Short rule' }).suggestions[0];
+  const user = (await api(config, '/messages', { author: '用户', submission_id: randomUUID(), text: '同意，合并吧' })).message;
+  const accept = { action: 'accept', ids: [candidate.id], message_id: user.id, acceptance: '同意，合并吧' };
+  writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token }));
   await assert.rejects(moss_experience(f.home, access, accept), { http_status: 403 });
   const run = await api(config, '/executions', { member_id: host.id, client_id: randomUUID() });
   writeFileSync(access, JSON.stringify({ site: f.site, room: room_id, token, execution_id: run.id }));

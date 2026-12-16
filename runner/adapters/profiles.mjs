@@ -520,6 +520,36 @@ export function platform_adapters(platform) {
 /** Platforms with a dedicated API card or a local software adapter. */
 export const AI_PLATFORMS = [...new Set([...Object.keys(API_PROVIDERS), ...ADAPTER_IDS.map(id => ADAPTER_PROFILES[id].platform).filter(Boolean)])];
 
+/** Two eyes in a 24-unit icon box (centre x of each, shared centre y, size), as percentages of the mark. */
+const pet_eyes = (left, right, cy, w, h) => [(left - w / 2) / 24 * 100, (cy - h / 2) / 24 * 100, w / 24 * 100, h / 24 * 100, (right - left) / 24 * 100]
+  .map(value => Math.round(value * 100) / 100);
+/**
+ * Each platform's card pet (2026-12-16, room #35683): its own mark drawn by frontend/pet-marks.js, with eyes.
+ * `mark` names the drawing; `stage` is [light, dark] behind it; `eyes` is [left, top, width, height, gap] in % of the
+ * mark; `eye` is a solid eye colour, or `own` (the mark's own eyes blink) / `lid` (a body-colour lid closes over its
+ * eye) / `pixel`; `crown` is the crown's top in % of the mark; `actions` its idle moves. A platform not listed shows
+ * its plain icon.
+ */
+export const PLATFORM_PETS = Object.freeze({
+  Claude: { mark: 'crab', stage: ['#d97757', '#2b1610'], eyes: [25, 14, 8.3, 28.6, 41.7], eye: 'pixel', crown: 4, actions: ['walk', 'hop', 'peek'] },
+  Codex: { mark: 'knot', stage: ['#9aa0aa', '#141518'], eyes: [41.9, 44.6, 5.4, 10.8, 10.8], eye: '#f1f2f5', crown: -6, actions: ['spin', 'hop', 'wiggle', 'look'] },
+  Antigravity: { mark: 'star', stage: ['#4f86f7', '#0f1830'], eyes: [37.9, 41.7, 6.7, 13.3, 17.5], eye: '#0b1f4d', crown: -8, actions: ['spin', 'hop', 'squash', 'look'] },
+  Grok: { mark: 'ring', stage: ['#8b8f98', '#121316'], eyes: pet_eyes(8.4, 11.1, 11, 1.2, 2.4), eye: '#f1f2f5', crown: -6, actions: ['wiggle', 'hop', 'look', 'doze'] },
+  CodeBuddy: { mark: 'buddy', stage: ['#6c5cff', '#15122e'], eyes: [0, 0, 0, 0, 0], eye: 'own', crown: -6, actions: ['hop', 'squash', 'look', 'wiggle'] },
+  Doubao: { mark: 'bean', stage: ['#3d6bff', '#101a3a'], eyes: pet_eyes(6.6, 10.0, 5.7, 1.3, 2.6), eye: '#1d1458', crown: -4, actions: ['squash', 'hop', 'look', 'peek'] },
+  DSH: { mark: 'whale', stage: ['#4d6bfe', '#0e1533'], eyes: [50.8, 42.9, 14.2, 13.3, 0], eye: 'lid', crown: -4, actions: ['swim', 'hop', 'doze'] },
+  TRAE: { mark: 'frame', stage: ['#32f08c', '#0b1f15'], eyes: [36.6, 42.4, 6.7, 14.6, 28.6], eye: '#32F08C', crown: -2, actions: ['hop', 'wiggle', 'look', 'squash'] },
+  Qwen: { mark: 'qwen', stage: ['#615ced', '#16143a'], eyes: pet_eyes(10.75, 12.95, 11.9, 1.1, 2.2), eye: '#f4f3ff', crown: -6, actions: ['spin', 'hop', 'look', 'wiggle'] },
+  Custom: { mark: 'braces', stage: ['#10b981', '#0b2027'], eyes: pet_eyes(10.4, 13.6, 12, 1.6, 3.2), eye: '#14b8a6', crown: -2, actions: ['squash', 'hop', 'look', 'peek'] },
+});
+/** Platforms sharing another's pet: an API slot shows the pet of the software family it serves. */
+const PET_FAMILY = Object.freeze({ Anthropic: 'Claude', OpenAI: 'Codex', DeepSeek: 'DSH' });
+
+/** A platform's card pet, or null when it has none. */
+export function platform_pet(platform) {
+  return PLATFORM_PETS[PET_FAMILY[platform] || platform] || null;
+}
+
 /**
  * The name people and AIs call a platform where it differs from its ID. The site keeps the same list for its side
  * (backend/identity.py PLATFORM_NICKNAMES, web/app.js PLATFORM_IDENTITIES).

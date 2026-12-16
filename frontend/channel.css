@@ -2373,6 +2373,9 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 .expert-card-modes button[aria-checked="true"] { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); box-shadow: var(--channel-shadow-control); }
 .speed-tier-switch { width: max-content; max-width: 100%; min-width: 0; }
 .speed-tier-switch button { flex: 1 1 auto; min-width: 0; padding: 0 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The member card back (228px): short labels in equal segments across the row, full names in the tooltips. */
+.speed-tier-switch.is-compact { width: 100%; }
+.speed-tier-switch.is-compact button { flex: 1 1 0; padding: 0 2px; }
 
 /* Merged tool pages stack their sections; a rule separates one from the next. */
 .merged-section + .merged-section { margin-top: 36px; padding-top: 30px; border-top: 1px solid var(--ui-border-muted); }

@@ -6,7 +6,7 @@ import CardBackScroll from "./CardBackScroll.vue";
  * the choices, "完成" keeps them and "取消" (or Esc) asks the parent to restore what it saved on `open`.
  *
  * Props: `label` (the front button's accessible name), `title`, `subtitle`, `icon` (avatar image), `facts`
- * (`[{ label, value, tone?, dot?, title?, wrap? }]`; `wrap` lets a value take two lines, inside the card's fixed square),
+ * (`[{ label, value, tone?, dot?, title?, wrap? }]`; `wrap` lets a value take two lines, inside the card's fixed 3:4 frame),
  * `startBack` (open on the back, for a card that is empty until filled in). Exposes `show_front()`. Emits `remove`, `open` (before turning to the back), `cancel`.
  * Slot `back`: the back's fields, under a heading of `title` + "设置".
  */
@@ -70,7 +70,8 @@ function escape(event) {
 <style scoped>
 /* The member card's frame and faces (ExpertCard.vue), turned by CSS instead of a spring. */
 .expert-card { min-width: 0; outline: none; container-type: inline-size; }
-.expert-card-turn { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100cqi; }
+/* The same 3:4 frame as a member card (room #35702). */
+.expert-card-turn { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: calc(100cqi * 4 / 3); }
 .expert-card-turn:has(.face-flip-enter-active, .face-flip-leave-active) { perspective: 900px; }
 .face-flip-enter-active, .face-flip-leave-active { backface-visibility: hidden; animation: face-flip .45s ease; }
 .expert-card-front.face-flip-enter-active, .expert-card-front.face-flip-leave-active { --face-edge: 180deg; }

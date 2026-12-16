@@ -597,5 +597,11 @@
   "> [{id}] {text}": "> [{id}] {text}",
   "请继续深化这几条经验建议，改完更新原来的建议：\n{items}\n\n我的想法：": "Please keep refining these rule suggestions and update the original ones:\n{items}\n\nWhat I have in mind:",
   "交回 MOSS 深化的消息不能带附件，请先移除附件再发送。": "A message sending suggestions back to MOSS cannot carry files. Remove them and send again.",
-  "关于这条经验：{text}": "About this rule: {text}"
+  "关于这条经验：{text}": "About this rule: {text}",
+  "快": "Fast",
+  "极快": "Ultra",
+  "默认：跟随软件自己的设置（当前为 {value1}）": "Default: follows the software’s own setting (currently {value1})",
+  "默认：跟随软件自己的设置": "Default: follows the software’s own setting",
+  "{value1}：所选模型不支持该速度档位": "{value1}: the selected model does not support this speed",
+  "标准速度": "Standard speed"
 }

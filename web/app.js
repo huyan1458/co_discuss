@@ -3697,6 +3697,9 @@ function finish_member_request(room_id, token, record, result) {
 // room being created or the member being invited.
 const DESCRIPTION_TEMPLATE_PREFIX = "discuss-description-template:";
 const description_drafts = {};
+// The card picture a card brings from its preset or the user picks (`card-NN` or an uploaded data URL); kept with the
+// preset on save, never sent with the room. Without one the card shows its platform's pet.
+const portrait_drafts = {};
 // A display label a card brings from a named preset; the room keeps it so screens show it instead of the instance name.
 const label_drafts = {};
 // The saved preset each card was added from, by card name: its "update preset" saves back to that preset.
@@ -3918,6 +3921,8 @@ function apply_expert_preset(name, preset) {
   else delete profile.preset_origin;
   state.launch.profiles = { ...state.launch.profiles, [name]: profile };
   description_drafts[name] = preset.description || "";
+  if (preset.portrait) portrait_drafts[name] = preset.portrait;
+  else delete portrait_drafts[name];
   // A second copy of a preset keeps the number its instance name got: 评审官 → 评审官2.
   if (preset.label) label_drafts[name] = preset.label + name.slice(preset.name.length);
   else delete label_drafts[name];
@@ -4065,6 +4070,7 @@ async function save_expert_preset(name, label, options = {}) {
   // takes whatever the platform's card was last set to.
   for (const field of ["model", "effort", "service_tier"]) preset[field] = profile[field] || "";
   if (Object.hasOwn(profile, "system_prompt") && profile.system_prompt !== "") preset.system_prompt = profile.system_prompt;
+  if (portrait_drafts[name]) preset.portrait = portrait_drafts[name];
   try {
     const payload = { action: "save", scope, ...(project_id ? { project_id } : {}), ...(room_id ? { room_id } : {}),
       ...(cwd ? { cwd } : {}), preset, overwrite: options.overwrite !== false };
@@ -4129,8 +4135,21 @@ function description_draft(name) {
 /** Start a fresh card without the name and description an earlier card of this name left behind. */
 function clear_card_drafts(name) {
   delete description_drafts[name];
+  delete portrait_drafts[name];
   delete label_drafts[name];
   delete preset_origins[name];
+}
+
+/** The picture a card shows instead of its platform's pet, '' for none. */
+function portrait_draft(name) {
+  return portrait_drafts[name] || "";
+}
+
+/** Pick, upload or clear a card's picture; it is kept when the card is saved as a preset. */
+function write_portrait_draft(name, value) {
+  if (value) portrait_drafts[name] = value;
+  else delete portrait_drafts[name];
+  publish_view();
 }
 
 /** Change one card's description before the room or invitation is submitted. */
@@ -11265,6 +11284,11 @@ function service_tier_label(tier) {
   return { default: t("标准"), priority: "Fast", ultrafast: "Ultrafast" }[tier] || "";
 }
 
+/** A speed tier's short label for a narrow switch (the 228px member card back); the full name goes in its tooltip. */
+function service_tier_short(tier) {
+  return { default: t("标准"), priority: t("快"), ultrafast: t("极快") }[tier] || "";
+}
+
 /** The acceleration a local member is configured to use, including an optimistic room edit. */
 function participant_speed_tier(name, room, saved) {
   if (!room || saved?.room_id !== room.id || room.members?.find(member => member.name === name)?.access !== "runner") return "";
@@ -11437,9 +11461,11 @@ function launch_model_state(name, launch = state.launch, profile = launch.profil
   // Keep the software's layout before and after the model catalog arrives. Only availability changes.
   // "Default" follows the software's own setting, so name the tier it resolves to (Codex config.toml `service_tier`).
   const default_tier = service_tier_label(defaults.service_tier);
-  const service_tier_items = tiers.length ? [{ label: default_tier ? t("默认 · {value1}", { value1: default_tier }) : t("默认"), value: "__default__" }, ...tiers.map(value => {
+  const service_tier_items = tiers.length ? [{ label: default_tier ? t("默认 · {value1}", { value1: default_tier }) : t("默认"), value: "__default__",
+    short: t("自动"), hint: default_tier ? t("默认：跟随软件自己的设置（当前为 {value1}）", { value1: default_tier }) : t("默认：跟随软件自己的设置") }, ...tiers.map(value => {
     const disabled = speed_known && value !== "default" && !faster.includes(value);
-    return { label: service_tier_label(value), value, disabled, ...(disabled ? { hint: t("所选模型不支持该速度档位") } : {}) };
+    return { label: service_tier_label(value), short: service_tier_short(value), value, disabled,
+      hint: disabled ? t("{value1}：所选模型不支持该速度档位", { value1: service_tier_label(value) }) : value === "default" ? t("标准速度") : service_tier_label(value) };
   })] : [];
   return { supported: cli_model_catalog(profile.adapter), items, defaults, loading, refreshing: Boolean(catalog?.loading), unknown,
     efforts: effective?.efforts, effort_supported, speed_known, service_tiers, service_tier_items, source: MODEL_SOURCE_LABELS[catalog?.source] || catalog?.source || "",
@@ -14964,7 +14990,7 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,

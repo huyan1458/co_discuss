@@ -475,7 +475,7 @@ async function delete_link(link) {
 .order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
 .order-link-note, .order-link-empty { margin: 0; }
 .order-link-room-go { flex-shrink: 0; color: var(--ui-text-dimmed); }
-.order-hire-card { width: min(272px, 100%); }
+.order-hire-card { width: min(228px, 100%); }
 .order-channel-hint { display: grid; }
 .order-channel-hint > small { grid-area: 1 / 1; }
 .order-hire-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

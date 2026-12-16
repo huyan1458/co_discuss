@@ -171,7 +171,7 @@ async function submit() {
 .join-invited-warning { color: var(--ui-warning, #e0a33a); }
 .join-invited-footer { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }
 /* One card at the invite dialog's card size. */
-.join-invited-card { width: min(272px, 100%); }
+.join-invited-card { width: min(228px, 100%); }
 .join-invited-empty { margin: 0; padding: 18px 12px; border: 1px dashed var(--ui-border); border-radius: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
 /* A phone gets the new-room panel's spacing (user 2026-11-19, #5458). */
 @media (max-width: 600px) {

@@ -9,6 +9,7 @@ import { t } from './i18n.js';
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { motion, useSpring } from "motion-v";
 import CardBackScroll from "./CardBackScroll.vue";
+import CardPet from "./CardPet.vue";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import ApiSettings from "./ApiSettings.vue";
@@ -84,6 +85,24 @@ const automatic = computed(() => props.mode === "cli");
 // Short labels for the front control; the 启动 row spells out what each one means.
 const HISTORY = "history";
 const ACCESS_LABELS = { cli: t('程序启动'), manual: t('手动启动'), [HISTORY]: t('历史会话') };
+// Used only where the full words do not fit the 228px card (English, #35727); the tooltip and screen reader keep the full words.
+const ACCESS_SHORT = { cli: t('自动'), manual: t('手动'), [HISTORY]: t('历史') };
+const modes_row = ref(null), short_modes = ref(false);
+let modes_observer = null;
+
+/** Try the full words, and fall back to the short ones when any segment would cut its text; runs before paint. */
+function fit_modes() {
+  short_modes.value = false;
+  nextTick(() => {
+    short_modes.value = [...modes_row.value?.querySelectorAll("button") || []].some((button) => button.scrollWidth > button.clientWidth);
+  });
+}
+watch(modes_row, (row) => {
+  modes_observer?.disconnect();
+  if (!row || typeof ResizeObserver === "undefined") return;
+  modes_observer = new ResizeObserver(fit_modes);
+  modes_observer.observe(row.closest(".expert-card") || row);
+});
 const MODE_TITLES = { cli: t('由程序新建一个空白会话'), manual: t('把启动指令交给你已打开的 AI 会话'), [HISTORY]: t('浏览这个软件的历史会话，选一个由程序续接') };
 const api_mode = computed(() => !preset.value && automatic.value && profile.value.adapter === "api");
 const api_check = ref({ state: "" });
@@ -191,9 +210,6 @@ const access_fact = (warn) => raised.value ? {
   label: t('项目'), value: t('{level} · 已自动提权', { level: access_label(access.value) }), tone: access.value === "full" ? "error" : "warn",
   title: t('本机这个软件不支持“{wanted}”，已自动提到它支持的“{level}”', { wanted: access_label(wanted_access.value), level: access_label(access.value) }),
 } : { label: t('项目'), value: access_label(access.value), ...(warn && access.value !== "read" ? { tone: "warn" } : {}) };
-// Who starts the member and whether it can host: the two things the delivery choice changes and a user must see before inviting.
-const launch_fact = computed(() => props.mode === "manual" ? t('你来启动 · 自主发言')
-  : t('程序启动 · {value1}', { value1: resuming.value ? t('续接会话') : profile.value.adapter === "api" ? t('调用 API') : t('新会话') }));
 const host_fact = computed(() => t('不可（须本机唤醒）'));
 // A workflow card naming software this computer has not set up (known once the library listed the platforms).
 const platform_missing = computed(() => {
@@ -212,7 +228,6 @@ const facts = computed(() => preset.value ? [
   ...props.joining ? [] : [access_fact(true)],
 ] : [
   ...automatic.value ? [{ label: t('状态'), value: props.status.text, tone: props.status.tone }] : [],
-  { label: t('启动'), value: launch_fact.value },
   ...automatic.value && resuming.value ? [{ label: t('会话'), value: session_label.value }] : [],
   ...automatic.value ? [{ label: t('软件'), value: entry_label.value }] : [],
   // The account's usage limits as last read, so the software can be chosen by what it has left.
@@ -228,6 +243,46 @@ const facts = computed(() => preset.value ? [
   ...props.joining && trust.value ? [{ label: t('本机权限'), value: scope_label(trust.value.confined), ...(trust.value.confined ? {} : { tone: "warn" }) }] : [],
   ...props.joining && trust.value?.duration ? [{ label: t('借出时间'), value: LEND_DURATIONS.find((option) => option.value === trust.value.duration)?.label }] : [],
 ]);
+// The front keeps the facts in two places (room #35609): a corner badge for the first problem (red before amber), and one
+// line on the paper strip for the rest; status and quota appear only as the badge, when something is wrong.
+const alert = computed(() => facts.value.find((fact) => fact.tone === "error") || facts.value.find((fact) => fact.tone === "warn") || null);
+const BADGE_ONLY = new Set([t('状态'), t('额度')]);
+const summary = computed(() => manual.value ? [{ label: t('启动'), value: t('你来启动 · 会话自行注册后才算到场') }, ...manual_note.value ? [{ label: t('说明'), value: manual_note.value }] : []]
+  : facts.value.filter((fact) => !BADGE_ONLY.has(fact.label)));
+const summary_title = computed(() => [...facts.value.filter((fact) => BADGE_ONLY.has(fact.label)), ...summary.value]
+  .map((fact) => `${fact.label}：${fact.title || fact.value}`).join("\n"));
+// The card picture: a built-in card (`card-NN`) or an uploaded one; without it the platform's pet (room #35702).
+const portrait = computed(() => preset.value ? preset.value.portrait || "" : view.value && bridge.portrait_draft(props.name));
+const portrait_src = computed(() => !portrait.value ? "" : portrait.value.startsWith("data:") ? portrait.value : `/icons/${portrait.value}.webp`);
+const PET_CHOICE = "pet";
+const BUILTIN_CARDS = [t('主持人'), t('产品经理'), t('架构师'), t('前端工程师'), t('测试质检'), t('安全审查'), t('UI 设计师'), t('3D 设计师'), t('文案编辑'), t('技术调研'), t('数据顾问'), t('通用助手'), t('独立评审'), t('运维工程师'), t('运营策划'), t('算法研究员')]
+  .map((label, index) => ({ label, value: `card-${String(index + 1).padStart(2, "0")}` }));
+const portrait_items = computed(() => [{ label: t('平台宠物'), value: PET_CHOICE }, ...BUILTIN_CARDS,
+  ...portrait.value.startsWith("data:") ? [{ label: t('自定义图片'), value: portrait.value }] : []]);
+const portrait_input = ref(null);
+// Uploaded pictures are cut to the built-in cards' 3:4 size and kept inline with the preset, so they stay small.
+const PORTRAIT_WIDTH = 512, PORTRAIT_HEIGHT = 683, MAX_PORTRAIT = 160000, PORTRAIT_QUALITIES = [0.85, 0.75, 0.6, 0.45];
+
+/** Pick a built-in card or go back to the platform's pet. */
+function choose_portrait(value) {
+  bridge.write_portrait_draft(props.name, value === PET_CHOICE ? "" : value);
+}
+
+/** Cut an uploaded picture to 3:4 around its centre, encode it as WebP small enough to keep, and show it on the card. */
+async function upload_portrait(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.max(PORTRAIT_WIDTH / bitmap.width, PORTRAIT_HEIGHT / bitmap.height);
+    const canvas = Object.assign(document.createElement("canvas"), { width: PORTRAIT_WIDTH, height: PORTRAIT_HEIGHT });
+    canvas.getContext("2d").drawImage(bitmap, (PORTRAIT_WIDTH - bitmap.width * scale) / 2, (PORTRAIT_HEIGHT - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
+    const encoded = PORTRAIT_QUALITIES.map((quality) => canvas.toDataURL("image/webp", quality)).find((url) => url.startsWith("data:image/webp") && url.length <= MAX_PORTRAIT);
+    if (!encoded) throw new Error(t('图片压缩后仍超过 160 KB'));
+    bridge.write_portrait_draft(props.name, encoded);
+  } catch (failure) { bridge.notify("error", t('形象图未更换：{value1}', { value1: failure.message })); }
+}
 // Ask only for connection values that are missing; a field stays while the back is open so typing does not hide it.
 const CONNECTION_FIELDS = { executable: { label: t('路径'), placeholder: t('可执行文件完整路径') },
   ipc_directory: { label: "IPC", placeholder: t('Sidecar IPC 目录') }, source_thread_id: { label: t('聊天'), placeholder: t('Codex App 来源聊天 ID') } };
@@ -271,7 +326,7 @@ function flip(next) {
   if (next && !can_flip.value) return;
   card.value?.focus({ preventScroll: true });
   asked.value = next ? required_connection() : [];
-  if (next && !back.value) { opened_with = { profile: JSON.parse(JSON.stringify(preset.value || profile.value)), mode: props.mode, trust: trust.value && { ...trust.value } }; }
+  if (next && !back.value) { opened_with = { profile: JSON.parse(JSON.stringify(preset.value || profile.value)), mode: props.mode, trust: trust.value && { ...trust.value }, portrait: portrait.value }; }
   back.value = next;
 }
 
@@ -282,6 +337,7 @@ function cancel() {
     else bridge.restore_launch_profile(props.name, opened_with.profile);
     if (opened_with.mode !== props.mode) emit("mode", opened_with.mode);
     if (opened_with.trust) trust.value = opened_with.trust;
+    if (!preset.value && opened_with.portrait !== portrait.value) bridge.write_portrait_draft(props.name, opened_with.portrait);
     opened_with = null;
   }
   flip(false);
@@ -592,7 +648,9 @@ watch(back, (next) => {
 // Prefetch as soon as the card can use a catalog, so flipping does not wait on a slow CLI query.
 watch(() => [configurable.value, view.value.launch.available, profile.value.adapter],
   ([enabled, available]) => { if (enabled && available) load_models(); }, { immediate: true });
-onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_outside, true); stop_observing(); stop_settling(); angle.stop(); });
+// A different set of start choices may no longer fit (or fit again) in the same width.
+watch(() => mode_options.value.join(), () => nextTick(fit_modes));
+onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_outside, true); stop_observing(); stop_settling(); angle.stop(); modes_observer?.disconnect(); });
 </script>
 
 <template>
@@ -600,31 +658,31 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
     :data-identity="bridge.identities[name]?.style" :data-face="visible_back ? 'back' : 'front'" tabindex="-1" @keydown.esc="escape">
     <motion.div class="expert-card-turn" :style="{ rotateY: angle }">
       <div class="expert-card-face expert-card-front" :inert="visible_back" :aria-hidden="visible_back">
-        <component :is="can_flip ? 'button' : 'div'" ref="front_button" :type="can_flip ? 'button' : undefined" class="expert-card-open" :class="{ 'is-static': !can_flip, 'has-modes': mode_options.length > 1 }"
+        <!-- One skeleton for every state (room #35702): the picture or pet fills the art, the name and description sit on its
+             shaded foot beside the start switch, the badge takes the top-left corner and the facts one line on the paper. -->
+        <component :is="can_flip ? 'button' : 'div'" ref="front_button" :type="can_flip ? 'button' : undefined" class="expert-card-open" :class="{ 'is-static': !can_flip }"
           :aria-label="can_flip ? card_label : undefined" :title="can_flip ? t('点击翻面设置') : undefined" @click="flip(true)">
-          <span class="expert-card-identity">
-            <UAvatar :src="bridge.identities[name]?.icon" :text="bridge.identities[name]?.initials" :alt="name" size="sm" class="channel-avatar expert-card-avatar" :class="bridge.identities[name]?.style" />
-            <span class="expert-card-names">
-              <span :class="{ 'is-renaming': renaming }"><strong :title="can_rename ? t('双击改名') : undefined" @click="click_name" @dblclick.stop="start_rename">{{ manual ? t('{value1}（手动）', { value1: member_label }) : member_label }}</strong><span v-if="host && !hostable" class="expert-card-badge">{{ t('主持') }}</span><SpeedBadge v-if="speed_badge" class="expert-speed-badge" :tier="speed_badge" size="xs" /></span>
-              <small v-if="description && !preset" :title="description">{{ description }}</small>
+          <span class="expert-card-art">
+            <img v-if="portrait_src" class="expert-card-portrait" :src="portrait_src" alt="" draggable="false" />
+            <CardPet v-else :platform="bridge.platform_of(name)" :icon="bridge.identities[name]?.icon" :host="host" />
+            <span class="expert-card-shade" aria-hidden="true" />
+            <span class="expert-card-caption">
+              <span class="expert-card-names" :class="{ 'is-renaming': renaming }">
+                <UAvatar :src="bridge.identities[name]?.icon" :text="bridge.identities[name]?.initials" :alt="name" size="3xs" class="channel-avatar expert-card-avatar" :class="bridge.identities[name]?.style" />
+                <strong :title="can_rename ? t('双击改名') : undefined" @click="click_name" @dblclick.stop="start_rename">{{ manual ? t('{value1}（手动）', { value1: member_label }) : member_label }}</strong><span v-if="host && !hostable" class="expert-card-badge">{{ t('主持') }}</span><SpeedBadge v-if="speed_badge" class="expert-speed-badge" :tier="speed_badge" size="xs" />
+              </span>
+              <small :class="{ 'is-empty': !description }" :title="description">{{ description || (preset ? t('还没有描述') : '') }}</small>
             </span>
           </span>
-          <!-- A workflow card (preset) is read for what it does, so its description fills the middle of the front. -->
-          <p v-if="preset && !settingsOnly" class="expert-card-summary" :class="{ 'is-empty': !description }" :title="description">{{ description || t('还没有描述') }}</p>
-          <dl class="expert-card-facts">
-            <div v-for="fact in facts" :key="fact.label"><dt>{{ fact.label }}</dt><dd :class="fact.tone ? ['expert-card-status', `is-${fact.tone}`] : ''" :title="fact.title || fact.value"><i v-if="fact.tone" aria-hidden="true" />{{ fact.value }}</dd></div>
-          </dl>
-          <div v-if="manual" class="expert-card-manual">
-            <p>{{ t('会话自行注册后才算到场。') }}</p>
-            <p v-if="manual_note">{{ manual_note }}</p>
-          </div>
-          <!-- Drawn like the start switch beside it and level with it, so the way to the settings is seen at a glance; beside
-               three start choices its word shows only where the card leaves room (styles below), the card's tooltip says it. -->
-          <span v-if="can_flip" class="expert-card-flip is-open" :class="{ 'is-tight': mode_options.length > 2 }"><UIcon name="i-lucide-settings-2" /><span class="expert-card-flip-label">{{ t('设置') }}</span></span>
+          <span class="expert-card-strip">
+            <span class="expert-card-strip-text" :title="summary_title"><template v-for="(fact, index) in summary" :key="fact.label">{{ index ? " · " : "" }}<span :class="fact.tone ? `is-${fact.tone}` : ''">{{ fact.value }}</span></template></span>
+            <span v-if="can_flip" class="expert-card-flip is-open"><UIcon name="i-lucide-settings-2" /><span>{{ t('设置') }}</span></span>
+          </span>
+          <span v-if="alert" class="expert-card-alert" :class="`is-${alert.tone}`" :title="`${alert.label}：${alert.title || alert.value}`"><UIcon name="i-lucide-triangle-alert" /><span>{{ alert.value }}</span></span>
         </component>
-        <div v-if="mode_options.length > 1" class="expert-card-modes expert-card-front-modes" :class="{ 'is-dense': mode_options.length > 2 }" role="radiogroup" :aria-label="t('{value1} 启动方式', { value1: name })" @keydown="choose_capability">
-          <button v-for="option in mode_options" :key="option" type="button" :title="joining && option === 'manual' ? t('加入另一台电脑的房间时由本机服务唤醒，不能手动启动') : MODE_TITLES[option]"
-            role="radio" :aria-checked="current_mode === option" :tabindex="current_mode === option ? 0 : -1" :data-mode="option" :disabled="joining && option === 'manual'" @click="choose_mode(option)">{{ ACCESS_LABELS[option] }}</button>
+        <div v-if="mode_options.length > 1" ref="modes_row" class="expert-card-modes expert-card-front-modes" :class="{ 'is-dense': mode_options.length > 2 }" role="radiogroup" :aria-label="t('{value1} 启动方式', { value1: name })" @keydown="choose_capability">
+          <button v-for="option in mode_options" :key="option" type="button" :title="joining && option === 'manual' ? t('加入另一台电脑的房间时由本机服务唤醒，不能手动启动') : short_modes ? t('{mode}：{hint}', { mode: ACCESS_LABELS[option], hint: MODE_TITLES[option] }) : MODE_TITLES[option]"
+            :aria-label="short_modes ? ACCESS_LABELS[option] : undefined" role="radio" :aria-checked="current_mode === option" :tabindex="current_mode === option ? 0 : -1" :data-mode="option" :disabled="joining && option === 'manual'" @click="choose_mode(option)">{{ short_modes ? ACCESS_SHORT[option] : ACCESS_LABELS[option] }}</button>
         </div>
         <!-- Outside the front button, so typing in it neither flips the card nor presses the button. -->
         <input v-if="renaming" ref="rename_input" v-model="rename_draft" class="expert-card-rename" :maxlength="MAX_LABEL" :placeholder="bridge.default_name(name)"
@@ -648,6 +706,14 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
           <UButton v-if="api_mode" icon="i-lucide-zap" :aria-label="t('检查 {value1} 的 API 配置', { value1: name })" :title="t('检查配置：发送一次极短请求，核对地址、密钥、协议与模型')" size="xs" :color="api_check.state === 'ok' ? 'success' : api_check.state === 'error' ? 'error' : 'neutral'" variant="ghost" :loading="api_check.state === 'loading'" :disabled="!profile.api_key_ref || !profile.model || !view.launch.available" @click="check_api" /></span></div>
         <div v-if="platform_choices.length" class="expert-card-field">
           <span>{{ t('平台') }}</span><USelect :model-value="current_platform" :items="platform_choices" :aria-label="t('平台')" size="xs" class="w-full" @update:model-value="emit('platform', $event)" />
+        </div>
+        <div v-if="!preset && !joining" class="expert-card-field expert-card-portrait-field">
+          <span>{{ t('形象') }}</span>
+          <span class="expert-card-portrait-pick">
+            <USelect :model-value="portrait || PET_CHOICE" :items="portrait_items" :aria-label="t('{value1} 的卡面形象', { value1: name })" size="xs" class="w-full" @update:model-value="choose_portrait" />
+            <button type="button" class="expert-card-back-tool" :aria-label="t('上传 {value1} 的形象图', { value1: name })" :title="t('上传图片作为卡面：按 3:4 居中裁切，压缩后随预设保存')" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" /></button>
+            <input ref="portrait_input" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="upload_portrait" />
+          </span>
         </div>
         <div v-if="!preset && automatic && !restricted && entry_items.length > 1" class="expert-card-field">
           <span>{{ t('接入') }}</span><USelect :model-value="profile.adapter || ''" :items="entry_items" :placeholder="t('选择 CLI / App')" :aria-label="t('{value1} 软件入口', { value1: name })" size="xs" class="w-full" @update:model-value="bridge.write_launch(name, 'adapter', $event)" />
@@ -687,7 +753,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         </div>
         <ApiSettings v-if="api_mode" :name="name" effort />
         <template v-else-if="configurable && !connection.length">
-          <ModelEffortPicker :name="name" :profile="profile" :portable="Boolean(preset)" @model="write_model" @effort="write_setting('effort', $event)" @service-tier="write_setting('service_tier', $event)" @reset="reset_model" />
+          <ModelEffortPicker :name="name" :profile="profile" :portable="Boolean(preset)" compact-speed @model="write_model" @effort="write_setting('effort', $event)" @service-tier="write_setting('service_tier', $event)" @reset="reset_model" />
         </template>
         <p v-else class="expert-card-note"><UIcon name="i-lucide-monitor" />{{ configuration_note }}</p>
         </CardBackScroll>
@@ -737,70 +803,74 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 /* Both faces keep one size; long settings scroll inside the back while its actions stay in place.
    Perspective makes the turn read as a flip rather than a squeeze; the faces stay flat, and
    the hidden one is switched by data-face at 90°, where the card is edge-on. */
-.expert-card-turn { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100cqi; }
-.expert-card-face { grid-area: 1 / 1; min-width: 0; min-height: 0; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, var(--ui-bg)); box-shadow: var(--channel-shadow-control); }
+/* A collectible card (room #35702): 3:4, about 220px wide, its art inside a warm paper border. */
+.expert-card-turn { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: calc(100cqi * 4 / 3); }
+.expert-card-face { grid-area: 1 / 1; min-width: 0; min-height: 0; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 45%, var(--ui-bg)); box-shadow: var(--channel-shadow-control); }
 .expert-card[data-face="front"] .expert-card-back, .expert-card[data-face="back"] .expert-card-front { visibility: hidden; }
-.expert-card.is-host .expert-card-front { border-color: color-mix(in srgb, #e0b44a 45%, var(--ui-border)); }
-.expert-card-front { position: relative; display: flex; flex-direction: column; }
+.expert-card-front { position: relative; display: flex; flex-direction: column; --paper: light-dark(#f7f2e8, #e6dfd1); --paper-ink: #4a4438; --foil: #b9c0cc;
+  border-color: light-dark(#e2d9c6, #cbc1ad); background: var(--paper); box-shadow: 0 10px 22px -14px rgba(0, 0, 0, .55), 0 1px 3px rgba(0, 0, 0, .16); }
+.expert-card.is-host .expert-card-front { --foil: #c9a35a; }
 .expert-card-back { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 8px; }
 .expert-card.is-turning .expert-card-back { transform: rotateY(180deg); }
 /* At rest the card lies flat: both rotations cancel out, and dropping them keeps text out of a 3D layer. */
 .expert-card:not(.is-turning) .expert-card-turn { transform: none !important; }
-.expert-card:hover .expert-card-face { border-color: var(--ui-border-accented); }
-.expert-card-open { display: flex; flex: 1; flex-direction: column; gap: 10px; width: 100%; min-width: 0; padding: 12px 12px 48px; text-align: left; border-radius: inherit; outline: none; }
-.expert-card-open.is-static { cursor: default; padding-bottom: 12px; }
-.expert-card-open.has-modes { padding-bottom: 8px; }
-.expert-card-front-modes { flex-shrink: 0; width: fit-content; margin: 0 0 10px 12px; }
-.expert-card-front-modes button { flex: none; padding: 0 8px; white-space: nowrap; }
-.expert-card-front-modes.is-dense button { padding: 0 6px; }
-.expert-card-identity { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; padding-right: 76px; }
-.expert-card-avatar { flex-shrink: 0; width: 26px; height: 26px; font-size: 10px; }
-.expert-card-names { display: grid; min-width: 0; }
-.expert-card-names > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.expert-card-names > span.is-renaming > strong { visibility: hidden; }
-/* Laid over the name: past the padding and avatar on the left, clear of the corner tools on the right. */
-.expert-card-rename { position: absolute; top: 12px; left: 46px; right: 84px; z-index: 2; height: 26px; padding: 0 6px; border: 1px solid var(--channel-accent); border-radius: 5px;
+.expert-card:hover .expert-card-back { border-color: var(--ui-border-accented); }
+.expert-card:hover .expert-card-front { border-color: light-dark(#cfc3aa, #b5aa93); }
+.expert-card-open { display: flex; flex: 1; flex-direction: column; gap: 0; width: 100%; min-width: 0; min-height: 0; padding: 7px 7px 0; text-align: left; border-radius: inherit; outline: none; }
+.expert-card-open.is-static { cursor: default; }
+.expert-card-open:focus-visible .expert-card-art { outline: 2px solid var(--channel-accent); outline-offset: 1px; }
+/* The art: picture or pet, a foil line on its edge (gold for the host, silver otherwise), shaded at the foot for the name. */
+.expert-card-art { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 6px; background: #17181c; }
+.expert-card-art::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; box-shadow: inset 0 0 0 1.5px var(--foil), inset 0 0 0 2.5px color-mix(in srgb, var(--foil) 30%, transparent); pointer-events: none; }
+.expert-card-portrait { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; user-select: none; }
+.expert-card-shade { position: absolute; inset: auto 0 0; height: 62%; background: linear-gradient(to bottom, transparent, rgba(8, 8, 12, .62) 42%, rgba(8, 8, 12, .9)); pointer-events: none; }
+/* Name and description stand above the start switch's row; the row's place is kept on cards without one. */
+.expert-card-caption { position: absolute; left: 9px; right: 9px; bottom: 42px; display: grid; gap: 2px; min-width: 0; }
+.expert-card-names { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.expert-card-names.is-renaming > strong { visibility: hidden; }
+.expert-card-avatar { flex-shrink: 0; width: 16px; height: 16px; font-size: 7px; }
+.expert-card-names strong { overflow: hidden; color: #fff; font-size: 14px; font-weight: 650; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
+/* Two lines of description, always reserved, the full text on hover and in the dialog. */
+.expert-card-caption > small { display: -webkit-box; height: 32px; overflow: hidden; color: rgba(255, 255, 255, .76); font-size: 11px; line-height: 16px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.expert-card-caption > small.is-empty { color: rgba(255, 255, 255, .45); }
+/* Laid over the name: clear of the avatar on the left. */
+.expert-card-rename { position: absolute; left: 38px; right: 16px; bottom: 104px; z-index: 4; height: 24px; padding: 0 6px; border: 1px solid var(--channel-accent); border-radius: 5px;
   background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; outline: none; }
-/* The description reads as the member's subtitle: one line here, the full text on hover and in the dialog. */
-.expert-card-names > small { overflow: hidden; color: var(--ui-text-muted); font-size: 11px; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
-/* A workflow card's description: as many lines as fit between the name and the facts, the full text on hover. */
-.expert-card-summary { display: -webkit-box; flex: 1; min-height: 0; margin: 0; overflow: hidden; color: var(--ui-text-toned); font-size: 12px; line-height: 18px;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow-wrap: anywhere; }
-.expert-card-summary.is-empty { color: var(--ui-text-dimmed); }
-.expert-card-identity strong { overflow: hidden; color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
-.expert-card-badge { flex-shrink: 0; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, #e0b44a 16%, transparent); color: light-dark(#9a6700, #e0b44a); font-size: 10px; font-weight: 500; line-height: 16px; }
-.expert-card-facts .expert-card-status > i { display: inline-block; margin: 0 5px 1px 0; vertical-align: middle; width: 5px; height: 5px; border-radius: 50%; background: var(--ui-text-dimmed); }
-.expert-card-facts .expert-card-status.is-ready > i { background: var(--ui-success, #3fb27f); }
-.expert-card-facts .expert-card-status.is-warn > i { background: var(--ui-warning, #e0a33a); }
-.expert-card-facts .expert-card-status.is-error > i { background: var(--ui-error, #e5484d); }
-/* Keep the spacing between successive rows in whole pixels. */
-.expert-card-facts { display: grid; gap: 4px; width: 100%; margin: 0; padding-top: 10px; border-top: 1px solid var(--ui-border-muted); font-size: 11px; line-height: 15px; }
-.expert-card-facts > div { display: grid; grid-template-columns: 3em minmax(0, 1fr); gap: 8px; }
-.expert-card-facts dt { color: var(--ui-text-dimmed); white-space: nowrap; }
-.expert-card-facts dd { overflow: hidden; margin: 0; color: var(--ui-text-toned); white-space: nowrap; text-overflow: ellipsis; }
+.expert-card-badge { flex-shrink: 0; padding: 0 5px; border-radius: 4px; background: rgba(224, 180, 74, .22); color: #f2c45c; font-size: 10px; font-weight: 500; line-height: 16px; }
+/* The paper strip: the facts on one line, the way to the settings at its end. */
+.expert-card-strip { display: flex; flex-shrink: 0; align-items: center; min-width: 0; height: 30px; padding: 0 2px; color: var(--paper-ink); font-size: 11px; line-height: 16px; }
+.expert-card-strip-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.expert-card-strip-text > .is-warn { color: #a5650a; }
+.expert-card-strip-text > .is-error { color: #c4322f; }
 .expert-card-flip { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 6px; border-radius: 4px; color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 .expert-card-flip :deep(.iconify) { flex-shrink: 0; width: 12px; height: 12px; }
-.expert-card-open:hover .expert-card-flip, .expert-card-flip.is-done { color: var(--channel-accent); }
+.expert-card-flip.is-done { color: var(--channel-accent); }
 .expert-card-flip.is-done:hover, .expert-card-flip.is-cancel:hover { background: var(--ui-bg-accented); }
 .expert-card-flip-actions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: 2px; margin-right: -4px; }
 .expert-card-flip-actions > .expert-card-flip { position: static; }
 .expert-card-flip.is-cancel:hover { color: var(--ui-text-highlighted); }
-/* The front's settings button has the start switch's height and fill (.expert-card-modes) and sits on its line. */
-.expert-card-flip.is-open { right: 12px; bottom: 10px; min-height: 28px; padding: 0 10px; border-radius: 5px; background: var(--ui-bg-muted); color: var(--ui-text-toned); font-weight: 500; }
-.expert-card-flip.is-open :deep(.iconify) { color: var(--channel-accent); }
-.expert-card-flip.is-open.is-tight { padding: 0 8px; }
-/* Three start choices take 180px in Chinese and 218px in English: the word fits beside them only on a Chinese card at
-   least 270px wide (measured 2026-11-16 at 1440 × 900); otherwise the same button shows its icon alone. */
-:lang(en) .expert-card-flip.is-open.is-tight > .expert-card-flip-label { display: none; }
+.expert-card-flip.is-open { position: static; flex-shrink: 0; min-height: 22px; margin-left: 6px; padding: 0 6px; border-radius: 4px; color: #6b6352; font-weight: 500; }
+.expert-card-flip.is-open :deep(.iconify) { color: #6b6352; }
+.expert-card-open:hover .expert-card-flip.is-open { background: rgba(74, 68, 56, .1); color: #2b2720; }
+/* The start switch on the art's shaded foot. */
+.expert-card-front-modes { position: absolute; left: 16px; right: 16px; bottom: 38px; z-index: 3; width: auto; max-width: max-content; background: rgba(12, 12, 16, .55); backdrop-filter: blur(6px); }
+.expert-card-front-modes button { flex: 1 1 auto; min-width: 0; padding: 0 7px; overflow: hidden; color: rgba(255, 255, 255, .72); white-space: nowrap; text-overflow: ellipsis; }
+.expert-card-front-modes button[aria-checked="true"] { background: rgba(255, 255, 255, .9); color: #1d1b17; }
+.expert-card-front-modes.is-dense button { padding: 0 5px; }
 :lang(en) .expert-card-front-modes.is-dense button { padding: 0 4px; }
-@container (max-width: 269px) { .expert-card-flip.is-open.is-tight > .expert-card-flip-label { display: none; } }
-.expert-card-open:hover .expert-card-flip.is-open { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); }
-.expert-card-tools { position: absolute; top: 9px; right: 8px; display: flex; gap: 2px; }
-.expert-card-tools > button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; color: var(--ui-text-dimmed); }
+/* The first problem, at the art's top-left corner; the strip's tooltip lists every fact. */
+.expert-card-alert { position: absolute; top: 15px; left: 15px; z-index: 3; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 92px); min-height: 22px; padding: 0 7px;
+  border-radius: 999px; background: rgba(16, 14, 12, .72); backdrop-filter: blur(6px); font-size: 10.5px; line-height: 16px; white-space: nowrap; }
+.expert-card-alert > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.expert-card-alert.is-warn { color: #f5b14c; }
+.expert-card-alert.is-error { color: #ff8a80; }
+.expert-card-alert :deep(.iconify) { flex-shrink: 0; width: 12px; height: 12px; }
+.expert-card-tools { position: absolute; top: 13px; right: 13px; z-index: 3; display: flex; gap: 3px; }
+.expert-card-tools > button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; background: rgba(12, 12, 16, .45); backdrop-filter: blur(6px); color: rgba(255, 255, 255, .62); }
 .expert-card-tools > button > span { width: 13px; height: 13px; }
-.expert-card-tools > button:hover { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); }
-.expert-card-tools > .expert-card-host[aria-pressed="true"] { color: light-dark(#9a6700, #e0b44a); }
-.expert-card-tools > .is-set { color: var(--ui-text-muted); }
+.expert-card-tools > button:hover { background: rgba(12, 12, 16, .75); color: #fff; }
+.expert-card-tools > .expert-card-host[aria-pressed="true"] { color: #f2b33d; }
+.expert-card-tools > .is-set { color: rgba(255, 255, 255, .85); }
 .expert-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
 .expert-card-heading strong { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; }
 .expert-card-heading-name, .expert-card-heading-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -826,6 +896,7 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card-back-tool.is-set { color: var(--ui-text-muted); }
 .expert-card-back-tool.is-own { color: var(--channel-accent); }
 .expert-card-back-tool:hover { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); }
+.expert-card-portrait-pick { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .expert-card-naming { display: grid; gap: 8px; }
 .expert-card-naming-scope { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ui-text-muted); }
 .expert-card-naming-scope .expert-card-modes { flex-shrink: 0; }
@@ -834,20 +905,15 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
 .expert-card-naming-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .expert-card :deep(.expert-card-note) { display: flex; gap: 6px; margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 19px; }
 /* Joining: four-character labels (本机权限, 被点名时) on both faces. */
-.expert-card.is-joining .expert-card-facts > div, .expert-card.is-joining :deep(.expert-card-field) { grid-template-columns: 4.5em minmax(0, 1fr); }
+.expert-card.is-joining :deep(.expert-card-field) { grid-template-columns: 4.5em minmax(0, 1fr); }
 .expert-card.is-joining :deep(.expert-card-catalog) { margin-left: calc(4.5em + 8px); }
 .expert-card-warning { margin: -4px 0 0 calc(4.5em + 8px); color: var(--ui-warning, #e0a33a); font-size: 11px; line-height: 1.5; }
 /* A manual card is set by the user's own AI session, not this page: a dashed frame and a system-given name. */
 .expert-card.is-manual .expert-card-face { border-style: dashed; }
-.expert-card-manual { display: grid; gap: 4px; width: 100%; color: var(--ui-text-muted); font-size: 11px; line-height: 19px; }
-.expert-card-manual > p { margin: 0; }
 /* The icon centers on the note's first line (11px × 1.7) and stays there when the text wraps. */
 .expert-card :deep(.expert-card-note > .iconify) { flex-shrink: 0; width: 13px; height: 13px; margin-top: 3px; }
-/* A member with a nickname also shows its ID, which AI messages, @ and records use. */
-/* If the available viewport itself is narrow, keep the compact name layout without changing the square. */
+/* If the available viewport itself is narrow, the back's reset link joins the flow. */
 @container (max-width: 220px) {
-  .expert-card-identity { flex-wrap: wrap; row-gap: 6px; padding-right: 0; }
-  .expert-card-names { flex-basis: 100%; }
   .expert-card :deep(.expert-card-defaults) { position: static; align-self: flex-start; margin-left: -4px; }
 }
 </style>

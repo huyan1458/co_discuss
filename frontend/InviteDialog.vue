@@ -558,7 +558,7 @@ async function refresh_after(invited_any) {
 
 <style scoped>
 .pb-invite { display: flex; flex-direction: column; gap: 14px; }
-.pb-invite-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 272px)); align-items: start; gap: 8px; }
+.pb-invite-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(208px, 100%), 228px)); align-items: start; gap: 8px; }
 .pb-invite-skeleton { aspect-ratio: 1; }
 .pb-invite-pick { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pb-invite-pick .fine-print { margin: 0; }

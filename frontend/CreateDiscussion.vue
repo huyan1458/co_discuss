@@ -833,7 +833,7 @@ const summary = computed(() => {
 .create-mode.is-selected { background: color-mix(in srgb, var(--channel-accent) 7%, var(--ui-bg)); }
 .create-mode.is-selected > [class*="icon"] { color: var(--channel-accent); }
 .create-mode.is-selected::after { border-color: var(--channel-accent); background: radial-gradient(circle, var(--channel-accent) 3px, transparent 3.5px); }
-.create-experts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 272px)); align-items: start; gap: 8px; }
+.create-experts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(208px, 100%), 228px)); align-items: start; gap: 8px; }
 .create-experts-empty { margin: 0; padding: 18px 12px; border: 1px dashed var(--ui-border); border-radius: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
 .create-capabilities { border: 1px solid var(--ui-border-muted); border-radius: 8px; min-width: 0; overflow-anchor: none; }
 .create-capability-tabs { display: flex; overflow-x: auto; scrollbar-width: thin; gap: 2px; padding: 4px; border-bottom: 1px solid var(--ui-border-muted); }
