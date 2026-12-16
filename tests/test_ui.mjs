@@ -360,6 +360,8 @@ test("single-file project page reports progress, opens through the cloud and fal
     localStorage: { getItem: () => null }, server_text: (text, error) => text || error,
     base64_to_bytes: data => Buffer.from(data, "base64"),
     uses_direct_project_preview: () => false, can_cloud_open_project_page: () => true,
+    // The written read is what this test covers; the preview-domain route is checked elsewhere.
+    preview_base_usable: () => false,
     async local_launch_request(action, payload, signal) {
       signal?.throwIfAborted();
       calls.push(action);
@@ -466,6 +468,7 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
   const context = vm.createContext({
     state, location, SHARE: false, local_connection: null, relay_machine: null, TextDecoder, URL, AbortController,
     write_tab_loading() {},
+    preview_base_usable: base => !context.preview_failed?.includes(base ?? "any"),
     localStorage: { getItem: () => null },
     base64_to_bytes: data => Buffer.from(data, "base64"),
     t,
@@ -505,7 +508,7 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
     [source, "direct_project_preview"], [source, "uses_direct_project_preview"], [source, "direct_project_preview_request"],
     [source, "decode_project_html"], [source, "read_direct_room_page"], [source, "read_room_page"],
     [component("FilePreview"), "load_page"], [component("FilePreview"), "stop_page_read"], [component("FilePreview"), "cloud_project_page"],
-    [component("FilePreview"), "mount_tree_preview"], [component("AnswerFiles"), "open_tab"]]) {
+    [component("FilePreview"), "mount_tree_preview"], [component("FilePreview"), "read_written_page"], [component("AnswerFiles"), "open_tab"]]) {
     const start = script.indexOf(`function ${name}(`);
     const declaration = script.slice(start - 6, start) === "async " ? start - 6 : start;
     vm.runInContext(script.slice(declaration, script.indexOf("\n}", start) + 2), context);
@@ -519,7 +522,8 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
   async function preview_html(expected_calls, metadata) {
     calls.length = 0;
     const item = { room_id: "room", path: "index.html", request: 1, metadata };
-    await context.load_page(item, 1);
+    // These cases check the written read, the fallback once the preview domain is not used (checked further below).
+    await context.load_page(item, 1, { written: true });
     assert.deepEqual(calls, expected_calls);
     assert.equal(item.page_error, "");
     return item.page;
@@ -634,9 +638,48 @@ test("project HTML preview uses local tickets and probes remote multi-file previ
   assert.deepEqual(context.versions, [undefined, "bundle-id"]);
   context.parts = false;
 
+  // Away from the computer a single-file page opens on the preview domain by address; a failed shell reads it written.
+  calls.length = 0;
+  const addressed = { room_id: "room", path: "index.html", request: 1, metadata: { html_kind: "single" } };
+  await context.load_page(addressed, 1);
+  assert.deepEqual(calls, []);
+  assert.equal(addressed.page.url, tree_url);
+  assert.equal(addressed.page.single, true);
+  assert.equal(addressed.page.session.fallback, true, "a single-file page takes the short handshake and needs the new shell");
+  context.mount_tree_preview(addressed, { contentWindow: {} });
+  context.preview_events.failed("preview unavailable");
+  assert.equal(addressed.loading, true);
+  for (let turn = 0; turn < 5 && addressed.loading; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(addressed.loading, false);
+  assert.deepEqual(calls, ["room-page"]);
+  assert.equal(addressed.page.text, html);
+  assert.equal(addressed.page.url, undefined);
+  assert.equal(addressed.page_error, "");
+  // Offline, or a preview domain that just failed a shell: the page is read written without trying it.
+  for (const failed of [["any"], ["https://preview.test"]]) {
+    context.preview_failed = failed;
+    const open_tree = context.bridge.open_project_preview;
+    context.bridge.open_project_preview = async () => ({ ...await open_tree(), preview_base: "https://preview.test" });
+    calls.length = 0;
+    const skipped = { room_id: "room", path: "index.html", request: 1, metadata: { html_kind: "single" } };
+    await context.load_page(skipped, 1);
+    assert.deepEqual(calls, ["room-page"]);
+    assert.equal(skipped.page.text, html);
+    context.bridge.open_project_preview = open_tree;
+  }
+  context.preview_failed = null;
+  const refused_open = context.bridge.open_project_preview;
+  context.bridge.open_project_preview = async () => { throw new Error("old computer"); };
+  calls.length = 0;
+  const fallback = { room_id: "room", path: "index.html", request: 1, metadata: { html_kind: "single" } };
+  await context.load_page(fallback, 1);
+  assert.deepEqual(calls, ["room-page"]);
+  assert.equal(fallback.page.text, html);
+  context.bridge.open_project_preview = refused_open;
+
   context.fail_page = true;
   const item = { room_id: "room", path: "dist/index.html", request: 1, data: { truncated: true, text: "x".repeat(128 * 1024) } };
-  await context.load_page(item, 1);
+  await context.load_page(item, 1, { written: true });
   assert.equal(item.page_error, "read failed");
   const file_preview = component("FilePreview");
   const preview = { ...item.data, limit: 128 * 1024, size: 264 * 1024 };
@@ -825,6 +868,12 @@ test("direct HTML preview preserves the page error and leaves no source-read err
   }
 });
 
+/** The shell handshake settings at the top of `frontend/sites.js`, for tests that run a slice of it. */
+function handshake_settings(sites) {
+  const start = sites.indexOf("// A page with a written fallback (`session.fallback`");
+  return sites.slice(start, sites.indexOf("// End of shell handshake settings.", start)).replaceAll("export ", "");
+}
+
 test("a frozen preview serves stat locally and shares its bounded read cache across ports", async () => {
   const sites = readFileSync(new URL("../frontend/sites.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const context = vm.createContext({ Date, MessageChannel, AbortController });
@@ -869,7 +918,7 @@ test("answer-card popups isolate unconfirmed shells and reuse a confirmed multi-
   const listeners = new Set();
   const context = vm.createContext({ Date, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
     window: { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) } });
-  vm.runInContext(sites.slice(start, end).replaceAll("export ", ""), context);
+  vm.runInContext(handshake_settings(sites) + sites.slice(start, end).replaceAll("export ", ""), context);
   const base = "https://preview.example";
   const canonical = "https://p-canonical.preview.example";
   const file = { path: "delivery/index.html", root: 0 };
@@ -898,6 +947,192 @@ test("answer-card popups isolate unconfirmed shells and reuse a confirmed multi-
   assert.equal(opens, 3, "do not reopen a ready session");
 });
 
+test("an HTML attachment opens from an in-page single-file session on the preview domain and falls back to srcdoc", async () => {
+  const sites = readFileSync(new URL("../frontend/sites.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const listeners = new Set();
+  const context = vm.createContext({ Date, MessageChannel, AbortController, TextEncoder, URL, URLSearchParams, crypto,
+    location: { origin: "https://room.example" }, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+    t, multi_page_notice: () => "unavailable",
+    window: { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) } });
+  vm.runInContext(handshake_settings(sites) + sites.slice(sites.indexOf("function tree_cache("), sites.indexOf("/**\n * Open the deploy dialog")).replaceAll("export ", ""), context);
+  const text = "<!doctype html><title>快讯</title><a href=\"#deal\">优惠</a><h2 id=\"deal\">优惠额度</h2>";
+  const session = context.memory_preview_session(text);
+  const shell = new URL(session.url);
+  assert.match(shell.hostname, /^p-[a-z2-7]{16}\.bimcanvas\.com$/);
+  assert.equal(shell.pathname, "/__codiscuss_shell");
+  assert.equal(session.origin, shell.origin);
+  const fragment = new URLSearchParams(shell.hash.slice(1));
+  assert.equal(fragment.get("room"), "https://room.example");
+  assert.equal(fragment.get("entry"), "/index.html");
+  assert.notEqual(new URL(session.exclusive_address().url).hostname, shell.hostname);
+  const expected = new TextEncoder().encode(text);
+  const { port, close } = context.tree_port(session);
+  let next = 0;
+  const rpc = fields => new Promise(resolve => {
+    const id = ++next;
+    port.onmessage = ({ data }) => { if (data.id === id && data.value) resolve(data.value); };
+    port.postMessage({ id, path: "index.html", ...fields });
+  });
+  try {
+    const stat = await rpc({ op: "stat" });
+    assert.deepEqual([stat.status, stat.bytes, stat.content_type], [200, expected.byteLength, "text/html; charset=utf-8"]);
+    assert.equal((await rpc({ op: "stat", path: "style.css" })).status, 404);
+    const first = await rpc({ op: "read", version: stat.version, offset: 0, length: 10 });
+    const rest = await rpc({ op: "read", version: stat.version, offset: 10, length: expected.byteLength - 10 });
+    assert.deepEqual(Buffer.concat([Buffer.from(first.data), Buffer.from(rest.data)]), Buffer.from(expected));
+  } finally { close(); port.close(); }
+
+  // A new tab whose shell reports a failure shows the written document in that same tab.
+  const target = { closed: false, location: { replace(value) { target.url = value; } } };
+  let fallback = 0;
+  await context.open_tree_preview_tab({ notify: assert.fail }, target, "room", {}, { session, failed: () => { fallback++; } });
+  assert.equal(new URL(target.url).pathname, "/__codiscuss_shell");
+  for (const receive of [...listeners]) receive({ source: target, origin: new URL(target.url).origin, data: { type: "codiscuss-preview-failed" } });
+  assert.equal(fallback, 1);
+
+  // The preview tab: an attachment gets the address page without the room theme; a failed shell goes back to srcdoc.
+  const file = readFileSync(new URL("../frontend/FilePreview.vue", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const view = vm.createContext({ RELAY_FRAME: "", memory_preview_session: context.memory_preview_session, computed, multi_page_notice: () => "x",
+    view: ref({}), location: { protocol: "https:" }, PREVIEW_BASE: "https://bimcanvas.com", preview_base_usable: () => view.usable !== false,
+    bind_tree_preview: (_session, _target, events) => { view.events = events; return () => {}; },
+    html_document: (body, extra) => `written:${extra}:${body}`, inline_visual_document: () => "themed", selection_bridge: () => "bridge" });
+  for (const name of ["attachment_page_by_address", "attachment_tree_page", "mount_tree_preview"]) {
+    const start = file.indexOf(`function ${name}(`);
+    vm.runInContext(file.slice(start, file.indexOf("\n}", start) + 2), view);
+  }
+  for (const line of ["const attachment_whole_text", "const attachment_preview_key"]) {
+    const at = file.indexOf(line);
+    vm.runInContext(file.slice(at, file.indexOf("\n", at)), view);
+  }
+  const item = { attachment: { id: "a" }, path: "快讯.html", data: { text, truncated: false }, page: null };
+  assert.equal(view.attachment_page_by_address(item), true);
+  assert.equal(view.attachment_page_by_address({ ...item, visual: true }), false);
+  assert.equal(view.attachment_page_by_address({ ...item, path: "notes.md" }), false);
+  // A share page, a downloaded share page (file:), offline or a recently failed preview domain: written at once.
+  view.view.value = { share: { id: "s" } };
+  assert.equal(view.attachment_page_by_address(item), false);
+  view.view.value = {};
+  view.location.protocol = "file:";
+  assert.equal(view.attachment_page_by_address(item), false);
+  view.location.protocol = "https:";
+  view.usable = false;
+  assert.equal(view.attachment_page_by_address(item), false);
+  view.usable = true;
+  item.page = view.attachment_tree_page(item);
+  assert.equal(item.page.tree && item.page.memory, true);
+  view.tab = ref(item);
+  view.preview = computed(() => view.tab.value?.data || null);
+  const html_start = file.indexOf("const html_text = computed(");
+  vm.runInContext(file.slice(html_start, file.indexOf("\nconst can_open_html", html_start)), view);
+  assert.equal(vm.runInContext("page_url.value", view), item.page.url);
+  assert.equal(vm.runInContext("html_preview.value", view), `written:bridge:${text}`, "an attachment is not themed like a visual");
+  const shown = view.tab.value;
+  view.mount_tree_preview(shown, { contentWindow: {} });
+  view.events.failed("unavailable");
+  assert.equal(shown.page, null);
+  assert.equal(vm.runInContext("page_url.value", view), "");
+  view.tab.value = { visual: true, page: { url: "https://p.example/" }, data: { text } };
+  assert.equal(vm.runInContext("page_url.value", view), "");
+  assert.equal(vm.runInContext("html_preview.value", view), "themed");
+});
+
+test("pages with a written fallback take a short handshake, need the new shell, remember failures and keep their origin", () => {
+  const sites = readFileSync(new URL("../frontend/sites.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const listeners = new Set(), timers = new Map();
+  let now = 1_000_000, timer_id = 0;
+  const clock = { now: () => now };
+  const navigator = { onLine: true };
+  const context = vm.createContext({ Date: clock, MessageChannel, AbortController, TextEncoder, URL, URLSearchParams, crypto, navigator,
+    globalThis: { navigator }, location: { origin: "https://room.example" }, t, multi_page_notice: () => "unavailable",
+    setTimeout: (callback, delay) => { timers.set(++timer_id, { callback, delay }); return timer_id; }, clearTimeout: id => timers.delete(id),
+    setInterval() {}, clearInterval() {},
+    window: { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) } });
+  vm.runInContext(handshake_settings(sites) + sites.slice(sites.indexOf("function tree_cache("), sites.indexOf("/**\n * Open the deploy dialog")).replaceAll("export ", ""), context);
+  const text = "<h1>快讯</h1>";
+  // N3: the same attachment and bytes keep their origin; another attachment or other bytes get another one.
+  const session = context.memory_preview_session(text, { key: "a" });
+  assert.equal(context.memory_preview_session(text, { key: "a" }).origin, session.origin);
+  assert.equal(context.memory_preview_session(text, { key: "a" }).files["index.html"].version, session.files["index.html"].version);
+  assert.notEqual(context.memory_preview_session(text, { key: "b" }).origin, session.origin);
+  assert.notEqual(context.memory_preview_session(text + " ", { key: "a" }).origin, session.origin);
+  assert.match(new URL(session.url).hostname, /^p-[a-z2-7]{16}\.bimcanvas\.com$/);
+  assert.equal(session.fallback, true);
+  const frame = { postMessage: (_data, _origin, ports = []) => { for (const port of ports) port.close(); } };
+  const bind = (bound, outcome) => context.bind_tree_preview(bound, () => frame, { ready: () => outcome.push("ready"), failed: () => outcome.push("failed") });
+  const say = (data, origin = session.origin) => { for (const receive of [...listeners]) receive({ source: frame, origin, data }); };
+  const handshake = () => [...timers.values()].map(timer => timer.delay).filter(delay => delay < 60_000);
+  // N1: a fallback session waits 5 seconds; a plain project session keeps 16.
+  let outcome = [];
+  bind(session, outcome);
+  assert.deepEqual(handshake(), [5000]);
+  // N2: an older shell's ready (no features) counts as a failure and marks the domain.
+  say({ type: "codiscuss-preview-ready" });
+  assert.deepEqual(outcome, ["failed"]);
+  assert.equal(context.preview_base_usable(session.preview_base), false);
+  assert.equal(context.preview_base_usable("https://other.example"), true);
+  now += 10 * 60 * 1000;
+  assert.equal(context.preview_base_usable(session.preview_base), true, "a failure is remembered for ten minutes");
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  say({ type: "codiscuss-preview-ready", features: ["external_links", "selection"] });
+  assert.deepEqual(outcome, ["ready"]);
+  // A handshake that times out marks the domain; a later success on it clears the mark.
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  [...timers.values()].find(timer => timer.delay === 5000).callback();
+  assert.deepEqual(outcome, ["failed"]);
+  assert.equal(context.preview_base_usable(session.preview_base), false);
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  say({ type: "codiscuss-preview-ready", features: ["external_links", "selection"] });
+  assert.equal(context.preview_base_usable(session.preview_base), true);
+  // R1: once the shell asks for its port the domain answers; a slow relay then gets 16 seconds and marks nothing.
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  say({ type: "codiscuss-preview-port" });
+  assert.deepEqual(handshake(), [16000]);
+  [...timers.values()].find(timer => timer.delay === 16000).callback();
+  assert.deepEqual(outcome, ["failed"]);
+  assert.equal(context.preview_base_usable(session.preview_base), true);
+  // A new shell says hello as soon as it loads, before the slow Service Worker install: the same full wait, unmarked.
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  say({ type: "codiscuss-preview-hello" });
+  assert.deepEqual(handshake(), [16000]);
+  [...timers.values()].find(timer => timer.delay === 16000).callback();
+  assert.equal(context.preview_base_usable(session.preview_base), true);
+  // An older shell that reached the port stage still marks the domain when its ready lacks the features.
+  timers.clear();
+  outcome = [];
+  bind(session, outcome);
+  say({ type: "codiscuss-preview-port" });
+  say({ type: "codiscuss-preview-ready" });
+  assert.deepEqual(outcome, ["failed"]);
+  assert.equal(context.preview_base_usable(session.preview_base), false);
+  now += 10 * 60 * 1000;
+  // Expiry is not the domain's fault; a project shell without features still works.
+  timers.clear();
+  outcome = [];
+  bind({ ...session, expires_at: now + 1000 }, outcome);
+  [...timers.values()].find(timer => timer.delay === 1000).callback();
+  assert.equal(context.preview_base_usable(session.preview_base), true);
+  timers.clear();
+  outcome = [];
+  bind({ origin: session.origin, preview_base: "https://project.example", expires_at: now + 600_000 }, outcome);
+  assert.deepEqual(handshake(), [16000]);
+  say({ type: "codiscuss-preview-ready" });
+  assert.deepEqual(outcome, ["ready"]);
+  // Offline: no preview domain is tried.
+  navigator.onLine = false;
+  assert.equal(context.preview_base_usable(), false);
+  assert.equal(context.preview_base_usable(session.preview_base), false);
+});
+
 test("preview rebind keeps the cache and a peer's 410 fences off a late read", async () => {
   const sites = readFileSync(new URL("../frontend/sites.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const start = sites.indexOf("function tree_cache(");
@@ -906,7 +1141,7 @@ test("preview rebind keeps the cache and a peer's 410 fences off a late read", a
   const started = Promise.withResolvers(), delayed = Promise.withResolvers();
   const context = vm.createContext({ Date, MessageChannel, AbortController, setTimeout() {}, clearTimeout() {}, clearInterval() {},
     window: { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) } });
-  vm.runInContext(sites.slice(start, end).replace("export ", ""), context);
+  vm.runInContext(handshake_settings(sites) + sites.slice(start, end).replace("export ", ""), context);
   const session = { origin: "https://preview.example", expires_at: Date.now() + 30_000, part_bytes: 3,
     files: { "index.html": { bytes: 3, version: "one", content_type: "text/html" } },
     call: async (_op, { offset }) => {
@@ -965,7 +1200,7 @@ test("closing a preview popup or all file tabs disposes their bindings", async (
     setTimeout() { timers.add(++timer_id); return timer_id; }, clearTimeout: handle => timers.delete(handle),
     setInterval(callback) { poll = callback; timers.add(++timer_id); return timer_id; }, clearInterval: handle => timers.delete(handle),
   });
-  vm.runInContext(sites.slice(sites.indexOf("export function bind_tree_preview("), sites.indexOf("export async function open_tree_preview_tab(")).replace("export ", ""), context);
+  vm.runInContext(handshake_settings(sites) + sites.slice(sites.indexOf("export function bind_tree_preview("), sites.indexOf("export async function open_tree_preview_tab(")).replace("export ", ""), context);
   context.bind_tree_preview({ origin: "https://preview.test" }, () => target, { ready() {}, failed: assert.fail, watch_popup: true });
   listeners.get("message")({ source: target, origin: "https://foreign.test", data: { type: "codiscuss-preview-port" } });
   listeners.get("message")({ source: target, origin: "https://preview.test", data: { type: "codiscuss-preview-port" } });
@@ -6937,7 +7172,8 @@ test("switching a file preview to cloud aborts its original attachment read", as
   const end = source.indexOf("async function load_page", start);
   let original_signal;
   const load = vm.runInNewContext(stop + source.slice(start, end) + "load", {
-    AbortController, document_kind_of: () => "", media_of: () => "",
+    AbortController, document_kind_of: () => "", media_of: () => "", RELAY_FRAME: "", view: { value: {} }, location: { protocol: "https:" },
+    preview_base_usable: () => true, PREVIEW_BASE: "https://bimcanvas.com",
     read_attachment: async file => ({ text: file.url }),
     bridge: {
       open_attachment_url: (_file, { signal, via_cloud, whole }) => {

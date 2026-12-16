@@ -13,7 +13,7 @@ import Papa from "papaparse";
 import { gunzip } from "fflate";
 import { ATTACHMENT_TEXT_LIMIT, HTML_SANDBOX, add_excerpt as put_excerpt, crumbs_of, document_kind_of, excerpt_range, file_preview, file_size, file_type, hold_selection, html_document, html_loads_local_files, inner_scroll_follower, local_file_path, media_of, project_markdown_images, modified_time, read_attachment, read_preview_bytes, scrolled_out, subtitle_cues, text_kind_of, text_offset } from "./file-preview.js";
 import { t } from './i18n.js';
-import { bind_tree_preview, multi_page_notice, open_deploy, open_tree_preview_tab, sites_state } from "./sites.js";
+import { PREVIEW_BASE, bind_tree_preview, memory_preview_session, multi_page_notice, open_deploy, open_tree_preview_tab, preview_base_usable, sites_state } from "./sites.js";
 import { expiry_of } from "./cloud-drive.js";
 import { transfer } from "./transfers.js";
 import { write_tab_loading } from "./loading/static-shell.js";
@@ -165,11 +165,14 @@ addEventListener("pointerdown",e=>{down=e.pointerType!=="touch";},true);addEvent
 addEventListener("message",e=>{if(e.source===parent&&e.data&&e.data.codiscuss_clear){const s=getSelection();if(s)s.removeAllRanges();}});})();<\/script>`;
 // A project's HTML file is shown as the computer bundles it (the files it refers to inlined); an attachment as it is.
 const html_text = computed(() => tab.value?.page?.text ?? preview.value?.text ?? "");
-// A project page this computer serves from disk (`load_page`): the frame loads it by address, not as written text.
-const page_url = computed(() => (themed_html.value ? "" : tab.value?.page?.url) || "");
-const themed_html = computed(() => Boolean(tab.value?.attachment || tab.value?.visual));
-const html_preview = computed(() => themed_html.value
-  ? inline_visual_document(html_text.value, Boolean(tab.value?.visual), { extra: tab.value?.visual ? "" : selection_bridge(), measure: false })
+// A page loaded by address (`load_page`, or an attachment on the preview domain), not as written text.
+const page_url = computed(() => (tab.value?.visual ? "" : tab.value?.page?.url) || "");
+// Not a project file: no editing, and the crumbs are plain text.
+const outside_project = computed(() => Boolean(tab.value?.attachment || tab.value?.visual));
+// Only a message's inline visual follows the room's light or dark theme; an HTML attachment renders as its own page,
+// as a project page does (user 2026-12-16 #35128).
+const html_preview = computed(() => tab.value?.visual
+  ? inline_visual_document(html_text.value, true, { extra: "", measure: false })
   : html_document(html_text.value, selection_bridge()));
 const can_open_html = computed(() => format.value === "html" && (can_render.value || remote_multi.value || Boolean(page_url.value)) && !tab.value?.loading);
 
@@ -203,13 +206,27 @@ const attachment_notice = computed(() => {
 /** Show the HTML file in a new tab: a page of ours holding only the sandboxed file, so it never runs as this site. */
 async function open_html_tab({ automatic = false } = {}) {
   const item = tab.value;
+  if (item?.page?.memory) {
+    // The attachment opens on the preview domain too; where that fails, the tab shows the written document instead.
+    const target = window.open("", "_blank");
+    if (automatic && !target) return;
+    const name = preview_name.value, text = html_text.value;
+    try {
+      write_tab_loading(target, { title: name, label: t('正在打开…') });
+      await open_tree_preview_tab(bridge, target, item.room_id, {}, { session: memory_preview_session(text, { key: attachment_preview_key(item) }),
+        failed: () => open_html_preview_tab(name, text, null, false, target) });
+    } catch (error) { target?.close(); bridge.notify("error", error.message); }
+    return;
+  }
   if (item?.page?.tree || item?.page?.local || remote_multi.value) {
     const target = window.open("", "_blank");
     if (automatic && !target) return;
     try {
       const file = { ...item.metadata, path: item.path, root: item.root ?? 0 };
       write_tab_loading(target, { title: tab_name(item), label: t('正在打开…') });
-      const session = item.page?.frame_ready ? item.page.session : null;
+      // A new tab has no written fallback: a reused single-file session waits as a project page does and leaves its
+      // preview domain unmarked when it fails (only the notice is shown).
+      const session = item.page?.frame_ready ? { ...item.page.session, fallback: false } : null;
       const local = !session && !file.stage_only && await bridge.local_page_url(item.room_id, file.path, file.root, "", file.stage?.stage_id);
       if (local && target && !target.closed) {
         target.opener = null;
@@ -219,7 +236,7 @@ async function open_html_tab({ automatic = false } = {}) {
     } catch (error) { target?.close(); bridge.notify("error", error.message); }
     return;
   }
-  const theme = themed_html.value ? inline_visual_theme(document.documentElement) : null;
+  const theme = tab.value?.visual ? inline_visual_theme(document.documentElement) : null;
   open_html_preview_tab(preview_name.value, html_text.value, theme, Boolean(tab.value?.visual));
 }
 const can_render = computed(() => !tab.value?.page?.cookie_blocked && !tab.value?.page?.tree_opening && (Boolean(page_url.value) || !remote_multi.value && preview.value?.text != null && (format.value !== "text" || Boolean(media_kind.value)) && !(format.value === "html" && preview.value.truncated && !tab.value?.page)));
@@ -254,7 +271,7 @@ const html_loading = computed(() => {
 });
 // A project's text file can be edited from its source view; the computer reads it again in full to edit.
 // A file past the preview's first part is read whole when editing starts; the computer refuses one over its edit limit.
-const can_edit = computed(() => showing_source.value && !themed_html.value && !tab.value?.edit);
+const can_edit = computed(() => showing_source.value && !outside_project.value && !tab.value?.edit);
 
 /** Read the open file whole and turn its source view into an editor. */
 async function start_edit() {
@@ -341,10 +358,10 @@ function html_frame_loaded() {
 
 function apply_attachment_theme() {
   const frame = html_frame.value;
-  if (frame && themed_html.value) send_visual_theme(frame.contentWindow, inline_visual_theme(frame));
+  if (frame && tab.value?.visual) send_visual_theme(frame.contentWindow, inline_visual_theme(frame));
 }
 
-watch(() => themed_html.value ? html_frame.value : null, (frame, previous, on_cleanup) => {
+watch(() => tab.value?.visual ? html_frame.value : null, (frame, previous, on_cleanup) => {
   if (frame) on_cleanup(observe_visual_theme(apply_attachment_theme));
 });
 // A deep path shows its end, where the file's own folder is, instead of the root levels.
@@ -743,7 +760,10 @@ async function load(item, { via_cloud = false } = {}) {
       const { page, ...data } = result;
       item.data = data;
       if (svg) load_svg_source(item, request, url, relay_fallback);
-      if (page) item.page = page;
+      // A project page already opened on the preview domain keeps that view.
+      if (item.attachment) item.page = page || null;
+      else if (page && !item.page?.tree) item.page = page;
+      if (attachment_page_by_address(item)) item.page = attachment_tree_page(item);
     }
     // The computer inlines what a project's HTML file refers to, so it renders as it would opened on that computer;
     // for Markdown it reads the images the file shows.
@@ -760,6 +780,29 @@ async function load(item, { via_cloud = false } = {}) {
       if (item.metadata?.local_link && item.error) bridge.notify("warning", item.error);
     }
   } finally { if (item.request === request) { item.loading = false; item.loading_cloud = false; } }
+}
+
+/** An HTML attachment's whole text: a large one keeps it as `page.text` beside the shortened source view. */
+const attachment_whole_text = item => item.page?.text ?? (item.data?.truncated ? null : item.data?.text);
+
+/**
+ * Whether an HTML attachment opens on the preview domain by a real address (anchors, hash routes, storage and forms
+ * work as in a browser). A share page (online or downloaded as a file, which can frame nothing) and an inline visual
+ * keep the written document, as does a page offline or whose preview domain just failed.
+ */
+function attachment_page_by_address(item) {
+  return Boolean(item.attachment && !item.visual && !RELAY_FRAME && !view.value.share && /^https?:$/.test(location.protocol)
+    && /\.html?$/i.test(item.path) && typeof attachment_whole_text(item) === "string" && preview_base_usable(PREVIEW_BASE));
+}
+
+/** The attachment's stable name for its preview origin. */
+const attachment_preview_key = item => JSON.stringify([item.room_id || "", item.attachment?.message_id ?? "", item.attachment?.id || "", item.path]);
+
+/** Serve the attachment's text from this page; `written` is the page to go back to when the preview domain fails. */
+function attachment_tree_page(item) {
+  const written = item.page || null;
+  const session = memory_preview_session(attachment_whole_text(item), { key: attachment_preview_key(item) });
+  return { ...(written || {}), tree: true, memory: true, written, session, url: session.url, frame_ready: false };
 }
 
 function finish_attachment_preview(item, result) {
@@ -782,7 +825,7 @@ function archive_blob(bytes, path) {
   return new Blob([bytes], /\.svg$/i.test(path) ? { type: "image/svg+xml" } : undefined);
 }
 
-async function load_page(item, request, { via_cloud = false } = {}) {
+async function load_page(item, request, { via_cloud = false, written = false } = {}) {
   item.close_tree_preview?.();
   item.close_tree_preview = null;
   stop_page_read(item);
@@ -805,6 +848,18 @@ async function load_page(item, request, { via_cloud = false } = {}) {
       return;
     }
     if (item.request !== request) return;
+    // Away from the computer a page opens on the preview domain by its real address, as a delivery directory does,
+    // instead of being read whole into a written document; that stays the fallback (`written`, or the cloud read).
+    if (!via_cloud && !written && item.metadata?.html_kind !== "multi" && preview_base_usable()) {
+      try {
+        const opened = await bridge.open_project_preview(item.room_id, item.path, item.root || 0, stage_id);
+        if (item.request !== request) return;
+        if (!preview_base_usable(opened.preview_base)) throw new Error("preview domain failed recently");
+        const session = { ...opened, fallback: true };
+        Object.assign(item, { page: { tree: true, single: true, session, url: session.url, frame_ready: false, text: null, missing: [], skipped: [] }, page_error: "" });
+        return;
+      } catch { if (!current()) return; }
+    }
     const { preview_open, ...page } = item.metadata?.html_kind === "multi"
       ? { multi_file: true } : await bridge.read_room_page(item.room_id, item.path, item.root || 0, { signal: reading.signal, on_progress, ...cloud });
     if (item.request !== request) return;
@@ -819,6 +874,17 @@ async function load_page(item, request, { via_cloud = false } = {}) {
   finally { if (item.page_read === reading) item.page_read = null; }
 }
 
+/** Read a page whole into a written document after the preview domain failed for it. */
+function read_written_page(item) {
+  const request = item.request;
+  Object.assign(item, { page: null, page_error: "", loading: true });
+  load_page(item, request, { written: true }).finally(() => {
+    if (item.request !== request) return;
+    item.loading = false;
+    if (!item.page && !item.data) item.error = item.page_error;
+  });
+}
+
 /** Cancel a project page still being read, when the tab reads it again or closes. */
 function stop_page_read(item) {
   item?.page_read?.abort();
@@ -831,6 +897,10 @@ function mount_tree_preview(item, frame) {
   const failed = message => {
     if (item.page !== page) return;
     item.close_tree_preview = null;
+    // An attachment or a single-file page goes back to the written document (the old view) without a notice; the
+    // preview domain may be out of reach, or the browser may block its storage.
+    if (page.memory) { item.page = page.written; return; }
+    if (page.single) { read_written_page(item); return; }
     const { tree, session, url, frame_ready, ...fallback } = page;
     Object.assign(item, { page: fallback, page_error: message });
   };
@@ -2008,7 +2078,7 @@ onBeforeUnmount(() => {
         <nav ref="crumbs_nav" class="project-editor-breadcrumbs" :title="preview_full_path || undefined" :aria-label="t('文件位置')">
           <template v-for="(part, index) in preview_crumbs" :key="part.path">
             <UIcon v-if="index" name="i-lucide-chevron-right" class="project-crumb-separator" :class="{ 'is-last': index === preview_crumbs.length - 1 }" />
-            <span v-if="index < preview_crumbs.length - 1 && themed_html">{{ part.name }}</span>
+            <span v-if="index < preview_crumbs.length - 1 && outside_project">{{ part.name }}</span>
             <button v-else-if="index < preview_crumbs.length - 1" type="button" :title="t('在列表中打开此文件夹')" @click="reveal_folder(part.path)">{{ part.name }}</button>
             <span v-else class="project-crumb-file"><UIcon :name="preview_type[1]" class="project-file-icon" :class="preview_type[2]" />{{ part.name }}</span>
           </template>
@@ -2102,7 +2172,7 @@ onBeforeUnmount(() => {
           </tbody></table>
         </div>
         <iframe v-else-if="preview && format === 'html' && can_render" ref="html_frame" class="project-html-preview"
-          :class="{ 'is-themed-attachment': themed_html, 'is-visual': tab.visual, 'is-drawing': !frame_ready }"
+          :class="{ 'is-themed-attachment': tab.visual, 'is-visual': tab.visual, 'is-drawing': !frame_ready }"
           :key="RELAY_FRAME ? html_preview : tab.id" :sandbox="tab.visual ? INLINE_VISUAL_SANDBOX : HTML_SANDBOX" referrerpolicy="no-referrer" :src="RELAY_FRAME || undefined" :srcdoc="RELAY_FRAME ? undefined : html_preview" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <div v-else-if="preview" ref="markdown_scroll" v-keep-reading class="project-markdown-scroll" tabindex="0" @scroll.passive="schedule_offer" @scroll.capture.passive="follow_inner_scroll" @click="open_mark_at"
           @wheel.passive="stop_following" @touchmove.passive="stop_following" @keydown="stop_following" @pointerdown="stop_following"><div ref="markdown_body" class="markdown-body project-markdown-preview" @click="open_markdown_image" v-html="rendered"></div>
@@ -2324,7 +2394,6 @@ onBeforeUnmount(() => {
   .project-markdown-preview { padding: 18px 16px 32px; }
   /* A phone gives a rendered page the whole width and the status row's height: the page keeps its own margins, and lines,
      size and type matter little beside it (2026-12-08 user #28530, #28532). Source view keeps the status row. */
-  .project-html-preview.is-themed-attachment:not(.is-visual) { padding: 0; }
   .project-html-preview.is-visual { padding: 8px 10px; }
   .project-editor-status.is-html-page { display: none; }
   .project-code { font-size: calc(12px * var(--file-font-scale, 1)); line-height: 18px; line-height: round(calc(18px * var(--file-font-scale, 1)), 1px); }

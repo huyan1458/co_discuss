@@ -30,6 +30,25 @@ const all_reads = create_latest_guard();
 let all_reading = null;
 const access_token = (room_id) => localStorage.getItem(`discuss-access:${room_id}`) || "";
 
+// A page with a written fallback (`session.fallback`: an attachment, a single-file page) waits this long for the shell,
+// needs these shell features, and skips a preview domain that failed it for a while.
+const FALLBACK_HANDSHAKE_MS = 5000;
+const SHELL_HANDSHAKE_MS = 16000;
+const FALLBACK_SHELL_FEATURES = ["external_links", "selection"];
+const PREVIEW_FAILURE_MS = 10 * 60 * 1000;
+const failed_preview_bases = new Map();
+
+/** Whether a page with a written fallback should try the preview domain `base` (any domain when omitted). */
+export function preview_base_usable(base) {
+  if (globalThis.navigator?.onLine === false) return false;
+  if (base === undefined) return true;
+  const failed_at = failed_preview_bases.get(base);
+  if (failed_at !== undefined && Date.now() - failed_at < PREVIEW_FAILURE_MS) return false;
+  failed_preview_bases.delete(base);
+  return true;
+}
+// End of shell handshake settings.
+
 /** Read a room's sites and staged directories again when `message_id` is newer than the last read covered. */
 export async function load_room_sites(bridge, room_id, message_id = 0) {
   const known = sites_state.rooms[room_id];
@@ -310,7 +329,6 @@ function tree_port(session) {
 }
 
 const multi_window_preview_bases = new Set();
-
 /** Only the exact preview shell window and snapshot origin may receive a read-only port. */
 export function bind_tree_preview(session, target, { ready, failed, watch_popup = false }) {
   let channel, timeout, expiration, polling, closed = false;
@@ -323,12 +341,31 @@ export function bind_tree_preview(session, target, { ready, failed, watch_popup 
     window.removeEventListener("message", receive);
     channel?.close(true);
   }
-  function fail() { close(); failed(multi_page_notice()); }
+  // `reached`: the shell has said hello (a new shell, as soon as it loads) or asked for its port, so the preview domain
+  // answers; a slow first Service Worker install or relay after that is no reason to skip the domain, and it gets the
+  // full wait. A cold first open measured 3-5 s to the port on 2026-12-16.
+  let readied = false, reached = false;
+  function fail(mark = session.fallback && !readied && !reached) {
+    // A shell that never came up for a page with a fallback marks its domain, so the next page goes written at once.
+    if (mark) failed_preview_bases.set(session.preview_base, Date.now());
+    close();
+    failed(multi_page_notice());
+  }
+  function reach() {
+    if (!session.fallback || reached || readied) return;
+    reached = true;
+    clearTimeout(timeout);
+    timeout = setTimeout(() => fail(false), SHELL_HANDSHAKE_MS);
+  }
   function receive(event) {
     const frame = target();
     if (!frame || event.source !== frame || event.origin !== session.origin) return;
     switch (event.data?.type) {
+      case "codiscuss-preview-hello":
+        reach();
+        break;
       case "codiscuss-preview-port": {
+        reach();
         const previous = channel;
         channel = tree_port(session);
         try {
@@ -338,6 +375,13 @@ export function bind_tree_preview(session, target, { ready, failed, watch_popup 
         break;
       }
       case "codiscuss-preview-ready":
+        // An older shell cannot open outside links or pass selections: such a page is better written.
+        if (session.fallback && !FALLBACK_SHELL_FEATURES.every(feature => Array.isArray(event.data.features) && event.data.features.includes(feature))) {
+          fail(true);
+          break;
+        }
+        readied = true;
+        if (session.fallback) failed_preview_bases.delete(session.preview_base);
         session.multi_window = event.data.multi_window === true;
         if (session.multi_window) multi_window_preview_bases.add(session.preview_base);
         else multi_window_preview_bases.delete(session.preview_base);
@@ -349,13 +393,17 @@ export function bind_tree_preview(session, target, { ready, failed, watch_popup 
     }
   }
   window.addEventListener("message", receive);
-  timeout = setTimeout(fail, 16000);
-  expiration = setTimeout(fail, Math.max(0, (session.expires_at ?? Date.now() + 30 * 60 * 1000) - Date.now()));
+  timeout = setTimeout(() => fail(), session.fallback ? FALLBACK_HANDSHAKE_MS : SHELL_HANDSHAKE_MS);
+  expiration = setTimeout(() => fail(false), Math.max(0, (session.expires_at ?? Date.now() + 30 * 60 * 1000) - Date.now()));
   if (watch_popup) polling = setInterval(() => { if (target()?.closed) close(); }, 250);
   return close;
 }
 
-export async function open_tree_preview_tab(bridge, target, room_id, file, { session: ready_session, opened } = {}) {
+/**
+ * Open a preview shell in `target`, a tab opened at the click. `session` is reused while it lasts (a memory session
+ * always is); `failed(message)` replaces the default error notice, e.g. to show the written document instead.
+ */
+export async function open_tree_preview_tab(bridge, target, room_id, file, { session: ready_session, opened, failed } = {}) {
   if (!target || target.closed) throw new Error(t('浏览器阻止了新标签页，请允许弹窗后重试'));
   const reusable = ready_session && Date.now() < ready_session.expires_at;
   let session = reusable ? { ...ready_session }
@@ -363,11 +411,67 @@ export async function open_tree_preview_tab(bridge, target, room_id, file, { ses
   if (!session.multi_window && !multi_window_preview_bases.has(session.preview_base)) {
     session = { ...session, ...session.exclusive_address?.() };
   }
-  const close = bind_tree_preview(session, () => target, { ready() {}, failed: message => bridge.notify("error", message), watch_popup: true });
+  const close = bind_tree_preview(session, () => target, { ready() {}, failed: failed || (message => bridge.notify("error", message)), watch_popup: true });
   try {
     if (target.closed) throw new Error(multi_page_notice());
     target.location.replace(session.url);
   } catch (error) { close(); throw error; }
+}
+
+// The official preview domain. Project pages take theirs from the computer; a file whose bytes are already in this page
+// (an HTML attachment) opens on this one.
+export const PREVIEW_BASE = "https://bimcanvas.com";
+// An in-page session reads nothing from the computer, so it lasts as long as a tab would stay open (under setTimeout's limit).
+const MEMORY_PREVIEW_MS = 12 * 60 * 60 * 1000;
+const MEMORY_PREVIEW_PART_BYTES = 2 * 1024 * 1024;
+const PREVIEW_LABEL_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+
+/** The shell address of one preview: a fresh `p-<label>` origin under `base`, told which room page binds it. */
+function preview_shell_address(base, entry, label = null) {
+  label ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => PREVIEW_LABEL_ALPHABET[byte & 31]).join("");
+  const url = new URL("/__codiscuss_shell", base);
+  url.hostname = "p-" + label + "." + url.hostname;
+  url.hash = new URLSearchParams({ room: location.origin, entry: "/" + entry.split("/").map(encodeURIComponent).join("/"),
+    lang: globalThis.codiscuss_i18n?.locale?.startsWith("en") ? "en" : "zh" }).toString();
+  return { url: url.href, origin: url.origin };
+}
+
+/** A stable 16-byte digest of `head` and `body` (four FNV-1a lanes); it names an origin, it guards nothing. */
+function memory_digest(head, body) {
+  const lanes = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b];
+  for (const part of [head, body]) {
+    for (let index = 0; index < part.length; index++) {
+      const byte = part[index];
+      for (let lane = 0; lane < 4; lane++) lanes[lane] = Math.imul(lanes[lane] ^ byte ^ lane, 0x01000193) >>> 0;
+    }
+  }
+  return lanes.flatMap(value => [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]);
+}
+
+/**
+ * A read-only single-file preview session answered from text already in this page (an HTML attachment): the page runs
+ * on the preview domain by a real address, as a delivery directory does, with nothing uploaded and nothing asked of the
+ * computer. The text is served as UTF-8, the encoding it was decoded with.
+ */
+export function memory_preview_session(text, { base = PREVIEW_BASE, name = "index.html", key = "" } = {}) {
+  const bytes = new TextEncoder().encode(String(text ?? ""));
+  // The same attachment with the same bytes opens on the same origin again, reusing its Service Worker registration
+  // instead of leaving one more behind each time (the shell never unregisters).
+  const digest = memory_digest(new TextEncoder().encode(JSON.stringify([location.origin, key, bytes.byteLength])), bytes);
+  const label = Array.from(digest.slice(0, 16), byte => PREVIEW_LABEL_ALPHABET[byte & 31]).join("");
+  const version = `memory:${bytes.byteLength}:${Array.from(digest.slice(0, 8), byte => byte.toString(16).padStart(2, "0")).join("")}`;
+  const files = { [name]: { bytes: bytes.byteLength, version, content_type: "text/html; charset=utf-8" } };
+  const origin_base = new URL(base).origin;
+  return { ...preview_shell_address(origin_base, name, label), preview_base: origin_base, memory: true, fallback: true,
+    exclusive_address: () => preview_shell_address(origin_base, name), files,
+    expires_at: Date.now() + MEMORY_PREVIEW_MS, part_bytes: MEMORY_PREVIEW_PART_BYTES,
+    call: async (op, { preview_path, offset, length } = {}) => {
+      const file = files[preview_path];
+      if (!file) return { status: 404 };
+      if (op === "stat") return { status: 200, ...file };
+      return { status: 200, version, data: bytes.slice(offset, offset + length).buffer };
+    },
+    decode: data => data };
 }
 
 /**
