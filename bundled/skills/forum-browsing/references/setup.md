@@ -83,7 +83,7 @@ python scripts/check.py --site hackernews,v2ex --deep
 - **YouTube**：需要能访问 YouTube 的代理（读 `config.json` 的 `proxy`）。默认匿名读取；本机有 Node.js 时脚本会自动启用它作为 yt-dlp 需要的 JS 运行时。被人机验证拦截时按 `youtube.md` 由用户导出 Cookie 文件。
 - **Linux.do**：
   1. 安装 Google Chrome。第一次运行时，`uv` 会自动安装 Scrapling 依赖，需要一两分钟。
-  2. 由用户运行 `uv run scripts/linuxdo.py login`，在弹出的 Chrome 窗口里正常登录。登录前可以读列表和公开帖，站内搜索要登录后才能用。验证页不等于登录失效；遇到验证先按 `linuxdo.md` 继续查公开索引，不必重装依赖或反复运行全站检查。
+  2. 由用户运行 `uv run scripts/linuxdo.py login`，在专用 Chrome 里正常登录（Windows 从任务栏打开）。登录前可以读列表和公开帖，站内搜索要登录后才能用。验证页不等于登录失效；遇到验证先按 `linuxdo.md` 继续查公开索引，不必重装依赖或反复运行全站检查。
 - **小红书**：通过本机的开源服务 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) 读取（`xhs.py` 脚本本身仅用 Python 标准库）。
   1. 从[发布页](https://github.com/xpzouying/xiaohongshu-mcp/releases)下载 v2.7.3 或更新的版本，把本系统对应的两个文件放到 `~/.xiaohongshu-mcp`（目录可以用环境变量 `XHS_MCP_DIR` 改）：
 
@@ -145,7 +145,7 @@ uv pip install --python venv/bin/python "scrapling[fetchers]==0.5.1" "twscrape==
 
 - `proxy`：需要代理才能访问时才填。也可以用环境变量 `FORUM_PROXY`。
 - `utc_offset`：用户所在时区。只在机器的系统时区和用户所在时区不一致时才需要填。
-- Linux.do 日常读取默认无头（`login` 仍始终弹出可见窗口）；如确需可见窗口排查，可在配置中显式设 `linuxdo_headful: true`（Linux 图形环境可配合 `linuxdo_display`，如 `:91`；无图形环境时不要照抄）。
+- Linux.do 在 Windows 默认每条命令以最小化方式启动专用 Chrome，命令结束自动关闭，保留登录状态。运行 `login` 后从任务栏打开专用窗口。可设置 `linuxdo_headful: false` 使用无头读取。其他系统默认无头，Linux 图形环境按需配置 `linuxdo_headful: true` 和 `linuxdo_display`。
 - 状态根目录默认是 `~/.forum-browsing`，可以用环境变量 `FORUM_STATE_DIR` 改。
 - **不要放在 AppData 下**：MSIX 打包的宿主（Claude、Codex 桌面版等）会把写入 AppData 的内容重定向到各自的包目录，结果是每个宿主各存一份会话，一边登录了，另一边看不到。
 - **合规与隐私边界**：仅使用用户本人授权的本机会话做只读检索，遵守各目标站点的服务条款及脚本内置的请求间隔与冷却限制；分享或打包 Skill 时只包含技能目录本身，`~/.forum-browsing` 和 `~/.xiaohongshu-mcp` 含有本机登录状态，严禁随包分发。

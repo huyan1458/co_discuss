@@ -31,12 +31,12 @@ uv run scripts/linuxdo.py <命令>   # 路径相对于本 Skill 目录
 | `topic <id>... [--all] [--authenticated\|--anonymous]` | 读帖。默认复用已有 `chrome-profile`，否则用 `anonymous-profile`。可显式指定会话，404 时不切换会话 | 公开帖不需要 |
 | `feed latest top/daily tag/<标签>... [--anonymous]` | 读 RSS 列表，每个约 30 条；`top/` 后面还可以接 `weekly`、`monthly` | 不需要 |
 | `status` | 向服务器核实当前登录的账号 | — |
-| `login [--anonymous]` | 打开本工具的可见 Chrome，由用户完成验证或登录，等终端报告成功且 Chrome 自动关闭；`--anonymous` 只恢复匿名读帖会话 | — |
+| `login [--anonymous]` | 打开本工具的可见 Chrome，由用户完成验证或登录，等终端报告成功，窗口自动关闭；`--anonymous` 只恢复匿名读帖会话 | — |
 
 - `topic` 和 `feed` 默认使用同一套会话选择。目录存在不代表已登录，`status` 用来核实登录。
 - 全部命令串行执行，每两次请求至少间隔 10 秒。会话被其他任务占用时，最多排队等 3 分钟。
-- 单次调用读的帖子越多，越能摊薄浏览器启动的开销，候选帖应该一次读完。
-- 每个会话先加载一次首页，约等待 5 秒，再按 10 秒间隔请求数据；这是正常初始化，不需要先跑 `status` 或 `login`。后续帖子和翻页复用该网页。
+- 同一批候选帖可合并为一次调用。
+- 每条读取命令在初始空白页加载一次首页，约等待 5 秒，再按 10 秒间隔请求数据；这是正常初始化，不需要先跑 `status` 或 `login`。同一命令内的后续帖子和翻页复用该网页。
 - `--output`、`--raw` 写在子命令前。正常搜索返回 `source: site_search`，RSS 返回 `source: rss`；失败返回非零退出码和 `ok: false` JSON，不能当成零命中。
 
 ## 入口怎么选
@@ -74,7 +74,7 @@ uv run scripts/linuxdo.py <命令>   # 路径相对于本 Skill 目录
 | 现象 | 结论 | 下一步 |
 |---|---|---|
 | 依赖缺失、浏览器起不来、代理连不上 | 运行环境没就绪 | 核对 uv、Chrome 和代理配置，与 Cookie 无关 |
-| 「Cloudflare 验证页」或 `error_type: challenge` | 被验证层拦住，判断不了登录状态 | 本轮转公开索引；要恢复时在执行脚本的同一机器运行 `login`（匿名读帖用 `login --anonymous`），由用户亲自完成交互，等终端报告成功且窗口自动关闭，再用实际搜索/读帖验收 |
+| 「Cloudflare 验证页」或 `error_type: challenge` | 被验证层拦住，判断不了登录状态 | 本轮转公开索引；要恢复时在执行脚本的同一机器运行 `login`（匿名读帖用 `login --anonymous`），由用户亲自完成交互，等终端报告成功，再用实际搜索/读帖验收 |
 | 「not_logged_in」或「尚未登录」 | 会话没登录 | 先用公开索引；需要站内搜索时由用户 `login`，不复制 Cookie |
 | 「限流冷却中」或 HTTP 429 | 触发限流，冷却时间已记录 | 停止这一批请求，至少等 5 分钟 |
 | 某帖返回 `not_found`（HTTP 404） | 可能已删除、无权限或不存在，三者区分不了 | 汇报为读不到，不要猜原因 |
@@ -83,7 +83,10 @@ uv run scripts/linuxdo.py <命令>   # 路径相对于本 Skill 目录
 ## 会话与凭据
 
 - 会话保存在 `~/.forum-browsing/linux-do`，所有宿主共用同一份登录、锁和限流状态。
-- `anonymous-profile` 保存公开读取的浏览器状态，与 `chrome-profile` 的账号凭据隔离。固定同一代理配置，不轮换出口以重试验证。日常命令默认无头，避免反复弹窗；需要可见窗口排查或有环境需求时可显式配 `linuxdo_headful: true` 改用有头。交互式 `login` 始终有头。
+- Windows 桌面默认启用 `linuxdo_headful: true`。每条命令后台启动专用 Chrome，创建一个最小化、不置顶的窗口。`status`、`search`、`topic`、`feed` 直接在初始页面内发起同源请求。命令成功或报错后均通过 CDP 正常关闭 Chrome，等待 10 秒仍未退出才终止本次进程。
+- 登录和匿名分别使用 `chrome-profile`、`anonymous-profile`。会话目录跨命令保留。调试端口仅监听 127.0.0.1，PID 和端口临时记在同级 `<目录名>.cdp.json`，进程退出后删除该文件。不要转发或共享调试端口。
+- 遇验证停止本轮。需要恢复时运行 `login`（匿名用 `login --anonymous`），从任务栏打开对应窗口，亲自完成验证。终端核实成功后清除验证冷却，不解除 429 冷却。脚本不自动处理验证。
+- 保持原代理配置。显式设置 `linuxdo_headful: false` 可用无头读取；非 Windows 沿用原有启动方式。交互登录始终使用可见窗口，核验成功后自动关闭。
 - 登录凭据只存在会话目录下的 `chrome-profile` 里，由 Chrome 自动轮换。不要从日常浏览器或旧文件复制 `_t`，也不要复制整个 profile：两份副本共用同一个服务端会话，轮换后会互相顶掉。需要换位置时，整体移动这个目录。
 - 用户明确要求用自己日常的 Chrome profile 时，改用浏览器扩展连接那个 profile，在页面上核对账号后再搜索。扩展方式和脚本方式的登录状态互不证明。
 

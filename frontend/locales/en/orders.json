@@ -388,9 +388,22 @@
   "使用码 {note} · …{tail} 开的房间": "Rooms opened with code {note} · …{tail}",
   "看全部": "Show all",
   "改动对之后新开的房间和任务生效，已开的房间不变": "Changes apply to rooms and tasks started from now on. Rooms already open stay as they are.",
+  "改完自动保存，对之后新开的房间和任务生效，已开的房间不变": "Changes save automatically and apply to rooms and tasks started from now on. Rooms already open stay as they are.",
+  "检查通过，正在保存…": "Check passed. Saving…",
   "检查通过，保存后新开的房间按此模板配置成员与工作流": "Check passed. After saving, new rooms get their members and workflow from this template.",
   "工作流随房间模板，换模板即可更换": "The workflow comes with the room template. Choose another template to change it.",
   "模板没带工作流时要填名称": "Enter a name when the template has no workflow",
   "工作流：{name}（随模板，按卡片加入成员；内容对成员可见，存在被访客获取的风险）": "Workflow: {name} (from the template; its cards add members. Members can see its content, so a visitor might obtain it.)",
-  "工作流：不用（通用房间）。要用工作流，请在新建房间里选好工作流后存为模板。": "Workflow: none (general room). To use one, choose the workflow in New room and save it as a template."
+  "工作流：不用（通用房间）。要用工作流，请在新建房间里选好工作流后存为模板。": "Workflow: none (general room). To use one, choose the workflow in New room and save it as a template.",
+  "可用使用码": "Usable codes",
+  "共 {count} 个": "{count} in total",
+  "{count} 间工作中": "{count} working",
+  "单任务最长 {limit}": "Longest task {limit}",
+  "模板 {template}": "Template {template}",
+  "对外展示": "Shown to visitors",
+  "访客打开服务链接时看到": "What visitors see when they open the service link",
+  "房间配置": "Room setup",
+  "访客新开的房间按这里配置，访客看不到": "Rooms visitors open are set up from this; visitors do not see it",
+  "计费与上架": "Billing and channel",
+  "带锁的两项改了会让已发出的使用码对不上": "The two locked items would no longer match the codes already handed out"
 }

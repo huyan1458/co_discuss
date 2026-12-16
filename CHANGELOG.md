@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.78 (2026-12-16 06:10)
+
+- New: Host experience now uses “Strategy” and “Memory” documents with version diffs, rollbacks, and inline approval for suggested edits.
+- New: Member cards now use a 3:4 collectible card style with platform mascots and 16 built-in character artworks.
+- New: Bundled two built-in advisors, Khazix and Poteto, ready to add to rooms out of the box.
+- Fixed: Concurrent request timeouts during remote use no longer drop the connection, and failed room creation no longer locks the button.
+
 ## 0.6.77 (2026-12-16 00:59)
 
 - New: Added “Members' default access” setting; when a member's software lacks that level, it is raised to the nearest supported one with a notice.

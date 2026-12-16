@@ -90,7 +90,7 @@ def check_linuxdo():
     if code != 0:
         return {"status": "unavailable", "detail": f"未登录，且读取列表失败：{message}", "fix": [PROXY_FIX]}
     return {"status": "partial", "detail": "未登录：可以读列表和公开帖，不能站内搜索",
-            "fix": [f'由用户运行 uv run "{SCRIPTS / "linuxdo.py"}" login，在弹出的窗口中登录']}
+            "fix": [f'由用户运行 uv run "{SCRIPTS / "linuxdo.py"}" login，从任务栏打开专用 Chrome 登录']}
 
 
 def check_v2ex():
@@ -259,7 +259,9 @@ SITE_CAPS = {
     "instagram": {"via": "aggregate", "search": False},
 }
 # 渠道运行期备注：默认留空，仅在执行渠道遇到可复现的限流、掉登录或接口限制时按需补充。
-SITE_NOTES: dict[str, str] = {}
+SITE_NOTES: dict[str, str] = {
+    "linuxdo": "Windows 每条命令后台启动最小化 Chrome，命令结束自动关闭。遇验证停止本站请求，先查公开索引；恢复时运行 login，从任务栏打开专用窗口由本人验证，等终端确认成功。",
+}
 for _site, _tags in SITE_TAGS.items():
     for _tag in _tags:
         if _tag not in TAG_DIM:

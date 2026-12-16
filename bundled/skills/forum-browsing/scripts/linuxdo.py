@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ElementTree
 
 from browser_common import (ChallengeError, NotFoundError, NotLoggedInError, RateLimitError, ReadResponse,
                             SessionError, Site)
+from linuxdo_chrome import command_session
 from common import STATE_ROOT, emit, require_writable, excerpt, find_chrome, html_digest, local_time, resolve_proxy
 
 
@@ -26,7 +27,7 @@ from common import STATE_ROOT, emit, require_writable, excerpt, find_chrome, htm
 SITE = Site(
     name="Linux.do", state_dir=STATE_ROOT / "linux-do", base_url="https://linux.do",
     min_interval=10, rate_limit_pause=300, challenge_pause=300, home_settle_ms=5000,
-    headful_key="linuxdo_headful", desktop_headful=False,
+    headful_key="linuxdo_headful", desktop_headful=sys.platform == "win32",
     challenge_hint="Cloudflare 验证尚未恢复，暂不重试本站；先用公开搜索索引继续，人工恢复见 login。",
 )
 LOGIN_TIMEOUT = 600
@@ -65,6 +66,8 @@ def record_rate_limit(response):
 
 def browser_session(profile, proxy, visible=False):
     """创建持久独立会话；登录与匿名分别保存，不导入外部 Cookie。"""
+    if sys.platform == "win32" and SITE.resolve_visibility():
+        return command_session(profile, proxy)
     return SITE.browser_session(profile, proxy, visible)
 
 
@@ -98,7 +101,19 @@ def validate_home(page, response):
 
 def fetch_response(session, path, manual=False):
     """每会话只加载一次首页，再从同一网页发起同源只读请求，保留 Chrome 自动更新的会话。"""
-    page = SITE.data_page(session, manual, validate_home)
+    page = getattr(session, "command_page", None)
+    if page is not None:
+        if page.url == "about:blank":
+            wait_for_request(manual)
+            response = page.goto(SITE.base_url + "/", wait_until="domcontentloaded", timeout=SITE.request_timeout)
+            page.wait_for_timeout(SITE.home_settle_ms)
+            validate_home(page, response)
+        elif not manual:
+            validate_response(ReadResponse(200, f"<title>{page.title()}</title>", {"content-type": "text/html"}))
+        if not page.url.startswith(SITE.base_url + "/"):
+            raise SessionError("未停留在 Linux.do，停止读取。")
+    else:
+        page = SITE.data_page(session, manual, validate_home)
     headers = HEADERS if not path.endswith(".rss") else {"Accept": "application/rss+xml, application/xml"}
     return validate_response(SITE.page_fetch(page, path, headers, manual))
 
@@ -133,17 +148,19 @@ def current_identity(session, manual=False):
 
 
 def login(session, anonymous=False):
-    """打开可见窗口，等用户完成登录或真人验证，确认身份后关闭并保存。"""
-    LOGGER.info("请在 Chrome 完成验证或登录，等待终端报告成功且窗口自动关闭，不要手动关窗。")
-    page = session.context.new_page()
+    """打开可见窗口，等用户完成登录或真人验证，确认身份后清除验证冷却。"""
+    LOGGER.info("请从任务栏打开专用 Chrome 完成验证或登录，等待终端报告成功，窗口会自动关闭。")
+    page = getattr(session, "command_page", None) or session.context.new_page()
     wait_for_request(manual=True)
-    page.goto(SITE.base_url + ("/" if anonymous or has_login_cookie(session) else "/login"),
-              wait_until="domcontentloaded", timeout=SITE.request_timeout)
+    target = SITE.base_url + ("/" if anonymous or has_login_cookie(session) else "/login")
+    response = page.goto(target, wait_until="domcontentloaded", timeout=SITE.request_timeout)
+    if response and response.status == 429:
+        validate_response(ReadResponse(429, "", response.all_headers()))
     page.wait_for_timeout(SITE.home_settle_ms)
     LOGGER.info("正在核验会话，最长等待 %d 分钟。", LOGIN_TIMEOUT // 60)
 
     def check(current):
-        if not (anonymous or has_login_cookie(session)) or current.title().lower().startswith("just a moment"):
+        if not (anonymous or has_login_cookie(session)) or current.title().lower().startswith(("just a moment", "attention required")):
             return None
         try:
             if anonymous:
@@ -353,8 +370,8 @@ def recovery_hint(kind, context):
         return "等待站点冷却结束，本轮不重试；可先查公开索引。"
     if kind in {"challenge", "not_logged_in"} or context["command"] == "login":
         option = " --anonymous" if context["profile"] == ANONYMOUS_PROFILE else ""
-        return (f'在技能目录运行 uv run scripts/linuxdo.py login{option}，在弹出的 Chrome 完成验证或登录，'
-                "等待终端报告成功且窗口自动关闭，再复测原命令。")
+        return (f'在技能目录运行 uv run scripts/linuxdo.py login{option}，从任务栏打开专用 Chrome 完成验证或登录，'
+                "等待终端报告成功，再复测原命令。")
     if kind == "not_found":
         return "核对帖子 ID 和所选会话权限，不按封禁或登录失效处理。"
     return "运行 python scripts/check.py --site linuxdo 检查 Chrome、代理和会话。"

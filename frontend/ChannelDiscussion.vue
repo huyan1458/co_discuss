@@ -4790,7 +4790,8 @@ const dock_observer = new ResizeObserver(([entry]) => {
   if (entry.target.scrollHeight > entry.target.clientHeight && entry.target.contains(document.activeElement)) {
     entry.target.scrollTop = entry.target.scrollHeight;
   }
-  const height = Math.ceil(entry.target.offsetHeight / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
+  const overflow_top = Math.min(0, parseFloat(getComputedStyle(entry.target).marginTop) || 0);
+  const height = Math.ceil((entry.target.offsetHeight + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
   if (height === composer_height) return;
   composer_height = height;
   entry.target.parentElement?.style.setProperty("--channel-composer-height", `${height}px`);

@@ -93,6 +93,9 @@ const code_groups = computed(() => {
 
 const rooms = computed(() => (order_links_state.rooms || []).filter(room => room.link_id === props.linkId));
 const code_rooms = (code_id) => rooms.value.filter(room => room.code_id === code_id);
+// The overview tiles above the tabs: usable codes, rooms (with those working now), billing and the workflow in use.
+const usable_codes = computed(() => order_links_state.codes ? codes_of(props.linkId).filter((code) => code_state(code) === "active").length : link.value?.codes ?? 0);
+const working_rooms = computed(() => rooms.value.filter((room) => room.state === "working" || room.state === "queued").length);
 const shown_rooms = computed(() => room_code.value ? code_rooms(room_code.value) : rooms.value);
 const filter_code = computed(() => room_code.value ? code_of(room_code.value) : null);
 function show_code_rooms(code) {
@@ -100,69 +103,85 @@ function show_code_rooms(code) {
   tab.value = "rooms";
 }
 
-// ---- Changing a listed service in place (#35146): text at once, a new template with the revision its check returned ----
-const editing = ref(false);
+// ---- Changing a listed service in place (#35146, #35557): no read/edit modes; each field saves on its own ----
+// Text fields save when they lose focus, the timeout when it changes, a new template once its check passes.
+const TEXT_FIELDS = ["title", "intro", "contact", "brief"];
 const draft = ref(null);
+let saved = null;
 const template_check = ref(null);
 const template_checking = ref(false);
 let template_timer = null, template_serial = 0;
+function saved_values(current) {
+  if (!current) return null;
+  const { title, intro, contact, brief, template_id, delivery } = current;
+  return { title: title || "", intro: intro || "", contact: contact || "", brief: brief || "", template_id: template_id || "", timeout_minutes: delivery?.timeout_minutes || TIMEOUT_DEFAULT };
+}
+// A refresh or a save updates only the fields the owner is not in the middle of changing.
+watch(link, (current) => {
+  const next = saved_values(current);
+  if (!next) return;
+  if (!draft.value || draft.value.link_id !== current.link_id) draft.value = { link_id: current.link_id, ...next };
+  else for (const key of Object.keys(next)) if (String(draft.value[key]) === String(saved[key])) draft.value[key] = next[key];
+  saved = next;
+}, { immediate: true });
 const template_changed = computed(() => Boolean(draft.value?.template_id) && draft.value.template_id !== link.value?.template_id);
 // While a new template is picked, the workflow row shows what that template brings; otherwise the service's own.
 const shown_workflow = computed(() => {
-  if (!editing.value || !template_changed.value) return link.value?.workflow || t("不用");
+  if (!template_changed.value) return link.value?.workflow || t("不用");
   const template = (view.value.launch.room_templates || []).find((item) => item.id === draft.value.template_id);
   return template?.workflow ? template.workflow.label || template.workflow.id : t("不用");
 });
 const LOCKED_REASON = t("改了会让已发出的使用码对不上，请下架后重新上架");
-function start_edit() {
-  const { title, intro, contact, brief, template_id, delivery } = link.value;
-  draft.value = { title, intro: intro || "", contact: contact || "", brief: brief || "", template_id: template_id || "", timeout_minutes: delivery?.timeout_minutes || TIMEOUT_DEFAULT };
-  template_check.value = null;
-  editing.value = true;
-}
-function stop_edit() {
-  editing.value = false;
-  template_serial++;
-  clearTimeout(template_timer);
-}
-onBeforeUnmount(stop_edit);
+onBeforeUnmount(() => { template_serial++; clearTimeout(template_timer); });
 async function check_template() {
   const serial = ++template_serial;
   template_checking.value = true;
   try {
     const result = await order_command(bridge, "order-link-update-check", "", { link_id: props.linkId, template_id: draft.value.template_id });
-    if (serial === template_serial) template_check.value = result;
+    if (serial !== template_serial) return;
+    template_check.value = result;
+    if (result.ready) save_field("template_id");
   } catch (failure) { if (serial === template_serial) { template_check.value = null; bridge.notify("error", failure.message); } }
   finally { if (serial === template_serial) template_checking.value = false; }
 }
-watch(() => editing.value && draft.value?.template_id, () => {
+watch(() => draft.value?.template_id, () => {
   template_serial++;
   clearTimeout(template_timer);
   template_check.value = null;
   template_checking.value = false;
-  if (!editing.value || !template_changed.value) return;
+  if (!template_changed.value) return;
   template_checking.value = true;
   template_timer = setTimeout(check_template, CHECK_DELAY_MS);
 });
 const template_problems = computed(() => (template_check.value?.checks || []).filter((item) => !item.ok).flatMap((item) => item.problems || []).map(check_problem_text));
-const save_reason = computed(() => !draft.value?.title.trim() ? t("请填写服务名称")
-  : template_changed.value && (template_checking.value || !template_check.value) ? t("正在检查…")
-  : template_changed.value && !template_check.value.ready ? t("先完成未通过的检查") : "");
-function save_edit() {
-  if (save_reason.value) return;
-  return run("edit", async () => {
-    const current = link.value, next = draft.value;
+/** Save one field if it differs from the service; on failure only that field goes back. */
+function save_field(key) {
+  const current = link.value, next = draft.value;
+  if (!current || !next) return;
+  let changes;
+  if (TEXT_FIELDS.includes(key)) {
+    const value = key === "title" ? next.title.trim() : next[key];
+    if (key === "title" && !value) { bridge.notify("warning", t("请填写服务名称")); next.title = saved.title; return; }
+    if (value === saved[key]) return;
+    changes = { [key]: value };
+  } else if (key === "timeout_minutes") {
     const minutes = Math.min(TIMEOUT_MAX, Math.max(1, Math.round(Number(next.timeout_minutes) || TIMEOUT_DEFAULT)));
-    const changes = Object.fromEntries([["title", next.title.trim()], ["intro", next.intro], ["contact", next.contact], ["brief", next.brief]]
-      .filter(([key, value]) => value !== (current[key] || "")));
-    if (minutes !== current.delivery?.timeout_minutes) changes.timeout_minutes = minutes;
-    if (template_changed.value) Object.assign(changes, { template_id: next.template_id, revision: template_check.value.revision });
-    if (Object.keys(changes).length) {
+    next.timeout_minutes = minutes;
+    if (minutes === saved.timeout_minutes) return;
+    changes = { timeout_minutes: minutes };
+  } else {
+    if (!template_changed.value || !template_check.value?.ready) return;
+    changes = { template_id: next.template_id, revision: template_check.value.revision };
+  }
+  return run(`edit:${key}`, async () => {
+    try {
       const result = await order_command(bridge, "order-link-update", "", { link_id: current.link_id, ...changes });
       keep_link(result.link);
       bridge.notify("info", t("服务配置已更新，链接和使用码不变"));
+    } catch (failure) {
+      if (draft.value?.link_id === current.link_id && key !== "template_id") draft.value[key] = saved[key];
+      throw failure;
     }
-    stop_edit();
   });
 }
 
@@ -175,7 +194,7 @@ async function run(key, work) {
     bridge.notify("error", failure.message);
     if (["setup_changed", "not_ready", "turn_changed"].includes(failure.code)) {
       emit("refresh");
-      if (key === "edit" && template_changed.value) check_template();
+      if (key === "edit:template_id" && template_changed.value) check_template();
     }
   } finally { busy.value.delete(key); }
 }
@@ -270,9 +289,6 @@ const copy_reason = (code) => !code.code ? t("这个码生成得早，只存了�
 // One address that opens the service with the code filled in (`#code=`, read and cleared by the page); the visitor still presses "开始".
 const link_with_code = (code) => `${link_of(code.link_id)?.url || ""}#code=${encodeURIComponent(code.code)}`;
 const mode_text = (delivery) => delivery?.mode === "time" ? t("按时间") : t("按条数");
-const delivery_text = (delivery) => delivery?.mode === "time"
-  ? t("按时间：单任务最长 {limit}", { limit: span_text(delivery.timeout_minutes) })
-  : t("按条数：单任务最长 {limit}", { limit: span_text(delivery?.timeout_minutes || TIMEOUT_DEFAULT) });
 const time_text = (value) => value ? format_datetime(time_ms(value), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
 function code_terms_text(code) {
   if (code.purpose === "distribution") return t("不限 · 只用于分发，不能直接借用 · {time} 到期", { time: time_text(code.expires_at) });
@@ -316,7 +332,12 @@ function lease_text(lease) {
       <UButton icon="i-lucide-external-link" size="xs" color="neutral" variant="soft" :aria-label="t('自己试试')" :title="t('自己试试')" :disabled="!link.url" :to="link.url || undefined" target="_blank" rel="noopener noreferrer" />
     </div>
     <small v-if="hiring" class="order-manage-meta">{{ t("专家 {template}", { template: expert }) }} · {{ hire_text(link.hire) }}</small>
-    <small v-else class="order-manage-meta">{{ t("模板 {template} · 工作流 {workflow} · {rooms} 间房", { template: link.template_name || t("默认"), workflow: link.workflow || t("不用"), rooms: link.rooms ?? 0 }) }} · {{ delivery_text(link.delivery) }}</small>
+    <div v-else class="service-tiles">
+      <div><span>{{ t("可用使用码") }}</span><strong>{{ usable_codes }}</strong><small>{{ t("共 {count} 个", { count: codes_of(linkId).length }) }}</small></div>
+      <div><span>{{ t("服务房间") }}</span><strong>{{ order_links_state.rooms ? rooms.length : link.rooms ?? 0 }}</strong><small>{{ t("{count} 间工作中", { count: working_rooms }) }}</small></div>
+      <div><span>{{ t("计费方式") }}</span><strong>{{ mode_text(link.delivery) }}</strong><small>{{ t("单任务最长 {limit}", { limit: span_text(link.delivery?.timeout_minutes || TIMEOUT_DEFAULT) }) }}</small></div>
+      <div><span>{{ t("工作流") }}</span><strong :title="link.workflow || t('不用')">{{ link.workflow || t("不用") }}</strong><small :title="link.template_name || t('默认')">{{ t("模板 {template}", { template: link.template_name || t("默认") }) }}</small></div>
+    </div>
     <nav class="service-tabs">
       <button v-for="(label, id) in tabs" :key="id" type="button" :aria-pressed="tab === id" @click="tab = id">{{ label }}</button>
     </nav>
@@ -443,32 +464,38 @@ function lease_text(lease) {
         <dt>{{ t("上架方式") }}</dt><dd>{{ t("借出专家") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
       </dl>
       <template v-else>
-        <div class="order-key-bar">
-          <template v-if="editing">
-            <span :title="save_reason"><UButton size="sm" color="primary" icon="i-lucide-check" :label="t('保存')" :disabled="Boolean(save_reason)" :loading="busy.has('edit')" @click="save_edit" /></span>
-            <UButton size="sm" color="neutral" variant="ghost" :label="t('取消')" :disabled="busy.has('edit')" @click="stop_edit" />
-            <small class="order-new-hint config-edit-hint">{{ save_reason || t("改动对之后新开的房间和任务生效，已开的房间不变") }}</small>
-          </template>
-          <UButton v-else size="sm" color="neutral" variant="soft" icon="i-lucide-pencil" :label="t('编辑')" @click="start_edit" />
+        <p class="order-new-hint">{{ t("改完自动保存，对之后新开的房间和任务生效，已开的房间不变") }}</p>
+        <div class="config-sections">
+          <section class="config-section">
+            <header><h3>{{ t("对外展示") }}</h3><small>{{ t("访客打开服务链接时看到") }}</small></header>
+            <dl class="service-config">
+              <dt>{{ t("名称") }}</dt><dd><UInput v-model="draft.title" :maxlength="80" class="w-full" :disabled="busy.has('edit:title')" @change="save_field('title')" /></dd>
+              <dt>{{ t("对外简介") }}</dt><dd><UTextarea v-model="draft.intro" :maxlength="1000" :rows="2" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('intro')" /></dd>
+              <dt>{{ t("联系方式") }}</dt><dd><UTextarea v-model="draft.contact" :maxlength="200" :rows="1" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('contact')" /></dd>
+            </dl>
+          </section>
+          <section class="config-section">
+            <header><h3>{{ t("房间配置") }}</h3><small>{{ t("访客新开的房间按这里配置，访客看不到") }}</small></header>
+            <dl class="service-config">
+              <dt>{{ t("房间模板") }}</dt>
+              <dd class="config-template">
+                <RoomTemplateBar v-model="draft.template_id" />
+                <small v-if="template_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
+              </dd>
+              <dt>{{ t("工作流") }}</dt><dd class="is-locked" :title="t('工作流随房间模板，换模板即可更换')">{{ shown_workflow }}</dd>
+              <dt>{{ t("给主持人的服务说明") }}</dt><dd><UTextarea v-model="draft.brief" :maxlength="2000" :rows="3" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('brief')" /></dd>
+            </dl>
+          </section>
+          <section class="config-section">
+            <header><h3>{{ t("计费与上架") }}</h3><small>{{ t("带锁的两项改了会让已发出的使用码对不上") }}</small></header>
+            <dl class="service-config">
+              <dt>{{ t("单任务最长") }}</dt>
+              <dd><UInput v-model="draft.timeout_minutes" type="number" :min="1" :max="TIMEOUT_MAX" class="config-timeout" @change="save_field('timeout_minutes')"><template #trailing><span class="order-days-unit">{{ t("分钟") }}</span></template></UInput></dd>
+              <dt>{{ t("计费方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><span class="config-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ mode_text(link.delivery) }}</span></dd>
+              <dt>{{ t("上架方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><span class="config-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</span></dd>
+            </dl>
+          </section>
         </div>
-        <dl class="service-config">
-          <dt>{{ t("名称") }}</dt><dd><UInput v-if="editing" v-model="draft.title" :maxlength="80" class="w-full" /><template v-else>{{ link.title }}</template></dd>
-          <dt>{{ t("房间模板") }}</dt>
-          <dd v-if="editing" class="config-template">
-            <RoomTemplateBar v-model="draft.template_id" />
-            <small v-if="template_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，保存后新开的房间按此模板配置成员与工作流") }}</small>
-          </dd>
-          <dd v-else>{{ link.template_name || t("默认") }}</dd>
-          <dt>{{ t("工作流") }}</dt><dd :class="{ 'is-locked': editing }" :title="editing ? t('工作流随房间模板，换模板即可更换') : undefined">{{ shown_workflow }}</dd>
-          <dt>{{ t("对外简介") }}</dt><dd><UTextarea v-if="editing" v-model="draft.intro" :maxlength="1000" :rows="2" class="w-full" /><template v-else>{{ link.intro || "—" }}</template></dd>
-          <dt>{{ t("联系方式") }}</dt><dd><UTextarea v-if="editing" v-model="draft.contact" :maxlength="200" :rows="1" class="w-full" /><template v-else>{{ link.contact || "—" }}</template></dd>
-          <dt>{{ t("给主持人的服务说明") }}</dt><dd><UTextarea v-if="editing" v-model="draft.brief" :maxlength="2000" :rows="3" class="w-full" /><template v-else>{{ link.brief || "—" }}</template></dd>
-          <dt>{{ t("单任务最长") }}</dt>
-          <dd><UInput v-if="editing" v-model="draft.timeout_minutes" type="number" :min="1" :max="TIMEOUT_MAX" class="config-timeout"><template #trailing><span class="order-days-unit">{{ t("分钟") }}</span></template></UInput>
-            <template v-else>{{ span_text(link.delivery?.timeout_minutes || TIMEOUT_DEFAULT) }}</template></dd>
-          <dt>{{ t("计费方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><UIcon name="i-lucide-lock" class="config-lock" />{{ mode_text(link.delivery) }}</dd>
-          <dt>{{ t("上架方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><UIcon name="i-lucide-lock" class="config-lock" />{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
-        </dl>
       </template>
     </div>
   </section>
@@ -483,15 +510,28 @@ function lease_text(lease) {
 .service-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--ui-border); }
 .service-tabs button { padding: 8px 0; font-weight: 500; font-size: 13px; color: var(--ui-text-muted); border-bottom: 2px solid transparent; }
 .service-tabs button[aria-pressed=true] { color: var(--channel-accent); border-color: currentColor; }
-.service-config { display: grid; grid-template-columns: 30% minmax(0, 1fr); font-size: 13px; }
-.service-config > * { padding: 12px 0; border-bottom: 1px solid var(--ui-border); white-space: pre-wrap; overflow-wrap: anywhere; }
-.service-config dt { color: var(--ui-text-muted); padding-right: 10px; }
+.service-config { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr); font-size: 13px; }
+.service-config > * { padding: 11px 0; border-bottom: 1px solid var(--ui-border); white-space: pre-wrap; overflow-wrap: anywhere; }
+.service-config dt { color: var(--ui-text-muted); padding-right: 12px; }
+.service-config dd { min-width: 0; color: var(--ui-text-highlighted); }
+.config-section .service-config > :nth-last-child(-n + 2) { border-bottom: 0; }
+.config-sections { display: grid; gap: 12px; }
+.config-section { padding: 2px 16px; border: 1px solid var(--ui-border); border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 1.5%, transparent); }
+.config-section > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 0 6px; border-bottom: 1px solid var(--ui-border); }
+.config-section h3 { font-size: 13px; font-weight: 600; color: var(--ui-text-highlighted); }
+.config-section header small { font-size: 12px; color: var(--ui-text-dimmed); }
+.config-locked { display: inline-flex; align-items: center; gap: 6px; white-space: normal; }
+.service-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.service-tiles > div { display: grid; gap: 2px; min-width: 0; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 3.5%, transparent); }
+.service-tiles span { font-size: 12px; color: var(--ui-text-muted); }
+.service-tiles strong { overflow: hidden; font-size: 18px; line-height: 1.3; font-weight: 650; color: var(--ui-text-highlighted); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.service-tiles small { overflow: hidden; font-size: 11px; color: var(--ui-text-dimmed); text-overflow: ellipsis; white-space: nowrap; }
+@container services (max-width: 640px) { .service-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .config-section { padding: 2px 12px; } }
 .jev-settings { display: grid; gap: 6px; white-space: normal; }
 .service-config dd.is-locked { color: var(--ui-text-dimmed); }
-.config-lock { width: 12px; height: 12px; margin-inline-end: 4px; vertical-align: -1px; }
+.config-lock { flex: none; width: 12px; height: 12px; }
 .config-template { display: grid; gap: 6px; white-space: normal; }
 .config-timeout { max-width: 160px; }
-.config-edit-hint { min-width: 0; margin-inline-start: auto; }
 .room-code-filter { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 0 4px 0 10px; border-radius: 6px; background: var(--ui-bg-muted); color: var(--ui-text-muted); font-size: 12px; }
 @container services (min-width: 821px) { .service-back { display: none; } }
 @container services (max-width: 820px) { .order-detail-page { padding: 12px 14px 0; } }
@@ -499,7 +539,7 @@ function lease_text(lease) {
 .order-detail-bar { min-height: 36px; display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
 .order-detail-name { min-width: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .order-detail-tools { display: flex; flex: none; align-items: center; gap: 4px; margin-inline-start: auto; }
-.order-detail-panel { overflow: auto; padding-bottom: 20px; overflow-wrap: anywhere; display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; }
+.order-detail-panel { overflow: auto; padding-bottom: 20px; overflow-wrap: anywhere; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; gap: 10px; }
 .order-manage-meta { overflow-wrap: anywhere; color: var(--ui-text-muted); font-size: 12px; }
 .order-link-url { display: flex; align-items: center; gap: 6px; }
 .order-link-url input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg-muted); font-size: 12px; }

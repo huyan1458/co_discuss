@@ -2538,6 +2538,19 @@ ol[data-slot="viewport"] { z-index: 2050; }
 /* Composer mode rail (ChannelDiscussion composer and the room-being-created placeholder share it). */
 @media (min-width: 701px) {
   .channel-composer-dock:has(.composer-media-rail) { overflow: visible; }
+  /* When the on-screen keyboard turns the dock into an overflow-y scroll container, overflow-x also computes to auto
+     and would slice the rail hanging into the message-map column (and its expanded top above a one-line composer).
+     Expand the dock's left and top scrollport transparently so both resting and expanded rails stay unclipped while
+     the composer stays aligned and the message map / transcript stay uncovered. */
+  :root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer-dock:has(.composer-media-rail) {
+    --composer-rail-overflow-x: 56px;
+    --composer-rail-overflow-y: 84px;
+    margin-inline-start: calc(-1 * var(--composer-rail-overflow-x));
+    padding-inline-start: var(--composer-rail-overflow-x);
+    margin-block-start: calc(-1 * var(--composer-rail-overflow-y));
+    padding-block-start: calc(8px + var(--composer-rail-overflow-y));
+    background: linear-gradient(transparent max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)), var(--channel-fade-bg, var(--ui-bg)) calc(max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)) + 24px)) var(--composer-rail-overflow-x) 0 / calc(100% - var(--composer-rail-overflow-x)) 100% no-repeat;
+  }
   .channel-composer-dock > .channel-composer-column.has-composer-rail {
     --composer-rail-width: 40px;
     --composer-rail-gap: 8px;

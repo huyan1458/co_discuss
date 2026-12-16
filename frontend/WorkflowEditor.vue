@@ -39,6 +39,13 @@ const project_scoped = computed(() => library.saved_scope.value === PROJECT_CATE
 const category = computed(() => project_scoped.value ? PROJECT_CATEGORY : category_of(workflow.value));
 const categories = computed(() => workflow_categories(view.value.launch?.create_preferences?.workflow_category_order)
   .filter((item) => item.id === category.value || ![PROJECT_CATEGORY, OTHER_CATEGORY].includes(item.id)));
+// Shown as a chip: a dropdown only where it can change (a global, writable workflow), a static label otherwise.
+const category_editable = computed(() => !props.readonly && !project_scoped.value);
+const category_label = computed(() => categories.value.find((item) => item.id === category.value)?.label || category.value);
+const category_items = computed(() => categories.value.map((item) => ({
+  type: "checkbox", label: item.label, checked: item.id === category.value, onSelect: () => { workflow.value.category = item.id; },
+})));
+const meta_open = ref(false);
 
 const SKILL_FILE = "SKILL.md";
 // The panel's place in the shared file view (SkillFiles): SKILL.md first.
@@ -148,17 +155,26 @@ watch([source, () => workflow.value.skill], () => nextTick(fit_source));
         <span>{{ t('一句话描述') }} <small>{{ t('主持人凭它判断何时使用') }}</small></span>
         <textarea v-model="workflow.description" :readonly="readonly" class="workflow-description-text" rows="1" :maxlength="500" :placeholder="sub ? t('做什么、什么时候用（必填）') : t('做什么、什么时候用')" />
       </label>
-      <label v-if="!sub" class="workflow-skill-description">
-        <span>{{ t('分类') }} <small>{{ t('工作流页和选择工作流时按它分组') }}</small></span>
-        <select :value="category" :disabled="readonly || project_scoped" :title="project_scoped ? t('项目工作流归在“项目”下，不分类') : undefined" @change="workflow.category = $event.target.value">
-          <option v-for="item in categories" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select>
-      </label>
-      <!-- Author and source: display only, never sent to the host; folded into one quiet line under the description. -->
-      <details v-if="!sub" class="workflow-skill-meta">
-        <summary :title="t('仅用于展示，不发给主持人')">{{ workflow.author || workflow.source
-          ? [workflow.author, workflow.source].filter(Boolean).join(' · ') : t('作者与出处（可选）') }}</summary>
-        <div class="workflow-skill-meta-row">
+      <!-- One quiet line under the description: the category as a chip, then the folded author and source (#35465).
+           The same line in every state, so the text below starts at the same height for global and project workflows. -->
+      <div v-if="!sub" class="workflow-skill-meta">
+        <div class="workflow-skill-meta-line">
+          <UDropdownMenu v-if="category_editable" :items="category_items" :modal="false" :content="{ align: 'start', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+            <button type="button" class="workflow-skill-chip is-editable" :aria-label="t('分类')" :title="t('工作流页和选择工作流时按它分组')">
+              <UIcon name="i-lucide-tag" class="workflow-skill-chip-icon" />{{ category_label }}<UIcon name="i-lucide-chevron-down" class="workflow-skill-chip-icon" />
+            </button>
+          </UDropdownMenu>
+          <span v-else class="workflow-skill-chip" :aria-label="t('分类')"
+            :title="project_scoped ? t('项目工作流归在“项目”下，不分类') : t('只读项目目录中的工作流不可修改')">
+            <UIcon name="i-lucide-tag" class="workflow-skill-chip-icon" />{{ category_label }}
+          </span>
+          <!-- Author and source: display only, never sent to the host. -->
+          <button type="button" class="workflow-skill-meta-toggle" :aria-expanded="meta_open" :title="t('仅用于展示，不发给主持人')" @click="meta_open = !meta_open">
+            <UIcon name="i-lucide-chevron-right" class="workflow-skill-chip-icon" :class="{ 'is-open': meta_open }" /><span>{{ workflow.author || workflow.source
+              ? [workflow.author, workflow.source].filter(Boolean).join(' · ') : t('作者与出处（可选）') }}</span>
+          </button>
+        </div>
+        <div v-if="meta_open" class="workflow-skill-meta-row">
           <label class="workflow-skill-description">
             <span>{{ t('作者') }}</span>
             <input v-model="workflow.author" :readonly="readonly" :maxlength="64" :placeholder="t('原作者或整理者（可选）')" />
@@ -168,7 +184,7 @@ watch([source, () => workflow.value.skill], () => nextTick(fit_source));
             <input v-model="workflow.source" :readonly="readonly" :maxlength="200" :placeholder="t('来源文章、链接或实践（可选）')" />
           </label>
         </div>
-      </details>
+      </div>
       <textarea v-if="editing" ref="source" v-model="workflow.skill" :maxlength="MAX_SKILL" class="workflow-skill-source" spellcheck="false" :aria-label="t('SKILL.md 正文')" />
       <div v-else-if="workflow.skill?.trim()" class="workflow-skill-preview markdown-body" v-html="rendered" @dblclick="edit"></div>
       <button v-else-if="!readonly" type="button" class="workflow-skill-empty" @click="edit"><UIcon name="i-lucide-pencil" class="workflow-skill-icon" />{{ t('写下主持人怎么组织这个{value1}', { value1: sub ? t('子工作流') : t('工作流') }) }}</button>
@@ -201,12 +217,18 @@ watch([source, () => workflow.value.skill], () => nextTick(fit_source));
 .workflow-description-text:focus-visible { outline: none; border-inline-start-color: var(--channel-accent, var(--ui-primary)); }
 .workflow-skill-description input { height: 30px; padding: 0 8px; border: 1px solid var(--ui-border-muted); border-radius: 7px; background: var(--ui-bg-elevated); color: var(--ui-text);
   font-size: 13px; outline: none; }
-.workflow-skill-description select { height: 30px; padding: 0 6px; border: 1px solid var(--ui-border-muted); border-radius: 7px; background: var(--ui-bg-elevated); color: var(--ui-text); font-size: 13px; outline: none; }
-.workflow-skill-description select:focus { border-color: var(--channel-accent, var(--ui-primary)); }
 .workflow-skill-description input:focus { border-color: var(--channel-accent, var(--ui-primary)); }
-.workflow-skill-meta { display: grid; gap: 6px; }
-.workflow-skill-meta > summary { overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
-.workflow-skill-meta > summary:hover { color: var(--ui-text-muted); }
+.workflow-skill-meta { display: grid; gap: 8px; }
+.workflow-skill-meta-line { display: flex; align-items: center; gap: 10px; min-width: 0; height: 22px; }
+.workflow-skill-chip { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--ui-bg-elevated);
+  color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
+.workflow-skill-chip.is-editable { cursor: pointer; }
+.workflow-skill-chip.is-editable:hover, .workflow-skill-chip.is-editable[data-state="open"] { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); }
+.workflow-skill-chip-icon { flex-shrink: 0; width: 12px; height: 12px; transition: transform .15s; }
+.workflow-skill-chip-icon.is-open { transform: rotate(90deg); }
+.workflow-skill-meta-toggle { display: inline-flex; align-items: center; gap: 2px; min-width: 0; color: var(--ui-text-dimmed); font-size: 11px; cursor: pointer; }
+.workflow-skill-meta-toggle > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workflow-skill-meta-toggle:hover, .workflow-skill-meta-toggle[aria-expanded="true"] { color: var(--ui-text-muted); }
 .workflow-skill-meta-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 /* One scrolling column: the description, then the text (the source box grows to its text and fills at least the rest). */
 .workflow-skill-body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }

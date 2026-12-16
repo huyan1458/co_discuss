@@ -17,6 +17,7 @@ from unittest.mock import patch
 import browser_common
 
 import linuxdo as client
+import linuxdo_chrome
 
 
 class CookieHandler(BaseHTTPRequestHandler):
@@ -77,7 +78,8 @@ class SessionTests(unittest.TestCase):
         try:
             with patch.object(client.SITE, "base_url", base_url), patch.object(client.SITE, "min_interval", 0), \
                     patch.object(client.SITE, "home_settle_ms", 0):
-                self.verify_browser_flow(profile)
+                with patch.object(browser_common, "load_config", return_value={"linuxdo_headful": sys.platform == "win32"}):
+                    self.verify_browser_flow(profile)
         finally:
             server.shutdown()
             server.server_close()
@@ -90,6 +92,8 @@ class SessionTests(unittest.TestCase):
             self.assertIn("_t=first", client.fetch_json(session, "/rotate")["received"])
             args = SimpleNamespace(query="test", page=1, raw=False)
             self.assertEqual(client.search(session, args)["topics"][0]["id"], 1)
+            if sys.platform == "win32":
+                self.assertEqual(session.context.pages, [session.command_page])
         with client.browser_session(profile, "") as session:
             self.assertIn("_t=second", client.fetch_json(session, "/check")["received"])
             client.fetch_json(session, "/delete")
@@ -102,6 +106,23 @@ class SessionTests(unittest.TestCase):
                 client.validate_response(client.ReadResponse(403, "", {"cf-mitigated": "challenge"}))
             self.assertTrue(client.login(session, anonymous=True)["verified"])
             client.check_cooldown()
+
+    @unittest.skipUnless(sys.platform == "win32", "仅 Windows 单命令窗口")
+    def test_command_exit_closes_browser(self):
+        """命令成功和异常均释放调试端口、进程和状态文件。"""
+        profile = self.state / client.LOGIN_PROFILE
+        state = self.state / "chrome-profile.cdp.json"
+        with patch.object(browser_common, "load_config", return_value={"linuxdo_headful": True}):
+            for error in (False, True):
+                with self.subTest(error=error):
+                    failure = self.assertRaises(client.ChallengeError) if error else nullcontext()
+                    with failure, client.browser_session(profile, "") as session:
+                        self.assertEqual(session.context.pages, [session.command_page])
+                        self.assertEqual(json.loads(state.read_bytes())["pid"], linuxdo_chrome._endpoint(profile)[0])
+                        if error:
+                            raise client.ChallengeError("验证页")
+                    self.assertFalse(state.exists())
+                    self.assertIsNone(linuxdo_chrome._endpoint(profile))
 
     def test_lock_waits_for_other_process(self):
         """另一个进程占用时排队等待：释放后取得锁，超时则报错。"""
@@ -118,7 +139,8 @@ class SessionTests(unittest.TestCase):
             waiting = subprocess.Popen(command(30), cwd=Path(__file__).parent, stderr=subprocess.PIPE)
             time.sleep(2)
             self.assertIsNone(waiting.poll())
-        self.assertEqual(waiting.wait(timeout=30), 0, waiting.stderr.read().decode(errors="replace"))
+        _, stderr = waiting.communicate(timeout=30)
+        self.assertEqual(waiting.returncode, 0, stderr.decode(errors="replace"))
 
     def test_rate_limit_survives_next_call(self):
         """429 的冷却状态由后续调用遵守。"""
@@ -158,7 +180,7 @@ class SessionTests(unittest.TestCase):
         """检查实际传给 Chrome 的模式，并确认其他站点默认不变。"""
         with patch.object(browser_common, "StealthySession") as chrome:
             for platform, environment, config, manual, headless in (
-                ("win32", {}, {}, False, True),
+                ("win32", {}, {}, False, False),
                 ("darwin", {}, {}, False, True),
                 ("linux", {"DISPLAY": ":0"}, {}, False, True),
                 ("linux", {}, {}, False, True),
@@ -170,6 +192,7 @@ class SessionTests(unittest.TestCase):
             ):
                 with self.subTest(platform=platform, config=config, manual=manual), \
                         patch.object(browser_common.sys, "platform", platform), \
+                        patch.object(client.SITE, "desktop_headful", platform == "win32"), \
                         patch.dict(os.environ, environment, clear=True), \
                         patch.object(browser_common, "load_config", return_value=config):
                     client.SITE.start_session(self.state / "profile", "", manual)
@@ -220,7 +243,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result["profile"], client.ANONYMOUS_PROFILE)
         self.assertEqual(result["browser_mode"], "headless")
         self.assertIn("login --anonymous", result["recovery"])
-        for value in ("challenge", client.ANONYMOUS_PROFILE, "headless", "自动关闭"):
+        for value in ("challenge", client.ANONYMOUS_PROFILE, "headless", "任务栏"):
             self.assertIn(value, logs.output[0])
 
     def test_failed_search_is_distinct_from_zero_hits(self):
