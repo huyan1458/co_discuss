@@ -11,7 +11,7 @@ import ExternalGuestCard from "./ExternalGuestCard.vue";
 import HireCodeCard from "./HireCodeCard.vue";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import RosterPicker from "./RosterPicker.vue";
-import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms } from "./member-actions.js";
+import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { HIRE_STEPS, accept_hire_preview, copy_seat_link, external_of, hire_error, hire_preview_ready, hire_step, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
@@ -193,7 +193,7 @@ function preset_entry(key, preset, extra) {
     unconfigured: !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
 }
 const roster_entries = computed(() => [
-  ...invite_choices.value.map((name) => ({ key: name, kind: "platform", group: "platform", name, platform: name, label: bridge.default_name(name), preset: null,
+  ...invite_choices.value.map((name) => ({ key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
     unconfigured: !bridge.platform_configured(name), sortable: true, tag: invite_count(name) ? t("已在场 {count} 位", { count: invite_count(name) }) : "" })),
   ...invite_presets.value.map((preset) => preset_entry(PRESET_PREFIX + preset.name, preset, { removable: true })),
   ...project_presets.value.map((preset) => preset_entry(PROJECT_PRESET_PREFIX + bridge.preset_key(preset), preset, {
@@ -208,7 +208,7 @@ function configure_platform(value) {
 }
 /** Save a dragged order: platforms keep their own order, presets (global and project together) theirs. */
 function reorder_roster(group, keys) {
-  if (group === "platform") return bridge.write_create_preferences({ platform_order: reorder_roster_platforms(invite_choices.value, keys) });
+  if (group !== "preset") return bridge.write_create_preferences({ platform_order: reorder_roster_platforms(invite_choices.value, keys) });
   bridge.reorder_expert_presets?.(keys.map((key) => key.startsWith(PRESET_PREFIX) ? `global:${key.slice(PRESET_PREFIX.length)}` : key.slice(PROJECT_PRESET_PREFIX.length)));
 }
 // A workflow's card joins only woken by the program; other picks may also be started by hand.
@@ -513,7 +513,6 @@ async function refresh_after(invited_any) {
         </div>
         <footer class="pb-invite-footer">
           <UButton v-if="invited_any_seat" :label="t('完成')" class="channel-primary-button pb-invite-submit" @click="inviting = false" />
-          <UButton v-else :label="t('取消')" color="neutral" variant="ghost" @click="inviting = false" />
         </footer>
       </div>
       <RosterPicker v-else class="pb-invite-roster" hostless :entries="roster_entries" :members="pick_names" :modes="pick_modes" :api="roster_api" :summary="dock_summary" :warn="needs_service">
@@ -540,7 +539,6 @@ async function refresh_after(invited_any) {
           </section>
         </template>
         <template #actions>
-          <UButton :label="t('取消')" color="neutral" variant="ghost" :disabled="submitting" @click="inviting = false" />
           <UButton icon="i-lucide-user-plus" :label="workflowId || invite_workflow ? t('确认成员并启用工作流') : invite_picks.length > 1 ? t('邀请 {count} 位', { count: invite_picks.length }) : t('邀请')" class="channel-primary-button pb-invite-submit" :class="{ 'pb-hire-submit': hire_submit }" :title="needs_service ? dock_summary : undefined" :disabled="invite_blocked" :loading="submitting" @click="invite">
             <!-- Borrowing: the three labels share one cell, so the button keeps the widest one's width in both languages (#34536). -->
             <template v-if="hire_submit" #default>

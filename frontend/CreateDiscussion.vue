@@ -366,7 +366,7 @@ const BUNDLED_EXPERTS = new Set((catalog.experts || []).map((item) => item.id));
 // A saved preset is named platform-id (Claude-khazix); the bundled ones keep their catalog id after the platform.
 const bundled = (name) => BUNDLED_EXPERTS.has(String(name).replace(/^[A-Za-z]+-/, ""));
 const roster_entries = computed(() => [
-  ...experts.value.map((name) => ({ key: name, kind: "platform", group: "platform", name, platform: name, label: bridge.default_name(name), preset: null,
+  ...experts.value.map((name) => ({ key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
     unconfigured: !bridge.platform_configured(name), sortable: true })),
   ...(view.value ? bridge.expert_presets() : []).map((preset) => preset_entry(PRESET_PREFIX + preset.name, preset, { removable: true })),
   ...project_presets.value.map((preset) => preset_entry(PROJECT_PRESET_PREFIX + bridge.preset_key(preset), preset, {
@@ -380,7 +380,7 @@ function preset_entry(key, preset, extra) {
 }
 /** Save a dragged order: platforms keep their own order, presets (global and project together) theirs. */
 function reorder_roster(group, keys) {
-  if (group === "platform") return reorder_experts(keys);
+  if (group !== "preset") return reorder_experts(keys);
   bridge.reorder_expert_presets?.(keys.map((key) => key.startsWith(PRESET_PREFIX) ? `global:${key.slice(PRESET_PREFIX.length)}` : key.slice(PROJECT_PRESET_PREFIX.length)));
 }
 const roster_api = { add: (key) => add_expert(key), remove: (name) => remove_expert(name), set_host: (name) => write("host", name), set_mode: (name, mode) => set_expert_mode(name, mode),
@@ -673,6 +673,13 @@ function revisit(name) {
   step.value = 1;
   nextTick(() => roster.value?.select_member(name));
 }
+// Members a chosen workflow brought in: marked on the preview cards and listed under its selector.
+const workflow_members = computed(() => new Set(chosen_workflow.value ? Object.values(chosen_workflow.value.members) : []));
+const workflow_names = computed(() => [...workflow_members.value].map((name) => bridge.member_label(name)).join(t("、")));
+// The create button reads the same in both tabs.
+const create_label = computed(() => discussing.value ? t("创建并开启讨论") : goal.value ? t("创建并开启 Goal") : automatic.value ? t("创建并连接") : t("创建协作房间"));
+// Every label is stacked in one grid cell so the button keeps the longest one's width and its neighbours never shift (#36941).
+const create_labels = computed(() => [t("创建并开启讨论"), t("创建并开启 Goal"), t("创建并连接"), t("创建协作房间")]);
 const preview_rows = computed(() => {
   const names = selected_names.value;
   const softwares = new Set(names.map((name) => bridge.platform_of(name))).size;
@@ -685,6 +692,7 @@ const preview_rows = computed(() => {
   return [
     { key: "host", label: t("主持"), text: host.value ? [bridge.member_label(host.value), host_model].filter(Boolean).join(" · ") : t("未指定") },
     { key: "members", label: t("成员"), text: t("{count} 位 · {softwares} 家软件 · {reading} 位只读", { count: names.length, softwares, reading }) },
+    { key: "workflow", label: t("工作流"), text: chosen_workflow.value?.label || t("不使用") },
     { key: "after", label: t("创建后"), text: after },
     { key: "dir", label: t("目录"), text: view.value.launch.workspace?.cwd || t("草稿目录"), mono: Boolean(view.value.launch.workspace?.cwd) },
     { key: "abilities", label: t("能力"), text: capability_tabs.value.filter((tab) => tab.active).map((tab) => tab.label).join(t("、")) || t("无") },
@@ -727,21 +735,15 @@ const summary = computed(() => {
     <Teleport defer to="#create-title-slot">
       <input ref="title_input" class="create-title" :class="{ 'is-missing': title_missing }" :value="value('title')" maxlength="80" autocomplete="off" spellcheck="false"
         :placeholder="t('这次要一起做什么？')" :aria-label="t('话题名称')" :aria-invalid="title_missing" @input="write('title', $event.target.value)" />
-      <span class="create-step-count">{{ step }}/2</span>
-      <span class="create-steps" role="tablist" :aria-label="t('新建房间步骤')">
-        <button v-for="(label, index) in [t('选成员'), t('房间设置')]" :key="label" type="button" role="tab" :aria-selected="step === index + 1" :class="{ 'is-current': step === index + 1 }" @click="step = index + 1"><b>{{ index + 1 }}</b><span>{{ label }}</span></button>
+      <!-- Two side-by-side tabs, not a required sequence: the room can be created from either (#36822 v16). -->
+      <span class="create-steps" role="tablist" :aria-label="t('新建房间')">
+        <button v-for="(label, index) in [t('成员'), t('房间设置')]" :key="label" type="button" role="tab" :aria-selected="step === index + 1" :class="{ 'is-current': step === index + 1 }" @click="step = index + 1">{{ label }}</button>
       </span>
     </Teleport>
     <RosterPicker ref="roster" class="create-roster" :step="step" :entries="roster_entries" :members="selected_names" :modes="selected" :host="host" :host-options="host_options" :api="roster_api"
       :summary="dock_summary" :warn="step === 2 && dock_summary !== summary">
       <template #tools>
         <PlatformConfigDialog v-model="configuring" />
-        <div class="create-workflow">
-          <span id="create-workflow-label">{{ t("工作流") }}</span>
-          <WorkflowSelect v-model:open="workflow_open" :selected="chosen_workflow" :items="workflow_candidates" :listed="workflow_listed" :disabled="!launchable" :reading="workflow_reading"
-            labelledby="create-workflow-label" :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')" @pick="choose_workflow" />
-          <UButton v-if="chosen_workflow || workflow_reading" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('清除工作流')" :title="t('清除工作流：撤下它带入的成员，你自己加的保留')" @click="clear_workflow" />
-        </div>
         <div class="create-expert-io">
           <UDropdownMenu :items="expert_items" :ui="{ content: 'channel-menu' }"><UButton :label="t('导入导出专家')" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
           <input :ref="expert_inputs.md" type="file" accept=".md,text/markdown" hidden @change="read_expert('md', $event)" />
@@ -756,22 +758,33 @@ const summary = computed(() => {
         </div>
       </template>
       <template #actions>
+        <!-- No 取消 here: the header's ✕ closes the panel. 成员 can create directly; 房间设置 is optional (#36822 v16). -->
         <template v-if="step === 1">
-          <UButton class="create-cancel" :label="t('取消')" color="neutral" variant="ghost" @click="emit('cancel')" />
-          <UButton class="channel-primary-button create-quick" icon="i-lucide-zap" :label="t('快速创建')" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
-          <UButton class="channel-primary-button create-next" trailing-icon="i-lucide-arrow-right" :label="t('下一步 · 房间设置')" @click="step = 2" />
+          <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
+          <UButton class="create-next" icon="i-lucide-settings" :label="t('房间设置')" :aria-label="t('房间设置')" color="neutral" variant="outline" :title="t('房间设置：工作流、项目目录、创建后、可选项')" @click="step = 2" />
+          <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
         <template v-else>
-          <UButton class="create-back" icon="i-lucide-arrow-left" :label="t('上一步')" :aria-label="t('上一步')" color="neutral" variant="ghost" @click="step = 1" />
-          <UButton class="channel-primary-button create-quick" icon="i-lucide-zap" :label="t('快速创建')" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
-          <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="discussing ? t('创建并开启讨论') : goal ? t('创建并开启 Goal') : automatic ? t('创建并连接') : t('创建协作房间')" :disabled="submit_disabled" :loading="is_running('create')" />
+          <UButton class="create-back" icon="i-lucide-arrow-left" :label="t('成员')" :aria-label="t('回到成员')" color="neutral" variant="outline" @click="step = 1" />
+          <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
       </template>
       <template #setup>
         <div class="create-setup">
           <form id="create-discussion-form" v-keep-reading class="create-sx" @submit.prevent="submit">
             <section class="create-block">
-              <h5><i>01</i>{{ t("项目目录") }}<small>{{ t("可选") }}</small></h5>
+              <h5><i>01</i>{{ t("工作流") }}<small>{{ t("可选") }}</small></h5>
+              <div class="create-workflow">
+                <span id="create-workflow-label" class="sr-only">{{ t("工作流") }}</span>
+                <WorkflowSelect v-model:open="workflow_open" :selected="chosen_workflow" :items="workflow_candidates" :listed="workflow_listed" :disabled="!launchable" :reading="workflow_reading"
+                  labelledby="create-workflow-label" :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')" @pick="choose_workflow" />
+                <UButton v-if="chosen_workflow || workflow_reading" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('清除工作流')" :title="t('清除工作流：撤下它带入的成员，你自己加的保留')" @click="clear_workflow" />
+              </div>
+              <p class="create-fine">{{ chosen_workflow ? t("已带入：{names}。清除或更换工作流时只收回它带入的成员。", { names: workflow_names }) : t("选一套工作流会带入它的成员卡片，项目工作流同时带入项目目录；右侧预览随即更新。") }}</p>
+            </section>
+
+            <section class="create-block">
+              <h5><i>02</i>{{ t("项目目录") }}<small>{{ t("可选") }}</small></h5>
               <ProjectDirectoryField :disabled="!launchable">
                 <template v-if="view.launch.available && view.launch.workspace.extra_directories?.length" #actions><span class="create-project-spacer" aria-hidden="true" /></template>
               </ProjectDirectoryField>
@@ -781,7 +794,7 @@ const summary = computed(() => {
             </section>
 
             <section class="create-block">
-              <h5><i>02</i>{{ t("创建后") }}</h5>
+              <h5><i>03</i>{{ t("创建后") }}</h5>
               <div class="create-drives" role="radiogroup" :aria-label="t('创建后的推进方式')">
                 <button v-for="option in DRIVE_OPTIONS" :key="option.value" type="button" role="radio" :aria-checked="drive === option.value" @click="choose_drive(option.value)">
                   <b>{{ option.label }}</b><span>{{ DRIVE_HINTS[option.value] }}</span>
@@ -797,7 +810,7 @@ const summary = computed(() => {
             </section>
 
             <section class="create-block">
-              <h5><i>03</i>{{ t("可选项") }}<small>{{ changed_count ? t("{count} 项已改 · 其余默认", { count: changed_count }) : t("全部默认") }}</small></h5>
+              <h5><i>04</i>{{ t("可选项") }}<small>{{ changed_count ? t("{count} 项已改 · 其余默认", { count: changed_count }) : t("全部默认") }}</small></h5>
               <div class="create-opts">
                 <p class="create-subhead">{{ t("能力") }}</p>
                 <template v-for="tab in capability_tabs" :key="tab.id">
@@ -853,7 +866,7 @@ const summary = computed(() => {
                 :title="[bridge.member_label(name), view.launch.profiles[name]?.model, access_text(name)].filter(Boolean).join(' · ')" :aria-label="t('回到选成员并选中 {name}', { name: bridge.member_label(name) })" @click="revisit(name)">
                 <img v-if="fan_picture(name)" :src="fan_picture(name)" alt="" draggable="false" />
                 <CardPet v-else :platform="bridge.platform_of(name)" :icon="fan_identity(name).icon" :host="name === host" pace="roster" />
-                <i class="create-fan-vignette" /><b>{{ bridge.member_label(name) }}</b><em v-if="name === host">{{ t("主持") }}</em>
+                <i class="create-fan-vignette" /><b>{{ bridge.member_label(name) }}</b><em v-if="name === host">{{ t("主持") }}</em><u v-if="workflow_members.has(name)">{{ t("工作流") }}</u>
               </button>
             </div>
             <p v-else class="create-fine">{{ t("还没有成员。快速创建会自动加入第一位官方专家。") }}</p>
@@ -894,6 +907,10 @@ const summary = computed(() => {
 </template>
 
 <style scoped>
+.create-labels { display: inline-grid; }
+.create-labels > span { grid-area: 1 / 1; text-align: center; white-space: nowrap; }
+.create-labels > .is-hidden { visibility: hidden; }
+.create-next { display: none; }
 .create-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-workflow > span { flex-shrink: 0; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
@@ -910,13 +927,12 @@ const summary = computed(() => {
 .create-title:focus { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); }
 .create-title.is-missing { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-error); animation: create-nudge .32s; }
 @keyframes create-nudge { 25% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
-.create-step-count { display: none; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.create-steps { display: inline-flex; flex: none; align-items: center; gap: 10px; color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
-.create-steps button { display: inline-flex; align-items: center; gap: 6px; }
-.create-steps button + button::before { content: ""; width: 28px; height: 1px; margin-right: 4px; background: var(--ui-border-muted); }
-.create-steps b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--ui-border); font-size: 11px; font-weight: 600; }
-.create-steps .is-current { color: var(--ui-text-highlighted); }
-.create-steps .is-current b { background: var(--ui-text-highlighted); color: var(--ui-bg); box-shadow: none; }
+.create-steps { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
+.create-steps button { padding: 5px 14px; border-radius: 8px; }
+.create-steps button:hover { color: var(--ui-text-highlighted); }
+.create-steps .is-current { color: var(--ui-text-highlighted); background: var(--ui-bg-accented); box-shadow: inset 0 0 0 1px var(--ui-border-muted); font-weight: 600; }
+.create-block .create-workflow { min-height: 44px; }
+.create-block .create-workflow > :deep(.workflow-select-trigger) { flex: 1; min-width: 0; height: 44px; }
 
 /* Step 2, 房间设置: three settings sections on the left, the room preview on the right (#35996). */
 .create-setup { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); height: 100%; min-height: 0; }
@@ -964,6 +980,7 @@ const summary = computed(() => {
 .create-fan-card:not(.is-host) b { opacity: 0; transition: opacity .15s; }
 .create-fan-card:hover b, .create-fan-card:focus-visible b { opacity: 1; }
 .create-fan-card.is-host b { bottom: 9px; font-size: 13.5px; }
+.create-fan-card u { position: absolute; top: 6px; right: 6px; padding: 2px 5px; border-radius: 5px; background: rgba(8, 9, 12, .6); color: #fff; font-size: 9.5px; font-weight: 600; text-decoration: none; }
 .create-fan-card em { position: absolute; top: 8px; left: 8px; padding: 2px 6px; border-radius: 5px; background: light-dark(#a67a1c, #ecc66b); color: #2a1c00; font-size: 10px; font-style: normal; font-weight: 600; }
 @keyframes create-deal { from { opacity: 0; transform: translate(40px, 18px) rotate(10deg); } }
 .create-sum { display: grid; margin: 22px 0 0; border-top: 1px solid var(--ui-border-muted); }
@@ -1014,7 +1031,6 @@ const summary = computed(() => {
 @media (max-width: 860px) {
   .create-notices { padding: 8px 12px 0; }
   .create-title { flex: 1; height: 34px; padding: 0 8px; font-size: 15px; }
-  .create-step-count { display: inline; }
   .create-steps { display: none; }
   /* Step 2 on a phone: one column, the preview after the settings; the dock keeps count, back and create (#35996). */
   .create-setup { display: block; overflow: auto; }
@@ -1027,10 +1043,10 @@ const summary = computed(() => {
   .create-fan { height: 150px; margin-top: 18px; }
   .create-fan-card { width: 70px; margin-left: calc(var(--ov-phone) - 70px); }
   .create-fan-card.is-host { width: 96px; }
-  .is-step-2 .create-quick { display: none; }
-  .is-step-2 .create-back { width: 44px; justify-content: center; }
-  .is-step-2 .create-back :deep(span:not([class*="icon"])) { display: none; }
-  /* The dock keeps its slots and the next step; cancel gives way to the header's close button. */
-  .is-step-1 .create-cancel, .is-step-1 .create-quick { display: none; }
+  /* A phone's dock: 房间设置 or 成员 as an icon beside create; quick creation stays on wider screens (#36822 v16). */
+  .is-step-1 .create-quick { display: none; }
+  .create-next { display: inline-flex; }
+  :is(.create-back, .create-next) { width: 44px; justify-content: center; }
+  :is(.create-back, .create-next) :deep(span:not([class*="icon"])) { display: none; }
 }
 </style>

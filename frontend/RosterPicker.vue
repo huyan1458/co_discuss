@@ -11,7 +11,7 @@
  * `modes` (name → cli/manual), `host`, `hostOptions`, `api` (the form's own actions: add, remove, set_host, set_mode,
  * change_platform, replace, configure, remove_preset, reorder, access_choices, status), `summary` (the dock's line),
  * `hostless` (邀请成员: no 主持 button).
- * Slots: `tools` (workflow and import/export under the roster), `actions` (the footer's buttons).
+ * Slots: `tools` (import/export, or the invite panel's outside entries, under the roster), `actions` (the footer's buttons).
  */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import CardPet from "./CardPet.vue";
@@ -44,9 +44,16 @@ const NEW_KEY = "new:";
 const PHONE = "(max-width: 860px)";
 
 const tab = ref("all");
-const focus = ref(null), hover = ref("");
+const focus = ref(null);
 // The right column: "" (configuration), "prompt" (the prompt editor) or "doc" (an advisor's 档案).
 const pane = ref("");
+// What the side column shows. The column stays mounted (off the track, inert) so opening slides it in rather than popping it in;
+// its content outlives a close so it slides out with the column, and is cleared when the slide ends.
+const side_pane = ref("");
+watch(pane, (value) => { if (value) side_pane.value = value; });
+function side_slid(event) {
+  if (event.target === event.currentTarget && !pane.value) side_pane.value = "";
+}
 const skin_open = ref(false), settings_open = ref(false), skills_open = ref(false);
 const removing = ref(null), saving = ref("");
 // Edits of entries not yet joined, by entry key; a new expert is its own entry until saved or discarded.
@@ -120,15 +127,18 @@ function describe(target) {
     hosting: Boolean(host_name) && host_name === props.host, mode: member ? props.modes[name] || "cli" : values.mode || "cli" };
 }
 const focused = computed(() => describe(focus.value));
-const shown = computed(() => (hover.value && !phone.value ? describe({ kind: "entry", key: hover.value }) : null) || focused.value);
+// Only a click changes the right side; hovering the roster previews nothing (#36822 v16).
+const shown = computed(() => focused.value);
 const changes = computed(() => focused.value ? changed_fields(focused.value) : []);
 
 // The roster: platforms first, then presets with advisors among them in their saved order (#35958).
 const groups = computed(() => [
   { id: "platform", label: t("平台"), items: all_entries.value.filter((entry) => entry.group === "platform") },
+  // Platforms reached only through a model API, by the adapter layer's declaration, between platforms and presets (#36855).
+  { id: "api", label: "API", items: all_entries.value.filter((entry) => entry.group === "api") },
   { id: "preset", label: t("预设"), items: all_entries.value.filter((entry) => entry.group === "preset"), creates: true },
 ].filter((group) => tab.value === "all" || tab.value === group.id));
-const TABS = [{ id: "all", label: t("全部") }, { id: "platform", label: t("平台") }, { id: "preset", label: t("预设") }];
+const TABS = [{ id: "all", label: t("全部") }, { id: "platform", label: t("平台") }, { id: "api", label: "API" }, { id: "preset", label: t("预设") }];
 
 /** An entry's picture source: a built-in card, an uploaded picture, or none for the platform's pet. */
 const picture = (portrait) => !portrait ? "" : portrait.startsWith("data:") ? portrait : `/icons/${portrait}.webp`;
@@ -141,9 +151,8 @@ const identity = (name) => bridge.identities[bridge.platform_of(name)] || bridge
 function select_entry(entry) {
   if (entry.unconfigured) return props.api.configure(entry.key);
   focus.value = { kind: "entry", key: entry.key };
-  hover.value = "";
 }
-function select_member(name) { focus.value = { kind: "member", name }; hover.value = ""; }
+function select_member(name) { focus.value = { kind: "member", name }; }
 // The room preview in step 2 sends the user back here with that member chosen.
 defineExpose({ select_member });
 watch(() => props.step, (value) => { if (value === 2) { pane.value = ""; skin_open.value = false; settings_open.value = false; } });
@@ -166,6 +175,20 @@ function toggle(target) {
   if (!target) return;
   if (target.member) { remove_member(target.name); return; }
   add_entry(target.entry);
+}
+/** 主持 beside the name: an entry not in the lineup joins and takes the host seat in one step (#36822 v16). */
+async function make_host() {
+  const target = focused.value;
+  if (!target || target.hosting) return;
+  if (target.host_name) return props.api.set_host(target.host_name);
+  const before = props.members.length;
+  await add_entry(target.entry);
+  if (props.members.length > before) props.api.set_host(props.members.at(-1));
+}
+/** The big card: an advisor's opens or closes its 档案; on a phone any other card opens 换形象. */
+function card_click() {
+  if (advisor.value) return open_dossier();
+  if (phone.value) skin_open.value = !skin_open.value;
 }
 function remove_member(name) {
   const key = entry_key_of(name);
@@ -281,6 +304,18 @@ const update_lock = computed(() => {
 });
 const is_new = computed(() => focused.value?.key === NEW_KEY);
 const save_status = computed(() => is_new.value ? t("新专家，尚未保存") : changes.value.length ? t("已修改 {count} 项", { count: changes.value.length }) : t("已保存"));
+// The save bar's ⋯: always at the right end, whether or not there are edits.
+const remove_lock = computed(() => {
+  const entry = focused.value?.entry;
+  if (!entry) return "";
+  if (entry.kind === "platform" && !entry.preset) return t("平台成员不能删除");
+  if (entry.bundled) return t("随包顾问不能删除");
+  return entry.readonly || !entry.removable ? t("只读目录里的预设不能删除") : "";
+});
+const more_items = computed(() => [
+  { label: t("另存为新专家"), icon: "i-lucide-copy-plus", disabled: Boolean(saving.value) || !view.value.launch.available, onSelect: save_as },
+  { label: remove_lock.value || t("删除专家"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(remove_lock.value), onSelect: () => { removing.value = focused.value?.entry || null; } },
+]);
 const update_title = computed(() => update_lock.value || (focused.value ? t("更新「{name}」，只影响之后加入的", { name: source_values(focused.value.entry).label }) : ""));
 
 /** 重置: back to the saved entry's values. */
@@ -391,6 +426,11 @@ const skills_preset = computed(() => {
 });
 
 // ---- drag to reorder within a group ----
+// Both panels read the same saved orders, so clearing them here restores the default order everywhere (#36980).
+const order_customized = computed(() => Boolean(view.value.launch.create_preferences?.platform_order?.length || view.value.launch.create_preferences?.preset_order?.length));
+function reset_order() {
+  bridge.write_create_preferences({ platform_order: [], preset_order: [] });
+}
 const dragging = ref(null);
 function drag_start(event, group, entry) {
   if (!entry.sortable) return event.preventDefault();
@@ -451,13 +491,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
     <div v-if="step === 2" class="roster-setup"><slot name="setup" /></div>
     <div v-show="step === 1" class="roster-main">
       <!-- The roster: 全部 / 平台 / 预设. -->
-      <section class="roster-pane roster-library" :aria-label="t('可选成员')" :inert="Boolean(pane) && !phone">
+      <section class="roster-pane roster-library" :aria-label="t('可选成员')" :inert="Boolean(pane)">
         <header class="roster-head">
           <button v-for="item in TABS" :key="item.id" type="button" class="roster-tab" :aria-pressed="tab === item.id" @click="tab = item.id">{{ item.label }}</button>
           <span class="roster-spacer" />
           <small>{{ t("{count} 位可选", { count: props.entries.length }) }}</small>
+          <UButton class="roster-reset-order" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" :disabled="!order_customized"
+            :title="order_customized ? t('恢复默认排序') : t('已是默认排序')" :aria-label="t('恢复默认排序')" @click="reset_order" />
         </header>
-        <div class="roster-body" @mouseleave="hover = ''">
+        <div class="roster-body">
           <template v-for="group in groups" :key="group.id">
             <div class="roster-group-label">{{ group.label }}</div>
             <div class="roster-grid">
@@ -465,14 +507,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry.unconfigured, 'is-dragging': dragging?.key === entry.key }]"
                 :title="entry.unconfigured ? t('未配置，点击配置') : entry.label" :aria-label="entry.unconfigured ? t('配置 {value1}', { value1: entry.label }) : entry.label"
                 :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent @drop.prevent="drag_drop(group, entry)" @dragend="dragging = null"
-                @mouseenter="hover = entry.unconfigured ? '' : entry.key" @click="select_entry(entry)" @dblclick="add_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
+                @click="select_entry(entry)" @dblclick="add_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
                 <img v-if="entry_portrait(entry)" class="roster-art" :src="picture(entry_portrait(entry))" alt="" draggable="false" />
                 <CardPet v-else :platform="entry.platform" :icon="identity(entry.platform).icon" pace="roster" />
                 <span class="roster-vignette" />
                 <span class="roster-sign"><UAvatar :src="identity(entry.platform).icon" :text="identity(entry.platform).initials" :alt="entry.platform" size="3xs" class="channel-avatar" :class="identity(entry.platform).style" /></span>
                 <span v-if="entry_warn(entry)" class="roster-warn" :title="entry_warn(entry)" />
-                <button v-if="!entry.unconfigured" type="button" class="roster-pick" :aria-label="instances(entry.key).length ? t('再加一位 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
-                  :title="instances(entry.key).length ? t('再加一位') : t('加入阵容')" @click.stop="add_entry(entry)">{{ instances(entry.key).length ? t("×{count} +", { count: instances(entry.key).length }) : "+" }}</button>
+                <button v-if="!entry.unconfigured" type="button" class="roster-pick" :aria-label="instances(entry.key).length ? t('再加 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
+                  :title="instances(entry.key).length ? t('再加') : t('加入阵容')" @click.stop="add_entry(entry)">{{ instances(entry.key).length ? t("×{count} +", { count: instances(entry.key).length }) : "+" }}</button>
                 <span class="roster-name">{{ entry.key === NEW_KEY ? drafts[NEW_KEY]?.label : entry.label }}<small>{{ entry.unconfigured ? t("未配置") : entry.tag || entry_model(entry) }}</small></span>
                 <i class="roster-edge" />
               </div>
@@ -487,22 +529,27 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
       <!-- The chosen entry: its card, name, description, configuration and actions. -->
       <section v-if="shown" class="roster-stage" :aria-label="t('成员信息与配置')">
         <div class="roster-savebar" role="group" :aria-label="t('保存')">
-          <span class="roster-save-status" :class="{ 'is-dirty': is_new || changes.length }">{{ is_new || changes.length ? "● " : "✓ " }}{{ save_status }}</span>
           <template v-if="is_new">
+            <span class="roster-save-status is-dirty">● {{ t("未保存") }}</span>
             <button type="button" :title="t('丢弃')" :aria-label="t('丢弃')" @click="discard_new"><UIcon name="i-lucide-x" /><span>{{ t("丢弃") }}</span></button>
             <button type="button" class="is-primary" :title="t('保存')" :aria-label="t('保存')" :disabled="Boolean(saving)" @click="save_as"><UIcon name="i-lucide-save" /><span>{{ t("保存") }}</span></button>
           </template>
           <template v-else>
-            <!-- Left of 重置 so 重置 / 更新 / 另存 keep their places whether or not the entry can be deleted (#35987). -->
-            <button v-if="focused?.entry.removable && !focused.member" type="button" class="is-danger" :title="t('删除这个预设')" :aria-label="t('删除预设')" @click="removing = focused.entry"><UIcon name="i-lucide-trash-2" /></button>
-            <button type="button" :disabled="!changes.length || shown !== focused" :title="t('重置为已保存的配置')" :aria-label="t('重置')" @click="revert"><UIcon name="i-lucide-rotate-ccw" /><span>{{ t("重置") }}</span></button>
-            <button type="button" :class="{ 'is-primary': changes.length && !update_lock }" :disabled="Boolean(update_lock) || !changes.length || Boolean(saving)" :title="update_title" :aria-label="t('更新')" @click="update"><UIcon name="i-lucide-save" /><span>{{ t("更新") }}</span></button>
-            <button type="button" :class="{ 'is-primary': changes.length && update_lock }" :disabled="Boolean(saving) || !view.launch.available" :title="view.launch.available ? t('另存为一位新专家') : t('连接本机服务后可保存预设')" :aria-label="t('另存')" @click="save_as"><UIcon name="i-lucide-copy-plus" /><span>{{ t("另存") }}</span></button>
+            <!-- Only edits bring status, 重置 and one main button; the ⋯ keeps its place at the right end (#36822 v16). -->
+            <template v-if="changes.length">
+              <span class="roster-save-status is-dirty">● {{ t("{count} 项未保存", { count: changes.length }) }}</span>
+              <button type="button" class="is-icon" :title="t('重置为已保存的配置')" :aria-label="t('重置')" @click="revert"><UIcon name="i-lucide-rotate-ccw" /></button>
+              <button v-if="update_lock" type="button" class="is-primary" :disabled="Boolean(saving) || !view.launch.available" :title="view.launch.available ? update_lock : t('连接本机服务后可保存预设')" :aria-label="t('另存')" @click="save_as"><UIcon name="i-lucide-copy-plus" /><span>{{ t("另存") }}</span></button>
+              <button v-else type="button" class="is-primary" :disabled="Boolean(saving)" :title="update_title" :aria-label="t('更新')" @click="update"><UIcon name="i-lucide-save" /><span>{{ t("更新") }}</span></button>
+            </template>
+            <UDropdownMenu :items="more_items" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
+              <button type="button" class="is-icon is-more" :title="t('更多')" :aria-label="t('更多')"><UIcon name="i-lucide-ellipsis" /></button>
+            </UDropdownMenu>
           </template>
         </div>
         <div class="roster-stage-inner">
           <div class="roster-cardwrap">
-            <div :key="shown.key + shown.name" class="roster-card" :class="`is-${shown.kind}`" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" @pointermove="tilt" @click="phone && shown === focused && (skin_open = !skin_open)">
+            <div :key="shown.key + shown.name" class="roster-card" :class="`is-${shown.kind}`" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" :title="advisor ? (pane === 'doc' ? t('收起档案') : t('打开档案')) : undefined" @pointermove="tilt" @click="card_click">
               <img v-if="shown.values.portrait" class="roster-art" :src="picture(shown.values.portrait)" alt="" draggable="false" />
               <CardPet v-else :platform="shown.entry.platform" :icon="identity(shown.entry.platform).icon" :host="shown.hosting" />
               <span class="roster-vignette" />
@@ -510,7 +557,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <span class="roster-glare" />
               <span class="roster-card-sign"><UAvatar :src="identity(shown.entry.platform).icon" :text="identity(shown.entry.platform).initials" :alt="shown.entry.platform" size="2xs" class="channel-avatar" :class="identity(shown.entry.platform).style" /></span>
               <button v-if="shown === focused" type="button" class="roster-skin" :class="{ 'is-on': skin_open }" :aria-expanded="skin_open" @click.stop="skin_open = !skin_open">{{ t("换形象") }}</button>
-              <span class="roster-plate"><b>{{ shown.values.label }}</b><span v-if="shown.member">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span></span>
+              <span class="roster-plate"><b>{{ shown.values.label }}</b><span v-if="shown.member && !advisor">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span></span>
+              <span v-if="advisor" class="roster-dochint">{{ pane === "doc" ? t("收起档案") : t("档案") }} ›</span>
               <i class="roster-edge" />
             </div>
             <div class="roster-floor" />
@@ -532,8 +580,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 
           <div class="roster-copy">
             <div class="roster-eyebrow">{{ KINDS[shown.kind].en }} · {{ KINDS[shown.kind].zh }}<template v-if="shown.entry.tag"> · {{ shown.entry.tag }}</template></div>
-            <input ref="name_input" :key="'name' + shown.key + shown.name" class="roster-title" :value="shown.values.label" :maxlength="MAX_LABEL" :readonly="shown !== focused" spellcheck="false"
+            <div class="roster-nmrow">
+              <input ref="name_input" :key="'name' + shown.key + shown.name" class="roster-title" :value="shown.values.label" :maxlength="MAX_LABEL" :readonly="shown !== focused" spellcheck="false"
               :title="t('点击改名')" :aria-label="t('{value1} 的显示名称', { value1: shown.name })" @change="commit_name" @keydown.enter.prevent="$event.target.blur()" @keydown.esc.stop="$event.target.value = shown.values.label; $event.target.blur()" />
+              <button v-if="!hostless" type="button" class="roster-host" :aria-pressed="shown.hosting" :disabled="shown !== focused"
+                :title="shown.hosting ? t('当前主持人') : shown.host_name ? t('设为主持人') : t('加入并设为主持人')" :aria-label="shown.hosting ? t('主持中') : t('主持')" @click="make_host">
+                <UIcon name="i-lucide-crown" /><span>{{ shown.hosting ? t("主持中") : t("主持") }}</span>
+              </button>
+            </div>
             <textarea ref="description_input" :key="'desc' + shown.key + shown.name" class="roster-description" :value="shown.values.description" rows="1" maxlength="200" :readonly="shown !== focused" spellcheck="false"
               :placeholder="t('写一两句：它擅长什么、什么时候找它')" :title="t('点击改描述')" :aria-label="t('{value1} 的描述', { value1: shown.name })" @input="grow" @change="commit_description" />
             <p v-if="shown.member && api.status(shown.name).tone === 'warn'" class="roster-warning"><UIcon name="i-lucide-triangle-alert" />{{ api.status(shown.name).text }}</p>
@@ -546,38 +600,33 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <MemberConfig v-if="!phone" class="roster-config" :name="shown.name" :profile="shown.profile" :member="shown.member" :mode="shown.mode" :modes="start_modes" :platforms="platform_items"
               :prompt="prompt_of(shown)" :editing-prompt="pane === 'prompt'" :inert="shown !== focused"
               @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" @prompt="open_prompt" />
+            <!-- 加入 / 再加 / 移出 sit at the configuration's bottom right, the count at its left (#36822 v16). -->
             <div class="roster-actions">
-              <button type="button" class="roster-cta" :class="{ 'is-in': shown.member }" :disabled="shown !== focused"
-                :title="shown.member ? t('移出阵容') : shown.count ? t('再加一位') : t('加入阵容')" :aria-label="shown.member ? t('移出') : shown.count ? t('再加') : t('加入')" @click="toggle(focused)">
-                <UIcon :name="shown.member ? 'i-lucide-minus' : 'i-lucide-plus'" /><span>{{ shown.member ? t("移出") : shown.count ? t("再加") : t("加入") }}</span>
-              </button>
-              <button v-if="!hostless" type="button" class="roster-link is-host" :aria-pressed="shown.hosting" :disabled="!shown.host_name || shown !== focused"
-                :title="shown.hosting ? t('当前主持人') : shown.host_name ? t('设为主持人') : t('加入阵容后可设为主持人')" :aria-label="t('主持')" @click="api.set_host(shown.host_name)">
-                <UIcon name="i-lucide-crown" /><span>{{ t("主持") }}</span>
-              </button>
-              <button type="button" class="roster-link" :aria-pressed="pane === 'doc'" :disabled="!advisor || shown !== focused" :title="advisor ? t('档案') : t('只有顾问有档案')" :aria-label="t('档案')" @click="open_dossier">
-                <UIcon name="i-lucide-file-text" /><span>{{ t("档案") }}</span>
-              </button>
+              <span class="roster-count">{{ shown.member ? t("第 {index} 位", { index: shown.index + 1 }) : shown.count ? t("已加入 ×{count}", { count: shown.count }) : "" }}</span>
               <button type="button" class="roster-link is-settings" :aria-pressed="settings_open" :title="t('设置')" :aria-label="t('设置')" @click="settings_open = true">
                 <UIcon name="i-lucide-sliders-horizontal" /><span>{{ t("设置") }}</span>
               </button>
-              <span class="roster-count">{{ shown.member ? t("第 {index} 位", { index: shown.index + 1 }) : shown.count ? t("×{count} 已加入", { count: shown.count }) : "" }}</span>
+              <button type="button" class="roster-cta" :class="{ 'is-in': shown.member }" :disabled="shown !== focused"
+                :title="shown.member ? t('移出阵容') : shown.count ? t('再加') : t('加入阵容')" :aria-label="shown.member ? t('移出') : shown.count ? t('再加') : t('加入')" @click="toggle(focused)">
+                <UIcon :name="shown.member ? 'i-lucide-minus' : 'i-lucide-plus'" /><span>{{ shown.member ? t("移出") : shown.count ? t("再加") : t("加入") }}</span>
+              </button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- The right column while editing the prompt or reading an advisor's 档案; ✕ 关闭 or Esc returns. -->
-      <section v-if="pane && focused" class="roster-pane roster-side" :aria-label="pane === 'doc' ? t('档案') : t('专属提示词')">
+      <!-- The right column while editing the prompt or reading an advisor's 档案; ✕ 关闭 or Esc returns.
+           On a desktop the roster, the stage and this column sit on one track that slides as a whole (#37039). -->
+      <section v-if="focused" class="roster-pane roster-side" :aria-label="side_pane === 'doc' ? t('档案') : t('专属提示词')" :inert="!pane" :aria-hidden="!pane" @transitionend="side_slid">
         <header class="roster-head">
-          <span class="roster-side-title">{{ pane === "doc" ? t("档案") : t("专属提示词") }}<small>{{ focused.values.label }}</small></span>
+          <span class="roster-side-title">{{ side_pane === "doc" ? t("档案") : t("专属提示词") }}<small>{{ focused.values.label }}</small></span>
           <span class="roster-spacer" />
-          <button v-if="pane === 'doc' && skills_preset" type="button" class="roster-link is-small" @click="skills_open = true"><UIcon name="i-lucide-settings-2" />{{ t("管理技能") }}</button>
+          <button v-if="side_pane === 'doc' && skills_preset" type="button" class="roster-link is-small" @click="skills_open = true"><UIcon name="i-lucide-settings-2" />{{ t("管理技能") }}</button>
           <button type="button" class="roster-close" @click="pane = ''"><UIcon name="i-lucide-x" />{{ t("关闭") }}<kbd>Esc</kbd></button>
         </header>
         <div class="roster-body">
-          <MemberDossier v-if="pane === 'doc' && advisor" :preset="advisor" :prompt="String(advisor.system_prompt || '')" />
-          <div v-else-if="pane === 'prompt'" class="roster-prompt">
+          <MemberDossier v-if="side_pane === 'doc' && advisor" :preset="advisor" :prompt="String(advisor.system_prompt || '')" />
+          <div v-else-if="side_pane === 'prompt'" class="roster-prompt">
             <p>{{ t("只发给这位专家，补充它的做法与偏好；不改变权限和技能规则。") }}</p>
             <textarea v-model="prompt_draft" :maxlength="MAX_EXPERT_PROMPT" :placeholder="t('例如：回答先给结论，控制在三段以内。')" :aria-label="t('{value1} 的专属提示词', { value1: focused.values.label })" @keydown="on_prompt_key" />
             <div class="roster-prompt-foot">
@@ -628,14 +677,22 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 </template>
 
 <style scoped>
-.roster-picker { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; min-height: 0; --rw: 43.5%; --panel: color-mix(in srgb, var(--ui-bg-elevated) 55%, transparent); --line: var(--ui-border-muted); --gold: light-dark(#a67a1c, #ecc66b); --ok: light-dark(#16925a, #55d69a); }
-.roster-main { position: relative; display: grid; grid-template-columns: var(--rw) minmax(0, 1fr); min-height: 0; overflow: hidden;
+.roster-picker { --slide: transform 511ms cubic-bezier(0.22, 1, 0.36, 1); position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; min-height: 0; --rw: 43.5%; --panel: color-mix(in srgb, var(--ui-bg-elevated) 55%, transparent); --line: var(--ui-border-muted); --gold: light-dark(#a67a1c, #ecc66b); --ok: light-dark(#16925a, #55d69a); }
+/* The track is wider than the panel: 名册 | 舞台 | 档案. Opening slides every column left by the roster's width (43.5% = --rw),
+   so only transform animates and nothing reflows; overflow: clip (not hidden) so focus can never scroll the track. */
+.roster-main { position: relative; display: grid; grid-template-columns: var(--rw) calc(100% - var(--rw)) var(--rw); min-height: 0; overflow: clip; container-type: inline-size;
   background: radial-gradient(52% 62% at 72% 46%, color-mix(in srgb, var(--tone) 22%, transparent), transparent 72%); transition: background .6s; }
-.roster-picker.has-pane .roster-main { grid-template-columns: minmax(0, 1fr) var(--rw); background: radial-gradient(52% 62% at 30% 46%, color-mix(in srgb, var(--tone) 22%, transparent), transparent 72%); }
-.roster-picker.has-pane .roster-library { display: none; }
+.roster-main > section { transition: var(--slide); }
+.roster-picker.has-pane .roster-main > section { transform: translate3d(-43.5cqw, 0, 0); }
+/* A spring, m 2.6 · k 230.9 · c 41.66 (1.5 Hz, ζ 0.85): settles within 2% in 444 ms, 511 ms lets the tail land; sampled from the
+   exact solution by the feel skill's exporter. Its 0.6% overshoot peaks after 511 ms, so the scene lands without a visible gap. */
+@supports (transition-timing-function: linear(0, 1)) {
+  .roster-picker { --slide: transform 511ms linear(0, 0.0048 2.1%, 0.018 4.2%, 0.0382 6.3%, 0.0642 8.3%, 0.0947 10.4%, 0.1288 12.5%, 0.1657 14.6%, 0.2045 16.7%, 0.2445 18.8%, 0.2853 20.8%, 0.3263 22.9%, 0.367 25%, 0.4073 27.1%, 0.4467 29.2%, 0.4851 31.3%, 0.5222 33.3%, 0.5579 35.4%, 0.5921 37.5%, 0.6247 39.6%, 0.6556 41.7%, 0.6849 43.8%, 0.7125 45.8%, 0.7385 47.9%, 0.7628 50%, 0.7854 52.1%, 0.8066 54.2%, 0.8261 56.3%, 0.8443 58.3%, 0.861 60.4%, 0.8764 62.5%, 0.8905 64.6%, 0.9034 66.7%, 0.9152 68.8%, 0.9259 70.8%, 0.9356 72.9%, 0.9444 75%, 0.9523 77.1%, 0.9595 79.2%, 0.9658 81.3%, 0.9715 83.3%, 0.9766 85.4%, 0.9811 87.5%, 0.9851 89.6%, 0.9885 91.7%, 0.9916 93.8%, 0.9942 95.8%, 0.9965 97.9%, 1); }
+}
+.roster-picker.has-pane .roster-main { background: radial-gradient(52% 62% at 30% 46%, color-mix(in srgb, var(--tone) 22%, transparent), transparent 72%); }
 .roster-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
-.roster-library { border-right: 1px solid var(--line); }
-.roster-side { grid-column: 2; border-left: 1px solid var(--line); animation: roster-rise .32s cubic-bezier(.2, .9, .3, 1) both; }
+.roster-library { grid-column: 1; grid-row: 1; border-right: 1px solid var(--line); }
+.roster-side { grid-column: 3; grid-row: 1; border-left: 1px solid var(--line); }
 .roster-head { display: flex; flex: none; align-items: center; gap: 6px; height: 52px; padding: 0 24px; border-bottom: 1px solid var(--line); }
 .roster-head small { color: var(--ui-text-dimmed); font-size: 11px; }
 .roster-spacer { flex: 1; }
@@ -673,8 +730,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-hint { margin: 2px 0 12px; color: var(--ui-text-dimmed); font-size: 12px; }
 .roster-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 /* The stage: card and information side by side, the save bar at the top right. */
-.roster-stage { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; }
-.roster-picker.has-pane .roster-stage { grid-column: 1; grid-row: 1; }
+.roster-stage { grid-column: 2; grid-row: 1; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .roster-savebar { position: sticky; top: 0; z-index: 4; display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 6px; padding: 14px 24px 0; }
 .roster-save-status { margin-right: 6px; color: var(--ui-text-dimmed); font-size: 12px; }
 .roster-save-status.is-dirty { color: light-dark(#a96a0c, #f3b94e); }
@@ -684,6 +740,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-savebar > button.is-primary { color: var(--ui-text-highlighted); box-shadow: inset 0 0 0 1.5px var(--ui-text-highlighted); font-weight: 600; }
 .roster-savebar > button.is-danger:hover { color: var(--ui-error); }
 .roster-savebar .iconify { width: 14px; height: 14px; }
+.roster-savebar button.is-icon { width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 8px; color: var(--ui-text-muted); box-shadow: inset 0 0 0 1px var(--line); }
+.roster-savebar button.is-icon:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
+.roster-savebar button.is-more { box-shadow: none; }
+.roster-savebar button.is-more .iconify { width: 18px; height: 18px; }
+.roster-savebar button.is-more[aria-expanded="true"], .roster-savebar button.is-more[data-state="open"] { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
 .roster-stage-inner { display: flex; flex: 1; align-items: center; justify-content: center; gap: 44px; padding: 10px 36px 26px; }
 .roster-cardwrap { position: relative; flex: none; width: clamp(220px, 22vw, 320px); }
 .roster-card { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 18px; background: #14151a; box-shadow: 0 30px 60px -18px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .08);
@@ -725,7 +786,23 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; }
 .roster-spec { display: none; }
 .roster-config { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
-.roster-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
+.roster-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
+.roster-actions .roster-count { margin: 0 auto 0 0; }
+.roster-actions .roster-cta { height: 40px; padding: 0 20px 0 16px; }
+/* 主持 beside the name: one step joins and hosts; gold while hosting (#36822 v16). */
+.roster-nmrow { display: flex; align-items: center; gap: 14px; min-width: 0; margin-top: 8px; }
+.roster-nmrow .roster-title { flex: 0 1 auto; width: auto; min-width: 2ch; max-width: 100%; margin: 0; field-sizing: content; }
+.roster-host { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 9px; border-radius: 999px; color: var(--ui-text-toned); font-size: 12.5px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line); }
+.roster-host:hover:not(:disabled) { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
+.roster-host:disabled { opacity: .4; cursor: not-allowed; }
+.roster-host[aria-pressed="true"] { color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); box-shadow: inset 0 0 0 1.5px var(--gold); cursor: default; }
+.roster-host .iconify { width: 14px; height: 14px; }
+/* An advisor's card opens its 档案: the tag stays on the card and lights up on hover. */
+.roster-card.is-advisor { cursor: pointer; }
+.roster-card.is-advisor .roster-plate { right: 96px; }
+.roster-dochint { position: absolute; right: 16px; bottom: 18px; z-index: 3; display: inline-flex; align-items: center; height: 26px; padding: 0 10px 0 11px; border-radius: 999px; color: #fff; font-size: 11.5px;
+  background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); pointer-events: none; transition: background .15s, color .15s, transform .15s; }
+.roster-card.is-advisor:hover .roster-dochint, .has-pane .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
 .roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: transform .12s; }
 .roster-cta:hover:not(:disabled) { transform: translateY(-1px); }
 .roster-cta.is-in { background: transparent; color: var(--ok); box-shadow: inset 0 0 0 1.5px var(--ok); }
@@ -796,8 +873,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); background: none; }
   .roster-picker.has-pane .roster-main { grid-template-columns: minmax(0, 1fr); }
   .roster-library { grid-column: 1; grid-row: 2; border: 0; border-top: 1px solid var(--line); }
-  .roster-stage { grid-row: 1; overflow: visible; }
-  .roster-picker.has-pane .roster-stage { grid-row: 1; }
+  .roster-stage { grid-column: 1; grid-row: 1; overflow: visible; }
+  /* Stacked on a phone: nothing slides sideways; 档案 and the prompt rise over the roster and fade out on the same spring. */
+  .roster-picker.has-pane .roster-main > section { transform: none; }
+  .roster-main > .roster-side { transition: var(--slide), opacity 220ms ease-out, visibility 0s linear 0s; }
+  .roster-picker:not(.has-pane) .roster-main > .roster-side { opacity: 0; visibility: hidden; transform: translate3d(0, 16px, 0);
+    transition: var(--slide), opacity 220ms ease-out, visibility 0s linear 511ms; }
   /* 档案 and the prompt cover the roster below the card, with room for their text (#35961). */
   .roster-side { grid-column: 1; grid-row: 2; z-index: 5; }
   .roster-head { height: 44px; padding: 0 14px; }
@@ -813,6 +894,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-cardwrap { width: 96px; }
   .roster-card { border-radius: 12px; }
   .roster-plate, .roster-skin, .roster-floor { display: none; }
+  /* An advisor's card opens its 档案 on a tap, so its 换形象 stays as a small button on the card (#36822 v16). */
+  .roster-card.is-advisor .roster-skin { display: block; top: 6px; right: 6px; height: 20px; padding: 0 6px; font-size: 10px; opacity: 1; }
+  .roster-dochint { right: auto; left: 50%; bottom: 6px; height: 20px; padding: 0 8px; font-size: 10.5px; white-space: nowrap; transform: translateX(-50%) !important; }
   /* 换形象 on a phone: tap the small card; the gallery spans the screen below the header (#35987). */
   .roster-card { cursor: pointer; }
   .roster-skins { position: fixed; top: 96px; left: 12px; right: 12px; z-index: 60; width: auto; max-height: calc(100dvh - 120px); overflow-y: auto; }
@@ -821,11 +905,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-copy { flex: 1; }
   .roster-eyebrow { font-size: 9.5px; }
   .roster-title { margin-top: 2px; font-size: 22px; }
+  .roster-nmrow { gap: 8px; margin-top: 2px; }
+  .roster-host { width: 30px; height: 28px; padding: 0; justify-content: center; }
+  .roster-host > span { display: none; }
   .roster-description { margin-top: 4px; font-size: 12.5px; line-height: 20px; height: 40px !important; max-height: 40px; }
   .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; margin: 8px 0 0; }
   .roster-spec dt { color: var(--ui-text-dimmed); font-size: 10px; }
   .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
-  .roster-actions { gap: 6px; margin-top: 8px; }
+  .roster-actions { justify-content: flex-start; gap: 6px; margin-top: 8px; }
+  .roster-actions .roster-count { order: 3; margin: 0; }
   .roster-actions .roster-cta, .roster-actions .roster-link { width: 38px; height: 34px; padding: 0; justify-content: center; border-radius: 9px; }
   .roster-actions .roster-cta > span, .roster-actions .roster-link > span { display: none; }
   .roster-side .roster-head { gap: 10px; }

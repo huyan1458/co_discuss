@@ -8,7 +8,7 @@ import * as vue_runtime from "vue";
 import { compile } from "@vue/compiler-dom";
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { API_PROVIDERS } from "../runner/discussion_api.mjs";
-import { access_unoffered, member_default_access, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
+import { access_choice_checked, access_choices, access_unoffered, member_default_access, same_model_source, shared_choices, member_actions, member_model_settings, member_efforts, ordered_roster_platforms, project_files, reorder_roster_platforms, roster_platform_group } from "../frontend/member-actions.js";
 import { access_label, access_options, EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, adapter_profile, resolved_access } from "../runner/adapters/profiles.mjs";
 import { is_platform_skill } from "../frontend/moss-skills.js";
@@ -4476,7 +4476,7 @@ function participant_connection_fixture(props = {}) {
   };
   // No external user in these rooms: the guest store stays empty.
   const dialog = vm.createContext({ computed, ref, watch, onBeforeUnmount() {}, defineProps: () => props, defineModel: () => ref(false),
-    access_unoffered, member_default_access, catalog: { experts: [] }, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
+    access_unoffered, member_default_access, roster_platform_group, catalog: { experts: [] }, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
     inject: () => ({ view, bridge: { launch_clients: {}, platform_of: (name) => name.split("-")[0],
       unique_instance: (base, taken) => { let name = base; for (let number = 2; taken.has(name); number++) name = `${base}-${number}`; return name; } }, pending, act }) });
   const invite_dialog = readFileSync(new URL("../frontend/InviteDialog.vue", import.meta.url), "utf8");
