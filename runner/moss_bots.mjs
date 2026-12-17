@@ -21,6 +21,7 @@ const SCHEDULE_GRACE_MS = 30 * 60_000;
 const MAX_SCHEDULES = 32;
 const MAX_SCHEDULE_TITLE = 80;
 const MAX_SCHEDULE_PROMPT = 32000;
+const MAX_HANDOFF_INSTRUCTION = 500;
 
 function bots_path(home) { return join(home, 'notify', 'moss-bots.json'); }
 
@@ -218,11 +219,24 @@ function schedule_values(input, saved = []) {
       throw new Error(t('重复星期格式无效'));
     seen.add(id);
     const previous = entries.get(id);
+    const handoff = handoff_values(item.handoff);
     return { id, title, prompt, enabled: item.enabled, schedule: { at, ...(weekdays?.length ? { weekdays: [...new Set(weekdays)].sort() } : {}) },
+      ...(handoff ? { handoff } : {}),
       // Only the Bot's MCP tools (backend/bot_schedules.py) set the creator; the owner's edits keep it.
       ...(previous?.created_by === 'bot' ? { created_by: 'bot', source_message_id: previous.source_message_id } : {}),
-      ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, claim_at: previous.claim_at, claim_slot: previous.claim_slot, claim_text: previous.claim_text } : {}) };
+      ...(previous?.last_run_at ? { last_run_at: previous.last_run_at, last_status: previous.last_status, last_error: previous.last_error, claim_at: previous.claim_at, claim_slot: previous.claim_slot, claim_text: previous.claim_text } : {}) };
   });
+}
+
+/** The owner's “hand the answer to a room” setting of one schedule; empty clears it. Only this owner-only path writes it. */
+function handoff_values(input) {
+  if (input === undefined || input === null || !input.room_id && !input.instruction) return null;
+  const room_id = typeof input.room_id === 'string' ? input.room_id.trim() : '';
+  const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(room_id)) throw new Error(t('请选择要转交的房间'));
+  if (instruction.length > MAX_HANDOFF_INSTRUCTION)
+    throw new Error(t('转交指令不能超过 {limit} 字', { limit: MAX_HANDOFF_INSTRUCTION }));
+  return { room_id, instruction };
 }
 
 function schedule_slot(date, zone) {
@@ -281,7 +295,7 @@ async function run_bot_schedule(home, bot, id, now, dispatch, slots, zone, log) 
     if (!recovery && claim_slot !== slots[0].key) log(`MOSS Bot schedule ${id}: catching up the missed ${claim_slot} run`);
     text = recovery && item.claim_text || item.prompt;
     return { ...current, schedules: current.schedules.map(entry => entry.id === id
-      ? { ...entry, last_run_at, claim_at, claim_slot, claim_text: text, last_status: 'dispatching' } : entry) };
+      ? { ...entry, last_run_at, claim_at, claim_slot, claim_text: text, last_status: 'dispatching', last_error: undefined } : entry) };
   });
   if (!text) return;
   const key = createHash('sha256').update(JSON.stringify([bot.bot_id, id, claim_slot])).digest('hex');

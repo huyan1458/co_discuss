@@ -96,13 +96,27 @@ const SCHEDULE_PROMPT_MAX = 32000;
 const bot_schedules = computed(() => Array.isArray(bot_entry.value?.schedules) ? bot_entry.value.schedules : []);
 const schedule_open = ref(false);
 const schedule_saving = ref(false);
-const schedule_draft = reactive({ id: "", title: "", prompt: "", at: "09:00", weekdays: [], enabled: true });
+const NO_HANDOFF = "__none__";
+const STEWARD_HANDOFF = "steward";
+const HANDOFF_INSTRUCTION_MAX = 500;
+const schedule_draft = reactive({ id: "", title: "", prompt: "", at: "09:00", weekdays: [], enabled: true, handoff_room: NO_HANDOFF, handoff_instruction: "" });
 const schedule_prompt_length = computed(() => schedule_draft.prompt.trim().length);
 const schedule_prompt_over = computed(() => schedule_prompt_length.value > SCHEDULE_PROMPT_MAX);
+// The rooms an answer can be handed to: the owner's ordinary collaboration rooms. The room a schedule already hands to stays listed.
+const handoff_options = computed(() => [
+  { label: t("不转交"), value: NO_HANDOFF },
+  { label: t("主理人"), value: STEWARD_HANDOFF },
+  ...view.value.rooms.filter((room) => (!room.system_kind && !room.archived) || room.id === schedule_draft.handoff_room)
+    .map((room) => ({ label: room.title || room.id, value: room.id })),
+]);
+const handoff_title = (item) => item?.handoff?.room_id === STEWARD_HANDOFF ? t("主理人") : item?.handoff?.room_id
+  ? view.value.rooms.find((room) => room.id === item.handoff.room_id)?.title || item.handoff.room_id : "";
 function open_schedule_dialog(item = null) {
   schedule_draft.id = item?.id || "";
   schedule_draft.title = item?.title || "";
   schedule_draft.prompt = item?.prompt || "";
+  schedule_draft.handoff_room = item?.handoff?.room_id || NO_HANDOFF;
+  schedule_draft.handoff_instruction = item?.handoff?.instruction || "";
   schedule_draft.at = item?.schedule?.at || "09:00";
   schedule_draft.weekdays = Array.isArray(item?.schedule?.weekdays) ? [...item.schedule.weekdays] : [];
   schedule_draft.enabled = item ? item.enabled !== false : true;
@@ -160,7 +174,14 @@ async function save_schedule() {
     prompt,
     enabled: Boolean(schedule_draft.enabled),
     schedule: weekdays.length && weekdays.length < 7 ? { at, weekdays } : { at },
+    // Undefined clears an earlier hand-off when the row is merged over the saved one.
+    handoff: schedule_draft.handoff_room === NO_HANDOFF ? undefined
+      : { room_id: schedule_draft.handoff_room, instruction: schedule_draft.handoff_instruction.trim() },
   };
+  if (entry.handoff?.instruction.length > HANDOFF_INSTRUCTION_MAX) {
+    bridge.notify("error", t("转交指令不能超过 {limit} 字", { limit: HANDOFF_INSTRUCTION_MAX }));
+    return;
+  }
   const editing = schedule_draft.id;
   const next = (current) => editing
     ? current.map((item) => (item.id === editing ? { ...item, ...entry } : item))
@@ -181,7 +202,8 @@ function schedule_run_tip(item) {
   const ms = Date.parse(item.last_run_at);
   if (!ms) return "";
   const when = `${format_date(new Date(ms), { month: "numeric", day: "numeric" })} ${format_clock_time(new Date(ms), { hour: "2-digit", minute: "2-digit", hour12: false })}`;
-  return item.last_status ? t("上次执行：{time}（{status}）", { time: when, status: item.last_status }) : t("上次执行：{time}", { time: when });
+  const run = item.last_status ? t("上次执行：{time}（{status}）", { time: when, status: item.last_status }) : t("上次执行：{time}", { time: when });
+  return item.last_error ? `${run}\n${t("转交失败：{reason}", { reason: item.last_error })}` : run;
 }
 const BOT_LIGHTS = { idle: "i-lucide-circle", checking: "i-lucide-loader-circle", ok: "i-lucide-circle-check", failed: "i-lucide-circle-x" };
 const bot_testing = ref(false);
@@ -554,6 +576,7 @@ const loaded_work = computed(() => {
             <div class="moss-bot-schedule-info">
               <strong class="moss-bot-schedule-title">{{ item.title || item.prompt }}</strong>
               <span class="moss-bot-schedule-when">{{ duty_schedule_label(item.schedule) }}</span>
+              <span v-if="item.handoff?.room_id" class="moss-bot-schedule-source" :class="{ 'is-failed': item.last_error }">{{ item.last_error ? t("转交失败：{reason}", { reason: item.last_error }) : t("完成后交给 {room}", { room: handoff_title(item) }) }}</span>
               <!-- Created through the Bot's own schedule tools (backend/bot_schedules.py): link back to the asking message. -->
               <span v-if="item.created_by === 'bot'" class="moss-bot-schedule-source">{{ t("由 {name} 创建", { name: bot_display_name }) }}<template v-if="item.source_message_id"> · <button type="button" class="subtle-link" :title="t('查看创建它的消息')" @click="emit('open-message', item.source_message_id)">#{{ item.source_message_id }}</button></template></span>
             </div>
@@ -663,6 +686,18 @@ const loaded_work = computed(() => {
               <UTextarea v-model="schedule_draft.prompt" variant="none" :placeholder="t('到点后发给外部 Bot 的消息内容')" :rows="3" autoresize :maxrows="8" class="w-full" :ui="{ base: 'px-0' }" />
             </label>
           </div>
+          <h3 class="sched-group-title">{{ t("完成后交给") }}</h3>
+          <div class="sched-group sched-dim">
+            <div class="sched-row">
+              <span>{{ t("目标房间") }}</span>
+              <USelect v-model="schedule_draft.handoff_room" :items="handoff_options" value-key="value" size="sm" class="sched-handoff-room" :aria-label="t('目标房间')" />
+            </div>
+            <label v-if="schedule_draft.handoff_room !== NO_HANDOFF" class="sched-field">
+              <span>{{ t("给主持人的指令（可选）") }}</span>
+              <UTextarea v-model="schedule_draft.handoff_instruction" variant="none" :placeholder="t('例如：把这些热点整理成选题')" :rows="2" autoresize :maxrows="5" class="w-full" :maxlength="HANDOFF_INSTRUCTION_MAX" :ui="{ base: 'px-0' }" />
+            </label>
+          </div>
+          <p class="sched-foot">{{ t("Bot 交回回答后，平台把回答和附件发给该房间的主持人；Bot 的内容只作材料。") }}</p>
           <div class="sched-group">
             <button type="button" class="sched-row sched-save"
               :disabled="schedule_saving || !schedule_draft.prompt.trim() || schedule_prompt_over || !/^\d{2}:\d{2}$/.test(schedule_draft.at)"
@@ -739,6 +774,8 @@ const loaded_work = computed(() => {
 .moss-bot-schedule-when { color: var(--ui-text-dimmed); font-size: 11px; font-variant-numeric: tabular-nums; }
 .moss-bot-schedule-source { overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-schedule-source .subtle-link { font-size: inherit; font-variant-numeric: tabular-nums; }
+.moss-bot-schedule-source.is-failed { color: var(--ui-error); }
+.sched-handoff-room { min-width: 150px; max-width: 60%; }
 .moss-bot-schedule-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 /* Schedule editor for an external bot's scheduled triggers. */
 .sched-settings { display: grid; gap: 8px; }

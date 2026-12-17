@@ -6783,8 +6783,8 @@ def tag_request_relays(connection, room_id, requests):
     if not requests:
         return
     relays = {row["message_id"]: row for row in connection.execute("""SELECT r.message_id,r.source_room_id,
-        r.origin,r.host,r.expect,s.system_kind AS source_kind,t.system_kind AS target_kind
-        FROM message_relays r JOIN room_directory t ON t.room_id=?
+        r.origin,r.host,r.expect,s.system_kind AS source_kind,t.system_kind AS target_kind,m.submission_id
+        FROM message_relays r JOIN messages m ON m.id=r.message_id JOIN room_directory t ON t.room_id=?
         LEFT JOIN room_directory s ON s.room_id=r.source_room_id
         WHERE r.message_id IN (SELECT value FROM json_each(?))""",
         (room_id, json.dumps([item["message_id"] for item in requests])))}
@@ -6796,6 +6796,8 @@ def tag_request_relays(connection, room_id, requests):
                     or (row["source_kind"] == "steward_private" and row["target_kind"] == "steward_group"))
         request["relay"] = {"origin": row["origin"], "authority": "superior" if superior and row["origin"] == "owner" else "",
                             **({"group_report": True} if row["source_kind"] == "steward_group" and row["target_kind"] == "steward_private" else {}),
+                            # Only the platform writes this id, from a Bot window's own scheduled run; a host cannot post one.
+                            **({"bot_handoff": True} if row["source_kind"] == "steward_bot" and (row["submission_id"] or "").startswith("bot-handoff-") else {}),
                             "from_room": row["source_room_id"], "host": row["host"], "expect": row["expect"],
                             "message_id": row["message_id"]}
 
@@ -6945,6 +6947,17 @@ def record_adopt_failure(connection, room_id, member, payload):
         raise ValueError(Text("成员尚未上报与之相符的会话"))
     connection.execute("INSERT OR REPLACE INTO member_adopt_failures (member_id,room_id,session_id,reason) VALUES (?,?,?,?)",
                        (member["id"], room_id, reported["session_id"], reason.strip()[:ADOPT_REASON_LIMIT]))
+
+
+def record_bot_handoff_failure(connection, room_id, execution_id, schedule_title, reason):
+    """Leave the owner a card in the Bot window saying why the answer of a scheduled run was not handed on; nobody is woken."""
+    text = Text("定时任务「{title}」的回答没有转交出去：{reason}", title=schedule_title, reason=reason)
+    message_id = connection.execute("INSERT INTO messages(room_id,author,text,source,submission_id,created_at) VALUES(?,?,?,?,?,?)",
+                                    (room_id, NOTICE_AUTHOR, text, "notice", f"bot-handoff-failed-{execution_id}",
+                                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))).lastrowid
+    save_text(connection, "message", message_id, "text", text)
+    connection.execute("INSERT INTO message_details (message_id,kind,submitted_by) VALUES (?,?,?)", (message_id, "notice", NOTICE_AUTHOR))
+    return message_id
 
 
 def require_fresh_member_token(connection, room_id, token):

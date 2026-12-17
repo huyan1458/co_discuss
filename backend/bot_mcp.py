@@ -93,8 +93,9 @@ TOOL_ARGUMENTS.update({
     "codiscuss_decline_requests": (("ticket", "request_ids"), {"request_ids": REQUEST_IDS},
                                   "Decline only your own pending requests by number from task_view."),
     "codiscuss_room_ask": (("ticket", "room_id", "text", "submission_id"), {**ROOM_ARGUMENT,
-        "text": {"type": "string", "maxLength": MAX_ANSWER}, "submission_id": {"type": "string", "minLength": 8, "maxLength": 64}},
-        "Ask the host of another permitted room. Reuse submission_id on retries and save receipt_id."),
+        "text": {"type": "string", "maxLength": MAX_ANSWER}, "submission_id": {"type": "string", "minLength": 8, "maxLength": 64},
+        "attachment_ids": {"type": "array", "maxItems": MAX_FILES, "uniqueItems": True, "items": {"type": "string"}}},
+        "Ask the host of another permitted room. Reuse submission_id on retries and save receipt_id. attachment_ids may name files visible in this window or uploaded in this task; the other room receives its own copy."),
     "codiscuss_room_reply": (("ticket", "receipt_id"), {"receipt_id": IDENTIFIER},
                             "Read the status or answer for your own cross-room receipt."),
 })
@@ -507,8 +508,10 @@ def submit_answer(connection, ticket, link, args, append):
     return tool_result(receipt)
 
 
-def call_tool(connection, bot_id, params, append, home, load, upload, room_tools):
-    """Dispatch one allowlisted tool with execution authorization under the writer lock."""
+def call_tool(connection, bot_id, params, append, home, load, upload, room_tools, handoff=None):
+    """Dispatch one allowlisted tool with execution authorization under the writer lock.
+
+    `handoff(ticket, link, answer_id)` runs once after a task's answer is first saved, to pass it on if the owner asked."""
     name, args = params.get("name"), params.get("arguments")
     if not isinstance(name, str) or name not in TOOL_ARGUMENTS or not isinstance(args, dict):
         return tool_error("invalid_tool")
@@ -569,8 +572,11 @@ def call_tool(connection, bot_id, params, append, home, load, upload, room_tools
     if name == "codiscuss_report_progress":
         return progress(connection, ticket, args, home)
     result = submit_answer(connection, ticket, link, args, append)
-    if result.get("structuredContent", {}).get("ok") and not has_progress(connection, ticket):
+    saved = result.get("structuredContent", {})
+    if saved.get("ok") and not has_progress(connection, ticket):
         connection.bot_prompt_version = 1
+    if saved.get("ok") and handoff and not late_answer:
+        handoff(ticket, link, saved["message_id"])
     return result
 
 
@@ -579,7 +585,7 @@ def rpc_error(identifier, code, message):
     return {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
 
 
-def rpc(connection, bot_id, payload, append, home, load, upload, room_tools):
+def rpc(connection, bot_id, payload, append, home, load, upload, room_tools, handoff=None):
     """Handle one stateless, JSON-response MCP request or notification."""
     identifier = payload.get("id")
     if identifier is not None and type(identifier) not in (str, int):
@@ -601,7 +607,7 @@ def rpc(connection, bot_id, payload, append, home, load, upload, room_tools):
     elif method == "tools/list":
         result = tools_list()
     elif method == "tools/call":
-        result = call_tool(connection, bot_id, params, append, home, load, upload, room_tools)
+        result = call_tool(connection, bot_id, params, append, home, load, upload, room_tools, handoff)
     else:
         return rpc_error(identifier, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": identifier, "result": result}

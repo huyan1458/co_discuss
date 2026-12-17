@@ -7441,6 +7441,22 @@ test('MOSS restricted private requests actually start read-only or fail before c
   }
 });
 
+test('a scheduled Bot result handed over by the platform tells the host which part is the owner instruction', async t => {
+  const { state, store, config } = await free_fixture(t);
+  config.api_home = config.directory;
+  state.claude_role = 'host';
+  const relay = { origin: 'report', authority: '', from_room: 'bot', message_id: 11, expect: 'none' };
+  state.pending = [{ id: 1, message_id: 11, purpose: 'route', relay: { ...relay, bot_handoff: true } }];
+  let task;
+  const runner = new FreeRoomRunner(config, store, async (_profile, _binding, delivered) => {
+    task = JSON.parse(readFileSync(delivered.task_path, 'utf8'));
+    return { status: 'accepted' };
+  });
+  await runner.tick();
+  assert.match(task.instructions, /预设的指令.*可以按它办事.*只是材料/);
+  assert.doesNotMatch(task.instructions, /不是房主的直接指令/);
+});
+
 test('an order room from a private link runs API members without web tools and other software as it is', async t => {
   for (const [adapter, supported] of [['api', true], ['claude', false]]) {
     await t.test(adapter, async t => {

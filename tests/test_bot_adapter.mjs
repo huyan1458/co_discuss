@@ -345,6 +345,28 @@ test('Bot schedules validate edits and claim a local minute before posting it', 
   assert.deepEqual(list_moss_bots(home)[0].schedules, []);
 });
 
+test('the owner sets, edits and clears a schedule hand-off without losing its last failure', async t => {
+  const home = temp_home(t), { bot_id } = prepare(home);
+  const rooms = { create: async () => 'room-id', update: async () => {} };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, rooms);
+  const item = { id: 'daily', title: '', prompt: 'Daily report', enabled: true, schedule: { at: '09:00' } };
+  const update = schedules => change_moss_bot(home, 'update', { bot_id, schedules }, rooms);
+  await assert.rejects(update([{ ...item, handoff: { room_id: '../x', instruction: 'go' } }]), /转交|hand/i);
+  await assert.rejects(update([{ ...item, handoff: { room_id: 'abc', instruction: 'x'.repeat(501) } }]), /500/);
+  await update([{ ...item, handoff: { room_id: ' target-room ', instruction: ' turn into topics ' } }]);
+  assert.deepEqual(list_moss_bots(home)[0].schedules[0].handoff, { room_id: 'target-room', instruction: 'turn into topics' });
+  // The platform's failure note on the schedule survives the owner's next edit and shows beside the hand-off.
+  const path = join(home, 'notify', 'moss-bots.json');
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  Object.assign(saved[bot_id].schedules[0], { last_run_at: new Date().toISOString(), last_status: 'failed', last_error: 'target archived' });
+  writeFileSync(path, JSON.stringify(saved));
+  await update([{ ...item, title: 'Renamed', handoff: { room_id: 'target-room', instruction: '' } }]);
+  const [edited] = list_moss_bots(home)[0].schedules;
+  assert.deepEqual([edited.last_error, edited.handoff], ['target archived', { room_id: 'target-room', instruction: '' }]);
+  await update([{ ...item }]);
+  assert.equal('handoff' in list_moss_bots(home)[0].schedules[0], false);
+});
+
 test('owner edits keep the Bot as creator of its schedules and cannot claim one for it', async t => {
   const home = temp_home(t), { bot_id } = prepare(home), now = new Date(2026, 11, 8, 9, 0, 1);
   const rooms = { create: async () => 'room-id', update: async () => {} };

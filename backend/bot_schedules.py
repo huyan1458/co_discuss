@@ -21,6 +21,8 @@ MAX_BOT_SCHEDULES = 8
 MAX_TITLE = 80
 MAX_PROMPT = 32000
 SCHEDULE_PREFIX = "moss-bot-schedule-"
+# A hand-off target that is not a room id: the owner's current main MOSS (steward) window.
+STEWARD_TARGET = "steward"
 # Messages the platform posts as the owner: schedule runs and the window card of a Bot's own cross-room question.
 MACHINE_PREFIXES = (SCHEDULE_PREFIX, "bot-ask-")
 TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
@@ -125,6 +127,32 @@ def public(item):
     return {key: item[key] for key in PUBLIC_FIELDS if key in item} | {"created_by": item.get("created_by", "user")}
 
 
+def handoff_of(home, bot_id, schedule_id):
+    """The owner's hand-off target of one schedule, `{room_id, instruction}`, or None. The Bot's tools never see or set it."""
+    data = _read(settings_path(home))
+    bots = data["bots"] if isinstance(data.get("bots"), dict) else data
+    entry = bots.get(bot_id)
+    for item in (entry.get("schedules") or []) if isinstance(entry, dict) else ():
+        if isinstance(item, dict) and item.get("id") == schedule_id:
+            handoff = item.get("handoff")
+            if isinstance(handoff, dict) and isinstance(handoff.get("room_id"), str):
+                return {"room_id": handoff["room_id"], "instruction": str(handoff.get("instruction") or ""),
+                        "title": item.get("title") or str(item.get("prompt", ""))[:40]}
+            return None
+    return None
+
+
+def mark_handoff(home, bot_id, schedule_id, error):
+    """Show a failed hand-off as the schedule's last status, with the reason; a delivered one leaves the status alone."""
+    def change(entry):
+        schedules = [item for item in (entry or {}).get("schedules") or [] if isinstance(item, dict)]
+        if not error or not any(item.get("id") == schedule_id for item in schedules):
+            return None, None
+        return {**entry, "schedules": [{**item, "last_status": "failed", "last_error": error[:500]} if item.get("id") == schedule_id
+                                       else item for item in schedules]}, None
+    change_bot(home, bot_id, change)
+
+
 def _values(args, current=None):
     """Validate the editable fields with the runner's rules; return the merged entry or an error code."""
     item = dict(current or {})
@@ -204,7 +232,8 @@ def dispatch(connection, home, bot_id, name, ticket, args, link):
         if index is None:
             return None, tool_error("schedule_not_found")
         current = schedules[index]
-        mine = current.get("created_by") == "bot"
+        # A schedule the owner attached a hand-off to is the owner's from then on: the Bot can only pause it.
+        mine = current.get("created_by") == "bot" and not current.get("handoff")
         if name == "codiscuss_schedule_remove":
             if not mine:
                 return None, tool_error("owner_schedule_can_only_be_paused")

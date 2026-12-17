@@ -117,11 +117,15 @@ def ask(connection, ticket, member, args, hooks):
                "relay": {"room_id": source, "host": label, "member": member["name"], "expect": "reply"}}
     connection.execute("SAVEPOINT bot_room_ask")
     try:
-        hooks["send"](connection, member, target, payload, ticket["execution_id"], bot_window=True)
-        receipt = connection.execute("""SELECT s.message_id,s.state FROM room_relay_sends s
-            JOIN messages m ON m.id=s.message_id WHERE m.room_id=? AND m.submission_id=?""",
-            (source, hooks["relay_key"](target, payload["submission_id"]))).fetchone()
-        connection.execute("INSERT INTO bot_relay_seats VALUES(?,?,?)", (receipt["message_id"], member["id"], submission))
+        with hooks["copies"](connection, member, target, args.get("attachment_ids", []), payload["submission_id"],
+                                ("ticket", ticket["ticket_hash"])) as copies:
+            if copies:
+                payload["attachment_ids"] = copies
+            hooks["send"](connection, member, target, payload, ticket["execution_id"], bot_window=True)
+            receipt = connection.execute("""SELECT s.message_id,s.state FROM room_relay_sends s
+                JOIN messages m ON m.id=s.message_id WHERE m.room_id=? AND m.submission_id=?""",
+                (source, hooks["relay_key"](target, payload["submission_id"]))).fetchone()
+            connection.execute("INSERT INTO bot_relay_seats VALUES(?,?,?)", (receipt["message_id"], member["id"], submission))
     except Exception:
         connection.execute("ROLLBACK TO bot_room_ask")
         raise

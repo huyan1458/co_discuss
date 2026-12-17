@@ -348,7 +348,7 @@ ${t("host-control 主持人代房主控制房间，须房主已为本房间勾�
         ${t("新房间复制本房间的智能调度、生图、API 上限、连续派活上限与主持人权限（不含新建房间），本房间可新建的数量有上限；两边各留一张链接卡片；重试沿用同一 --submission-id；")}
         ${t("rooms 查看父子房间；room list --query 标题片段 查找站点中的其他房间。")}
         ${t('MOSS 专用：windows 列出可联系的窗口和动作。群窗口可用 room-post --room private 上报，不支持 --interrupt 或 --speak。')}
-        ${t("room-post --room 房间编号 (--text 正文 | --body-file FILE) [--expect reply|none] [--reply-to 消息编号] [--interrupt] [--submission-id ID] 向同站点房间的主持人发言。回复本次执行的跨房请求即完成该请求；只有父房间可打断子房间。")}
+        ${t("room-post --room 房间编号 (--text 正文 | --body-file FILE) [--expect reply|none] [--reply-to 消息编号] [--interrupt] [--attachment 附件ID（可重复，最多 10 个）] [--submission-id ID] 向同站点房间的主持人发言。附件取本房间已发出或本次自己上传的，对方房间收到独立副本。回复本次执行的跨房请求即完成该请求；只有父房间可打断子房间。")}
         ${t("archive-room --room 房间编号 仅 MOSS 可存档自己创建的子房间。")}
         ${t('duty add --text 正文 [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty remove --id ID 仅 MOSS 可新增或移除职责。')}
   ${t("外部用户：guest-disconnect [--guest ID] 立即断开在场或等待入场的外部用户（无需勾选权限，不填 --guest 即当前那位）；外部用户在场期间暂不能改项目权限、模型与接入方式，邀请或请回成员，开启讨论与 Goal，设定时检查，启用或移动工作流，新建房间，向其他房间发言。")}
@@ -6123,6 +6123,7 @@ async function host_room_post(ctx, o) {
   const result = await ctx.call('/host-room-post', { target_room_id: o.room, text: o.text, submission_id,
     interrupt: Boolean(o.interrupt), ...(o.speak ? { speak: true } : {}), expect: o.expect || (o.reply_to ? 'none' : 'reply'),
     ...(o.reply_to !== undefined ? { reply_to: Number(o.reply_to) } : {}),
+    ...(o.attachment_ids?.length ? { attachment_ids: o.attachment_ids } : {}),
     ...(Number.isInteger(ctx.execution_id) ? { execution_id: ctx.execution_id } : {}),
     limit: settings.create_preferences?.relay_rounds ?? 0 }, target);
   const receipt = { room_id: o.room, message_id: result.message?.id ?? null, queued: result.queued ?? null,
@@ -7315,7 +7316,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     goal: { type: 'string' }, label: { type: 'string' }, description: { type: 'string' }, adapter: { type: 'string' }, 'submission-id': { type: 'string' },
     message: { type: 'string' }, minutes: { type: 'string' }, off: { type: 'boolean' }, list: { type: 'boolean' }, builtin: { type: 'boolean' }, new: { type: 'boolean' }, like: { type: 'string' },
     title: { type: 'string' }, members: { type: 'string' }, host: { type: 'string' }, cwd: { type: 'string' }, room: { type: 'string' }, folder: { type: 'string' },
-    guest: { type: 'string' }, account: { type: 'string' }, platform: { type: 'string' }, limit: { type: 'string' },
+    guest: { type: 'string' }, account: { type: 'string' }, platform: { type: 'string' }, limit: { type: 'string' }, attachment: { type: 'string', multiple: true },
   } });
   if (values.help || !positionals.length) return process.stdout.write(command_help(positionals[0]));
   if (positionals[0] === 'strategies') {
@@ -7338,7 +7339,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     const { member, order, revision, name, access, model, effort, execution, text, goal, label, description, adapter } = values;
     const result = await host_control(service_home(), positionals[1], { member, order, revision, name, access, model, effort, service_tier: values['service-tier'], execution, text, goal,
       label, description, adapter, message: values.message, minutes: values.minutes, off: values.off, list: values.list, new: values.new, do: values.do, submission_id: values['submission-id'],
-      title: values.title, members: values.members, host: values.host, cwd: values.cwd, room: values.room, guest: values.guest, expect: values.expect, reply_to: values['reply-to'], interrupt: values.interrupt, speak: values.speak, body_file: values['body-file'], host_model: values['host-model'], host_effort: values['host-effort'], host_service_tier: values['host-service-tier'], access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE,
+      title: values.title, members: values.members, host: values.host, cwd: values.cwd, room: values.room, guest: values.guest, expect: values.expect, reply_to: values['reply-to'], interrupt: values.interrupt, speak: values.speak, attachment_ids: values.attachment, body_file: values['body-file'], host_model: values['host-model'], host_effort: values['host-effort'], host_service_tier: values['host-service-tier'], access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE,
       folder: values.folder, preset: values.preset, project_access: values['project-access'], like: values.like, ...(positionals[1] === 'duty' ? { do: positionals[2], id: values.id, ...duty_schedule_options(values) } : {}) });
     return process.stdout.write(`${JSON.stringify(result)}
 `);

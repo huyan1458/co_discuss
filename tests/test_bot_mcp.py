@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import inspect
 import json
 import tempfile
 import threading
@@ -359,6 +360,367 @@ class BotMCPTests(unittest.TestCase):
             "reply_to": execution["requests"][0]["message_id"], "submission_id": uuid.uuid4().hex,
         }, headers={"X-Discussion-Token": client.owner, "X-Acting-Member-Token": self.host_token})
         self.assertEqual(response[0], 200, response)
+
+    def _attachments(self, room):
+        """Every attachment record of a room, with the files stored under the database's attachment directory."""
+        with closing(connect_db(self.local[0])) as connection:
+            return [dict(row) for row in connection.execute("SELECT * FROM attachments WHERE room_id=?", (room,))]
+
+    def _stored_files(self):
+        root = attachment_path(self.local[0], {"id": ""})
+        return {path.name for path in root.iterdir()} if root.exists() else set()
+
+    def _upload(self, client, ticket, name, data):
+        return client.tool("upload_attachment", ticket=ticket, file_name=name, content_type="text/plain",
+                           data_base64=base64.b64encode(data).decode())["structuredContent"]
+
+    def test_room_ask_carries_files_as_independent_copies_or_sends_nothing(self):
+        client = self._start_client()
+        source, target = client.create()["id"], self._project_room(client, "Project")
+        _, ticket, message_id = client.start(source)
+        brief = self._upload(client, ticket, "brief.txt", b"hot topics")
+        private = write_attachment(self.local[0], source, message_id, "private.txt", "text/plain", b"secret", private=True)
+        before = self._stored_files()
+        ask = dict(ticket=ticket, room_id=target, text="Look at the file", submission_id="window-ask-file")
+        # A bad second file must leave neither a message, a record nor the bytes already copied for the first.
+        for bad in (uuid.uuid4().hex, private):
+            self.assertTrue(client.tool("room_ask", **ask, attachment_ids=[brief["attachment_id"], bad])["isError"])
+            self.assertEqual((self._attachments(target), self._stored_files()), ([], before))
+            self.assertEqual(client.room(f"/{target}/messages")[1]["messages"], [])
+        first = client.tool("room_ask", **ask, attachment_ids=[brief["attachment_id"]])["structuredContent"]
+        again = client.tool("room_ask", **ask, attachment_ids=[brief["attachment_id"]])["structuredContent"]
+        self.assertEqual((again["receipt_id"], again["duplicate"]), (first["receipt_id"], True))
+        messages = client.room(f"/{target}/messages")[1]["messages"]
+        self.assertEqual(len(messages), 1)
+        copy = messages[0]["attachments"][0]
+        self.assertEqual((copy["file_name"], copy["size"]), ("brief.txt", 10))
+        self.assertNotEqual(copy["id"], brief["attachment_id"])
+        self.assertEqual(attachment_path(self.local[0], copy).read_bytes(), b"hot topics")
+        self.assertEqual(len(self._attachments(target)), 1)
+
+    def test_unsent_upload_leaves_the_room_only_from_the_run_that_made_it(self):
+        client = self._start_client()
+        source, target = client.create()["id"], self._project_room(client, "Project")
+        _, first, _ = client.start(source)
+        left = self._upload(client, first, "left.txt", b"left behind")
+        self.assertTrue(client.tool("submit_answer", ticket=first, answer="done")["structuredContent"]["ok"])
+        _, second, _ = client.start(source, "again")
+        ask = dict(ticket=second, room_id=target, text="Look", submission_id="window-ask-old")
+        self.assertTrue(client.tool("room_ask", **ask, attachment_ids=[left["attachment_id"]])["isError"])
+        self.assertEqual((self._attachments(target), client.room(f"/{target}/messages")[1]["messages"]), ([], []))
+        mine = self._upload(client, second, "mine.txt", b"this run")
+        self.assertNotIn("isError", client.tool("room_ask", **ask, attachment_ids=[mine["attachment_id"]]))
+        self.assertEqual([row["file_name"] for row in self._attachments(target)], ["mine.txt"])
+
+    def test_host_room_post_takes_an_unsent_upload_only_from_its_own_execution(self):
+        client = self._start_client()
+        source, target = self._project_room(client, "Source"), self._project_room(client, "Target")
+        client.prompt(source, "material")
+        host = next(row for row in client.room(f"/{source}")[1]["free"]["members"] if row["role"] == "host")
+        status, execution = client.room(f"/{source}/executions", {"member_id": host["id"], "client_id": uuid.uuid4().hex})
+        self.assertIn(status, (200, 201), execution)
+
+        def unsent(name, created_at):
+            identifier, data = uuid.uuid4().hex, name.encode()
+            path = attachment_path(self.local[0], {"id": identifier})
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+            with closing(connect_db(self.local[0])) as connection, connection:
+                connection.execute("""INSERT INTO attachments(id,room_id,private_scope,position,file_name,content_type,size,sha256,
+                    actor,submission_id,created_at) VALUES(?,?,0,0,?,'text/plain',?,?,'Claude',?,?)""",
+                    (identifier, source, name, len(data), hashlib.sha256(data).hexdigest(), identifier, created_at))
+            return identifier
+
+        headers = {"X-Discussion-Token": client.owner, "X-Acting-Member-Token": self.host_token}
+        post = lambda identifier, **patch: client.request(f"/api/rooms/{source}/host-room-post", {
+            "target_room_id": target, "text": "please read", "expect": "none", "submission_id": uuid.uuid4().hex,
+            "execution_id": execution["id"], "attachment_ids": [identifier], **patch}, headers=headers)
+        # Uploaded before this execution began, or posted without naming one: refused and nothing copied.
+        old = unsent("old.txt", "2000-01-01T00:00:00+00:00")
+        self.assertGreaterEqual(post(old)[0], 400)
+        fresh = unsent("fresh.txt", time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 5)))
+        self.assertGreaterEqual(post(fresh, execution_id=None)[0], 400)
+        self.assertEqual(self._attachments(target), [])
+        self.assertEqual(post(fresh)[0], 200)
+        self.assertEqual([row["file_name"] for row in self._attachments(target)], ["fresh.txt"])
+
+    def test_host_room_post_files_wait_in_the_queue_and_arrive_whole(self):
+        client = self._start_client()
+        source, target = self._project_room(client, "Source"), self._project_room(client, "Target")
+        message_id = client.prompt(source, "material")
+        plan = write_attachment(self.local[0], source, message_id, "plan.txt", "text/plain", b"plan bytes")
+        own = write_attachment(self.local[0], source, None, "draft.txt", "text/plain", b"not mine")
+        headers = {"X-Discussion-Token": client.owner, "X-Acting-Member-Token": self.host_token}
+        body = {"target_room_id": target, "text": "please read", "expect": "none", "submission_id": "relay-file-0001"}
+        post = lambda **patch: client.request(f"/api/rooms/{source}/host-room-post", {**body, **patch}, headers=headers)
+        client.prompt(target, "busy with this first")
+        before = self._stored_files()
+        # Another member's unsent upload, a missing file, or too many files: nothing is sent or copied.
+        for refused in ([own], [uuid.uuid4().hex], [plan, plan]):
+            self.assertGreaterEqual(post(attachment_ids=refused)[0], 400)
+            self.assertEqual((self._attachments(target), self._stored_files()), ([], before))
+        status, sent = post(attachment_ids=[plan])
+        self.assertEqual(status, 200, sent)
+        self.assertIn("queued", sent)
+        self.assertEqual(post(attachment_ids=[plan])[1]["queued"], sent["queued"])
+        waiting = self._attachments(target)
+        self.assertEqual([(row["file_name"], row["message_id"]) for row in waiting], [("plan.txt", None)])
+        host = next(row for row in client.room(f"/{target}")[1]["free"]["members"] if row["role"] == "host")
+        self._answer_host(client, target, host, "done with the first")
+        delivered = [item for item in client.room(f"/{target}/messages")[1]["messages"] if item["attachments"]]
+        self.assertEqual(len(delivered), 1)
+        copy = delivered[0]["attachments"][0]
+        self.assertEqual((copy["id"], copy["file_name"]), (waiting[0]["id"], "plan.txt"))
+        self.assertEqual(attachment_path(self.local[0], copy).read_bytes(), b"plan bytes")
+        self.assertEqual(len(self._attachments(target)), 1)
+        # The source file was published already and is still there, untouched.
+        self.assertEqual(attachment_path(self.local[0], {"id": plan}).read_bytes(), b"plan bytes")
+
+    def _schedule_handoff(self, room, target, **handoff):
+        settings = self.local[1] / "notify" / "moss-bots.json"
+        config = json.loads(settings.read_bytes())
+        # Created by the Bot, then given a target by the owner: from then on the Bot can only pause it.
+        item = {"id": "daily", "title": "每日热点", "prompt": "汇总", "enabled": True, "schedule": {"at": "08:00"},
+                "created_by": "bot", "source_message_id": 1,
+                "handoff": {"room_id": target, "instruction": "请整理成选题", **handoff}}
+        config["moss"].update(room_id=room, enabled=True, schedules=[item])
+        settings.write_text(json.dumps(config), encoding="utf-8")
+        return settings
+
+    def _scheduled_run(self, client, room, slot):
+        status, posted = client.room(f"/{room}/messages", {"author": "用户", "text": "汇总", "steward_scheduled": True,
+            "duty_id": "daily", "deliver": "window", "submission_id": "moss-bot-schedule-" + slot * 64})
+        self.assertEqual(status, 201, posted)
+        return client.claim_bot(room)
+
+    def test_scheduled_answer_is_handed_to_the_room_once_and_not_back(self):
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        self._schedule_handoff(room, target)
+        _, ticket = self._scheduled_run(client, room, "a")
+        hot = self._upload(client, ticket, "hot.txt", b"hot")
+        answered = client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
+                               attachment_ids=[hot["attachment_id"]])["structuredContent"]
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
+                                    attachment_ids=[hot["attachment_id"]])["structuredContent"]["duplicate"])
+        messages = client.room(f"/{target}/messages")[1]["messages"]
+        self.assertEqual(len(messages), 1)
+        text = messages[0]["text"]
+        self.assertTrue(text.startswith("房主为这条定时任务预设的指令：\n请整理成选题\n\n——"), text)
+        self.assertTrue(all(part in text for part in ("每日热点", "只是材料", "今日热点 [文件 #1]")), text)
+        self.assertEqual(attachment_path(self.local[0], messages[0]["attachments"][0]).read_bytes(), b"hot")
+        self.assertEqual(len(self._attachments(target)), 1)
+        # The Bot window keeps its answer and a sent card; the host answering later wakes nobody in it.
+        self.assertEqual([m["id"] for m in client.room(f"/{room}/messages")[1]["messages"] if m["id"] == answered["message_id"]],
+                         [answered["message_id"]])
+        host = next(row for row in client.room(f"/{target}")[1]["free"]["members"] if row["role"] == "host")
+        self._answer_host(client, target, host, "已整理")
+        view = client.room(f"/{room}")[1]
+        self.assertEqual([r for r in view["free"]["requests"] if r["status"] in ("pending", "delivering")], [])
+        self.assertEqual(len([m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "room_relay_sent"]), 1)
+
+    def test_failed_handoff_keeps_the_answer_and_says_why(self):
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        settings = self._schedule_handoff(room, target)
+        self.assertEqual(client.room(f"/{target}/archive", {"actor": "用户"})[0], 200)
+        _, ticket = self._scheduled_run(client, room, "c")
+        answered = client.tool("submit_answer", ticket=ticket, answer="今日热点")["structuredContent"]
+        self.assertTrue(answered["ok"])
+        self.assertEqual(client.room(f"/{target}/messages")[1]["messages"], [])
+        notices = [m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("没有转交出去", notices[0]["text"])
+        saved = json.loads(settings.read_bytes())["moss"]["schedules"][0]
+        self.assertEqual(saved["last_status"], "failed")
+        self.assertTrue(saved["last_error"])
+        self.assertEqual(saved["handoff"]["room_id"], target)
+
+    def test_disk_error_while_copying_files_keeps_the_answer_and_says_why(self):
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        settings = self._schedule_handoff(room, target)
+        _, ticket = self._scheduled_run(client, room, "d")
+        hot = self._upload(client, ticket, "hot.txt", b"hot")
+        before = self._stored_files()
+        with patch("backend.server.copy_attachment_bytes", side_effect=OSError(28, "No space left on device")):
+            answered = client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
+                                   attachment_ids=[hot["attachment_id"]])["structuredContent"]
+        self.assertTrue(answered["ok"])
+        self.assertEqual((client.room(f"/{target}/messages")[1]["messages"], self._attachments(target), self._stored_files()),
+                         ([], [], before))
+        messages = client.room(f"/{room}/messages")[1]["messages"]
+        self.assertIn(answered["message_id"], [m["id"] for m in messages])
+        self.assertEqual(len([m for m in messages if m["source"] == "notice" and "没有转交出去" in m["text"]]), 1)
+        saved = json.loads(settings.read_bytes())["moss"]["schedules"][0]
+        self.assertEqual(saved["last_status"], "failed")
+        self.assertIn("No space", saved["last_error"])
+
+    def _steward_room(self, client):
+        status, room = client.room("", {"title": "MOSS", "host": "Claude", "system_kind": "steward",
+            "members": [{"name": "Claude", "token": self.host_token, "adapter": "claude"}]})
+        self.assertEqual(status, 201, room)
+        return room["id"]
+
+    def test_scheduled_answer_can_be_handed_to_the_steward_but_the_bot_cannot_reach_it(self):
+        client = self._start_client()
+        room, steward = client.create()["id"], self._steward_room(client)
+        settings = self._schedule_handoff(room, "steward", instruction="请按热点建房")
+        _, ticket = self._scheduled_run(client, room, "e")
+        hot = self._upload(client, ticket, "hot.txt", b"hot")
+        # The Bot's own room_ask never reaches the steward, whatever the owner set.
+        ask = dict(ticket=ticket, room_id=steward, text="派活", submission_id="window-ask-steward")
+        self.assertTrue(client.tool("room_ask", **ask)["isError"])
+        self.assertEqual(client.room(f"/{steward}/messages")[1]["messages"], [])
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
+                                    attachment_ids=[hot["attachment_id"]])["structuredContent"]["ok"])
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点 " + hot["placeholder"],
+                                    attachment_ids=[hot["attachment_id"]])["structuredContent"]["duplicate"])
+        messages = client.room(f"/{steward}/messages")[1]["messages"]
+        self.assertEqual(len(messages), 1)
+        text = messages[0]["text"]
+        self.assertTrue(text.startswith("房主为这条定时任务预设的指令：\n请按热点建房"), text)
+        self.assertTrue(all(part in text for part in ("每日热点", "只是材料", "今日热点 [文件 #1]")), text)
+        self.assertEqual((messages[0]["relay_to"], messages[0]["relay_expect"]), ("Claude", "none"))
+        self.assertEqual(attachment_path(self.local[0], messages[0]["attachments"][0]).read_bytes(), b"hot")
+        self.assertEqual(len(self._attachments(steward)), 1)
+        woken = [r for r in client.room(f"/{steward}")[1]["free"]["requests"] if r["status"] in ("pending", "delivering")]
+        self.assertEqual(len(woken), 1)
+        saved = json.loads(settings.read_bytes())["moss"]["schedules"][0]
+        self.assertNotEqual(saved.get("last_status"), "failed")
+        # The steward answering later wakes nobody in the Bot window.
+        host = next(row for row in client.room(f"/{steward}")[1]["free"]["members"] if row["role"] == "host")
+        self._answer_host(client, steward, host, "已建房")
+        view = client.room(f"/{room}")[1]
+        self.assertEqual([r for r in view["free"]["requests"] if r["status"] in ("pending", "delivering")], [])
+
+    def test_empty_instruction_is_said_so_and_any_error_keeps_the_answer(self):
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        settings = self._schedule_handoff(room, target, instruction="")
+        _, ticket = self._scheduled_run(client, room, "i")
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点")["structuredContent"]["ok"])
+        sent = client.room(f"/{target}/messages")[1]["messages"]
+        self.assertTrue(sent[0]["text"].startswith("房主没有为这条定时任务预设指令。\n\n——"), sent[0]["text"])
+        # An error nobody listed (here a KeyError, standing for a locked database or a bug) must not cost the answer.
+        for slot, failure in (("j", patch("backend.server.send_bot_handoff", side_effect=KeyError("boom"))),
+                              ("k", patch("backend.server.bot_schedules.handoff_of", side_effect=OSError("config unreadable")))):
+            _, ticket = self._scheduled_run(client, room, slot)
+            with failure:
+                answered = client.tool("submit_answer", ticket=ticket, answer="再来一份 " + slot)["structuredContent"]
+            self.assertTrue(answered["ok"])
+            messages = client.room(f"/{room}/messages")[1]["messages"]
+            self.assertIn(answered["message_id"], [m["id"] for m in messages])
+            self.assertTrue(any(m["source"] == "notice" and "没有转交出去" in m["text"] for m in messages[-3:]))
+        self.assertEqual(len(client.room(f"/{target}/messages")[1]["messages"]), 1)
+        self.assertEqual(json.loads(settings.read_bytes())["moss"]["schedules"][0]["last_status"], "failed")
+
+    def test_faults_around_the_handoff_itself_never_cost_the_answer(self):
+        import sqlite3
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        self._schedule_handoff(room, target)
+        from backend import server
+        real_load_texts = server.load_texts
+
+        def locked_inside_handoff(*args, **kwargs):
+            if any(frame.function == "deliver_bot_handoff" for frame in inspect.stack(0)):
+                raise sqlite3.OperationalError("database is locked")
+            return real_load_texts(*args, **kwargs)
+
+        faults = (("m", patch("backend.server.load_texts", side_effect=locked_inside_handoff)),
+                  ("n", patch("backend.server.send_bot_handoff", side_effect=KeyError("boom"))))
+        for slot, fault in faults:
+            _, ticket = self._scheduled_run(client, room, slot)
+            extra = patch("backend.server.record_bot_handoff_failure", side_effect=RuntimeError("card failed")) if slot == "n" else None
+            with fault:
+                if extra:
+                    with extra, patch("backend.server.bot_schedules.mark_handoff", side_effect=RuntimeError("row failed")):
+                        answered = client.tool("submit_answer", ticket=ticket, answer="回答 " + slot)["structuredContent"]
+                else:
+                    answered = client.tool("submit_answer", ticket=ticket, answer="回答 " + slot)["structuredContent"]
+            self.assertTrue(answered["ok"], slot)
+            self.assertIn(answered["message_id"], [m["id"] for m in client.room(f"/{room}/messages")[1]["messages"]])
+            self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="回答 " + slot)["structuredContent"]["duplicate"])
+        self.assertEqual(client.room(f"/{target}/messages")[1]["messages"], [])
+        # The first fault could still leave its card (no task id, so no row to mark); the second failed both writes.
+        notices = [m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("没有转交出去", notices[0]["text"])
+
+    def test_steward_woken_by_a_handoff_can_still_message_a_project_room(self):
+        client = self._start_client()
+        room, steward, project = client.create()["id"], self._steward_room(client), self._project_room(client, "Project")
+        self._schedule_handoff(room, "steward")
+        _, ticket = self._scheduled_run(client, room, "l")
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点")["structuredContent"]["ok"])
+        host = next(row for row in client.room(f"/{steward}")[1]["free"]["members"] if row["role"] == "host")
+        status, execution = client.room(f"/{steward}/executions", {"member_id": host["id"], "client_id": uuid.uuid4().hex})
+        self.assertIn(status, (200, 201), execution)
+        self.assertEqual(execution["requests"][0]["relay"]["origin"], "report")
+        response = client.request(f"/api/rooms/{steward}/host-room-post", {
+            "target_room_id": project, "text": "请按热点开工", "expect": "none", "execution_id": execution["id"],
+            "submission_id": uuid.uuid4().hex}, headers={"X-Discussion-Token": client.owner, "X-Acting-Member-Token": self.host_token})
+        self.assertEqual(response[0], 200, response)
+        self.assertEqual([m["text"] for m in client.room(f"/{project}/messages")[1]["messages"]], ["请按热点开工"])
+
+    def test_the_bot_cannot_read_the_owners_handoff_instruction_back(self):
+        client = self._start_client()
+        room, target, steward = client.create()["id"], self._project_room(client, "AI热点快讯"), self._steward_room(client)
+        secret = "房主预设-不给Bot看"
+        for slot, destination in (("g", target), ("h", "steward")):
+            self._schedule_handoff(room, destination, instruction=secret)
+            _, ticket = self._scheduled_run(client, room, slot)
+            self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点 " + slot)["structuredContent"]["ok"])
+        self.assertEqual(len(client.room(f"/{steward}/messages")[1]["messages"]), 1)
+        _, ticket, _ = client.start(room, "看看有什么")
+        listed = client.tool("message_list", ticket=ticket)
+        self.assertIn("已转交给", json.dumps(listed, ensure_ascii=False))
+        self.assertNotIn(secret, json.dumps(listed, ensure_ascii=False))
+        cards = [m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "room_relay_sent"]
+        self.assertEqual(len(cards), 2)
+        for card in cards:
+            self.assertNotIn(secret, card["text"])
+            self.assertIn("已转交给", card["text"])
+            viewed = client.tool("message_view", ticket=ticket, message_id=card["id"])
+            self.assertIn("已转交给", json.dumps(viewed, ensure_ascii=False))
+            self.assertNotIn(secret, json.dumps(viewed, ensure_ascii=False))
+
+    def test_handoff_to_the_steward_fails_visibly_when_the_cross_room_switch_is_off(self):
+        client = self._start_client()
+        room, steward = client.create()["id"], self._steward_room(client)
+        settings = self._schedule_handoff(room, "steward")
+        (self.local[1] / "launch-settings.json").write_text(json.dumps({"steward": {"create_rooms": False}}), encoding="utf-8")
+        _, ticket = self._scheduled_run(client, room, "f")
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="今日热点")["structuredContent"]["ok"])
+        self.assertEqual(client.room(f"/{steward}/messages")[1]["messages"], [])
+        notices = [m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("没有转交出去", notices[0]["text"])
+        saved = json.loads(settings.read_bytes())["moss"]["schedules"][0]
+        self.assertEqual(saved["last_status"], "failed")
+        self.assertTrue(saved["last_error"])
+
+    def test_only_the_owner_sets_a_handoff_and_a_run_without_one_sends_nothing(self):
+        client = self._start_client()
+        room, target = client.create()["id"], self._project_room(client, "AI热点快讯")
+        settings = self._schedule_handoff(room, target)
+        _, ticket, _ = client.start(room, "改定时任务")
+        listed = client.tool("schedule_list", ticket=ticket)["structuredContent"]["schedules"]
+        self.assertNotIn("handoff", listed[0])
+        # The task above was sent by the owner, so the Bot may change schedules: still not the hand-off, and the
+        # schedule the owner attached one to can only be paused.
+        added = client.tool("schedule_add", ticket=ticket, prompt="more", at="06:00", handoff={"room_id": target})
+        self.assertTrue(added["isError"])
+        made = client.tool("schedule_add", ticket=ticket, prompt="more", at="06:00")["structuredContent"]["schedule"]
+        self.assertNotIn("handoff", made)
+        self.assertEqual(client.tool("schedule_update", ticket=ticket, schedule_id="daily", prompt="Other")["content"][0]["text"],
+                         "owner_schedule_can_only_be_paused")
+        saved = json.loads(settings.read_bytes())["moss"]["schedules"]
+        self.assertEqual(saved[0]["handoff"], {"room_id": target, "instruction": "请整理成选题"})
+        client.tool("submit_answer", ticket=ticket, answer="已改")
+        # A task the owner typed is not a schedule run: its answer stays in the window.
+        self.assertEqual(client.room(f"/{target}/messages")[1]["messages"], [])
 
     def test_requires_separate_bot_credentials(self):
         client = self._start_client()

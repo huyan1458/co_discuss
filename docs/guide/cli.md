@@ -139,6 +139,7 @@
 - `codiscuss steward ask cloudflare-deploy --confirm` 请平台主理人部署或更新自己的 Cloudflare 线上站点；写入 Cloudflare 前它仍会逐步征求同意。
 - `codiscuss steward history` 列出以前换软件时存档的旧 MOSS 对话（现在换软件保留原对话，不再存档）；`codiscuss steward delete ROOM --confirm` 删除其中一个。
 - MOSS 执行中可用 `codiscuss launch host-control room-post --room ROOM --interrupt --body-file FILE` 定向补充本窗口仍有效的委托。不能实时插入时按普通传话投递，不会停止或撤回执行。私信的补充来自其他渠道时，只有明确选择才用 `codiscuss channel send --channel CHANNEL` 两步发送。
+- 主持人跨房传话 `room-post` 可加 `--attachment 附件ID`（可重复，最多 10 个）：取本房间已发出的附件，或本次执行自己上传、尚未发出的附件，不含私聊附件与已删除的。对方房间收到独立的副本，文件名与内容不变，也可预览、下载；对方忙时附件随消息一起排队。带不过去时（超出对方站点的附件上限、原件已删除等）整条不发并说明原因，同一 `--submission-id` 重试不会产生第二份。Bot 的 `codiscuss_room_ask` 同样可带 `attachment_ids`。
 - `codiscuss launch host-control windows` 列出当前 MOSS 可联系的窗口与动作。群只见 `private` 上报地址，用 `codiscuss launch host-control room-post --room private --body-file FILE [--expect reply|none]` 提交。缺私信窗口返回 409，不会改投。私信按原上报编号和来源群回复。
 
 ### 查群记录与附件

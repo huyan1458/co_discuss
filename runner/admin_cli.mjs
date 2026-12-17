@@ -111,6 +111,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
+  + t('    update 的 JSON 里 schedules[].handoff = {"room_id": 房间, "instruction": 指令} 设定定时任务完成后交给哪个房间（room_id 填 "steward" 交给主理人），留空为不转交') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
   + '  storage object --provider s3 --url HTTPS_URL --region REGION --bucket BUCKET --key-file JSON_FILE [--account NAME]\n'
   + t('  storage object [--account NAME] [[--url URL --key-file FILE|- | --use-admin] [--retention-days N] [--quota-mib N] [--threshold-mib N] | --test | --clear]  管理云空间') + '\n'
