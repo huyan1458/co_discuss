@@ -104,7 +104,7 @@ function show_code_rooms(code) {
 }
 
 // ---- Changing a listed service in place (#35146, #35557): no read/edit modes; each field saves on its own ----
-// Text fields save when they lose focus, the timeout when it changes, a new template once its check passes.
+// Text fields save when they lose focus, the timeout when its popover closes, a new template once its check passes.
 const TEXT_FIELDS = ["title", "intro", "contact", "brief"];
 const draft = ref(null);
 let saved = null;
@@ -205,6 +205,19 @@ function set_link_state(target, action) {
     bridge.notify("info", { pause: t("服务已暂停：不能新开房间，已开的房间对方只能看不能发"), resume: t("服务已恢复"), revoke: t("服务已下架") }[action]);
   });
 }
+
+// "单任务最长" opens the shared wheels in a small popover under its value. The wheels only update the draft while they
+// turn; closing the popover (outside, the value, Esc or its close button) settles them and saves once.
+const timeout_open = ref(false);
+let timeout_picker = null;
+function set_timeout_open(open) {
+  if (!open && timeout_open.value) {
+    timeout_picker?.settle();
+    save_field("timeout_minutes");
+  }
+  timeout_open.value = open;
+}
+watch([tab, () => props.linkId], () => set_timeout_open(false), { flush: "sync" });
 
 function change_jev(target, mode) {
   if (mode === hire_jev_mode(target)) return;
@@ -443,7 +456,7 @@ function lease_text(lease) {
         <ServiceRooms v-if="shown_rooms.length" :rooms="shown_rooms" show-code @watch-room="emit('watch-room', $event)" />
         <p v-else class="order-link-empty">{{ !order_links_state.rooms ? t("正在读取…") : room_code ? t("还没有房间。对方输入这个码后，开的房间会列在这里。") : t("还没有服务房间。") }}</p>
       </template>
-      <dl v-else-if="hiring" class="service-config">
+      <dl v-else-if="hiring" class="service-config config-group">
         <dt>{{ t("专家") }}</dt><dd>{{ expert }}</dd>
         <dt>{{ t("只读资料目录") }}</dt><dd>{{ (link.hire?.lender_read_roots || []).join("\n") || t("无") }}</dd>
         <dt>{{ t("联网") }}</dt><dd>{{ link.hire?.public_web ? t("允许（只访问公网）") : t("关闭") }}</dd>
@@ -463,40 +476,63 @@ function lease_text(lease) {
         <dt>{{ t("给这位专家的说明") }}</dt><dd>{{ link.service_note || link.brief || "—" }}</dd>
         <dt>{{ t("上架方式") }}</dt><dd>{{ t("借出专家") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</dd>
       </dl>
-      <template v-else>
-        <p class="order-new-hint">{{ t("改完自动保存，对之后新开的房间和任务生效，已开的房间不变") }}</p>
-        <div class="config-sections">
-          <section class="config-section">
-            <header><h3>{{ t("对外展示") }}</h3><small>{{ t("访客打开服务链接时看到") }}</small></header>
-            <dl class="service-config">
-              <dt>{{ t("名称") }}</dt><dd><UInput v-model="draft.title" :maxlength="80" class="w-full" :disabled="busy.has('edit:title')" @change="save_field('title')" /></dd>
-              <dt>{{ t("对外简介") }}</dt><dd><UTextarea v-model="draft.intro" :maxlength="1000" :rows="2" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('intro')" /></dd>
-              <dt>{{ t("联系方式") }}</dt><dd><UTextarea v-model="draft.contact" :maxlength="200" :rows="1" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('contact')" /></dd>
-            </dl>
-          </section>
-          <section class="config-section">
-            <header><h3>{{ t("房间配置") }}</h3><small>{{ t("访客新开的房间按这里配置，访客看不到") }}</small></header>
-            <dl class="service-config">
-              <dt>{{ t("房间模板") }}</dt>
-              <dd class="config-template">
-                <RoomTemplateBar v-model="draft.template_id" />
-                <small v-if="template_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
-              </dd>
-              <dt>{{ t("工作流") }}</dt><dd class="is-locked" :title="t('工作流随房间模板，换模板即可更换')">{{ shown_workflow }}</dd>
-              <dt>{{ t("给主持人的服务说明") }}</dt><dd><UTextarea v-model="draft.brief" :maxlength="2000" :rows="3" autoresize class="w-full" :placeholder="t('未填写')" @change="save_field('brief')" /></dd>
-            </dl>
-          </section>
-          <section class="config-section">
-            <header><h3>{{ t("计费与上架") }}</h3><small>{{ t("带锁的两项改了会让已发出的使用码对不上") }}</small></header>
-            <dl class="service-config">
-              <dt>{{ t("单任务最长") }}</dt>
-              <dd><UInput v-model="draft.timeout_minutes" type="number" :min="1" :max="TIMEOUT_MAX" class="config-timeout" @change="save_field('timeout_minutes')"><template #trailing><span class="order-days-unit">{{ t("分钟") }}</span></template></UInput></dd>
-              <dt>{{ t("计费方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><span class="config-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ mode_text(link.delivery) }}</span></dd>
-              <dt>{{ t("上架方式") }}</dt><dd class="is-locked" :title="LOCKED_REASON"><span class="config-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</span></dd>
-            </dl>
-          </section>
+      <div v-else class="config-form">
+        <p class="config-note">{{ t("改完自动保存，对之后新开的房间和任务生效，已开的房间不变") }}</p>
+        <header class="config-group-title"><h3>{{ t("对外展示") }}</h3><small>{{ t("访客打开服务链接时看到") }}</small></header>
+        <div class="config-group">
+          <label class="config-field">
+            <span>{{ t("名称") }}</span>
+            <UInput v-model="draft.title" variant="none" :maxlength="80" class="w-full" :ui="{ base: 'px-0' }" :disabled="busy.has('edit:title')" @change="save_field('title')" />
+          </label>
+          <label class="config-field">
+            <span>{{ t("对外简介") }}</span>
+            <UTextarea v-model="draft.intro" variant="none" :maxlength="1000" :rows="1" autoresize class="w-full" :ui="{ base: 'px-0' }" :placeholder="t('未填写')" @change="save_field('intro')" />
+          </label>
+          <label class="config-field">
+            <span>{{ t("联系方式") }}</span>
+            <UTextarea v-model="draft.contact" variant="none" :maxlength="200" :rows="1" autoresize class="w-full" :ui="{ base: 'px-0' }" :placeholder="t('未填写')" @change="save_field('contact')" />
+          </label>
         </div>
-      </template>
+        <header class="config-group-title"><h3>{{ t("房间配置") }}</h3><small>{{ t("访客新开的房间按这里配置，访客看不到") }}</small></header>
+        <div class="config-group">
+          <div class="config-row config-row-stack">
+            <span>{{ t("房间模板") }}</span>
+            <RoomTemplateBar v-model="draft.template_id" />
+            <small v-if="template_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
+          </div>
+          <div class="config-row" :title="t('工作流随房间模板，换模板即可更换')">
+            <span>{{ t("工作流") }}</span>
+            <span class="config-value is-locked">{{ shown_workflow }}</span>
+          </div>
+          <label class="config-field">
+            <span>{{ t("给主持人的服务说明") }}</span>
+            <UTextarea v-model="draft.brief" variant="none" :maxlength="2000" :rows="1" autoresize class="w-full" :ui="{ base: 'px-0' }" :placeholder="t('未填写')" @change="save_field('brief')" />
+          </label>
+        </div>
+        <header class="config-group-title"><h3>{{ t("计费与上架") }}</h3><small>{{ t("带锁的两项改了会让已发出的使用码对不上") }}</small></header>
+        <div class="config-group">
+          <div class="config-row">
+            <span>{{ t("单任务最长") }}</span>
+            <UPopover :open="timeout_open" :content="{ align: 'end', sideOffset: 6, collisionPadding: 12 }" :ui="{ content: 'limit-popover-content config-time-popover' }" @update:open="set_timeout_open">
+              <button type="button" class="config-time" :class="{ 'is-open': timeout_open }" :aria-expanded="timeout_open">{{ span_text(draft.timeout_minutes) }}</button>
+              <template #content>
+                <div class="config-time-editor">
+                  <div class="config-time-heading"><span>{{ t("单任务最长") }}</span><button type="button" class="config-time-close" :aria-label="t('关闭{label}选择', { label: t('单任务最长') })" @click="set_timeout_open(false)"><UIcon name="i-lucide-x" /></button></div>
+                  <LimitPicker :ref="(picker) => { timeout_picker = picker; }" inline :duration="draft.timeout_minutes" :duration-label="t('单任务最长')" @update:duration="draft.timeout_minutes = $event" />
+                </div>
+              </template>
+            </UPopover>
+          </div>
+          <div class="config-row" :title="LOCKED_REASON">
+            <span>{{ t("计费方式") }}</span>
+            <span class="config-value is-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ mode_text(link.delivery) }}</span>
+          </div>
+          <div class="config-row" :title="LOCKED_REASON">
+            <span>{{ t("上架方式") }}</span>
+            <span class="config-value is-locked"><UIcon name="i-lucide-lock" class="config-lock" />{{ t("网站") }} · {{ link.state === "paused" ? t("已暂停") : t("服务中") }}</span>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
   <ConfirmDialog :open="Boolean(revoking_link)" :title="t('下架这项服务')" :description="t('下架后服务链接立即失效，对方不能再新开房间或发消息；正在做的那一轮照常做完。之后可以重新上架，生成新链接。')"
@@ -510,28 +546,47 @@ function lease_text(lease) {
 .service-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--ui-border); }
 .service-tabs button { padding: 8px 0; font-weight: 500; font-size: 13px; color: var(--ui-text-muted); border-bottom: 2px solid transparent; }
 .service-tabs button[aria-pressed=true] { color: var(--channel-accent); border-color: currentColor; }
+/* Settings groups (same look as the schedule editor): a quiet title above each rounded group, rows split by hairlines,
+   text fields with their label above, short values on the right of their label; every label in the same quiet style. */
+.config-form { display: grid; min-width: 0; }
+.config-note { margin: 0 2px 4px; color: var(--ui-text-muted); font-size: 12px; }
+.config-group-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 14px 14px 6px; }
+.config-group-title h3 { color: var(--ui-text-toned); font-size: 12px; font-weight: 600; }
+.config-group-title small { color: var(--ui-text-dimmed); font-size: 12px; }
+.config-group { overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
+.config-group > * + * { border-top: 1px solid var(--ui-border-muted); }
+.config-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 14px; color: var(--ui-text-highlighted); font-size: 14px; }
+.config-row > span:first-child, .config-field > span { color: var(--ui-text-muted); font-size: 13px; font-weight: 400; }
+.config-row-stack { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 12px; }
+.config-field { display: grid; gap: 2px; padding: 10px 14px; font-size: 14px; cursor: text; transition: background-color .12s; }
+.config-field:hover, .config-field:focus-within { background: color-mix(in srgb, var(--ui-text) 2.5%, transparent); }
+.config-field:focus-within > span { color: var(--channel-accent); }
+.config-value { display: inline-flex; align-items: center; gap: 6px; min-width: 0; text-align: right; }
+.config-value.is-locked { color: var(--ui-text-muted); }
+.config-lock { flex: none; width: 12px; height: 12px; color: var(--ui-text-dimmed); }
+.config-time { padding: 2px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 8%, transparent); color: var(--ui-text-highlighted); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; white-space: nowrap; }
+.config-time:hover { background: color-mix(in srgb, var(--ui-text) 12%, transparent); }
+.config-time.is-open { color: var(--channel-accent); }
+:global(.config-time-popover) { width: 272px; }
+.config-time-editor { padding: 10px; }
+.config-time-heading { display: flex; align-items: center; justify-content: space-between; color: var(--ui-text-muted); font-size: 11px; }
+.config-time-close { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 4px; }
+.config-time-close:hover { background: var(--ui-bg-elevated); }
+.config-time-close > [class*="icon"] { width: 14px; height: 14px; }
+/* The lent expert's read-only list sits in one group: label column on the left, its value on the right. */
 .service-config { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr); font-size: 13px; }
-.service-config > * { padding: 11px 0; border-bottom: 1px solid var(--ui-border); white-space: pre-wrap; overflow-wrap: anywhere; }
-.service-config dt { color: var(--ui-text-muted); padding-right: 12px; }
-.service-config dd { min-width: 0; color: var(--ui-text-highlighted); }
-.config-section .service-config > :nth-last-child(-n + 2) { border-bottom: 0; }
-.config-sections { display: grid; gap: 12px; }
-.config-section { padding: 2px 16px; border: 1px solid var(--ui-border); border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 1.5%, transparent); }
-.config-section > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 0 6px; border-bottom: 1px solid var(--ui-border); }
-.config-section h3 { font-size: 13px; font-weight: 600; color: var(--ui-text-highlighted); }
-.config-section header small { font-size: 12px; color: var(--ui-text-dimmed); }
-.config-locked { display: inline-flex; align-items: center; gap: 6px; white-space: normal; }
+.service-config > * { padding: 11px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.service-config > :nth-child(n + 3) { border-top: 1px solid var(--ui-border-muted); }
+.service-config > :nth-child(2) { border-top: 0; }
+.service-config dt { padding-inline: 14px 12px; color: var(--ui-text-muted); }
+.service-config dd { min-width: 0; padding-right: 14px; color: var(--ui-text-highlighted); }
 .service-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .service-tiles > div { display: grid; gap: 2px; min-width: 0; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--ui-text) 3.5%, transparent); }
 .service-tiles span { font-size: 12px; color: var(--ui-text-muted); }
 .service-tiles strong { overflow: hidden; font-size: 18px; line-height: 1.3; font-weight: 650; color: var(--ui-text-highlighted); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .service-tiles small { overflow: hidden; font-size: 11px; color: var(--ui-text-dimmed); text-overflow: ellipsis; white-space: nowrap; }
-@container services (max-width: 640px) { .service-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .config-section { padding: 2px 12px; } }
+@container services (max-width: 640px) { .service-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .jev-settings { display: grid; gap: 6px; white-space: normal; }
-.service-config dd.is-locked { color: var(--ui-text-dimmed); }
-.config-lock { flex: none; width: 12px; height: 12px; }
-.config-template { display: grid; gap: 6px; white-space: normal; }
-.config-timeout { max-width: 160px; }
 .room-code-filter { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 0 4px 0 10px; border-radius: 6px; background: var(--ui-bg-muted); color: var(--ui-text-muted); font-size: 12px; }
 @container services (min-width: 821px) { .service-back { display: none; } }
 @container services (max-width: 820px) { .order-detail-page { padding: 12px 14px 0; } }
