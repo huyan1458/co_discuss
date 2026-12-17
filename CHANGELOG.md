@@ -2,6 +2,14 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.79 (2026-12-16 23:52)
+
+- New: Room creation now uses a two-step full-screen wizard, with a redesigned invite panel and animated platform mascots.
+- New: Rooms can now keep a separate per-room strategy, merge items back into the global strategy, or pull in official updates line by line.
+- New: Added “Usage” to Analytics to view total tokens, cache hit rate, and equivalent cost across rooms.
+- New: Cross-room messages now carry attachments, and scheduled tasks can use “After it finishes, hand to” to pass results to a room or steward.
+- Changed: Removed legacy experience trials and merges; daily reviews now run as regular scheduled duties.
+
 ## 0.6.78 (2026-12-16 06:10)
 
 - New: Host experience now uses “Strategy” and “Memory” documents with version diffs, rollbacks, and inline approval for suggested edits.

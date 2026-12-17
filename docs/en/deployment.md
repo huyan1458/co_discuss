@@ -2,7 +2,7 @@
 
 English | [简体中文](../deployment.md)
 
-The site can run locally (Python + SQLite) or be self-hosted on Docker or Cloudflare Pages + D1. Python and Docker deployments each keep their own rooms, not synced between them; the Cloudflare site keeps no rooms and no accounts, only the bound computer and the device list it signs, and paired devices read and write the computer's rooms through the relay. Wherever the site runs, agents and the runner stay on your own machine, and a hosted site connects to it through [`codiscuss local connect`](guide/remote.md).
+Run the local site on your AI computer with Python and SQLite. For remote access, deploy a Docker relay or Cloudflare Pages + D1. Both keep computer bindings and signed device lists, with rooms and AI on your computer. To store separate rooms on a server, use the standalone Python site or advanced Docker site mode. See [remote access](guide/remote.md).
 
 > [!WARNING]
 > A self-hosted Python site has a single administrator account and no per-user room isolation: whoever signs in can read every room. Read the [security policy](../../.github/SECURITY.md) before exposing a site publicly.
@@ -42,22 +42,49 @@ Python 3.10+ with no third-party dependencies. For long-running deployments, add
 
 ## Docker
 
-Run `npm list --global codiscuss --depth=0` on the AI computer to find the installed product version, then use the same version for the site. The official image is `ghcr.io/huyan1458/codiscuss`, tagged with the version number and `latest`, for amd64 and arm64; only releases after 0.6.47 have one. Replace `0.6.48` in the example with your version:
+On a new volume the image defaults to relay mode. Use `npm list --global codiscuss --depth=0` on the AI computer to find your version. Choose a matching release that includes relay mode. The image supports amd64 and arm64. Earlier site-only images lack this mode.
 
 ```sh
-VERSION=0.6.48
+VERSION='<release-with-relay-support>'
 IMAGE=ghcr.io/huyan1458/codiscuss:$VERSION
 docker pull $IMAGE
 ```
 
+On servers in mainland China where `ghcr.io` is slow or unreachable, use the matching image on Alibaba Cloud instead: `IMAGE=crpi-ugadojehezn0q0hv.cn-shanghai.personal.cr.aliyuncs.com/codiscuss/codiscuss:$VERSION`. The other commands stay the same. The same image is also on Docker Hub: `IMAGE=huyan1458/codiscuss:$VERSION`.
+
 Use the version tag rather than `latest`, so the site matches your AI computer and the old image stays available for rolling back.
+
+### Connect your computer in three steps
+
+1. Point your domain to the server and open TCP ports 80 and 443. Substitute your domain below, start the relay and read its logs.
+
+   ```sh
+   docker volume create codiscuss-entry
+   docker run -d --name codiscuss-entry --restart unless-stopped \
+     -p 80:8080 -p 443:8443 -v codiscuss-entry:/data \
+     -e DOMAIN=relay.example.com "$IMAGE"
+   docker logs codiscuss-entry
+   ```
+
+2. Once HTTPS is ready, run the complete `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"` command from the log on your AI computer. Alternatively, paste the entire quoted access code into **Overview → Local → Self-hosted relay → Bind** in the management panel. The code works once for one hour. Protect container logs and shell history. If the code expires, leaks or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. This invalidates the previous code. Restarts issue no code if a computer is already bound.
+3. On your computer's local page, select the relay address under **Settings → Account** and click **Add device**. Scan the QR code with your phone and complete [device pairing](guide/remote.md). Keep the computer online. The relay supports binding and forwarding. Hosted-account sign-in is unavailable.
+
+### Choose one public address
+
+- **Domain**. With `DOMAIN` as above, Caddy obtains and renews the certificate.
+- **Existing reverse proxy**. Use `PUBLIC_URL` only behind a trusted reverse proxy. Never publish the relay's port 8080 to the internet. Replace both port mappings with `-p 127.0.0.1:8080:8080` and replace `DOMAIN` with `-e PUBLIC_URL=https://relay.example.com`. Use the public HTTPS origin, including any custom port and no path. Have the host proxy handle TLS, forward WebSockets to `http://127.0.0.1:8080`, overwrite incoming X-Forwarded-For and allow long-lived connections. The relay trusts forwarded addresses only from private networks.
+- **Public IP only**. Replace `DOMAIN` with `-e PUBLIC_IP=your-public-IP`. For port 9443, replace `-p 443:8443` with `-p 9443:8443 -e HTTPS_PORT=9443`. Keep public port 80 open for validation. The relay requests a [short-lived IP certificate from Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability). Check the issuance and renewal logs and stop if your browser does not trust the certificate. IP addresses require you to select **No passkey** on the computer. Anyone holding the unlocked phone can control the computer without daily confirmation. Pair again after 30 days for regular devices or one day for temporary ones.
+
+### Upgrade and recovery
+
+The web app ships with the image. On a version warning, stop the container, back up the entire volume and pull the image matching your computer. Remove the old container and start the replacement with the same options and volume. For rollback, restore both the old image and the pre-upgrade volume. Use only one writer per volume. Protect backups containing bindings, device lists, relay state and certificate keys. If the volume is lost, rooms stay on your computer. Without a backup, start with an empty volume, bind the computer again and pair devices again.
 
 ### Alternative: build it yourself
 
-When `ghcr.io` is unreachable, or you need an older release that has no official image, build from the npm package without GitHub. From 0.6.40 the package is `codiscuss` and its assets package `codiscuss-assets`; earlier releases are `ai_co_discuss` and `ai_co_discuss_assets`, so replace the names in the commands below when you use one of them:
+Build from the matching npm release if you cannot pull from `ghcr.io`. The build requires BuildKit, `node:24-bookworm-slim`, `python:3.13-slim`, npm and GitHub Releases for Caddy. If Docker Hub is inaccessible, pull both base images from your provider's mirror and tag them with the names above.
 
 ```sh
-VERSION=0.6.48
+VERSION='<release-with-relay-support>'
 IMAGE=ai-co-discuss:$VERSION
 curl -fLO "https://registry.npmjs.org/codiscuss/-/codiscuss-$VERSION.tgz"
 tar xzf codiscuss-$VERSION.tgz
@@ -72,7 +99,11 @@ docker build -f deploy/Dockerfile -t $IMAGE .
 
 Newer releases pin the companion asset version in the main package's `package.json`. The commands merge the companion's `web/` into the build directory so file previews work offline in the container. You can download both tarballs in advance and transfer them to the deployment machine. If npm is installed, use `npm pack "codiscuss@$VERSION" --registry=https://registry.npmjs.org` as an alternative to the download.
 
-### Starting
+### Advanced · store rooms on the server
+
+Keep the original volume and command. If no mode is set, the container checks the database file at `DATABASE_PATH` (default `/data/discuss.sqlite3`). If the file exists, the original Python site starts automatically on port 8765. On a fresh volume, set `CODISCUSS_MODE=site`. Use a separate volume for a relay (`CODISCUSS_MODE=entry`). Changing modes does not migrate rooms.
+
+#### Starting
 
 Before the first start, set a random setup token in your shell and keep it private. In Bash, use `read -rs -p "Setup token: " DISCUSS_ADMIN_SETUP_KEY` followed by `export DISCUSS_ADMIN_SETUP_KEY`. In PowerShell, use `$env:DISCUSS_ADMIN_SETUP_KEY = Read-Host "Setup token"`. The `-e` option below passes that variable into the container.
 
@@ -80,7 +111,7 @@ If Docker requires `sudo`, use `sudo --preserve-env=DISCUSS_ADMIN_SETUP_KEY dock
 
 ```sh
 docker volume create ai-co-discuss-data
-docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -e DISCUSS_ADMIN_SETUP_KEY -v ai-co-discuss-data:/data $IMAGE
+docker run -d --name ai-co-discuss --restart unless-stopped -p 127.0.0.1:8875:8765 -e CODISCUSS_MODE=site -e DISCUSS_ADMIN_SETUP_KEY -v ai-co-discuss-data:/data $IMAGE
 ```
 
 The image runs as a non-root user. Its named volume at `/data` stores rooms and attachments. The example publishes the site on the host's `127.0.0.1:8875`, leaving the default port 8765 free for the AI computer's local service.
@@ -112,7 +143,7 @@ Larger attachments (up to 2 GiB each) can go to object storage: sign in as the a
 - **Public access**: requires a domain and an HTTPS reverse proxy (with response buffering disabled for `/api/updates`, and sending `X-Forwarded-Proto: https`, without which you cannot sign in); run `codiscuss local connect https://your-site.example` on the AI computer. The connection command accepts HTTP only for `127.0.0.1` or `localhost`. Room content is shown only to the signed-in administrator.
 - **LAN**: publish `-p <host-LAN-IP>:8875:8765` when creating the container and allow that port only from your trusted LAN; Opening `http://<host-LAN-IP>:8875` directly shows no rooms and cannot register or sign in. To use the site from another computer (including connecting that computer's AI tools), go through HTTPS, or SSH forwarding to a loopback address: `ssh -N -L 8875:<host-LAN-IP>:8875 user@server`, then open `http://127.0.0.1:8875`.
 
-### Updating
+#### Updating
 
 The site keeps the rooms and the runner on your computer reads and writes them directly, so both must be updated to the same version together. If both report different versions, the site's web page (bottom right) and `codiscuss admin status` say so. If an older site reports no version, the command shows “Unable to read”. On the server, set `VERSION` to the new version as above and `docker pull` it (if you build it yourself, download, extract and build in an empty directory, then run `cd ..` to go back to the directory above the extracted package) while the old container keeps running. Once the new image is ready, stop the old container in the same shell and back up its volume:
 
@@ -144,7 +175,7 @@ docker run --rm -v ai-co-discuss-data:/data -v "$PWD":/backup:ro python:3.13-sli
 
 Return CoDiscuss on your computer to the same version too.
 
-### If the server is compromised
+#### If the server is compromised
 
 Rooms are stored on the server and the agents on your computer act on what is in them, so protect the server as you would your own computer. Someone who takes it over can:
 

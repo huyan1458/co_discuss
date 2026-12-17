@@ -107,7 +107,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 ### Away from your desk
 
 - **Decide from a chat app** — With the local service online and notifications enabled, a question left unanswered for three minutes goes to the primary channel first. If delivery fails, the service tries the next enabled channel. Reply with the option number. Your computer connects directly to Telegram, Discord, Lark/Feishu, QQ or WeChat. [Voice and notifications](docs/en/guide/voice.md)
-- **Open the whole room on your phone**: link your computer to a self-hosted relay (free on Cloudflare), then scan to pair a phone or tablet. Your computer must be online. In mainland China, choose a relay region that suits your network and try a proxy if evening traffic is slow. [Phone and remote use](docs/en/guide/remote.md)
+- **Open the whole room on your phone**: link your computer to a self-hosted relay (Docker or free Cloudflare), then scan to pair a phone or tablet. Your computer must be online. For Cloudflare in mainland China, choose a relay region that suits your network and try a proxy if evening traffic is slow. [Phone and remote use](docs/en/guide/remote.md)
 - **Voice**: read-aloud and voice input, which can run locally. [Voice and notifications](docs/en/guide/voice.md)
 
 ### Records and administration
@@ -164,9 +164,10 @@ By default, `codiscuss setup` installs the room site on your computer. For remot
 
 | Way | For | Where rooms live | Requires |
 |---|---|---|---|
+| **[Docker relay](docs/en/deployment.md#docker)** | Accessing your computer through your own server | Your computer | Docker server and HTTPS, preferably a domain. IP-only access requires No passkey and skips daily confirmation and renewal |
 | **Self-hosted relay** (Cloudflare Pages + D1 + Durable Object) | Using your own phone or tablet away from your desk | Your computer | A free Cloudflare account; devices paired at the computer |
 | **Cloudflare Tunnel** | Hosted-account users signing in from the internet | Your computer (hosted instances) | A domain on Cloudflare; Windows |
-| **Docker / self-hosted Python site** | Keeping rooms on a server | The server | A server; you run HTTPS and access control |
+| **Advanced · self-hosted Python site (Docker `site`)** | Keeping rooms on a server | The server | A server; you run HTTPS and access control |
 
 The two kinds of user are protected differently:
 
@@ -174,7 +175,7 @@ The two kinds of user are protected differently:
 flowchart TB
     subgraph ADMIN["Administrator (you): end-to-end encrypted"]
         direction LR
-        P["Phone · paired device<br>device key + daily passkey"] --> C["Cloudflare · self-hosted relay<br>sees only ciphertext"] --> R["Your computer · runner<br>checks device signature, decrypts"] --> O[("Your local site<br>controls the whole computer")]
+        P["Phone · paired device<br>device key + optional passkey"] --> C["Docker / Cloudflare · self-hosted relay<br>sees only ciphertext"] --> R["Your computer · runner<br>checks device signature, decrypts"] --> O[("Your local site<br>controls the whole computer")]
     end
     subgraph GUEST["Hosted account (for others): username and password"]
         direction LR
@@ -189,7 +190,7 @@ flowchart TB
 The runner wakes local members on the connected computer. External members run on the invited computer, and API providers process model requests. See [Deployment](docs/en/deployment.md), [Phone and remote use](docs/en/guide/remote.md) and [Admin panel and hosted accounts](docs/en/guide/admin.md).
 
 > [!WARNING]
-> A self-hosted Python site (including Docker) reached beyond loopback shows rooms only to its signed-in administrator; it has a single account and no per-user room isolation. The Cloudflare site stores no rooms and shows them only to devices paired at your computer; paired devices cache viewed attachments in the browser (unencrypted) until unpaired. Read the [security policy](.github/SECURITY.md) before exposing a site publicly.
+> A self-hosted Python site (including Docker `site` mode) reached beyond loopback shows rooms only to its signed-in administrator; it has a single account and no per-user room isolation. Docker and Cloudflare relays store no rooms and show them only to devices paired at your computer; paired devices cache viewed attachments in the browser (unencrypted) until unpaired. Read the [security policy](.github/SECURITY.md) before exposing a site publicly.
 
 ## Documentation
 

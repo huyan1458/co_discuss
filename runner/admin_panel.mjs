@@ -51,6 +51,7 @@ import { launch_settings, order_command, owner_documents, save_launch_settings, 
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
 import { local_status, save_site_connection } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
+import { pricing_status, refresh_pricing_cache, set_pricing_auto_refresh } from './pricing.mjs';
 import { atomic_json } from './files.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import { autostart_enabled, install_launcher, launcher_path, set_autostart } from './launcher.mjs';
@@ -1111,7 +1112,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
   const op = { list_accounts, add_account, reset_password, set_account_disabled, remove_account, run_instance, create_os_user, remove_os_user, restrict_other_drives, open_account_shell,
     login_status, apply_login, logout, start_login, login_progress, submit_login, cancel_login, install_runtime, prepare_account, account_env, account_skills, account_workflows, owner_env, owner_skills, shared_cli_state,
     save_api_key, list_keys, remove_key, use_shared_programs, set_account_clis, service_overview, run_owner_service, latest_version, published_versions, check_package, begin_update,
-    set_account_external, reconcile_external, autostart_enabled, set_autostart, entry_overview, start_entry, stop_entry, stop_tunnel, keep_tunnel, start_tunnel_setup, set_entry_way, set_relay_url, connect_site, make_access_code, join_relay, protect_account, start_verified, hand_over: () => {}, ...ops };
+    set_account_external, reconcile_external, autostart_enabled, set_autostart, entry_overview, start_entry, stop_entry, stop_tunnel, keep_tunnel, start_tunnel_setup, set_entry_way, set_relay_url, connect_site, make_access_code, join_relay, protect_account, start_verified, pricing_status, set_pricing_auto_refresh, refresh_pricing_cache, hand_over: () => {}, ...ops };
   const windows = process.platform === 'win32';
   const run_service = async command => {
     if (command !== 'start') await op.run_owner_service(data, 'stop');
@@ -1259,6 +1260,18 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (section === 'schedule-timezone' && ['GET', 'POST'].includes(method)) {
       const settings = method === 'GET' ? launch_settings(data) : save_launch_settings(data, { schedule_timezone: body.schedule_timezone });
       return { schedule_timezone: settings.schedule_timezone };
+    }
+    if (section === 'pricing') {
+      if (method === 'GET' && !name) return op.pricing_status(data);
+      if (method === 'POST' && name === 'auto-refresh') {
+        if (typeof body.on !== 'boolean') throw new Error(t('自动更新开关需要布尔值'));
+        return op.set_pricing_auto_refresh(data, body.on);
+      }
+      if (method === 'POST' && name === 'refresh') {
+        try { return await op.refresh_pricing_cache(data); }
+        catch (error) { throw new Error(t('刷新模型价格表失败：{reason}', { reason: error.message })); }
+      }
+      throw panel_error('接口不存在');
     }
     if (method === 'POST' && section === 'autostart') return { autostart: op.set_autostart(Boolean(body.on), data) };
     if (method === 'POST' && section === 'hosting') return change_hosting(body.on);
@@ -1724,10 +1737,10 @@ function make_access_code(data, { config, site }) {
  * already), take the entry address the site gives, then turn the relay on, which starts what it needs.
  */
 async function join_relay(data, text) {
-  const value = String(text || '').trim();
-  const at = value.indexOf(BIND_MARK);
-  if (at < 0) throw panel_error('接入码不对：应是部署线上站点的电脑上生成的一整串，形如 https://xxx.pages.dev/#codiscuss-bind=…');
-  const site = new URL(value.slice(0, at)).origin, token = value.slice(at + BIND_MARK.length);
+  const { parse_access_code } = await import('./discussion_local.mjs');
+  const code = parse_access_code(text);
+  if (!code) throw panel_error('接入码不对，请粘贴 Docker 容器日志或 Cloudflare 部署电脑生成的完整接入码。');
+  const { site, setup_key: token } = code;
   const steps = [];
   if (bound_site(data)?.site === site) steps.push(t('已接入 {value1}', { value1: site }));
   else { await connect_site(data, site, token); steps.push(t('已接入 {value1}', { value1: site })); }
@@ -1773,10 +1786,11 @@ function connect_site(data, site, setup_key) {
 async function bind_online_site(data, { site, setup_key }, connect) {
   const bound = bound_site(data);
   // An access code (`站点/#codiscuss-bind=令牌`) carries both, so one paste binds (user 2026-11-19, #5469).
-  const text = String(site || '').trim(), at = text.indexOf(BIND_MARK);
-  if (at >= 0) { setup_key = text.slice(at + BIND_MARK.length); site = text.slice(0, at); }
+  const { parse_access_code } = await import('./discussion_local.mjs');
+  const code = parse_access_code(site);
+  if (code) ({ site, setup_key } = code);
   let origin;
-  try { origin = new URL(String(site || '').trim()).origin; } catch { throw panel_error('线上网站地址格式不对，例如 https://xxx.pages.dev'); }
+  try { origin = new URL(String(site || '').trim()).origin; } catch { throw panel_error('线上网站地址格式不对，请填写入口地址（如 https://relay.example.com）或完整接入码。'); }
   if (bound && bound.site !== origin) throw panel_error('这台电脑已绑定 {value1}，请先解绑', { value1: bound.site });
   const result = await connect(data, origin, setup_key);
   if (!result) throw panel_error('这个地址不是共议线上站点：{value1}', { value1: origin });

@@ -417,7 +417,7 @@ test('the web page records a pairing only when the computer showing the code vou
   const answers = (payload, link) => device_command(real.home, { site: SITE, machine_id: real.link.id, device_id: null, link }, 'device-pair', payload);
 
   /** Type the code (or scan it, with the real computer's fingerprint) into the page that was handed `keys`. */
-  const pair = async (keys, answer, { scanned = false } = {}) => {
+  const pair = async (keys, answer, { scanned = false, hostname } = {}) => {
     const { code } = start_pairing(real.home, { site: SITE, without_passkey: true });
     const stored = {};
     const context = vm.createContext({ crypto, TextEncoder, navigator: {}, location: { origin: SITE }, t: text => text,
@@ -428,6 +428,12 @@ test('the web page records a pairing only when the computer showing the code vou
       PASSKEY_UNAVAILABLE: new Set(['NotSupportedError']), PAIRED_KEY: 'paired', device_label: () => 'Phone', server_text: (_, text) => text,
       localStorage: { setItem: (key, value) => { stored[key] = value; } }, pairing_scope: () => '', clear_relay_memory() {}, purge_cached_attachments() {},
       publish_view() {}, notify() {}, load_admin_state: async () => {}, load_launch_settings: async () => {}, computer_rooms_only: () => false });
+    if (hostname) {
+      context.PASSKEY_TIMEOUT_MS = 60000;
+      context.location.hostname = hostname;
+      context.navigator.credentials = { create: async () => { throw new DOMException('Invalid RP', 'SecurityError'); } };
+      context.passkey_error = error => error;
+    }
     vm.runInContext(functions, context);
     const failure = await context.pair_this_device(code, real.link.id).then(() => '', error => error.message);
     return { failure, paired: Boolean(stored.paired) };
@@ -436,6 +442,12 @@ test('the web page records a pairing only when the computer showing the code vou
   for (const scanned of [false, true]) {
     assert.deepEqual(await pair(real.keys, payload => answers(payload, real.link), { scanned }), { failure: '', paired: true });
   }
+  const ip = { hostname: '192.0.2.1' };
+  assert.equal((await pair(real.keys, payload => answers(payload, real.link), ip)).paired, true);
+  const denied = await pair(real.keys, () => ({ status: 400, body: { need: 'passkey' } }), ip);
+  assert.match(denied.failure, /免通行密钥/);
+  const domain = await pair(real.keys, () => assert.fail('must not submit'), { hostname: 'example.org' });
+  assert.equal(domain.failure, 'Invalid RP');
   // Typed: the impostor either just says yes, or passes the request on to the real computer and returns its answer.
   for (const answer of [async () => ({ status: 200, body: { device_id: device.id } }), payload => answers(payload, real.link)]) {
     const refused = await pair(swapped, answer);

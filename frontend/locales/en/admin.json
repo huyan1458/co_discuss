@@ -1,4 +1,7 @@
 {
+  "粘贴 Docker 或 Cloudflare 入口的完整接入码": "Paste the full access code for a Docker or Cloudflare relay.",
+  "Docker 请在服务器运行 docker logs 容器名，复制引号内的接入码。Cloudflare 请在部署电脑上生成接入码，在该电脑上也可只填网站地址。": "For Docker, run docker logs CONTAINER on the server and copy the code inside the quotes. For Cloudflare, generate a code on the deployment computer. On that computer you can also enter just the site address.",
+  "仅在部署 Cloudflare 入口的电脑上使用": "Only available on the computer that deployed the Cloudflare relay.",
   "本机已卸载，副本仍可用": "Uninstalled here; shared copy available",
   "此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件": "Panel sign-in is not supported for this program. Set up an API key or configuration file in the account's own environment.",
   "密钥详情": "Key details",

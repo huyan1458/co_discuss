@@ -4,23 +4,29 @@ Away from home, open the online site on a phone, tablet, or another computer. En
 
 ## Is there an online site ready to use?
 
-The npm installation gives you a local site. It does not include a public online site. Remote access requires an online site that has been deployed. If one is already available, ask its deployer for a one-time access code. To deploy your own, use the free Cloudflare Pages, D1, and relay Worker plan.
+Installing from npm gives you a local site. For remote access, ask an existing relay's operator for a single-use access code or deploy your own [Docker relay](../deployment.md#docker) or free Cloudflare Pages, D1 and relay Worker.
 
 The online site does not store rooms or messages and has no account passwords. It stores the computers you link and their signed device lists. Room data stays on your computer.
 
-For help deploying or updating your own site, select “Ask the platform steward to deploy” in the device pairing area of Settings. The steward verifies the resources and asks before each Cloudflare write. The deployment conversation stays on your computer. If you switch AI apps, use “Past conversations” under “Steward configuration” on the [Platform steward page](steward.md).
+For help deploying or updating your Cloudflare site, select “Ask the platform steward to deploy” in the device pairing area of Settings. The steward verifies the resources and asks before each Cloudflare write. The deployment conversation stays on your computer. If you switch AI apps, use “Past conversations” under “Steward configuration” on the [Platform steward page](steward.md).
 
-If you installed with npm install --global codiscuss, you need the source repository to deploy your own site. Clone it with `git clone https://github.com/huyan1458/co_discuss.git`, or download and extract the source ZIP. The npm package does not include the full Cloudflare build source or deployment templates. Then follow the [deployment guide](../deployment.md#cloudflare-pages--d1) to create resources, initialize the database, and deploy.
+If you installed with npm install --global codiscuss, you need the source repository to deploy on Cloudflare. Clone it with `git clone https://github.com/huyan1458/co_discuss.git`, or download and extract the source ZIP. The npm package does not include the full Cloudflare build source or deployment templates. Then follow the [deployment guide](../deployment.md#cloudflare-pages--d1) to create resources, initialize the database, and deploy.
 
-## Using your own server (Docker / Python)
+## Using your own server
 
-Without Cloudflare, phones and other computers can still operate the AI at home through a site you host yourself. It differs from the online site in that rooms are stored on your server (you can read and post while the computer is off), each device signs in to the site account before pairing, and an HTTPS domain is required. To bind the computer, follow the [Docker section of the deployment guide](../deployment.md#docker). Pairing, the access period, daily confirmation and unpairing work as in steps 2 and 3 below, except that the phone signs in to the site first and then scans the code. Tool approvals in private chats can only be sent from a paired device. Once the computer is bound, you can also invite external experts and temporary guests while it is on; to widen what an external expert who has already joined can read, send a new invitation (re-inviting the same member keeps the previous scope). The rest of this page is about the Cloudflare online site.
+**Docker relay**. Follow the [deployment guide](../deployment.md#docker). Rooms stay on the computer, which must remain online. Losing the relay volume requires binding the computer and pairing devices again. Rooms remain intact. If prompted about a version mismatch, update the relay image or CoDiscuss on the computer.
+
+**Private access with Tailscale**. Join the server, AI computer and phone to the same tailnet and allow access. Follow the [Tailscale Serve instructions](https://tailscale.com/docs/features/tailscale-serve) to enable HTTPS and run `tailscale serve --bg 8080` on the server. Use the Docker reverse proxy setup, mapping only the relay to `127.0.0.1:8080`. Set `PUBLIC_URL` to the HTTPS origin printed by Serve, then bind and pair. External experts and guests also need network access to this URL.
+
+**Advanced · store rooms on a server**. A self-hosted Python site (Docker with `CODISCUSS_MODE=site`) has separate rooms and an account. Use an HTTPS domain. You can read and post while your computer is off. Follow the advanced binding instructions in the deployment guide. Sign in on the phone before steps 2 and 3. Private chat tool approvals require a paired device. Inviting external experts and temporary guests requires the computer to be online. To extend an expert's read access, send a new invitation. Re-inviting the same member keeps their existing scope.
 
 ## How to use it
 
 ### 1. Link your computer to the online site
 
-On the computer running the AI, use either method:
+**Docker**. On your server, run `docker logs codiscuss-entry`. Run the complete `codiscuss local connect "access-code"` command on your AI computer, or paste the entire quoted value under **Overview → Local → Self-hosted relay → Bind** in its management panel. The code works once for one hour. When it expires or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Continue to step 2.
+
+**Cloudflare**. Choose either method below on your AI computer.
 
 - **CLI:** In a terminal, run:
   `codiscuss local connect https://your-site`
@@ -46,12 +52,13 @@ Each remote device must be paired once at the computer. You do not need to regis
 1. On the computer's local site, open **Settings** → **Account** → **Paired devices** and select **Add device**. The site shows a QR code and a 12-character **Pairing code**. It is valid for 2 minutes and works once.
    - For a borrowed device, select **Temporary device**. Access lasts 1 day and cannot be renewed.
    - If an older browser does not support passkeys, such as an Android tablet without Google Play services, you can select **No passkey**. This skips daily confirmation and renewal. After expiry, pair again at the computer. Use only when needed.
+   - An IP address requires you to select **No passkey** on the computer before clicking **Add device**, even with a trusted certificate. Anyone holding the unlocked phone can control your computer without daily confirmation. Pair again after 30 days for regular devices or one day for temporary devices. Prefer a domain when available.
 2. Scan the QR code with the phone or tablet. If scanning is unavailable, open your online site on that device, go to Settings, and enter the computer ID shown alongside the code and the code itself in the **Pair this device** form. When scanning, verify the computer's key fingerprint. Either way, the page checks that the reply comes from the computer showing the pairing code; if it says the computer did not prove its identity, update codiscuss on the computer to the latest version first.
-3. Follow the device prompt to confirm with Face ID, fingerprint, or the device passcode. The browser creates a non-exportable device key and passkey. The computer's rooms then appear under **Rooms** in the left sidebar.
+3. When using a passkey, follow the device prompt to confirm with Face ID, fingerprint, or the device passcode. The browser creates a non-exportable device key and passkey. The computer's rooms then appear under **Rooms** in the left sidebar.
 
 ### 3. Authorization, daily confirmation, and revocation
 
-- **30-day access and renewal:** Each regular device is authorized for 30 days. During the final 7 days before expiry or within 30 days after expiry, open Settings on the phone and confirm with the passkey to renew for another 30 days. After the grace period, pair again at the computer.
+- **30-day access and renewal:** Each regular device with a passkey is authorized for 30 days. During the final 7 days before expiry or within 30 days after expiry, open Settings on the phone and confirm with the passkey to renew for another 30 days. After the grace period, pair again at the computer.
 - **Daily confirmation:** On the first visit to the online site each day, passkey-enabled devices ask for Face ID, fingerprint, or the device passcode. For the next 24 hours you can create rooms, send messages, and change project permissions without another prompt.
 - **Review activity and unlink:** On the computer or any paired device, go to **Settings** → **Account** → **Paired devices**. Select the clock icon (**Activity**) to review pairing, confirmation, and remote actions. Select **Unpair** for a lost device or one showing activity you do not recognize. This blocks future remote actions but does not stop running tasks or undo file changes.
 
@@ -61,7 +68,7 @@ While your computer is on and its local service is running, paired phones and ta
 
 - View rooms and live updates, send messages, upload attachments, use voice input and read-aloud, and export backups.
 - Create rooms; invite or recall members; change models and permissions; add API keys; and create external-member invitations.
-- In the room’s “Background services” sidebar section, view the list and use “Log”, “Close”, or “Close all”. The services still run on the paired computer. Addresses marked “Opens only on the computer running the service” are not exposed through the relay.
+- In the room’s “Background services” sidebar section, view the list, stop a service, view its log or delete its record from the “⋯” menu, or use “Clear finished” and “Close all” from the header’s “⋯” menu. The services still run on the paired computer. Addresses marked “Opens only on the computer running the service” are not exposed through the relay.
 - **Project folders remain scoped by the computer:** Remote devices can choose folders inside **Saved projects** on the computer. Use the folder button at the end of the project path field to browse. To allow a wider scope, add the parent folder to Saved projects on the computer. Other paths a room or group already has from the computer (such as a temporary path) can still be used or removed from a remote device, but a remote device cannot add new ones. In “Manage projects…”, drag a project by its left handle and select “Save” to update the order in the picker.
 
 ## Invite a temporary external user
@@ -77,7 +84,7 @@ Guests and external experts look up the public keys for the computer ID in their
 
 ## Faster access from mainland China
 
-Your phone and computer meet at a relay on Cloudflare. Choose where it lives in the computer’s management panel under Overview → Local → Self-hosted relay → Relay region, and **match it to where your phone and computer enter Cloudflare**:
+Docker uses your server's region. The settings below apply only to Cloudflare. Choose where it lives in the computer’s management panel under Overview → Local → Self-hosted relay → Relay region, and **match it to where your phone and computer enter Cloudflare**:
 
 - **Phone without a proxy, computer direct or through a US node**: direct connections from mainland China to Cloudflare’s free plan usually land on the US West Coast, so choose **Western North America**.
 - **Phone and computer both through Asian nodes** (a proxy in Hong Kong or Japan, or a Hong Kong front server): choose **Asia Pacific**.

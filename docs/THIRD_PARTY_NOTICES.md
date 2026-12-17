@@ -2,6 +2,12 @@
 
 项目自有代码和文档使用根目录 [MIT License](../LICENSE)。第三方内容保留各自许可证，根许可证不覆盖其商标或另行规定的权利。
 
+## Docker 入口 / Docker relay
+
+镜像包含 [workerd 1.20261216.1](https://github.com/cloudflare/workerd/blob/v1.20261216.1/LICENSE) 与 [Caddy 2.11.9](https://github.com/caddyserver/caddy/blob/v2.11.9/LICENSE)，两者按 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) 授权。
+
+The Docker image includes workerd 1.20261216.1 and Caddy 2.11.9 under the Apache License 2.0. See the upstream license links above.
+
 ## 统计分享图 / Analytics share image
 
 Layout adapted from [ai-wrapped](https://github.com/Albert-Lsk/ai-wrapped), copyright 2026 Albert-Lsk ([MIT license](../frontend/analytics-fonts/ai-wrapped-MIT.txt)). The locally bundled Latin fonts are Archivo Black and JetBrains Mono, distributed through Fontsource 5.3.1 under the SIL Open Font License 1.1. Copyright and license texts: [Archivo Black](../frontend/analytics-fonts/archivo-black-OFL.txt), [JetBrains Mono](../frontend/analytics-fonts/jetbrains-mono-OFL.txt).

@@ -7361,7 +7361,7 @@ function save_room_credentials(room, token, members = []) {
 /** Public administrator state for the account UI; the session token never leaves the controller. */
 function admin_snapshot() {
   const { loaded, local, devices, pairing, paired, machines, registered, setup_available, logged_in, profile, identity_version } = state.admin;
-  return { loaded, local, devices, pairing, paired, registered, setup_available, logged_in, identity_version, profile: profile && { ...profile },
+  return { loaded, local, devices, pairing, paired, registered, setup_available, logged_in, identity_version, computer_rooms: computer_rooms_only(), profile: profile && { ...profile },
     machines: machines && machines.map(({ id, name, online }) => ({ id, name, online })) };
 }
 
@@ -7990,6 +7990,11 @@ async function pair_this_device(code, machine_id) {
         .catch(error => {
           // A browser without a working credential manager (e.g. Android without Google Play services) pairs by its device key alone.
           if (PASSKEY_UNAVAILABLE.has(error?.name)) return null;
+          // IP literals cannot be WebAuthn RP IDs. Only the computer can grant the exception.
+          if (error?.name === "SecurityError" && /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(location.hostname)) {
+            refused = error;
+            return null;
+          }
           if (error?.name !== "NotAllowedError") throw passkey_error(error);
           refused = error;
           return null;
@@ -7997,7 +8002,10 @@ async function pair_this_device(code, machine_id) {
       const passkey = created && { id: bytes_to_b64url(created.rawId), client_data_json: bytes_to_b64url(created.response.clientDataJSON),
         attestation_object: bytes_to_b64url(created.response.attestationObject) };
       const answer = await pair_exchange(machine, { public_key: device.public_jwk, label: device_label(), proof, passkey, origin: location.origin });
-      if (answer.status >= 400 && refused && answer.body?.need === "passkey") throw passkey_error(refused);
+      if (answer.status >= 400 && refused && answer.body?.need === "passkey") {
+        if (refused.name === "SecurityError") throw new Error(t('IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。'));
+        throw passkey_error(refused);
+      }
       if (answer.status >= 400) throw new Error(server_text(answer.body?.error_text, answer.body?.error) || t('配对失败'));
       // The website chose which keys this browser talks to; only the computer showing the code can vouch for them.
       if (!answer.body?.proof) throw new Error(t('电脑没有证明自己的身份，已停止配对；请把电脑上的 codiscuss 更新到最新版，再重新配对'));
@@ -10190,12 +10198,12 @@ function discard_launch(id) {
 }
 
 /**
- * The connected computer's version, compared with this page's only on a self-hosted site. The local site is told apart
- * by the server's own report, not by the host name: a self-hosted site opened through an SSH tunnel is also 127.0.0.1.
- * The Cloudflare online site (computer rooms only) never compares.
+ * Relay pages and room sites are deployed independently of the computer.
+ * An SSH tunnel may use a loopback hostname, so rely on the server's local flag.
  */
 function self_hosted_computer_version(settings) {
-  return (local_connection || state.admin.pairing && relay_machine) && !state.admin.local && !computer_rooms_only() ? String(settings.version || "") : "";
+  const connected = local_connection || (state.admin.pairing || computer_rooms_only()) && relay_machine;
+  return connected && !state.admin.local ? String(settings.version || "") : "";
 }
 
 /**

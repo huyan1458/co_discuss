@@ -208,7 +208,7 @@
   "需要一位由本机唤醒的 AI 主持人": "Requires a host AI managed by the local service",
   "需先在电脑上的“成员与设置 → 协作设置”勾选主持人权限“工作流”": "Tick the host permission “Workflows” under Members and settings → Collaboration settings on the computer first",
   "工作流": "Workflows",
-  "新建 / 修改工作流": "Create / edit workflow",
+  "定制工作流": "Customize workflow",
   "请主持人按 workflow-creator 技能写工作流": "Ask the host to write a workflow using the workflow-creator skill",
   "取经": "Distill expert",
   "请主持人按 expert-distill 技能，从网上分享蒸馏专家或顾问": "Ask the host to distill an expert or advisor from online shares using the expert-distill skill",

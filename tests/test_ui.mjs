@@ -4675,11 +4675,12 @@ function free_card_fixture({ messages = [], members = [], executions = [], reque
   const view = reactive({ value: { query, source_filter, authors: [], messages, access: { can_manage: true }, room: {
     id: "room", mode: "free", archived: false, members: [], free: { members, executions, requests, failure_wakes }, session: null,
   } } });
-  const context = vm.createContext({ computed, stable_computed: computed, ref, watch, view,  room: computed(() => view.value.room), Date: TestDate,
+  const context = vm.createContext({ computed, stable_computed: computed, reactive, ref, watch, view, room: computed(() => view.value.room), Date: TestDate,
     routing_messages: ref(routing_messages), scheduler_decisions: ref(scheduler_decisions), sending_previews: ref([]),
     setInterval: callback => { timers.set(++timer_id, callback); return timer_id; }, clearInterval: id => timers.delete(id),
     bridge: { request: async () => ({ notes: [] }) }, line_marks: () => ({ badges: [], edge: "" }),
-    is_moss: ref(false), proactive_requests: ref(new Set()), member_protection, guest_state: ref(null) });
+    is_moss: ref(false), is_group_window: ref(false), experience_owner: ref(false),
+    proactive_requests: ref(new Set()), member_protection, guest_state: ref(null) });
   const busy_start = discussion_source.indexOf("const free = computed(");
   const busy_end = discussion_source.indexOf("/** Late text is owner-only", busy_start);
   vm.runInContext(`${discussion_source.slice(busy_start, busy_end)}\nglobalThis.cards = { busy: free_busy, working: free_working, now: free_now };`, context);
@@ -7859,6 +7860,9 @@ test("self-hosted site version reminder compares versions part by part", () => {
   assert.match(version_mismatch_notice("0.5.10", "0.5.9"), /0\.5\.9.*0\.5\.10.*更新电脑/, "an older computer asks to update the computer");
   assert.equal(version_mismatch_notice("0.5.48", "0.5.48"), "", "matching versions show nothing");
   assert.equal(version_mismatch_notice("0.5.48", ""), "", "an unknown computer version shows nothing");
+  assert.match(version_mismatch_notice("1.0.0", "1.1.0", true), /更新入口/);
+  assert.match(version_mismatch_notice("1.1.0", "1.0.0", true), /更新电脑/);
+  assert.equal(version_mismatch_notice("1.1.0", "1.1.0", true), "");
 });
 
 test("a self-hosted site opened through an SSH tunnel on 127.0.0.1 still compares versions with the computer", async () => {
@@ -7878,7 +7882,7 @@ test("a self-hosted site opened through an SSH tunnel on 127.0.0.1 still compare
   };
   assert.equal(await read({ local: false }), "0.5.49", "the host name alone does not make it the local site");
   assert.equal(await read({ local: true }), "", "the server reporting itself as the local site shows nothing");
-  assert.equal(await read({ local: false, computer_rooms: true }), "", "the Cloudflare online site shows nothing");
+  assert.equal(await read({ local: false, computer_rooms: true }), "0.5.49", "both Docker and Cloudflare relay pages compare versions");
 });
 
 test("new-room defaults ignore an earlier room's chain and strategy, but a template keeps both", async () => {

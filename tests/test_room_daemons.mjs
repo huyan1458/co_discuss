@@ -46,6 +46,7 @@ test('only full and adopted original sessions can start and readonly members onl
   for (const level of ['full', 'own']) assert.doesNotThrow(() => authorize_daemon('start', level));
   assert.throws(() => authorize_daemon('stop', 'read'));
   assert.throws(() => authorize_daemon('stop_all', 'full'));
+  for (const action of ['remove', 'clear']) assert.throws(() => authorize_daemon(action, 'own'));
 });
 
 test('child inherits system paths but not member, panel or model credentials', async t => {
@@ -103,6 +104,43 @@ test('local stop and room deletion reap the running tree, without changing other
     assert.deepEqual(manager.list(SITE, ROOM).daemons, []);
     assert.equal(manager.find(SITE, 'other', other.id).status, 'running');
     assert.equal((await daemon_action(manager, { site: SITE, room_id: 'other' }, { action: 'stop', id: other.id })).status, 'stopped');
+  } finally { await manager.close(); }
+});
+
+test('deleting refuses a running service, and clearing needs the roster revision and keeps running ones', async t => {
+  const home = home_for(t), manager = new RoomDaemons(home);
+  const owner = { site: SITE, room_id: ROOM };
+  try {
+    const live = await manager.start(scope, spec(keep_alive));
+    const done = await manager.start(scope, spec(keep_alive, { name: 'done' }));
+    const gone = await manager.start(scope, spec(keep_alive, { name: 'gone' }));
+    const other = await manager.start({ ...scope, room_id: 'other' }, spec(keep_alive));
+    assert.equal(live.ok && done.ok && gone.ok && other.ok, true);
+    for (const id of [done.id, gone.id, other.id]) await daemon_action(manager, { site: SITE, room_id: id === other.id ? 'other' : ROOM }, { action: 'stop', id });
+    for (const id of [live.id, done.id, gone.id]) assert.ok(existsSync(manager.output_path(id)));
+
+    await assert.rejects(daemon_action(manager, owner, { action: 'remove', id: live.id }), /先关闭|Stop this/);
+    assert.equal(manager.find(SITE, ROOM, live.id).status, 'running');
+    await assert.rejects(daemon_action(manager, scope, { action: 'remove', id: done.id }), /无权|permission/);
+
+    const removed = await daemon_action(manager, owner, { action: 'remove', id: done.id });
+    assert.deepEqual(removed.daemons.map(item => item.id).sort(), [live.id, gone.id].sort());
+    assert.equal(removed.revision, manager.list(SITE, ROOM).revision);
+    assert.equal(existsSync(manager.output_path(done.id)), false);
+    assert.equal(JSON.parse(readFileSync(manager.file, 'utf8')).some(item => item.id === done.id), false);
+
+    await assert.rejects(daemon_action(manager, owner, { action: 'clear' }), error => error.code === 'daemon_revision_required' && error.status === 400);
+    await assert.rejects(daemon_action(manager, owner, { action: 'clear', revision: removed.revision.replace(/^./, c => c === '0' ? '1' : '0') }),
+      error => error.code === 'daemon_revision_conflict' && error.status === 409);
+    assert.ok(manager.find(SITE, ROOM, gone.id), 'a refused clear forgets nothing');
+
+    const cleared = await daemon_action(manager, owner, { action: 'clear', revision: removed.revision });
+    assert.equal(cleared.removed, 1);
+    assert.deepEqual(cleared.daemons.map(item => [item.id, item.status]), [[live.id, 'running']]);
+    assert.equal(existsSync(manager.output_path(gone.id)), false);
+    assert.ok(existsSync(manager.output_path(live.id)));
+    assert.equal(manager.find(SITE, 'other', other.id).status, 'stopped', 'clearing one room leaves other rooms');
+    assert.deepEqual(new RoomDaemons(home).in_scope(SITE, ROOM).map(item => item.id), [live.id], 'the cleared roster is persisted');
   } finally { await manager.close(); }
 });
 
@@ -171,6 +209,19 @@ test('admin stop-all sends the scoped roster revision without silently retrying 
   };
   await assert.rejects(admin_cli(['--data', home, 'daemon', 'stop-all'], { client: old_client }),
     /先读取后台服务列表|include its revision/);
+});
+
+test('admin remove sends the id and admin clear reads the roster revision first', async t => {
+  const home = home_for(t), calls = [];
+  const client = async () => async (path, request) => {
+    calls.push([path, request]);
+    return request.action === 'list' ? { revision: 'snapshot' } : { ok: true };
+  };
+  await admin_cli(['--data', home, 'daemon', 'remove', 'abc', '--room', ROOM], { client, print: () => {} });
+  await admin_cli(['--data', home, 'daemon', 'clear', '--room', ROOM], { client, print: () => {} });
+  assert.deepEqual(calls, [['daemon', { action: 'remove', room_id: ROOM, id: 'abc', lines: undefined }],
+    ['daemon', { action: 'list', room_id: ROOM }], ['daemon', { action: 'clear', room_id: ROOM, revision: 'snapshot' }]]);
+  await assert.rejects(admin_cli(['--data', home, 'daemon', 'remove'], { client }), /用法|Usage/);
 });
 
 async function room_fixture(t, home) {
@@ -258,7 +309,7 @@ async function python_site(home) {
   return { site: `http://127.0.0.1:${first}`, async close() { child.kill(); await closed; } };
 }
 
-test('the Python local room-daemons route checks its browser and forwards all four owner actions', async t => {
+test('the Python local room-daemons route checks its browser and forwards every owner action', async t => {
   const home = home_for(t);
   const { site, close } = await python_site(home);
   const manager = new RoomDaemons(home);
@@ -335,6 +386,23 @@ test('the Python local room-daemons route checks its browser and forwards all fo
     assert.equal(stopped_all.body.stopped, 1);
     assert.notEqual(stopped_all.body.revision, stopped.body.revision);
     assert.equal(stopped_all.body.revision, (await post({ action: 'list' })).body.revision);
+    const removed = await post({ action: 'remove', id: first.id });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.deepEqual(removed.body.daemons.map(item => item.id), [second.id]);
+    process.env.DISCUSS_SERVICE_HOME = home;
+    try {
+      const relay = request => run_launch_command({
+        ...computer_command(home, 'https://paired.example', 'room-daemons', { room_id, ...request }), device: 'paired-test',
+      });
+      const remote_stale = await relay({ action: 'clear', revision: stopped_all.body.revision });
+      assert.deepEqual([remote_stale.status, remote_stale.body.code], [409, 'daemon_revision_conflict']);
+      const remote_clear = await relay({ action: 'clear', revision: removed.body.revision });
+      assert.equal(remote_clear.status, 200, JSON.stringify(remote_clear.body));
+      assert.deepEqual([remote_clear.body.removed, remote_clear.body.daemons], [1, []]);
+    } finally {
+      if (initial_home === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+      else process.env.DISCUSS_SERVICE_HOME = initial_home;
+    }
   } finally {
     await cleanup();
     await close();

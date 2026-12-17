@@ -130,11 +130,11 @@ const more_items = computed(() => [
       </form>
     </template>
   </UModal>
-  <UModal :open="dialog === 'bind'" :title="t('绑定自建中转')" :description="t('填写接入码，或在部署电脑上填写线上网站地址（如 https://xxx.pages.dev）')" @update:open="close">
+  <UModal :open="dialog === 'bind'" :title="t('绑定自建中转')" :description="t('粘贴 Docker 或 Cloudflare 入口的完整接入码')" @update:open="close">
     <template #body>
       <form class="site-form" @submit.prevent="change('connect', { site: code.trim() }, t('已绑定自建中转'))">
-        <label class="panel-field">{{ t('接入码') }}<textarea v-model="code" class="panel-input site-code" rows="3" placeholder="https://xxx.pages.dev/#codiscuss-bind=…" autocomplete="off" spellcheck="false"></textarea>
-          <small>{{ t('在部署线上网站的电脑上生成（它的管理面板“本机 → 自建中转 → 生成接入码”，或运行 codiscuss admin entry code），只能用一次。就在那台电脑上绑定时，只填线上网站地址即可。') }}</small></label>
+        <label class="panel-field">{{ t('接入码') }}<textarea v-model="code" class="panel-input site-code" rows="3" placeholder="https://relay.example.com/#codiscuss-bind=…" autocomplete="off" spellcheck="false"></textarea>
+          <small>{{ t('Docker 请在服务器运行 docker logs 容器名，复制引号内的接入码。Cloudflare 请在部署电脑上生成接入码，在该电脑上也可只填网站地址。') }}</small></label>
         <div class="panel-form-foot">
           <button type="button" class="panel-button is-plain" @click="dialog = ''">{{ t('取消') }}</button>
           <button type="submit" class="panel-button is-primary" :disabled="!code.trim() || Boolean(busy)"><UIcon v-if="busy === 'connect'" name="i-lucide-loader" class="animate-spin" />{{ t('绑定') }}</button>
@@ -153,7 +153,7 @@ const more_items = computed(() => [
     </template>
   </UModal>
 
-  <UModal :open="dialog === 'make'" :title="t('生成接入码')" :description="t('在部署线上站点的电脑上用')" @update:open="close">
+  <UModal :open="dialog === 'make'" :title="t('生成接入码')" :description="t('仅在部署 Cloudflare 入口的电脑上使用')" @update:open="close">
     <template #body>
       <div class="site-form">
         <label class="panel-field">{{ t('部署配置') }}<input v-model="maker.config" class="panel-input" placeholder="D:\…\ai_co_discuss\.wrangler\deploy\wrangler.jsonc" spellcheck="false" />

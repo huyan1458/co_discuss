@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Start the Docker relay or issue a replacement access code from inside it."""
+import ipaddress
+import json
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path("/app")
+DATA = Path("/data")
+CONFIG = ROOT / "entry"
+ADMIN_PORT = 8788
+START_TIMEOUT = 30
+STOP_TIMEOUT = 5
+POLL_SECONDS = 0.2
+ADDRESS_HELP = ("Choose one / 请选择一种配置\n"
+                "Domain / 域名  DOMAIN=relay.example.com\n"
+                "Reverse proxy / 已有反代  PUBLIC_URL=https://relay.example.com\n"
+                "Public IP / 公网 IP  PUBLIC_IP=192.0.2.1 [HTTPS_PORT=9443]")
+
+
+def address():
+    """Validate the selected origin before passing any values to Caddy."""
+    domain, url, ip = (os.environ.get(key, "").strip() for key in ("DOMAIN", "PUBLIC_URL", "PUBLIC_IP"))
+    if sum(map(bool, (domain, url, ip))) != 1:
+        raise SystemExit(ADDRESS_HELP)
+    if ip:
+        host = str(ipaddress.ip_address(ip))
+        if ":" in host:
+            host = f"[{host}]"
+        port = int(os.environ.get("HTTPS_PORT", "443"))
+        url = f"https://{host}:{port}"
+    if domain:
+        url = f"https://{domain}"
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if (parsed.scheme != "https" or not host or parsed.username is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", parsed.netloc)
+            or parsed.port == 0 or (domain and (parsed.port or ":" in domain))):
+        raise SystemExit(ADDRESS_HELP)
+    if domain:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit(ADDRESS_HELP)
+    host = f"[{host}]" if ":" in host else host
+    suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
+    return "domain" if domain else "ip" if ip else "proxy", host, f"https://{host}{suffix}"
+
+
+def statements(schema):
+    """Keep multiline statements and trigger bodies intact for the D1 batch."""
+    pending = ""
+    for line in schema.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            yield pending.strip()
+            pending = ""
+    if any(line.strip() and not line.lstrip().startswith("--") for line in pending.splitlines()):
+        raise SystemExit("Incomplete schema / 数据库脚本不完整")
+
+
+def admin(path, body=None):
+    """Call only the unpublished management socket, without proxy environment variables."""
+    connection = HTTPConnection("127.0.0.1", ADMIN_PORT, timeout=START_TIMEOUT)
+    try:
+        connection.request("GET" if path == "/status" else "POST", path, body)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise SystemExit(f"Relay setup failed / 入口初始化失败 {path} HTTP {response.status}")
+        return json.load(response)
+    finally:
+        connection.close()
+
+
+def link():
+    """Print the single-use code only when unbound or explicitly requested."""
+    code = admin("/link")["code"]
+    print("On your computer, run / 在电脑上运行")
+    print(f'codiscuss local connect "{code}"')
+    print("Or paste the quoted URL into Self-hosted relay. Single use, valid for one hour.")
+    print("也可将引号内的完整接入码粘贴到管理面板的“自建中转”。一小时内有效，只能用一次。")
+
+
+def initialize(worker):
+    """Wait for the local socket, then initialize before exposing the proxy."""
+    schema = (ROOT / "backend/schema.sql").read_text(encoding="utf-8")
+    body = json.dumps(list(statements(schema))).encode()
+    deadline = time.monotonic() + START_TIMEOUT
+    while worker.poll() is None and time.monotonic() < deadline:
+        try:
+            admin("/init", body)
+            return
+        except ConnectionRefusedError:
+            time.sleep(POLL_SECONDS)
+    raise SystemExit("workerd failed to start / workerd 启动失败")
+
+
+def terminate(_signum, _frame):
+    """Let PID 1 unwind and terminate both children on docker stop."""
+    raise SystemExit(0)
+
+
+def start():
+    """Manage the two foreground processes and propagate unexpected exits to Docker."""
+    mode, host, origin = address()
+    (DATA / "entry").mkdir(exist_ok=True)
+    os.environ.update(PUBLIC_URL=origin, ENTRY_HOST=host, XDG_DATA_HOME=str(DATA),
+                      XDG_CONFIG_HOME=str(DATA / "caddy/config"))
+    signal.signal(signal.SIGTERM, terminate)
+    children = []
+    try:
+        worker = subprocess.Popen(["workerd", "serve", "--experimental", "workerd.capnp"], cwd=CONFIG)
+        children.append(worker)
+        initialize(worker)
+        children.append(subprocess.Popen(["caddy", "run", "--adapter", "caddyfile",
+                                          "--config", f"Caddyfile.{mode}"], cwd=CONFIG))
+        print(f"Relay / 入口 {origin}")
+        if not admin("/status")["computers"]:
+            link()
+        print("New access code / 重新生成接入码   docker exec <container> codiscuss-entry link")
+        while all(child.poll() is None for child in children):
+            time.sleep(POLL_SECONDS)
+        raise SystemExit("Relay process exited / 入口进程已退出")
+    finally:
+        for child in reversed(children):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=STOP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["link"]:
+        link()
+    elif sys.argv[1:] == ["start"]:
+        start()
+    else:
+        raise SystemExit("Usage / 用法   codiscuss-entry link")

@@ -162,7 +162,7 @@
 
 `codiscuss admin shell <账号>` 以隔离托管账号身份打开 PowerShell，用于登录站点或配置环境。管理面板须运行在交互式 Windows 桌面会话中，窗口会在该桌面打开，不会出现在 SSH 客户端。
 
-管理员可在管理面板运行时用 `codiscuss admin daemon list`、`codiscuss admin daemon logs ID` 或 `codiscuss admin daemon stop ID` 查看列表、读取日志或关闭指定服务。用 `codiscuss admin daemon stop-all --room ROOM` 只关闭指定房间的后台服务，不加 `--room` 则作用于当前讨论服务所在实例的全部房间。名单变化时命令会拒绝关闭，重新查看列表后再执行。管理员自己房间里的成员可以使用管理命令（例如发版后更新本机）；托管账号房间里的成员不能。
+管理员可在管理面板运行时用 `codiscuss admin daemon list`、`codiscuss admin daemon logs ID` 或 `codiscuss admin daemon stop ID` 查看列表、读取日志或关闭指定服务。用 `codiscuss admin daemon stop-all --room ROOM` 只关闭指定房间的后台服务，不加 `--room` 则作用于当前讨论服务所在实例的全部房间。用 `codiscuss admin daemon remove ID` 删除一条已结束服务的记录与日志（运行中的服务须先关闭），用 `codiscuss admin daemon clear --room ROOM` 清空指定房间所有已结束的记录，不影响运行中的服务。名单变化时 `stop-all` 与 `clear` 会拒绝执行，重新查看列表后再执行。管理员自己房间里的成员可以使用管理命令（例如发版后更新本机）；托管账号房间里的成员不能。
 
 ## 如何查询完整帮助
 

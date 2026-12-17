@@ -9,6 +9,7 @@ import { moves_sideways } from "./side-swipe.js";
 import OfficeViewer from "./OfficeViewer.vue";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import ZipViewer from "./ZipViewer.vue";
+import DiffViewer from "./DiffViewer.vue";
 import Papa from "papaparse";
 import { gunzip } from "fflate";
 import { ATTACHMENT_TEXT_LIMIT, HTML_SANDBOX, add_excerpt as put_excerpt, crumbs_of, document_kind_of, excerpt_range, file_preview, file_size, file_type, hold_selection, html_document, html_loads_local_files, inner_scroll_follower, local_file_path, media_of, project_markdown_images, modified_time, read_attachment, read_preview_bytes, scrolled_out, subtitle_cues, text_kind_of, text_offset } from "./file-preview.js";
@@ -107,7 +108,11 @@ const source = computed({
 });
 // A file opened from a zip names the archive and its folders, as text: they are not folders of the project.
 const tab_name = item => item?.metadata?.stage_only ? item.metadata.name : name_of(item?.path || "");
+// A diff tab is not a file: it carries its own icon instead of one guessed from its name.
+const DIFF_TYPE = ["", "i-lucide-git-compare", "is-muted"];
+const tab_type = item => item?.diff ? DIFF_TYPE : file_type(tab_name(item));
 const preview_crumbs = computed(() => tab.value?.metadata?.stage_only ? [{ name: tab_name(tab.value), path: "" }]
+  : tab.value?.diff ? [{ name: t('文件改动'), path: "" }, { name: active_path.value, path: active_path.value }]
   : tab.value?.visual ? [{ name: t('交互式可视化'), path: "" }, { name: active_path.value, path: active_path.value }]
   : tab.value?.archive ? active_path.value.split("/").map((name, index, parts) => ({ name, path: parts.slice(0, index + 1).join("/") }))
   // An attachment's local copy sits under an internal store folder: the crumbs name it by its own file name, and the
@@ -115,7 +120,11 @@ const preview_crumbs = computed(() => tab.value?.metadata?.stage_only ? [{ name:
   : tab.value?.attachment ? [{ name: t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
   : crumbs_of(tab.value?.directory || "", active_path.value, local_open.value));
 const preview_name = computed(() => tab_name(tab.value));
-const preview_type = computed(() => file_type(preview_name.value));
+const preview_type = computed(() => tab_type(tab.value));
+// A diff tab's status row: how many files and lines the execution changed, as its card says.
+const diff_totals = computed(() => tab.value?.diff && (tab.value.diff.files || []).reduce((sum, file) => ({ ...sum,
+  added: sum.added + (file.stat?.added || 0), removed: sum.removed + (file.stat?.removed || 0) }),
+{ proposal: tab.value.diff.proposal, count: tab.value.diff.files?.length || 0, added: 0, removed: 0 }));
 const format = computed(() => tab.value?.metadata?.stage_only ? "html" : /\.(md|markdown)$/i.test(active_path.value) ? "markdown" : /\.html?$/i.test(active_path.value) ? "html"
   : text_kind_of(active_path.value) || "text");
 // Word, Excel and PowerPoint files open in the Office previews (`office_kind`); a Premiere project is unpacked to its XML;
@@ -420,7 +429,7 @@ onBeforeUnmount(() => clearInterval(cloud_timer));
 const project_cloud_key = (item) => `${item?.cloud_revision || 0}:${item?.data?.modified_at || ""}`;
 const cloud_block = computed(() => {
   const item = tab.value;
-  if (!view.value.object_storage || view.value.share || !item || item.visual || item.archive) return null;
+  if (!view.value.object_storage || view.value.share || !item || item.visual || item.archive || item.diff) return null;
   if (item.attachment) {
     cloud_tick.value;
     return bridge.attachment_cloud_block(item.attachment);
@@ -591,7 +600,7 @@ async function open_local(action) {
   catch (error) { bridge.notify("error", error.message); }
   finally { item.local_open_pending = false; }
 }
-const local_items = computed(() => (local_open.value ? [
+const local_items = computed(() => (local_open.value && !tab.value?.diff ? [
   { label: t("在本地打开"), icon: "i-lucide-external-link", disabled: Boolean(local_open_block.value),
     description: local_open_block.value || undefined, onSelect: () => open_local("open") },
   { label: t("在文件夹中显示"), icon: "i-lucide-folder-open", disabled: Boolean(local_block.value),
@@ -607,7 +616,7 @@ const file_transfer_items = computed(() => {
   if (cloud_block.value !== null) items.push({ label: t("转存到云盘"), icon: "i-lucide-cloud-upload", disabled: Boolean(cloud_block.value),
     description: cloud_block.value || undefined, onSelect: save_current_to_cloud });
   if (expiry.value) items.push({ label: expiry.value.text, icon: "i-lucide-clock", disabled: true });
-  if (tab.value) items.push({ label: t("下载"), icon: "i-lucide-download", disabled: Boolean(download_block.value),
+  if (tab.value && !tab.value.diff) items.push({ label: t("下载"), icon: "i-lucide-download", disabled: Boolean(download_block.value),
     description: download_block.value || undefined, onSelect: download_current_file });
   return items;
 });
@@ -1128,6 +1137,21 @@ function open_visual(visual) {
   const item = tabs.value.find(entry => entry.id === id);
   if (item) Object.assign(item, { data, source: false });
   else tabs.value.push({ id, room_id: visual.room_id, path: visual.name, visual, data, source: false, scroll: 0, request: 0 });
+  active_id.value = id;
+  open.value = true;
+}
+
+/**
+ * Open one execution's file changes as a diff tab (one tab per execution), showing `diff.focus`; opening it again
+ * from the card takes the card's latest file list and moves to the clicked file.
+ */
+function open_diff(diff) {
+  remember_scroll();
+  const id = `${diff.room_id}\ndiff\n${diff.execution_id}`;
+  const path = diff.proposal ? t('执行 #{value1} 拟改', { value1: diff.execution_id }) : t('执行 #{value1} 改动', { value1: diff.execution_id });
+  const item = tabs.value.find(entry => entry.id === id);
+  if (item) Object.assign(item, { diff: reactive({ ...diff }), path });
+  else tabs.value.push({ id, room_id: diff.room_id, path, diff: reactive({ ...diff }), scroll: 0, request: 0 });
   active_id.value = id;
   open.value = true;
 }
@@ -1965,6 +1989,7 @@ watch(code_scroll, (root) => { if (root) nextTick(place_file_marks); });
 onMounted(() => {
   file_preview.open = open_file;
   file_preview.open_visual = open_visual;
+  file_preview.open_diff = open_diff;
   window.addEventListener("message", frame_selection);
   window.addEventListener("message", local_preview_message);
   bridge.set_text_preview(open_attachment);
@@ -1996,6 +2021,7 @@ onBeforeUnmount(() => {
   cancel_frame_motion();
   if (file_preview.open === open_file) file_preview.open = null;
   if (file_preview.open_visual === open_visual) file_preview.open_visual = null;
+  if (file_preview.open_diff === open_diff) file_preview.open_diff = null;
   window.removeEventListener("message", frame_selection);
   window.removeEventListener("message", local_preview_message);
   for (const item of tabs.value) item.close_tree_preview?.();
@@ -2042,7 +2068,7 @@ onBeforeUnmount(() => {
           <UButton v-if="in_pane" class="file-pane-back" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="sm" :title="t('收起预览')" :aria-label="t('收起预览')" @click="minimize" />
           <div v-for="item in shown_tabs" :key="item.id" class="project-editor-tab" :class="{ 'is-active': item.id === active_id }" :title="item.path">
             <button type="button" role="tab" class="project-editor-tab-name" :aria-selected="item.id === active_id" @click="activate(item.id)">
-              <UIcon :name="file_type(tab_name(item))[1]" class="project-file-icon" :class="file_type(tab_name(item))[2]" /><span>{{ tab_name(item) }}</span>
+              <UIcon :name="tab_type(item)[1]" class="project-file-icon" :class="tab_type(item)[2]" /><span>{{ tab_name(item) }}</span>
             </button>
             <button type="button" class="project-editor-tab-close" :aria-label="t('关闭 {value1}', { value1: tab_name(item) })" :title="t('关闭')" @click="close_tab(item.id)"><UIcon name="i-lucide-x" /></button>
           </div>
@@ -2114,7 +2140,8 @@ onBeforeUnmount(() => {
 
       <div ref="editor_body" class="project-editor-body" :style="{ '--file-font-scale': font_scale }">
         <PreviewLoading v-if="html_loading" :key="tab.id" class="project-html-loading" :cloud="html_loading.cloud" :label="html_loading.label" :progress="html_loading.progress || 0" />
-        <iframe v-if="page_url && !source && !tab?.page?.tree_opening" ref="html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
+        <DiffViewer v-if="tab?.diff" :key="tab.id" :diff="tab.diff" />
+        <iframe v-else-if="page_url && !source && !tab?.page?.tree_opening" ref="html_frame" class="project-html-preview" :class="{ 'is-drawing': html_frame_waiting }"
           :key="page_url" allow="fullscreen" referrerpolicy="no-referrer" :src="preview_frame_url()" :title="t('HTML 文件预览')" @load="html_frame_loaded"></iframe>
         <MediaViewer v-else-if="media_kind === 'image' && !source" key="image-preview" kind="image" :url="tab.media?.url || ''" :name="preview_name"
           :request="tab.request" :read-error="tab.media_error || tab.error" :progress="tab.media_progress" :retry-read="() => load(tab)"
@@ -2213,7 +2240,11 @@ onBeforeUnmount(() => {
         </template>
         <span v-if="preview">{{ file_size(preview.size) }}</span>
         <span v-if="image_gallery?.count > 1">{{ image_gallery.index + 1 }}/{{ image_gallery.count }}</span>
-        <span>{{ tab?.media?.preview ? t('缩小图') : preview_type[0] }}</span>
+        <template v-if="diff_totals">
+          <span>{{ diff_totals.proposal ? t('拟改 {count} 个文件', { count: diff_totals.count }) : t('已修改 {count} 个文件', { count: diff_totals.count }) }}</span>
+          <span>+{{ diff_totals.added }} -{{ diff_totals.removed }}</span>
+        </template>
+        <span v-else>{{ tab?.media?.preview ? t('缩小图') : preview_type[0] }}</span>
       </footer>
      </div>
     </template>

@@ -27,12 +27,14 @@ const POLL_MS = 200;
 // A service that exited without `service stop` (e.g. an old one adopted during an upgrade) is restarted at most this often.
 const SERVICE_REVIVE_MS = 10_000;
 const CONNECTION_TOKEN_BYTES = 32;
+const BIND_MARK = '#codiscuss-bind=';
 const LOCAL_HELP = t(`用法：codiscuss local open|start|status|stop [--json]
+      codiscuss local connect "接入码" [--no-open]
       codiscuss local connect SITE [--setup-key KEY] [--no-open]
       codiscuss local disconnect SITE
 
 connect 把这台电脑绑定到线上网站（只用于外出时中转，网站不存房间、不设账号）：用部署者的一次性绑定令牌登记本机，
-  令牌取自 --setup-key，未给出时在本机经 wrangler 直接生成（须是部署网站的电脑且已 wrangler login）；
+  Docker 入口请从 docker logs 复制完整接入码。Cloudflare 可用部署电脑生成的接入码或 --setup-key，未提供时在部署电脑上通过已登录的 wrangler 生成。
   之后在电脑本机网页“设置 → 账号 → 添加设备”扫码配对外出设备。
   自托管 Python 站点：在网站“设置 → 账号 → 绑定电脑”生成令牌，带 --setup-key 绑定后同样用扫码配对设备；
   不带令牌则打开连接链接，只连接这台电脑上的浏览器。
@@ -49,6 +51,16 @@ export function connection_site(value) {
     throw new Error(t('连接站点须为 HTTPS 根地址；本机测试可使用 http://127.0.0.1:端口'));
   }
   return url.origin;
+}
+
+/** Parse a full access code without sending the fragment in a URL or error message. */
+export function parse_access_code(value) {
+  const text = String(value || '').trim();
+  const mark = text.indexOf(BIND_MARK);
+  if (mark < 0) return null;
+  const setup_key = text.slice(mark + BIND_MARK.length);
+  if (!/^[a-f0-9]{32,}$/.test(setup_key)) throw new Error(t('接入码不对，请粘贴 Docker 容器日志或 Cloudflare 部署电脑生成的完整接入码。'));
+  return { site: connection_site(text.slice(0, mark)), setup_key };
 }
 
 /** Save only a token hash, or revoke this site's connection without touching active discussions. */
@@ -77,6 +89,7 @@ async function connect_site(home, site, { no_open, setup_key, relay_only }) {
     if (!no_open) open_site(signed_site_url(`${local.url}/#settings=devices`, home));
     return { connected: origin, local_url: local.url, url: `${local.url}/#settings=devices`, bound: true };
   }
+  if (setup_key || relay_only) throw new Error(t('这个地址不是共议线上站点：{value1}', { value1: origin }));
   const token = randomBytes(CONNECTION_TOKEN_BYTES).toString('hex');
   save_site_connection(home, origin, token);
   const connection = { site: origin, endpoint: local.url, token };
@@ -100,6 +113,9 @@ export async function bind_machine(home, origin, setup_key, { queue_only = false
   const response = await fetch(`${origin}/api/machines`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...link, setup_key: key }) });
   const result = await response.json().catch(() => ({}));
+  if (response.status === 403 && !queue_only) {
+    throw new Error(t('接入码错误、已过期或已用过。Docker 请在服务器运行 docker exec <容器名> codiscuss-entry link，Cloudflare 请在部署电脑上重新生成接入码。'));
+  }
   if (!response.ok) throw new Error(result.error || t('绑定失败：HTTP {value1}', { value1: response.status }));
   set_queue_only(home, origin, queue_only);
   // From now on this website reaches the local one only as the relay's bridge, never with a browser connection credential.
@@ -374,9 +390,10 @@ export async function local_main(args, output) {
   };
   if (['connect', 'disconnect'].includes(command)) {
     if (positionals.length !== 2 || (values['no-open'] && command !== 'connect')) throw new Error(LOCAL_HELP);
-    const origin = connection_site(site);
+    const code = command === 'connect' && parse_access_code(site);
+    const origin = code?.site || connection_site(site);
     const result = command === 'connect'
-      ? await connect_site(home, origin, { no_open: values['no-open'], setup_key: values['setup-key'], relay_only: values['relay-only'] })
+      ? await connect_site(home, origin, { no_open: values['no-open'], setup_key: code?.setup_key || values['setup-key'], relay_only: values['relay-only'] })
       : (save_site_connection(home, origin), { disconnected: origin });
     report(result, command === 'connect' && !values['no-open']);
     return result;

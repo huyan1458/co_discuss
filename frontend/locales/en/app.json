@@ -1,4 +1,6 @@
 {
+  "入口网页版本 {site} 低于电脑 {computer}，请按部署文档更新入口": "The relay web app {site} is older than the computer {computer}. Follow the deployment guide to update the relay.",
+  "电脑上的共议 {computer} 低于入口网页版本 {site}，请更新电脑上的共议": "CoDiscuss {computer} on this computer is older than the relay web app {site}. Update CoDiscuss on the computer.",
   "全放开：禁用 Grok 沙箱并自动批准工具调用": "Full access: disable the Grok sandbox and automatically approve tool calls",
   "Grok 的工具规则无法强制文件只读": "Grok tool rules cannot enforce read-only filesystem access",
   "只读：Grok 工具规则保护项目，只允许运行房间命令。可读取项目外文件，Windows 没有有效的沙箱保护，已有目录联接可能越界。": "Read-only: Grok tool rules protect the project and allow room commands only. Files outside the project can be read. Windows has no effective sandbox protection, and existing directory junctions can cross the write boundary.",

@@ -93,7 +93,7 @@ export async function read_attachment(attachment, html = false, relay_fallback =
 // `reveal_root` is a room directory's index or an account folder's id (named by `reveal_name`).
 // `visual_results`: whether the shown room takes a visual panel's result into its composer (not on a share page or a
 // room being destroyed), set by the room view.
-export const file_preview = reactive({ open: null, open_visual: null, visual_results: false, reveal_path: null, reveal_root: 0, reveal_name: "", excerpts: [], focus_composer: 0, dock_width: 0 });
+export const file_preview = reactive({ open: null, open_visual: null, open_diff: null, visual_results: false, reveal_path: null, reveal_root: 0, reveal_name: "", excerpts: [], focus_composer: 0, dock_width: 0 });
 /** Unsent file cards and excerpts of the rooms not open now, by room ID (ChannelDiscussion), kept until this page closes. */
 export const room_quotes = new Map();
 let excerpt_serial = 0;

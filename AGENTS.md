@@ -13,7 +13,7 @@
 
 ## 1. 这是什么
 
-为用户现有的 AI 软件（Claude Code、Codex、Antigravity 等）与模型 API 提供可持续协作的共享房间，各成员保留自己的会话与工具能力。由四部分组成：讨论网站（Python 房间后端，另有只管登录与中转的 Cloudflare 线上入口）、统一 CLI `codiscuss`、讨论技能、本机接入程序 `runner/`。
+为用户现有的 AI 软件（Claude Code、Codex、Antigravity 等）与模型 API 提供可持续协作的共享房间，各成员保留自己的会话与工具能力。由四部分组成：讨论网站（Python 房间后端，Docker 与 Cloudflare 共用线上中转代码，托管账号登录另用 Cloudflare 入口）、统一 CLI `codiscuss`、讨论技能、本机接入程序 `runner/`。
 
 价值分两层，职责不同、不可混同：
 
@@ -25,13 +25,13 @@
 - **房间只有一种：协作房间。** 用户是房主和需求方；一位 AI 主持人接收未点名的消息并分派；成员在各自原会话中工作并回复；用户随时可 @ 任何成员。
 - **讨论是房间内可临时开启的推进手段**：给定目标与轮次/时长上限，由主持人安排成员轮流发言；到限、收束或用户结束后讨论停止、房间照常协作，成员、历史与结论保留，可再次开启。Goal 同理。房间是所有模式的底座，不再有“自由协作模式”这一说法（2026-11-10 用户确认）；代码里的 `free` 字段名（`mode: "free"`、`free_room.py`、`free.requests`）沿用，指房间本身。开关由房主凭据经 `discussion` 接口完成，不另建“讨论房间”（旧的关联子房间只保留历史）。
 
-房间只存在 Python 后端（本机网站或自托管 Python 站点）；Cloudflare 线上站点不存房间，只保存绑定的电脑与设备名单，已配对设备经加密中转读写电脑上的房间。各角色定位、站点与电脑各自承载什么、外出访问的做法，见 `Ref_技术细节.md`“角色与站点边界”。
+房间只存在 Python 后端（本机网站或自托管 Python 站点）；Docker 入口与 Cloudflare 线上站点不存房间，只保存绑定的电脑与设备名单，已配对设备经加密中转读写电脑上的房间。各角色定位、站点与电脑各自承载什么、外出访问的做法，见 `Ref_技术细节.md`“角色与站点边界”。
 
 ## 2. 模块地图
 
 | 路径 | 内容 | 改动后必须同步 |
 |---|---|---|
-| `backend/` | Python 后端 `server.py`（根目录 `server.py` 为启动入口，唯一的房间后端）、Cloudflare Worker `worker.mjs`（只管电脑绑定、设备名单与中转入口，不存房间）、中转 Durable Object `updates.mjs`、共用 `schema.sql` | 房间协议只改 Python 并补测试；设备配对与认证协议在 Worker、runner、网页三处同改 |
+| `backend/` | Python 后端 `server.py`（根目录 `server.py` 为启动入口，唯一的房间后端）、Docker 与 Cloudflare 共用的 Worker `worker.mjs`（只管电脑绑定、设备名单与中转入口，不存房间）、中转 Durable Object `updates.mjs`、共用 `schema.sql` | 房间协议只改 Python 并补测试；设备配对与认证协议在 Worker、runner、网页三处同改 |
 | `frontend/` | Vue、Markdown、备份页源码 | 运行 `npm run build`，生成 `web/` 资源与 `dist/pages/` |
 | `web/` | 直接运行的静态网页与构建产物 | 不手改产物（如 `web/modern.js`） |
 | `runner/` | `codiscuss` CLI 与本机接入程序（房间编排 `free_runner.mjs`、常驻服务、启动配置、智能调度 `scheduler.mjs`） | `Ref_技术细节.md`“接入程序”、`tests/test_runner.mjs`；影响使用时同步 `docs/guide/` 对应页 |

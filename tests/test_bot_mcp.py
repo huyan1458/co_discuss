@@ -244,7 +244,7 @@ class BotMCPTests(unittest.TestCase):
         self.assertEqual(client.rpc("initialize")[1]["result"]["instructions"], bot_guide.initialize_instructions())
         tools = client.rpc("tools/list")[1]["result"]["tools"]
         read = {"guide", "read_context", "read_attachment", "list_rooms", "room_view", "message_view",
-                "message_list", "task_view", "room_reply", "schedule_list", "upload_attachment"}
+                "message_list", "task_view", "room_reply", "schedule_list"}
         for tool in tools:
             self.assertEqual(tool["annotations"], {"readOnlyHint": tool["name"].removeprefix("codiscuss_") in read,
                                                    "destructiveHint": tool["name"] == "codiscuss_schedule_remove"})

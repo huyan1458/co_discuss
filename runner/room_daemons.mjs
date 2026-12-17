@@ -18,7 +18,7 @@ const DEFAULT_LINES = 200, MAX_LINES = 5000, MAX_REQUEST_BYTES = 64 * 1024;
 const ENDPOINT = 'room-daemons-endpoint.json';
 const ADMIN_KEY = 'room-daemons-admin.json';
 const ACTIVE = new Set(['running']);
-export const DAEMON_ACTIONS = ['list', 'logs', 'stop', 'stop_all'];
+export const DAEMON_ACTIONS = ['list', 'logs', 'stop', 'stop_all', 'remove', 'clear'];
 export const DAEMON_LIMITS = Object.freeze({ room_max: ROOM_MAX, total_max: TOTAL_MAX });
 const DAEMON_HELP = '用法：codiscuss daemon start --name NAME [--port PORT] [--ready-pattern TEXT] [--wait-ms MS] [--replace] -- COMMAND [ARGS...]，或 start --file FILE；daemon list；daemon logs ID [--lines N]；daemon stop ID';
 const SERVICE_UNAVAILABLE = '讨论服务未运行或未提供后台服务控制，请先启动或更新讨论服务';
@@ -291,6 +291,26 @@ export class RoomDaemons {
     return { ok: true, stopped: stopped.filter(Boolean).length, daemons, revision };
   }
 
+  /** Forget one finished service and its log; a running one must be stopped first. */
+  remove(record) {
+    if (ACTIVE.has(record.status)) throw new Error(t('运行中的后台服务须先关闭再删除'));
+    this.records = this.records.filter(item => item !== record);
+    this.save();
+    rmSync(this.output_path(record.id), { force: true });
+  }
+
+  /** Forget every finished service of the room and their logs, leaving running ones untouched. */
+  clear(site, room_id) {
+    const items = this.in_scope(site, room_id).filter(item => !ACTIVE.has(item.status));
+    if (items.length) {
+      this.records = this.records.filter(item => !items.includes(item));
+      this.save();
+      for (const item of items) rmSync(this.output_path(item.id), { force: true });
+    }
+    const { daemons, revision } = this.list(site, room_id);
+    return { ok: true, removed: items.length, daemons, revision };
+  }
+
   async destroy(site, room_id) {
     this.removed.add(JSON.stringify([site, room_id]));
     await this.stop_all(site, room_id);
@@ -321,13 +341,14 @@ export async function daemon_action(daemons, scope, { action, id, lines, spec, r
   if (access) authorize_daemon(action, access);
   else if (!DAEMON_ACTIONS.includes(action)) throw new Error(t(ACCESS_DENIED));
   if (action === 'list') return daemons.list(site, room_id);
-  if (action === 'stop_all') {
+  if (action === 'stop_all' || action === 'clear') {
     if (typeof revision !== 'string' || !revision.trim())
-      throw revision_error(400, 'daemon_revision_required', '全部关闭前须先读取后台服务列表并提供名单版本');
+      throw revision_error(400, 'daemon_revision_required', action === 'clear'
+        ? '清空前须先读取后台服务列表并提供名单版本' : '全部关闭前须先读取后台服务列表并提供名单版本');
     if (revision !== daemon_revision(site, room_id, daemons.in_scope(site, room_id)))
       throw revision_error(409, 'daemon_revision_conflict', '后台服务名单已变化，请刷新后重试');
-    // No await between comparing the revision and selecting the processes to stop.
-    return daemons.stop_all(site, room_id);
+    // No await between comparing the revision and selecting the services to stop or forget.
+    return action === 'clear' ? daemons.clear(site, room_id) : daemons.stop_all(site, room_id);
   }
   if (action === 'start') {
     const { access: level, ...identity } = scope;
@@ -336,6 +357,11 @@ export async function daemon_action(daemons, scope, { action, id, lines, spec, r
   const record = daemons.find(site, room_id, id);
   if (action === 'logs') return daemons.logs(record, lines);
   if (access && record.created_by !== created_by) throw new Error(t(ACCESS_DENIED));
+  if (action === 'remove') {
+    daemons.remove(record);
+    const { daemons: updated, revision: next } = daemons.list(site, room_id);
+    return { ok: true, id, removed: 1, daemons: updated, revision: next };
+  }
   await daemons.stop(record);
   const { daemons: updated, revision: next } = daemons.list(site, room_id);
   return { ok: true, id, status: 'stopped', daemons: updated, revision: next };

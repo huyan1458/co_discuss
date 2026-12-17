@@ -1,4 +1,6 @@
 {
+  "此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。": "This IP address does not support passkeys. Select “No passkey” to add a device. Anyone with your unlocked phone can control this computer without daily confirmation. Pair again after 30 days, or 1 day for a temporary device.",
+  "IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。": "IP addresses do not support passkeys. Select “No passkey” on the computer and generate a new pairing code.",
   "等待 MOSS 检查超时。": "The MOSS check timed out.",
   "未能送达 MOSS，请检查软件登录或额度后重试。": "Could not deliver to MOSS. Check the app sign-in or usage allowance and try again.",
   "MOSS 没有完成这次检查。": "MOSS did not finish this check.",

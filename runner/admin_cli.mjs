@@ -101,6 +101,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
 结果以 JSON 输出。--data 指定管理员服务目录（默认 ~/.codiscuss）。
 `) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、清理临时文件和过期日志，或预览并确认删除已结束日志（含空闲成员）') + '\n'
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
+  + t('  pricing [status | auto-refresh on|off | refresh]  查看模型价格表状态、开关自动更新或立即刷新') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
   + t('  orders run ... --requester NAME  代外部请求人提交，按人按天限量；orders decide ORDER_ID accept|decline  决定待审的单或扣下的成品') + '\n'
   + t('  orders link list  /  orders link revoke LINK_ID  列出所有已上架的服务；下架（上架在左栏“已上架”里做，或用 codiscuss order-link）') + '\n'
@@ -705,7 +706,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     t('  lending status  查看各软件的版本、借出准入结果和缺项\n') +
     t('  lending verify <adapter> [model]  在本机实测借出隔离（会使用当前登录和模型额度）\n') +
     t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
-    t('  daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]  管理房间后台服务\n'));
+    t('  daemon <list|logs ID|stop ID|stop-all|remove ID|clear> [--room ROOM] [--lines N]  管理房间后台服务\n'));
   if (command === 'shell') {
     need(rest[0], t('账号'));
     if (rest.length !== 1) throw new Error(HELP);
@@ -737,14 +738,15 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   }
   if (command === 'daemon') {
     const [action, id, ...extra] = rest;
-    if (extra.length || !((['list', 'stop-all'].includes(action) && !id) || (['logs', 'stop'].includes(action) && id)))
-      throw new Error(t('用法：codiscuss admin daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]'));
+    if (extra.length || !((['list', 'stop-all', 'clear'].includes(action) && !id) || (['logs', 'stop', 'remove'].includes(action) && id)))
+      throw new Error(t('用法：codiscuss admin daemon <list|logs ID|stop ID|stop-all|remove ID|clear> [--room ROOM] [--lines N]'));
     const room_id = values.room;
     let request = { action, room_id, id, lines: values.lines };
     if (action === 'stop-all' || action === 'clear') {
       const { revision } = await call('daemon', { action: 'list', room_id });
-      if (typeof revision !== 'string' || !revision.trim()) throw new Error(t('全部关闭前须先读取后台服务列表并提供名单版本'));
-      request = { action: 'stop_all', room_id, revision };
+      if (typeof revision !== 'string' || !revision.trim()) throw new Error(t(action === 'clear'
+        ? '清空前须先读取后台服务列表并提供名单版本' : '全部关闭前须先读取后台服务列表并提供名单版本'));
+      request = { action: action === 'clear' ? 'clear' : 'stop_all', room_id, revision };
     }
     const result = await call('daemon', request);
     print(`${JSON.stringify(result, null, 2)}\n`);
@@ -832,6 +834,14 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       if (!rest.length) return call('schedule-timezone');
       if (rest.length === 1) return call('schedule-timezone', { schedule_timezone: rest[0] === 'system' ? '' : rest[0] });
       throw new Error(HELP);
+    },
+    pricing: () => {
+      if (!rest.length || (rest.length === 1 && rest[0] === 'status')) return call('pricing');
+      if (rest.length === 1 && rest[0] === 'refresh') return call('pricing/refresh', {});
+      if (rest.length === 2 && rest[0] === 'auto-refresh' && ['on', 'off'].includes(rest[1])) {
+        return call('pricing/auto-refresh', { on: rest[1] === 'on' });
+      }
+      throw new Error(t('用法：codiscuss admin pricing [status | auto-refresh on|off | refresh]'));
     },
     hosting: () => {
       if (rest.length !== 1 || !['on', 'off'].includes(rest[0])) throw new Error(t('用法：codiscuss admin hosting on|off'));

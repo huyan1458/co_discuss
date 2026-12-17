@@ -335,7 +335,7 @@ test('the page and its requests go through the online site and the relay; offlin
   assert.deepEqual((await repeated.json()).rooms.map(item => item.id), [room.id]);
   assert.deepEqual(readdirSync(join(f.home, 'orders', 'service-rooms', f.row(room.id).launch_id)), []);
   assert.equal(f.site_db(db => db.prepare(`SELECT f.name FROM topic_folders f JOIN room_folder_assignments a
-    ON a.folder_id=f.id WHERE a.room_id=?`).get(room.id).name), '服务房间');
+    ON a.folder_id=f.id WHERE a.room_id=?`).get(room.id).name), 'service rooms');
   const submitted = await post({ action: 'submit', code: code.code, request_id: 'page-0001', input: { request: '先订阅还是买断？' } });
   assert.deepEqual([submitted.status, await submitted.json()], [410, { error: 'order_intake_closed' }]);
   assert.equal((await post({ action: 'info' }, { Origin: 'https://evil.test' })).status, 403);

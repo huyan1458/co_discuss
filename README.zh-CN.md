@@ -107,7 +107,7 @@ codiscuss setup
 ### 离开电脑
 
 - **在聊天软件里拍板**：本机服务在线且通知已启用时，答题卡三分钟未答会先尝试主要渠道，发送失败再按配置顺序尝试其他渠道。收到题目后可回选项编号。微信、飞书、Telegram、Discord、QQ 均由本机直连。 [语音与通知](docs/guide/voice.md)
-- **手机打开整个房间**：电脑绑定自建中转（可免费部署在 Cloudflare）后，手机或平板扫码配对即可远程使用，电脑需在线。在中国大陆按网络情况选择中转地区，晚高峰较慢时可开代理。[手机与外出](docs/guide/remote.md)
+- **手机打开整个房间**：电脑绑定自建中转（Docker 或免费 Cloudflare）后，手机或平板扫码配对即可远程使用，电脑需在线。使用 Cloudflare 时，在中国大陆按网络情况选择中转地区，晚高峰较慢时可开代理。[手机与外出](docs/guide/remote.md)
 - **语音**：朗读与语音输入，可在本机运行。[语音与通知](docs/guide/voice.md)
 
 ### 记录与管理
@@ -164,9 +164,10 @@ flowchart LR
 
 | 方式 | 适合 | 房间存在哪 | 前提 |
 |---|---|---|---|
+| **[Docker 入口](docs/deployment.md#docker)** | 经自己的服务器从手机或平板访问电脑 | 你的电脑 | 有 Docker 的服务器和 HTTPS，推荐域名。纯 IP 须勾选免通行密钥，不能每日确认或续期 |
 | **自建中转**（Cloudflare Pages + D1 + Durable Object） | 自己用手机、平板远程访问电脑 | 你的电脑 | 免费 Cloudflare 账号；设备在电脑前扫码配对 |
 | **Cloudflare 隧道** | 托管账号的使用者从外网登录 | 你的电脑（托管实例） | 托管在 Cloudflare 上的域名；Windows |
-| **Docker / 自托管 Python 站点** | 想把房间放在服务器上 | 服务器 | 一台服务器；自己维护 HTTPS 与访问控制 |
+| **进阶 · 自托管 Python 站点（Docker `site`）** | 想把房间放在服务器上 | 服务器 | 一台服务器；自己维护 HTTPS 与访问控制 |
 
 两类使用者的安全设计不同：
 
@@ -174,7 +175,7 @@ flowchart LR
 flowchart TB
     subgraph ADMIN["管理员（你自己）：端到端加密"]
         direction LR
-        P["手机 · 已配对设备<br>设备私钥 + 每日通行密钥"] --> C["Cloudflare · 自建中转<br>只看得到密文"] --> R["你的电脑 · 接入服务<br>核对设备签名、解密"] --> O[("你的本机网站<br>能操作整台电脑")]
+        P["手机 · 已配对设备<br>设备私钥 + 可选通行密钥"] --> C["Docker / Cloudflare · 自建中转<br>只看得到密文"] --> R["你的电脑 · 接入服务<br>核对设备签名、解密"] --> O[("你的本机网站<br>能操作整台电脑")]
     end
     subgraph GUEST["托管账号（给别人用）：账号密码"]
         direction LR
@@ -189,7 +190,7 @@ flowchart TB
 本地成员由接入电脑上的服务唤醒；外部成员在受邀电脑上运行，API 推理由所选服务商处理。见[部署指南](docs/deployment.md)、[手机与外出](docs/guide/remote.md)、[管理面板与托管账号](docs/guide/admin.md)。
 
 > [!WARNING]
-> 自托管 Python 站点（含 Docker）经非回环地址访问时，房间只给登录的管理员看；它只有一个账号，没有按用户的房间隔离。Cloudflare 站点不保存房间，只向在电脑前配对过的设备显示；已配对设备会在浏览器里缓存看过的附件（未加密），解除配对时清除。公开部署前请阅读[安全说明](.github/SECURITY.md)。
+> 自托管 Python 站点（含 Docker `site` 模式）经非回环地址访问时，房间只给登录的管理员看；它只有一个账号，没有按用户的房间隔离。Docker 入口和 Cloudflare 不保存房间，只向在电脑前配对过的设备显示；已配对设备会在浏览器里缓存看过的附件（未加密），解除配对时清除。公开部署前请阅读[安全说明](.github/SECURITY.md)。
 
 ## 文档
 

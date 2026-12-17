@@ -1,0 +1,20 @@
+import Caddyfile.common
+{
+    admin off
+    http_port 8080
+    https_port 8443
+    auto_https disable_redirects
+}
+http:// {
+    redir {$PUBLIC_URL}{uri} 308
+}
+https://{$ENTRY_HOST} {
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+            profile shortlived
+            disable_tlsalpn_challenge
+        }
+    }
+    import entry
+}

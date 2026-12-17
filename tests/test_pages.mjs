@@ -11,6 +11,8 @@ import vm from "node:vm";
 
 import { build_pages } from "../scripts/build_pages.mjs";
 import worker from "../backend/worker.mjs";
+import entry, { management } from "../deploy/entry/entry.mjs";
+import { parse_access_code } from "../runner/discussion_local.mjs";
 import { MachineRelay } from "../backend/updates.mjs";
 import { t as translate } from "../frontend/i18n.js";
 
@@ -88,7 +90,7 @@ test("only API routes and order links invoke the Function", async (test_case) =>
 
 /** Call a website path, with optional extra headers; answers whatever status the website gives. */
 async function call(f, path, payload, headers = {}) {
-  const response = await worker.fetch(new Request(`https://discussion.test${path}`, {
+  const response = await (f.handler || worker).fetch(new Request(`https://discussion.test${path}`, {
     method: payload === undefined ? 'GET' : 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload),
@@ -100,21 +102,26 @@ async function call(f, path, payload, headers = {}) {
  * A website with one computer bound by the one-time setup token and, unless `pair` is false, one device paired at that
  * computer with its passkey. The computer's own requests reach the same Worker.
  */
-async function bound_fixture(t, { pair = true } = {}) {
+async function bound_fixture(t, { pair = true, docker = false } = {}) {
   const { machine_link, sync_remote_launches } = await import('../runner/remote_launch.mjs');
   const { device_command, pairing_passkey_challenge, pairing_proof, start_pairing } = await import('../runner/device_auth.mjs');
   const { software_device, software_passkey } = await import('./passkey_authenticator.mjs');
   const f = await worker_fixture(t);
-  f.env.ADMIN_SETUP_KEY = 'setup-key-for-tests';
+  let setup_key = 'setup-key-for-tests';
+  if (docker) {
+    f.handler = entry;
+    f.env.PUBLIC_URL = 'https://discussion.test';
+    setup_key = (await access_code(f)).setup_key;
+  } else f.env.ADMIN_SETUP_KEY = setup_key;
   f.home = await mkdtemp(join(tmpdir(), 'codiscuss-bound-'));
   t.after(() => rm(f.home, { recursive: true, force: true }));
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = (url, options) => worker.fetch(new Request(url, options), f.env);
+  globalThis.fetch = (url, options) => (f.handler || worker).fetch(new Request(url, options), f.env);
   const link = machine_link(f.home, 'https://discussion.test');
   f.machine_id = link.id;
   f.sync = () => sync_remote_launches(f.home);
-  assert.equal((await call(f, '/api/machines', { ...link, setup_key: 'setup-key-for-tests' })).status, 200);
+  assert.equal((await call(f, '/api/machines', { ...link, setup_key })).status, 200);
   await f.sync();
   if (pair) {
     const device = await software_device(link.id), passkey = software_passkey('discussion.test');
@@ -129,6 +136,41 @@ async function bound_fixture(t, { pair = true } = {}) {
     call(f, path, payload, { 'X-CoDiscuss-Device': await device.credential(payload === undefined ? 'GET' : 'POST', path.split('?')[0]) });
   return f;
 }
+
+async function access_code(f) {
+  const response = await management.fetch(new Request('http://127.0.0.1:8788/link', { method: 'POST' }), f.env);
+  return parse_access_code((await response.json()).code);
+}
+
+test('Docker relay binds a computer, accepts its signed device and rejects it on revocation', async t => {
+  const { revoke_device } = await import('../runner/device_auth.mjs');
+  const f = await bound_fixture(t, { docker: true });
+  assert.equal((await f.signed('/api/machines')).body.machines[0].id, f.machine_id);
+  revoke_device(f.home, f.device.id);
+  await f.sync();
+  assert.equal((await f.signed('/api/machines')).status, 401);
+});
+
+test('Docker access codes expire, work once under contention and cannot be issued publicly', async t => {
+  const f = await worker_fixture(t);
+  f.env.PUBLIC_URL = 'https://192.0.2.1:9443';
+  f.env.ASSETS = { fetch: () => new Response(null, { status: 404 }) };
+  f.handler = entry;
+  const bind = code => call(f, '/api/machines', { id: 'a'.repeat(32), name: 'test', token: 'b'.repeat(64), setup_key: code.setup_key });
+  const expired = await access_code(f);
+  assert.equal(expired.site, f.env.PUBLIC_URL);
+  f.sql.exec('UPDATE admin_setup SET created_at=created_at-3601');
+  assert.equal((await bind(expired)).status, 403);
+  const code = await access_code(f);
+  const attempts = await Promise.all([bind(code), bind(code)]);
+  assert.deepEqual(attempts.map(row => row.status).sort(), [200, 403]);
+  assert.equal((await entry.fetch(new Request('http://localhost/link', { method: 'POST' }), f.env)).status, 404);
+  const url = 'http://localhost/o/' + 'a'.repeat(32) + '/' + 'b'.repeat(43) + '/api';
+  const order = origin => entry.fetch(new Request(url, { method: 'POST', body: '{}',
+    headers: { Origin: origin, 'Content-Type': 'application/json' } }), f.env);
+  assert.equal((await order(f.env.PUBLIC_URL)).status, 503, 'accepted but no computer connected');
+  assert.equal((await order('http://localhost')).status, 403);
+});
 
 test('the website has no accounts: a computer binds only with the one-time setup token', async t => {
   const f = await worker_fixture(t);

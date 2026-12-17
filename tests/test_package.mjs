@@ -35,6 +35,9 @@ test('bundled catalog matches the skill sources, packaging and the fixed host di
   assert.equal(packed.status, 0, packed.stderr || packed.error?.message);
   const files = new Set(JSON.parse(packed.stdout)[0].files.map(file => file.path));
   assert(files.has('bundled/catalog.json'));
+  assert(files.has('backend/pricing_snapshot.json'));
+  const dockerignore = readFileSync(join(ROOT, 'deploy/Dockerfile.dockerignore'), 'utf8').split(/\r?\n/).map(line => line.trim());
+  assert(dockerignore.includes('!backend/pricing_snapshot.json'));
   for (const { source } of experts) {
     for (const entry of readdirSync(join(ROOT, source), { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) assert(files.has(relative(ROOT, join(entry.parentPath, entry.name)).replaceAll('\\', '/')), entry.name);
@@ -231,7 +234,10 @@ test('npm tarball installs outside the checkout and launches both entries with p
     const asset_files = companion.files.map(item => item.path);
     const files = tarball.files.map(item => item.path);
     for (const required of ['server.py', 'backend/server.py', 'backend/runtime.py', 'backend/schema.sql', 'backend/migrations/drop_legacy_discussion.sql', 'web/modern.js',
-      'package.json', 'deploy/Dockerfile', 'deploy/Dockerfile.dockerignore', 'backend/attachment_policy.json', 'LICENSE', 'docs/THIRD_PARTY_NOTICES.md',
+      'package.json', 'deploy/Dockerfile', 'deploy/Dockerfile.dockerignore', 'backend/attachment_policy.json', 'backend/pricing_snapshot.json', 'LICENSE', 'docs/THIRD_PARTY_NOTICES.md',
+      'backend/worker.mjs', 'backend/updates.mjs', 'backend/cloud_share_routes.mjs', 'scripts/build_pages.mjs', 'pages/public/_routes.json',
+      'deploy/entry/start.sh', 'deploy/entry/codiscuss-entry', 'deploy/entry/entry.mjs', 'deploy/entry/workerd.capnp',
+      'deploy/entry/Caddyfile.domain', 'deploy/entry/Caddyfile.ip', 'deploy/entry/Caddyfile.proxy', 'deploy/entry/Caddyfile.common',
       'runner/discuss.py', 'runner/discussion_setup.mjs', 'runner/i18n.mjs', 'runner/i18n_en.mjs', `${BUNDLED_SKILLS_DIR}/discuss-host/references/manual.md`,
       `${BUNDLED_SKILLS_DIR}/discuss-host/references/launch.md`, 'bundled/steward-skills/codiscuss-draft-cleanup/scan.py']) assert(files.includes(required), required);
     assert.deepEqual(

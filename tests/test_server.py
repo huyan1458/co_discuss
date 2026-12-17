@@ -35,7 +35,7 @@ from backend.object_storage import (DEFAULT_RETENTION_DAYS, QUOTA_NAME, SETTINGS
                                     StorageUnavailable, configured_storage)
 from backend.server import (ATTACHMENT_POLICY, DiscussionServer, HttpReadConnections, attachment_path, page_host,
                             connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments,
-                            require_room, sweep_attachments, thumbnail_path)
+                            require_room, service_topic_folder, sweep_attachments, thumbnail_path)
 from backend.texts import Text, incoming_text, load_texts, save_text
 
 
@@ -5573,6 +5573,26 @@ class DiscussionTests(unittest.TestCase):
         moss = [folder for folder in self.request("/api/rooms")[1]["folders"] if folder["system_kind"] == "moss"]
         self.assertEqual([(folder["id"], folder["name"], folder["directories"]) for folder in moss],
                          [(third["folder_id"], "MOSS delegations", [])])
+
+    def test_service_rooms_folder_default_and_migration(self):
+        if self.external:
+            self.skipTest("database migration test runs against local SQLite")
+        with closing(connect_db(self.database)) as connection:
+            folder_id = service_topic_folder(connection)
+            connection.commit()
+            name = connection.execute("SELECT name FROM topic_folders WHERE id=?", (folder_id,)).fetchone()["name"]
+            self.assertEqual(name, "service rooms")
+            for legacy in ("服务房间", "Service rooms"):
+                connection.execute("UPDATE topic_folders SET name=? WHERE id=?", (legacy, folder_id))
+                connection.commit()
+                init_database(self.database, seed=False)
+                migrated = connection.execute("SELECT name FROM topic_folders WHERE id=?", (folder_id,)).fetchone()["name"]
+                self.assertEqual(migrated, "service rooms")
+            connection.execute("UPDATE topic_folders SET name='client rooms' WHERE id=?", (folder_id,))
+            connection.commit()
+            init_database(self.database, seed=False)
+            kept = connection.execute("SELECT name FROM topic_folders WHERE id=?", (folder_id,)).fetchone()["name"]
+            self.assertEqual(kept, "client rooms")
 
     def create_moss_test_window(self, kind):
         """Create an isolated MOSS window with its control and host credentials."""

@@ -1074,8 +1074,10 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE service_guest_codes ADD COLUMN queued_since INTEGER")
             # The order folder was first named "接单"; it is "服务订单" now (B2 §0 naming). A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='服务订单' WHERE system_kind='orders' AND name='接单'")
-            # The MOSS folder was first named "MOSS 委托"; its default is English in sentence case like "Service rooms" now. A name the owner chose stays.
+            # The MOSS folder was first named "MOSS 委托"; its default is English now. A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='MOSS delegations' WHERE system_kind='moss' AND name IN ('MOSS 委托','MOSS Delegations')")
+            # The service-rooms folder was first named "服务房间" (or "Service rooms"); its default is lowercase "service rooms" now. A name the owner chose stays.
+            connection.execute("UPDATE topic_folders SET name='service rooms' WHERE system_kind='service_rooms' AND name IN ('服务房间','Service rooms')")
             # Order rooms of 0.6.49 sat under their source room; they move to the order folder once (B2 §0 unified management).
             if "order_source_room_id" in directory_columns:
                 grouped = [row[0] for row in connection.execute("SELECT room_id FROM room_directory WHERE order_source_room_id IS NOT NULL")]
@@ -1652,7 +1654,11 @@ def room_progress(connection, room_id, token=""):
     row = connection.execute(f"""SELECT COALESCE(v.revision,0) AS revision,
         (SELECT json_group_array(json_object('id',e.id,'member_id',e.member_id,'status',e.status,
             'lease_until',e.lease_until,'activity',e.activity,'activity_at',e.activity_at,
-            'notes',(SELECT COUNT(*) FROM execution_notes WHERE execution_id=e.id),'last_note',{LAST_NOTE_SQL}))
+            'notes',(SELECT COUNT(*) FROM execution_notes WHERE execution_id=e.id),'last_note',{LAST_NOTE_SQL},
+            'tools',(SELECT json_group_array(json_object('tool',tool,'phase',phase,'count',calls))
+                FROM (SELECT tool,phase,COUNT(*) AS calls FROM execution_segments
+                      WHERE source='free' AND execution_id=e.id AND phase IN ('command','tool','editing')
+                      GROUP BY tool,phase ORDER BY MIN(seq)))))
             FROM member_executions e WHERE e.room_id=rooms.id AND e.status IN ('dispatched','started')) AS executions
         FROM rooms LEFT JOIN room_revisions v ON v.room_id=rooms.id WHERE rooms.id=?""", (room_id,)).fetchone()
     if row is None:
@@ -1668,7 +1674,8 @@ def room_progress(connection, room_id, token=""):
             if execution["member_id"] != reader_id:
                 execution["last_note"] = ""
     return {"revision": row["revision"], "executions": [
-        {**execution, "stale": execution["lease_until"] <= now} for execution in executions]}
+        {**execution, "steps": sum(tool["count"] for tool in execution["tools"]),
+         "stale": execution["lease_until"] <= now} for execution in executions]}
 
 
 def room_list_attention(row, archived):
@@ -2349,7 +2356,7 @@ def service_topic_folder(connection):
         return existing["id"]
     folder_id = uuid.uuid4().hex
     connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
-        SELECT ?,?,COALESCE(MAX(position),0)+1,'service_rooms' FROM topic_folders""", (folder_id, "服务房间"))
+        SELECT ?,?,COALESCE(MAX(position),0)+1,'service_rooms' FROM topic_folders""", (folder_id, "service rooms"))
     return folder_id
 
 
@@ -10430,10 +10437,6 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                     listing.update(rooms=[room for room in listing["rooms"] if room["id"] in readable], folders=[], last_room="",
                                    destructions=[item for item in listing["destructions"] if item["room_id"] in readable],
                                    login_required=not readable)
-                if reading_language(self.headers.get("Accept-Language", "")) == "en":
-                    for folder in listing["folders"]:
-                        if folder["system_kind"] == "service_rooms" and folder["name"] == "服务房间":
-                            folder["name"] = "Service rooms"
                 return self.respond(listing)
             payload = self.read_payload()
             token = self.headers.get("X-Discussion-Token", "")

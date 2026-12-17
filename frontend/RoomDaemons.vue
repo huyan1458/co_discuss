@@ -8,8 +8,10 @@ const cached_logs = new Map();
 <script setup>
 /**
  * The right rail's 后台服务 section: services members started with `codiscuss daemon start` that outlive their replies.
- * Shown only while the room has some, so a room without any keeps no blank space. Each row has its state, address,
- * 日志 (a dialog with the output) and 关闭; 全部关闭 stops them all. These services never light the room's working state.
+ * Shown only while the room has some, so a room without any keeps no blank space. Each row has its state, address, a solid
+ * stop square and a "⋯" menu (打开, 查看日志, 删除); the heading's "⋯" holds 清空已结束 (forgets every finished row) and
+ * 全部关闭 (stops them all).
+ * These services never light the room's working state.
  * Input: the room in view. Output: the room-daemons action through the local bridge or the paired computer.
  */
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
@@ -28,11 +30,14 @@ const daemons = ref([]);
 const revision = ref("");
 // Services whose stop is in flight, by id, with the row as it was so a refusal puts back only that row.
 const stopping = ref(new Map());
+// Rows whose deletion is in flight, by id, with the row and its position so a refusal puts back only that row.
+const removing = ref(new Map());
 let reading = 0;
 let last_read = 0;
 let timer = null;
 
 const running = computed(() => daemons.value.filter((item) => item.status === "running"));
+const finished = computed(() => daemons.value.filter((item) => item.status !== "running" && !stopping.value.has(item.id)));
 
 /** Read the room's services; a slower earlier read never overwrites a later one, and rows being stopped keep their new state. */
 async function refresh(force = false) {
@@ -53,7 +58,8 @@ function apply_list(room_id, list, next_revision, ticket = ++reading) {
   const rev = typeof next_revision === "string" ? next_revision : "";
   cached_lists.set(room_id, { daemons: rows, revision: rev });
   revision.value = rev;
-  daemons.value = rows.map((item) => stopping.value.has(item.id) ? { ...item, status: "stopped" } : item);
+  daemons.value = rows.filter((item) => !removing.value.has(item.id))
+    .map((item) => stopping.value.has(item.id) ? { ...item, status: "stopped" } : item);
 }
 
 function schedule() {
@@ -85,6 +91,7 @@ watch([() => room.value?.id, usable], ([room_id, can_use]) => {
   daemons.value = cached?.daemons || [];
   revision.value = cached?.revision || "";
   stopping.value = new Map();
+  removing.value = new Map();
   if (can_use && room_id) refresh(true);
 }, { immediate: true });
 // A member's reply may come with a service it just started.
@@ -142,6 +149,91 @@ function finish_stop(ids, restore = false) {
   if (restore) daemons.value = daemons.value.map((row) => originals.get(row.id) || row);
 }
 
+/** Take rows off the list at once, remembering where they were. */
+function start_remove(items) {
+  const next = new Map(removing.value);
+  items.forEach((item) => next.set(item.id, { item, index: daemons.value.indexOf(item) }));
+  removing.value = next;
+  const ids = new Set(items.map((item) => item.id));
+  daemons.value = daemons.value.filter((row) => !ids.has(row.id));
+}
+
+/** Settle deletions; a refusal puts the rows back where they were unless a newer list already has them. */
+function finish_remove(ids, restore = false) {
+  const next = new Map(removing.value);
+  const entries = ids.map((id) => next.get(id)).filter(Boolean).sort((left, right) => left.index - right.index);
+  ids.forEach((id) => next.delete(id));
+  removing.value = next;
+  if (!restore) return;
+  const rows = [...daemons.value];
+  for (const { item, index } of entries) {
+    if (!rows.some((row) => row.id === item.id)) rows.splice(Math.max(0, Math.min(index, rows.length)), 0, item);
+  }
+  daemons.value = rows;
+}
+
+/** 删除: the finished row leaves at once; a refusal restores only that row and says why. */
+async function remove(item) {
+  const room_id = room.value.id;
+  if (item.status === "running" || stopping.value.has(item.id) || removing.value.has(item.id)) return;
+  start_remove([item]);
+  try {
+    const result = await bridge.room_daemons(room_id, "remove", { id: item.id });
+    if (room.value?.id !== room_id) return;
+    finish_remove([item.id]);
+    if (Array.isArray(result.daemons)) apply_list(room_id, result.daemons, result.revision);
+  } catch (error) {
+    if (room.value?.id === room_id) finish_remove([item.id], true);
+    bridge.notify("error", t("删除后台服务「{name}」失败：{error}", { name: item.name || item.id, error: error.message }));
+  }
+}
+
+/** 清空已结束: every finished row leaves at once; sends the list revision so a row that changed meanwhile is never lost. */
+async function clear_finished() {
+  const room_id = room.value.id;
+  const expected_revision = revision.value;
+  const targets = finished.value.filter((item) => !removing.value.has(item.id));
+  if (!targets.length) return;
+  const ids = targets.map((item) => item.id);
+  start_remove(targets);
+  try {
+    const result = await bridge.room_daemons(room_id, "clear", { revision: expected_revision });
+    if (room.value?.id !== room_id) return;
+    finish_remove(ids);
+    if (Array.isArray(result.daemons)) apply_list(room_id, result.daemons, result.revision);
+  } catch (error) {
+    if (room.value?.id === room_id) {
+      finish_remove(ids, true);
+      refresh(true);
+    }
+    bridge.notify("error", t("清空已结束的后台服务失败：{error}", { error: error.message }));
+  }
+}
+
+/** The heading's "⋯" menu: room-wide actions, greyed with the reason when there is nothing to act on. */
+const heading_menu = computed(() => [[
+  { label: t("清空已结束"), icon: "i-lucide-trash-2", disabled: !finished.value.length,
+    description: finished.value.length ? undefined : t("没有已结束的后台服务"), onSelect: clear_finished },
+  { label: t("全部关闭"), icon: "i-lucide-circle-stop", color: "error", disabled: !running.value.length,
+    description: running.value.length ? undefined : t("没有运行中的后台服务"), onSelect: stop_all },
+]]);
+
+/** The row's "⋯" menu: unavailable entries stay in place, greyed, with the reason underneath. */
+function row_menu(item) {
+  const url = address(item).url;
+  const can_open = Boolean(url && reachable(item));
+  const busy = item.status === "running" || stopping.value.has(item.id);
+  return [[
+    { label: t("打开"), icon: "i-lucide-square-arrow-out-up-right", disabled: !can_open,
+      description: can_open ? undefined : url ? t("仅能在运行服务的电脑上打开") : t("此服务没有可打开的地址"),
+      onSelect: () => window.open(url, "_blank", "noopener,noreferrer") },
+    { label: t("查看日志"), icon: "i-lucide-scroll-text", onSelect: () => open_log(item) },
+  ], [
+    { label: t("删除"), icon: "i-lucide-trash-2", color: "error", disabled: busy,
+      description: busy ? t("运行中的服务须先关闭再删除") : undefined, onSelect: () => remove(item) },
+  ]];
+}
+
 /** Where the service listens; only http(s) addresses open from the page. */
 function address(item) {
   const url = /^https?:\/\//i.test(item.url || "") ? item.url : "";
@@ -188,8 +280,12 @@ async function load_log() {
 
 <template>
   <section v-if="usable && daemons.length" class="pb-section room-daemons" :aria-label="t('后台服务')">
-    <h4 class="room-daemons-heading">{{ t("后台服务 {count}", { count: running.length }) }}
-      <button type="button" class="pb-link" :disabled="!running.length" :title="running.length ? t('关闭本房间所有运行中的后台服务') : t('没有运行中的后台服务')" @click="stop_all">{{ t("全部关闭") }}</button>
+    <h4 class="room-daemons-heading"><span class="room-daemons-title">{{ t("后台服务 {count}", { count: running.length }) }}</span>
+      <!-- One "⋯" above the rows' "⋯" column, holding 清空已结束 and 全部关闭. -->
+      <UDropdownMenu :items="heading_menu" :modal="false" :content="{ side: 'bottom', align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+        <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" aria-haspopup="menu"
+          :aria-label="t('后台服务的更多操作')" :title="t('后台服务的更多操作')" />
+      </UDropdownMenu>
     </h4>
     <ul class="room-daemons-list">
       <li v-for="item in daemons" :key="item.id" class="pb-member room-daemon" :title="row_title(item)">
@@ -205,8 +301,12 @@ async function load_log() {
           </div>
         </div>
         <div class="room-daemon-actions">
-          <UButton :label="t('日志')" size="xs" color="neutral" variant="ghost" @click="open_log(item)" />
-          <UButton :label="t('关闭')" size="xs" color="neutral" variant="ghost" :disabled="item.status !== 'running'" @click="stop(item)" />
+          <UButton size="xs" color="neutral" variant="ghost" square class="room-daemon-stop" :disabled="item.status !== 'running'"
+            :aria-label="t('关闭「{name}」', { name: item.name || item.id })" :title="item.status === 'running' ? t('关闭「{name}」', { name: item.name || item.id }) : t('服务已结束，无需关闭')" @click="stop(item)"><span class="room-daemon-stop-glyph" aria-hidden="true"></span></UButton>
+          <UDropdownMenu :items="row_menu(item)" :modal="false" :content="{ side: 'bottom', align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
+            <UButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" aria-haspopup="menu"
+              :aria-label="t('{name} 的更多操作', { name: item.name || item.id })" :title="t('{name} 的更多操作', { name: item.name || item.id })" />
+          </UDropdownMenu>
         </div>
       </li>
     </ul>
@@ -229,8 +329,8 @@ async function load_log() {
 </template>
 
 <style scoped>
-.room-daemons-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.room-daemons-heading .pb-link:disabled { opacity: .45; cursor: not-allowed; }
+.room-daemons-heading { display: flex; align-items: center; gap: 8px; }
+.room-daemons-title { flex: 1; min-width: 0; }
 .room-daemons-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
 .room-daemon { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; min-height: 0; padding: 4px 8px; align-items: center; }
 .room-daemon .pb-member-body { min-width: 0; line-height: 1.35; }
@@ -240,6 +340,13 @@ async function load_log() {
 a.room-daemon-address:hover { color: var(--ui-text-highlighted); text-decoration: underline; }
 .room-daemon-address.is-disabled { opacity: .55; cursor: not-allowed; }
 .room-daemon-actions { display: flex; flex: none; gap: 0; }
+/* The muted danger tone of 全部停止 (channel.css .pb-stop-all), brightened on hover; a finished row is neutral grey. */
+.room-daemon-stop { color: color-mix(in srgb, var(--ui-error) 70%, var(--ui-text-muted)); }
+.room-daemon-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-error) 14%, transparent); color: color-mix(in srgb, var(--ui-error) 88%, var(--ui-text-highlighted)); }
+.room-daemon-stop:disabled { color: var(--ui-text-dimmed); opacity: .45; }
+/* A solid rounded square in an icon-sized box, as the glyph of 全部停止 (channel.css .pb-stop-glyph), so it never reads as a checkbox. */
+.room-daemon-stop-glyph { display: grid; place-items: center; width: 16px; height: 16px; }
+.room-daemon-stop-glyph::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
 .room-daemon-log-bar { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .room-daemon-log-meta { color: var(--ui-text-muted); font-size: 12px; }
 .room-daemon-log { display: block; height: min(60vh, 520px); margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px;

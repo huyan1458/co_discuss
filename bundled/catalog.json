@@ -11,7 +11,7 @@
     { "id": "discuss-observer", "source": "bundled/skills/discuss-observer", "kind": "protocol", "install": "required", "host_digest": false },
     {
       "id": "workflow-creator", "source": "bundled/skills/workflow-creator", "kind": "command", "install": "required", "host_digest": false,
-      "menu": { "label": "新建 / 修改工作流", "search": "workflow creator 新建 创建 修改 工作流", "description": "请主持人按 workflow-creator 技能写工作流", "prompt": "$workflow-creator " }
+      "menu": { "label": "定制工作流", "search": "workflow creator customize 定制 新建 创建 修改 工作流", "description": "请主持人按 workflow-creator 技能写工作流", "prompt": "$workflow-creator " }
     },
     { "id": "prompt-design", "source": "bundled/skills/prompt-design", "kind": "capability", "install": "required", "host_digest": false },
     {

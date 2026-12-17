@@ -78,6 +78,11 @@ const temporary = ref(false);
 // Lets the next code pair a browser that cannot create passkeys; such a device skips the daily confirmation.
 const without_passkey = ref(false);
 const origins = ref([]), origin = ref(''), custom_origin = ref(''), has_suffix = ref(false);
+const pairing_address = computed(() => origin.value === 'custom' ? custom_origin.value.trim() : origin.value);
+const ip_address = computed(() => {
+  try { return /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(pairing_address.value).hostname); }
+  catch { return false; }
+});
 const invite = ref(null);
 // The device waiting for the user to confirm unbinding it.
 const unbinding = ref(null);
@@ -169,7 +174,7 @@ const needs_pairing = computed(() => {
   if (local.value) return false;
   return admin.devices ? !admin.logged_in : Boolean(admin.pairing && admin.logged_in && !admin.paired && admin.machines?.length);
 });
-const renew_due = computed(() => current.value && !current.value.temporary && current.value.expires_at - Date.now() < RENEW_SOON_MS);
+const renew_due = computed(() => current.value?.passkeys > 0 && !current.value.temporary && current.value.expires_at - Date.now() < RENEW_SOON_MS);
 
 async function pair() {
   if (await run("pair", () => bridge.device.pair(code.value, device.value.pairing_machine || machineId.value))) await load();
@@ -191,7 +196,7 @@ const { scanning, camera_ready, has_camera, video, scan, stop_scan } = use_qr_ca
 function add_device() {
   if (origin.value === 'custom' && !custom_origin.value.trim()) return;
   return run("invite", async () => {
-    const result = await bridge.device.invite(temporary.value, without_passkey.value, origin.value === 'custom' ? custom_origin.value.trim() : origin.value);
+    const result = await bridge.device.invite(temporary.value, without_passkey.value, pairing_address.value);
     invite.value = { ...result, svg: result.url ? renderSVG(result.url, { border: 1 }) : "", expired: false };
     watch_invite(devices.value?.length || 0);
   });
@@ -294,10 +299,12 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <select v-model="origin" @change="invite = null"><option v-for="url in origins" :key="url">{{ url }}</option><option v-if="has_suffix" value="custom">{{ t('填写地址') }}</option></select>
           <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com" @input="invite = null">
         </label>
-        <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'invite'" :disabled="Boolean(busy) || (origin === 'custom' && !custom_origin.trim())" @click="add_device" />
+        <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'invite'"
+          :disabled="Boolean(busy) || (origin === 'custom' && !pairing_address) || (ip_address && !without_passkey)" @click="add_device" />
         <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
         <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />
       </div>
+      <p v-if="local && ip_address" class="fine-print">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
       <div v-if="invite" class="device-invite" role="status">
         <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
         <div v-if="invite.svg" class="device-qr" :class="{ 'device-expired': invite.expired }" :aria-label="t('配对二维码')" v-html="invite.svg" />

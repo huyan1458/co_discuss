@@ -22,11 +22,14 @@ export function compare_versions(left, right) {
  *
  * @param {string} site_version The version this page was built with.
  * @param {string} computer_version The connected computer's version; empty when unknown.
+ * @param {boolean} relay Whether this page is served by a relay.
  * @returns {string} The reminder, or "" when the versions match or either one is unknown.
  */
-export function version_mismatch_notice(site_version, computer_version) {
+export function version_mismatch_notice(site_version, computer_version, relay = false) {
   if (!site_version || !computer_version) return "";
   const order = compare_versions(site_version, computer_version);
+  if (relay && order < 0) return t("入口网页版本 {site} 低于电脑 {computer}，请按部署文档更新入口", { site: site_version, computer: computer_version });
+  if (relay && order > 0) return t("电脑上的共议 {computer} 低于入口网页版本 {site}，请更新电脑上的共议", { site: site_version, computer: computer_version });
   if (order < 0) return t("站点版本 {site} 低于电脑 {computer}，请按部署文档更新站点", { site: site_version, computer: computer_version });
   if (order > 0) return t("电脑上的共议 {computer} 低于站点 {site}，请更新电脑上的共议", { site: site_version, computer: computer_version });
   return "";

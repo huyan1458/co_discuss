@@ -294,6 +294,28 @@ class SingleMemberTests(FreeRoomTests):
                     self.request(self.path + "/progress")[1]["executions"][0]):
             self.assertEqual((row["notes"], row["last_note"]), (2, "再做"))
 
+    def test_progress_updates_steps_and_tools_without_a_room_revision(self):
+        """A quiet segment report updates the working card through progress alone."""
+        self.say("执行")
+        execution = self.reserve()[1]
+        before = self.request(self.path + "/progress")[1]
+        calls = [("tool", "Read"), ("thinking", ""), ("command", "Bash"), ("tool", "Read"), ("editing", "Edit")]
+        segments = [{"seq": seq, "phase": phase, "tool": tool, "start_ms": seq - 1, "end_ms": seq}
+                    for seq, (phase, tool) in enumerate(calls, 1)]
+        status, report = self.request(f"{self.path}/executions/{execution['id']}",
+                                      {"action": "segments", "segments": segments}, self.owner)
+        self.assertEqual(status, 200, report)
+        after = self.request(self.path + "/progress")[1]
+        self.assertEqual(after["revision"], before["revision"])
+        initial, current = before["executions"][0], after["executions"][0]
+        self.assertEqual((initial["steps"], initial["tools"]), (0, []))
+        self.assertEqual(current["steps"], 4)
+        self.assertEqual(current["tools"], [
+            {"tool": "Read", "phase": "tool", "count": 2},
+            {"tool": "Bash", "phase": "command", "count": 1},
+            {"tool": "Edit", "phase": "editing", "count": 1},
+        ])
+
     def test_execution_keeps_the_model_the_runner_reports(self):
         """The chosen model on delivery, then what the session log says after the answer; an empty field keeps the last."""
         self.say("写一段", to=["Claude"])

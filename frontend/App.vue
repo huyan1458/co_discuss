@@ -87,7 +87,7 @@ onBeforeUnmount(() => document.removeEventListener("discuss:notice", show_notice
 // A self-hosted site and the connected computer on different versions: a rare state, so it is a warning notice when the
 // computer's settings arrive rather than a line kept on screen. It only reminds; nothing is blocked.
 watch(() => discussion.view.value.launch?.computer_version || "", (computer_version) => {
-  const message = version_mismatch_notice(__APP_VERSION__, computer_version);
+  const message = version_mismatch_notice(__APP_VERSION__, computer_version, discussion.view.value.admin?.computer_rooms);
   if (message) show_notice({ detail: { level: "warning", message, duration: VERSION_NOTICE_DURATION_MS } });
 }, { immediate: true });
 
