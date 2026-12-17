@@ -1177,11 +1177,8 @@ async function refresh_account_quotas(account) {
     const result = await local_launch_request("quota-refresh", { room_id,
       token: localStorage.getItem(`discuss-access:${room_id}`) || "", ...(account && { account }) });
     if (result.refreshed?.length) await refresh_room({ quiet_history: true });
-    if (result.failed?.length) notify("error", t("未能刷新这些账号的额度：{accounts}", { accounts: result.failed.join(", ") }));
-  } catch (error) {
-    // A slow read only delays the numbers; the next reading still arrives, so a timeout is not worth an error.
-    if (error.name === "TimeoutError") return;
-    notify("error", t("刷新额度失败：{reason}", { reason: error.message }));
+  } catch {
+    // Keep the last readings visible when an on-demand refresh fails.
   }
 }
 
@@ -3965,7 +3962,7 @@ function preset_origin_info(name) {
 }
 
 /** Resolve a preset's local connection, including API platforms configured only through their saved key. */
-function preset_platform_profile(platform, defaults) {
+function preset_platform_profile(platform, defaults = state.launch.saved_profiles?.[platform] || state.launch.profiles[platform]) {
   const { session_id, source_thread_id, system_prompt, ...base } = defaults || {};
   const provider = state.launch.api_providers?.[platform];
   if (!base.adapter && provider_api_key(platform)) Object.assign(base, {
@@ -3982,8 +3979,7 @@ function preset_platform_profile(platform, defaults) {
 function switch_preset_platform(name, platform, taken) {
   const origin = preset_origin_info(name);
   if (!origin || platform_of(name) === platform || platform_of(platform) !== platform || !platform_configured(platform)) return "";
-  const defaults = state.launch.saved_profiles?.[platform] || state.launch.profiles[platform];
-  const base = preset_platform_profile(platform, defaults);
+  const base = preset_platform_profile(platform);
   if (!base.adapter) return "";
   if (editing_create_launch()) create_form_edited = true;
   mark_launch_changed();
@@ -3999,6 +3995,7 @@ function switch_preset_platform(name, platform, taken) {
   fill_api_key(state.launch.profiles[instance]);
   preset_origins[instance] = origin;
   description_drafts[instance] = description_draft(name);
+  portrait_drafts[instance] = portrait_draft(name);
   label_drafts[instance] = member_label(name);
   clear_card_drafts(name);
   if (platform_of(name) !== name) delete state.launch.profiles[name];
@@ -15084,7 +15081,7 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, preset_platform_profile, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, apply_disabled_software, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,

@@ -699,8 +699,6 @@ const workflow_members = computed(() => new Set(chosen_workflow.value ? Object.v
 const workflow_names = computed(() => [...workflow_members.value].map((name) => bridge.member_label(name)).join(t("、")));
 // The create button reads the same in both tabs.
 const create_label = computed(() => discussing.value ? t("创建并开启讨论") : goal.value ? t("创建并开启 Goal") : automatic.value ? t("创建") : t("创建协作房间"));
-// Every label is stacked in one grid cell so the button keeps the longest one's width and its neighbours never shift (#36941).
-const create_labels = computed(() => [t("创建并开启讨论"), t("创建并开启 Goal"), t("创建"), t("创建协作房间")]);
 const preview_rows = computed(() => {
   const names = selected_names.value;
   const softwares = new Set(names.map((name) => bridge.platform_of(name))).size;
@@ -783,10 +781,10 @@ const summary = computed(() => {
              快速创建 and the create button. -->
         <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" :aria-label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
         <template v-if="step === 1">
-          <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
+          <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()" />
         </template>
         <template v-else>
-          <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
+          <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="create_label" :disabled="submit_disabled" :loading="is_running('create')" />
         </template>
       </template>
       <template #setup>
@@ -926,9 +924,14 @@ const summary = computed(() => {
 </template>
 
 <style scoped>
-.create-labels { display: inline-grid; }
-.create-labels > span { grid-area: 1 / 1; text-align: center; white-space: nowrap; }
-.create-labels > .is-hidden { visibility: hidden; }
+/* Size the buttons, not their labels, so the icon stays beside the text in every mode. */
+.create-discussion :is(.create-quick, .create-submit) {
+  width: var(--create-action-width, 148px); height: 40px; justify-content: center; gap: 7px; padding: 0 10px;
+  border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 18px; white-space: nowrap;
+}
+.create-discussion:lang(en) { --create-action-width: 164px; }
+.create-discussion :deep(.roster-dock-actions) { margin-inline-end: 8px; }
+.create-discussion :deep(.roster-dock-actions [data-slot="leadingIcon"]) { width: 16px; height: 16px; }
 .create-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-workflow > span { flex-shrink: 0; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
@@ -1060,7 +1063,8 @@ const summary = computed(() => {
   .create-fan { height: 150px; margin-top: 18px; }
   .create-fan-card { width: 70px; margin-left: calc(var(--ov-phone) - 70px); }
   .create-fan-card.is-host { width: 96px; }
-  .create-quick { width: 38px; height: 38px; padding: 0; justify-content: center; }
+  .create-discussion :deep(.roster-dock-actions) { margin-inline-end: 0; }
+  .create-discussion .create-quick { width: 40px; padding: 0; }
   .create-quick :deep([data-slot="label"]) { display: none; }
 }
 </style>

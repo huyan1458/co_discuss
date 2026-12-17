@@ -33,7 +33,8 @@ const props = defineProps({
   hostless: { type: Boolean, default: false },
 });
 const { view, bridge } = inject("discussion");
-const FIELDS = ["label", "description", "portrait", "adapter", "model", "effort", "service_tier", "project_access", "system_prompt"];
+const PLATFORM_FIELDS = ["adapter", "model", "effort", "service_tier"];
+const FIELDS = ["label", "description", "portrait", ...PLATFORM_FIELDS, "project_access", "system_prompt"];
 const KINDS = { platform: { en: "PLATFORM", zh: t("平台") }, preset: { en: "PRESET", zh: t("预设") }, advisor: { en: "ADVISOR", zh: t("顾问") } };
 const BUILTIN_CARDS = [t("主持人"), t("产品经理"), t("架构师"), t("前端工程师"), t("测试质检"), t("安全审查"), t("UI 设计师"), t("3D 设计师"), t("文案编辑"), t("技术调研"), t("数据顾问"), t("通用助手"), t("独立评审"), t("运维工程师"), t("运营策划"), t("算法研究员")]
   .map((label, index) => ({ label, value: `card-${String(index + 1).padStart(2, "0")}` }));
@@ -117,15 +118,16 @@ function describe(target) {
   const member = target.kind === "member";
   const entry = member ? entry_of(entry_key_of(target.name)) : entry_of(target.key);
   if (!entry) return null;
-  const name = member ? target.name : entry.name;
+  const name = member ? target.name : drafts[entry.key]?.platform || entry.name;
   const values = member ? member_values(name) : drafts[entry.key] || source_values(entry);
-  const base = view.value.launch.profiles[member ? name : entry.platform] || {};
+  const platform = bridge.platform_of(name);
+  const base = values.platform ? bridge.preset_platform_profile(platform) : view.value.launch.profiles[member ? name : entry.platform] || {};
   const shown_profile = member ? base : { ...base, adapter: values.adapter || base.adapter, model: values.model, effort: values.effort, service_tier: values.service_tier, project_access: values.project_access };
   if (!member) { if (values.system_prompt === null) delete shown_profile.system_prompt; else shown_profile.system_prompt = values.system_prompt; }
   const profile = { ...shown_profile, ask_on_exceed: shown_ask(member ? base : { ...shown_profile, ask_on_exceed: asks[entry.key] }) };
   const own = member ? [name] : instances(entry.key);
   const host_name = own.includes(props.host) ? props.host : own.find((item) => props.hostOptions.includes(item)) || "";
-  return { member, name, entry, values, profile, kind: entry.kind, key: entry.key, count: own.length, index: member ? props.members.indexOf(name) : -1, host_name,
+  return { member, name, platform, entry, values, profile, kind: entry.kind, key: entry.key, count: own.length, index: member ? props.members.indexOf(name) : -1, host_name,
     hosting: Boolean(host_name) && host_name === props.host, mode: member ? props.modes[name] || "cli" : values.mode || "cli" };
 }
 const focused = computed(() => describe(focus.value));
@@ -166,12 +168,23 @@ watch(() => props.step, (value) => { if (value === 2) { pane.value = ""; skin_op
 async function add_entry(entry) {
   if (entry.unconfigured) return props.api.configure(entry.key);
   const draft = drafts[entry.key];
+  const before = props.members.length;
   props.api.add(entry.key === NEW_KEY ? entry.platform : entry.key);
   await nextTick();
-  const name = props.members.at(-1);
+  if (props.members.length <= before) return;
+  let name = props.members.at(-1);
+  if (name && draft?.platform) {
+    const replacement = await switch_member(name, draft.platform);
+    if (!replacement) return props.api.remove(name);
+    name = replacement;
+  }
   if (name && !draft) apply_ask(entry, name);
   if (!name || !draft) return;
   const source = entry.key === NEW_KEY ? member_values(name) : source_values(entry);
+  if (draft.platform) {
+    const profile = member_values(name);
+    for (const field of PLATFORM_FIELDS) source[field] = profile[field];
+  }
   for (const field of FIELDS) if (!same(draft[field], source[field])) write_member(name, field, draft[field]);
   if (draft.mode && draft.mode !== "cli") props.api.set_mode(name, draft.mode);
   apply_ask(entry, name);
@@ -252,7 +265,7 @@ function write_mode(mode) {
 const start_modes = computed(() => {
   const target = focused.value;
   if (!target) return [];
-  const local = (bridge.launch_clients[target.entry.platform] || []).some((item) => item.value !== "api") && view.value.launch.projects_restricted !== true;
+  const local = (bridge.launch_clients[target.platform] || []).some((item) => item.value !== "api") && view.value.launch.projects_restricted !== true;
   const offered = target.member ? props.api.access_choices(target.name) : ["cli", "manual"];
   const from_preset = Boolean(target.entry.preset) || target.key === NEW_KEY;
   return [
@@ -267,11 +280,19 @@ const platform_items = computed(() => {
   const target = focused.value;
   if (!target || !view.value.launch.available) return [];
   if (target.key === NEW_KEY) return Object.keys(bridge.launch_clients).filter((name) => bridge.platform_configured(name)).map((name) => ({ value: name, label: bridge.default_name(name) }));
-  if (!target.member || !bridge.preset_origin_info(target.name)) return [];
+  if (target.member ? !bridge.preset_origin_info(target.name) : !target.entry.preset) return [];
   const current = bridge.platform_of(target.name);
   return Object.keys(bridge.launch_clients).filter((name) => name === current || bridge.platform_configured(name)).map((name) => ({ value: name, label: bridge.default_name(name) }));
 });
-function change_platform(platform) {
+/** Both pickers replace the member in place when its platform changes. */
+async function switch_member(name, platform) {
+  const index = props.members.indexOf(name);
+  props.api.change_platform(name, platform);
+  await nextTick();
+  const replacement = props.members[index];
+  return replacement && bridge.platform_of(replacement) === platform ? replacement : "";
+}
+async function change_platform(platform) {
   const target = focused.value;
   if (!target) return;
   if (target.key === NEW_KEY) {
@@ -280,9 +301,16 @@ function change_platform(platform) {
     Object.assign(drafts[NEW_KEY], { adapter: saved.adapter || "", model: "", effort: "", service_tier: "" });
     return;
   }
-  const before = new Set(props.members);
-  props.api.change_platform(target.name, platform);
-  nextTick(() => { const added = props.members.find((name) => !before.has(name)); if (added) focus.value = { kind: "member", name: added }; });
+  if (!target.member) {
+    if (platform === target.platform) return;
+    const draft = drafts[target.key] ||= { ...source_values(target.entry) };
+    draft.platform = platform === target.entry.platform ? "" : platform;
+    const defaults = draft.platform ? bridge.preset_platform_profile(platform) : source_values(target.entry);
+    for (const field of PLATFORM_FIELDS) draft[field] = defaults[field] || "";
+    return;
+  }
+  const added = await switch_member(target.name, platform);
+  if (added) select_member(added);
 }
 
 // ---- prompt ----
@@ -301,7 +329,7 @@ function commit_prompt(text) {
 }
 
 // ---- save bar ----
-const update_lock = computed(() => {
+const preset_lock = computed(() => {
   const target = focused.value;
   if (!target) return "";
   if (target.kind === "platform" && !target.entry.preset) return t("平台成员是基础项，改动请另存");
@@ -309,6 +337,8 @@ const update_lock = computed(() => {
   if (target.entry.readonly) return t("只读目录里的预设不能覆盖，请另存");
   return "";
 });
+const update_lock = computed(() => preset_lock.value || (focused.value?.entry.preset && focused.value.platform !== focused.value.entry.platform
+  ? t("切换平台后，请另存为新专家") : ""));
 const is_new = computed(() => focused.value?.key === NEW_KEY);
 const save_status = computed(() => is_new.value ? t("新专家，尚未保存") : changes.value.length ? t("已修改 {count} 项", { count: changes.value.length }) : t("已保存"));
 // The save bar's ⋯: always at the right end, whether or not there are edits.
@@ -326,11 +356,17 @@ const more_items = computed(() => [
 const update_title = computed(() => update_lock.value || (focused.value ? t("更新「{name}」，只影响之后加入的", { name: source_values(focused.value.entry).label }) : ""));
 
 /** 重置: back to the saved entry's values. */
-function revert() {
-  const target = focused.value;
+async function revert() {
+  let target = focused.value;
   if (!target) return;
   const source = source_values(target.entry);
   if (!target.member) { delete drafts[target.key]; delete asks[target.key]; return; }
+  if (target.platform !== target.entry.platform) {
+    const name = await switch_member(target.name, target.entry.platform);
+    if (!name) return;
+    select_member(name);
+    target = focused.value;
+  }
   for (const field of FIELDS) {
     if (field === "label") { if (bridge.label_draft(target.name)) bridge.write_label_draft(target.name, ""); continue; }
     if (!same(target.values[field], source[field])) write_member(target.name, field, source[field]);
@@ -365,7 +401,7 @@ async function save_as() {
       await bridge.save_expert_preset(target.name, label, { scope: "global" });
       return;
     }
-    const saved = await bridge.save_preset_values({ platform: target.entry.platform, scope: "global" }, target.values, { label });
+    const saved = await bridge.save_preset_values({ platform: target.platform, scope: "global" }, target.values, { label });
     if (!saved) return;
     delete drafts[target.key];
     if (is_new.value) fresh_entry.value = null;
@@ -463,7 +499,7 @@ const tone = computed(() => {
   const target = shown.value;
   if (!target) return "#7c9cff";
   if (target.values.portrait) return target.kind === "advisor" ? "#c9a35a" : "#9aa3b5";
-  return platform_pet(target.entry.platform)?.stage?.[0] || "#7c9cff";
+  return platform_pet(target.platform)?.stage?.[0] || "#7c9cff";
 });
 
 // ---- keyboard: Esc closes the innermost layer before the panel ----
@@ -567,14 +603,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
           <div class="roster-cardwrap">
             <div :key="shown.key + shown.name" class="roster-card" :class="`is-${shown.kind}`" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" :title="dossier_open ? t('收起档案') : t('打开档案')" @pointermove="tilt" @click="card_click">
               <img v-if="shown.values.portrait" class="roster-art" :src="picture(shown.values.portrait)" alt="" draggable="false" />
-              <CardPet v-else :platform="shown.entry.platform" :icon="identity(shown.entry.platform).icon" :host="shown.hosting" />
+              <CardPet v-else :platform="shown.platform" :icon="identity(shown.platform).icon" :host="shown.hosting" />
               <span class="roster-vignette" />
               <span class="roster-holo" />
               <span class="roster-glare" />
-              <span class="roster-card-sign"><UAvatar :src="identity(shown.entry.platform).icon" :text="identity(shown.entry.platform).initials" :alt="shown.entry.platform" size="2xs" class="channel-avatar" :class="identity(shown.entry.platform).style" /></span>
+              <span class="roster-card-sign"><UAvatar :src="identity(shown.platform).icon" :text="identity(shown.platform).initials" :alt="shown.platform" size="2xs" class="channel-avatar" :class="identity(shown.platform).style" /></span>
               <button v-if="shown === focused" type="button" class="roster-skin" :class="{ 'is-on': skin_open }" :aria-expanded="skin_open" @click.stop="skin_open = !skin_open">{{ t("换形象") }}</button>
               <span class="roster-plate"><b>{{ shown.values.label }}</b><span v-if="shown.member && !advisor">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span></span>
-              <span class="roster-dochint">{{ dossier_open ? t("收起档案") : t("档案") }} ›</span>
+              <span class="roster-dochint"><template v-if="dossier_open">‹ {{ t("收起档案") }}</template><template v-else>{{ t("档案") }} ›</template></span>
               <i class="roster-edge" />
             </div>
             <div class="roster-floor" />
@@ -582,7 +618,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <div v-if="skin_open && shown === focused" class="roster-skins" role="dialog" :aria-label="t('换形象')">
               <header><span>{{ t("换形象") }}</span><button type="button" :aria-label="t('关闭')" @click="skin_open = false"><UIcon name="i-lucide-x" /></button></header>
               <div class="roster-skin-grid">
-                <button type="button" class="roster-skin-pet" :class="{ 'is-selected': !shown.values.portrait }" :title="t('平台宠物')" @click="choose_portrait('')"><CardPet :platform="shown.entry.platform" :icon="identity(shown.entry.platform).icon" /></button>
+                <button type="button" class="roster-skin-pet" :class="{ 'is-selected': !shown.values.portrait }" :title="t('平台宠物')" @click="choose_portrait('')"><CardPet :platform="shown.platform" :icon="identity(shown.platform).icon" /></button>
                 <button v-for="card in BUILTIN_CARDS" :key="card.value" type="button" :class="{ 'is-selected': shown.values.portrait === card.value }" :title="card.label" :aria-label="card.label" @click="choose_portrait(card.value)"><img :src="picture(card.value)" alt="" /></button>
                 <button v-if="shown.values.portrait?.startsWith('data:')" type="button" class="is-selected" :title="t('自定义图片')"><img :src="shown.values.portrait" alt="" /></button>
               </div>
@@ -609,7 +645,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               :placeholder="t('写一两句：它擅长什么、什么时候找它')" :title="t('点击改描述')" :aria-label="t('{value1} 的描述', { value1: shown.name })" @input="grow" @change="commit_description" />
             <p v-if="shown.member && api.status(shown.name).tone === 'warn'" class="roster-warning"><UIcon name="i-lucide-triangle-alert" />{{ api.status(shown.name).text }}</p>
             <dl class="roster-spec">
-              <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.entry.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.entry.platform) }}</dd></div>
+              <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.platform) }}</dd></div>
               <div><dt>{{ t("模型") }}</dt><dd>{{ shown.profile.model || t("默认") }}</dd></div>
               <div><dt>{{ t("强度") }}</dt><dd>{{ shown.profile.effort || t("默认") }}</dd></div>
               <div><dt>{{ t("项目") }}</dt><dd>{{ { read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[shown.profile.project_access || "read"] }}</dd></div>
@@ -634,14 +670,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
            On a desktop the roster, the stage and this column sit on one track that slides as a whole (#37039). -->
       <section v-if="focused" class="roster-pane roster-side" :aria-label="t('档案')" :inert="!pane" :aria-hidden="!pane" @transitionend="side_slid">
         <header class="roster-head">
+          <button v-if="!phone" type="button" class="roster-dossier-back" :title="t('返回（Esc）')" @click="pane = ''"><UIcon name="i-lucide-chevron-left" />{{ t("返回") }}</button>
           <span class="roster-side-title">{{ t("档案") }}<small>{{ focused.values.label }}</small></span>
           <span class="roster-spacer" />
-          <!-- 收起, never ✕: the stage it came from is still in view, so it folds back the way it slid in (room #37344). -->
-          <button type="button" class="roster-close" :title="t('收起（Esc）')" @click="pane = ''">{{ t("收起") }}<UIcon :name="phone ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" /></button>
+
+          <button v-if="phone" type="button" class="roster-close" :title="t('收起（Esc）')" @click="pane = ''">{{ t("收起") }}<UIcon name="i-lucide-chevron-down" /></button>
         </header>
         <div class="roster-body">
           <MemberDossier v-if="side_pane === 'doc'" :preset="focused.entry.preset" :advisor="Boolean(advisor)" :prompt="prompt"
-            :skills-readonly="Boolean(update_lock)" :skills-readonly-note="update_lock" @prompt="commit_prompt" />
+            :skills-readonly="Boolean(preset_lock)" :skills-readonly-note="preset_lock" @prompt="commit_prompt" />
         </div>
       </section>
     </div>
@@ -832,7 +869,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-side-title small { margin-left: 10px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; }
 /* Leaving controls are outlined, never filled: filled buttons are for going forward (room #37344). */
 .roster-close { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin-left: 6px; padding: 0 8px 0 12px; border-radius: 8px; color: var(--ui-text-toned); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--ui-border); }
-.roster-close:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
+.roster-dossier-back { display: inline-flex; flex: none; align-items: center; gap: 2px; height: 32px; margin-left: -12px; padding: 0 8px; border-radius: 6px; color: var(--ui-text-muted); font-size: 13px; }
+.roster-dossier-back .iconify { width: 16px; height: 16px; }
+.roster-dossier-back:hover, .roster-close:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
 .roster-close .iconify { width: 14px; height: 14px; }
 .roster-side .roster-body { padding: 22px 30px 26px; }
 /* The dock. */

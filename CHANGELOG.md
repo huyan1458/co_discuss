@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.84 (2026-12-17 11:16)
+
+- New: Choose a platform for advisors and other presets before adding them while creating a room or inviting members. Their prompts and skills carry over.
+- Changed: The Digital Life Khazix advisor adds research, long-form WeChat writing, AIHOT news, and task brief skills.
+- Changed: When quota refresh fails, the last reading stays visible without an error notification.
+
 ## 0.6.83 (2026-12-17 08:34)
 
 - New: Temporarily disable and re-enable installed software in “Settings → AI software”.

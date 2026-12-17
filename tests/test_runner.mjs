@@ -10253,7 +10253,7 @@ test('bundled advisor installs with its portrait and knowledge once and respects
   const preset = project_experts(home, null).find(item => item.name === 'Claude-khazix');
   assert.equal(preset.model, 'opus');
   assert.match(preset.portrait, /^data:image\/webp;base64,UklGR/);
-  assert.deepEqual(preset.skills, ['project-review']);
+  assert.deepEqual(preset.skills, ['aihot', 'hv-analysis', 'khazix-writer', 'leader']);
   assert.ok(readFileSync(join(home, 'experts/khazix/skills/sources/sources.md'), 'utf8').includes('Khazix0918'));
   change_project_expert(home, null, { action: 'delete', name: preset.name });
   ensure_global_experts_migrated(home);

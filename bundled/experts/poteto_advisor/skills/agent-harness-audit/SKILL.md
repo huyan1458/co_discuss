@@ -42,3 +42,7 @@ description: 翻车后或环境体检时使用：诊断 Agent 反复犯错的根
 
 4. **跨模型实跑证伪（`interrogate`）**
    - 对高风险改动或关键设计，可建议主持人派跨厂商模型对抗找漏洞，约定：**只保留由实跑命令和输出证明破坏意图的发现**，未实跑的风格意见或假设性风险直接丢弃。
+
+## 原文出处
+
+[correct](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/correct/SKILL.md) · [no-prose](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/no-prose/SKILL.md) · [interrogate](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/interrogate/SKILL.md)

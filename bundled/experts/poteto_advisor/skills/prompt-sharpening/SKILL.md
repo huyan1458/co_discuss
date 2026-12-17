@@ -37,3 +37,7 @@ description: 开工前使用：当需求模糊、跨领域词穷、目标过于�
 
 5. **实验定胜负（原型即规划）**
    - 仅当实验结果会真正改变方案选择时，在任务单里写明交给主持人派发的并行小原型及判据，由实跑结果推荐选项；实验定不了的产品与品味选择留给用户。
+
+## 原文出处
+
+[sharpen](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/sharpen/SKILL.md) · [reframe](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/reframe/SKILL.md) · [in-your-own-words](https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/in-your-own-words/SKILL.md)
