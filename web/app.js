@@ -7623,7 +7623,7 @@ function take_pairing_code() {
   state.device.pairing_machine = new URLSearchParams(location.hash.slice(1)).get("machine") || "";
   state.device.pairing_fp = (location.hash.match(/(?:^#|&)fp=([0-9a-f]{32})/) || [])[1] || "";
   history.replaceState(null, "", `${location.pathname}${location.search}`);
-  notify("info", t('已读取配对码：打开 设置 → 已配对设备，点“配对”'));
+  notify("info", t('已读取配对码：打开 设置 → 账号与设备，点“配对”'));
 }
 
 /** Take the code and computer fingerprint from a scanned pairing link; answers the code, or "" when it is not one. */
@@ -8090,7 +8090,7 @@ async function passkey_assertion(options) {
 
 /** Show a pairing code for a new device; only this computer's own page can, so new devices are added in front of it. */
 async function invite_device(temporary, without_passkey = false, origin) {
-  if (!state.admin.local) throw new Error(t('新设备只能在电脑前添加：请在电脑本机网页打开 设置 → 已配对设备 → 添加设备'));
+  if (!state.admin.local) throw new Error(t('新设备只能在电脑前添加：请在电脑本机网页打开 设置 → 账号与设备 → 添加设备'));
   return local_launch_request("device-pairing", { temporary, without_passkey, origin });
 }
 
@@ -8145,7 +8145,7 @@ async function meet_device_need(error) {
   }
   if (error.need === "pairing" && (state.admin.devices || state.admin.pairing)) forget_pairing();
   if (error.need === "pairing" || error.need === "renew") {
-    if (state.device.needs !== error.need) notify("warning", error.need === "pairing" ? t('这台设备还没有与电脑配对：打开 设置 → 已配对设备，扫描或输入配对码') : t('这台设备的授权已到期：打开 设置 → 已配对设备 用通行密钥续期'));
+    if (state.device.needs !== error.need) notify("warning", error.need === "pairing" ? t('这台设备还没有与电脑配对：打开 设置 → 账号与设备，扫描或输入配对码') : t('这台设备的授权已到期：打开 设置 → 账号与设备 用通行密钥续期'));
     state.device.needs = error.need;
     publish_view();
   }
@@ -10325,7 +10325,7 @@ async function load_relay_machine() {
       const notify_needed = state.device.needs !== "pairing";
       forget_pairing();
       if (state.remote_rooms) show_computer_rooms(false).catch(() => {});
-      if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 已配对设备，扫描或输入配对码'));
+      if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 账号与设备，扫描或输入配对码'));
       return null;
     }
     // An expired login is not a lost pairing: the sign-in shows again, and the computer stays known.
@@ -11261,7 +11261,7 @@ function stop_member_chat(room_id, chat_id) {
 function decide_chat_approval(room_id, { chat_id, request_id, tool, command, expires_at }, decision) {
   if (paired_with_site()) return local_launch_request("chat-approval", { room_id, chat_id, request_id, tool, command, expires_at, decision });
   // A self-hosted site opened at a loopback address (an SSH forward) is still another machine's website.
-  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 已配对设备 配对这台设备')));
+  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 账号与设备 配对这台设备')));
   return request_json(`/api/rooms/${room_id}/chats/${chat_id}/approval`, { action: "decide", request_id, decision });
 }
 
@@ -11271,7 +11271,7 @@ function decide_chat_approval(room_id, { chat_id, request_id, tool, command, exp
  */
 function decide_execution_approval(room_id, { execution_id, request_id, tool_name, input_text, expires_at }, decision) {
   if (paired_with_site()) return local_launch_request("execution-approval", { room_id, execution_id, request_id, tool_name, input_text, expires_at, decision });
-  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 已配对设备 配对这台设备')));
+  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 账号与设备 配对这台设备')));
   return request_json(`/api/rooms/${room_id}/executions/${execution_id}/approval`, { action: "decide", request_id, decision });
 }
 

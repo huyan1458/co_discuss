@@ -640,4 +640,9 @@ function lease_text(lease) {
   .order-link-row { flex-wrap: wrap; }
   .order-link-row-main { flex-basis: 100%; }
 }
+/* On phones the whole detail scrolls as one page (#37266): a frozen header and tiles left too little room for the tab below. */
+@container services (max-width: 640px) {
+  .order-detail-page { grid-template-rows: none; align-content: start; overflow-y: auto; }
+  .order-detail-panel { overflow: visible; }
+}
 </style>

@@ -468,5 +468,6 @@ h3 { margin-bottom: 6px; font-size: 14px; font-weight: 600; }
 .version-modal { max-width: 560px; }
 /* A fixed height: the panel would otherwise grow and shrink with its parts and move every button with it. */
 .version-modal.is-fixed { height: min(720px, calc(100dvh - 4rem)); }
-.version-body { display: grid; align-content: start; gap: 12px; }
+/* The body fills the panel: the shared 72dvh cap on dialog bodies left the bottom of the full-screen panel empty on a phone. */
+.version-modal .version-body { display: grid; align-content: start; gap: 12px; flex: 1; min-height: 0; max-height: none; }
 </style>

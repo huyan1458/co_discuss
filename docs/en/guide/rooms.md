@@ -8,7 +8,7 @@ Organize rooms and folders in the sidebar, configure room creation, manage proje
 
 In the sidebar, select “New room”. To create one inside a folder, select the “+” beside that folder. The panel floats over the room (on a phone it fills the screen). Two side-by-side tabs in its header, “Members” and “Room settings”, switch between its pages at any time; if you don't need to change settings, you can create the room from “Members”.
 
-The **topic** is in the header on both pages (on a phone, the header holds only the topic, and the buttons in the bottom bar switch pages). It is the only required field: if you select create without it, the input turns red and takes focus, and the dock reads “Still needed: Topic”.
+The **topic** is in the header on both pages (on a phone, the header holds only the topic, and the buttons in the bottom bar switch pages; on “Room settings” the top-right button becomes a back arrow that returns to “Members”, and ✕ there closes the panel). It is the only required field: if you select create without it, the input turns red and takes focus, and the dock reads “Still needed: Topic”.
 
 **“Members” page:**
 

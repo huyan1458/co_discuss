@@ -543,7 +543,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <button v-if="group.creates && !fresh_entry" type="button" class="roster-new" @click="new_expert"><b>+</b><span>{{ t("新建专家") }}</span></button>
             </div>
           </template>
-          <p class="roster-hint">{{ t("悬停预览 · 单击选中 · 双击或 + 加入，同一位可以加多次") }}</p>
+          <p class="roster-hint">{{ t("单击选中 · 双击或 + 加入，同一位可以加多次") }}</p>
           <div class="roster-tools"><slot name="tools" /></div>
         </div>
       </section>
@@ -727,7 +727,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 /* A roster card: 3:4, the picture or pet, the platform's mark, the add button and the name with its model. */
 .roster-entry { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 11px; background: #14151a; cursor: pointer; outline: none;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); transition: transform .18s cubic-bezier(.2, .9, .3, 1), box-shadow .18s; }
-.roster-entry:hover, .roster-entry:focus-visible { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); }
+.roster-entry:focus-visible { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); }
+/* Hover effects only where a pointer hovers: on iOS a tap that would reveal hover content is spent on the hover,
+   so selecting a card took two taps (room #37273). */
+@media (hover: hover) { .roster-entry:hover { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); } }
 .roster-entry.is-unconfigured { filter: grayscale(1); opacity: .5; }
 .roster-entry.is-dragging { opacity: .4; }
 .roster-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; user-select: none; }
@@ -738,7 +741,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-pick { position: absolute; top: 5px; right: 5px; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: rgba(8, 9, 12, .55); backdrop-filter: blur(6px);
   color: #fff; font: 700 11.5px/22px var(--font-mono, monospace); opacity: 0; transition: opacity .15s, transform .12s; }
 .roster-pick:hover { transform: scale(1.12); }
-.roster-entry:hover .roster-pick, .roster-entry:focus-visible .roster-pick, .roster-entry.is-in .roster-pick { opacity: 1; }
+.roster-entry:focus-visible .roster-pick, .roster-entry.is-in .roster-pick { opacity: 1; }
+@media (hover: hover) { .roster-entry:hover .roster-pick { opacity: 1; } }
 .roster-entry.is-in .roster-pick { background: #55d69a; color: #06230f; }
 .roster-name { position: absolute; left: 8px; right: 8px; bottom: 7px; color: #fff; font-size: 12px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
 .roster-name small { display: block; overflow: hidden; color: rgba(255, 255, 255, .6); font-size: 9.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
@@ -774,14 +778,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-holo { position: absolute; inset: 0; opacity: 0; mix-blend-mode: color-dodge; pointer-events: none; transition: opacity .25s; background-size: 260% 260%; background-position: var(--gx) var(--gy);
   background-image: linear-gradient(115deg, transparent 20%, rgba(255, 120, 200, .5) 36%, rgba(120, 200, 255, .5) 48%, rgba(140, 255, 170, .45) 60%, transparent 78%); }
 .roster-card.is-advisor .roster-holo { opacity: .16; }
-.roster-card.is-advisor:hover .roster-holo { opacity: .4; }
+@media (hover: hover) { .roster-card.is-advisor:hover .roster-holo { opacity: .4; } }
 .roster-glare { position: absolute; inset: 0; opacity: 0; mix-blend-mode: soft-light; pointer-events: none; transition: opacity .25s; background: radial-gradient(circle at var(--gx) var(--gy), rgba(255, 255, 255, .75), transparent 52%); }
-.roster-card:hover .roster-glare { opacity: 1; }
+@media (hover: hover) { .roster-card:hover .roster-glare { opacity: 1; } }
 .roster-card .roster-edge { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tone) 55%, rgba(255, 255, 255, .2)); }
 .roster-card.is-advisor .roster-edge { box-shadow: inset 0 0 0 2px var(--gold), inset 0 0 26px -6px color-mix(in srgb, var(--gold) 60%, transparent); }
 .roster-card-sign { position: absolute; top: 14px; left: 14px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
 .roster-skin { position: absolute; top: 14px; right: 14px; height: 26px; padding: 0 11px; border-radius: 999px; background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); color: #fff; font-size: 11.5px; opacity: 0; transition: opacity .2s; }
-.roster-card:hover .roster-skin, .roster-skin.is-on, .roster-skin:focus-visible { opacity: 1; }
+.roster-skin.is-on, .roster-skin:focus-visible { opacity: 1; }
+@media (hover: hover) { .roster-card:hover .roster-skin { opacity: 1; } }
 .roster-plate { position: absolute; left: 18px; right: 18px; bottom: 16px; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; color: #fff; }
 .roster-plate b { min-width: 0; overflow: hidden; font-size: 22px; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
 .roster-plate span { color: rgba(255, 255, 255, .62); font-size: 10px; letter-spacing: .14em; white-space: nowrap; }
@@ -824,7 +829,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-card.is-advisor .roster-plate { right: 96px; }
 .roster-dochint { position: absolute; right: 16px; bottom: 18px; z-index: 3; display: inline-flex; align-items: center; height: 26px; padding: 0 10px 0 11px; border-radius: 999px; color: #fff; font-size: 11.5px;
   background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); pointer-events: none; transition: background .15s, color .15s, transform .15s; }
-.roster-card.is-advisor:hover .roster-dochint, .has-pane .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
+.has-pane .roster-dochint, .roster-card.is-advisor:focus-visible .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
+@media (hover: hover) { .roster-card.is-advisor:hover .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); } }
 .roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: transform .12s; }
 .roster-cta:hover:not(:disabled) { transform: translateY(-1px); }
 .roster-cta.is-in { background: transparent; color: var(--ok); box-shadow: inset 0 0 0 1.5px var(--ok); }
@@ -861,7 +867,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-slot { position: relative; flex: none; width: 50px; text-align: center; animation: roster-pop .36s cubic-bezier(.3, 1.5, .5, 1); }
 .roster-mini { position: relative; display: block; width: 50px; height: 64px; overflow: hidden; border-radius: 8px; background: #14151a; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); transition: transform .15s; }
 .roster-mini img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
-.roster-slot:hover .roster-mini { transform: translateY(-3px); }
+@media (hover: hover) { .roster-slot:hover .roster-mini { transform: translateY(-3px); } }
 .roster-slot.is-current .roster-mini { box-shadow: 0 0 0 2px var(--ui-text-highlighted); }
 .roster-slot.is-host .roster-mini { box-shadow: 0 0 0 2px var(--gold); }
 .roster-slot.is-warn .roster-mini { box-shadow: 0 0 0 2px #f3b94e; }
@@ -870,7 +876,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-slot.is-host .roster-slot-no { background: var(--gold); color: #2a1c00; }
 .roster-slot-remove { position: absolute; right: -6px; top: -7px; z-index: 2; display: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ui-bg); color: var(--ui-text-muted); box-shadow: inset 0 0 0 1px var(--line); }
 .roster-slot-remove .iconify { width: 10px; height: 10px; }
-.roster-slot:hover .roster-slot-remove, .roster-slot-remove:focus-visible { display: grid; }
+.roster-slot-remove:focus-visible { display: grid; }
+@media (hover: hover) { .roster-slot:hover .roster-slot-remove { display: grid; } }
 .roster-slot-empty { align-self: center; color: var(--ui-text-dimmed); font-size: 12px; white-space: nowrap; }
 .roster-dock-actions { display: flex; flex: none; align-items: center; gap: 8px; }
 .roster-dock-count > span.is-warn { color: light-dark(#9a6700, #e0b44a); font-weight: 600; }
@@ -902,41 +909,44 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-picker:not(.has-pane) .roster-main > .roster-side { opacity: 0; visibility: hidden; transform: translate3d(0, 16px, 0);
     transition: var(--slide), opacity 220ms ease-out, visibility 0s linear 511ms; }
   /* 档案 and the prompt cover the roster below the card, with room for their text (#35961). */
-  .roster-side { grid-column: 1; grid-row: 2; z-index: 5; }
+  .roster-side { grid-column: 1; grid-row: 2; z-index: 5; background: var(--ui-bg); }
   .roster-head { height: 44px; padding: 0 14px; }
   .roster-body { padding: 12px 14px 14px; }
   .roster-side .roster-body { padding: 14px 16px 18px; }
   .roster-close kbd, .roster-side-title small { display: none; }
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .roster-savebar { position: static; padding: 8px 14px 0; }
-  .roster-savebar > button { width: 32px; padding: 0; justify-content: center; }
-  .roster-savebar > button > span { display: none; }
-  .roster-save-status { flex: 1; }
-  .roster-stage-inner { align-items: flex-start; justify-content: flex-start; gap: 14px; padding: 6px 14px 12px; }
-  .roster-cardwrap { width: 96px; }
+  /* A compact stage so the roster below gets most of the height (room #37264): the save buttons share the actions' row
+     at its right end instead of a row of their own, the eyebrow goes, the description takes one line and the specs two. */
+  .roster-savebar { position: absolute; top: auto; right: 14px; bottom: 14px; padding: 0; gap: 4px; }
+  .roster-savebar > button { width: 32px; height: 32px; padding: 0; justify-content: center; }
+  .roster-savebar > button > span, .roster-save-status { display: none; }
+  .roster-stage-inner { align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 12px 14px; }
+  .roster-cardwrap { width: 72px; }
+  .roster-eyebrow { display: none; }
   .roster-card { border-radius: 12px; }
   .roster-plate, .roster-skin, .roster-floor { display: none; }
   /* An advisor's card opens its 档案 on a tap, so its 换形象 stays as a small button on the card (#36822 v16). */
-  .roster-card.is-advisor .roster-skin { display: block; top: 6px; right: 6px; height: 20px; padding: 0 6px; font-size: 10px; opacity: 1; }
-  .roster-dochint { right: auto; left: 50%; bottom: 6px; height: 20px; padding: 0 8px; font-size: 10.5px; white-space: nowrap; transform: translateX(-50%) !important; }
+  .roster-card.is-advisor .roster-skin { display: block; top: 5px; right: 5px; height: 18px; padding: 0 4px; font-size: 9px; opacity: 1; }
+  .roster-dochint { right: auto; left: 50%; bottom: 5px; height: 18px; padding: 0 6px; font-size: 10px; white-space: nowrap; transform: translateX(-50%) !important; }
   /* 换形象 on a phone: tap the small card; the gallery spans the screen below the header (#35987). */
   .roster-card { cursor: pointer; }
   .roster-skins { position: fixed; top: 96px; left: 12px; right: 12px; z-index: 60; width: auto; max-height: calc(100dvh - 120px); overflow-y: auto; }
   .roster-skins header button { width: 32px; height: 32px; display: inline-grid; place-items: center; }
-  .roster-card-sign { top: 7px; left: 7px; width: 20px; height: 20px; }
+  .roster-card-sign { top: 5px; left: 5px; width: 18px; height: 18px; }
   .roster-copy { flex: 1; }
   .roster-eyebrow { font-size: 9.5px; }
-  .roster-title { margin-top: 2px; font-size: 22px; }
-  .roster-nmrow { gap: 8px; margin-top: 2px; }
+  .roster-title { margin-top: 0; font-size: 20px; }
+  .roster-nmrow { gap: 8px; margin-top: 0; }
   .roster-host { width: 30px; height: 28px; padding: 0; justify-content: center; }
   .roster-host > span { display: none; }
-  .roster-description { margin-top: 4px; font-size: 12.5px; line-height: 20px; height: 40px !important; max-height: 40px; }
-  .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; margin: 8px 0 0; }
-  .roster-spec dt { color: var(--ui-text-dimmed); font-size: 10px; }
+  .roster-description { margin-top: 2px; font-size: 12.5px; line-height: 20px; height: 20px !important; max-height: 20px; overflow: hidden; }
+  .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; margin: 6px 0 0; }
+  .roster-spec > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .roster-spec dt { flex: none; color: var(--ui-text-dimmed); font-size: 10px; }
   .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
   .roster-actions { justify-content: flex-start; gap: 6px; margin-top: 8px; }
   .roster-actions .roster-count { order: 3; margin: 0; }
-  .roster-actions .roster-cta, .roster-actions .roster-link { width: 38px; height: 34px; padding: 0; justify-content: center; border-radius: 9px; }
+  .roster-actions .roster-cta, .roster-actions .roster-link { width: 36px; height: 32px; padding: 0; justify-content: center; border-radius: 9px; }
   .roster-actions .roster-cta > span, .roster-actions .roster-link > span { display: none; }
   .roster-side .roster-head { gap: 10px; }
   .roster-link.is-settings { display: inline-flex; }

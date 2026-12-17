@@ -101,6 +101,9 @@ export function host_model_rules(model_identity, role, overrides) {
  *   software, absent means it is stopped at once). `schedule_reports`: where a schedule the member set in its own
  *   software can be followed when it fires, so the host's comes into the room (`'window'`: only a delivery into its open
  *   window; absent: none).
+ * - `distribution`: where the software comes from, for the AI software page: `npm_package`, `desktop_app`, `desktop_bundled_label`,
+ *   and `self_update` `{command, args, latest?}`: the software's own update command run on its executable, with `latest` naming
+ *   where its newest version is read (`url`: plain text; or `check_args` + `field`: JSON the software prints).
  * - `tier`: integration tier T0/T1/T2 from `.dev/docs/Design_适配能力.md` "接入档位"; absent when not rated.
  * - `capabilities.ask`: project tiers with owner approval in room executions, separate from private chat approval.
  * - `capabilities.local_skills`: whether the behaviour implements `skills()` to list locally installed skills.
@@ -227,7 +230,7 @@ export const ADAPTER_PROFILES = {
     tier: 'T0',
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
       windows_paths: [['USERPROFILE', '.local', 'bin', 'claude.exe']], posix_paths: [['HOME', '.local', 'bin', 'claude']] },
-    distribution: { npm_package: '@anthropic-ai/claude-code', self_update: 'claude update' },
+    distribution: { npm_package: '@anthropic-ai/claude-code', self_update: { command: 'claude update', args: ['update'], latest: { url: 'https://downloads.claude.ai/claude-code-releases/latest' } } },
     terminal: { command: 'Bash', edit: 'Update', search: 'Search', plan: 'Plan', bullet: '●', accent: '#d77757' },
     plan_labels: CLAUDE_PLANS,
     platform: 'Claude', label: 'Claude Code', kind: 'cli', location: 'executable', fields: [],
@@ -290,6 +293,7 @@ export const ADAPTER_PROFILES = {
   },
   grok_cli: {
     tier: 'T1',
+    distribution: { self_update: { command: 'grok update', args: ['update'], latest: { check_args: ['update', '--check', '--json'], field: 'latestVersion' } } },
     setup_probe: { key: 'grok', commands: ['grok'], skills: ['.grok', 'skills'],
       windows_paths: [['USERPROFILE', '.grok', 'bin', 'grok.exe']], posix_paths: [['HOME', '.grok', 'bin', 'grok']] },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
@@ -315,7 +319,7 @@ export const ADAPTER_PROFILES = {
     tier: 'T2',
     setup_probe: { key: 'doubao', commands: ['doubao'], skills: ['.agents', 'skills'], allow_cmd: true,
       env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' } },
-    distribution: { npm_package: '@bytedance/doubao-cli', self_update: 'doubao update' },
+    distribution: { npm_package: '@bytedance/doubao-cli', self_update: { command: 'doubao update', args: ['update'] } },
     platform: 'Doubao', label: t('豆包 CLI'), kind: 'cli', location: 'executable', fields: [],
     terminal: { command: 'Bash', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '●', accent: '#708bff' },
     efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: true,
@@ -372,6 +376,7 @@ export const ADAPTER_PROFILES = {
   },
   antigravity_cli: {
     tier: 'T1',
+    distribution: { self_update: { command: 'agy update', args: ['update'] } },
     setup_probe: { key: 'antigravity', commands: ['agy'], skills: ['.gemini', 'config', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'agy', 'bin', 'agy.exe']], posix_paths: [['HOME', '.local', 'bin', 'agy']],
       skills_config: ['.gemini', 'config', 'skills.json'],

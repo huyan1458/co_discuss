@@ -1449,16 +1449,18 @@ html[data-theme^="channel"] .settings-pane .channel-reading-setting { border-top
 html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) { display: flex; min-height: 0; padding-bottom: 10px; cursor: default; }
 html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) > :is(h3, small, :last-child) { display: none; }
 html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) > span { margin-left: 0; }
-.settings-devices:empty::before { content: attr(data-empty); color: var(--ui-text-muted); font-size: 12px; }
 /* A phone: the whole screen, the categories a strip that scrolls sideways above the page. */
 @media (max-width: 600px) {
   html[data-theme^="channel"] .studio-modal.channel-settings-modal { width: 100vw; height: 100dvh; border-radius: 0; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { flex-direction: row; gap: 4px; padding: 8px 12px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--ui-border-muted); scrollbar-width: none; }
   .settings-nav-group { display: none; }
+  /* A compact control (the language picker) stays on its name's line instead of a half-empty row of its own. */
+  .channel-setting-row.is-compact { grid-template-columns: minmax(0, 1fr) auto; }
   .settings-nav-item { min-height: 32px; }
-  .settings-pane-header { padding: 14px 16px 8px; }
-  .settings-pane-body { padding: 4px 16px 20px; }
+  /* The chosen chip already names the page: no second title, the content starts right under the strip. */
+  .settings-pane-header { display: none; }
+  .settings-pane-body { padding: 14px 16px 20px; }
 }
 html[data-theme^="channel"] .channel-manage-modal .fine-print { margin: 0; }
 html[data-theme^="channel"] .channel-folder-modal input { height: 40px; font-size: 13px; outline: none; }
@@ -1473,6 +1475,8 @@ html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-s
 html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="description"] { display: none; }
 /* The topic input in the title shares the header with the template picker: let the title shrink, not overlap (#35996). */
 html[data-theme^="channel"] .channel-create-modal [data-slot="header"] > div:first-child, html[data-theme^="channel"] .channel-create-modal [data-slot="title"] { flex: 1; min-width: 0; }
+/* The floating template picker sits on the topic input's centre line (room #37279): 28px tall, centred on the 38px input. */
+html[data-theme^="channel"] .channel-create-modal .room-template-bar:not(.is-picker) { inset-block-start: 17px; }
 html[data-theme^="channel"] .studio-modal.expert-naming-modal { top: max(16px, calc(50dvh - 150px)) !important; bottom: auto !important; translate: -50% 0 !important; }
 html[data-theme^="channel"] .studio-modal.session-browser-modal { width: calc(100vw - 32px); max-width: 920px; }
 @media (max-width: 720px) {
@@ -1536,7 +1540,10 @@ html[data-theme^="channel"] .channel-archive-toolbar .channel-archive-search inp
   /* On a phone the picker keeps its icons; the template's name stays in its tooltip and label. */
   html[data-theme^="channel"] .channel-create-modal .room-template-bar:not(.is-picker) .room-template-name { display: none; }
   html[data-theme^="channel"] .channel-create-modal [data-slot="description"] { display: none; }
-  html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="close"] { top: 8px; right: 8px; }
+  html[data-theme^="channel"] .pb-invite-modal [data-slot="close"] { top: 8px; right: 8px; }
+  /* A phone's header: the 34px topic input's centre is 29px down, so the 28px picker and the 32px close button sit on it. */
+  html[data-theme^="channel"] .channel-create-modal [data-slot="close"] { top: 13px; right: 8px; }
+  html[data-theme^="channel"] .channel-create-modal .room-template-bar:not(.is-picker) { inset-block-start: 15px; }
   html[data-theme^="channel"] .studio-modal.channel-archive-modal { width: calc(100vw - 24px); height: calc(100dvh - 32px); }
   html[data-theme^="channel"] .channel-archive-modal [data-slot="header"] { padding: 24px 20px; }
   html[data-theme^="channel"] .channel-archive-modal [data-slot="title"] { font-size: 23px; }

@@ -10,8 +10,6 @@ import { connection_test_notice, setting_change_warning, object_storage_fields, 
   s3_connection_payload } from "./object-storage-fields.js";
 import { t } from './i18n.js';
 
-// Settings shows the paired devices as a category of their own; pass false there so they are not listed twice.
-const props = defineProps({ devices: { type: Boolean, default: true } });
 const { view, bridge } = inject("discussion");
 const source = computed(() => cache_scope(view.value));
 const storage_guard = create_latest_guard();
@@ -310,8 +308,7 @@ async function save_password() {
       </div>
       <USkeleton class="ml-auto h-9 w-24" />
     </div>
-    <DeviceSettings v-else-if="state_key === 'unpaired' && props.devices" />
-    <p v-else-if="state_key === 'unpaired'" class="fine-print">{{ t('这台设备还没有配对，请先在“已配对设备”里配对。') }}</p>
+    <DeviceSettings v-else-if="state_key === 'unpaired'" />
 
     <form v-else-if="state_key === 'register' || state_key === 'login'" class="dialog-form account-form" :aria-label="state_key === 'register' ? t('设置管理员账号') : t('登录管理员账号')" @submit.prevent="submit_auth">
       <p class="fine-print account-intro">
@@ -358,7 +355,7 @@ async function save_password() {
 
       <section v-if="account.pairing" class="account-devices" aria-labelledby="account-computers-heading">
         <h4 id="account-computers-heading">{{ t('绑定电脑') }}</h4>
-        <p class="fine-print">{{ t('绑定运行 AI 的电脑后，在那台电脑的本机网页“设置 → 已配对设备 → 添加设备”扫码，设备才能操作它。') }}</p>
+        <p class="fine-print">{{ t('绑定运行 AI 的电脑后，在那台电脑的本机网页“设置 → 账号与设备 → 添加设备”扫码，设备才能操作它。') }}</p>
         <!-- The buttons come first, so neither the command nor a computer list arriving later moves them. -->
         <div class="account-setup-actions">
           <UButton :label="setup ? t('重新生成') : t('生成令牌')" icon="i-lucide-key-round" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'setup'" :disabled="Boolean(busy)" @click="create_setup" />
@@ -384,7 +381,7 @@ async function save_password() {
         <p class="fine-print">{{ t('你用开通时拿到的账号名和密码登录。忘记密码或想换密码，请联系为你开通服务的人重设；重设后所有设备上的登录都会失效。') }}</p>
         <form method="post" action="/_entry/logout"><UButton type="submit" :label="t('退出登录')" icon="i-lucide-log-out" color="neutral" variant="outline" class="pb-action" size="sm" /></form>
       </section>
-      <DeviceSettings v-else-if="!view.launch.projects_restricted && props.devices" />
+      <DeviceSettings v-else-if="!view.launch.projects_restricted" />
       <template v-if="!account.local && !account.devices">
         <section class="account-devices" aria-labelledby="account-devices-heading">
           <h4 id="account-devices-heading">{{ t('网站登录') }}</h4>

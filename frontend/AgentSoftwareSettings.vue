@@ -34,6 +34,14 @@ const starting = ref(false);
 const updating = computed(() => new Set(snapshot.value?.job?.status === "running" ? snapshot.value.job.ids : []));
 const items = computed(() => snapshot.value?.items || []);
 const selected = computed(() => items.value.find((item) => item.id === selected_id.value) || items.value[0] || null);
+// A phone has no room for a side panel: there the details open under the tapped row and a second tap closes them (#37283).
+// The desktop always shows the selected one's details on the right and ignores this.
+const expanded = ref(false);
+const selected_index = computed(() => Math.max(0, items.value.indexOf(selected.value)));
+function choose(item) {
+  expanded.value = selected.value?.id === item.id ? !expanded.value : true;
+  selected_id.value = item.id;
+}
 const can_update = computed(() => snapshot.value?.can_update !== false);
 
 const SOURCE_LABELS = {
@@ -73,8 +81,7 @@ function update_blocker(item) {
   if (item.status === "not_installed") return t("尚未安装");
   if (item.source === "desktop_bundled") return t("随桌面版更新");
   if (item.kind === "app" || item.source === "desktop_app") return t("桌面应用请在软件内更新");
-  if (!item.npm_updatable) return item.self_update_command
-    ? t("请运行 {command} 更新", { command: item.self_update_command }) : t("不是 npm 全局安装，请用原安装方式更新");
+  if (!item.update_method) return t("不是 npm 全局安装，请用原安装方式更新");
   if (!item.has_update) return t("已是最新版本");
   return "";
 }
@@ -85,6 +92,16 @@ function row_state(item) {
   if (item.status === "ok" && !update_blocker(item)) return { key: "update", text: t("可更新") };
   return { key: item.status, text: status_text(item) };
 }
+
+/** One short sentence per failure code; the installer's own output stays in the local log. */
+const FAILURE_TEXTS = {
+  busy: () => t("有成员正在执行，请稍后再更新"),
+  desktop_bundled: () => t("随桌面版更新"),
+  original_installer: () => t("请用原来的安装方式更新"),
+  no_npm: () => t("找不到 npm"),
+  version_unchanged: () => t("更新后版本没变"),
+  failed: () => t("更新失败"),
+};
 
 /** Announce a finished update job once, and keep reading while one is running. */
 function follow_job(job) {
@@ -99,7 +116,7 @@ function follow_job(job) {
   if (!seen_running) return;
   seen_running = false;
   const failed = (job.updated || []).filter((entry) => !entry.ok);
-  for (const entry of failed) bridge.notify("error", `${entry.label}: ${entry.error}`);
+  for (const entry of failed) bridge.notify("error", `${entry.label}: ${FAILURE_TEXTS[entry.reason]?.() || FAILURE_TEXTS.failed()}`);
   const done = (job.updated || []).filter((entry) => entry.ok);
   if (done.length) bridge.notify("info", done.map((entry) => t("{label} 已更新：{before} → {after}",
     { label: entry.label, before: entry.before_version || "?", after: entry.after_version || "?" })).join("；"));
@@ -159,6 +176,8 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 <template>
   <section class="agent-software">
     <p v-if="unavailable" class="fine-print">{{ t("需连接本机服务") }}：{{ unavailable }}</p>
+    <!-- On a phone the list and rows boxes dissolve (display: contents) so the details can sit, by flex order, right under
+         the selected row. -->
     <div v-else class="agent-software-body">
       <div class="agent-software-list">
         <!-- Whole-list actions sit on the list's own header; the row's own action sits on its detail card. -->
@@ -174,21 +193,22 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
         </div>
         <div role="listbox" :aria-label="t('AI 软件')" class="agent-software-rows">
           <div v-if="loading" v-for="index in 6" :key="index" class="agent-software-row is-skeleton" aria-hidden="true"></div>
-          <button v-for="item in items" :key="item.id" type="button" role="option" class="agent-software-row"
-            :class="{ 'is-selected': selected?.id === item.id, 'is-missing': item.status === 'not_installed' }" :aria-selected="selected?.id === item.id" @click="selected_id = item.id">
+          <button v-for="(item, index) in items" :key="item.id" type="button" role="option" class="agent-software-row" :style="{ order: index * 2 + 2 }"
+            :class="{ 'is-selected': selected?.id === item.id, 'is-missing': item.status === 'not_installed', 'is-open': expanded && selected?.id === item.id }" :aria-selected="selected?.id === item.id" @click="choose(item)">
             <span class="agent-software-name">{{ item.label }}</span>
             <span><span v-if="item.tier" class="agent-software-tier" :data-tier="item.tier" :title="tier_summary(item)">{{ tier_name(item) }}</span></span>
             <span class="agent-software-state" :data-status="row_state(item).key">{{ row_state(item).text }}</span>
           </button>
         </div>
       </div>
-      <div class="agent-software-detail">
+      <div class="agent-software-detail" :class="{ 'is-collapsed': !expanded }" :style="{ order: selected_index * 2 + 3 }">
         <template v-if="selected">
           <div class="agent-software-detail-head">
             <h3>{{ selected.label }}</h3>
             <span :title="update_blocker(selected)">
               <!-- A disabled solid primary button still reads as clickable (#37183), so one that cannot run is drawn plain. -->
-              <UButton icon="i-lucide-download" :label="updating.has(selected.id) ? t('更新中…') : t('更新')" size="xs"
+              <UButton :icon="selected.status === 'ok' && !selected.has_update ? 'i-lucide-check' : 'i-lucide-download'"
+                :label="updating.has(selected.id) ? t('更新中…') : selected.status === 'ok' && !selected.has_update ? t('已最新') : t('更新')" size="xs" class="agent-software-update"
                 :color="update_blocker(selected) ? 'neutral' : 'primary'" :variant="update_blocker(selected) ? 'outline' : 'solid'"
                 :disabled="Boolean(update_blocker(selected)) || starting || updating.size > 0" @click="ask_update([selected.id])" />
             </span>
@@ -229,6 +249,7 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 .agent-software-state[data-status="error"] { color: var(--ui-error); }
 .agent-software-state[data-status="update"] { color: var(--ui-primary); font-weight: 600; }
 .agent-software-detail { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.agent-software-detail-head :disabled, .agent-software-tools :disabled { opacity: 0.45; }
 .agent-software-detail-head { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 8px; }
 .agent-software-detail h3 { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .agent-software-detail dl { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px 10px; margin: 0; font-size: 13px; }
@@ -237,6 +258,14 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 .agent-software-detail dd.is-path { font-family: var(--font-mono, monospace); font-size: 12px; }
 .agent-software-latest { color: var(--ui-primary); }
 @media (max-width: 720px) {
-  .agent-software-body { grid-template-columns: minmax(0, 1fr); }
+  .agent-software-body { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 0 4px 4px; border: 1px solid var(--ui-border); border-radius: 8px; }
+  .agent-software-list, .agent-software-rows { display: contents; }
+  .agent-software-head { margin: 0 -4px 2px; }
+  .agent-software-row.is-open { border-radius: 6px 6px 0 0; }
+  .agent-software-detail { margin-top: -2px; padding: 6px 10px 10px; border: 0; border-radius: 0 0 6px 6px; background: var(--ui-bg-accented); }
+  .agent-software-detail.is-collapsed { display: none; }
+  /* The row right above already names the software: no second name, and the update button follows the facts. */
+  .agent-software-detail h3 { display: none; }
+  .agent-software-detail-head { order: 1; justify-content: flex-end; }
 }
 </style>

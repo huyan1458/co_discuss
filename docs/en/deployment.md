@@ -67,7 +67,7 @@ Use the version tag rather than `latest`, so the site matches your AI computer a
    ```
 
 2. Once HTTPS is ready, run the complete `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"` command from the log on your AI computer. Alternatively, click **Turn on** on the **Docker entry** card under **Remote access** in the management panel and paste the entire quoted access code. The code works once for one hour. Protect container logs and shell history. If the code expires, leaks or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. This invalidates the previous code. Restarts issue no code if a computer is already bound.
-3. On your computer's local page, select the relay address under **Settings → Paired devices** and click **Add device**. Scan the QR code with your phone and complete [device pairing](guide/remote.md). Keep the computer online. The relay supports binding and forwarding. Hosted-account sign-in is unavailable.
+3. On your computer's local page, select the relay address under **Settings → Account & devices** and click **Add device**. Scan the QR code with your phone and complete [device pairing](guide/remote.md). Keep the computer online. The relay supports binding and forwarding. Hosted-account sign-in is unavailable.
 
 ### Choose one public address
 

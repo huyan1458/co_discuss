@@ -663,7 +663,7 @@ function manage_room({ room, action, job }) {
  * panel, the workflow on the workflow page, and whether the computer reaches the online site under Settings.
  */
 function order_settings(target) {
-  if (target === "remote") return open_settings("devices");
+  if (target === "remote") return open_settings("account");
   if (target === "workflows") { open_workflows(); workflow_library.open_overview(); return; }
   if (target === "create") return create_channel(null);
 }
@@ -734,11 +734,11 @@ function show_room(id) {
 
 const open_room = (event) => { modal.value = ""; info_open.value = false; choose_room(event.detail); };
 const open_steward = (event) => { modal.value = ""; choose_room(event.detail); };
-// Settings opens at the given category, or at the one last shown.
-const settings_section = ref("appearance");
+// Settings opens at the given category, or at the first one (账号与设备).
+const settings_section = ref("account");
 function open_settings(section = "") {
   nav_open.value = false;
-  if (section) settings_section.value = section;
+  settings_section.value = section || "account";
   modal.value = "settings";
 }
 function open_steward_setup(event) {

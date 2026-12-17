@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { agent_software_command, authorize_software_command } from '../runner/agent_software.mjs';
+import { agent_software_command, authorize_software_command, busy_adapters, update_item } from '../runner/agent_software.mjs';
 
 function home_with_device(t, device = 'dev1') {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-software-'));
@@ -33,4 +34,30 @@ test('an update names a known installed npm package only, and hosted accounts ca
   await assert.rejects(agent_software_command(home, { action: 'update' }, { browser: true, env: {} }), { code: 'software_target_missing' });
   await assert.rejects(agent_software_command(home, { action: 'update', id: 'ghost' }, { browser: true, env: {}, fetch_impl: async () => ({ ok: false }) }), { code: 'software_unknown' });
   await assert.rejects(agent_software_command(home, { action: 'update', id: 'claude' }, { browser: true, env: { CODISCUSS_ISOLATED_ACCOUNT: '1' } }), refused('software_hosted_forbidden'));
+});
+
+test('software with a member execution in progress is not updated', async t => {
+  const home = home_with_device(t);
+  const runtime = join(home, 'launches', 'one', 'runtime');
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(home, 'launches', 'one', 'config.json'), JSON.stringify({ participants: { Grok: { adapter: 'grok_cli' } } }));
+  const db = new DatabaseSync(join(runtime, 'runtime.sqlite3'));
+  db.exec('CREATE TABLE free_deliveries(member TEXT PRIMARY KEY, client_id TEXT, execution_id INTEGER, status TEXT, attempts INTEGER, started INTEGER, last_renew INTEGER, error TEXT)');
+  db.prepare('INSERT INTO free_deliveries VALUES (?,?,?,?,?,?,?,?)').run('Grok', 'c', 1, 'running', 0, Date.now(), Date.now(), '');
+  db.close();
+  assert.deepEqual([...busy_adapters(home)], ['grok_cli']);
+  const item = { id: 'grok_cli', adapter: 'grok_cli', label: 'Grok', update_method: 'self', current_version: '1.0.0', executable: 'x' };
+  const result = await update_item(home, item, { exec_impl: async () => { throw new Error('must not run'); } });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'busy');
+});
+
+test('an update that leaves the version unchanged counts as failed', async t => {
+  const home = home_with_device(t);
+  const item = { id: 'grok_cli', adapter: 'grok_cli', label: 'Grok', update_method: 'self', current_version: '1.0.0', executable: 'x' };
+  const same = async () => ({ items: [{ id: 'grok_cli', current_version: '1.0.0' }] });
+  const unchanged = await update_item(home, item, { exec_impl: async () => '', inspect_impl: same });
+  assert.deepEqual([unchanged.ok, unchanged.reason], [false, 'version_unchanged']);
+  const newer = await update_item(home, item, { exec_impl: async () => '', inspect_impl: async () => ({ items: [{ id: 'grok_cli', current_version: '1.1.0' }] }) });
+  assert.deepEqual([newer.ok, newer.after_version], [true, '1.1.0']);
 });

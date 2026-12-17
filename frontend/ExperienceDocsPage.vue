@@ -203,8 +203,7 @@ function spy() {
   }
   current_section.value = found;
 }
-const outline_menu = computed(() => [outline.value.filter(item => item.id).map(item => ({ label: item.label, class: item.level === 3 ? "ps-5" : undefined,
-  ...(item.pending ? { trailingIcon: "i-lucide-dot", ui: { itemTrailingIcon: "text-(--ui-warning) size-6" } } : {}), onSelect: () => jump(item.id) }))]);
+const outline_open = ref(false);
 onMounted(() => page.value?.addEventListener("scroll", spy, { passive: true }));
 onBeforeUnmount(() => page.value?.removeEventListener("scroll", spy));
 
@@ -428,11 +427,9 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 <template>
   <section ref="page" class="experience-page docs-page" :aria-label="t('经验')">
     <nav class="experience-nav docs-nav" :aria-label="t('经验')">
+      <UButton class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" @click="outline_open = true" />
       <button v-for="name in TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined"
         :disabled="Boolean(draft)" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
-      <UDropdownMenu :items="outline_menu" :disabled="!outline.length" :content="{ align: 'end' }" :ui="{ content: 'channel-menu' }">
-        <UButton class="docs-outline-button" icon="i-lucide-list-tree" :label="t('大纲')" size="sm" color="neutral" variant="ghost" :disabled="!outline.length" />
-      </UDropdownMenu>
       <div class="docs-tools">
         <button type="button" class="docs-branch" :class="{ 'is-dirty': dirty_count && !on_members }" :disabled="on_members || !ready || Boolean(draft)"
           :title="on_members ? t('只用于策略和记忆') : branch_title" @click="open_history()">
@@ -446,6 +443,13 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
         </span>
       </div>
     </nav>
+    <!-- Narrow screens: the same outline slides in from the left, where it sits on wide ones. -->
+    <USlideover v-model:open="outline_open" side="left" :title="t('大纲')" :ui="{ overlay: 'channel-drawer-overlay', content: 'docs-outline-drawer', body: 'docs-outline-drawer-body' }">
+      <template #body>
+        <button v-for="item in outline" :key="item.label + item.id" type="button" class="docs-outline-item" :class="[`is-level-${item.level}`, { 'is-current': item.id && item.id === current_section }]"
+            :disabled="!item.id" @click="outline_open = false; jump(item.id)"><span>{{ item.label }}</span><span v-if="item.noted" class="docs-note-dot" :title="t('有批注')" /><span v-if="item.pending" class="docs-pending-dot" :title="t('有未提交的改动')" /></button>
+      </template>
+    </USlideover>
     <div class="docs-body">
       <aside class="docs-outline" :aria-label="t('大纲')">
         <template v-if="outline.length">
@@ -644,6 +648,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 @media (hover: hover) { .docs-outline-item:not(:disabled):hover { background: color-mix(in srgb, var(--ui-text) 5%, transparent); } }
 .docs-main { min-width: 0; display: grid; gap: 14px; align-content: start; }
 .docs-outline-button { display: none; }
+.docs-outline-drawer { max-width: min(336px, calc(100vw - 56px)); }
+.docs-outline-drawer-body { display: grid; align-content: start; gap: 2px; padding: 8px 10px; }
 /* A fixed width: the branch text changes with the version and state, the buttons beside it must not move. */
 .docs-branch { display: inline-flex; align-items: center; gap: 6px; min-width: 0; width: 300px; height: 28px; margin-inline-end: 6px; padding: 0 10px; border: 1px solid var(--ui-border); border-radius: 999px; color: var(--ui-text-toned); font-size: 12px; }
 .docs-branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -658,8 +664,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
   .docs-body { grid-template-columns: minmax(0, 1fr); }
   .docs-notes { grid-column: auto; }
   .docs-outline { display: none; }
-  .docs-outline-button { display: inline-flex; margin-inline-start: auto; }
-  /* Without the side outline the 大纲 menu is the way to jump, so it stays reachable while reading. */
+  .docs-outline-button { display: inline-flex; margin-inline-end: 6px; }
+  /* Without the side outline the 大纲 button is the way to jump, so it stays reachable while reading. */
   .docs-nav { position: sticky; top: 0; z-index: 2; background: var(--ui-bg); box-shadow: 0 -24px 0 var(--ui-bg); }
 }
 @media (max-width: 640px) {

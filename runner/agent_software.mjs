@@ -4,8 +4,9 @@
  * Static facts (npm package name, desktop-bundled hints, self-update commands) live in `runner/adapters/profiles.mjs`
  * (`distribution`), keeping software-specific rules out of product code (AGENTS.md red line 9).
  */
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,13 +82,13 @@ export function detect_npm_prefix(env = process.env, run_sync = spawnSync) {
   if (env === process.env && run_sync === spawnSync && cached_npm_prefix !== null) return cached_npm_prefix;
   let prefix = '';
   try {
-    const result = run_sync('npm', ['prefix', '-g'], {
+    const script = npm_cli_script();
+    const result = script ? run_sync(process.execPath, [script, 'prefix', '-g'], {
       env,
       encoding: 'utf8',
       windowsHide: true,
-      shell: process.platform === 'win32',
       timeout: NPM_PREFIX_TIMEOUT_MS,
-    });
+    }) : null;
     if (result?.status === 0 && result.stdout?.trim()) prefix = resolve(result.stdout.trim().split(/\r?\n/)[0]);
   } catch { /* Fall back to standard locations below. */ }
   if (!prefix && process.platform === 'win32' && env.APPDATA) {
@@ -289,6 +290,78 @@ export function reset_software_caches() {
   cached_npm_prefix = null;
 }
 
+/** The software's own update command from its profile, or null. */
+function self_update_spec(distribution) {
+  const spec = distribution?.self_update;
+  return spec && Array.isArray(spec.args) ? spec : null;
+}
+
+function run_file(file, args, { env = process.env, timeout = REGISTRY_TIMEOUT_MS } = {}) {
+  return new Promise((done, fail) => {
+    const child = execFile(file, args, { env, timeout, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024 },
+      (error, stdout, stderr) => error ? fail(Object.assign(error, { output: `${stdout || ''}${stderr || ''}` })) : done(`${stdout || ''}${stderr || ''}`));
+    child.stdin?.end();
+  });
+}
+
+/**
+ * The newest version of software that updates itself, read where the profile says (a text address, or the JSON the
+ * software prints); '' when unknown. Cached with the npm answers, so it is read at most once an hour.
+ */
+async function resolve_self_latest(home, id, spec, executable, { env, fetch_impl, now }) {
+  const source = spec?.latest;
+  if (!source) return '';
+  const key = `self:${id}`;
+  const entry = latest_memory.get(key) || read_latest_cache(home)[key];
+  if (entry && now - (entry.at || 0) < LATEST_TTL_MS) return entry.version || '';
+  let version = '';
+  try {
+    if (source.url) {
+      const response = await fetch_impl(source.url, { signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
+      if (response.ok) version = (await response.text()).trim();
+    } else if (source.check_args) {
+      version = String(JSON.parse(await run_file(executable, source.check_args, { env }))?.[source.field] || '').trim();
+    }
+  } catch { /* Unknown stays empty and is not offered as an update. */ }
+  if (!SEMVER_PATTERN.test(version)) version = '';
+  const saved = { version, at: now };
+  latest_memory.set(key, saved);
+  write_latest_cache(home, { ...read_latest_cache(home), [key]: saved });
+  return version;
+}
+
+// A delivery counts as running when its runner touched it this recently (the runner's own lease is far shorter).
+const BUSY_WINDOW_MS = 30 * 60 * 1000;
+// Mirrors LIVE in free_runner.mjs: the delivery states in which a member's software is running.
+const LIVE_DELIVERY = ['reserving', 'delivering', 'sidecar_pending', 'running', 'retry_wait', 'storage_stopping'];
+
+/**
+ * The adapters with a member execution in progress, from the runner stores of the launches under `home`.
+ * Only stores written recently are opened, since an idle launch cannot hold a live execution.
+ */
+export function busy_adapters(home, now = Date.now()) {
+  const busy = new Set();
+  let launches = [];
+  try { launches = readdirSync(join(home, 'launches')); } catch { return busy; }
+  for (const name of launches) {
+    const directory = join(home, 'launches', name);
+    const store = join(directory, 'runtime', 'runtime.sqlite3');
+    const touched = Math.max(...['', '-wal'].map(suffix => statSync(store + suffix, { throwIfNoEntry: false })?.mtimeMs || 0));
+    if (!touched || now - touched > BUSY_WINDOW_MS) continue;
+    let db;
+    try {
+      const participants = JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8')).participants || {};
+      db = new DatabaseSync(store, { readOnly: true });
+      for (const row of db.prepare('SELECT member,status,started,last_renew FROM free_deliveries').all()) {
+        const adapter = participants[row.member]?.adapter;
+        if (adapter && LIVE_DELIVERY.includes(row.status) && now - Math.max(row.started || 0, row.last_renew || 0) < BUSY_WINDOW_MS) busy.add(adapter);
+      }
+    } catch { /* An unreadable store is skipped; the update then relies on the confirmation shown first. */ }
+    finally { try { db?.close(); } catch { /* Already closed. */ } }
+  }
+  return busy;
+}
+
 function build_catalog_targets() {
   const probe_clients = setup_clients();
   const seen_adapters = new Set();
@@ -427,12 +500,16 @@ export async function inspect_agent_software(home, {
     // When CodeBuddy's native binary version differs from its global npm wrapper, report the executable's actual version
     // (`current_version`) while checking `latest_version` from npm.
     const npm_package = distribution.npm_package || '';
-    const latest_version = npm_package ? (latest_map[npm_package] || '') : '';
-    const has_update = Boolean(installed && current_version && latest_version && is_newer_semver(latest_version, current_version));
     const npm_updatable = Boolean(installed && source_info.npm_updatable && npm_package);
-    const update_command = npm_updatable
-      ? `npm install -g ${npm_package}@latest`
-      : (distribution.self_update || (npm_package && source_info.source !== 'desktop_bundled' ? `npm install -g ${npm_package}@latest` : ''));
+    const self_spec = self_update_spec(distribution);
+    // Software that updates itself is updated by its own command when it is a standalone install, never through npm.
+    const self_updatable = Boolean(installed && !npm_updatable && source_info.source === 'standalone' && self_spec);
+    const latest_version = self_updatable && self_spec.latest
+      ? await resolve_self_latest(home, target.id, self_spec, executable, { env, fetch_impl, now })
+      : (npm_package && !self_updatable ? (latest_map[npm_package] || '') : '');
+    const has_update = Boolean(installed && current_version && latest_version && is_newer_semver(latest_version, current_version));
+    const update_method = npm_updatable ? 'npm' : self_updatable ? 'self' : '';
+    const update_command = npm_updatable ? `npm install -g ${npm_package}@${latest_version || 'latest'}` : (self_updatable ? self_spec.command : '');
 
     return {
       id: target.id,
@@ -454,7 +531,8 @@ export async function inspect_agent_software(home, {
       has_update,
       npm_updatable,
       npm_package,
-      self_update_command: distribution.self_update || '',
+      update_method,
+      self_update_command: self_spec?.command || '',
       update_command,
     };
   }));
@@ -498,47 +576,51 @@ export function authorize_software_command(home, action, {
   }
 }
 
-function run_npm_install_global(package_name, { env = process.env, spawn_impl = spawn } = {}) {
-  return new Promise((done, fail) => {
-    const args = ['install', '--global', '--prefer-online', `${package_name}@latest`];
-    const child = spawn_impl('npm', args, {
-      env,
-      shell: process.platform === 'win32',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    let timed_out = false;
-    const timer = setTimeout(() => {
-      timed_out = true;
-      try { child.kill(); } catch { /* Process may have exited. */ }
-    }, NPM_INSTALL_TIMEOUT_MS);
-    child.stdout?.on('data', chunk => { output = (output + chunk).slice(-4000); });
-    child.stderr?.on('data', chunk => { output = (output + chunk).slice(-4000); });
-    child.on('error', error => {
-      clearTimeout(timer);
-      fail(error);
-    });
-    child.on('close', code => {
-      clearTimeout(timer);
-      if (timed_out) {
-        const template = '更新 {pkg} 超时，请在终端运行 npm install -g {pkg}@latest 查看详情';
-        const params = { pkg: package_name };
-        return fail(software_error('software_update_timeout', t(template, params), 504, { template, params }));
-      }
-      if (code === 0) return done();
-      const excerpt = output.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ');
-      const template = 'npm 更新 {pkg} 失败（退出码 {code}）：{reason}';
-      const params = { pkg: package_name, code: code ?? 1, reason: excerpt || 'unknown error' };
-      fail(software_error('software_update_failed', t(template, params), 400, { template, params }));
-    });
-  });
-}
-
 const JOB_FILE = 'software-update-job.json';
+const LOG_FILE = 'software-update.log';
 // A job whose process died without finishing stops blocking a new one after this long.
 const JOB_STALE_MS = NPM_INSTALL_TIMEOUT_MS * 4;
 const JOB_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'agent_software_job.mjs');
+
+/** Why an update did not happen; the page shows one short sentence per code and never the installer's own output. */
+const FAILURE_CODES = ['busy', 'desktop_bundled', 'original_installer', 'no_npm', 'version_unchanged', 'failed'];
+
+function update_failure(reason, extra = {}) {
+  return Object.assign(new Error(reason), { reason, ...extra });
+}
+
+/** Keep the installer's raw output on this computer only. */
+function write_update_log(home, text) {
+  try { appendFileSync(join(home, LOG_FILE), `[${new Date().toISOString()}] ${text}\n`); } catch { /* Logging never fails an update. */ }
+}
+
+/** npm's own script run by this Node, so no shell is involved; null when this Node has no bundled npm. */
+function npm_cli_script(node = process.execPath) {
+  const root = dirname(node);
+  return [join(root, 'node_modules', 'npm', 'bin', 'npm-cli.js'), join(root, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+    .find(file => existsSync(file)) || null;
+}
+
+/** Install one pinned version into the prefix the software was installed in. */
+export async function run_npm_install_global(package_name, version, prefix, { env = process.env, home = '', exec_impl = run_file } = {}) {
+  const script = npm_cli_script();
+  if (!script || !prefix || !version) throw update_failure('no_npm');
+  const args = [script, 'install', '--global', '--prefix', prefix, '--prefer-online', `${package_name}@${version}`];
+  try { await exec_impl(process.execPath, args, { env, timeout: NPM_INSTALL_TIMEOUT_MS }); }
+  catch (error) {
+    write_update_log(home, `npm ${args.slice(1).join(' ')} failed: ${error.message}\n${error.output || ''}`);
+    throw update_failure('failed');
+  }
+}
+
+/** Run the software's own update command on its executable. */
+async function run_self_update(spec, executable, { env = process.env, home = '', exec_impl = run_file } = {}) {
+  try { await exec_impl(executable, spec.args, { env, timeout: NPM_INSTALL_TIMEOUT_MS }); }
+  catch (error) {
+    write_update_log(home, `${executable} ${spec.args.join(' ')} failed: ${error.message}\n${error.output || ''}`);
+    throw update_failure('failed');
+  }
+}
 
 /** The running or last finished update job, or null. */
 export function read_update_job(home, now = Date.now()) {
@@ -549,12 +631,18 @@ export function read_update_job(home, now = Date.now()) {
   } catch { return null; }
 }
 
-/** Pick the installed, npm-updatable entries a request names; arbitrary package names are never accepted. */
+/** The reason code an item cannot be updated here, or '' when it can. */
+function update_refusal(item) {
+  if (item.update_method) return '';
+  return item.source === 'desktop_bundled' || item.source === 'desktop_app' ? 'desktop_bundled' : 'original_installer';
+}
+
+/** Pick the installed, updatable entries a request names; arbitrary package names or commands are never accepted. */
 function select_update_targets(snapshot, input) {
   const ids = Array.isArray(input?.ids)
     ? input.ids.map(item => String(item || '').trim()).filter(Boolean)
     : (typeof input?.id === 'string' && input.id.trim() ? [input.id.trim()] : []);
-  if (input?.all === true) return snapshot.items.filter(item => item.npm_updatable && item.has_update);
+  if (input?.all === true) return snapshot.items.filter(item => item.update_method && item.has_update);
   if (!ids.length) {
     const template = '请指定要更新的 AI 软件';
     throw software_error('software_target_missing', t(template), 400, { template, params: {} });
@@ -570,16 +658,46 @@ function select_update_targets(snapshot, input) {
       const template = '{label} 尚未安装，无法更新';
       throw software_error('software_not_installed', t(template, { label: found.label }), 400, { template, params: { label: found.label } });
     }
-    if (!found.npm_updatable || !found.npm_package) {
-      const template = '{label} 不是通过 npm 全局安装的，无法在此一键更新';
-      throw software_error('software_not_npm', t(template, { label: found.label }), 400, { template, params: { label: found.label } });
+    if (!found.update_method) {
+      const template = '{label} 不能在这里更新，请用原来的安装方式更新';
+      throw software_error('software_not_updatable', t(template, { label: found.label }), 400, { template, params: { label: found.label } });
     }
     return found;
   });
 }
 
+function busy_error(labels) {
+  const template = '{labels} 有成员正在执行，请等执行结束再更新';
+  const params = { labels: labels.join('、') };
+  return software_error('software_busy', t(template, params), 409, { template, params });
+}
+
+/** Update one item by the method the snapshot chose, then check the installed version really changed. */
+export async function update_item(home, item, options) {
+  const result = { id: item.id, label: item.label, ok: false, before_version: item.current_version };
+  try {
+    if (busy_adapters(home).has(item.adapter)) throw update_failure('busy');
+    const distribution = adapter_profile(item.adapter)?.distribution;
+    if (item.update_method === 'npm') {
+      await run_npm_install_global(item.npm_package, item.latest_version, detect_npm_prefix(options.env || process.env), { ...options, home });
+    } else if (item.update_method === 'self') {
+      await run_self_update(self_update_spec(distribution), item.executable, { ...options, home });
+    } else throw update_failure(update_refusal(item));
+    const after = (await (options.inspect_impl || inspect_agent_software)(home, { ...options, refresh: true })).items.find(entry => entry.id === item.id);
+    result.after_version = after?.current_version || '';
+    if (!result.after_version || result.after_version === item.current_version) throw update_failure('version_unchanged');
+    result.ok = true;
+  } catch (error) {
+    result.reason = FAILURE_CODES.includes(error.reason) ? error.reason : 'failed';
+    if (!error.reason) write_update_log(home, `${item.id}: ${error.stack || error.message}`);
+    result.after_version ||= item.current_version;
+  }
+  return result;
+}
+
 /**
- * Run the npm updates of a job to its end and record each result in the job file. Runs in the detached job process.
+ * Run the updates of a job to its end, one after another (several npm installs would fight over its lock), and record
+ * each result in the job file. Runs in the detached job process.
  * @returns {Promise<object>} The finished job.
  */
 export async function run_update_job(home, job_id, options = {}) {
@@ -590,26 +708,17 @@ export async function run_update_job(home, job_id, options = {}) {
   const results = [];
   for (const id of job.ids) {
     const item = by_id.get(id);
-    if (!item?.npm_updatable || !item.npm_package) continue;
-    try {
-      await run_npm_install_global(item.npm_package, options);
-      results.push({ id, label: item.label, package: item.npm_package, ok: true, before_version: item.current_version });
-    } catch (error) {
-      results.push({ id, label: item.label, package: item.npm_package, ok: false, before_version: item.current_version,
-        error: error.message, ...(error.error_text ? { error_text: error.error_text } : {}) });
-    }
+    if (item) results.push(await update_item(home, item, options));
   }
-  const after = await inspect_agent_software(home, { ...options, refresh: true });
-  const after_by_id = new Map(after.items.map(item => [item.id, item]));
-  for (const entry of results) entry.after_version = after_by_id.get(entry.id)?.current_version || entry.before_version;
   const finished = { ...job, status: 'done', finished_at: Date.now(), updated: results };
   atomic_json(join(home, JOB_FILE), finished);
   return finished;
 }
 
 /**
- * Start updating one or all npm-globally-installed AI CLIs in a detached process, since npm takes minutes and the local
- * service answers within a minute. Progress and results come back through `read_update_job` in the next list.
+ * Start updating AI software in a detached process, since an update takes minutes and the local service answers within a
+ * minute. Progress and results come back through `read_update_job` in the next list. Software with a member execution
+ * in progress is refused (for "all", skipped).
  */
 export async function update_agent_software(home, input = {}, options = {}) {
   const running = read_update_job(home);
@@ -618,7 +727,11 @@ export async function update_agent_software(home, input = {}, options = {}) {
     throw software_error('software_update_running', t(template), 409, { template, params: {} });
   }
   const snapshot = await inspect_agent_software(home, { ...options, refresh: true });
-  const selected = select_update_targets(snapshot, input);
+  let selected = select_update_targets(snapshot, input);
+  const busy = busy_adapters(home);
+  const blocked = selected.filter(item => busy.has(item.adapter));
+  if (blocked.length && (input?.all !== true || blocked.length === selected.length)) throw busy_error(blocked.map(item => item.label));
+  selected = selected.filter(item => !busy.has(item.adapter));
   if (!selected.length) return { ...snapshot, job: read_update_job(home) };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const job = { id: randomUUID(), status: 'running', started_at: Date.now(), ids: selected.map(item => item.id), labels: selected.map(item => item.label), updated: [] };

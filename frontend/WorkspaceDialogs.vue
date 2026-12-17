@@ -8,7 +8,6 @@ import ExtraDirectoriesField from "./ExtraDirectoriesField.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
 import GitCloneForm from "./GitCloneForm.vue";
 import AccountSettings from "./AccountSettings.vue";
-import DeviceSettings from "./DeviceSettings.vue";
 import SpeechSettings from "./SpeechSettings.vue";
 import WeixinSettings from "./WeixinSettings.vue";
 import TimezonePicker from "./TimezonePicker.vue";
@@ -25,14 +24,26 @@ const fold_keep = defineModel("foldKeep", { type: String, default: "medium" });
 const card_text = defineModel("cardText", { type: String, default: "medium" });
 const room_archive = defineModel("roomArchive", { type: String, default: "menu" });
 // The settings category on the right; a caller may open Settings at one (e.g. 通知), otherwise the last one stays.
-const settings_section = defineModel("settingsSection", { type: String, default: "appearance" });
+const settings_section = defineModel("settingsSection", { type: String, default: "account" });
 const rendered_mode = ref(mode.value);
 watch(mode, (value) => { if (value) rendered_mode.value = value; });
 // 新建房间 has two steps (room #35873): 选成员, then 房间设置; it opens at the first each time.
 const create_step = ref(1);
 watch(mode, (value) => { if (value === "create") create_step.value = 1; });
 const { view, bridge, act, is_running } = inject("discussion");
-const open = computed({ get: () => Boolean(mode.value), set: (value) => { if (!value) mode.value = ""; } });
+// On a phone 房间设置 is a page inside 新建房间, so the header's close button (and Esc) returns to 成员 there (room #37264).
+const PHONE = "(max-width: 860px)";
+const phone = ref(Boolean(globalThis.matchMedia?.(PHONE).matches));
+globalThis.matchMedia?.(PHONE).addEventListener?.("change", (event) => { phone.value = event.matches; });
+// Nor does opening 新建房间 on a touch screen (phone or tablet) focus the topic: the on-screen keyboard would cover the roster
+// before anything is chosen (room #37279, #37289). Checked when the panel opens, so no listener is needed.
+const skip_autofocus = (event) => { if (mode.value === "create" && globalThis.matchMedia?.("(pointer: coarse)").matches) event.preventDefault(); };
+const create_back = computed(() => phone.value && mode.value === "create" && create_step.value === 2);
+const open = computed({ get: () => Boolean(mode.value), set: (value) => {
+  if (value) return;
+  if (create_back.value) create_step.value = 1;
+  else mode.value = "";
+} });
 const titles = { settings: t("设置"), create: t("新建房间"), folder: t("新建文件夹"), "rename-folder": t("编辑文件夹"), "delete-folder": t("移除文件夹"), "archive-folder": t("存档文件夹"), edit: t("编辑议题") };
 Object.assign(titles, { restore: t("恢复房间"), delete: t("销毁房间") });
 const descriptions = { create: t("邀请 AI 一起协作；需要深入讨论时，可在创建时或之后随时开启。"), edit: t("维护话题目标、背景与讨论默认上限。") };
@@ -270,19 +281,17 @@ const limits_locked = computed(() => ["active", "paused"].includes(view.value.ro
 const pending_theme = ref(null);
 // 设置: categories on the left, the chosen one's title and its content on the right (room #37022; no explanation line, #37187).
 // Every category's content stays mounted (v-show), so switching keeps drafts and loaded data and never reloads.
+// Most used first (#37272): the account with its paired devices (one page; a hosted account's shows no devices), then the
+// AI software, then the preferences.
 const settings_groups = computed(() => [
+  { label: t("账号与服务"), items: [
+    { key: "account", icon: "i-lucide-user-round", label: t("账号与设备") },
+    { key: "agents", icon: "i-lucide-bot", label: t("AI 软件") },
+  ] },
   { label: t("偏好"), items: [
     { key: "appearance", icon: "i-lucide-contrast", label: t("外观与显示") },
     { key: "reading", icon: "i-lucide-book-open-text", label: t("阅读") },
     { key: "speech", icon: "i-lucide-audio-lines", label: t("语音") },
-  ] },
-  { label: t("账号与设备"), items: [
-    { key: "account", icon: "i-lucide-user-round", label: t("账号") },
-    // A hosted account signs in at its entry and pairs no devices.
-    ...view.value.launch.projects_restricted ? [] : [{ key: "devices", icon: "i-lucide-smartphone", label: t("已配对设备") }],
-  ] },
-  { label: t("服务"), items: [
-    { key: "agents", icon: "i-lucide-bot", label: t("AI 软件") },
     { key: "notify", icon: "i-lucide-bell", label: t("通知") },
   ] },
 ]);
@@ -328,7 +337,7 @@ const keep_open = (event) => event.preventDefault();
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="final_confirm ? t('再次确认销毁') : titles[rendered_mode] || t('讨论')" :description="final_confirm ? undefined : descriptions[rendered_mode]" :ui="{ content: ['glass-panel studio-modal', folder_dialog && 'channel-folder-modal', ['restore', 'delete'].includes(rendered_mode) && 'channel-folder-modal channel-manage-modal', rendered_mode === 'archives' && 'channel-archive-modal', rendered_mode === 'settings' && 'channel-settings-modal', rendered_mode === 'create' && 'channel-create-modal'], body: 'dialog-body' }" :content="{ onInteractOutside: keep_open }" @after:leave="finish_theme_change">
+  <UModal v-model:open="open" :close="create_back ? { 'aria-label': t('回到成员') } : true" :close-icon="create_back ? 'i-lucide-arrow-left' : undefined" :title="final_confirm ? t('再次确认销毁') : titles[rendered_mode] || t('讨论')" :description="final_confirm ? undefined : descriptions[rendered_mode]" :ui="{ content: ['glass-panel studio-modal', folder_dialog && 'channel-folder-modal', ['restore', 'delete'].includes(rendered_mode) && 'channel-folder-modal channel-manage-modal', rendered_mode === 'archives' && 'channel-archive-modal', rendered_mode === 'settings' && 'channel-settings-modal', rendered_mode === 'create' && 'channel-create-modal'], body: 'dialog-body' }" :content="{ onInteractOutside: keep_open, onOpenAutoFocus: skip_autofocus }" @after:leave="finish_theme_change">
     <template v-if="rendered_mode === 'create' && !final_confirm" #title>
       <!-- CreateDiscussion teleports the topic input and the step tabs here, so they belong to the form (#35996). -->
       <span class="create-modal-title"><span class="create-modal-name">{{ titles.create }}</span><span id="create-title-slot" class="create-title-slot" /></span>
@@ -435,13 +444,12 @@ const keep_open = (event) => event.preventDefault();
         <div class="settings-pane">
           <header class="settings-pane-header"><h2>{{ settings_current.label }}</h2></header>
           <div ref="settings_body" class="settings-pane-body">
-        <section v-show="settings_current.key === 'account'" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account"><AccountSettings :devices="false" /></section>
-        <section v-if="!view.launch.projects_restricted" v-show="settings_current.key === 'devices'" id="settings-panel-devices" role="tabpanel" aria-labelledby="settings-tab-devices" class="settings-devices" :data-empty="t('这里没有需要配对的设备。')"><DeviceSettings /></section>
+        <section v-show="settings_current.key === 'account'" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account"><AccountSettings /></section>
         <section v-show="settings_current.key === 'appearance'" id="settings-panel-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance">
         <div class="theme-choices"><button v-for="theme in themes" :key="theme.value" :class="{ chosen: view.theme === theme.value }" :aria-pressed="view.theme === theme.value" @click="choose_theme(theme.value)"><span class="theme-preview" :class="theme.value" aria-hidden="true"><i class="theme-preview-side"></i><i class="theme-preview-main"><b></b><b></b><b></b></i></span><span><strong>{{ theme.title }}</strong><small>{{ theme.description }}</small></span><span class="theme-check"><UIcon v-if="view.theme === theme.value" name="i-lucide-check" /></span></button></div>
         <!-- Each setting is one row: its name on the left, its choices on the right; a note, if any, runs below both. -->
         <div class="channel-settings-group">
-          <section class="channel-setting-row">
+          <section class="channel-setting-row is-compact">
             <!-- Always bilingual, so someone who cannot read the current language can still find it. -->
             <h3>{{ t("语言 · Language") }}</h3>
             <LanguagePicker />
