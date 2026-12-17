@@ -1735,5 +1735,11 @@
   "主持中": "Hosting",
   "已加入 ×{count}": "Added ×{count}",
   "恢复默认排序": "Restore default order",
-  "已是默认排序": "Already in default order"
+  "已是默认排序": "Already in default order",
+  "采集于 {date}": "Collected {date}",
+  "完整台账": "Full ledger",
+  "完整台账（另有 {count} 条来源）": "Full ledger ({count} more sources)",
+  "收起（Esc）": "Collapse (Esc)",
+  "还没有提示词，点击添加": "No prompt yet; click to add",
+  "这位专家自己读写的知识，修改直接写入": "Knowledge this expert reads and writes itself; changes are written directly"
 }

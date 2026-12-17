@@ -31,19 +31,10 @@ watch(mode, (value) => { if (value) rendered_mode.value = value; });
 const create_step = ref(1);
 watch(mode, (value) => { if (value === "create") create_step.value = 1; });
 const { view, bridge, act, is_running } = inject("discussion");
-// On a phone 房间设置 is a page inside 新建房间, so the header's close button (and Esc) returns to 成员 there (room #37264).
-const PHONE = "(max-width: 860px)";
-const phone = ref(Boolean(globalThis.matchMedia?.(PHONE).matches));
-globalThis.matchMedia?.(PHONE).addEventListener?.("change", (event) => { phone.value = event.matches; });
 // Nor does opening 新建房间 on a touch screen (phone or tablet) focus the topic: the on-screen keyboard would cover the roster
 // before anything is chosen (room #37279, #37289). Checked when the panel opens, so no listener is needed.
 const skip_autofocus = (event) => { if (mode.value === "create" && globalThis.matchMedia?.("(pointer: coarse)").matches) event.preventDefault(); };
-const create_back = computed(() => phone.value && mode.value === "create" && create_step.value === 2);
-const open = computed({ get: () => Boolean(mode.value), set: (value) => {
-  if (value) return;
-  if (create_back.value) create_step.value = 1;
-  else mode.value = "";
-} });
+const open = computed({ get: () => Boolean(mode.value), set: (value) => { if (!value) mode.value = ""; } });
 const titles = { settings: t("设置"), create: t("新建房间"), folder: t("新建文件夹"), "rename-folder": t("编辑文件夹"), "delete-folder": t("移除文件夹"), "archive-folder": t("存档文件夹"), edit: t("编辑议题") };
 Object.assign(titles, { restore: t("恢复房间"), delete: t("销毁房间") });
 const descriptions = { create: t("邀请 AI 一起协作；需要深入讨论时，可在创建时或之后随时开启。"), edit: t("维护话题目标、背景与讨论默认上限。") };
@@ -337,7 +328,7 @@ const keep_open = (event) => event.preventDefault();
 </script>
 
 <template>
-  <UModal v-model:open="open" :close="create_back ? { 'aria-label': t('回到成员') } : true" :close-icon="create_back ? 'i-lucide-arrow-left' : undefined" :title="final_confirm ? t('再次确认销毁') : titles[rendered_mode] || t('讨论')" :description="final_confirm ? undefined : descriptions[rendered_mode]" :ui="{ content: ['glass-panel studio-modal', folder_dialog && 'channel-folder-modal', ['restore', 'delete'].includes(rendered_mode) && 'channel-folder-modal channel-manage-modal', rendered_mode === 'archives' && 'channel-archive-modal', rendered_mode === 'settings' && 'channel-settings-modal', rendered_mode === 'create' && 'channel-create-modal'], body: 'dialog-body' }" :content="{ onInteractOutside: keep_open, onOpenAutoFocus: skip_autofocus }" @after:leave="finish_theme_change">
+  <UModal v-model:open="open" :title="final_confirm ? t('再次确认销毁') : titles[rendered_mode] || t('讨论')" :description="final_confirm ? undefined : descriptions[rendered_mode]" :ui="{ content: ['glass-panel studio-modal', folder_dialog && 'channel-folder-modal', ['restore', 'delete'].includes(rendered_mode) && 'channel-folder-modal channel-manage-modal', rendered_mode === 'archives' && 'channel-archive-modal', rendered_mode === 'settings' && 'channel-settings-modal', rendered_mode === 'create' && 'channel-create-modal'], body: 'dialog-body' }" :content="{ onInteractOutside: keep_open, onOpenAutoFocus: skip_autofocus }" @after:leave="finish_theme_change">
     <template v-if="rendered_mode === 'create' && !final_confirm" #title>
       <!-- CreateDiscussion teleports the topic input and the step tabs here, so they belong to the form (#35996). -->
       <span class="create-modal-title"><span class="create-modal-name">{{ titles.create }}</span><span id="create-title-slot" class="create-title-slot" /></span>

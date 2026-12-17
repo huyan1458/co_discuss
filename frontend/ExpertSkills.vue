@@ -164,7 +164,7 @@ watch([key, () => props.blocked], ([next_key]) => {
 <template>
   <section class="expert-skills" :aria-label="t('技能')">
     <header class="expert-skills-head">
-      <span>{{ t("这位专家自己读写的知识；这里的修改直接写入，不需要保存工作流") }}</span>
+      <span>{{ source.workflow ? t("这位专家自己读写的知识；这里的修改直接写入，不需要保存工作流") : t("这位专家自己读写的知识，修改直接写入") }}</span>
       <UButton v-if="!blocked" icon="i-lucide-refresh-cw" size="xs" color="neutral" variant="ghost" :loading="loading" :aria-label="t('重新载入技能')" :title="t('重新载入技能')" @click="load()" />
       <UButton v-if="!blocked" :label="t('新建技能')" icon="i-lucide-plus" size="xs" color="neutral" variant="soft" @click="adding = !adding" />
     </header>

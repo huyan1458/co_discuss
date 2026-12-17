@@ -2,13 +2,15 @@
 /**
  * The host's strategy and memory as two numbered documents on one branch: read, edit as a whole, renew or delete lapsed memory.
  * Saving only writes the branch's workspace; 版本 commits it, switches and makes branches, merges and goes back through history.
- * Three columns share one frame on every tab: the outline, the text, and (later) notes. A line's difference from the last commit
+ * Columns share one frame on every tab: the outline, the text and, on wide screens, the notes margin (批注 as in a word processor). A line's difference from the last commit
  * (未提交) or from the official strategy (已改) opens in place; deleted lines show where they were.
  */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import ExcerptEditCard from "./ExcerptEditCard.vue";
 import ExperienceDocsHistory from "./ExperienceDocsHistory.vue";
 import ExperienceMembers from "./ExperienceMembers.vue";
 import { line_diff } from "./experience-diff.js";
+import { hold_selection } from "./file-preview.js";
 import { memory_body, memory_expiry, numbered_lines, renewed_day, with_expiry } from "./experience-docs.js";
 import { t } from "./i18n.js";
 import { is_moss_room } from "./moss.js";
@@ -129,8 +131,6 @@ const rows = computed(() => {
     });
     for (const { kind, hunk } of deleted)
       if (opened.value.has(hunk.id)) list.push({ type: "diff", key: `x${hunk.id}`, kind, hunk });
-    const note = tab.value === "strategy" && notes_after.value.get(line.no);
-    if (note) list.push({ type: "note", key: `n${note.id}`, note });
   }
   return list;
 });
@@ -208,8 +208,9 @@ onMounted(() => page.value?.addEventListener("scroll", spy, { passive: true }));
 onBeforeUnmount(() => page.value?.removeEventListener("scroll", spy));
 
 // ---- 批注: notes on committed strategy lines, kept on this computer, never sent to the host ----
-// Lines are picked on the line-number column: a click picks one, Shift extends from the last pick, Ctrl or Cmd adds or drops one,
-// dragging down the numbers picks the run; on a phone a long press adds or drops a line. Only committed lines can carry notes.
+// The same interaction as quoting a message or a file (ChannelDiscussion, FilePreview): select text in the strategy, the
+// "添加批注" pill offers a note, and the same comment box takes it. A note's number mark at the end of its lines reopens it in the
+// same edit card (ExcerptEditCard). Only committed lines can carry notes; a selection over uncommitted lines offers nothing.
 const annotations = shallowRef([]);
 const notes_tab = computed(() => tab.value === "strategy" && ready.value && docs.value.active && !draft.value);
 // Current line ⇄ committed line, for the lines the workspace has not changed.
@@ -222,12 +223,11 @@ const line_map = computed(() => {
 });
 // Each note with its ranges in current line numbers; a range whose text is gone, or changed in the workspace, has none.
 const notes = computed(() => annotations.value.map(note => {
-  const ranges = note.ranges.map(range => {
+  const shown = note.ranges.map(range => {
     if (range.start == null) return null;
     const start = line_map.value.to_current.get(range.start), end = line_map.value.to_current.get(range.end);
     return start && end ? { start, end } : null;
-  });
-  const shown = ranges.filter(Boolean);
+  }).filter(Boolean);
   return { ...note, shown, first: shown[0]?.start ?? Infinity };
 }).sort((a, b) => a.first - b.first));
 const noted_lines = computed(() => {
@@ -235,78 +235,118 @@ const noted_lines = computed(() => {
   for (const note of notes.value) for (const range of note.shown) for (let no = range.start; no <= range.end; no++) result.set(no, note);
   return result;
 });
-// Inline notes on narrow screens: under the last line of a note's first range.
-const notes_after = computed(() => new Map(notes.value.filter(note => note.shown.length).map(note => [note.shown[0].end, note])));
+// Notes still on screen, numbered in reading order; the number is shared by the text's mark and the margin card.
+const shown_notes = computed(() => notes.value.filter(note => note.shown.length).map((note, index) => ({ ...note, number: index + 1 })));
+const lost_notes = computed(() => notes.value.filter(note => !note.shown.length));
+// Number marks at the end of each note's last shown range: line → [{ number, note }].
+const note_marks = computed(() => {
+  const result = new Map();
+  for (const note of shown_notes.value) {
+    const line = note.shown.at(-1).end;
+    result.set(line, [...(result.get(line) || []), { number: note.number, note }]);
+  }
+  return result;
+});
 // After the notes: the outline reads `noted_lines`, and watch evaluates its source at once.
 watch(outline, () => nextTick(spy));
-const picked = ref(new Set());
-let pick_anchor = 0, dragging = false, press_timer = 0, pressed = false;
-const pickable = no => notes_tab.value && line_map.value.to_committed.has(no);
-watch([tab, () => docs.value?.branch, () => docs.value?.version], () => { picked.value = new Set(); });
-function pick(no, event) {
-  if (pressed) { pressed = false; return; }
-  if (!pickable(no)) return;
-  const next = new Set(event.ctrlKey || event.metaKey ? picked.value : []);
-  if (event.shiftKey && pick_anchor) {
-    for (let line = Math.min(pick_anchor, no); line <= Math.max(pick_anchor, no); line++) if (pickable(line)) next.add(line);
-  } else if ((event.ctrlKey || event.metaKey) && next.has(no)) next.delete(no);
-  else { next.add(no); pick_anchor = no; }
-  picked.value = next;
+
+const OFFER_WIDTH = 110, OFFER_HEIGHT = 28, COMMENT_WIDTH = 440, COMMENT_HEIGHT = 92, SETTLE_MS = 350, GAP = 6;
+const offer = ref(null);        // A settled selection over committed lines: `{ range, ranges, touch, left, top }`.
+const commenting = ref(null);   // The offer being written up.
+const comment = ref("");
+const comment_input = ref(null);
+const editing = ref(null);      // A note reopened from its mark: `{ note, touch, left, top }`.
+let settle_timer = 0, pointer_down = false;
+const touch_screen = () => window.matchMedia("(pointer: coarse)").matches;
+/** Fixed place `{ left, top }` for a box of this size above the rectangles, or below them when there is no room. */
+function place_rects(first, last, width, height) {
+  const floor = page.value?.getBoundingClientRect().top ?? 0;
+  const above = first.top - height - GAP;
+  const left = Math.max(8, Math.min(above >= floor ? first.left : last.right - width / 2, window.innerWidth - width - 8));
+  return { left, top: above >= floor ? above : last.bottom + GAP };
 }
-function drag_start(no, event) {
-  if (event.pointerType === "touch") {
-    clearTimeout(press_timer);
-    press_timer = setTimeout(() => {
-      pressed = true;
-      const next = new Set(picked.value);
-      if (next.has(no)) next.delete(no); else if (pickable(no)) next.add(no);
-      picked.value = next;
-    }, 450);
-    return;
-  }
-  if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || !pickable(no)) return;
-  dragging = true;
-  pick_anchor = no;
+function place_by(range, width, height) {
+  const rects = range.getClientRects(), first = rects[0] || range.getBoundingClientRect();
+  return place_rects(first, rects[rects.length - 1] || first, width, height);
 }
-function drag_over(no) {
-  if (!dragging) return;
-  const next = new Set();
-  for (let line = Math.min(pick_anchor, no); line <= Math.max(pick_anchor, no); line++) if (pickable(line)) next.add(line);
-  picked.value = next;
-}
-const press_end = () => { clearTimeout(press_timer); dragging = false; };
-const clear_press = event => { if (event.pointerType === "touch") clearTimeout(press_timer); };
-onMounted(() => window.addEventListener("pointerup", press_end));
-onBeforeUnmount(() => { window.removeEventListener("pointerup", press_end); clearTimeout(press_timer); });
-/** The picked lines as committed ranges: consecutive committed lines form one range. */
-function picked_ranges() {
-  const lines_ = [...picked.value].map(no => line_map.value.to_committed.get(no)).filter(Boolean).sort((a, b) => a - b);
+const line_of = node => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest?.(".docs-line[id]");
+/** The committed ranges a selection covers: the lines from its start to its end that the workspace has not changed. */
+function selected_ranges(range) {
+  const first = line_of(range.startContainer), last = line_of(range.endContainer);
+  if (!first || !last || !page.value?.contains(first)) return [];
+  const from = Number(first.id.slice(10)), to = Number(last.id.slice(10));
   const ranges = [];
-  for (const no of lines_) {
-    const last = ranges.at(-1);
-    if (last && no === last.end + 1) last.end = no; else ranges.push({ start: no, end: no });
+  for (let no = from; no <= to; no++) {
+    const committed = line_map.value.to_committed.get(no);
+    if (!committed) continue;
+    const previous = ranges.at(-1);
+    if (previous && committed === previous.end + 1) previous.end = committed; else ranges.push({ start: committed, end: committed });
   }
   return ranges;
 }
-const note_text = ref("");
-const note_busy = ref(false);
+function check_selection() {
+  if (commenting.value || !notes_tab.value) { offer.value = null; return; }
+  const selection = document.getSelection();
+  const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+  const ranges = range && range.toString().trim() ? selected_ranges(range) : [];
+  const touch = touch_screen();
+  offer.value = ranges.length ? { range: range.cloneRange(), ranges, touch, ...(touch ? {} : place_by(range, OFFER_WIDTH, OFFER_HEIGHT)) } : null;
+}
+/** Hide the offer while a selection is changing and check again once it settles. */
+function schedule_offer() {
+  offer.value = null;
+  clearTimeout(settle_timer);
+  if (!pointer_down) settle_timer = setTimeout(check_selection, SETTLE_MS);
+}
+// Pressing the offer or a comment box must not hide it before its click lands; pressing elsewhere drops the comment box.
+const on_offer = event => Boolean(event.target.closest?.(".channel-listen-mark, .channel-listen-pill, .selection-comment, .excerpt-mark"));
+// Only a mouse or pen holds the offer until release (see ChannelDiscussion: iOS sends no release after a long-press selection).
+const press = event => { if (on_offer(event)) return; pointer_down = event.pointerType !== "touch"; if (commenting.value) cancel_comment(); if (editing.value) editing.value = null; };
+const release = event => { if (on_offer(event)) return; pointer_down = false; schedule_offer(); };
+onMounted(() => {
+  document.addEventListener("selectionchange", schedule_offer);
+  document.addEventListener("pointerdown", press, true);
+  document.addEventListener("pointerup", release, true);
+  page.value?.addEventListener("scroll", schedule_offer, { passive: true });
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("selectionchange", schedule_offer);
+  document.removeEventListener("pointerdown", press, true);
+  document.removeEventListener("pointerup", release, true);
+  clearTimeout(settle_timer);
+  hold_selection(null);
+});
+watch([tab, () => docs.value?.branch, () => docs.value?.version, draft], () => { offer.value = null; cancel_comment(); editing.value = null; });
+async function start_comment() {
+  if (!offer.value) return;
+  const { range, touch } = offer.value;
+  commenting.value = { ...offer.value, ...(touch ? {} : place_by(range, COMMENT_WIDTH, COMMENT_HEIGHT)) };
+  offer.value = null;
+  comment.value = "";
+  hold_selection(range);
+  await nextTick();
+  comment_input.value?.focus();
+}
+function cancel_comment() { commenting.value = null; hold_selection(null); }
+function comment_keydown(event) {
+  if (event.isComposing) return;
+  if (event.key === "Escape") { event.preventDefault(); cancel_comment(); }
+  else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); add_note(); }
+}
 async function read_notes() {
   if (!docs.value?.active) { annotations.value = []; return; }
   try { annotations.value = (await bridge.manage_experience({ action: "annotation_list", branch: docs.value.branch }))?.annotations || []; }
   catch { /* Notes stay as they were; the next read tries again. */ }
 }
 watch(() => docs.value?.active && `${docs.value.branch}:${docs.value.version}`, key => { if (key) read_notes(); }, { immediate: true });
+const write_note = (ranges, note) => bridge.manage_experience({ action: "annotation_add", branch: docs.value.branch, ranges, note });
 async function add_note() {
-  const note = note_text.value.trim(), ranges = picked_ranges();
-  if (!note || !ranges.length || note_busy.value) return;
-  note_busy.value = true;
-  try {
-    const result = await bridge.manage_experience({ action: "annotation_add", branch: docs.value.branch, ranges, note });
-    annotations.value = result?.annotations || annotations.value;
-    note_text.value = "";
-    picked.value = new Set();
-  } catch (error) { bridge.notify("error", error.message); }
-  finally { note_busy.value = false; }
+  const note = comment.value.trim(), ranges = commenting.value?.ranges;
+  if (!note || !ranges?.length) return;
+  cancel_comment();
+  document.getSelection()?.removeAllRanges();
+  try { annotations.value = (await write_note(ranges, note))?.annotations || annotations.value; }
+  catch (error) { bridge.notify("error", error.message); }
 }
 async function delete_note(note) {
   const before = annotations.value;
@@ -314,26 +354,78 @@ async function delete_note(note) {
   try { annotations.value = (await bridge.manage_experience({ action: "annotation_delete", id: note.id, branch: docs.value.branch }))?.annotations || annotations.value; }
   catch (error) { annotations.value = before; bridge.notify("error", error.message); }
 }
-// 交给 MOSS: the ticked notes go to the MOSS window as a quote above its input (`discuss:hand-to-moss`); greyed without MOSS.
-const handed = ref(new Set());
-const has_moss = computed(() => (view.value.rooms || []).some(room => is_moss_room(room) && !room.archived));
-function toggle_handed(id) {
-  const next = new Set(handed.value);
-  if (next.has(id)) next.delete(id); else next.add(id);
-  handed.value = next;
+function open_mark(note, event) {
+  if (wide.value && margin.value) {
+    margin_editing.value = note.id;
+    nextTick(() => margin.value?.querySelector(`[data-id="${note.id}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    return;
+  }
+  const touch = touch_screen(), box = event.currentTarget.getBoundingClientRect();
+  editing.value = { note, touch, ...(touch ? {} : place_rects(box, box, COMMENT_WIDTH, COMMENT_HEIGHT)) };
 }
-function hand_to_moss() {
-  const chosen = annotations.value.filter(note => handed.value.has(note.id));
-  if (!chosen.length || !has_moss.value) return;
-  document.dispatchEvent(new CustomEvent("discuss:hand-to-moss", { detail: { kind: "experience_annotations", branch: docs.value.branch,
-    annotations: chosen.map(note => ({ id: note.id, branch: note.branch, ranges: note.ranges, note: note.note })) } }));
-  handed.value = new Set();
+/** The edit card saves a changed note as a new one over the same lines; an emptied note is removed. */
+async function save_mark(text) {
+  const { note } = editing.value;
+  editing.value = null;
+  await save_note(note, text);
 }
-const range_text = note => note.shown.length ? note.shown.map(range => range.start === range.end ? t("第 {line} 行", { line: range.start })
-  : t("第 {start}–{end} 行", { start: range.start, end: range.end })).join("、") : t("原文已不在");
+async function save_note(note, text) {
+  if (text === note.note) return;
+  if (!text) return delete_note(note);
+  const ranges = note.ranges.filter(range => range.start != null).map(({ start, end }) => ({ start, end }));
+  const before = annotations.value;
+  try {
+    await bridge.manage_experience({ action: "annotation_delete", id: note.id, branch: docs.value.branch });
+    annotations.value = (await write_note(ranges, text))?.annotations || annotations.value;
+  } catch (error) { annotations.value = before; bridge.notify("error", error.message); read_notes(); }
+}
+const mark_context = note => note.shown.map(range => range.start === range.end ? t("第 {line} 行", { line: range.start })
+  : t("第 {start}–{end} 行", { start: range.start, end: range.end })).join("、");
+// Wide screens keep the notes in a margin beside the text, as a word processor does: each card level with its first line,
+// pushed down when the card above reaches it. Narrow screens have only the marks, which open the floating edit card.
+const WIDE_QUERY = "(min-width: 1280px)", CARD_GAP = 8;
+const wide = ref(window.matchMedia(WIDE_QUERY).matches);
+const margin = ref(null), lines_list = ref(null);
+const margin_tops = ref(new Map());
+const margin_height = ref(0);
+const margin_editing = ref("");
+const hovered = ref("");
+function layout_margin() {
+  if (!wide.value || !margin.value) return;
+  const base = margin.value.getBoundingClientRect().top, tops = new Map();
+  let bottom = 0;
+  for (const card of margin.value.querySelectorAll(".docs-margin-note")) {
+    const anchor = card.dataset.line && document.getElementById(`docs-line-${card.dataset.line}`);
+    const top = Math.max(anchor ? anchor.getBoundingClientRect().top - base : bottom, bottom);
+    tops.set(card.dataset.id, top);
+    bottom = top + card.offsetHeight + CARD_GAP;
+  }
+  margin_tops.value = tops;
+  margin_height.value = bottom;
+}
+const relayout = () => nextTick(layout_margin);
+watch([shown_notes, lost_notes, rows, wide, margin_editing], relayout);
+let lines_observer = null, wide_media = null;
+const on_wide = event => { wide.value = event.matches; };
+onMounted(() => {
+  wide_media = window.matchMedia(WIDE_QUERY);
+  wide_media.addEventListener("change", on_wide);
+  lines_observer = new ResizeObserver(relayout);
+  watch(lines_list, (element, old) => { if (old) lines_observer.unobserve(old); if (element) lines_observer.observe(element); }, { immediate: true });
+});
+onBeforeUnmount(() => { wide_media?.removeEventListener("change", on_wide); lines_observer?.disconnect(); });
 const author_text = note => note.author === "host" ? t("主持人") : note.author === "moss" ? "MOSS" : t("我");
-function jump_note(note) {
-  if (note.shown.length) jump(`docs-line-${note.shown[0].start}`);
+async function save_margin(note, text) {
+  margin_editing.value = "";
+  await save_note(note, text);
+}
+
+// 交给 MOSS: the notes go to the MOSS window as quotes above its input (`discuss:hand-to-moss`); greyed without MOSS or notes.
+const has_moss = computed(() => (view.value.rooms || []).some(room => is_moss_room(room) && !room.archived));
+function hand_to_moss() {
+  if (!annotations.value.length || !has_moss.value) return;
+  document.dispatchEvent(new CustomEvent("discuss:hand-to-moss", { detail: { kind: "experience_annotations", branch: docs.value.branch,
+    annotations: annotations.value.map(note => ({ id: note.id, branch: note.branch, ranges: note.ranges, note: note.note })) } }));
 }
 
 async function read() {
@@ -435,6 +527,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           :title="on_members ? t('只用于策略和记忆') : branch_title" @click="open_history()">
           <UIcon name="i-lucide-git-branch" /><span>{{ branch_label }}</span>
         </button>
+        <UButton class="docs-moss-button" icon="i-lucide-bot" :label="t('交给 MOSS')" :aria-label="t('交给 MOSS')" size="sm" color="neutral" variant="ghost" :disabled="!notes_tab || !annotations.length || !has_moss"
+          :title="!has_moss ? t('配置 MOSS 后可用') : notes_tab && annotations.length ? t('把 {count} 条批注作为引用交给 MOSS', { count: annotations.length }) : t('在策略里选中文字写批注后可用')" @click="hand_to_moss" />
         <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving)" :title="on_members ? t('只用于策略和记忆') : undefined" @click="start_edit" />
         <span class="docs-history-button">
           <UButton icon="i-lucide-history" :label="t('版本')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !ready || Boolean(draft)"
@@ -477,20 +571,19 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           <strong>{{ tab === "memory" ? t("还没有记忆") : t("策略为空") }}</strong>
           <p>{{ tab === "memory" ? t("主持人记下的观察经你确认后出现在这里，到期后不再发给主持人。") : t("点“编辑”写下你的策略。") }}</p>
         </div>
-        <ol v-else class="docs-lines" :class="{ 'is-saving': saving?.document === tab }">
+        <ol v-else ref="lines_list" class="docs-lines" :class="{ 'is-saving': saving?.document === tab }">
           <template v-for="row in rows" :key="row.key">
             <li v-if="row.type === 'line'" :id="`docs-line-${row.line.no}`" class="docs-line"
-              :class="{ 'is-heading': row.line.heading, 'is-title': row.line.heading && row.line.heading <= 2, 'is-changed': row.official, 'is-pending': row.pending, 'is-expired': row.line.expired, 'is-expandable': row.hunks.length, 'is-picked': picked.has(row.line.no) }"
+              :class="{ 'is-heading': row.line.heading, 'is-title': row.line.heading && row.line.heading <= 2, 'is-changed': row.official, 'is-pending': row.pending, 'is-expired': row.line.expired, 'is-expandable': row.hunks.length, 'is-note-hover': hovered && noted_lines.get(row.line.no)?.id === hovered }"
               :tabindex="row.hunks.length ? 0 : undefined" :aria-expanded="row.hunks.length ? row.hunks.some(mark => opened.has(mark.hunk.id)) : undefined"
               :title="line_title(row)" @click="toggle_line(row)" @keydown.enter.self="toggle_line(row)">
-              <span class="docs-no" :class="{ 'is-picked': picked.has(row.line.no), 'is-noted': noted_lines.has(row.line.no), 'is-pickable': pickable(row.line.no) }"
-                :title="pickable(row.line.no) ? t('点选这一行写批注；Shift 连选，Ctrl 多选，拖动框选') : notes_tab ? t('提交后才能批注') : undefined"
-                @click.stop="pick(row.line.no, $event)" @pointerdown="drag_start(row.line.no, $event)" @pointerenter="drag_over(row.line.no)"
-                @pointerleave="clear_press" @contextmenu="pressed && $event.preventDefault()">{{ row.line.no }}</span>
+              <span class="docs-no">{{ row.line.no }}</span>
               <span class="docs-text">
                 <template v-if="tab === 'memory' && memory_expiry(row.line.text)">{{ memory_body(row.line.text) }} <small class="docs-expiry">{{ t("至 {date}", { date: memory_expiry(row.line.text) }) }}</small></template>
                 <template v-else-if="row.line.heading">{{ row.line.text.replace(/^#{1,6}\s+/, "") }}</template>
                 <template v-else>{{ row.line.text || " " }}</template>
+                <button v-for="mark in tab === 'strategy' ? note_marks.get(row.line.no) || [] : []" :key="mark.note.id" type="button" class="excerpt-mark docs-mark" :class="{ 'is-hover': hovered === mark.note.id }" @mouseenter="hovered = mark.note.id" @mouseleave="hovered = ''"
+                  :title="t('批注 {number}：{note}', { number: mark.number, note: mark.note.note })" :aria-label="t('修改批注 {number}', { number: mark.number })" @click.stop="open_mark(mark.note, $event)">{{ mark.number }}</button>
               </span>
               <button v-if="sources.get(row.line.no)?.source === 'card' && sources.get(row.line.no).message_id" type="button" class="docs-source"
                 :title="source_title(sources.get(row.line.no))" @click.stop="emit('open-message', { room_id: sources.get(row.line.no).room_id, message_id: sources.get(row.line.no).message_id })">#{{ sources.get(row.line.no).message_id }}</button>
@@ -498,10 +591,6 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
                 <UButton size="xs" color="neutral" variant="ghost" :label="t('续期')" :title="t('延长 14 天')" :disabled="Boolean(saving)" @click.stop="renew(row.line)" />
                 <UButton size="xs" color="neutral" variant="ghost" :label="t('删除')" :disabled="Boolean(saving)" @click.stop="remove(row.line)" />
               </span>
-            </li>
-            <li v-else-if="row.type === 'note'" class="docs-note-inline">
-              <span class="docs-note-who">{{ author_text(row.note) }}</span>{{ row.note.note }}
-              <button type="button" class="docs-note-delete" :aria-label="t('删除批注')" :title="t('删除批注')" @click="delete_note(row.note)"><UIcon name="i-lucide-x" /></button>
             </li>
             <li v-else class="docs-diff" :class="{ 'is-deleted': !row.hunk.added.length }" :aria-label="row.kind === 'pending' ? t('与上次提交的差异') : t('与官方的差异')">
               <p class="docs-diff-head" :class="`is-${row.kind}`">
@@ -513,38 +602,39 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           </template>
         </ol>
       </div>
-      <aside class="docs-notes" :aria-label="t('批注')">
-        <form v-if="picked.size" class="docs-composer" @submit.prevent="add_note">
-          <strong>{{ t("已选 {count} 行", { count: picked.size }) }}</strong>
-          <textarea v-model="note_text" class="experience-field" rows="3" maxlength="500" :placeholder="t('写一句批注，只记在本机，不发给主持人')" :aria-label="t('批注')"
-            @keydown.enter.ctrl.prevent="add_note" @keydown.enter.meta.prevent="add_note" />
-          <div class="docs-actions">
-            <UButton color="neutral" variant="ghost" size="sm" :label="t('取消')" @click="picked = new Set(); note_text = ''" />
-            <UButton type="submit" size="sm" :label="t('添加批注')" :loading="note_busy" :disabled="!note_text.trim() || note_busy" />
-          </div>
-        </form>
+      <aside v-if="wide" ref="margin" class="docs-margin" :style="{ minHeight: `${margin_height}px` }" :aria-label="t('批注')">
         <template v-if="notes_tab">
-          <header class="docs-notes-head">
-            <strong>{{ t("批注") }}</strong><span class="docs-notes-count">{{ notes.length }}</span>
-            <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-bot" :label="t('交给 MOSS（{count}）', { count: handed.size })"
-              :disabled="!has_moss || !handed.size" :title="has_moss ? t('勾选批注后交给 MOSS 处理') : t('配置 MOSS 后可用')" @click="hand_to_moss" />
-          </header>
-          <p v-if="!notes.length && !picked.size" class="docs-hint">{{ t("点行号选行后写批注；批注只记在本机，不改文档，也不发给主持人。") }}</p>
-          <article v-for="note in notes" :key="note.id" class="docs-note" :class="{ 'is-lost': !note.shown.length }">
+          <article v-for="note in [...shown_notes, ...lost_notes]" :key="note.id" class="docs-margin-note" :class="{ 'is-hover': hovered === note.id, 'is-lost': !note.shown.length }"
+            :data-id="note.id" :data-line="note.shown[0]?.start || ''" :style="{ top: `${margin_tops.get(note.id) ?? 0}px` }" @mouseenter="hovered = note.id" @mouseleave="hovered = ''">
             <header>
-              <input type="checkbox" :checked="handed.has(note.id)" :aria-label="t('交给 MOSS')" @change="toggle_handed(note.id)">
-              <button type="button" class="docs-note-range" :disabled="!note.shown.length" @click="jump_note(note)">{{ range_text(note) }}</button>
-              <span class="docs-note-who">{{ author_text(note) }}</span>
+              <span v-if="note.number" class="excerpt-mark docs-margin-no">{{ note.number }}</span>
+              <span class="docs-margin-who">{{ note.shown.length ? author_text(note) : t("原文已不在") }}</span>
               <button v-if="note.author === 'host' && note.message_id" type="button" class="docs-source" @click="emit('open-message', { room_id: note.room_id, message_id: note.message_id })">#{{ note.message_id }}</button>
-              <button type="button" class="docs-note-delete" :aria-label="t('删除批注')" :title="t('删除批注')" @click="delete_note(note)"><UIcon name="i-lucide-x" /></button>
+              <button type="button" class="docs-margin-delete" :aria-label="t('删除批注')" :title="t('删除批注')" @click="delete_note(note)"><UIcon name="i-lucide-x" /></button>
             </header>
-            <p>{{ note.note }}</p>
+            <ExcerptEditCard v-if="margin_editing === note.id" inline :removable="false" :comment="note.note" @save="save_margin(note, $event)" @cancel="margin_editing = ''" />
+            <p v-else :title="t('点击修改')" @click="margin_editing = note.id">{{ note.note }}</p>
           </article>
         </template>
-        <p v-else-if="ready && !on_members && tab === 'memory'" class="docs-hint">{{ t("批注只用于策略。") }}</p>
       </aside>
     </div>
     <ExperienceDocsHistory v-if="history_open && docs" :experience="experience" :entry="history_entry" @updated="took" @switch="switch_branch" @close="close_history" />
+    <!-- 批注 reuses the quote controls of messages and files: the offer pill, the comment box and the mark's edit card. -->
+    <div v-if="offer && !offer.touch" class="channel-offer-marks" :style="{ left: `${offer.left}px`, top: `${offer.top}px` }">
+      <button type="button" class="channel-listen-mark" :title="t('给选中的行写批注，只记在本机')" @mousedown.prevent @click="start_comment"><UIcon name="i-lucide-message-square-quote" />{{ t("添加批注") }}</button>
+    </div>
+    <div v-if="offer?.touch && !commenting" class="docs-offer-dock">
+      <button type="button" class="channel-listen-pill" @mousedown.prevent @click="start_comment"><UIcon name="i-lucide-message-square-quote" />{{ t("添加批注") }}</button>
+    </div>
+    <form v-if="commenting" v-float-box class="selection-comment" :class="{ 'is-docked': commenting.touch }" :style="commenting.touch ? {} : { left: `${commenting.left}px`, top: `${commenting.top}px` }" @submit.prevent="add_note">
+      <textarea ref="comment_input" v-model="comment" rows="1" maxlength="500" :placeholder="t('写一句批注，只记在本机，不发给主持人')" :aria-label="t('批注')" enterkeyhint="send" @keydown="comment_keydown"></textarea>
+      <div class="selection-comment-actions">
+        <button type="button" class="selection-comment-cancel" :aria-label="t('取消添加')" :title="t('取消')" @click="cancel_comment"><UIcon name="i-lucide-x" /></button>
+        <button type="submit" class="selection-comment-send channel-primary-button channel-round-button channel-send" :disabled="!comment.trim()" :aria-label="t('添加批注')" :title="t('添加批注（Enter）')"><UIcon name="i-lucide-arrow-up" /></button>
+      </div>
+    </form>
+    <ExcerptEditCard v-if="editing" :key="editing.note.id" :class="{ 'is-docked': editing.touch }" :comment="editing.note.note" :context="editing.touch ? mark_context(editing.note) : ''"
+      :style="editing.touch ? {} : { left: `${editing.left}px`, top: `${editing.top}px` }" @save="save_mark" @cancel="editing = null" @remove="delete_note(editing.note); editing = null" />
   </section>
 </template>
 
@@ -603,39 +693,28 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-tools { display: flex; align-items: center; gap: 2px; margin-inline-start: auto; min-width: 0; }
 /* Outline and text side by side; the page centres the pair the way it centred the text alone. */
 .experience-page.docs-page { padding-inline: max(28px, calc((100% - 1400px) / 2)); }
-.docs-body { display: grid; grid-template-columns: 200px minmax(0, 1fr) 260px; gap: 24px; align-items: start; }
-/* 批注: the right column on wide screens; on narrow ones notes sit under their lines and the composer docks at the bottom. */
-.docs-notes { position: sticky; top: 0; display: grid; gap: 10px; align-content: start; max-height: calc(100vh - 160px); overflow-y: auto; }
-.docs-notes-head { display: flex; align-items: center; gap: 6px; color: var(--ui-text-highlighted); font-size: 13px; }
-.docs-notes-head > :last-child { margin-inline-start: auto; }
-.docs-notes-head button:disabled { opacity: .4; }
-.docs-notes-count { color: var(--ui-text-muted); font-size: 12px; }
-.docs-composer { display: grid; gap: 8px; padding: 10px; border: 1px solid color-mix(in srgb, var(--channel-accent) 45%, transparent); border-radius: 10px; background: var(--ui-bg-elevated, var(--ui-bg)); font-size: 13px; }
-.docs-composer textarea { font-size: 13px; }
-.docs-note { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-radius: 10px; font-size: 13px; }
-.docs-note.is-lost { opacity: .55; }
-.docs-note header { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.docs-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ui-text); line-height: 1.5; }
-.docs-note-range { color: var(--channel-accent); font-size: 12px; text-align: left; }
-.docs-note-range:disabled { color: var(--ui-text-muted); }
-.docs-note-who { flex-shrink: 0; color: var(--ui-text-muted); font-size: 12px; }
-.docs-note-delete { display: grid; place-items: center; margin-inline-start: auto; width: 20px; height: 20px; border-radius: 4px; color: var(--ui-text-muted); }
-@media (hover: hover) { .docs-note-delete:hover { color: var(--ui-text-highlighted); background: color-mix(in srgb, var(--ui-text) 8%, transparent); } }
-.docs-note-inline { display: none; }
+.docs-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+/* The notes margin: cards placed beside their lines (layout_margin), hovering one lights its lines and mark. */
+@media (min-width: 1280px) { .docs-body { grid-template-columns: 200px minmax(0, 1fr) 240px; } }
+.docs-margin { position: relative; }
+.docs-margin-note { position: absolute; left: 0; right: 0; display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-left: 3px solid var(--ui-primary);
+  border-radius: 8px; background: var(--ui-bg-elevated, var(--ui-bg)); font-size: 13px; transition: top .15s ease, border-color .15s ease; }
+.docs-margin-note.is-hover { border-color: var(--ui-primary); }
+.docs-margin-note.is-lost { opacity: .6; border-left-color: var(--ui-border-accented); }
+.docs-margin-note header { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.docs-margin-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ui-text); line-height: 1.5; cursor: text; }
+.excerpt-mark.docs-margin-no { position: static; margin: 0; }
+.docs-margin-who { color: var(--ui-text-muted); font-size: 12px; }
+.docs-margin-delete { display: grid; place-items: center; margin-inline-start: auto; width: 20px; height: 20px; border-radius: 4px; color: var(--ui-text-muted); }
+@media (hover: hover) { .docs-margin-delete:hover { color: var(--ui-text-highlighted); background: color-mix(in srgb, var(--ui-text) 8%, transparent); } }
+.docs-margin-note .selection-comment.is-inline { position: static; width: auto; padding: 6px 8px 4px; box-shadow: none; }
+.docs-line.is-note-hover { background: color-mix(in srgb, var(--ui-primary) 12%, transparent); }
+.excerpt-mark.docs-mark.is-hover { filter: brightness(1.2); }
+/* 批注 marks sit at the end of their last line, in the text's flow. */
+.excerpt-mark.docs-mark { position: relative; display: inline-grid; margin: 0 0 0 6px; vertical-align: 2px; }
+.docs-offer-dock { position: fixed; inset: auto 0 calc(env(safe-area-inset-bottom) + 16px); z-index: 40; display: flex; justify-content: center; pointer-events: none; }
+.docs-offer-dock > button { pointer-events: auto; }
 .docs-note-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 999px; background: var(--channel-accent); }
-.docs-no.is-pickable { cursor: pointer; user-select: none; touch-action: pan-y; }
-.docs-no.is-noted { position: relative; }
-.docs-no.is-noted::before { content: ""; position: absolute; left: 4px; top: 8px; width: 5px; height: 5px; border-radius: 999px; background: var(--channel-accent); }
-.docs-no.is-picked { color: var(--channel-accent); font-weight: 600; }
-.docs-line.is-picked { background: color-mix(in srgb, var(--channel-accent) 14%, transparent); }
-@media (hover: hover) { .docs-no.is-pickable:hover { color: var(--ui-text-highlighted); } }
-@media (max-width: 1279px) {
-  .docs-body { grid-template-columns: 200px minmax(0, 1fr); }
-  .docs-notes { position: sticky; top: auto; bottom: 0; grid-column: 1 / -1; max-height: none; overflow: visible; z-index: 3; }
-  .docs-notes > :not(.docs-composer) { display: none; }
-  .docs-note-inline { display: flex; align-items: flex-start; gap: 6px; margin: 0 12px 4px calc(3em + 13px); padding: 4px 8px; border-left: 2px solid var(--channel-accent);
-    background: color-mix(in srgb, var(--channel-accent) 7%, transparent); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; list-style: none; }
-}
 .docs-outline { position: sticky; top: 0; display: grid; gap: 2px; max-height: calc(100vh - 160px); overflow-y: auto; padding: 4px 0; }
 .docs-outline-item { display: block; width: 100%; padding: 3px 8px; border-radius: 6px; border-left: 2px solid transparent; color: var(--ui-text-muted); font-size: 13px; line-height: 1.45; text-align: left; }
 .docs-outline-item.is-level-2 { color: var(--ui-text-toned); font-weight: 600; }
@@ -662,7 +741,6 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-diff .is-add { background: color-mix(in srgb, var(--ui-success, #3fb27f) 14%, transparent); }
 @media (max-width: 1100px) {
   .docs-body { grid-template-columns: minmax(0, 1fr); }
-  .docs-notes { grid-column: auto; }
   .docs-outline { display: none; }
   .docs-outline-button { display: inline-flex; margin-inline-end: 6px; }
   /* Without the side outline the 大纲 button is the way to jump, so it stays reachable while reading. */
@@ -673,6 +751,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
   .docs-nav { flex-wrap: wrap; }
   .docs-tools { order: 3; width: 100%; }
   .docs-branch { flex: 1; width: auto; margin-inline-end: auto; }
+  /* Icon only: the branch bar keeps room for its version and state. */
+  .docs-moss-button .truncate { display: none; }
 }
 .docs-history-button { position: relative; display: inline-flex; }
 .docs-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 999px; background: var(--channel-accent); box-shadow: 0 0 0 2px var(--ui-bg); pointer-events: none; }

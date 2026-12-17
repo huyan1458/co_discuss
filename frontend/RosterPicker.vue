@@ -2,8 +2,8 @@
 /**
  * Step 1 of the new-room panel, 选成员 (room #35873–#35971): a full-screen picker with the roster of platforms and
  * presets on the left, the chosen entry's 3:4 card, name, description and live configuration on the right, its save
- * bar at the top right and the joined members in the dock below. The prompt editor and an advisor's 档案 move the
- * information to the left and take the right column. On a phone the card sits above the roster and its settings open
+ * bar at the top right and the joined members in the dock below. Every entry's 档案 (its prompt, and an advisor's
+ * sources and skills, edited in place) moves the information to the left and takes the right column. On a phone the card sits above the roster and its settings open
  * as the card's back in the middle of the screen.
  *
  * Props: `entries` (roster entries built by CreateDiscussion: `{ key, kind, group, name, platform, label, description,
@@ -18,10 +18,9 @@ import CardPet from "./CardPet.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import MemberConfig from "./MemberConfig.vue";
 import MemberDossier from "./MemberDossier.vue";
-import WorkflowExperts from "./WorkflowExperts.vue";
 import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actions.js";
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
-import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
+import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, platform_pet } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 
@@ -45,7 +44,7 @@ const PHONE = "(max-width: 860px)";
 
 const tab = ref("all");
 const focus = ref(null);
-// The right column: "" (configuration), "prompt" (the prompt editor) or "doc" (an advisor's 档案).
+// The right column: "" (closed) or "doc" (the 档案, which every entry has; its prompt and skills are edited in place, #37400).
 const pane = ref("");
 // What the side column shows. The column stays mounted (off the track, inert) so opening slides it in rather than popping it in;
 // its content outlives a close so it slides out with the column, and is cleared when the slide ends.
@@ -54,7 +53,7 @@ watch(pane, (value) => { if (value) side_pane.value = value; });
 function side_slid(event) {
   if (event.target === event.currentTarget && !pane.value) side_pane.value = "";
 }
-const skin_open = ref(false), settings_open = ref(false), skills_open = ref(false);
+const skin_open = ref(false), settings_open = ref(false);
 const removing = ref(null), saving = ref("");
 // Edits of entries not yet joined, by entry key; a new expert is its own entry until saved or discarded.
 const drafts = reactive({});
@@ -132,7 +131,7 @@ function describe(target) {
 const focused = computed(() => describe(focus.value));
 // Only a click changes the right side; hovering the roster previews nothing (#36822 v16).
 const shown = computed(() => focused.value);
-const changes = computed(() => focused.value ? changed_fields(focused.value) : []);
+const changes = computed(() => focused.value ? [...changed_fields(focused.value), ...skill_changes.value] : []);
 
 // The roster: platforms first, then presets with advisors among them in their saved order (#35958).
 const groups = computed(() => [
@@ -204,11 +203,8 @@ async function make_host() {
   await add_entry(target.entry);
   if (props.members.length > before) props.api.set_host(props.members.at(-1));
 }
-/** The big card: an advisor's opens or closes its 档案; on a phone any other card opens 换形象. */
-function card_click() {
-  if (advisor.value) return open_dossier();
-  if (phone.value) skin_open.value = !skin_open.value;
-}
+/** The big card opens or closes its 档案; 换形象 is the small button on the card (#37400). */
+function card_click() { open_dossier(); }
 function remove_member(name) {
   const key = entry_key_of(name);
   props.api.remove(name);
@@ -294,24 +290,42 @@ const prompt_of = (target) => {
   return { text: String(own ? target.values.system_prompt : preset).trim(), own, preset };
 };
 const prompt = computed(() => prompt_of(focused.value));
-const prompt_draft = ref("");
-function open_prompt() {
-  if (pane.value === "prompt") { pane.value = ""; return; }
-  prompt_draft.value = prompt.value.text;
-  pane.value = "prompt";
+/** The 档案's prompt block commits here; text equal to the software's preset is kept as following it, so later preset updates still reach this member. */
+function commit_prompt(text) {
+  const value = text.trim(), preset = prompt.value.preset.trim();
+  if (value === prompt.value.text && (prompt.value.own || value === preset)) return;
+  write("system_prompt", preset && value === preset ? null : value);
 }
-/** Text equal to the software's preset is kept as following it, so later preset updates still reach this member. */
-function save_prompt() {
-  const text = prompt_draft.value.trim();
-  write("system_prompt", prompt.value.preset && text === prompt.value.preset.trim() ? null : text);
-  pane.value = "";
+
+// ---- skills: edited in the 档案 and saved with 更新 like any other field (#37400) ----
+// By entry key: { [path]: { text, digest } } for SKILL.md files whose text differs from what was read; digest guards the write.
+const skill_drafts = reactive({});
+const skill_changes = computed(() => Object.keys(skill_drafts[focused.value?.key] || {}));
+// Only a preset 更新 can write to; a bundled or read-only advisor's skills stay read-only until it is saved as one's own.
+const skills_editable = computed(() => Boolean(focused.value?.entry.preset) && !update_lock.value && view.value.launch.available);
+const dossier_revision = ref(0);
+function write_skill({ path, text, digest, original }) {
+  const key = focused.value?.key;
+  if (!key) return;
+  const own = skill_drafts[key] ||= {};
+  if (text === original) delete own[path]; else own[path] = { text, digest };
+  if (!Object.keys(own).length) delete skill_drafts[key];
 }
-const prompt_note = computed(() => {
-  const text = prompt_draft.value.trim(), preset = prompt.value.preset.trim();
-  if (!text) return preset ? t("留空：这位专家不使用预设，也没有专属提示词") : t("留空表示不使用");
-  if (text === preset) return t("与软件预设一致，预设更新时自动跟随");
-  return preset ? t("已改写，不再跟随软件预设") : t("只发给这位专家，Ctrl + Enter 保存");
-});
+/** Write an entry's edited skills; a file the expert changed meanwhile is refused and its edit kept. */
+async function save_skills(target) {
+  const own = skill_drafts[target.key], preset = target.entry.preset;
+  if (!own || !preset) return;
+  const scope = preset.scope || "global", cwd = view.value.launch.workspace?.cwd || "";
+  for (const [path, { text, digest }] of Object.entries(own)) {
+    try {
+      await bridge.local_request("workflows", { action: "skill-write", preset: preset.name, scope, ...(scope === "project" && preset.project_id ? { project_id: preset.project_id } : {}),
+        ...(cwd ? { cwd } : {}), path, text, digest });
+      delete own[path];
+    } catch (error) { bridge.notify(error.code === "skill_changed" ? "warning" : "error", error.message); }
+  }
+  if (!Object.keys(own).length) delete skill_drafts[target.key];
+  dossier_revision.value++;
+}
 
 // ---- save bar ----
 const update_lock = computed(() => {
@@ -342,6 +356,7 @@ const update_title = computed(() => update_lock.value || (focused.value ? t("更
 function revert() {
   const target = focused.value;
   if (!target) return;
+  delete skill_drafts[target.key];
   const source = source_values(target.entry);
   if (!target.member) { delete drafts[target.key]; delete asks[target.key]; return; }
   for (const field of FIELDS) {
@@ -359,8 +374,12 @@ async function update() {
   if (!target || update_lock.value || !changes.value.length || saving.value) return;
   saving.value = "update";
   try {
-    if (target.member) await bridge.save_expert_preset(target.name, undefined, { cwd: view.value.launch.workspace?.cwd || "" });
-    else if (await bridge.save_preset_values(save_target(target.entry), target.values, { cwd: view.value.launch.workspace?.cwd || "" })) delete drafts[target.key];
+    // The preset first, then its skills: two writes, so a refused skill keeps its edit unsaved while the preset is updated.
+    if (changed_fields(target).length) {
+      if (target.member) await bridge.save_expert_preset(target.name, undefined, { cwd: view.value.launch.workspace?.cwd || "" });
+      else if (await bridge.save_preset_values(save_target(target.entry), target.values, { cwd: view.value.launch.workspace?.cwd || "" })) delete drafts[target.key];
+    }
+    await save_skills(target);
   } finally { saving.value = ""; }
 }
 
@@ -440,12 +459,8 @@ async function upload_portrait(event) {
 
 // ---- 档案 ----
 const advisor = computed(() => focused.value?.kind === "advisor" && focused.value.entry.preset ? focused.value.entry.preset : null);
-function open_dossier() { if (advisor.value) pane.value = pane.value === "doc" ? "" : "doc"; }
-const skills_preset = computed(() => {
-  const preset = focused.value?.entry.preset;
-  if (!preset || !view.value.launch.available) return null;
-  return { name: preset.name, label: source_values(focused.value.entry).label, scope: preset.scope || "global", project_id: preset.project_id || "", cwd: view.value.launch.workspace?.cwd || "", readonly: Boolean(preset.readonly) };
-});
+const dossier_open = computed(() => pane.value === "doc");
+function open_dossier() { pane.value = dossier_open.value ? "" : "doc"; }
 
 // ---- drag to reorder within a group ----
 // Both panels read the same saved orders, so clearing them here restores the default order everywhere (#36980).
@@ -484,13 +499,14 @@ const tone = computed(() => {
 // ---- keyboard: Esc closes the innermost layer before the panel ----
 function on_escape(event) {
   if (event.key !== "Escape" || document.querySelector("[role='listbox'][data-state='open'], [role='menu'][data-state='open']")) return;
+  // A 档案 block being edited takes its own Esc (drop that block's input) before the 档案 closes.
+  if (event.target.closest?.(".member-dossier textarea")) return;
   const layer = skin_open.value ? skin_open : pane.value ? pane : settings_open.value ? settings_open : null;
   if (!layer) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (layer === pane) pane.value = ""; else layer.value = false;
 }
-function on_prompt_key(event) { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save_prompt(); } }
 
 // The first entry, or the first member, is chosen when the picker opens; a removed focus falls back to the first entry.
 watch(() => [props.entries.length, props.members.join("|")], () => {
@@ -498,7 +514,8 @@ watch(() => [props.entries.length, props.members.join("|")], () => {
   const valid = current && (current.kind === "member" ? props.members.includes(current.name) : entry_of(current.key));
   if (!valid) focus.value = props.entries.find((entry) => !entry.unconfigured) ? { kind: "entry", key: props.entries.find((entry) => !entry.unconfigured).key } : null;
 }, { immediate: true });
-watch(() => focus.value && JSON.stringify(focus.value), () => { skin_open.value = false; if (pane.value === "doc" && !advisor.value) pane.value = ""; if (pane.value === "prompt") pane.value = ""; });
+// The 档案 stays open across entries and follows the chosen one (#37400).
+watch(() => focus.value && JSON.stringify(focus.value), () => { skin_open.value = false; });
 onMounted(() => {
   document.addEventListener("keydown", on_escape, true);
   phone_query = window.matchMedia?.(PHONE);
@@ -571,7 +588,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
         </div>
         <div class="roster-stage-inner">
           <div class="roster-cardwrap">
-            <div :key="shown.key + shown.name" class="roster-card" :class="`is-${shown.kind}`" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" :title="advisor ? (pane === 'doc' ? t('收起档案') : t('打开档案')) : undefined" @pointermove="tilt" @click="card_click">
+            <div :key="shown.key + shown.name" class="roster-card" :class="`is-${shown.kind}`" :style="{ '--gx': glare.x + '%', '--gy': glare.y + '%' }" :title="dossier_open ? t('收起档案') : t('打开档案')" @pointermove="tilt" @click="card_click">
               <img v-if="shown.values.portrait" class="roster-art" :src="picture(shown.values.portrait)" alt="" draggable="false" />
               <CardPet v-else :platform="shown.entry.platform" :icon="identity(shown.entry.platform).icon" :host="shown.hosting" />
               <span class="roster-vignette" />
@@ -580,7 +597,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <span class="roster-card-sign"><UAvatar :src="identity(shown.entry.platform).icon" :text="identity(shown.entry.platform).initials" :alt="shown.entry.platform" size="2xs" class="channel-avatar" :class="identity(shown.entry.platform).style" /></span>
               <button v-if="shown === focused" type="button" class="roster-skin" :class="{ 'is-on': skin_open }" :aria-expanded="skin_open" @click.stop="skin_open = !skin_open">{{ t("换形象") }}</button>
               <span class="roster-plate"><b>{{ shown.values.label }}</b><span v-if="shown.member && !advisor">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span></span>
-              <span v-if="advisor" class="roster-dochint">{{ pane === "doc" ? t("收起档案") : t("档案") }} ›</span>
+              <span class="roster-dochint">{{ dossier_open ? t("收起档案") : t("档案") }} ›</span>
               <i class="roster-edge" />
             </div>
             <div class="roster-floor" />
@@ -620,8 +637,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <div><dt>{{ t("项目") }}</dt><dd>{{ { read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[shown.profile.project_access || "read"] }}</dd></div>
             </dl>
             <MemberConfig v-if="!phone" class="roster-config" :name="shown.name" :profile="shown.profile" :member="shown.member" :mode="shown.mode" :modes="start_modes" :platforms="platform_items"
-              :prompt="prompt_of(shown)" :editing-prompt="pane === 'prompt'" :inert="shown !== focused"
-              @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" @prompt="open_prompt" />
+              :inert="shown !== focused" @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" />
             <!-- 加入 / 再加 / 移出 sit at the configuration's bottom right, the count at its left (#36822 v16). -->
             <div class="roster-actions">
               <span class="roster-count">{{ shown.member ? t("第 {index} 位", { index: shown.index + 1 }) : shown.count ? t("已加入 ×{count}", { count: shown.count }) : "" }}</span>
@@ -637,28 +653,18 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
         </div>
       </section>
 
-      <!-- The right column while editing the prompt or reading an advisor's 档案; ✕ 关闭 or Esc returns.
+      <!-- The right column: the chosen entry's 档案; 收起 or Esc folds it.
            On a desktop the roster, the stage and this column sit on one track that slides as a whole (#37039). -->
-      <section v-if="focused" class="roster-pane roster-side" :aria-label="side_pane === 'doc' ? t('档案') : t('专属提示词')" :inert="!pane" :aria-hidden="!pane" @transitionend="side_slid">
+      <section v-if="focused" class="roster-pane roster-side" :aria-label="t('档案')" :inert="!pane" :aria-hidden="!pane" @transitionend="side_slid">
         <header class="roster-head">
-          <span class="roster-side-title">{{ side_pane === "doc" ? t("档案") : t("专属提示词") }}<small>{{ focused.values.label }}</small></span>
+          <span class="roster-side-title">{{ t("档案") }}<small>{{ focused.values.label }}</small></span>
           <span class="roster-spacer" />
-          <button v-if="side_pane === 'doc' && skills_preset" type="button" class="roster-link is-small" @click="skills_open = true"><UIcon name="i-lucide-settings-2" />{{ t("管理技能") }}</button>
-          <button type="button" class="roster-close" @click="pane = ''"><UIcon name="i-lucide-x" />{{ t("关闭") }}<kbd>Esc</kbd></button>
+          <!-- 收起, never ✕: the stage it came from is still in view, so it folds back the way it slid in (room #37344). -->
+          <button type="button" class="roster-close" :title="t('收起（Esc）')" @click="pane = ''">{{ t("收起") }}<UIcon :name="phone ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" /></button>
         </header>
         <div class="roster-body">
-          <MemberDossier v-if="side_pane === 'doc' && advisor" :preset="advisor" :prompt="String(advisor.system_prompt || '')" />
-          <div v-else-if="side_pane === 'prompt'" class="roster-prompt">
-            <p>{{ t("只发给这位专家，补充它的做法与偏好；不改变权限和技能规则。") }}</p>
-            <textarea v-model="prompt_draft" :maxlength="MAX_EXPERT_PROMPT" :placeholder="t('例如：回答先给结论，控制在三段以内。')" :aria-label="t('{value1} 的专属提示词', { value1: focused.values.label })" @keydown="on_prompt_key" />
-            <div class="roster-prompt-foot">
-              <small>{{ prompt_note }} · {{ t("{count} 字", { count: prompt_draft.length }) }}</small>
-              <span class="roster-spacer" />
-              <button v-if="prompt.preset && prompt_draft.trim() !== prompt.preset.trim()" type="button" class="roster-link is-small" @click="prompt_draft = prompt.preset">{{ t("恢复预设") }}</button>
-              <button type="button" class="roster-link is-small" @click="pane = ''">{{ t("取消") }}</button>
-              <button type="button" class="roster-link is-small is-primary" @click="save_prompt">{{ t("保存") }}</button>
-            </div>
-          </div>
+          <MemberDossier v-if="side_pane === 'doc'" :preset="focused.entry.preset" :advisor="Boolean(advisor)" :prompt="prompt" :skills-editable="skills_editable"
+            :skill-drafts="skill_drafts[focused.key] || {}" :revision="dossier_revision" @prompt="commit_prompt" @skill="write_skill" />
         </div>
       </section>
     </div>
@@ -667,8 +673,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
     <div v-if="settings_open && focused && phone" class="roster-flip" role="dialog" :aria-label="t('设置')" @click.self="settings_open = false">
       <div class="roster-back">
         <header><b>{{ t("设置") }}</b><small>{{ focused.values.label }}</small></header>
-        <MemberConfig :name="focused.name" :profile="focused.profile" :member="focused.member" :mode="focused.mode" :modes="start_modes" :platforms="platform_items" :prompt="prompt"
-          @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" @prompt="settings_open = false; open_prompt()" />
+        <MemberConfig :name="focused.name" :profile="focused.profile" :member="focused.member" :mode="focused.mode" :modes="start_modes" :platforms="platform_items"
+          @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" />
         <footer><button type="button" class="roster-link is-small is-primary" @click="settings_open = false"><UIcon name="i-lucide-check" />{{ t("完成") }}</button></footer>
       </div>
     </div>
@@ -694,7 +700,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 
     <ConfirmDialog :open="Boolean(removing)" :title="t('删除预设「{value1}」', { value1: removing?.label || '' })" :description="t('删除后将从预设列表中移除，已加入房间的成员不受影响。')"
       :confirm-label="t('删除')" danger @update:open="(value) => { if (!value) removing = null; }" @confirm="api.remove_preset(removing.key); removing = null" />
-    <WorkflowExperts v-if="skills_preset" v-model:open="skills_open" :preset="skills_preset" />
   </div>
 </template>
 
@@ -808,6 +813,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-title { display: block; width: 100%; margin: 8px 0 0; padding: 0; border: 0; border-radius: 6px; outline: none; background: transparent; color: var(--ui-text-highlighted); font-size: 40px; font-weight: 800; line-height: 1.12; }
 .roster-title:hover:not([readonly]), .roster-description:hover:not([readonly]) { background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); }
 .roster-title:focus, .roster-description:focus { box-shadow: 0 0 0 1px var(--channel-accent); }
+/* The description is edited where it shows, like the 档案's blocks: the same light ground and small ✎ on hover (#37396). */
+@media (hover: hover) { .roster-description:hover:not([readonly]):not(:focus) { padding-right: 20px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c9cff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px top 5px; background-size: 12px; } }
 .roster-description { display: block; width: 100%; margin: 10px 0 0; padding: 0; border: 0; border-radius: 6px; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--ui-text-muted); font: inherit; font-size: 13.5px; line-height: 1.6; }
 .roster-warning { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12.5px; }
 .roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; }
@@ -824,13 +831,13 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-host:disabled { opacity: .4; cursor: not-allowed; }
 .roster-host[aria-pressed="true"] { color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); box-shadow: inset 0 0 0 1.5px var(--gold); cursor: default; }
 .roster-host .iconify { width: 14px; height: 14px; }
-/* An advisor's card opens its 档案: the tag stays on the card and lights up on hover. */
-.roster-card.is-advisor { cursor: pointer; }
-.roster-card.is-advisor .roster-plate { right: 96px; }
+/* Every card opens its 档案: the tag stays on the card and lights up on hover. */
+.roster-card { cursor: pointer; }
+.roster-card .roster-plate { right: 96px; }
 .roster-dochint { position: absolute; right: 16px; bottom: 18px; z-index: 3; display: inline-flex; align-items: center; height: 26px; padding: 0 10px 0 11px; border-radius: 999px; color: #fff; font-size: 11.5px;
   background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); pointer-events: none; transition: background .15s, color .15s, transform .15s; }
-.has-pane .roster-dochint, .roster-card.is-advisor:focus-visible .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
-@media (hover: hover) { .roster-card.is-advisor:hover .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); } }
+.has-pane .roster-dochint, .roster-card:focus-visible .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
+@media (hover: hover) { .roster-card:hover .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); } }
 .roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: transform .12s; }
 .roster-cta:hover:not(:disabled) { transform: translateY(-1px); }
 .roster-cta.is-in { background: transparent; color: var(--ok); box-shadow: inset 0 0 0 1.5px var(--ok); }
@@ -846,16 +853,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 /* The right column: prompt editor or 档案. */
 .roster-side-title { color: var(--ui-text-highlighted); font-size: 15px; font-weight: 700; }
 .roster-side-title small { margin-left: 10px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; }
-.roster-close { display: inline-flex; align-items: center; gap: 8px; height: 34px; margin-left: 6px; padding: 0 14px 0 12px; border-radius: 10px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 13px; font-weight: 600; }
-.roster-close kbd { padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--ui-bg) 16%, transparent); font-size: 10.5px; }
+/* Leaving controls are outlined, never filled: filled buttons are for going forward (room #37344). */
+.roster-close { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin-left: 6px; padding: 0 8px 0 12px; border-radius: 8px; color: var(--ui-text-toned); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--ui-border); }
+.roster-close:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
 .roster-close .iconify { width: 14px; height: 14px; }
 .roster-side .roster-body { padding: 22px 30px 26px; }
-.roster-prompt { display: flex; flex-direction: column; gap: 10px; height: 100%; }
-.roster-prompt > p { margin: 0; color: var(--ui-text-muted); font-size: 12.5px; }
-.roster-prompt textarea { flex: 1; min-height: 240px; padding: 14px 16px; border: 0; border-radius: 12px; outline: none; resize: none; background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); font: inherit; font-size: 13.5px; line-height: 1.7; box-shadow: inset 0 0 0 1px var(--line); }
-.roster-prompt textarea:focus { box-shadow: inset 0 0 0 1px var(--channel-accent); }
-.roster-prompt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.roster-prompt-foot small { color: var(--ui-text-dimmed); font-size: 11.5px; }
 /* The dock. */
 /* Fixed to the height of a filled row so 下一步 stays put when the first member joins (#35987). */
 .roster-dock { display: flex; align-items: center; gap: 22px; min-width: 0; height: 107px; padding: 0 28px; border-top: 1px solid var(--line); background: var(--panel); }
@@ -874,8 +876,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-slot small { display: block; margin-top: 4px; overflow: hidden; color: var(--ui-text-dimmed); font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; }
 .roster-slot-no { position: absolute; left: -5px; top: -6px; z-index: 2; min-width: 17px; height: 17px; border-radius: 999px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 10px; font-weight: 700; line-height: 17px; pointer-events: none; }
 .roster-slot.is-host .roster-slot-no { background: var(--gold); color: #2a1c00; }
-.roster-slot-remove { position: absolute; right: -6px; top: -7px; z-index: 2; display: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ui-bg); color: var(--ui-text-muted); box-shadow: inset 0 0 0 1px var(--line); }
-.roster-slot-remove .iconify { width: 10px; height: 10px; }
+/* A light chip with a dark ✕ and a shadow, so it reads on the dark dock as well as the light one (room #37336). */
+.roster-slot-remove { position: absolute; right: -7px; top: -8px; z-index: 2; display: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #f4f5f7; color: #1b1d22; box-shadow: 0 2px 6px rgba(0, 0, 0, .45), 0 0 0 1px rgba(0, 0, 0, .18); }
+.roster-slot-remove:hover { background: var(--ui-error); color: #fff; }
+.roster-slot-remove .iconify { width: 12px; height: 12px; }
 .roster-slot-remove:focus-visible { display: grid; }
 @media (hover: hover) { .roster-slot:hover .roster-slot-remove { display: grid; } }
 .roster-slot-empty { align-self: center; color: var(--ui-text-dimmed); font-size: 12px; white-space: nowrap; }
@@ -913,7 +917,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-head { height: 44px; padding: 0 14px; }
   .roster-body { padding: 12px 14px 14px; }
   .roster-side .roster-body { padding: 14px 16px 18px; }
-  .roster-close kbd, .roster-side-title small { display: none; }
+  .roster-side-title small { display: none; }
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   /* A compact stage so the roster below gets most of the height (room #37264): the save buttons share the actions' row
      at its right end instead of a row of their own, the eyebrow goes, the description takes one line and the specs two. */
@@ -925,8 +929,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-eyebrow { display: none; }
   .roster-card { border-radius: 12px; }
   .roster-plate, .roster-skin, .roster-floor { display: none; }
-  /* An advisor's card opens its 档案 on a tap, so its 换形象 stays as a small button on the card (#36822 v16). */
-  .roster-card.is-advisor .roster-skin { display: block; top: 5px; right: 5px; height: 18px; padding: 0 4px; font-size: 9px; opacity: 1; }
+  /* A card opens its 档案 on a tap, so its 换形象 stays as a small button on the card (#36822 v16, #37400). */
+  .roster-card .roster-skin { display: block; top: 5px; right: 5px; height: 18px; padding: 0 4px; font-size: 9px; opacity: 1; }
   .roster-dochint { right: auto; left: 50%; bottom: 5px; height: 18px; padding: 0 6px; font-size: 10px; white-space: nowrap; transform: translateX(-50%) !important; }
   /* 换形象 on a phone: tap the small card; the gallery spans the screen below the header (#35987). */
   .roster-card { cursor: pointer; }

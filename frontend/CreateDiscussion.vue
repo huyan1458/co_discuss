@@ -733,6 +733,11 @@ const summary = computed(() => {
     </div>
     <!-- The topic sits in the dialog's header for both steps (#35996); the header only holds the place. -->
     <Teleport defer to="#create-title-slot">
+      <!-- A phone has no room for the tabs: one fixed slot left of the topic opens 房间设置 (⚙) or returns to 成员 (←),
+           so the topic never shifts and the header's ✕ always closes (room #37344). -->
+      <button type="button" class="create-head-nav" :title="step === 1 ? t('房间设置') : t('回到成员')" :aria-label="step === 1 ? t('房间设置') : t('回到成员')" @click="step = step === 1 ? 2 : 1">
+        <UIcon :name="step === 1 ? 'i-lucide-settings' : 'i-lucide-arrow-left'" />
+      </button>
       <input ref="title_input" class="create-title" :class="{ 'is-missing': title_missing }" :value="value('title')" maxlength="80" autocomplete="off" spellcheck="false"
         :placeholder="t('这次要一起做什么？')" :aria-label="t('话题名称')" :aria-invalid="title_missing" @input="write('title', $event.target.value)" />
       <!-- Two side-by-side tabs, not a required sequence: the room can be created from either (#36822 v16). -->
@@ -758,14 +763,14 @@ const summary = computed(() => {
         </div>
       </template>
       <template #actions>
-        <!-- No 取消 here: the header's ✕ closes the panel. 成员 can create directly; 房间设置 is optional (#36822 v16). -->
+        <!-- No 取消 and no "← 成员" here: the header's ✕ closes the panel and the tabs switch pages (room #37344). Both tabs show
+             快速创建 and the create button. -->
         <template v-if="step === 1">
           <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
-          <UButton class="create-next" icon="i-lucide-settings" :label="t('房间设置')" :aria-label="t('房间设置')" color="neutral" variant="outline" :title="t('房间设置：工作流、项目目录、创建后、可选项')" @click="step = 2" />
           <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
         <template v-else>
-          <UButton class="create-back" icon="i-lucide-arrow-left" :label="t('成员')" :aria-label="t('回到成员')" color="neutral" variant="outline" @click="step = 1" />
+          <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
           <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
       </template>
@@ -873,7 +878,6 @@ const summary = computed(() => {
             <dl class="create-sum">
               <div v-for="row in preview_rows" :key="row.key"><dt>{{ row.label }}</dt><dd :class="{ 'is-mono': row.mono }">{{ row.text }}</dd></div>
             </dl>
-            <button type="button" class="create-relink" @click="step = 1"><UIcon name="i-lucide-arrow-left" />{{ t("改阵容") }}</button>
           </aside>
         </div>
       </template>
@@ -910,7 +914,6 @@ const summary = computed(() => {
 .create-labels { display: inline-grid; }
 .create-labels > span { grid-area: 1 / 1; text-align: center; white-space: nowrap; }
 .create-labels > .is-hidden { visibility: hidden; }
-.create-next { display: none; }
 .create-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-workflow > span { flex-shrink: 0; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
@@ -927,6 +930,8 @@ const summary = computed(() => {
 .create-title:focus { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); }
 .create-title.is-missing { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-error); animation: create-nudge .32s; }
 @keyframes create-nudge { 25% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
+.create-head-nav { display: none; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--ui-text-toned); box-shadow: inset 0 0 0 1px var(--ui-border); }
+.create-head-nav .iconify { width: 17px; height: 17px; }
 .create-steps { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
 .create-steps button { padding: 5px 14px; border-radius: 8px; }
 .create-steps button:hover { color: var(--ui-text-highlighted); }
@@ -989,8 +994,6 @@ const summary = computed(() => {
 .create-sum dt { color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.7; letter-spacing: .1em; }
 .create-sum dd { margin: 0; color: var(--ui-text); overflow-wrap: anywhere; }
 .create-sum dd.is-mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
-.create-relink { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; height: 32px; margin-top: 16px; padding: 0 12px 0 9px; border-radius: 9px; color: var(--ui-text-toned); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
-.create-relink:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
 @media (prefers-reduced-motion: reduce) { .create-fan-card, .create-title.is-missing { animation: none; } }
 .create-recoveries { display: flex; flex-direction: column; gap: 6px; }
 .create-recovery { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: var(--ui-bg-muted); font-size: 13px; }
@@ -1043,10 +1046,8 @@ const summary = computed(() => {
   .create-fan { height: 150px; margin-top: 18px; }
   .create-fan-card { width: 70px; margin-left: calc(var(--ov-phone) - 70px); }
   .create-fan-card.is-host { width: 96px; }
-  /* A phone's dock: 房间设置 or 成员 as an icon beside create; quick creation stays on wider screens (#36822 v16). */
-  .is-step-1 .create-quick { display: none; }
-  .create-next { display: inline-flex; }
-  :is(.create-back, .create-next) { width: 44px; justify-content: center; }
-  :is(.create-back, .create-next) :deep(span:not([class*="icon"])) { display: none; }
+  /* A phone: the header's slot switches pages; the dock keeps the count and create, quick creation stays on wider screens. */
+  .create-quick { display: none; }
+  .create-head-nav { display: inline-grid; }
 }
 </style>

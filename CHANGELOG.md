@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.82 (2026-12-17 06:34)
+
+- Changed: Member dossiers now support inline editing of prompts and advisor skills, saved together via “Update” or “Save as”.
+- Changed: Strategy annotations now work by selecting text directly, and existing annotations can be edited inline.
+- Changed: Both room creation steps share the “Quick create” footer bar, and clicking a preview card jumps to its settings.
+
 ## 0.6.81 (2026-12-17 04:22)
 
 - New: “Settings → AI software” can now update standalone installs such as Claude Code and Grok Build CLI; it holds off while a member is running.
