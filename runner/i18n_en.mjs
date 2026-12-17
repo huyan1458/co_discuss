@@ -1963,7 +1963,6 @@ export default {
   "任务提示词不能超过 {limit} 字（当前 {count} 字）": "Prompt cannot exceed {limit} characters (currently {count})",
   "触发时间格式无效，请使用 HH:MM": "Invalid trigger time. Use HH:MM.",
   "重复星期格式无效": "Invalid repeat weekdays",
-};
   "主动汇报：settings --proactive on|off --active-hours 09:00-22:00 --digest-at 21:00；duty add --text 正文 [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty update --id ID [--text 正文 --at HH:MM --weekdays 0,1 --deliver channel|window --on|--off] | duty toggle --id ID [--on|--off] | duty remove --id ID | duty list；mute MESSAGE_ID --reason 原因": "Proactive reports: settings --proactive on|off --active-hours 09:00-22:00 --digest-at 21:00; duty add --text TEXT [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty update --id ID [--text TEXT --at HH:MM --weekdays 0,1 --deliver channel|window --on|--off] | duty toggle --id ID [--on|--off] | duty remove --id ID | duty list; mute MESSAGE_ID --reason REASON",
   "标记稳定版本时须提供布尔值 stable。": "Provide a boolean stable value when marking a stable version.",
   "旧版经验与候选命令已停用，请改用 document_read、document_save、document_confirm 等文档命令。": "Legacy experience and candidate commands are retired; use document_read, document_save, document_confirm, and related document commands instead.",
@@ -1973,3 +1972,4 @@ export default {
   "主持人提示词已改为策略与记忆文档，请用 codiscuss launch experience document_read 或 document_save。": "The host prompt is now managed as strategy and memory documents; use codiscuss launch experience document_read or document_save.",
   "须指定 program 或平台：{platforms}": "Specify program or a platform: {platforms}",
   "prompts 查看或修改本机为所有成员（program）与各平台（{platforms}）设置的系统提示词。set 读 UTF-8 文件，空文件即清除。下次投递起生效，手动启动与外部成员不带。": "prompts shows or edits local system prompts for all members (program) and individual platforms ({platforms}). Set reads a UTF-8 file. An empty file clears the prompt. Changes apply on the next dispatch and are not sent to manually started or external members.",
+};
