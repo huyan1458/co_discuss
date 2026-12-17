@@ -29,6 +29,7 @@ import { saved_api_keys } from './discussion_api.mjs';
 import { answer_by_weixin } from './question_weixin.mjs';
 import { OPERATOR_EVENTS_FILE, account_space, drafts_root } from './account_space.mjs';
 import { install_pi, pi_outdated } from './pi_runtime.mjs';
+import { PRICING_RETRY_MS, pricing_cache_due, refresh_pricing_cache } from './pricing.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { STEWARD_PROACTIVE_POLL_MS } from './steward_proactive.mjs';
 import { destroy_draft_space, destroy_room_daemons, destroy_room_sessions, room_bindings } from './room_destruction.mjs';
@@ -1555,7 +1556,7 @@ export async function run_service(home, output = () => {}) {
   let share_manager, close_daemons;
   let lost_lock = false;
   const lock_state = lock_loss_probe(home);
-  let stopped = false, syncing = null, relaying = null, channels = null, direct = null, receiving = null, updating_pi = null, pi_checked = false;
+  let stopped = false, syncing = null, relaying = null, channels = null, direct = null, receiving = null, updating_pi = null, pi_checked = false, refreshing_pricing = null;
   const relay_stop = new AbortController();
   const stop = () => { stopped = true; relay_stop.abort(); };
   process.once('SIGINT', stop);
@@ -1597,7 +1598,7 @@ export async function run_service(home, output = () => {}) {
     refresh_groups();
     const group_meta_timer = setInterval(refresh_groups, GROUP_META_REFRESH_MS).unref();
     relay_stop.signal.addEventListener('abort', () => clearInterval(group_meta_timer), { once: true });
-    let synced_at = 0, channels_checked_at = 0, swept_at = 0, relay_failed_at = 0;
+    let synced_at = 0, channels_checked_at = 0, swept_at = 0, relay_failed_at = 0, pricing_checked_at = 0, pricing_failed_at = 0;
     // A long-poll of its own: the site answers as soon as another device relays a command, and the next claim starts
     // the moment one returns, so a device sending several commands never waits on the loop; a failure retries after the sync interval.
     // A claim that returned at once (no paired site, or a command already queued) goes back to the loop instead, so nothing spins.
@@ -1648,6 +1649,14 @@ export async function run_service(home, output = () => {}) {
         if (pi_outdated(home)) updating_pi = install_pi(home, { signal: relay_stop.signal }).then(result => { if (result.updated) log_line(`Pi 已安装 ${result.version}`); })
           .catch(error => { if (!relay_stop.signal.aborted) log_line(`Pi 安装失败，继续使用当前版本：${error.message}`); }).finally(() => { updating_pi = null; });
       }
+      if (!refreshing_pricing && Date.now() - pricing_checked_at >= 60_000 && Date.now() - pricing_failed_at >= PRICING_RETRY_MS) {
+        pricing_checked_at = Date.now();
+        if (pricing_cache_due(home)) {
+          refreshing_pricing = refresh_pricing_cache(home, { signal: relay_stop.signal })
+            .catch(() => { pricing_failed_at = Date.now(); })
+            .finally(() => { refreshing_pricing = null; });
+        }
+      }
       await sleep(LOOP_MS);
     }
   } finally {
@@ -1658,7 +1667,7 @@ export async function run_service(home, output = () => {}) {
     await Promise.allSettled([
       Promise.resolve().then(() => share_manager?.close({ remove_receipt: owned })),
       ...(owned ? [Promise.resolve().then(() => close_daemons?.()), Promise.resolve().then(() => direct?.close())] : []),
-      syncing, relaying, Promise.resolve().then(() => channels?.done()), receiving, updating_pi, service.close({ owned }),
+      syncing, relaying, Promise.resolve().then(() => channels?.done()), receiving, updating_pi, refreshing_pricing, service.close({ owned }),
     ]).then(results => results.forEach(result => { if (result.status === 'rejected') log_line(result.reason.message); }));
     clearTimeout(deadline);
     process.removeListener('SIGINT', stop);

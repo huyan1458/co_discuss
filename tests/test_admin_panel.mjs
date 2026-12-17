@@ -1892,3 +1892,151 @@ test('admin and paired device share the platform schedule timezone', async t => 
   assert.equal((await paired({ schedule_timezone: 'Invalid/Zone' })).status, 400);
   assert.deepEqual(await run('system'), { schedule_timezone: '' });
 });
+
+test('pricing refresh enforces models.dev HTTPS boundary, validates finite non-negative rates, and integrates with admin CLI', async () => {
+  const { parse_models_dev_catalog, pricing_cache_due, pricing_status, refresh_pricing_cache, set_pricing_auto_refresh } = await import('../runner/pricing.mjs');
+  const english = (await import('../runner/i18n_en.mjs')).default;
+
+  // Verify every t('...') literal in runner/pricing.mjs and runner/analytics.mjs has an English entry in runner/i18n_en.mjs.
+  for (const rel of ['../runner/pricing.mjs', '../runner/analytics.mjs']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    for (const match of src.matchAll(/(?<![\w.$])t\(\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      const key = match[2].replace(/\\(["'\\])/g, '$1').replace(/\\n/g, '\n');
+      assert.ok(english[key], `missing runner/i18n_en.mjs entry for: ${key}`);
+    }
+  }
+
+  const data = mkdtempSync(join(tmpdir(), 'panel-pricing-'));
+  folders.push(data);
+
+  // Reject non-HTTPS or non-models.dev URLs without calling fetcher.
+  let called = 0;
+  await assert.rejects(
+    refresh_pricing_cache(data, { url: 'http://models.dev/api.json', fetcher: async () => { called += 1; throw new Error('unexpected'); } }),
+    /models\.dev/
+  );
+  await assert.rejects(
+    refresh_pricing_cache(data, { url: 'https://evil.example/api.json', fetcher: async () => { called += 1; throw new Error('unexpected'); } }),
+    /models\.dev/
+  );
+  assert.equal(called, 0);
+
+  // Filter out negative, NaN, and oversized rates, and parse valid models.
+  const parsed = parse_models_dev_catalog({
+    anthropic: {
+      models: {
+        'claude-opus-5-5': { cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, canonical_model_id: 'anthropic/claude-opus-5-5' },
+        'bad-neg': { cost: { input: -1, output: 10 } },
+        'bad-huge': { cost: { input: 999999, output: 10 } },
+      },
+    },
+    openai: {
+      models: {
+        'gpt-6.2-astra': { cost: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 }, canonical_model_id: 'openai/gpt-6.2-astra' },
+      },
+    },
+  }, 2);
+  assert.deepEqual(parsed['claude-opus-5-5'], { input: 4, output: 20, cache_read: 0.2, cache_write: 5 });
+  assert.equal(parsed['bad-neg'], undefined);
+  assert.equal(parsed['bad-huge'], undefined);
+
+  // Mock fetch without credentials and verify atomic write + due logic + override error reporting.
+  let captured_init;
+  const mock_payload = {
+    anthropic: {
+      models: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [
+        `model-${i}`,
+        { cost: { input: 1 + i, output: 2 + i, cache_read: 0.1 }, canonical_model_id: `anthropic/model-${i}` },
+      ])),
+    },
+  };
+  const refreshed = await refresh_pricing_cache(data, {
+    min_models: 3,
+    now: () => 1797485000,
+    fetcher: async (_url, init) => {
+      captured_init = init;
+      return new Response(JSON.stringify(mock_payload), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(captured_init.credentials, 'omit');
+  assert.equal(refreshed.cached_at, 1797485000);
+  assert.equal(refreshed.cached_models, 10);
+  assert.equal(pricing_cache_due(data, 1797485000 + 3600), false);
+  assert.equal(pricing_cache_due(data, 1797485000 + 25 * 3600), true);
+
+  set_pricing_auto_refresh(data, false);
+  assert.equal(pricing_cache_due(data, 1797485000 + 99 * 3600), false);
+
+  writeFileSync(join(data, 'pricing.json'), '{broken');
+  assert.match(pricing_status(data).override_error, /pricing\.json/);
+  rmSync(join(data, 'pricing.json'));
+
+  // Admin panel & admin_cli integration for pricing status / auto-refresh / refresh.
+  let panel_refreshes = 0;
+  const { api } = create_panel({
+    data,
+    key: KEY,
+    port: 0,
+    ops: {
+      refresh_pricing_cache: async home => {
+        panel_refreshes += 1;
+        return pricing_status(home);
+      },
+    },
+  });
+  const run = (...args) => admin_cli(['pricing', ...args], {
+    client: async () => (path, body) => api(body === undefined ? 'GET' : 'POST', '/api/' + path, body),
+    print() {},
+  });
+  assert.equal((await run()).auto_refresh, false);
+  assert.equal((await run('auto-refresh', 'on')).auto_refresh, true);
+  assert.equal((await run('status')).auto_refresh, true);
+  await run('refresh');
+  assert.equal(panel_refreshes, 1);
+  await assert.rejects(run('auto-refresh', 'invalid'), /pricing/);
+
+  // Verify codiscuss analytics CLI prints usage_statistics text summary and preserves --json.
+  const { analytics_cli } = await import('../runner/analytics.mjs');
+  const mock_report = {
+    range: { from: '2026-12-10', to: '2026-12-17', tz: 'UTC' },
+    scope: { rooms: 2, sealed_rooms: 1 },
+    overview: { initiated: 5, answered: 4, unassisted: 3, ended: 4 },
+    usage_statistics: {
+      summary: { total_tokens: 250000, cache_hit_rate: 0.625, cost_usd: 1.234, covered_requests: 7, requests: 8, unpriced_requests: 1 },
+    },
+    room_performance: [],
+    time: { peak: { rooms: 1, members: 2 }, queue: { count: 0 } },
+  };
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(mock_report));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const port = server.address().port;
+    writeFileSync(join(data, 'local-settings.json'), JSON.stringify({ port }));
+    const prev_home = process.env.DISCUSS_SERVICE_HOME;
+    const prev_access = process.env.DISCUSS_ACCESS_FILE;
+    process.env.DISCUSS_SERVICE_HOME = data;
+    delete process.env.DISCUSS_ACCESS_FILE;
+    const lines = [];
+    const orig_log = console.log;
+    console.log = (...items) => lines.push(items.join(' '));
+    try {
+      await analytics_cli(['--range', '7d']);
+      assert.ok(lines.some(line => line.includes('250000') && line.includes('62.5%') && line.includes('$1.23') && line.includes('7/8')));
+      lines.length = 0;
+      await analytics_cli(['--range', '7d', '--json']);
+      const parsed_json = JSON.parse(lines.join('\n'));
+      assert.deepEqual(parsed_json.usage_statistics, mock_report.usage_statistics);
+    } finally {
+      console.log = orig_log;
+      if (prev_home === undefined) delete process.env.DISCUSS_SERVICE_HOME;
+      else process.env.DISCUSS_SERVICE_HOME = prev_home;
+      if (prev_access !== undefined) process.env.DISCUSS_ACCESS_FILE = prev_access;
+    }
+  } finally {
+    server.close();
+  }
+});

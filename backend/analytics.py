@@ -14,8 +14,10 @@ from .analytics_dispatch import dispatch_quality
 from .analytics_rooms import TOKEN_WEIGHTS, room_performance
 from .analytics_live import live_snapshot
 from .analytics_scheduler import scheduler_quality
+from .analytics_usage import usage_statistics
 from .moss_results import DELEGATED_SENDS
 from .analytics_issues import bucket_rooms, concurrency_series, issues as attention_issues, unfinished_series
+from .pricing import pricing_stamp
 from .texts import Text
 
 CACHE_SECONDS = 60
@@ -781,8 +783,9 @@ def snapshot(connection, params, cache, now):
     rooms = tuple(r[0] for r in connection.execute("SELECT room_id FROM room_directory WHERE system_kind='' ORDER BY room_id"))
     revision = connection.execute("SELECT value FROM site_preferences WHERE key='analytics_revision'").fetchone()
     compact = params.get("compact") == "1"
+    service_home = getattr(connection, "service_home", None)
     date_key = ("24h", dates["tz"], int(now) // CACHE_SECONDS) if "start_at" in dates else tuple(dates.values())
-    key = (date_key, rooms, mode, compact, revision[0] if revision else None)
+    key = (date_key, rooms, mode, compact, revision[0] if revision else None, pricing_stamp(service_home))
     hit = cache.get(key)
     if hit and monotonic() < hit[0]:
         return hit[1]
@@ -808,7 +811,7 @@ def snapshot(connection, params, cache, now):
     scope = {"mode": mode, "rooms": len(rooms), "sealed_rooms": retained, "included_rooms": len(rooms) + retained,
              "includes_archived": True, "sealed_day_tz": "UTC", "sealed_counts": SEALED_COUNTS,
              "sealed_distributions": SEALED_DISTRIBUTIONS,
-             "current_only": ["active_seconds", "folders", "rooms", "room_performance", "peak", "concurrency", "issues", "queue", "affected_requests", "members", "models", "workflows", "insights", "scheduler", "share_totals", "failures"]}
+             "current_only": ["active_seconds", "folders", "rooms", "room_performance", "usage_statistics", "peak", "concurrency", "issues", "queue", "affected_requests", "members", "models", "workflows", "insights", "scheduler", "share_totals", "failures"]}
     scheduler = scheduler_quality(connection, start, end, distribution)
     result = dict(range=dates, scope=scope,
                   share_totals=share_totals(connection, attempts, start, end),
@@ -818,6 +821,7 @@ def snapshot(connection, params, cache, now):
                   members=members, models=models, workflows=workflow_stats(connection, attempts),
                   token_weights=TOKEN_WEIGHTS,
                   room_performance=room_performance(connection, requests, (earlier_attempts, attempts), (previous, start, end)),
+                  usage_statistics=usage_statistics(connection, dates, (start, end), local_date, report_zone, service_home),
                   scheduler=scheduler,
                   issues=attention_issues(connection, attempts, earlier_attempts, revived, (previous, start, end, now), scheduler["summary"]),
                   insights=[] if compact else insights(connection, members, start, end))

@@ -34,10 +34,21 @@ export async function analytics_cli(args) {
     console.log(t('统计期间 {from} 至 {to}（结束日不含），含 {rooms} 个现存房间和 {sealed} 个已销毁房间。', { ...report.range, rooms: report.scope.rooms, sealed: report.scope.sealed_rooms }));
   }
   console.log(t('发起 {initiated} 次，其中 {answered} 次已获回复。免介入 {unassisted} 条，已结束 {ended} 条。', report.overview));
+  const rate = value => value == null ? '—' : (100 * value).toFixed(1) + '%';
+  const usage = report.usage_statistics?.summary;
+  if (usage) {
+    console.log(t('现存房间用量：总 Token {tokens}，缓存命中率 {hit_rate}，等价费用 ${cost}（已覆盖 {covered}/{requests} 次，未定价 {unpriced} 次）。', {
+      tokens: usage.total_tokens,
+      hit_rate: rate(usage.cache_hit_rate),
+      cost: Number(usage.cost_usd || 0).toFixed(2),
+      covered: usage.covered_requests,
+      requests: usage.requests,
+      unpriced: usage.unpriced_requests,
+    }));
+  }
   if (report.room_performance?.length) {
     console.log(t('每个房间跑得怎样'));
     console.log(t('房间／文件夹 · 折算 token · 覆盖率 · 运行秒数 · 一次交付率 · 用户介入率 · 浪费占比'));
-    const rate = value => value == null ? '—' : (100 * value).toFixed(1) + '%';
     for (const row of report.room_performance) {
       console.log([row.folder, row.title].filter(Boolean).join('/') + ' · ' +
         [Math.round(row.tokens), rate(row.coverage), row.seconds, rate(row.first_rate),

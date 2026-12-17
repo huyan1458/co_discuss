@@ -10,7 +10,7 @@ const iso = (milliseconds) => new Date(milliseconds).toISOString();
 export function has_analytics_data(report) {
   return [report?.overview, report?.previous].some((period) => period?.initiated || period?.ended || period?.answered)
     || Boolean(report?.time?.execution_seconds || report?.previous?.execution_seconds || report?.issues?.length
-      || report?.models?.length || report?.scheduler?.summary?.calls || report?.share_totals?.files_and_sites
+      || report?.models?.length || report?.usage_statistics?.summary?.requests || report?.scheduler?.summary?.calls || report?.share_totals?.files_and_sites
       || report?.time?.queue?.count || Object.values(report?.time?.corrections || {}).some(Boolean)
       || Object.values(report?.time?.additions || {}).some(Boolean));
 }
@@ -105,6 +105,22 @@ function timeline_rows(data) {
   }));
 }
 
+/** The usage section's tables: totals, per software, model and room, and the daily trend split by software. */
+function usage_tables(usage) {
+  if (!usage?.summary) return {};
+  const tables = { "usage-summary.csv": csv([flatten(usage.summary)]) };
+  for (const group of ["adapter", "model", "room"]) {
+    const rows = usage["by_" + group];
+    if (rows?.length) tables[`usage-${group}s.csv`] = csv(rows.map((row) => flatten(row)));
+  }
+  const daily = (usage.series || []).flatMap((item) => [
+    { day: item.day, adapter: "total", cost_usd: item.cost_usd, total_tokens: item.total_tokens },
+    ...Object.entries(item.by_adapter || {}).map(([adapter, row]) => ({ day: item.day, adapter, cost_usd: row.cost_usd, total_tokens: row.total_tokens })),
+  ]);
+  if (daily.length) tables["usage-daily.csv"] = csv(daily, ["day", "adapter", "cost_usd", "total_tokens"]);
+  return tables;
+}
+
 /** Package individually importable Excel/pandas tables, with one header and BOM per CSV. */
 export function analytics_csv_zip(data) {
   const { report, range, generated_at } = data;
@@ -125,6 +141,7 @@ export function analytics_csv_zip(data) {
     tables["room-performance.csv"] = csv(rooms.map((row) => flatten(row)));
     tables["room-models.csv"] = csv(rooms.flatMap((room) => room.models.map((row) => ({ room_id: room.room_id, ...flatten(row) }))));
   }
+  Object.assign(tables, usage_tables(report.usage_statistics));
   const scenes = Object.entries(report.scheduler?.scenes || {});
   if (scenes.length) tables["scheduler-scenes.csv"] = csv(scenes.map(([scene, row]) => ({ scene, ...flatten(row) })));
   const groups = report.scheduler?.groups;

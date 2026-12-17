@@ -28,6 +28,7 @@ import { live_series, use_live_analytics, waited_text, waiting_title, WAITING_IC
 import { entrance, use_spring, wave } from "./analytics-motion.js";
 import { use_workflow_library } from "./workflow-library.js";
 import AnalyticsRooms from "./AnalyticsRooms.vue";
+import AnalyticsUsage from "./AnalyticsUsage.vue";
 import MossAnalytics from "./MossAnalytics.vue";
 import SubscriptionUsage from "./SubscriptionUsage.vue";
 import { locale, t } from "./i18n.js";
@@ -1562,6 +1563,12 @@ async function copy_share_card() {
         </section>
 
         <div class="analytics-details-head" :style="block_style(2)">{{ t("明细") }}</div>
+
+        <!-- Tokens and list-price cost of executions in current rooms only; other windows on this computer are not read. -->
+        <details class="analytics-detail" open :style="block_style(3)">
+          <summary><h2><UIcon name="i-lucide-chevron-right" class="analytics-detail-chevron" />{{ t("用量统计") }}</h2></summary>
+          <AnalyticsUsage :report="report" :tz="tz" @open-room="open_room" />
+        </details>
 
         <details class="analytics-detail analytics-room-detail" :open="room_metrics_open" @toggle="room_metrics_open = $event.currentTarget.open">
           <summary><h2><UIcon name="i-lucide-chevron-right" class="analytics-detail-chevron" />{{ t("每个房间跑得怎样") }}</h2></summary>

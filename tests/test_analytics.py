@@ -733,3 +733,141 @@ class AnalyticsTests(HostRoomTests):
         self.assertEqual(report["previous"]["execution_seconds"], 450)
         self.assertEqual(report["previous"]["active_seconds"], 350)
         self.assertIn("active_seconds", report["scope"]["current_only"])
+
+    def test_usage_statistics_pricing_tiers_normalization_and_breakdown(self):
+        """Three-tier pricing priority, malformed pricing.json degradation, normalization, coverage/unpriced counts and breakdown."""
+        from pathlib import Path
+        import tempfile
+
+        now = int(datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc).timestamp())
+        day1 = int(datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc).timestamp())
+        day2 = int(datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc).timestamp())
+        room = self.room["id"]
+
+        with closing(connect_db(self.database)) as db, db:
+            # Create a steward system room that must be excluded from usage_statistics.
+            db.execute("INSERT INTO rooms(id,title,goal,created_at) VALUES('sys-steward','MOSS','','2026-12-16T00:00:00Z')")
+            db.execute("UPDATE room_directory SET system_kind='steward' WHERE room_id='sys-steward'")
+            sys_mbr = db.execute("""INSERT INTO room_members(room_id,name,adapter,token_hash,role,created_at)
+                VALUES('sys-steward','Claude','claude','hash','host','2026-12-16T00:00:00Z')""").lastrowid
+            sys_exec = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES('sys-steward',?,'sys-1','completed',?,?,'claude-opus-5-5')""", (sys_mbr, day1, day1 + 10)).lastrowid
+            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (sys_exec, "sys-steward", sys_mbr, 500000, 0, 0, 500000))
+
+            db.execute("UPDATE room_members SET adapter='codex_cli' WHERE room_id=? AND name='Codex'", (room,))
+            db.execute("UPDATE room_members SET adapter='antigravity_cli' WHERE room_id=? AND name='Antigravity'", (room,))
+            members = dict(db.execute("SELECT name,id FROM room_members WHERE room_id=?", (room,)).fetchall())
+            # 1) Normalized snapshot model: gemini-4-neon-medium-20261201 -> gemini-4-neon (input 3, output 15, cache_read 0.15)
+            e1 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES(?,?,'u1','completed',?,?,'gemini-4-neon-medium-20261201')""",
+                (room, members["Antigravity"], day1, day1 + 20)).lastrowid
+            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e1, room, members["Antigravity"], 100_000, 300_000, 0, 50_000))
+
+            # 2) Online cache model: custom-cached-v1 (priced in cache, overridden later)
+            e2 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES(?,?,'u2','completed',?,?,'custom-cached-v1')""",
+                (room, members["Codex"], day2, day2 + 15)).lastrowid
+            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e2, room, members["Codex"], 200_000, 200_000, 100_000, 100_000))
+
+            # 3) Unpriced model with usage
+            e3 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES(?,?,'u3','completed',?,?,'mystery-unknown-model')""",
+                (room, members["Claude"], day2, day2 + 10)).lastrowid
+            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e3, room, members["Claude"], 50_000, 50_000, 0, 10_000))
+
+            # 4) Uncovered execution (no row in execution_usage)
+            db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES(?,?,'u4','completed',?,?,'claude-opus-5-5')""",
+                (room, members["Claude"], day2, day2 + 5))
+
+        with tempfile.TemporaryDirectory() as home_dir:
+            home = Path(home_dir)
+            (home / "pricing").mkdir()
+            (home / "pricing" / "models-dev.json").write_text(json.dumps({
+                "fetched_at": 1797480000,
+                "models": {
+                    "custom-cached-v1": {"input": 2.0, "output": 8.0, "cache_read": 0.5, "cache_write": 1.0},
+                    "gemini-4-neon": {"input": 10.0, "output": 20.0, "cache_read": 1.0, "cache_write": 0.0},
+                },
+            }), encoding="utf-8")
+            (home / "local-settings.json").write_text(json.dumps({"pricing_auto_refresh": False}), encoding="utf-8")
+
+            old_home = self.server.service_home
+            self.server.service_home = home
+            try:
+                # Tier 2 (cache) beats Tier 3 (snapshot) for gemini-4-neon and prices custom-cached-v1
+                with patch("backend.server.time.time", return_value=now):
+                    report = self.report("&range=7d")
+                self.assertIn("usage_statistics", report["scope"]["current_only"])
+                usage = report["usage_statistics"]
+                summary = usage["summary"]
+                self.assertEqual(summary["requests"], 4)
+                self.assertEqual(summary["covered_requests"], 3)
+                self.assertEqual(summary["unpriced_requests"], 1)
+                self.assertEqual(summary["input"], 350_000)
+                self.assertEqual(summary["cache_read"], 550_000)
+                self.assertEqual(summary["cache_write"], 100_000)
+                self.assertEqual(summary["output"], 160_000)
+                self.assertEqual(summary["total_tokens"], 1_160_000)
+                self.assertAlmostEqual(summary["cache_hit_rate"], 550_000 / 1_000_000)
+                # e1 with cache gemini-4-neon (10, 20, 1, 0): (100k*10 + 300k*1 + 50k*20)/1M = (1M + 0.3M + 1M)/1M = 2.3
+                # e2 with cache custom-cached-v1 (2, 8, 0.5, 1): (200k*2 + 200k*0.5 + 100k*1 + 100k*8)/1M = 1.4
+                self.assertAlmostEqual(summary["cost_usd"], 3.7)
+                self.assertEqual(summary["pricing_source"]["cached_at"], 1797480000)
+                self.assertFalse(summary["pricing_source"]["has_overrides"])
+                self.assertIsNone(summary["pricing_source"]["override_error"])
+                self.assertFalse(summary["pricing_source"]["auto_refresh"])
+
+                # Tier 1 (override) beats Tier 2 (cache)
+                (home / "pricing.json").write_text(json.dumps({
+                    "models": {
+                        "custom-cached-v1": {"input": 5.0, "output": 10.0, "cache_read": 0.5, "cache_write": 1.0},
+                    }
+                }), encoding="utf-8")
+                with patch("backend.server.time.time", return_value=now):
+                    overridden = self.report("&range=7d")["usage_statistics"]
+                # e2 becomes (200k*5 + 200k*0.5 + 100k*1 + 100k*10)/1M = 2.2 -> total 2.3 + 2.2 = 4.5
+                self.assertAlmostEqual(overridden["summary"]["cost_usd"], 4.5)
+                self.assertTrue(overridden["summary"]["pricing_source"]["has_overrides"])
+                by_model = {item["model"]: item for item in overridden["by_model"]}
+                self.assertEqual(by_model["custom-cached-v1"]["price_source"], "override")
+                self.assertEqual(by_model["gemini-4-neon-medium-20261201"]["price_source"], "cache")
+                self.assertEqual(by_model["mystery-unknown-model"]["price_source"], "unpriced")
+                self.assertEqual(by_model["claude-opus-5-5"]["covered_requests"], 0)
+
+                # Malformed pricing.json degrades gracefully to cache/snapshot and reports override_error
+                (home / "pricing.json").write_text("{ invalid json", encoding="utf-8")
+                (home / "pricing" / "models-dev.json").unlink()
+                with patch("backend.server.time.time", return_value=now):
+                    degraded = self.report("&range=7d")["usage_statistics"]
+                self.assertFalse(degraded["summary"]["pricing_source"]["has_overrides"])
+                self.assertIn("pricing.json", degraded["summary"]["pricing_source"]["override_error"])
+                # Now falls back to snapshot: gemini-4-neon is (3, 15, 0.15, 0) -> (100k*3 + 300k*0.15 + 50k*15)/1M = 1.095
+                # custom-cached-v1 is unpriced -> unpriced_requests = 2
+                self.assertAlmostEqual(degraded["summary"]["cost_usd"], 1.095)
+                self.assertEqual(degraded["summary"]["unpriced_requests"], 2)
+                by_day = {row["day"]: row for row in degraded["series"]}
+                self.assertAlmostEqual(by_day["2026-12-16"]["cost_usd"], 1.095)
+                self.assertEqual(by_day["2026-12-16"]["total_tokens"], 450_000)
+                self.assertEqual(by_day["2026-12-17"]["total_tokens"], 710_000)
+                self.assertEqual(len(degraded["by_room"]), 1)
+                self.assertEqual(degraded["by_room"][0]["room_id"], room)
+                self.assertEqual(len(degraded["by_adapter"]), 3)
+
+                # Missing bundled snapshot file degrades to empty table (all unpriced) without failing /api/analytics
+                from backend import pricing
+                pricing.load_snapshot.cache_clear()
+                self.server.analytics_cache.clear()
+                try:
+                    with patch.object(pricing, "SNAPSHOT_PATH", home / "nonexistent_snapshot.json"), \
+                         patch("backend.server.time.time", return_value=now):
+                        no_snap = self.report("&range=7d")
+                    self.assertEqual(no_snap["usage_statistics"]["summary"]["pricing_source"]["snapshot_date"], "")
+                    self.assertEqual(no_snap["usage_statistics"]["summary"]["cost_usd"], 0.0)
+                    self.assertEqual(no_snap["usage_statistics"]["summary"]["covered_requests"], 3)
+                    self.assertEqual(no_snap["usage_statistics"]["summary"]["unpriced_requests"], 3)
+                finally:
+                    pricing.load_snapshot.cache_clear()
+                    self.server.analytics_cache.clear()
+            finally:
+                self.server.service_home = old_home
