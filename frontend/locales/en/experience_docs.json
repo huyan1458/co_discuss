@@ -39,5 +39,7 @@
   "到期": "Expires",
   "提议后原文已改动，请核对后重新提议，或在经验页直接编辑。": "The original lines changed after this suggestion. Review them and suggest again, or edit directly on the Experience page.",
   "各平台、各成员的提示词": "Prompts for each platform and member",
-  "只用于策略和记忆": "Only for strategy and memory"
+  "只用于策略和记忆": "Only for strategy and memory",
+  "在概览的职责列表里查看": "View in the overview's duty list",
+  "启用或停用每日复盘": "Turn the daily review on or off"
 }

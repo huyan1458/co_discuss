@@ -100,7 +100,7 @@ export function steward_task_permissions(config) {
 
 export function steward_task_proactive(config) {
   const { duties, mutes } = proactive_settings(read_steward_settings(config)?.steward?.proactive);
-  return { duties: duties.filter(item => !item.schedule), mutes };
+  return { duties: duties.filter(item => !item.schedule && !item.disabled), mutes };
 }
 
 /** Resolve only shipped steward skills in the package's dedicated directory. */
@@ -334,8 +334,7 @@ export function steward_message(skill, context, lang, confirmed = false) {
   const locale = /^en(?:-|$)/i.test(lang || '') ? 'en' : 'zh-CN';
   const empty = context == null || context === '' || (typeof context === 'object' && !Object.keys(context).length);
   const words = typeof context === 'string' && !empty;
-  const [request, consent] = (skill === 'dispatch-analysis' && context?.mode === 'admission'
-    ? [t('请只处理本次经验入库任务，按任务上下文合并或检查，不跑每日排查。', {}, locale), ''] : SKILL_REQUESTS[skill]?.(locale))
+  const [request, consent] = SKILL_REQUESTS[skill]?.(locale)
     || [words ? context : t('请用这个技能处理，结果在这里回复我。', {}, locale), ''];
   // A sentence from the caller is shown as written; structured data from scripts keeps its labelled JSON block.
   const detail = empty || request === context ? '' : words ? context
@@ -418,8 +417,12 @@ export async function post_steward_channel_message(config, { text, submission_id
 /** Translate CLI clock and weekday flags into the steward-duty payload. */
 export function duty_schedule_options(values) {
   if (values.at === undefined && values.weekdays === undefined && values.deliver === undefined) return {};
-  return { schedule: { at: values.at, ...(values.weekdays === undefined ? {} :
-    { weekdays: values.weekdays.split(',').map(day => /^[0-6]$/.test(day) ? Number(day) : -1) }) }, deliver: values.deliver };
+  const schedule = {
+    ...(values.at !== undefined ? { at: values.at } : {}),
+    ...(values.weekdays === undefined ? {} : values.weekdays === '' ? { weekdays: [] }
+      : { weekdays: values.weekdays.split(',').map(day => /^[0-6]$/.test(day) ? Number(day) : -1) }),
+  };
+  return { ...(Object.keys(schedule).length ? { schedule } : {}), ...(values.deliver !== undefined ? { deliver: values.deliver } : {}) };
 }
 
 function group_settings_cli(values, window, patch, dispatch) {
@@ -454,6 +457,7 @@ export async function steward_cli(args, dispatch) {
     proactive: { type: 'string' }, 'active-hours': { type: 'string' }, 'digest-at': { type: 'string' },
     'group-rules': { type: 'string' }, 'platform-format': { type: 'string' }, 'group-note': { type: 'string' },
     at: { type: 'string' }, weekdays: { type: 'string' }, deliver: { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, reason: { type: 'string' }, private: { type: 'boolean' }, window: { type: 'string' }, 'project-access': { type: 'string' },
+    enable: { type: 'boolean' }, disable: { type: 'boolean' }, on: { type: 'boolean' }, off: { type: 'boolean' },
   } });
   const [command, target, ...extra] = positionals;
   if (!command || command === 'help' || values.help) {
@@ -464,10 +468,18 @@ export async function steward_cli(args, dispatch) {
     process.stdout.write(t('群聊通用规则与平台格式：codiscuss steward settings [--group-rules TEXT] [--platform-format CHANNEL=TEXT]，空文本恢复默认。') + '\n');
     process.stdout.write(t('本群备注：codiscuss steward settings --window CHANNEL:CHAT --group-note TEXT，空文本清除备注。') + '\n');
     process.stdout.write(t('速度：--service-tier default（标准）、priority（Fast）或 ultrafast；用 --service-tier= 跟随软件，省略则保留。') + '\n');
-    return process.stdout.write(t('主动汇报：settings --proactive on|off --active-hours 09:00-22:00 --digest-at 21:00；duty add --text 正文 [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty remove --id ID | duty list；mute MESSAGE_ID --reason 原因') + '\n');
+    return process.stdout.write(t('主动汇报：settings --proactive on|off --active-hours 09:00-22:00 --digest-at 21:00；duty add --text 正文 [--at HH:MM --weekdays 0,1 --deliver channel|window] | duty update --id ID [--text 正文 --at HH:MM --weekdays 0,1 --deliver channel|window --on|--off] | duty toggle --id ID [--on|--off] | duty remove --id ID | duty list；mute MESSAGE_ID --reason 原因') + '\n');
   }
-  if (command === 'duty' && ['add', 'remove', 'list'].includes(target) && extra.length <= 1) {
-    return dispatch('steward-duty', { action: target, ...(target === 'add' ? { text: values.text ?? extra[0], ...duty_schedule_options(values) } : target === 'remove' ? { id: values.id ?? extra[0] } : {}) });
+  if (command === 'duty' && ['add', 'remove', 'update', 'toggle', 'list'].includes(target) && extra.length <= (target === 'toggle' ? 2 : 1)) {
+    const enabled_flag = values.on || values.enable || (target === 'toggle' && extra[1] === 'on') ? { enabled: true }
+      : values.off || values.disable || (target === 'toggle' && extra[1] === 'off') ? { enabled: false } : {};
+    return dispatch('steward-duty', {
+      action: target,
+      ...(target === 'add' ? { ...(values.id ? { id: values.id } : {}), text: values.text ?? extra[0], ...duty_schedule_options(values), ...enabled_flag }
+        : target === 'update' ? { id: values.id ?? extra[0], ...(values.text !== undefined ? { text: values.text } : {}), ...duty_schedule_options(values), ...enabled_flag }
+        : target === 'toggle' ? { id: values.id ?? extra[0], ...enabled_flag }
+        : target === 'remove' ? { id: values.id ?? extra[0] } : {}),
+    });
   }
   if (command === 'mute' && target && !extra.length) return dispatch('steward-mute', { message_id: Number(target), reason: values.reason });
   if (extra.length || (target && !['ask', 'delete'].includes(command))) throw new Error(t('MOSS 命令参数无效'));

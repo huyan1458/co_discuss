@@ -68,12 +68,7 @@ import TokenUsage from "./TokenUsage.vue";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import ScheduleCard from "./ScheduleCard.vue";
 import SchedulerDecision from "./SchedulerDecision.vue";
-function open_experience(id, edit = false) { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { id, edit } })); }
-function open_suggestion(item, target) {
-  if (item.kind === "workflow") {
-    document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { id: item.id, kind: "workflow" } }));
-  } else if (target) open_experience(target);
-}
+function open_experience(id) { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { id } })); }
 import DispatchFeedback from "./DispatchFeedback.vue";
 import TopicCard from "./TopicCard.vue";
 import DiscussionEndCard from "./DiscussionEndCard.vue";
@@ -86,7 +81,6 @@ import UploadPercent from "./UploadPercent.vue";
 import AttachmentUploadRing from "./loading/AttachmentUploadRing.vue";
 import QueuedMessages from "./QueuedMessages.vue";
 import QuestionCard from "./QuestionCard.vue";
-import RuleSuggestionCard, { is_card_rule } from "./RuleSuggestionCard.vue";
 import ExperienceDocProposal from "./ExperienceDocProposal.vue";
 import WeixinFailureNotice from "./WeixinFailureNotice.vue";
 import { workflow_problem } from "./workflow-library.js";
@@ -112,7 +106,6 @@ import { animate, motion, useSpring, useTransform } from "motion-v";
 import FlipDigit from "./FlipDigit.vue";
 import { locale, t } from './i18n.js';
 import { read_experience_reference } from "../runner/experience_reference.mjs";
-import { experience_status, experience_with_admission } from "./experience-status.js";
 import ExternalMemberDialog from "./ExternalMemberDialog.vue";
 import { declined, awaiting_member, copy_seat_link as copy_seat } from "./external-members.js";
 import GuestPresence from "./GuestPresence.vue";
@@ -858,58 +851,9 @@ const is_share = computed(() => Boolean(view.value.share));
 const view_query = computed(() => view.value.query);
 const view_source_filter = computed(() => view.value.source_filter);
 const current_room_id = computed(() => room.value?.id);
-// A host's intent (a rule to remember, or a way of working to save as a workflow) under the answer that raised it, for the
-// owner only: the list lives on this computer. Shown from intent to outcome, in the same place; dismissed or lapsed ones go.
-// Only the owner's own management view: a cached list in this browser is not a grant to a guest or a shared page.
+// Strategy and memory proposals live on this computer: only the owner's own management view shows them, not a guest or a shared page.
 const experience_owner = computed(() => can_manage.value && !is_share.value && !view.value.guest && !order_mode);
 const owner_experience = computed(() => experience_owner.value ? view.value.launch.host_experience : null);
-const intent_lines = computed(() => {
-  const data = owner_experience.value, lines = new Map();
-  if (!data) return lines;
-  for (const source of [...(data.history || []), ...(data.suggestions || [])]) {
-    const item = experience_with_admission(source, data.admissions || []);
-    const room_of = item.source?.room_id ?? item.room_id;
-    if ((item.origin || "review") !== "intent" || room_of !== current_room_id.value || item.execution_id == null) continue;
-    if (["dismissed", "expired"].includes(item.status)) { lines.delete(item.execution_id); continue; }
-    lines.set(item.execution_id, item);
-  }
-  return lines;
-});
-// A review may cite another room. Only its own MOSS report can display those outputs.
-// Ordinary proposals belong to the execution that produced them, not to every reply citing the same user.
-function output_key(item, data) {
-  const here = current_room_id.value;
-  if (!here) return;
-  if (is_moss.value) {
-    const request = (item.sources || [item.source]).findLast(source =>
-      source?.kind === "moss" && source.room_id === here && source.cited === "user");
-    if (request) return request.execution_id ? `execution:${request.execution_id}` : request.message_id;
-    if (item.review_id != null && room.value.system_kind === "steward") {
-      const report = data.reviews?.find(row => row.source?.message_id === item.review_id);
-      if (report ? report.source.room_id === here : scheduled_duties.value.has(item.review_id)) return item.review_id;
-    }
-    return;
-  }
-  if ((item.source?.room_id ?? item.room_id) !== here || item.review_id != null) return;
-  if (item.execution_id != null && item.kind === "rule" && item.origin !== "intent")
-    return `execution:${item.execution_id}`;
-  return item.summary_message_id;
-}
-const experience_outputs = computed(() => {
-  const data = owner_experience.value;
-  const reports = new Map();
-  if (!data) return reports;
-  for (const item of [...(data.suggestions || []), ...(data.history || [])]) {
-    if (item.stage === "intent") continue;
-    const key = output_key(item, data);
-    if (key == null) continue;
-    if (!reports.has(key)) reports.set(key, { rules: [], links: [] });
-    const group = reports.get(key);
-    if (is_card_rule(item) && (item.decided_at || item.status === "pending")) group.rules.push({ ...item, entries_revision: data.entries_revision });
-    else group.links.push(experience_with_admission(item, data.admissions || []));
-  }
-  return reports;
-});
 // Document proposals (strategy or memory) under the owner's message they came from, in this room only.
 const document_proposals = computed(() => {
   const by_message = new Map(), here = current_room_id.value;
@@ -920,23 +864,6 @@ const document_proposals = computed(() => {
   }
   return by_message;
 });
-function answer_outputs(message) {
-  if (!owner_experience.value || message.withdrawn || message.author !== host_at(message.id)) return;
-  const request = experience_outputs.value.get(message.request_message_id);
-  const execution = experience_outputs.value.get(`execution:${message.execution_id}`);
-  if (!request || !execution) return request || execution;
-  return { rules: [...request.rules, ...execution.rules], links: [...request.links, ...execution.links] };
-}
-const intent_busy = reactive({});
-async function answer_intent(item, action) {
-  if (intent_busy[item.id]) return;
-  intent_busy[item.id] = true;
-  try {
-    if (action === "go") await bridge.start_experience_intent(item);
-    else await bridge.manage_experience({ action, id: item.id });
-  } catch (error) { bridge.notify("error", error.message); }
-  finally { delete intent_busy[item.id]; }
-}
 // Every view snapshot rebuilds these lists, empty ones included; the transcript's v-memo keys on them, so keep the old
 // reference while their content is the same.
 const sending_previews = stable_computed(() => view.value.sending_previews);
@@ -5123,7 +5050,6 @@ function message_card(message) {
   const expanded = expanded_answers.value.has(message.id);
   const preview = answer_preview(message);
   const reference = message.author === "用户" ? read_experience_reference(message.text) : null;
-  const outputs = answer_outputs(message);
   const body_html = reference ? bridge.render_room_markdown(reference.text) : preview?.html ?? message.rendered_text;
   // A folded excerpt runs the visuals it keeps too; one cut by the fold shows its top (user 2026-11-27, #14284).
   const visuals = message.visual_blocks;
@@ -5149,9 +5075,6 @@ function message_card(message) {
     rate_dispatch: Boolean(message.host_dispatch && view.value.access?.can_manage && !is_share.value),
     intervention_note: intervention_note(message),
     mute: mute_state(message), scheduled_duty: scheduled_duty(message),
-    experience_intent: intent_lines.value.get(message.execution_id),
-    experience_outputs: outputs?.links || NO_ITEMS,
-    rule_cards: outputs?.rules || NO_ITEMS,
     document_cards: (!message.withdrawn && document_proposals.value.get(message.id)) || NO_ITEMS,
     channel_out: channel_out_label(message)[0], channel_out_title: channel_out_label(message)[1],
     bot_avatar: is_bot_window.value ? room.value?.external_bot?.avatar || "" : "",
@@ -6137,37 +6060,6 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <small>{{ t("派活依据") }}</small>
               <div class="channel-message-text">
                 <button type="button" class="channel-dispatch-basis-text" :title="message.experience.text" @click="open_experience(message.experience.id)">{{ message.experience.text }}</button>
-                <UButton variant="link" size="xs" color="neutral" :label="t('这条不对')" @click="open_experience(message.experience.id, true)" />
-              </div>
-            </div>
-            <div v-for="intent in card.experience_intent ? [card.experience_intent] : []" :key="intent.id" class="channel-answer-summary channel-intent-line" role="group" :aria-label="t('主持人的意图')">
-              <small>{{ intent.kind === "workflow" ? t("想存成工作流") : t("想记下") }}</small>
-              <div class="channel-message-text">
-                <template v-if="intent.admission">
-                  <span v-if="intent.status === 'checking'" class="channel-intent-text" role="status"><UIcon name="i-lucide-loader" class="animate-spin" />{{ experience_status(intent.status) }}</span>
-                  <button v-else type="button" class="channel-intent-text channel-dispatch-basis-text" @click="open_suggestion(intent, intent.decided_at ? intent.entry_id : intent.admission.id)">
-                    {{ t("{status} · {text}", { status: experience_status(intent.status), text: intent.text }) }}
-                  </button>
-                </template>
-                <template v-else-if="intent.stage === 'intent' && intent.status === 'working'">
-                  <span class="channel-intent-text"><UIcon name="i-lucide-loader" class="animate-spin" />{{ t("后台处理中…") }}</span>
-                </template>
-                <template v-else-if="intent.stage === 'intent' && intent.status === 'failed'">
-                  <span class="channel-intent-text">{{ t("没做成") }}</span>
-                  <UButton size="xs" variant="soft" :label="t('重试')" :disabled="intent_busy[intent.id]" @click="answer_intent(intent, 'go')" />
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('不用')" :disabled="intent_busy[intent.id]" @click="answer_intent(intent, 'dismiss')" />
-                </template>
-                <template v-else-if="intent.stage === 'intent'">
-                  <span class="channel-intent-text" :title="intent.text">{{ intent.text }}</span>
-                  <UButton size="xs" variant="soft" :label="intent.kind === 'workflow' && intent.complete ? t('采纳') : t('去做')" :disabled="intent_busy[intent.id]" @click="answer_intent(intent, intent.kind === 'workflow' && intent.complete ? 'accept' : 'go')" />
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('不用')" :disabled="intent_busy[intent.id]" @click="answer_intent(intent, 'dismiss')" />
-                </template>
-                <button v-else-if="intent.decided_at" type="button" class="channel-intent-text channel-dispatch-basis-text" :title="intent.text" @click="open_suggestion(intent, intent.entry_id)">
-                  <UIcon name="i-lucide-check" class="channel-intent-done" />{{ t("已采纳：{text}", { text: intent.text }) }}
-                </button>
-                <button v-else type="button" class="channel-intent-text channel-dispatch-basis-text" @click="open_suggestion(intent, intent.id)">
-                  <UIcon name="i-lucide-check" class="channel-intent-done" />{{ intent.kind === "workflow" ? t("已生成一份工作流草稿 · 去确认") : t("已生成一条经验建议 · 去确认") }}
-                </button>
               </div>
             </div>
             <div v-if="card.recommendation" class="channel-recommendation" :class="`is-${card.recommendation.status}`" :aria-label="t('智能调度推荐')" aria-live="polite">
@@ -6187,21 +6079,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </template>
             </div>
             <div v-if="card.scheduled_duty" class="channel-proactive-mute is-done"><UIcon name="i-lucide-alarm-clock" /><span :title="card.scheduled_duty">{{ t("定时汇报 · {text}", { text: card.scheduled_duty }) }}</span></div>
-            <RuleSuggestionCard v-for="item in card.rule_cards" :key="`${view.file_cache_scope}:${current_room_id}:${item.id}`" :item="item" @review="open_experience(item.id)" />
             <ExperienceDocProposal v-for="item in card.document_cards" :key="`${view.file_cache_scope}:${current_room_id}:doc:${item.id}`" :item="item" />
-            <div v-if="card.experience_outputs.length && (card.scheduled_duty || message.author !== '用户')" class="channel-answer-summary channel-review-outputs">
-              <small>{{ t("本次产出") }}</small>
-              <ul class="channel-message-text">
-                <li v-for="item in card.experience_outputs" :key="item.id">
-                  <button type="button" class="channel-review-row" @click="open_suggestion(item, item.decided_at ? item.entry_id || item.id : item.admission?.id || item.id)">
-                    <UIcon :name="item.kind === 'workflow' ? 'i-lucide-workflow' : item.kind === 'room_strategy' ? 'i-lucide-door-open' : 'i-lucide-lightbulb'" class="channel-review-kind" :class="item.kind === 'workflow' ? 'is-workflow' : 'is-rule'" />
-                    <span class="channel-intent-text" :title="item.text">{{ item.text }}</span>
-                    <span class="channel-review-status" :class="`is-${item.status || 'pending'}`">{{ experience_status(item.status) }}</span>
-                    <UIcon name="i-lucide-chevron-right" class="channel-review-arrow" />
-                  </button>
-                </li>
-              </ul>
-            </div>
             <div v-if="card.mute === 'done'" class="channel-proactive-mute is-done"><UIcon name="i-lucide-bell-off" /><span>{{ t("已记下，同类提醒不再告诉你") }}</span></div>
             <form v-else-if="card.mute === 'open' || card.mute === 'sending'" class="channel-proactive-mute is-open" @submit.prevent="send_mute(message)">
               <UInput v-model="mute_reason" size="sm" autofocus :maxlength="200" :placeholder="t('为什么不用告诉你？一句话即可')" :aria-label="t('不用告诉你的原因')" :disabled="card.mute === 'sending'" @keydown.esc.prevent="mute_open = 0" />

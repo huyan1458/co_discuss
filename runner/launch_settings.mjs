@@ -6,6 +6,11 @@ import { adapter_profile, API_PROVIDERS, LEGACY_API_TARGETS, platform_adapters }
 import { atomic_json } from './files.mjs';
 
 const LOCK_WAIT_MS = 5000;
+const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const LEGACY_REVIEW_TEXT = /^(?:执行主持人经验每日排查|Run the daily host-experience review)/;
+
+export const EXPERIENCE_REVIEW_DUTY = 'host-experience-review';
+export const DEFAULT_REVIEW_DUTY_TEXT = '/dispatch-analysis\n\n复盘近期房间的派活与房主纠正；有明确依据时先用 document_read 读取当前文档，再用 document_propose 在本条消息下提策略或记忆修改确认卡，没有需要调整的地方就简短说明。';
 
 /** Serialize changes to launch-settings.json, including a migration on first read. */
 export function with_launch_settings_lock(home, action) {
@@ -61,10 +66,41 @@ function move_legacy_api_profiles(settings, participants) {
   return changed;
 }
 
+function migrate_review_duty(settings) {
+  const duties = settings.steward?.proactive?.duties;
+  if (!Array.isArray(duties)) return false;
+  let changed = false;
+  const next = duties.map(duty => {
+    if (duty?.id !== EXPERIENCE_REVIEW_DUTY) return duty;
+    const text = typeof duty.text === 'string' && duty.text.trim() && !LEGACY_REVIEW_TEXT.test(duty.text.trim())
+      ? duty.text.trim() : DEFAULT_REVIEW_DUTY_TEXT;
+    const weekdays = Array.isArray(duty.schedule?.weekdays)
+      ? [...new Set(duty.schedule.weekdays.filter(day => Number.isInteger(day) && day >= 0 && day <= 6))].sort() : [];
+    const clean = {
+      id: EXPERIENCE_REVIEW_DUTY,
+      text,
+      created_at: typeof duty.created_at === 'string' && duty.created_at ? duty.created_at : new Date().toISOString(),
+      schedule: {
+        at: typeof duty.schedule?.at === 'string' && TIME.test(duty.schedule.at) ? duty.schedule.at : '08:00',
+        ...(weekdays.length ? { weekdays } : {}),
+        ...(typeof duty.schedule?.timezone === 'string' && duty.schedule.timezone ? { timezone: duty.schedule.timezone } : {}),
+      },
+      deliver: ['window', 'channel'].includes(duty.deliver) ? duty.deliver : 'window',
+      ...(duty.disabled ? { disabled: true } : {}),
+    };
+    if (JSON.stringify(clean) === JSON.stringify(duty)) return duty;
+    changed = true;
+    return clean;
+  });
+  if (changed) settings.steward.proactive.duties = next;
+  return changed;
+}
+
 function migrate_settings(settings) {
   const participants = settings.participants || {};
   const foreign_moved = move_foreign_software(participants);
-  return move_legacy_api_profiles(settings, participants) || foreign_moved;
+  const review_moved = migrate_review_duty(settings);
+  return move_legacy_api_profiles(settings, participants) || foreign_moved || review_moved;
 }
 
 /**

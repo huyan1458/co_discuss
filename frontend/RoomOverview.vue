@@ -1199,7 +1199,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             </SettingToggleRow></dd></div>
           <!-- Duties stay listed whatever 主动汇报 is set to: a scheduled one runs with the switch off (Design_MOSS §3.6).
                The note and the list keep one frame for no duty, state duties, scheduled ones or both. -->
-          <div><dt>{{ t("交代给 MOSS 的职责") }}</dt><dd class="overview-duties">
+          <div id="moss-duties"><dt>{{ t("交代给 MOSS 的职责") }}</dt><dd class="overview-duties">
             <span class="overview-muted">{{ t("定时职责到点执行，不受“主动汇报”开关、活跃时段和屏蔽约束，删除即停止；其余职责在开启主动汇报时按房间状态提醒。") }}</span>
             <ul v-if="duties.length">
               <li v-for="item in duties" :key="item.id">

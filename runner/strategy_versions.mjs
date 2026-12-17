@@ -3,7 +3,6 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } f
 import { join } from 'node:path';
 
 import { AI_PLATFORMS, HOST_MODEL_RULES, custom_host_rule_model, member_platform } from './adapters/profiles.mjs';
-import { experiences, legacy_text } from './host_experience.mjs';
 import { t } from './i18n.mjs';
 
 const BRANCH = 'strategies';
@@ -14,7 +13,6 @@ const GIT_TIMEOUT_MS = 3000;
 const MAX_OUTPUT = 16 * 1024 * 1024;
 const STABLE = 'refs/tags/stable/';
 
-// Stable map order, but preserve the owner's order of rules and personal strategies.
 function selected_fields(source, select) {
   return Object.fromEntries(Object.keys(source || {}).sort().flatMap(key => {
     const value = select(key, source[key]);
@@ -31,33 +29,13 @@ function model_rule(id, rule) {
   };
 }
 
-function rule_fields({ id, text, enabled, expires_at }) {
-  return {
-    id: typeof id === 'string' ? id : '', text: typeof text === 'string' ? text : '',
-    enabled: enabled === true, expires_at: typeof expires_at === 'string' ? expires_at : null,
-  };
-}
-
-function trial_fields(room_id, changes) {
-  if (!room_id || !Array.isArray(changes)) return;
-  const rows = changes.filter(row => typeof row?.id === 'string').map(({ id, before, after }) => ({
-    id, before: before ? rule_fields(before) : null, after: after ? rule_fields(after) : null,
-  }));
-  return rows.length ? rows : undefined;
-}
-
-/** Project only owner-editable fields, including the legacy host paragraph as a single rule. */
+/** Project only owner-editable strategy documents and account prompt settings. */
 export function strategy_snapshot(settings) {
   const prompts = settings.system_prompts || {};
-  const { entries: rules, documents } = experiences(settings);
-  const entries = rules.map(rule_fields);
+  const documents = settings.host_experience?.documents;
   const { version, strategy, memory, created_at, summary } = documents || {};
-  const trials = selected_fields(settings.strategy_trials, trial_fields);
   return {
-    host_experience: { entries, ...(documents ? { documents: { version, strategy, memory, created_at, summary } } : {}) },
-    ...(Object.keys(trials).length ? { strategy_trials: trials } : {}),
-    host_strategies: (settings.host_strategies || []).filter(item =>
-      typeof item?.name === 'string' && typeof item.text === 'string').map(({ name, text }) => ({ name, text })),
+    host_experience: documents ? { documents: { version, strategy, memory, created_at, summary } } : {},
     system_prompts: {
       program: typeof prompts.program === 'string' ? prompts.program : '',
       platforms: selected_fields(prompts.platforms, (id, text) =>
@@ -142,7 +120,7 @@ function version_list(home) {
   } catch { return { versions: [], version_available: false }; }
 }
 
-/** List document saves without presenting unrelated profile or trial commits as new document versions. */
+/** List document saves without presenting unrelated profile commits as new document versions. */
 export function document_history(home) {
   const { versions, version_available: available } = version_list(home);
   if (!versions.length) return { available, versions: [] };
@@ -173,112 +151,20 @@ export function read_strategy_version(home, version) {
   } catch { return null; }
 }
 
-function restore_entries(settings, entries) {
-  const state = experiences(settings);
-  const existing = new Map(state.entries.map(item => [item.id, item]));
-  const now = new Date().toISOString();
-  const restored = entries.map(item => {
-    const current = existing.get(item.id);
-    if (current && JSON.stringify(rule_fields(current)) === JSON.stringify(item)) return current;
-    const metadata = current || { scope: 'global', source: { kind: 'user' }, created_at: now, uses: 0, last_used_at: null };
-    return { ...metadata, ...item, updated_at: now, user_modified: true };
-  });
-  settings.host_experience = { ...state, entries: restored };
-}
-
-function restore_snapshot(settings, current, target) {
-  const changed = key => JSON.stringify(current[key]) !== JSON.stringify(target[key]);
-  if (changed('host_experience')) restore_entries(settings, target.host_experience.entries);
-  if (changed('strategy_trials')) settings.strategy_trials = target.strategy_trials || {};
-  if (changed('host_strategies')) settings.host_strategies = target.host_strategies;
-  const prompts = { ...settings.system_prompts };
-  for (const [key, value] of Object.entries(target.system_prompts)) {
-    if (JSON.stringify(current.system_prompts[key]) === JSON.stringify(value)) continue;
-    if (typeof value === 'string' ? value : Object.keys(value).length) prompts[key] = value;
-    else delete prompts[key];
-  }
-  if (Object.hasOwn(prompts, 'host')) prompts.host = legacy_text(experiences(settings));
-  if (settings.system_prompts || Object.keys(prompts).length) settings.system_prompts = prompts;
-  if (!changed('participants')) return;
-  const participants = { ...settings.participants };
-  for (const name of new Set([...Object.keys(current.participants), ...Object.keys(target.participants)])) {
-    const profile = { ...participants[name] };
-    delete profile.system_prompt;
-    participants[name] = { ...profile, ...target.participants[name] };
-  }
-  settings.participants = participants;
-}
-
-function snapshot_rows(snapshot) {
-  const rows = new Map();
-  const add = (kind, key, value, room_id = '') => {
-    const id = room_id ? `${kind}:${room_id}:${key}` : `${kind}:${key}`;
-    rows.set(id, { kind, id, room_id, value });
-  };
-  for (const rule of snapshot.host_experience.entries) add('rule', rule.id, rule);
-  for (const strategy of snapshot.host_strategies) add('strategy', strategy.name, strategy.text);
-  const { program, platforms, host_model_rules } = snapshot.system_prompts;
-  if (program) add('prompt', 'program', program);
-  for (const [id, rule] of Object.entries(host_model_rules)) add('model', id, rule);
-  for (const [id, text] of Object.entries(platforms)) add('platform', id, text);
-  for (const [id, profile] of Object.entries(snapshot.participants)) add('member', id, profile.system_prompt);
-  for (const [room_id, trial] of Object.entries(snapshot.strategy_trials || {})) {
-    for (const row of trial) add('trial', row.id, row, room_id);
-  }
-  return rows;
-}
-
-function snapshot_changes(current, target) {
-  const from = snapshot_rows(current);
-  const to = snapshot_rows(target);
-  const changes = [];
-  for (const key of new Set([...from.keys(), ...to.keys()])) {
-    const before = from.get(key)?.value ?? null;
-    const after = to.get(key)?.value ?? null;
-    if (JSON.stringify(before) === JSON.stringify(after)) continue;
-    const { kind, id, room_id } = from.get(key) || to.get(key);
-    changes.push({ kind, id, room_id, before, after, conflict: false });
-  }
-  // Insertion and deletion are already visible above. Only compare relative order of retained rows.
-  const retained = (rows, other) => [...rows.keys()].filter(id => other.has(id));
-  const before = retained(from, to);
-  const after = retained(to, from);
-  if (before.some((id, index) => id !== after[index]))
-    changes.push({ kind: 'order', id: 'order', before, after, conflict: false });
-  return changes;
-}
-
 function version_error(code, http_status, message) {
   return Object.assign(new Error(message), { code, http_status, details: {} });
 }
 
-function mark_stable(home, version, stable) {
+/** Mark or unmark a published strategy commit as stable. */
+export function mark_strategy_stable(home, version, stable) {
+  if (!read_strategy_version(home, version))
+    throw version_error('invalid_strategy_version', 400, t('找不到该文档版本。'));
   if (typeof stable !== 'boolean')
-    throw version_error('invalid_strategy_stable', 400,
-      t('先用 version_list 读取历史，用 version_diff 带 version 查看差异。恢复或标记时提交 version 和 strategy_revision，标记另填布尔值 stable。'));
+    throw version_error('invalid_strategy_stable', 400, t('标记稳定版本时须提供布尔值 stable。'));
   try {
     const ref = STABLE + version;
     git(repository(home), stable ? ['update-ref', ref, version] : ['update-ref', '-d', ref]);
   } catch {
     throw version_error('strategy_version_write_failed', 503, t('无法保存 Git 项目，请检查项目目录和磁盘空间。'));
   }
-}
-
-/** Owner operations. The caller checks strategy_revision under lock and persists a restore as a new version. */
-export function version_action(home, settings, input) {
-  const { action, version } = input;
-  if (action === 'version_list') return version_list(home);
-  if (!['version_diff', 'version_restore', 'version_stable'].includes(action))
-    throw version_error('invalid_strategy_action', 400, t('未知的经验操作。'));
-  const target = read_strategy_version(home, version);
-  if (!target)
-    throw version_error('invalid_strategy_version', 400, t('预览对象无效或不唯一，请从可选对象中选择。'));
-  if (action === 'version_stable') {
-    mark_stable(home, version, input.stable);
-    return version_list(home);
-  }
-  const current = strategy_snapshot(settings);
-  const changes = snapshot_changes(current, target);
-  if (action === 'version_restore') restore_snapshot(settings, current, target);
-  return { changes, version_available: true };
 }

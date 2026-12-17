@@ -740,7 +740,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       throw new Error(t('用法：codiscuss admin daemon <list|logs ID|stop ID|stop-all> [--room ROOM] [--lines N]'));
     const room_id = values.room;
     let request = { action, room_id, id, lines: values.lines };
-    if (action === 'stop-all') {
+    if (action === 'stop-all' || action === 'clear') {
       const { revision } = await call('daemon', { action: 'list', room_id });
       if (typeof revision !== 'string' || !revision.trim()) throw new Error(t('全部关闭前须先读取后台服务列表并提供名单版本'));
       request = { action: 'stop_all', room_id, revision };

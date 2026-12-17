@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, inject, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { access_label, access_levels, access_options } from "../runner/expert_prompts.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -17,12 +17,41 @@ import { locale, t } from "./i18n.js";
 /**
  * MOSS's rail, laid out as a room's rail is (#15890): the software it runs on as one member row (state light, context
  * ring and configuration menu), then the work it has sent out with where each piece stands.
- * Emits `open-room` with the chosen room id and `open-reviews` for the owner's daily review panel.
+ * Emits `open-room` with the chosen room id, and `navigate` when it switches the room's tab (the phone drawer closes).
  */
 const { view, bridge, act } = inject("discussion");
-const emit = defineEmits(["open-room", "open-message", "open-reviews"]);
+const emit = defineEmits(["open-room", "open-message", "navigate"]);
 const scope = use_moss_scope(view);
 const settings = computed(() => moss_steward.settings);
+// 每日复盘 is an ordinary scheduled duty (`host-experience-review`): its time and switch here, its details in the overview's
+// duty list. `steward-duty` `list` also returns disabled duties (`disabled: true`); until it answers, the cached settings show.
+const REVIEW_DUTY = "host-experience-review";
+const listed_duties = ref(null);
+const review_duty = computed(() => (listed_duties.value || settings.value?.proactive?.duties || []).find((item) => item.id === REVIEW_DUTY) || null);
+const review_on = ref(null);
+const review_enabled = computed(() => review_on.value ?? Boolean(review_duty.value && !review_duty.value.disabled));
+const review_when = computed(() => duty_schedule_label(review_duty.value?.schedule || { at: "08:00" }));
+const review_shown = computed(() => kind.value === "steward" && view.value.access?.can_manage && !view.value.share && !view.value.guest);
+async function load_duties() {
+  if (!review_shown.value) return;
+  try { listed_duties.value = (await bridge.local_request("steward-duty", { action: "list" }))?.duties || null; }
+  catch { /* The cached settings stay on show. */ }
+}
+async function toggle_review(enabled) {
+  review_on.value = enabled;
+  try {
+    const result = await bridge.local_request("steward-duty", { action: "toggle", id: REVIEW_DUTY, enabled });
+    if (Array.isArray(result?.duties)) listed_duties.value = result.duties;
+    load_moss_steward(bridge).catch(() => {});
+  } catch (error) { bridge.notify("error", error.message); }
+  finally { review_on.value = null; }
+}
+async function open_duties() {
+  emit("navigate");
+  await act("tab", "overview");
+  await nextTick();
+  document.getElementById("moss-duties")?.scrollIntoView({ block: "center" });
+}
 
 // MOSS's own member in its room: its context in use is the same ring as on any member's row (#15623).
 const moss_member = computed(() => (view.value.room?.free?.members || []).find((member) => member.status !== "removed"));
@@ -80,7 +109,7 @@ function open_schedule_dialog(item = null) {
   schedule_time_open.value = false;
   schedule_open.value = true;
 }
-// The time row is a big clock that opens the hour and minute wheels in place, the same control as 每日复盘's time.
+// The time row is a big clock that opens the hour and minute wheels in place, a shared control.
 const schedule_time_open = ref(false), schedule_time_picker = ref(null);
 function toggle_schedule_time() {
   if (schedule_time_open.value) schedule_time_picker.value?.settle();
@@ -270,6 +299,7 @@ async function load() {
   catch (error) { if (moss_scope_state.generation === connection && !moss_steward.settings) bridge.notify("error", error.message); }
 }
 watch(scope, load, { immediate: true });
+watch([scope, review_shown], load_duties, { immediate: true });
 
 // This window's software: the private chat's own, a group's own or else 主理人's, 主理人's.
 const window_software = computed(() => {
@@ -559,11 +589,13 @@ const loaded_work = computed(() => {
       </div>
       </UContextMenu>
     </section>
-    <section v-if="kind === 'steward' && view.access?.can_manage && !view.share && !view.guest" class="pb-section">
-      <button type="button" class="moss-reviews-link" aria-haspopup="dialog" @click="emit('open-reviews')">
-        <UIcon name="i-lucide-calendar-clock" /><span>{{ t("每日复盘") }}</span>
-        <UIcon name="i-lucide-chevron-right" class="moss-reviews-arrow" />
-      </button>
+    <section v-if="review_shown" class="pb-section">
+      <div class="moss-review-row">
+        <button type="button" class="moss-review-link" :title="t('在概览的职责列表里查看')" @click="open_duties">
+          <UIcon name="i-lucide-alarm-clock" /><span>{{ t("每日复盘") }}</span><span class="moss-review-when">{{ review_when }}</span>
+        </button>
+        <USwitch :model-value="review_enabled" size="xs" :disabled="!settings" :aria-label="t('启用或停用每日复盘')" @update:model-value="toggle_review" />
+      </div>
     </section>
     <section v-if="!is_bot" class="pb-section moss-work" :aria-label="t('派出的工作')">
       <h4 class="moss-heading">{{ t("派出的工作") }}<span v-if="work.length">{{ work.length }}</span></h4>
@@ -588,7 +620,7 @@ const loaded_work = computed(() => {
       :title="t('删除「{name}」', { name: bot_display_name })"
       :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"
       :confirm-label="t('删除')" :busy="bot_deleting" @confirm="delete_bot" />
-    <!-- Same grouped look as 每日复盘: a master switch, then labelled groups of rows, the big clock opening the wheels. -->
+    <!-- A master switch, then labelled groups of rows, the big clock opening the wheels. -->
     <USlideover v-if="is_bot" v-model:open="schedule_open" :title="schedule_draft.id ? t('编辑定时任务') : t('添加定时任务')">
       <template #body>
         <div class="sched-settings" :class="{ 'is-off': !schedule_draft.enabled }">
@@ -648,9 +680,10 @@ const loaded_work = computed(() => {
 <style scoped>
 /* Section spacing, heading type, the member row, lights and the title bar all come from the room rail (`pb-*`). */
 .moss-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.moss-reviews-link { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; text-align: left; }
-@media (hover: hover) { .moss-reviews-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
-.moss-reviews-arrow { margin-left: auto; color: var(--ui-text-muted); }
+.moss-review-row { display: flex; align-items: center; gap: 8px; padding-right: 6px; }
+.moss-review-link { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 32px; padding: 4px 6px; border-radius: 6px; color: var(--ui-text-toned); font-size: 13px; text-align: left; }
+@media (hover: hover) { .moss-review-link:hover { background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
+.moss-review-when { margin-left: auto; color: var(--ui-text-muted); font-size: 12px; }
 .moss-heading > span { font-weight: 400; font-variant-numeric: tabular-nums; }
 /* The one row is not something to press, so it has no hover fill and starts flush with the heading. */
 .moss-member { align-items: start; padding: 4px 0; }
@@ -707,7 +740,7 @@ const loaded_work = computed(() => {
 .moss-bot-schedule-source { overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-schedule-source .subtle-link { font-size: inherit; font-variant-numeric: tabular-nums; }
 .moss-bot-schedule-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; }
-/* Schedule editor: mirrors the 每日复盘 panel in ExperiencePage (`review-*`), kept local because that page may not be mounted. */
+/* Schedule editor for an external bot's scheduled triggers. */
 .sched-settings { display: grid; gap: 8px; }
 .sched-group { overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
 .sched-group + .sched-group-title, .sched-foot + .sched-group-title { margin-top: 8px; }

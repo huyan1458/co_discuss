@@ -16,9 +16,7 @@ import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platfor
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
-import { applicable_text, citable_entries, experiences } from './host_experience.mjs';
 import { host_documents } from './experience_documents.mjs';
-import { strategy_scope } from './strategy_trials.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
@@ -1147,7 +1145,7 @@ function task_cli(adapter) {
 }
 
 // Resolve once so a concurrent settings write cannot split the host prompt from its citable rules.
-function prompt_context(home, settings, room_id, selection = '') {
+function prompt_context(home, settings, _room_id, selection = '') {
   try {
     settings ??= launch_settings(home);
     const docs = settings.host_experience?.documents;
@@ -1155,11 +1153,8 @@ function prompt_context(home, settings, room_id, selection = '') {
       const scope = with_channel_locale(home, () => host_documents(docs, selection));
       return { layers: { ...settings.system_prompts, host: scope.host }, scope };
     }
-    const scope = strategy_scope(settings, room_id);
-    const state = scope.changes.length ? scope : experiences(settings);
-    const host = with_channel_locale(home, () => applicable_text(state));
-    return { layers: { ...settings.system_prompts, host }, scope };
-  } catch { return { layers: {} }; }
+    return { layers: { ...settings.system_prompts, host: '' }, scope: { entries: [], version: 0 } };
+  } catch { return { layers: {}, scope: { entries: [], version: 0 } }; }
 }
 
 /** Resolve account prompts, optionally including one room's trial rules for the host. */
@@ -2781,19 +2776,10 @@ export class FreeRoomRunner {
     this.save(member.name, { status: 'idle', error: reason });
     this.stop_member(member.name);
   }
-  /** A synced list takes precedence over account defaults, even after a local trial ends. */
+  /** Sync the active document lines and version so the website can verify host citations. */
   async send_host_experience(scope, execution_id) {
     try {
-      if (scope.version) {
-        await api(this.config, '/host-experience', { execution_id, version: scope.version, experience: scope.entries });
-        return;
-      }
-      if (own_website(this.config.site)) {
-        const key = 'room-experience-synced';
-        if (scope.trial) this.store.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?,?)').run(key, '1');
-        else if (!this.store.db.prepare('SELECT 1 FROM metadata WHERE key=?').get(key)) return;
-      }
-      await api(this.config, '/host-experience', { experience: citable_entries(scope) });
+      if (scope?.version) await api(this.config, '/host-experience', { execution_id, version: scope.version, experience: scope.entries });
     } catch (error) { this.log(`主持人经验未能同步到网站：${error.message}`); }
   }
   /** Attach status and read entry points, never inline the implementation context into a wake-up. */

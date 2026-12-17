@@ -3301,24 +3301,8 @@ def set_host_strategy(connection, room_id, token, payload):
     if connection.execute("SELECT archived FROM room_directory WHERE room_id=?", (room_id,)).fetchone()[0]:
         raise ValueError(Text("房间已存档；恢复后才能修改话题资料"))
     if "append" in payload:
-        return append_host_strategy(connection, room_id, payload)
+        raise ValueError("旧版房间策略追加建议已停用，请直接设置 host_strategy。")
     strategy = host_strategy_text(payload.get("host_strategy"))
-    connection.execute("UPDATE rooms SET host_strategy=? WHERE id=?", (strategy, room_id))
-    return {"host_strategy": strategy}
-
-
-def append_host_strategy(connection, room_id, payload):
-    """Append one owner-confirmed suggestion exactly once."""
-    key = payload.get("submission_id")
-    addition = host_strategy_text(payload["append"])
-    if not addition or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f-]{36}", key):
-        raise ValueError(Text("{field} 须为不超过 {limit} 字的文本", field="submission_id", limit=36))
-    current = connection.execute("SELECT host_strategy FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
-    applied = connection.execute(
-        "INSERT OR IGNORE INTO room_strategy_appends VALUES (?,?)", (room_id, key)).rowcount
-    if not applied:
-        return {"host_strategy": current}
-    strategy = host_strategy_text("\n\n".join(filter(None, (current, addition))))
     connection.execute("UPDATE rooms SET host_strategy=? WHERE id=?", (strategy, room_id))
     return {"host_strategy": strategy}
 
@@ -5695,25 +5679,8 @@ def save_host_experience(connection, room_id, token, payload):
 
 
 def account_experience_entries(connection, room_id):
-    """The rules in the service directory of the account which controls this registered room, on its own computer."""
-    home = connection.service_home
-    if not home:
-        return []
-    settings = json.loads((home / "launch-settings.json").read_text(encoding="utf-8-sig"))
-    paths = json.loads((home / "rooms.json").read_text(encoding="utf-8-sig"))["configs"]
-    for path in paths:
-        try:
-            config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-        if config.get("room") == room_id and api_actor(connection, room_id, config.get("token", "")) == "owner":
-            break
-    else:
-        return []
-    if "host_experience" not in settings and settings.get("system_prompts", {}).get("host"):
-        return [{"id": "host", "text": settings["system_prompts"]["host"], "scope": "global", "enabled": True}]
-    state = settings.get("host_experience", {})
-    return [] if state.get("documents", {}).get("version") else state.get("entries", [])
+    """Legacy account rules in launch-settings.json are retired; only active synced host documents apply."""
+    return []
 
 
 def document_excerpt(sent, identifier, execution_id):
@@ -6737,35 +6704,10 @@ def room_intervention_notes(connection, room_id):
     return {"messages": messages, "executions": executions}
 
 
-def start_experience_intent(connection, room_id, token, payload):
-    """The owner agreed to a host's intent: wake the host once in the background to finish it.
-
-    The notice names only the intent and the execution that raised it, so the owner's preference itself stays off the
-    shared transcript; the host proposed it and reads the rest from its own session. It costs no round of a chain.
-    """
+def start_experience_intent(connection, room_id, token, _payload):
+    """Retired legacy intent bar endpoint."""
     require_owner(connection, room_id, token)
-    intent_id, execution_id = payload.get("intent_id"), payload.get("execution_id")
-    if not isinstance(intent_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", intent_id):
-        raise ValueError(Text("意图编号无效。"))
-    chain_id = None
-    if isinstance(execution_id, int) and not isinstance(execution_id, bool):
-        row = connection.execute("""SELECT r.chain_id, r.message_id FROM member_requests r JOIN member_executions e ON e.id=r.execution_id
-            JOIN room_members m ON m.id=e.member_id WHERE e.id=? AND e.room_id=? AND m.role='host' ORDER BY r.id LIMIT 1""", (execution_id, room_id)).fetchone()
-        chain_id = row and (row["chain_id"] or row["message_id"])
-    if not chain_id:
-        raise ValueError(Text("找不到提出这条意图的执行。"))
-    text = Text("用户同意你在执行 #{execution_id} 中提出的意图（编号 {intent_id}）。请在后台完成，不占用主线：起草较长时派一位成员用 --detach 去写，本次执行尽快结束，等它交回再提交。经验用 experience-propose 带 intent 字段提交成品；工作流先用 workflow-creator 写出草稿并保存为未启用，再提交 kind 为 workflow 的成品。做不成就在回答里说明原因。",
-                execution_id=execution_id, intent_id=intent_id)
-    attempt = payload.get("attempt", 1)
-    if not isinstance(attempt, int) or isinstance(attempt, bool) or not 1 <= attempt <= 1000:
-        raise ValueError(Text("意图编号无效。"))
-    # One wake per attempt: the same request sent again (a lost response) does not wake the host twice.
-    key = f"experience:{intent_id}:{attempt}"
-    if connection.execute("SELECT 1 FROM free_host_wakes WHERE room_id=? AND key=?", (room_id, key)).fetchone():
-        return {"ok": True, "duplicate": True}
-    if not wake_host(connection, room_id, chain_id, text, key):
-        raise ValueError(Text("主持人不在房间，无法交给它去做。"))
-    return {"ok": True}
+    raise ValueError("意图条已停用，请由主持人在原消息下用 document_propose 提交确认卡。")
 
 
 def save_dispatch_reason(connection, room_id, token, payload):

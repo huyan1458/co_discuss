@@ -938,9 +938,5 @@
   "主持策略未保存：{value1}": "Host strategy not saved: {value1}",
   "个人策略未保存：{value1}": "Personal strategies not saved: {value1}",
   "旁观席已换成 {name}，没有撤下；已刷新为最新状态。": "The observer seat has changed to {name}, so nobody was removed; refreshed to the latest state.",
-  "旁观席已经撤下；已刷新为最新状态。": "The observer seat is already empty; refreshed to the latest state.",
-  "「{title}」会在下次复盘时一定看。": "MOSS will look at “{title}” in the next review.",
-  "已把「{title}」移出下次复盘。": "Removed “{title}” from the next review.",
-  "移出下次复盘": "Remove from next review",
-  "加入下次复盘": "Add to next review"
+  "旁观席已经撤下；已刷新为最新状态。": "The observer seat is already empty; refreshed to the latest state."
 }

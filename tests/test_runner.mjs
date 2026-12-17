@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { applicable_text, change_experience, admission_view, change_managed_experience, experience_entries_revision, experience_suggestions, experiences } from '../runner/host_experience.mjs';
 import { room_text, room_payload } from '../runner/room_text.mjs';
-import { EXPERIENCE_REVIEW_DUTY, occurrence, proactive_settings, read_review_context, review_context, review_preferences, review_records, review_run_failed, select_review_rooms, scheduled_review_status, steward_proactive_tick } from '../runner/steward_proactive.mjs';
+import { DEFAULT_REVIEW_DUTY_TEXT, EXPERIENCE_REVIEW_DUTY, occurrence, proactive_settings, revise_proactive_list, scheduled_duties, steward_proactive_tick } from '../runner/steward_proactive.mjs';
 
 test('room-owned reasons carry source templates while replies and truncated text retain original content', () => {
   const reason = room_text('投递失败：{detail}', { detail: 'external error 原文' });
@@ -10409,209 +10408,6 @@ test('a classified failure survives a lost report and restart without another de
   assert.equal(state.calls.filter(call => call === `POST /executions/${execution.id} fail`).length, 2);
 });
 
-test('host experience migrates a multiline preference once and preserves the legacy editor', () => {
-  const home = mkdtempSync(join(tmpdir(), 'experience-'));
-  try {
-    const path = join(home, 'launch-settings.json');
-    writeFileSync(path, JSON.stringify({ system_prompts: { host: 'first\nsecond' } }));
-    for (let run = 0; run < 2; run++) save_launch_settings(home, { experience: { action: 'list' } });
-    const stored = JSON.parse(readFileSync(path, 'utf8'));
-    assert.equal(stored.system_prompts.host, undefined);
-    assert.deepEqual(stored.host_experience.entries.map(item => item.text), ['first\nsecond']);
-    const changed = save_launch_settings(home, { system_prompts: { host: 'new' } });
-    assert.equal(changed.system_prompts.host, 'new');
-    assert.equal(changed.host_experience.entries[0].id, 'host');
-    assert.deepEqual(changed.host_experience.admissions ?? [], []);
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('room intents and daily-review suggestions move through their states only by the right hands', () => {
-  const state = { entries: [], suggestions: [] };
-  const host = { kind: 'host', room_id: 'r1', message_id: 5, cited: 'user', project: '', execution_id: 7 };
-  const moss = { kind: 'moss', room_id: 'r2', message_id: 9, cited: 'dispatch', project: '', review_id: 100 };
-  assert.throws(() => change_experience(state, { action: 'propose', stage: 'intent', text: 'x' }, moss), /只有房间主持人/);
-  for (let index = 0; index < 11; index++) change_experience(state, { action: 'propose', stage: 'intent', text: `intent ${index}` }, host);
-  const [intent] = state.suggestions;
-  assert.throws(() => change_experience(state, { action: 'accept', id: intent.id }), /还没有做成/);
-  assert.throws(() => change_experience(state, { action: 'propose', intent: intent.id, text: 'Early' }, host), /找不到要完成的意图/);
-  change_experience(state, { action: 'go', id: intent.id });
-  assert.equal(state.suggestions[0].status, 'working');
-  change_experience(state, { action: 'fail', id: intent.id, unconfirmed: true });
-  change_experience(state, { action: 'go', id: intent.id });
-  assert.deepEqual([state.suggestions[0].status, state.suggestions[0].attempts], ['working', 1]);
-  const finish = { action: 'propose', intent: intent.id, text: 'Rule', scope: 'global' };
-  for (const fields of [{}, { stage: 'intent' }, { why: 'x'.repeat(201) }]) {
-    assert.throws(() => change_experience(state, { ...finish, ...fields }, host), /修改原因|The reason/);
-  }
-  change_experience(state, { ...finish, why: 'See #6' }, { ...host, message_id: 6 });
-  assert.deepEqual([state.suggestions[0].id, state.suggestions[0].stage, state.suggestions[0].execution_id], [intent.id, 'product', 7]);
-  change_experience(state, { action: 'accept', id: intent.id });
-  assert.deepEqual(state.history.map(item => [item.status, item.origin, item.execution_id]), [['accepted', 'intent', 7]]);
-  change_experience(state, { action: 'propose', text: 'A', why: 'See #9', situation: '  Before a review  ' }, moss);
-  const daily = state.suggestions.at(-1);
-  assert.throws(() => change_experience(state, { action: 'propose', update: daily.id, text: 'A2' }, moss), /正在深化/);
-  change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-1' });
-  assert.equal(state.suggestions.at(-1).refine_submission, 'send-back-1');
-  assert.throws(() => change_experience(state, { action: 'accept', id: daily.id }), /正在由 MOSS 深化/);
-  assert.throws(() => change_experience(state, { action: 'propose', update: daily.id, text: 'A2' }, host), /正在深化/);
-  change_experience(state, { action: 'propose', update: daily.id, text: 'A2', why: '  See #11  ' }, { ...moss, room_id: 'steward', message_id: 11 });
-  assert.deepEqual(experience_suggestions(state).map(row => [row.situation, row.why]).at(-1), ['Before a review', 'See #11']);
-  assert.deepEqual([daily.id, 'A2', 'pending'], [state.suggestions.at(-1).id, state.suggestions.at(-1).text, state.suggestions.at(-1).status]);
-  change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-1' });
-  assert.equal(state.suggestions.at(-1).status, 'pending');
-  change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-2' });
-  change_experience(state, { action: 'unrefine', ids: [daily.id] });
-  change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-3' });
-  change_experience(state, { action: 'refine', ids: [daily.id], submission: 'send-back-2' });
-  assert.equal(state.suggestions.at(-1).refine_submission, 'send-back-3');
-  assert.equal(state.suggestions.at(-1).review_id, 100);
-  assert.equal(state.suggestions.at(-1).sources.length, 2);
-  change_experience(state, { action: 'propose', kind: 'workflow', text: 'Steps', workflow: 'wf', why: 'See #9' }, moss);
-  assert.throws(() => change_experience(state, { action: 'accept', id: state.suggestions.at(-1).id }), /工作流页/);
-  const draft = state.suggestions.at(-1);
-  change_experience(state, { action: 'refine', id: draft.id });
-  change_experience(state, { action: 'propose', update: draft.id, text: 'Steps 2', why: 'See #12', situation: 'New situation' }, { ...moss, room_id: 'steward', message_id: 12 });
-  assert.deepEqual([state.suggestions.at(-1).kind, state.suggestions.at(-1).workflow], ['workflow', 'wf']);
-  assert.equal(state.suggestions.at(-1).situation, 'New situation');
-  change_experience(state, { action: 'dismiss', ids: [daily.id] });
-  assert.deepEqual(state.history.at(-1), { ...state.history.at(-1), status: 'dismissed', review_id: 100, scene: 'daily' });
-  assert.deepEqual([state.history.at(-1).situation, state.history.at(-1).why], ['Before a review', 'See #11']);
-});
-
-test('host experience bounds and expires suggestions and preserves reviewed provenance', () => {
-  const state = experiences({}), project = resolve('project'), sub = resolve(project, 'module');
-  const source = { kind: 'host', room_id: 'demo', message_id: 3, project: sub };
-  const submit = text => change_experience(state, { action: 'propose', scope: project, text, why: 'See #3' }, source);
-  assert.throws(() => submit('x'.repeat(301)));
-  for (let i = 0; i < 10; i++) {
-    submit('x'.repeat(300));
-    state.suggestions.at(-1).scope = resolve('legacy', String(i));
-  }
-  assert.throws(() => submit('full'));
-  state.suggestions[0].created_at = '2000-01-01';
-  submit('new');
-  assert.equal(state.suggestions.length, 10);
-  const id = state.suggestions[0].id;
-  change_experience(state, { action: 'seen', ids: [id] });
-  assert.equal(state.suggestions.filter(item => item.seen).length, 1);
-  change_experience(state, { action: 'accept', id });
-  change_experience(state, { action: 'edit', id: state.entries[0].id, text: 'edited' });
-  assert.deepEqual(state.entries[0].source, source);
-  assert.equal(state.entries[0].user_modified, true);
-  assert.match(applicable_text(state), /edited/);
-  assert.equal(state.entries[0].scope, 'global');
-});
-
-test('experience details trim Unicode limits, exempt owner drafts and preserve legacy deletion reasons', () => {
-  const state = experiences({});
-  const source = { kind: 'host', room_id: 'r', message_id: 7, excerpt: 'Original words' };
-  const intent = { action: 'propose', stage: 'intent', text: 'Keep the wording' };
-  assert.throws(() => change_managed_experience(state, { ...intent, why: '字'.repeat(201) }, source), /修改原因|The reason/);
-  change_managed_experience(state, intent, source);
-  const [draft] = state.suggestions;
-  change_managed_experience(state, { action: 'go', id: draft.id });
-  assert.deepEqual([draft.stage, draft.text], ['product', 'Original words']);
-  assert.match(draft.why, /#7/);
-
-  change_managed_experience(state, { ...intent, kind: 'workflow' }, source);
-  const workflow = state.suggestions.at(-1);
-  change_managed_experience(state, { action: 'go', id: workflow.id });
-  const completion = { action: 'propose', intent: workflow.id, kind: 'workflow', workflow: 'draft', text: 'Workflow outline' };
-  for (const why of [undefined, '字'.repeat(201)]) {
-    assert.throws(() => change_managed_experience(state, { ...completion, why }, source), /修改原因|The reason/);
-  }
-  change_managed_experience(state, { ...completion, why: 'See #7' }, source);
-  assert.deepEqual([state.suggestions.at(-1).stage, state.suggestions.at(-1).why], ['product', 'See #7']);
-
-  const owner = { action: 'suggest', text: 'Owner wording' };
-  assert.throws(() => change_managed_experience(state, { ...owner, why: '字'.repeat(201) }), /修改原因|The reason/);
-  assert.throws(() => change_managed_experience(state, { ...owner, situation: '𠮷'.repeat(31) }), /适用场景|The situation/);
-  change_managed_experience(state, { ...owner, situation: '  ' + '𠮷'.repeat(30) + '  ' });
-  assert.equal(state.suggestions.at(-1).situation, '𠮷'.repeat(30));
-  assert.equal(state.suggestions.at(-1).why, undefined);
-
-  state.suggestions.push({ id: 'legacy', text: 'Old reason', remove: true, created_at: new Date().toISOString(), source });
-  const legacy = experience_suggestions(state).at(-1);
-  assert.deepEqual([legacy.after, legacy.text, legacy.why], [null, 'Old reason', undefined]);
-  change_managed_experience(state, { action: 'dismiss', id: legacy.id });
-  assert.deepEqual([state.history.at(-1).text, state.history.at(-1).why], ['Old reason', undefined]);
-});
-
-test('host experience applies legacy project rules and counts all enabled rules toward one cap', () => {
-  const entries = Array.from({ length: 20 }, (_, index) => ({
-    id: String(index), scope: resolve('legacy', String(index)), text: 'Legacy rule', enabled: true,
-  }));
-  const state = experiences({ host_experience: { entries, suggestions: [] } });
-  assert.equal(applicable_text(state).split('\n\n').length, 20);
-  assert.throws(() => change_experience(state, { action: 'add', text: 'Another rule' }));
-  change_experience(state, { action: 'edit', id: '0', text: 'Edited rule', scope: 'ignored' });
-  assert.equal(state.entries.find(item => item.id === '0').scope, 'global');
-  change_experience(state, { action: 'disable', id: '1' });
-  change_experience(state, { action: 'add', text: 'Another rule', scope: 'ignored' });
-  assert.throws(() => change_experience(state, { action: 'enable', id: '1' }));
-  assert.doesNotMatch(applicable_text(state), /\[1\]/);
-});
-
-test('host experience removal suggestions require owner acceptance', () => {
-  const state = experiences({}), source = { kind: 'moss', room_id: 'demo', message_id: 10 };
-  change_experience(state, { action: 'add', text: 'Old rule' });
-  const id = state.entries[0].id;
-  change_experience(state, { action: 'propose', id, why: 'Superseded #10', remove: true }, source);
-  assert.equal(state.suggestions[0].text, '');
-  assert.equal(state.entries.length, 1);
-  change_experience(state, { action: 'accept', id: state.suggestions[0].id });
-  assert.deepEqual(state.entries, []);
-  assert.deepEqual(state.suggestions, []);
-});
-
-test('host experience rejects missing provenance and injects an accepted rule globally', () => {
-  const state = experiences({});
-  const scope = resolve('project'), input = { action: 'propose', text: 'Prefer a reviewer', why: 'See #123', scope };
-  assert.throws(() => change_experience(state, input));
-  change_experience(state, input, { kind: 'host', room_id: 'demo', message_id: 123, project: scope });
-  assert.equal(applicable_text(state), '');
-  change_experience(state, { action: 'accept', id: state.suggestions[0].id });
-  const id = state.entries[0].id;
-  assert.equal(applicable_text(state), `[${id}] Prefer a reviewer`);
-  assert.equal(state.entries[0].scope, 'global');
-  change_experience(state, { action: 'disable', id });
-  assert.equal(applicable_text(state), '');
-});
-
-const admission_token = job => ({ id: job.id, attempt: job.attempt, entries_revision: job.entries_revision });
-const admission_sections = (...ids) => ({ requirements: ids, delegation: [], progress: [] });
-const run_admission = (state, job, fields) => change_managed_experience(state,
-  { action: 'admission-result', ...admission_token(job), ...fields }, null, true);
-
-const merge_candidates = (state, ids, moss = true) => change_managed_experience(state,
-  { action: 'merge', ids, entries_revision: experience_entries_revision(state) }, null, false, moss);
-const add_candidate = (state, input) => {
-  change_managed_experience(state, { action: 'suggest', ...input });
-  return state.suggestions.at(-1);
-};
-
-test('experience refinement updates candidates from owners, hosts and room summaries in place', () => {
-  const state = experiences({});
-  change_managed_experience(state, { action: 'suggest', text: 'Owner draft' });
-  const host = { kind: 'host', room_id: 'room', message_id: 1 };
-  change_managed_experience(state, { action: 'propose', text: 'Host draft', why: 'See #1' }, host);
-  change_managed_experience(state, { action: 'propose', text: 'Summary draft', why: 'See #2' },
-    { ...host, message_id: 2, summary_message_id: 3 });
-  for (const original of [...state.suggestions]) {
-    change_managed_experience(state, { action: 'refine', id: original.id, submission: 'refinement-1' });
-    assert.equal(state.suggestions.find(row => row.id === original.id).status, 'refining');
-    change_managed_experience(state, { action: 'propose', update: original.id, text: 'Refined', why: 'Owner requested revision #4' },
-      { kind: 'moss', room_id: 'moss', message_id: 4 });
-    const updated = state.suggestions.find(row => row.id === original.id);
-    assert.equal(updated.text, 'Refined');
-    assert.equal(updated.status, 'pending');
-    assert.deepEqual(updated.source, original.source);
-    assert.equal(updated.summary_message_id, original.summary_message_id);
-  }
-  assert.equal(state.suggestions.length, 3);
-  assert.equal(state.entries.length, 0);
-});
-
 test('experience reference separates owner words from snapshots and preserves legacy text', async () => {
   const { quote_experiences, read_experience_reference } = await import('../runner/experience_reference.mjs');
   const items = [{ id: 'rule-1', text: '采纳 \n --> <script> "quoted"', candidate: true }];
@@ -10621,352 +10417,7 @@ test('experience reference separates owner words from snapshots and preserves le
   assert.equal(read_experience_reference('<!--codiscuss-experience:v1\n{}\n-->\n\nwords'), null);
 });
 
-test('experience batch holds candidates, merges the full ledger once and restores it on undo', () => {
-  const state = experiences({});
-  const old = change_managed_experience(state, { action: 'add', text: 'Review changes' });
-  const disabled = change_managed_experience(state, { action: 'add', text: 'Disabled note' });
-  change_managed_experience(state, { action: 'disable', id: disabled.id });
-  const source = { kind: 'host', room_id: 'r', message_id: 1 };
-  change_managed_experience(state, { action: 'propose', text: 'Review migrations', why: 'See #1' }, source);
-  const [host_draft] = state.suggestions;
-  const owner_draft = add_candidate(state, { text: 'Publish after review' });
-  assert.deepEqual(experience_suggestions(state).map(row => row.selected), [false, true]);
-  assert.throws(() => change_managed_experience(state, { action: 'merge', ids: [owner_draft.id] }), { http_status: 400 });
-
-  const job = merge_candidates(state, [host_draft.id, owner_draft.id]);
-  const remaining = add_candidate(state, { text: 'Other' });
-  change_managed_experience(state, { action: 'select', id: remaining.id, selected: false });
-  assert.equal(job.status, 'checking');
-  assert.throws(() => merge_candidates(state, [remaining.id]), { http_status: 409 });
-  const result = { outcome: 'pass', rules: [
-    { id: old.id, merge_ids: [host_draft.id], text: 'Review changes including migrations' },
-    { id: owner_draft.id, text: owner_draft.text },
-  ], sections: admission_sections(old.id, owner_draft.id) };
-  assert.throws(() => run_admission(state, job, { ...result, rules: result.rules.slice(1) }));
-  assert.deepEqual(state.entries.map(row => row.text), ['Review changes', 'Disabled note']);
-  run_admission(state, job, result);
-  assert.equal(job.status, 'effective');
-  assert.equal(admission_view(state).admissions.at(-1).can_undo, true);
-  assert.match(job.before, /Review changes/);
-  assert.match(job.after, /including migrations/);
-  assert.equal(state.entries.find(row => row.id === old.id).sources.at(-1).message_id, 1);
-  assert.equal(state.entries.find(row => row.id === disabled.id).enabled, false);
-  assert.deepEqual(state.suggestions.map(row => row.id), [remaining.id]);
-  change_managed_experience(state, { action: 'undo-merge', id: job.id });
-  assert.deepEqual(state.entries.map(row => row.text), ['Review changes', 'Disabled note']);
-  assert.deepEqual(state.suggestions.map(row => [row.id, row.selected]), [[remaining.id, false], [host_draft.id, true], [owner_draft.id, true]]);
-  assert.equal(state.history.at(-1).status, 'merge_undone');
-});
-
-test('experience batch conflict and stale results do not modify the ledger', () => {
-  const state = experiences({});
-  const old = change_managed_experience(state, { action: 'add', text: 'Always review' });
-  const draft = add_candidate(state, { text: 'Never review' });
-  const first = merge_candidates(state, [draft.id]);
-  const conflict = { outcome: 'conflict', reason: 'The rules disagree.', conflicts: [{ left_id: old.id, right_id: draft.id, scenario: 'All changes' }] };
-  assert.throws(() => run_admission(state, first, { ...conflict, reason: 'First sentence. Another sentence.' }));
-  assert.throws(() => run_admission(state, first, { ...conflict, conflicts: [{ ...conflict.conflicts[0], scenario: '第一句。第二句。' }] }));
-  run_admission(state, first, conflict);
-  assert.equal(first.reason, conflict.reason);
-  assert.deepEqual(first.conflicts, [{ left_id: old.id, right_id: draft.id, left_text: 'Always review', right_text: 'Never review',
-    left_candidate_id: null, right_candidate_id: draft.id, left_source: null, right_source: { kind: 'user' }, scenario: 'All changes' }]);
-  assert.equal(state.suggestions[0].selected, false);
-  assert.throws(() => merge_candidates(state, [draft.id]), { http_status: 409 });
-  const second = change_managed_experience(state, { action: 'retry-merge', id: first.id, entries_revision: experience_entries_revision(state),
-    choices: [{ left_id: old.id, right_id: draft.id, keep_id: draft.id }] });
-  assert.deepEqual(second.staged_entries.map(row => row.text), ['Never review']);
-  assert.equal(state.entries[0].text, 'Always review');
-  change_managed_experience(state, { action: 'edit', id: old.id, text: 'Review only data migrations' });
-  run_admission(state, second, { outcome: 'pass' });
-  assert.equal(second.failure, 'stale');
-  assert.equal(state.entries[0].text, 'Review only data migrations');
-  const offline = merge_candidates(state, [draft.id], false);
-  assert.equal(offline.status, 'effective');
-  assert.equal(offline.after, null);
-  assert.equal(state.entries[1].text, draft.text);
-  change_managed_experience(state, { action: 'disable', id: old.id });
-  assert.equal(admission_view(state).admissions.at(-1).can_undo, false);
-  assert.throws(() => change_managed_experience(state, { action: 'undo-merge', id: offline.id }), { http_status: 409 });
-});
-
-test('experience conflict retry keeps the original clauses for MOSS to merge and undo', () => {
-  const state = experiences({});
-  const old = change_managed_experience(state, { action: 'add', text: 'Backend A, frontend B, review C.' });
-  const source = { kind: 'host', room_id: 'r', message_id: 1 };
-  change_managed_experience(state, { action: 'propose', text: 'Backend D.', why: 'See #1' }, source);
-  const [draft] = state.suggestions;
-  const first = merge_candidates(state, [draft.id]);
-  const pair = { left_id: old.id, right_id: draft.id };
-  const scenario = 'Assign backend work.';
-  run_admission(state, first, { outcome: 'conflict', conflicts: [{ ...pair, scenario }] });
-  const choice = { ...pair, keep_id: draft.id };
-  const retry = { action: 'conflict-retry', id: first.id, entries_revision: first.entries_revision,
-    choices: [choice], authorization: { room_id: 'moss', message_id: 2 } };
-  const offline = structuredClone(state);
-  const failed = change_managed_experience(offline, retry, null, true, false);
-  assert.deepEqual([failed.status, failed.failure], ['failed', 'not_configured']);
-  assert.deepEqual(offline.entries, [old]);
-  const job = change_managed_experience(state, retry, null, true);
-  assert.deepEqual(admission_view(state).admissions.at(-1).choices, [{ ...choice, scenario }]);
-  assert.deepEqual(job.staged_entries.map(row => row.text), [old.text, draft.text]);
-  const incomplete = { outcome: 'pass', rules: [{ id: draft.id, text: draft.text }], sections: admission_sections(draft.id) };
-  assert.throws(() => run_admission(state, job, incomplete));
-  assert.deepEqual(state.entries, [old]);
-  const text = 'Backend D, frontend B, review C.';
-  run_admission(state, job, { outcome: 'pass', rules: [{ id: old.id, merge_ids: [draft.id], text }],
-    sections: admission_sections(old.id) });
-  assert.deepEqual(state.entries.map(row => row.text), [text]);
-  assert.equal(state.entries[0].sources.at(-1).message_id, source.message_id);
-  change_managed_experience(state, { action: 'undo-merge', id: job.id });
-  assert.deepEqual(state.entries, [old]);
-  assert.deepEqual(state.suggestions.map(row => row.id), [draft.id]);
-});
-
-test('experience batch choices apply only after recheck, and timeout returns candidates to selection', () => {
-  const state = experiences({});
-  const old = change_managed_experience(state, { action: 'add', text: 'Always review' });
-  const draft = add_candidate(state, { text: 'Never review' });
-  const first = merge_candidates(state, [draft.id]);
-  run_admission(state, first, { outcome: 'conflict', conflicts: [{ left_id: old.id, right_id: draft.id, scenario: 'All changes' }] });
-  const retry = () => change_managed_experience(state, { action: 'retry-merge', id: first.id,
-    entries_revision: experience_entries_revision(state), choices: [{ left_id: old.id, right_id: draft.id, keep_id: old.id }] });
-  const job = retry();
-  assert.equal(state.entries[0].text, 'Always review');
-  run_admission(state, job, { outcome: 'pass', rules: [{ id: old.id, text: old.text }], sections: admission_sections(old.id) });
-  assert.equal(state.suggestions.length, 0);
-  assert.equal(state.history.find(row => row.id === draft.id).status, 'dismissed');
-  const next = add_candidate(state, { text: 'Another candidate' });
-  const timed = merge_candidates(state, [next.id]);
-  timed.deadline = '2000-01-01T00:00:00.000Z';
-  change_managed_experience(state, { action: 'list' });
-  assert.deepEqual([timed.status, timed.failure, next.merge_id, next.selected], ['failed', 'timeout', undefined, false]);
-  assert.throws(() => run_admission(state, timed, { outcome: 'pass' }));
-  change_managed_experience(state, { action: 'release-merge', id: timed.id });
-  assert.equal(timed.status, 'dismissed');
-});
-
-test('experience candidates preserve the proposed comparison and expire into history after seven days', () => {
-  const state = experiences({});
-  const old = change_managed_experience(state, { action: 'add', text: 'Old note' });
-  const draft = add_candidate(state, { id: old.id, text: 'New note' });
-  const [view] = experience_suggestions(state);
-  assert.deepEqual([view.before, view.after, view.operation, view.selected], ['Old note', 'New note', 'edit', true]);
-  draft.created_at = new Date(Date.now() - 7 * 86400_000 - 1000).toISOString();
-  change_managed_experience(state, { action: 'list' });
-  assert.equal(state.suggestions.length, 0);
-  assert.deepEqual([state.history.at(-1).status, state.history.at(-1).before, state.history.at(-1).after],
-    ['expired', 'Old note', 'New note']);
-  change_managed_experience(state, { action: 'restore-candidate', id: draft.id });
-  assert.deepEqual(state.suggestions.map(row => [row.id, row.text, row.selected]), [[draft.id, 'New note', false]]);
-  assert.ok(Date.parse(state.suggestions[0].created_at) > Date.parse(draft.created_at));
-});
-
-test('experience upgrades keep pending legacy checks as candidates without modifying live rules', () => {
-  const state = experiences({});
-  state.admissions = [{ id: 'old-job', operation: 'add', text: 'Preserved draft', status: 'checking', created_at: new Date().toISOString() }];
-  change_managed_experience(state, { action: 'list' });
-  assert.equal(state.admissions.length, 0);
-  assert.equal(state.entries.length, 0);
-  assert.deepEqual(state.suggestions.map(row => [row.id, row.text, row.selected]), [['old-job', 'Preserved draft', true]]);
-});
-
-test('room summary candidates preserve workflow draft flow, room strategy scope and rule expiry', () => {
-  const state = experiences({});
-  const source = { kind: 'host', room_id: 'r', message_id: 1, cited: 'user', summary_message_id: 2 };
-  const cutoff = new Date(Date.now() + 3600_000).toISOString();
-  const summary = { action: 'room-summary', counts: { rule: 1, workflow: 1, room_strategy: 1 },
-    suggestions: [
-      { source, input: { kind: 'rule', text: 'Temporary rule', why: 'See #1', situation: 'Temporary', expires_at: cutoff } },
-      { source, input: { kind: 'workflow', workflow: 'sample', workflow_action: 'remove', text: 'Retire sample', why: 'See #1' } },
-      { source, input: { kind: 'room_strategy', text: 'Room-only rule', why: 'See #1' } },
-    ] };
-  change_managed_experience(state, summary, source);
-  change_managed_experience(state, summary, source);
-  assert.deepEqual(state.admissions ?? [], []);
-  const [rule, workflow, room] = state.suggestions;
-  assert.equal(rule.evidence_count, 1);
-  assert.throws(() => merge_candidates(state, [workflow.id, room.id]));
-  merge_candidates(state, [rule.id], false);
-  assert.equal(state.entries[0].expires_at, cutoff);
-  assert.ok(!Object.hasOwn(state.entries[0], 'situation') && !Object.hasOwn(state.entries[0], 'why'));
-  assert.deepEqual([state.history.at(-1).situation, state.history.at(-1).why], ['Temporary', 'See #1']);
-  const confirmation = change_managed_experience(state, { action: 'accept', id: room.id });
-  assert.equal(confirmation.application_pending, true);
-  change_managed_experience(state, { action: 'strategy-applied', id: room.id }, null, true);
-  assert.equal(confirmation.status, 'effective');
-  state.entries[0].expires_at = '2000-01-01T00:00:00.000Z';
-  assert.equal(applicable_text(state), '');
-  change_managed_experience(state, { action: 'list' });
-  change_managed_experience(state, { action: 'list' });
-  assert.equal(state.entries[0].enabled, false);
-  assert.equal(state.history.filter(row => row.status === 'expired').length, 1);
-  change_managed_experience(state, { action: 'propose', id: rule.id, why: 'Retire temporary rule #1', remove: true }, source);
-  merge_candidates(state, [state.suggestions.at(-1).id], false);
-  assert.equal(state.entries.length, 0);
-});
-
-test('MOSS daily selection skips a summarized room until a new dispatch', () => {
-  const clock = new Date('2026-12-04T10:00:00Z');
-  const context = review_context({ lenses: ['used_rules'] }, [
-    { source: { kind: 'host', room_id: 'r', summary_message_id: 2 }, created_at: '2026-12-04T08:00:00Z' },
-  ], clock);
-  const dispatch = { room_id: 'r', experience_id: 'rule', created_at: '2026-12-04T07:00:00Z' };
-  assert.deepEqual(select_review_rooms(context, [], [dispatch]), []);
-  assert.deepEqual(select_review_rooms(context, [], [dispatch, { ...dispatch, created_at: '2026-12-04T09:00:00Z' }])
-    .map(row => row.room_id), ['r']);
-});
-
-function daily_review_fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'codiscuss-daily-review-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  save_launch_settings(home, { schedule_timezone: 'Asia/Shanghai' });
-  const duty = { id: EXPERIENCE_REVIEW_DUTY, schedule: { at: '04:00' },
-    created_at: '2026-09-01T00:00:00Z' };
-  const sent = [], skipped = [];
-  const config = { room: 'moss-test' };
-  const tick = (clock, options = {}) => steward_proactive_tick(home, config, proactive_settings({ duties: [duty, ...(options.duties || [])] }),
-    { now: new Date(clock), send: async (_, batch) => { sent.push(batch); return { message: { id: sent.length } }; },
-      skip: async (_, slot) => skipped.push(slot), log: () => {},
-      prepare: async (_, entry, reports, now) => ({ ...review_context(entry, reports, now), rooms: [],
-        activity: { new_chains: 3, interventions: 0, pinned_rooms: 0 } }), ...options });
-  return { home, duty, tick, sent, skipped };
-}
-
-test('MOSS daily review catches up only the newest missed slot and leaves ordinary grace unchanged', async t => {
-  const { duty, sent, skipped, tick } = daily_review_fixture(t);
-  const ordinary = { ...duty, id: 'ordinary-duty' };
-  await tick('2026-12-03T12:00:00Z', { duties: [ordinary] });
-  assert.deepEqual(sent.map(row => [row.id, row.slot]), [
-    ['host-experience-review-2026-12-03', '2026-12-02T20:00:00.000Z'],
-  ]);
-  assert.deepEqual(skipped, [{ duty_id: ordinary.id, slot: sent[0].slot }]);
-  await tick('2026-12-03T13:00:00Z');
-  await tick('2026-12-03T22:00:00Z');
-  assert.deepEqual(sent.map(row => row.id), ['host-experience-review-2026-12-03', 'host-experience-review-2026-12-04']);
-});
-
-test('MOSS daily review sends a failed run again once MOSS can run, at most three times, and not after a report', async t => {
-  const { home, tick, sent } = daily_review_fixture(t);
-  let failed = true;
-  const inspect = async () => failed;
-  await tick('2026-12-03T00:00:00Z', { inspect });
-  await tick('2026-12-03T00:10:00Z', { inspect });
-  assert.equal(sent.length, 1, 'waits before checking again');
-  await tick('2026-12-03T00:45:00Z', { inspect: async () => false });
-  assert.equal(sent.length, 1, 'MOSS is still on it, or held by a quota');
-  for (const clock of ['2026-12-03T01:20:00Z', '2026-12-03T02:00:00Z', '2026-12-03T02:40:00Z', '2026-12-03T03:20:00Z'])
-    await tick(clock, { inspect });
-  assert.deepEqual(sent.map(row => row.id).slice(1), ['host-experience-review-2026-12-03-retry-1',
-    'host-experience-review-2026-12-03-retry-2', 'host-experience-review-2026-12-03-retry-3']);
-  await tick('2026-12-04T00:00:00Z', { inspect });
-  assert.equal(sent.at(-1).id, 'host-experience-review-2026-12-04', 'the next day starts over');
-  const report = { source: { kind: 'moss', cited: 'scheduled', room_id: 'moss-test', message_id: sent.length }, created_at: '2026-12-04T00:20:00Z' };
-  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({ schedule_timezone: 'Asia/Shanghai', host_experience: { reviews: [report] } }));
-  await tick('2026-12-04T01:00:00Z', { inspect });
-  assert.equal(sent.at(-1).id, 'host-experience-review-2026-12-04', 'a recorded report is never sent again');
-
-});
-
-test('MOSS daily review resends a lost retry receipt with the same submission and text', async t => {
-  const { tick, sent } = daily_review_fixture(t);
-  await tick('2026-12-03T00:00:00Z');
-  const attempts = [];
-  let round = 0;
-  const prepare = async (_, entry, reports, now) => ({ ...review_context(entry, reports, now), rooms: [], round: ++round });
-  const lost = async (_, batch) => { attempts.push(batch); throw new Error('Lost receipt'); };
-  await tick('2026-12-03T00:40:00Z', { inspect: async () => true, prepare, send: lost });
-  await tick('2026-12-03T01:20:00Z', { inspect: async () => false, prepare });
-  assert.equal(sent.length, 2, 'the saved retry goes out without asking again');
-  assert.deepEqual([sent[1].id, sent[1].text], [attempts[0].id, attempts[0].text]);
-});
-
-test('MOSS review is sent again only when its run failed and MOSS is idle and not held by a quota', async t => {
-  let room = {};
-  const server = createServer((request, response) => response.end(JSON.stringify(room)));
-  await listen_local(server);
-  t.after(() => server.close());
-  const config = { site: `http://127.0.0.1:${server.address().port}`, room: 'moss', token: 'test' };
-  const now = new Date('2026-12-03T01:00:00Z');
-  const view = (requests, quota_until = 0) => ({ host: 'MOSS', free: { members: [{ name: 'MOSS', quota_until }], requests } });
-  const failed = { member: 'MOSS', message_id: 7, status: 'failed' };
-  room = view([failed]);
-  assert.equal(await review_run_failed(config, 7, now), true);
-  room = view([failed, { member: 'MOSS', message_id: 8, status: 'delivering' }]);
-  assert.equal(await review_run_failed(config, 7, now), false, 'woken again after its failure');
-  room = view([failed], Date.parse('2026-12-03T02:00:00Z') / 1000);
-  assert.equal(await review_run_failed(config, 7, now), false, 'held by a quota');
-  room = view([{ ...failed, status: 'cancelled' }]);
-  assert.equal(await review_run_failed(config, 7, now), false, 'stopped by the owner');
-});
-
-test('MOSS review selection counts the owner text corrections and hands MOSS their message ids', () => {
-  const context = review_context({ lenses: ['friction'], exclude_rooms: ['hidden'] }, [], new Date('2026-12-04T12:00:00Z'));
-  const activity = [{ room_id: 'r', operation: 'correction', count: 2, message_ids: [5, 6] },
-    { room_id: 'hidden', operation: 'correction', count: 9, message_ids: [7] }, { room_id: 'r', operation: 'stop', count: 4 }];
-  const [row, ...rest] = select_review_rooms(context, [], [], activity);
-  assert.deepEqual([row.room_id, row.interventions, row.text_corrections, rest.length], ['r', 2, [5, 6], 0]);
-});
-
-test('MOSS daily review skips low activity once per date without discarding the accumulated window', async t => {
-  const { home, duty, tick, sent, skipped } = daily_review_fixture(t);
-  const from = '2026-12-02T00:00:00.000Z';
-  const counts = { new_chains: 2, interventions: 0, pinned_rooms: 0 };
-  const checks = [];
-  const prepare = async (_, entry, reports, now) => {
-    const context = review_context(entry, reports, now);
-    checks.push(context.from);
-    return { ...context, activity: { ...counts } };
-  };
-  await tick('2026-12-03T00:00:00Z', { prepare });
-  await tick('2026-12-03T01:00:00Z', { prepare });
-  const { last_result, next_run } = scheduled_review_status(home, duty, [], new Date('2026-12-03T01:00:00Z'));
-  assert.deepEqual([last_result.status, last_result.reason, last_result.activity], ['skipped', 'no_activity', counts]);
-  assert.equal(next_run, '2026-12-03T20:00:00.000Z');
-  assert.deepEqual(checks, [from]);
-  assert.deepEqual(skipped, []);
-  assert.equal(sent.length, 0);
-  counts.new_chains = 3;
-  await tick('2026-12-04T00:00:00Z', { prepare });
-  assert.deepEqual(checks, [from, from]);
-  assert.equal(sent[0].id, 'host-experience-review-2026-12-04');
-});
-
-test('MOSS daily review wakes for an intervention or a pinned room even without new chains', async t => {
-  const { home, tick, sent } = daily_review_fixture(t);
-  const report = { source: { kind: 'moss', cited: 'scheduled', room_id: 'moss-test', message_id: 1 }, created_at: '2026-12-02T23:00:00Z' };
-  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({ host_experience: { reviews: [report] } }));
-  const activity = { new_chains: 0, interventions: 1, pinned_rooms: 0 };
-  const prepare = async (_, entry, reports, now) => {
-    const context = review_context(entry, reports, now);
-    assert.equal(context.from, new Date(report.created_at).toISOString());
-    return { ...context, activity: { ...activity } };
-  };
-  await tick('2026-12-03T00:00:00Z', { prepare });
-  Object.assign(activity, { interventions: 0, pinned_rooms: 1 });
-  await tick('2026-12-04T00:00:00Z', { prepare });
-  assert.equal(sent.length, 2);
-});
-
-test('MOSS daily review uses a calendar date across schedule edits and enable cycles', async t => {
-  const { home, duty, tick, sent } = daily_review_fixture(t);
-  await tick('2026-12-03T00:00:00Z');
-  Object.assign(duty.schedule, { at: '09:00' });
-  duty.schedule_changed_at = '2026-12-03T00:15:00Z';
-  assert.equal(scheduled_review_status(home, duty, [], new Date('2026-12-03T00:20:00Z')).next_run, '2026-12-04T01:00:00.000Z');
-  await tick('2026-12-03T01:10:00Z');
-  await steward_proactive_tick(home, { room: 'moss-test' }, proactive_settings());
-  duty.created_at = duty.schedule_changed_at = '2026-12-03T02:00:00Z';
-  await tick('2026-12-03T02:15:00Z');
-  assert.equal(sent.length, 1);
-  duty.schedule_changed_at = '2026-12-04T00:00:00Z';
-  await tick('2026-12-04T00:10:00Z');
-  assert.equal(sent.length, 1);
-  duty.schedule.at = '07:00';
-  await tick('2026-12-04T00:15:00Z');
-  assert.equal(sent[1].id, 'host-experience-review-2026-12-04');
-});
-
-test('MOSS daily review resolves missing and repeated wall-clock times', () => {
+test('MOSS scheduled duty occurrence resolves missing and repeated wall-clock times', () => {
   const zone = 'America/Los_Angeles';
   const spring = { at: '02:30', timezone: zone };
   const previous = new Date('2026-03-08T09:45:00Z');
@@ -10977,36 +10428,69 @@ test('MOSS daily review resolves missing and repeated wall-clock times', () => {
     '2026-10-03T15:45:00.000Z');
 });
 
-test('MOSS daily review distinguishes failed delivery, sent requests and matching written reports', async t => {
-  const { home, duty, tick, sent } = daily_review_fixture(t);
-  const first = '2026-12-03T00:00:00Z';
-  const ids = [];
-  await tick(first, { send: async (_, batch) => {
-    ids.push(batch.id);
-    throw Object.assign(new Error('no receipt'), { status: 503 });
-  } });
-  assert.deepEqual(scheduled_review_status(home, duty).last_result, { status: 'failed', reason: 'delivery_error',
-    scheduled_for: '2026-12-02T20:00:00.000Z', room_id: 'moss-test', at: new Date(first).toISOString(), http_status: 503 });
-  duty.schedule.at = '06:00';
-  await tick('2026-12-03T01:00:00Z');
-  assert.equal(sent[0].id, ids[0]);
-  const report = { source: { room_id: 'moss-test', message_id: 1 }, created_at: '2026-12-03T01:01:00.000Z' };
-  assert.equal(scheduled_review_status(home, duty, [{ ...report, source: { ...report.source, room_id: 'other' } }]).last_result.status, 'sent');
-  assert.deepEqual(scheduled_review_status(home, duty, [report]).last_result, {
-    status: 'recorded', scheduled_for: '2026-12-02T20:00:00.000Z', at: report.created_at,
-    room_id: 'moss-test', reason: null, message_id: 1 });
-});
-
-test('MOSS daily review keeps polling when the experience admission throws', async t => {
-  const { home } = daily_review_fixture(t);
+test('legacy 04:00 daily review migrates to an ordinary scheduled duty, keeps disabled schedules visible and fires via run_scheduled', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'codiscuss-review-duty-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const legacy_ledger = { entries: [{ id: 'rule-1', text: '旧经验', enabled: true }], suggestions: [{ id: 'cand-1', text: '旧候选' }] };
+  writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({
+    schedule_timezone: 'Asia/Shanghai',
+    host_experience: legacy_ledger,
+    steward: {
+      adapter: 'claude',
+      proactive: {
+        duties: [{
+          id: EXPERIENCE_REVIEW_DUTY,
+          text: '执行主持人经验每日排查。先读 dispatch-analysis 技能的“每日排查”一节。',
+          created_at: '2026-09-01T00:00:00.000Z',
+          schedule: { at: '04:00', weekdays: [1, 3, 5] },
+          deliver: 'window',
+          disabled: true,
+          kinds: { rule: true, workflow: false },
+          lenses: ['friction'],
+          exclude_rooms: ['old'],
+          pinned_rooms: ['pin'],
+          pin_tokens: { pin: 'tok' },
+          schedule_changed_at: '2026-10-01T00:00:00.000Z',
+        }],
+      },
+    },
+  }));
+  const migrated = launch_settings(home);
+  const [duty] = migrated.steward.proactive.duties;
+  assert.deepEqual(duty, {
+    id: EXPERIENCE_REVIEW_DUTY,
+    text: DEFAULT_REVIEW_DUTY_TEXT,
+    created_at: '2026-09-01T00:00:00.000Z',
+    schedule: { at: '04:00', weekdays: [1, 3, 5] },
+    deliver: 'window',
+    disabled: true,
+  });
+  assert.deepEqual(migrated.host_experience, legacy_ledger);
+  // Disabled schedule remains visible in scheduled_duties with next_run: null so the UI never loses 04:00.
+  const view_off = scheduled_duties(home, proactive_settings(migrated.steward.proactive), new Date('2026-12-16T00:00:00Z'));
+  assert.equal(view_off.duties[0].schedule.at, '04:00');
+  assert.equal(view_off.duties[0].disabled, true);
+  assert.equal(view_off.duties[0].next_run, null);
+  // Toggle on and update schedule to everyday 04:00 through revise_proactive_list.
+  let duties = revise_proactive_list({ duties: migrated.steward.proactive.duties }, 'duties', 'toggle', { id: EXPERIENCE_REVIEW_DUTY });
+  assert.equal(duties[0].disabled, undefined);
+  duties = revise_proactive_list({ duties }, 'duties', 'update', { id: EXPERIENCE_REVIEW_DUTY, schedule: { at: '04:00', weekdays: [] } });
+  assert.deepEqual(duties[0].schedule, { at: '04:00' });
+  const sent = [];
+  await steward_proactive_tick(home, { room: 'moss-test' }, proactive_settings({ duties }), {
+    now: new Date('2026-12-16T20:05:00Z'), // 04:05 Asia/Shanghai
+    send: async (_, batch) => { sent.push(batch); return { message: { id: 1 } }; },
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].duty.id, EXPERIENCE_REVIEW_DUTY);
+  assert.equal(sent[0].duty.text, DEFAULT_REVIEW_DUTY_TEXT);
   const { poll_steward_proactive } = await import('../runner/discussion_launch.mjs');
   const events = [];
   await poll_steward_proactive(home, {
-    admit: async () => { throw new Error('review queue unavailable'); },
     tick: async () => { events.push('scheduled tick'); throw new Error('daily schedule unavailable'); },
     log: event => events.push(event),
   });
-  assert.deepEqual(events, ['MOSS experience admission: review queue unavailable', 'scheduled tick', 'MOSS scheduled duties: daily schedule unavailable']);
+  assert.deepEqual(events, ['scheduled tick', 'MOSS scheduled duties: daily schedule unavailable']);
 });
 
 // CodeBuddy Code 2.188.1 stream-json lines recorded on Windows against a local mock model (2026-12-03), trimmed to the
@@ -11178,89 +10662,4 @@ test('CodeBuddy edit hook refuses writes that reach outside the writable directo
   symlinkSync(protected_directory, join(project, 'settings'), 'junction');
   assert.match(refusal(event(join(project, 'settings', 'new.txt')), [project], [protected_directory]), /受保护/);
   assert.equal(refusal(event(join(project, 'new.txt')), [project], [protected_directory]), '');
-});
-
-test('MOSS review preferences merge only supplied fields and reject empty selections', () => {
-  const defaults = review_preferences();
-  assert.deepEqual(defaults, { kinds: { rule: true, workflow: true }, lenses: ['friction', 'smooth'], exclude_rooms: [], pinned_rooms: [] });
-  const saved = review_preferences(defaults, { kinds: { rule: false }, exclude_rooms: ['room_a', 'room_a'] });
-  const updated = review_preferences(saved, { lenses: ['smooth'] });
-  assert.deepEqual(updated, { kinds: { rule: false, workflow: true }, lenses: ['smooth'], exclude_rooms: ['room_a'], pinned_rooms: [] });
-  for (const input of [{ kinds: { workflow: false } }, { lenses: [] }, { lenses: ['other'] }, { exclude_rooms: ['a/b'] }])
-    assert.throws(() => review_preferences(updated, input));
-});
-
-test('MOSS review window starts at the last successful report, with a seven-day cap and room exclusions', () => {
-  const clock = new Date('2026-12-04T12:00:00Z');
-  const completed = created_at => ({ created_at, source: { kind: 'moss', cited: 'scheduled', manual: true } });
-  const pref = { exclude_rooms: ['excluded'] };
-  const ignored = { created_at: '2026-12-04T11:00:00Z', source: { kind: 'host', cited: 'user' } };
-  const context = (rows = []) => review_context(pref, [ignored, ...rows], clock);
-  assert.equal(context().from, '2026-12-03T12:00:00.000Z');
-  assert.equal(context([completed('2026-10-01T00:00:00Z')]).from, '2026-11-27T12:00:00.000Z');
-  const current = context([completed('2026-12-02T20:00:00Z')]);
-  assert.equal(current.from, '2026-12-02T20:00:00.000Z');
-  const rows = [
-    { room_id: 'kept', started_at: current.from },
-    { room_id: 'excluded', created_at: '2026-12-03T20:00:00Z' },
-    { room_id: 'old', created_at: '2026-12-01T12:00:00Z' },
-    { room_id: 'future', created_at: '2026-12-04T12:00:01Z' },
-  ];
-  assert.deepEqual(review_records(rows, current), [rows[0]]);
-});
-
-test('MOSS display times follow the saved zone across daylight saving without changing evidence bounds', () => {
-  const clock = new Date('2026-03-08T10:30:00.000Z');
-  const reports = [{ source: { kind: 'moss', cited: 'scheduled' }, created_at: '2026-03-08T09:30:00.000Z' }];
-  const context = review_context({ schedule: { timezone: 'America/Los_Angeles' } }, reports, clock);
-  assert.deepEqual([context.from, context.to], [reports[0].created_at, clock.toISOString()]);
-  assert.deepEqual([context.display_from, context.display_to], ['2026-03-08 01:30', '2026-03-08 03:30']);
-  const trigger = data => ({ texts: { text: { params: { events: 'review\n\nreview_context: ' + JSON.stringify(data) } } } });
-  const frozen = read_review_context(trigger(context), 'Asia/Shanghai');
-  assert.equal(frozen.display_timezone, 'America/Los_Angeles');
-  assert.equal(frozen.display_to, context.display_to);
-  const legacy = read_review_context(trigger({ from: context.from, to: context.to }), 'Asia/Shanghai');
-  assert.deepEqual([legacy.display_from, legacy.display_to], ['2026-03-08 17:30', '2026-03-08 18:30']);
-});
-
-test('MOSS daily review freezes policy and time across retries of a single scheduled submission', async t => {
-  const { duty, tick, sent } = daily_review_fixture(t);
-  duty.text = 'Review';
-  duty.lenses = ['friction'];
-  const failed = [];
-  await tick('2026-12-03T00:00:00Z', { send: async (_, batch) => { failed.push(batch); throw new Error('Lost receipt'); } });
-  duty.lenses = ['smooth'];
-  await tick('2026-12-03T00:15:00Z');
-  assert.equal(sent[0].id, failed[0].id);
-  assert.equal(sent[0].text, failed[0].text);
-  const context = read_review_context({ texts: { text: { params: { events: sent[0].text } } } });
-  assert.deepEqual(context.lenses, ['friction']);
-  assert.equal(context.to, '2026-12-03T00:00:00.000Z');
-});
-
-test('MOSS review room selection is deterministic, deduplicates across lenses and reserves pins outside the limit', () => {
-  const now = new Date('2026-12-04T12:00:00Z');
-  const context = review_context({ lenses: ['used_rules', 'costly', 'friction', 'smooth'],
-    exclude_rooms: ['excluded'], pinned_rooms: ['manual'] }, [], now);
-  const rooms = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'excluded'];
-  const chains = rooms.map((room_id, index) => ({ room_id, chain_id: index + 1, started_at: context.from, ended: true,
-    dispatch_messages: 1, user_interventions: { stop: room_id === 'a' ? 20 : 0 },
-    tokens: room_id === 'c' ? { with_usage: 1, normal: { input: 400, output: 200 } } : null }));
-  const dispatches = rooms.map((room_id, index) => ({ room_id, chain_id: index + 1, created_at: context.to,
-    feedback: { rating: room_id === 'b' ? 'good' : room_id === 'excluded' ? 'bad' : null },
-    experience_id: ['a', 'd'].includes(room_id) ? 'rule-1' : null,
-    members: [{ request_status: 'completed', retried: room_id === 'g', attempts: [
-      { execution_id: index + 10, elapsed_seconds: room_id === 'f' ? 500 : 5 },
-    ] }] }));
-  const selected = select_review_rooms(context, chains, dispatches);
-  assert.equal(selected.length, 7);
-  assert.equal(selected[0].pinned, true);
-  assert.deepEqual(selected.slice(0, 5).map(row => row.room_id), ['manual', 'a', 'b', 'c', 'd']);
-  assert.deepEqual(selected[1].lenses, ['friction', 'used_rules']);
-  assert.equal(selected[3].max_tokens, 600);
-  assert.ok(selected.some(row => row.room_id === 'f'));
-  assert.deepEqual(select_review_rooms(context, chains.slice().reverse(), dispatches.slice().reverse()), selected);
-  const rules_only = select_review_rooms({ ...context, lenses: ['used_rules'] }, chains, dispatches);
-  assert.deepEqual(rules_only.map(row => row.room_id), ['manual', 'a', 'd']);
-  assert.deepEqual(rules_only[1].lenses, ['used_rules']);
 });
