@@ -900,7 +900,10 @@ CREATE TABLE IF NOT EXISTS execution_usage (
     input INTEGER NOT NULL DEFAULT 0,
     cache_read INTEGER NOT NULL DEFAULT 0,
     cache_write INTEGER NOT NULL DEFAULT 0,
-    output INTEGER NOT NULL DEFAULT 0
+    output INTEGER NOT NULL DEFAULT 0,
+    protocol_prompt_chars INTEGER NOT NULL DEFAULT 0,
+    protocol_skill_chars INTEGER NOT NULL DEFAULT 0,
+    llm_steps INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS execution_usage_member ON execution_usage(member_id);
 CREATE INDEX IF NOT EXISTS execution_usage_room ON execution_usage(room_id);
@@ -2289,6 +2292,33 @@ CREATE TRIGGER event_execution_changed AFTER UPDATE OF status ON member_executio
 BEGIN
     INSERT INTO room_events (room_id,at,kind,data) VALUES (NEW.room_id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),'execution.changed',
         json_object('execution_id',NEW.id,'member_id',NEW.member_id,'status',NEW.status,'from_status',OLD.status,'result',substr(NEW.result,1,200)));
+END;
+-- Side table also installs on existing databases; execution IDs never cross rooms.
+CREATE TABLE IF NOT EXISTS execution_approvals (
+    execution_id INTEGER NOT NULL REFERENCES member_executions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    input_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','queued','allowed','denied','expired','closed')),
+    decision TEXT NOT NULL DEFAULT '' CHECK(decision IN ('','allow','deny')),
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(execution_id, request_id)
+);
+CREATE TRIGGER IF NOT EXISTS close_execution_approvals AFTER UPDATE OF status ON member_executions
+WHEN OLD.status IN ('dispatched','started') AND NEW.status NOT IN ('dispatched','started')
+BEGIN
+    UPDATE execution_approvals SET status=CASE
+        WHEN expires_at<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) THEN 'expired' ELSE 'closed' END
+        WHERE execution_id=NEW.id AND status IN ('pending','queued');
+END;
+CREATE TRIGGER IF NOT EXISTS execution_approval_end AFTER UPDATE OF status ON execution_approvals
+WHEN NEW.status IN ('expired','closed') AND OLD.status<>NEW.status
+BEGIN
+    INSERT INTO room_events(room_id,at,kind,data)
+        SELECT room_id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),'execution.approval_'||NEW.status,
+            json_object('execution_id',NEW.execution_id,'request_id',NEW.request_id,'decision',NEW.decision)
+        FROM member_executions WHERE id=NEW.execution_id;
 END;
 CREATE TRIGGER IF NOT EXISTS event_execution_scheduled AFTER INSERT ON execution_schedules
 BEGIN

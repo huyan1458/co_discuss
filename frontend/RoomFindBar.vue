@@ -40,19 +40,48 @@ const searches = create_latest_guard();
 
 const filtering = computed(() => Boolean(view.value.query));
 const has_query = computed(() => Boolean(query.value));
-const current = computed(() => result.searched === key() ? result.matches[index.value] || null : null);
+const displayed_rooms = computed(() => {
+  if (!all_rooms.value) return [];
+  if (order.value !== "recent") return result.rooms;
+  return result.rooms
+    .map((room, position) => {
+      const matches = recent_room_matches(room);
+      const latest_at = room.latest_at || (matches[0]?.created_at || "").slice(0, 19);
+      return { room: { ...room, matches }, position, latest_at };
+    })
+    .sort((left, right) => right.latest_at.localeCompare(left.latest_at) || left.position - right.position)
+    .map((entry) => entry.room);
+});
+const displayed_matches = computed(() => (
+  all_rooms.value
+    ? displayed_rooms.value.flatMap((room) => (room.matches || []).map((match) => ({ ...match, room_id: room.room_id })))
+    : result.matches
+));
+const current = computed(() => result.searched === key() ? displayed_matches.value[index.value] || null : null);
 const show_panel = computed(() => all_rooms.value && has_query.value && !panel_hidden.value && !props.disabled);
 const count_text = computed(() => {
   if (!has_query.value) return "";
   if (result.error) return t("正则有误");
   if (result.loading && result.searched !== key()) return "…";
-  if (!result.matches.length) return t("无结果");
-  return `${index.value + 1}/${result.matches.length}${result.truncated ? "+" : ""}`;
+  if (!displayed_matches.value.length) return t("无结果");
+  return `${index.value + 1}/${displayed_matches.value.length}${result.truncated ? "+" : ""}`;
 });
 const scope_label = computed(() => all_rooms.value ? t("范围：全部房间（点击只查本房间）") : t("范围：本房间（点击查全部房间）"));
 
-/** What the current search asks, to tell a stale answer from the latest one; every room's search does not depend on the room. */
-function key() { return `${all_rooms.value ? `*${order.value}` : props.roomId}\n${query.value}\n${options.case}${options.word}${options.regex}`; }
+function match_key(match) {
+  return match ? `${match.room_id}|${match.kind}|${match.message_id}|${match.execution_id || ""}|${match.attachment_id || ""}|${match.note_seq ?? ""}` : "";
+}
+
+function recent_room_matches(room) {
+  if (Array.isArray(room.recent_matches)) return room.recent_matches;
+  return (room.matches || [])
+    .map((match, position) => ({ match, position, time: (match.created_at || "").slice(0, 19) }))
+    .sort((left, right) => right.time.localeCompare(left.time) || right.position - left.position)
+    .map((entry) => entry.match);
+}
+
+/** What the current search asks, to tell a stale answer from the latest one; every room's search does not depend on the room or sort order. */
+function key() { return `${all_rooms.value ? "*" : props.roomId}\n${query.value}\n${options.case}${options.word}${options.regex}`; }
 
 /** Ask the site for this room's or every room's matches; only the latest answer is kept. */
 async function run_search() {
@@ -68,15 +97,14 @@ async function run_search() {
   result.loading = true;
   try {
     if (all_rooms.value) {
-      const data = await bridge.request(`/api/search?${search_params(query.value, options, { archived: "1", order: order.value })}`);
+      const data = await bridge.request(`/api/search?${search_params(query.value, options, { archived: "1" })}`);
       if (!wanted()) return;
       const rooms = data.rooms || [];
-      const matches = rooms.flatMap((room) => (room.matches || []).map((match) => ({ ...match, room_id: room.room_id })));
-      Object.assign(result, { matches, rooms, total: data.total || 0, truncated: Boolean(data.truncated), loading: false, error: "", searched: asked });
+      Object.assign(result, { matches: [], rooms, total: data.total || 0, truncated: Boolean(data.truncated), loading: false, error: "", searched: asked });
       // Start on the first result in the room on screen, so turning the switch on does not leave it.
-      const here = matches.findIndex((match) => match.room_id === props.roomId);
+      const here = displayed_matches.value.findIndex((match) => match.room_id === props.roomId);
       index.value = here;
-      if (here >= 0) emit("locate", matches[here].anchor_message_id);
+      if (here >= 0) emit("locate", displayed_matches.value[here].anchor_message_id);
     } else {
       const data = await bridge.request(`/api/rooms/${props.roomId}/search?${search_params(query.value, options)}`);
       if (!wanted()) return;
@@ -104,7 +132,7 @@ function schedule_search() {
 
 /** Make match `at` the current one and bring it on screen, opening its room first when it is in another one. */
 function go(at) {
-  index.value = result.matches.length ? at : -1;
+  index.value = displayed_matches.value.length ? at : -1;
   const match = current.value;
   if (!match) return;
   if (match.room_id === props.roomId) emit("locate", match.anchor_message_id);
@@ -139,8 +167,8 @@ function pick(at) {
 }
 
 function step(delta) {
-  if (result.searched !== key() || !result.matches.length) return;
-  const count = result.matches.length;
+  if (result.searched !== key() || !displayed_matches.value.length) return;
+  const count = displayed_matches.value.length;
   go(((index.value < 0 ? (delta > 0 ? -1 : 0) : index.value) + delta + count) % count);
 }
 
@@ -179,6 +207,18 @@ function toggle_scope() {
   all_rooms.value = !all_rooms.value;
 }
 
+/** Switch all-rooms ordering immediately using the loaded search result without re-querying the server. */
+function set_order(next_order) {
+  if (order.value === next_order) return;
+  const previous = match_key(current.value);
+  order.value = next_order;
+  if (!all_rooms.value || result.searched !== key()) return;
+  const matches = displayed_matches.value;
+  const kept = previous ? matches.findIndex((match) => match_key(match) === previous) : -1;
+  index.value = kept >= 0 ? kept : matches.findIndex((match) => match.room_id === props.roomId);
+  if (panel.value) panel.value.scrollTop = 0;
+}
+
 // A room whose results were cut: the next room change keeps the words and searches that room in full.
 let keep_words_for = null;
 function open_cut_room(room_id) {
@@ -200,7 +240,7 @@ function on_outside_press(event) {
 /** Back in the box after Esc closed the panel: show it again. */
 function reopen_panel() { panel_hidden.value = false; }
 
-watch([query, all_rooms, order, () => options.case, () => options.word, () => options.regex], schedule_search, { flush: "sync" });
+watch([query, all_rooms, () => options.case, () => options.word, () => options.regex], schedule_search, { flush: "sync" });
 // Another room starts with an empty bar in this room's scope; over every room the search and position carry on.
 let refocus = false;
 watch(() => props.roomId, (room_id) => {
@@ -218,7 +258,7 @@ watch(() => props.roomId, (room_id) => {
 /** Where a result's row starts within the flat list, for the panel's current mark and clicks. */
 function flat_index(room, at) {
   let offset = 0;
-  for (const item of result.rooms) {
+  for (const item of displayed_rooms.value) {
     if (item.room_id === room.room_id) return offset + at;
     offset += item.matches?.length || 0;
   }
@@ -239,11 +279,11 @@ function repaint() {
     const root = document.querySelector(".channel-transcript");
     if (observer && root && observer.root !== root) { observer.disconnect(); observer.root = root; observer.observe(root, { childList: true, subtree: true, characterData: true }); }
     const here = current.value?.room_id === props.roomId ? current.value.anchor_message_id : null;
-    const matched = result.searched === key() ? result.matches.filter((match) => match.room_id === props.roomId) : [];
+    const matched = result.searched === key() ? displayed_matches.value.filter((match) => match.room_id === props.roomId) : [];
     paint_matches(match_elements(root, matched), props.disabled ? null : pattern.value, here);
   });
 }
-watch([pattern, () => result.matches, current, () => props.disabled, () => props.roomId], repaint);
+watch([pattern, displayed_matches, current, () => props.disabled, () => props.roomId], repaint);
 
 /** Ctrl+F (this scope) and Ctrl+Shift+F (every room) open the find bar instead of the browser's find while the messages are shown. */
 function on_global_key(event) {
@@ -296,21 +336,21 @@ onBeforeUnmount(() => {
         <UButton icon="i-lucide-layers" color="neutral" :variant="all_rooms ? 'soft' : 'ghost'" size="xs" class="channel-find-switch" @mousedown.prevent :aria-label="scope_label" :title="scope_label" :aria-pressed="all_rooms" :disabled="disabled" @click="toggle_scope" />
       </template>
     </UInput>
-    <span class="channel-find-count" :class="{ 'is-empty': has_query && !result.matches.length && count_text !== '…' }" role="status" :title="result.error || undefined">{{ count_text }}</span>
-    <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="xs" class="channel-find-button" :aria-label="t('上一处（Shift+Enter）')" :title="t('上一处（Shift+Enter）')" :disabled="disabled || !result.matches.length" @click="step(-1)" />
-    <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="xs" class="channel-find-button" :aria-label="t('下一处（Enter）')" :title="t('下一处（Enter）')" :disabled="disabled || !result.matches.length" @click="step(1)" />
+    <span class="channel-find-count" :class="{ 'is-empty': has_query && !displayed_matches.length && count_text !== '…' }" role="status" :title="result.error || undefined">{{ count_text }}</span>
+    <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="xs" class="channel-find-button" :aria-label="t('上一处（Shift+Enter）')" :title="t('上一处（Shift+Enter）')" :disabled="disabled || !displayed_matches.length" @click="step(-1)" />
+    <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="xs" class="channel-find-button" :aria-label="t('下一处（Enter）')" :title="t('下一处（Enter）')" :disabled="disabled || !displayed_matches.length" @click="step(1)" />
     <UButton icon="i-lucide-text-search" color="neutral" :variant="filtering ? 'soft' : 'ghost'" size="xs" class="channel-find-button" :aria-label="t('只显示命中')" :title="t('只显示命中')" :aria-pressed="filtering" :disabled="disabled || (!has_query && !filtering)" @click="apply_filter(!filtering)" />
     <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" class="channel-find-button" :aria-label="t('清除查找')" :title="t('清除查找（Esc）')" :disabled="disabled || (!has_query && !filtering && !bar_open)" @click="close_bar" />
     <!-- Over every room the results float under the bar, as VSCode's widgets float over the editor; nothing moves aside. -->
     <div v-if="show_panel" ref="panel" class="channel-find-results" role="listbox" :aria-label="t('全部房间的查找结果')">
       <div class="channel-find-results-order" role="radiogroup" :aria-label="t('排序')">
         <span>{{ t("排序") }}</span>
-        <UButton v-for="item in ORDERS" :key="item.value" color="neutral" :variant="order === item.value ? 'soft' : 'ghost'" size="xs" role="radio" :aria-checked="order === item.value" @mousedown.prevent @click="order = item.value">{{ item.label }}</UButton>
+        <UButton v-for="item in ORDERS" :key="item.value" color="neutral" :variant="order === item.value ? 'soft' : 'ghost'" size="xs" role="radio" :aria-checked="order === item.value" @mousedown.prevent @click="set_order(item.value)">{{ item.label }}</UButton>
       </div>
       <p v-if="result.loading && result.searched !== key()" class="channel-find-results-note">{{ t("正在搜索…") }}</p>
       <p v-else-if="result.error" class="channel-find-results-note is-error">{{ result.error }}</p>
-      <p v-else-if="!result.rooms.length" class="channel-find-results-note">{{ t("全部房间都没有找到") }}</p>
-      <section v-for="room in result.rooms" :key="room.room_id" class="channel-find-room">
+      <p v-else-if="!displayed_rooms.length" class="channel-find-results-note">{{ t("全部房间都没有找到") }}</p>
+      <section v-for="room in displayed_rooms" :key="room.room_id" class="channel-find-room">
         <header class="channel-find-room-head"><bdi dir="auto">{{ room.title || t("未命名房间") }}</bdi><UBadge v-if="room.archived" color="neutral" variant="subtle" size="sm">{{ t("已存档") }}</UBadge><span class="channel-find-room-count">{{ room.total }}</span></header>
         <button v-for="(match, at) in room.matches" :key="`${match.kind}-${match.message_id}-${match.execution_id || ''}-${match.attachment_id || ''}-${match.note_seq ?? ''}-${at}`" type="button" role="option"
           class="channel-find-result" :class="{ 'is-current': flat_index(room, at) === index }" :aria-selected="flat_index(room, at) === index" @mousedown.prevent @click="pick(flat_index(room, at))">

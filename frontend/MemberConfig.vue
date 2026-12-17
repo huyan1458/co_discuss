@@ -15,9 +15,8 @@ import { computed, inject, ref, watch } from "vue";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import ApiSettings from "./ApiSettings.vue";
 import SessionBrowser from "./SessionBrowser.vue";
-import { member_default_access } from "./member-actions.js";
+import { access_choice_checked, access_choices, member_default_access } from "./member-actions.js";
 import { adapter_profile, same_session_family } from "../runner/adapters/profiles.mjs";
-import { access_options } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -44,12 +43,13 @@ const restricted_hint = computed(() => bridge.restricted_access_hint(props.profi
 const wanted_access = computed(() => props.profile.project_access || member_default_access(view.value.launch));
 const access = computed(() => full_only.value ? "full" : bridge.supported_access(props.profile.adapter, wanted_access.value));
 const sets_access = computed(() => !props.member || automatic.value && bridge.launch_can_set_access(props.name, view.value.launch));
-const access_items = computed(() => access_options(props.profile.adapter, full_only.value, restricted_hint.value));
+const access_items = computed(() => access_choices(props.profile.adapter, full_only.value, restricted_hint.value));
 
-/** Choose a project level, or say why a greyed one cannot be chosen. */
+/** Choose a project level with its ask flag, or say why a greyed one cannot be chosen. */
 function choose_access(option) {
   if (option.explain_on_click) return bridge.notify("info", option.hint);
-  emit("field", "project_access", option.value);
+  emit("field", "project_access", option.base);
+  emit("field", "ask_on_exceed", option.ask);
 }
 
 // A local entry still missing its path, IPC directory or source chat asks for it here; a field stays while it is edited.
@@ -123,9 +123,9 @@ const prompt_preview = computed(() => props.prompt.text || t("未设置，点击
     <p v-else class="member-config-note"><UIcon name="i-lucide-monitor" />{{ configuration_note }}</p>
     <div class="member-config-row">
       <span>{{ t("项目") }}</span>
-      <div class="expert-card-modes" role="radiogroup" :aria-label="t('{value1} 的项目文件权限', { value1: name })" :aria-disabled="!sets_access" :title="sets_access ? undefined : t('此接入方式的项目权限由软件自己决定')">
-        <button v-for="option in access_items" :key="option.value" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
-          :disabled="!sets_access || option.disabled && !option.explain_on_click" :aria-checked="sets_access && access === option.value" @click="choose_access(option)">{{ t(option.label) }}</button>
+      <div class="expert-card-modes member-config-access" role="radiogroup" :aria-label="t('{value1} 的项目文件权限', { value1: name })" :aria-disabled="!sets_access" :title="sets_access ? undefined : t('此接入方式的项目权限由软件自己决定')">
+        <button v-for="option in access_items" :key="option.key" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
+          :disabled="!sets_access || option.disabled && !option.explain_on_click" :aria-checked="sets_access && access_choice_checked(option, access, profile.ask_on_exceed)" @click="choose_access(option)">{{ t(option.label) }}</button>
       </div>
     </div>
     <div class="member-config-row">
@@ -154,6 +154,9 @@ const prompt_preview = computed(() => props.prompt.text || t("未设置，点击
 .member-config-row.is-tall > span:first-child { padding-top: 6px; }
 .member-config :deep(.expert-card-modes) { min-width: 0; }
 .member-config :deep(.expert-card-modes button) { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Six project levels: each sized to its words so none is cut on a phone; a narrow width wraps the row, the same in every choice. */
+.member-config .member-config-access { flex-wrap: wrap; }
+.member-config .member-config-access button { flex: 1 1 auto; padding: 0 4px; overflow: visible; text-overflow: clip; }
 .member-config :deep(.expert-card-modes[aria-disabled="true"]) { opacity: .5; }
 .member-config :deep(.speed-tier-switch), .member-config :deep(.speed-tier-unavailable) { width: 100%; }
 /* The strength slider takes a label column like the other rows; 恢复默认 sits at the end of the speed row. */

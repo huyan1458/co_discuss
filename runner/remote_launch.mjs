@@ -42,13 +42,13 @@ const LAUNCH_SCRIPT = fileURLToPath(new URL('./discussion_launch.mjs', import.me
 // A room's order link, codes and orders (runner/order_links.mjs): a paired device manages them as this computer does.
 const ORDER_LINK_ACTIONS = ['order-link-check', 'order-link-create', 'order-link-update-check', 'order-link-update', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-jev', 'order-link-revoke', 'order-link-delete',
   'order-key-create', 'order-key-list', 'order-key-revoke', 'order-room-list', 'order-list', 'order-view', 'order-decide'];
-export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'model-settings', 'video-settings', 'video-check', 'design-settings', 'design-check', 'settings', 'templates', 'launch', 'wipe-histories', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
+export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'model-settings', 'video-settings', 'video-check', 'design-settings', 'design-check', 'settings', 'templates', 'launch', 'wipe-histories', 'agent-software', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
   'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'project-cloud-status', 'storage', 'storage-clean', 'steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory', 'moss-bots', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Rooms on other computers this one was invited to (runner/external_client.mjs): its paired devices manage them as here.
   'invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-lend', 'invited-leave', 'invited-remove', 'invited-room',
-  // A device's signed answer to a private turn's tool request, for a room on a website elsewhere.
-  'chat-approval', ...ORDER_LINK_ACTIONS]);
+  // A device's signed answer to a tool request, for a room on a website elsewhere.
+  'chat-approval', 'execution-approval', ...ORDER_LINK_ACTIONS]);
 export const ROOM_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'launch', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
   'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
@@ -56,7 +56,7 @@ export const ROOM_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'laun
   'room-invite', 'room-invites', 'room-invite-revoke',
   // An external user's link (.dev/plans/临时外部用户/API.md §2): a paired device invites as this computer does.
   'guest-invite',
-  'chat-approval', ...ORDER_LINK_ACTIONS]);
+  'chat-approval', 'execution-approval', ...ORDER_LINK_ACTIONS]);
 
 // On Windows the file holding this computer's private keys and tokens is sealed with DPAPI for the signed-in user, so a
 // copy of the file alone is useless elsewhere; other systems rely on the file's 0600 mode.
@@ -347,7 +347,7 @@ export function relayed_command(site, action, payload) {
   if (action === 'workflows' && payload.folder) throw new Error('其他设备请选择 zip 或文件夹导入工作流');
   const member_credential = (action === 'room-patch' || MEDIA_ROOM_COMMANDS.includes(action))
     && ('access_file' in payload || '_moss_owner' in payload);
-  return { command: action === 'launch' ? 'start' : action, input, browser: action === 'launch' || action === 'moss-bots',
+  return { command: action === 'launch' ? 'start' : action, input, browser: action === 'launch' || action === 'moss-bots' || action === 'agent-software',
     ...(member_credential ? { member_credential: true } : {}) };
 }
 
@@ -384,6 +384,8 @@ export function run_launch_command({ command, input, browser, device, member_cre
       return resolve({ status: 403, body: { code: 'owner_required', error: t('只有用户能管理经验。') } });
     const refuse_patch = () => ({ status: 403, body: { code: 'owner_required', error: t('应用或撤销补丁须使用房间控制凭据') } });
     if (patch && (member_credential || process.env.DISCUSS_ACCESS_FILE)) return resolve(refuse_patch());
+    if (command === 'agent-software' && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE))
+      return resolve({ status: 403, body: { error: t('只有本机管理员或已配对设备可以管理 AI 软件') } });
     if (command === 'moss-bots' && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE))
       return resolve({ status: 403, body: { error: t('只有本机管理员可以管理外部 Bot') } });
     if (device && command === 'room-settings' && Object.hasOwn(input, 'model_specialist') && !input.token) {

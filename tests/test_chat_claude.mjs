@@ -74,6 +74,106 @@ function fake_claude() {
     stderr: new PassThrough(), exitCode: null, kill() { this.emit('close', null); } });
 }
 
+test('Claude room approvals retain allow and deny rules and replace only the default command hook', async t => {
+  for (const project_access of ['read', 'write']) {
+    const { task } = chat_task(t);
+    const profile = { ...own(), cwd: task.directory, project_access };
+    Object.assign(task, { chat: false, scene: 'member', id: 'free-12', on_approval() {},
+      member_directory: join(task.directory, 'runtime'), extra_directories: [{ path: join(task.directory, 'library'), access: 'read' }] });
+    async function flags(ask_on_exceed) {
+      const child = fake_claude();
+      let argv;
+      const turn = await deliver_task({ ...profile, ask_on_exceed }, {}, task, (_, args) => {
+        argv = args;
+        setImmediate(() => child.emit('spawn'));
+        return child;
+      });
+      assert.equal(typeof turn.approve === 'function', ask_on_exceed);
+      child.emit('close', 0);
+      return argv;
+    }
+    const normal = await flags(false), asked = await flags(true);
+    assert.ok(normal.includes('--settings'));
+    assert.ok(!asked.includes('--settings'));
+    assert.equal(asked[asked.indexOf('--permission-prompt-tool') + 1], 'stdio');
+    assert.deepEqual(asked.slice(asked.indexOf('--allowedTools')), normal.slice(normal.indexOf('--allowedTools')));
+    const denied = asked.slice(asked.indexOf('--disallowedTools') + 1);
+    assert.ok(denied.some(rule => rule.includes('library')));
+    assert.ok(denied.some(rule => rule.includes('runtime')));
+  }
+});
+
+test('Claude room approval immediately denies oversized shell inputs without reporting or waiting', async t => {
+  const { task } = chat_task(t);
+  const child = fake_claude(), replies = [], events = [];
+  child.stdin.on('data', chunk => {
+    const message = JSON.parse(chunk);
+    if (message.type === 'control_response') replies.push(message.response);
+  });
+  Object.assign(task, { chat: false, scene: 'member', id: 'free-12', on_approval: event => events.push(event) });
+  const turn = await deliver_task({ ...own(), project_access: 'write', ask_on_exceed: true }, {}, task, () => {
+    setImmediate(() => child.emit('spawn')); return child;
+  });
+  t.after(() => child.emit('close', 0));
+  const request = (request_id, tool_name, input) => child.stdout.write(line({ type: 'control_request', request_id,
+    request: { subtype: 'can_use_tool', tool_name, input } }));
+  const boundary = { command: 'echo 📁', description: '' };
+  boundary.description = '字'.repeat(16_000 - [...JSON.stringify(boundary)].length);
+  for (const tool of ['Bash', 'PowerShell']) {
+    request(tool, tool, { ...boundary, command: boundary.command + 'x' });
+    const reply = replies.at(-1);
+    assert.equal(reply?.request_id, tool);
+    assert.equal(reply.response.behavior, 'deny');
+    assert.match(reply.response.message, /命令过长.*缩短.*脚本文件/);
+    assert.match(reply.response.message, /too long.*shorten.*script file/i);
+    assert.equal(turn.approve(tool, 'allow'), false);
+  }
+  assert.deepEqual(events, []);
+  request('exact', 'Bash', boundary);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].command, JSON.stringify(boundary));
+  assert.equal(turn.approve('exact', 'deny'), true);
+});
+
+test('Claude room approval pauses timeouts until the last request and denies at two minutes without ending the turn', async t => {
+  const { task, seen } = chat_task(t);
+  const child = fake_claude(), input = [], events = [];
+  const previous = process.env.CODISCUSS_CLAUDE_RETRY_STALL_MS;
+  const previous_limit = process.env.CODISCUSS_CLI_MAX_MS;
+  process.env.CODISCUSS_CLI_MAX_MS = '30000';
+  process.env.CODISCUSS_CLAUDE_RETRY_STALL_MS = '10000';
+  t.after(() => {
+    if (previous_limit === undefined) delete process.env.CODISCUSS_CLI_MAX_MS;
+    else process.env.CODISCUSS_CLI_MAX_MS = previous_limit;
+    if (previous === undefined) delete process.env.CODISCUSS_CLAUDE_RETRY_STALL_MS;
+    else process.env.CODISCUSS_CLAUDE_RETRY_STALL_MS = previous;
+  });
+  child.stdin.on('data', chunk => input.push(JSON.parse(chunk)));
+  Object.assign(task, { chat: false, scene: 'member', id: 'free-12', on_approval: event => events.push(event) });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const turn = await deliver_task({ ...own(), project_access: 'read', ask_on_exceed: true }, {}, task, () => {
+    setImmediate(() => child.emit('spawn')); return child;
+  });
+  child.stdout.write(line({ type: 'system', subtype: 'api_retry', attempt: 1 }));
+  const original = { command: 'npm test', description: 'Check project' };
+  for (const request_id of ['first', 'late']) child.stdout.write(line({ type: 'control_request', request_id,
+    request: { subtype: 'can_use_tool', tool_name: 'Bash', input: original } }));
+  assert.deepEqual(JSON.parse(events[0].command), original);
+  assert.equal(turn.approve('first', 'allow'), true);
+  assert.deepEqual(input.at(-1).response.response.updatedInput, original);
+  t.mock.timers.tick(119_999);
+  assert.equal(input.at(-1).response.request_id, 'first');
+  t.mock.timers.tick(1);
+  assert.equal(input.at(-1).response.response.behavior, 'deny');
+  assert.equal(events.at(-1).status, 'expired');
+  assert.equal(turn.approve('late', 'allow'), false);
+  child.stdout.write(text('continuing'));
+  child.stdout.end(line({ type: 'result', is_error: false }));
+  child.emit('close', 0);
+  assert.deepEqual(seen.failures, []);
+  assert.equal(seen.exits, 1);
+});
+
 test('Claude private approvals apply only to live requests and never replace the original tool parameters', async t => {
   const { task } = chat_task(t);
   const child = fake_claude(), input = [], events = [];

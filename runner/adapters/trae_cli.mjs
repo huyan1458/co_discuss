@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { t } from '../i18n.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
-import { json_line, model_entry, query_catalog } from './common.mjs';
+import { delivery_policy, json_line, model_entry, query_catalog } from './common.mjs';
 
 const SESSION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const RECOVERY_KIND = 'trae_cli_exec';
@@ -29,16 +29,21 @@ function native_executable(executable) {
   return native;
 }
 
+/** Restricted Windows sandbox behavior is still unverified. Never upgrade the requested tier. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  if (policy.grant !== 'all') throw new Error(unsupported_access());
+  return ['--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
+    '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"'];
+}
+
 /** Pass the prompt over stdin and resume only the exact session bound by CoDiscuss. */
 function invocation(config, binding, task) {
-  // Restricted Windows sandbox behavior is still unverified. Never upgrade the requested tier.
-  if (config.project_access !== 'full') throw new Error(unsupported_access());
+  const flags = task.translate_permissions?.() ?? permissions(config, task);
   const session_id = binding.session_id;
   if (binding.fork || (session_id && !valid_session_id(session_id))) throw new Error('TRAE CLI: invalid session binding.');
   const args = ['exec'];
   if (session_id) args.push('resume');
-  args.push('--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
-    '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"');
+  args.push(...flags);
   if (config.model) args.push('--model', config.model);
   if (session_id) args.push(session_id);
   return { executable: native_executable(config.executable), args: [...args, '-'], input: task.prompt };
@@ -177,7 +182,7 @@ function deliver(config, binding, task, spawn_process) {
 
 /** Deliver one headless TRAE CLI turn using its own child process. */
 export const trae_cli = {
-  id: 'trae_cli', invocation, lifecycle, deliver, recover_turn, recovery_log: true, failure_class,
+  id: 'trae_cli', permissions, invocation, lifecycle, deliver, recover_turn, recovery_log: true, failure_class,
   models: { list: models },
   session: { usage: session_usage },
   validate: profile => native_executable(profile.executable),

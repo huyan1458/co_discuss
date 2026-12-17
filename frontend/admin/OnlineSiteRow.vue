@@ -1,19 +1,22 @@
 <script setup>
 /**
- * This computer's binding to the online site, in one place (user 2026-11-19, #5494). Its explanation says only what is
- * true here, by the routes this computer actually takes (#5786): hosted accounts go through the owner's own domain while
- * it is on and through this binding only without one. Bind with an access code (on the computer that deployed the site,
- * its address alone), unbind, and on that computer make access codes for others.
+ * Block A of "远程访问": the entry this computer is bound to (user 2026-11-19, #5494), named by the way it was set up. Its
+ * explanation says only what is true here, by the routes this computer actually takes (#5786): hosted accounts go through
+ * the owner's own domain while it is on and through this binding only without one. Binding and switching happen in the
+ * way cards below (#36925); here are the region, reconnect, other addresses, access codes for others and unbinding, kept
+ * in place and greyed while nothing is bound.
  */
-import { computed, inject, ref, watch } from "vue";
+import { computed, inject, ref } from "vue";
 import { call } from "./api.js";
 import RelayRegion from "./RelayRegion.vue";
 import RelayReconnect from "./RelayReconnect.vue";
 import { t } from '../i18n.js';
 import { relay_health_text } from '../../runner/relay_health_text.mjs';
 
-const { state, reload, notify, binding } = inject("panel");
+const { state, reload, notify } = inject("panel");
 const site = computed(() => state.value.online_site || "");
+const KIND_TITLES = { docker: t('Docker 入口'), cloudflare: t('Cloudflare 入口') };
+const title = computed(() => (site.value ? KIND_TITLES[state.value.remote?.kind] || KIND_TITLES.cloudflare : t('未启用')));
 const relay = computed(() => relay_health_text(site.value, state.value.relay_health, t));
 // The own domain counts as on as the hosted accounts' entry cards judge it (HostingCards.vue): set up and switched on.
 const own_domain = computed(() => Boolean(state.value.entry?.tunnel_enabled && state.value.entry?.tunnel));
@@ -22,8 +25,10 @@ const usage = computed(() => !state.value.hosting ? t('在外面用其他设备�
   : own_domain.value ? (state.value.entry?.relay_enabled ? t('你在外面使用这台电脑、邀请外部专家时经过它；托管账号默认走 Cloudflare 隧道，也可以经它登录')
     : t('只供你自己在外面使用这台电脑、邀请外部专家；托管账号走 Cloudflare 隧道，不经过它'))
     : t('你在外面使用这台电脑，以及托管账号的登录和邀请外部专家，都经过它'));
-// The dialog open: "bind", "unbind" or "make".
-const dialog = ref(""), busy = ref(""), code = ref("");
+// The dialog open: "unbind", "make" or "origins".
+const dialog = ref(""), busy = ref("");
+// Set once unbinding failed to release a hosted account on an entry that cannot be reached: it may then be forced.
+const forceable = ref(false);
 const rules = ref([]), new_origin = ref(""), subdomains = ref(false);
 async function show_origins() {
   try {
@@ -59,16 +64,12 @@ async function change(action, body, message) {
     notify("info", message);
     dialog.value = "";
     await reload();
-  } catch (failure) { notify("error", failure.message); }
+  } catch (failure) {
+    if (action === "disconnect" && failure.code === "release_failed") forceable.value = true;
+    notify("error", failure.message);
+  }
   finally { busy.value = ""; }
 }
-
-function start_binding() {
-  code.value = "";
-  dialog.value = "bind";
-}
-// The hosted relay card binds through this same dialog.
-watch(binding, () => { if (!site.value) start_binding(); });
 
 /** The access code maker starts from the deployment config and site last used here. */
 async function start_making() {
@@ -92,7 +93,7 @@ const close = (open) => { if (!open) dialog.value = ""; };
 const more_items = computed(() => [
   [{ label: t('其他访问地址'), icon: "i-lucide-globe", onSelect: show_origins },
     { label: t('生成接入码'), icon: "i-lucide-ticket", description: t('在部署线上网站的电脑上，为其他电脑生成绑定用的接入码'), disabled: Boolean(busy.value), onSelect: start_making }],
-  [{ label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { dialog.value = "unbind"; } }],
+  [{ label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { forceable.value = false; dialog.value = "unbind"; } }],
 ]);
 </script>
 
@@ -100,20 +101,19 @@ const more_items = computed(() => [
   <div class="panel-row site-row">
     <div class="panel-tile"><UIcon name="i-lucide-cloud" /></div>
     <div class="panel-main">
-      <div class="panel-title">{{ t('自建中转') }} <span class="panel-tag" :class="relay.tone">{{ relay.label }}</span></div>
-      <span class="panel-sub"><template v-if="site">{{ site }} · </template>{{ usage }}</span>
-      <!-- Only a state worth reading has a line: connected says nothing, and a failure shows in full with its counts and cause. -->
-      <p v-if="relay.detail" class="site-relay-detail" :class="relay.tone" role="status">{{ relay.detail }}</p>
+      <div class="panel-title">{{ title }} <span class="panel-tag" :class="relay.tone">{{ relay.label }}</span></div>
+      <!-- One line in every state, so the way cards below keep their place (#37028): a state worth reading takes the place
+           of the explanation, in its colour; connected says nothing. The full text is in the tooltip. -->
+      <span class="panel-sub site-sub" :class="relay.detail ? relay.tone : ''" :role="relay.detail ? 'status' : undefined"
+        :title="site ? `${site} · ${relay.detail || usage}` : usage"><template v-if="site">{{ site }} · </template>{{ relay.detail || usage }}</span>
     </div>
-    <div class="panel-side">
-      <template v-if="site">
-        <RelayRegion />
-        <RelayReconnect :disabled="Boolean(busy)" />
-        <UDropdownMenu :items="more_items" :content="{ align: 'end' }">
-          <button type="button" class="panel-icon-button" :title="t('更多操作')" :aria-label="t('更多操作')"><UIcon name="i-lucide-ellipsis" /></button>
-        </UDropdownMenu>
-      </template>
-      <button v-else type="button" class="panel-button is-primary is-small" @click="start_binding"><UIcon name="i-lucide-link" />{{ t('绑定') }}</button>
+    <!-- The same controls in the same places bound or not: unbound they are greyed, and binding is in the cards below. -->
+    <div class="panel-side" :title="site ? undefined : t('未启用')">
+      <RelayRegion :disabled="!site" />
+      <RelayReconnect :disabled="Boolean(busy)" />
+      <UDropdownMenu :items="more_items" :content="{ align: 'end' }" :disabled="!site">
+        <button type="button" class="panel-icon-button" :disabled="!site" :title="site ? t('更多操作') : t('未启用')" :aria-label="t('更多操作')"><UIcon name="i-lucide-ellipsis" /></button>
+      </UDropdownMenu>
     </div>
   </div>
 
@@ -130,25 +130,14 @@ const more_items = computed(() => [
       </form>
     </template>
   </UModal>
-  <UModal :open="dialog === 'bind'" :title="t('绑定自建中转')" :description="t('粘贴 Docker 或 Cloudflare 入口的完整接入码')" @update:open="close">
-    <template #body>
-      <form class="site-form" @submit.prevent="change('connect', { site: code.trim() }, t('已绑定自建中转'))">
-        <label class="panel-field">{{ t('接入码') }}<textarea v-model="code" class="panel-input site-code" rows="3" placeholder="https://relay.example.com/#codiscuss-bind=…" autocomplete="off" spellcheck="false"></textarea>
-          <small>{{ t('Docker 请在服务器运行 docker logs 容器名，复制引号内的接入码。Cloudflare 请在部署电脑上生成接入码，在该电脑上也可只填网站地址。') }}</small></label>
-        <div class="panel-form-foot">
-          <button type="button" class="panel-button is-plain" @click="dialog = ''">{{ t('取消') }}</button>
-          <button type="submit" class="panel-button is-primary" :disabled="!code.trim() || Boolean(busy)"><UIcon v-if="busy === 'connect'" name="i-lucide-loader" class="animate-spin" />{{ t('绑定') }}</button>
-        </div>
-      </form>
-    </template>
-  </UModal>
 
   <UModal :open="dialog === 'unbind'" :title="t('解绑自建中转')" @update:open="close">
     <template #body>
       <p class="panel-note"><UIcon name="i-lucide-triangle-alert" />{{ t('解绑后，已配对的设备不能再从 {value1} 连到这台电脑；之后重新绑定需要新的绑定令牌。', { value1: site }) }}</p>
+      <p v-if="forceable" class="panel-note is-amber"><UIcon name="i-lucide-triangle-alert" />{{ t('入口连不上，托管账号没能释放。强制解绑时本机照常移除这些账号的绑定，入口服务器上它们的记录会残留。') }}</p>
       <div class="panel-form-foot">
         <button type="button" class="panel-button is-plain" @click="dialog = ''">{{ t('取消') }}</button>
-        <button type="button" class="panel-button is-primary" :disabled="Boolean(busy)" @click="change('disconnect', {}, t('已解绑自建中转'))"><UIcon v-if="busy === 'disconnect'" name="i-lucide-loader" class="animate-spin" />{{ t('解绑') }}</button>
+        <button type="button" class="panel-button is-primary" :disabled="Boolean(busy)" @click="change('disconnect', forceable ? { force: true } : {}, t('已解绑自建中转'))"><UIcon v-if="busy === 'disconnect'" name="i-lucide-loader" class="animate-spin" />{{ forceable ? t('强制解绑') : t('解绑') }}</button>
       </div>
     </template>
   </UModal>
@@ -161,7 +150,7 @@ const more_items = computed(() => [
         <label class="panel-field">{{ t('线上网站地址') }}<input v-model="maker.site" class="panel-input" placeholder="https://xxx.pages.dev" spellcheck="false" /></label>
         <div v-if="maker.made" class="panel-secret site-made"><span>{{ maker.made }}</span>
           <button type="button" class="panel-icon-button" :aria-label="t('复制接入码')" @click="copy(maker.made)"><UIcon name="i-lucide-copy" /></button></div>
-        <small v-if="maker.made" class="site-hint">{{ t('发给要绑定的电脑，在它的管理面板“本机 → 自建中转 → 绑定”里粘贴。只能用一次；再生成一个会让之前没用过的作废。') }}</small>
+        <small v-if="maker.made" class="site-hint">{{ t('发给要绑定的电脑，在它的管理面板“远程访问 → Cloudflare 入口 → 启用”里粘贴。只能用一次；再生成一个会让之前没用过的作废。') }}</small>
         <div class="panel-form-foot">
           <button type="button" class="panel-button is-plain" @click="dialog = ''">{{ t('关闭') }}</button>
           <button type="button" class="panel-button is-primary" :disabled="!maker.config.trim() || !maker.site.trim() || Boolean(busy)" @click="make">
@@ -173,8 +162,8 @@ const more_items = computed(() => [
 </template>
 
 <style scoped>
-.site-relay-detail { margin: 0; color: var(--panel-faint); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.site-relay-detail.is-amber { color: var(--panel-amber); }
+.panel-row .site-sub { white-space: nowrap; }
+.site-sub.is-amber { color: var(--panel-amber); }
 /* Phones: the actions take their own line under the text instead of squeezing it into a narrow column. */
 @media (max-width: 640px) {
   .site-row { flex-wrap: wrap; }

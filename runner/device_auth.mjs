@@ -305,6 +305,28 @@ export function revoke_device(home, device_id) {
   });
 }
 
+/** How many devices are paired through one online site, counted as `revoke_site_devices` would remove them. */
+export function site_device_count(home, site) {
+  return Object.values(read_registry(home).devices).filter(device => device.site === site).length;
+}
+
+/**
+ * Forget every device and pending pairing made through one online site, with its extra pairing addresses: once the
+ * computer leaves that site they must not carry over into the list signed for the next one. Only those recorded with this
+ * site go: a device from before sites were recorded is kept, as it may belong to another binding. Returns the count removed.
+ */
+export function revoke_site_devices(home, site) {
+  const removed = with_lock(home, registry => {
+    let count = 0;
+    for (const [id, device] of Object.entries(registry.devices)) if (device.site === site) { delete registry.devices[id]; count += 1; }
+    for (const [id, pairing] of Object.entries(registry.pairings)) if (pairing.site === site) delete registry.pairings[id];
+    if (registry.origins) delete registry.origins[site];
+    return count;
+  });
+  if (removed) audit(home, { event: 'device.revoked', site, count: removed });
+  return removed;
+}
+
 /** Read legacy strings as exact rules, keeping the bound site as the default pairing address. */
 function origin_rules(registry, site) {
   return (registry.origins?.[site] || []).map(rule => typeof rule === 'string' ? { origin: rule, subdomains: false } : rule);

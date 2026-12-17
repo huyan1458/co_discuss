@@ -9,7 +9,7 @@ import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
 import { cli_delivery } from './cli.mjs';
 import { json_line, launch_directory, MODEL_PATTERN, model_entry, program_on_path, project_directory,
-  project_skill_directories, query_catalog, task_extra_commands, tree_killable } from './common.mjs';
+  delivery_policy, permission_level, project_skill_directories, query_catalog, tree_killable } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 import { dsh_restricted_access } from './deepseek_harness_lockdown.mjs';
 
@@ -47,6 +47,11 @@ function launch_command(executable, args) {
   return { executable: process.execPath, args: [entry, ...args] };
 }
 
+function version_command(executable) {
+  const resolved = launch_command(executable, ['--version']);
+  return { executable: resolved.executable || executable, args: resolved.args };
+}
+
 function dsh_efforts() { return adapter_profile('deepseek_harness').efforts; }
 
 /** Parse an explicit `provider/model` or bare model ID into DSH's agent-default-model config. */
@@ -73,37 +78,45 @@ function model_override_config(config) {
 }
 
 /** Replace the agent's shell tool and require the guard before the headless runner can start. */
-function lockdown_patch(config, task) {
+function lockdown_patch(config, task, level, extra_commands) {
   const extras = task.extra_directories || [];
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
   const project = project_directory(config);
   const project_roots = [project, ...writable_extras].filter(Boolean);
   const protected_dirs = [dirname(task.access_path), task.member_directory, ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path),
-    ...project_skill_directories(project_roots, config.project_access),
+    ...project_skill_directories(project_roots, level),
     ...project_roots.map(root => join(root, '.dsh', 'skills'))].filter(Boolean);
   const writable = [task.draft_directory, task.knowledge_directory, ...writable_extras,
-    config.project_access === 'write' && project].filter(Boolean);
+    level === 'write' && project].filter(Boolean);
   return [
     { id: 'tool-pwsh', disabled: true }, { id: 'tool-bash', disabled: true },
     { insert: [{ id: 'codiscuss-lockdown', name: LOCKDOWN_PLUGIN, config: {
       cwd: launch_directory(config, task), writable, protected_dirs, knowledge: task.knowledge_directory,
-      skill_dirs: (task.skill_directories || []).filter(Boolean), extra_commands: task_extra_commands(task),
+      skill_dirs: (task.skill_directories || []).filter(Boolean), extra_commands,
     } }] },
     { id: 'headless-runner', inject: ['headlessStartup', 'codiscussLockdown'] },
   ];
 }
 
-/** Carry prompt text verbatim over stdin with the selected permission tier. */
-function invocation(config, binding, task) {
-  if (!adapter_profile('deepseek_harness').access_levels.includes(config.project_access))
+/** Require a supported tier and its local guard before preparing a restricted turn. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const level = permission_level(policy);
+  if (!adapter_profile('deepseek_harness').access_levels.includes(level))
     throw new Error(t('DeepSeek Harness 需要显式选择受支持的项目权限'));
-  if (config.project_access !== 'full') {
+  if (level !== 'full') {
     const access = restricted_access(config);
     if (!access.supported) throw new Error(access.reason);
   }
-  const mode = { read: 'read-only', write: 'workspace-write', full: 'danger-full-access' }[config.project_access];
-  const args = ['--profile', 'headless', '--json', '--permission-mode', mode, '--approval-policy', 'never'];
+  const mode = { read: 'read-only', write: 'workspace-write', full: 'danger-full-access' }[level];
+  const guard = level === 'full' ? null : lockdown_patch(config, task, level, policy.extra_commands || []);
+  return { flags: ['--permission-mode', mode, '--approval-policy', 'never'], guard };
+}
+
+/** Carry prompt text verbatim over stdin with the selected permission tier. */
+function invocation(config, binding, task) {
+  const { flags, guard } = task.translate_permissions?.() ?? permissions(config, task);
+  const args = ['--profile', 'headless', '--json', ...flags];
   if (binding.session_id) {
     if (!SESSION_ID.test(binding.session_id)) throw new Error(t('DeepSeek Harness 会话 ID 无效'));
     args.push('--session-id', binding.session_id);
@@ -117,9 +130,9 @@ function invocation(config, binding, task) {
     model_patch_path = join(dirname(task.access_path), `${tag}-deepseek-harness-model.yaml`);
     patches.push('--patch', model_patch_path);
   }
-  if (config.project_access !== 'full') {
+  if (guard) {
     const guard_path = join(dirname(task.access_path), `${tag}-deepseek-harness-lockdown.yaml`);
-    atomic_json(guard_path, lockdown_patch(config, task));
+    atomic_json(guard_path, guard);
     patches.push('--patch', guard_path);
   }
   args.splice(2, 0, ...patches);
@@ -293,6 +306,7 @@ async function models(profile, options = {}) {
 export const deepseek_harness = {
   installation,
   restricted_access,
-  login: { key: 'deepseek_harness', methods: [] }, id: 'deepseek_harness', deliver, invocation, lifecycle, events, failure_class,
+  version_command,
+  login: { key: 'deepseek_harness', methods: [] }, id: 'deepseek_harness', permissions, deliver, invocation, lifecycle, events, failure_class,
   models: { list: models },
 };

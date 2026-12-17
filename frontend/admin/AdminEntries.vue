@@ -2,7 +2,7 @@
 /**
  * The administrator's three ways in: the local page, the online site reached from paired devices, and the owner's domain,
  * which is not offered because the local page has no sign-in of its own to put on the internet. Binding to the online
- * site lives in "本机 → 自建中转" (#5494), since more than this entry needs it.
+ * site lives on the "远程访问" page (#5494, #36925), since more than this entry needs it; here it only shows.
  */
 import { computed, inject } from "vue";
 import { call } from "./api.js";
@@ -31,7 +31,7 @@ async function open_local() {
       </template>
     </EntryWayCard>
     <EntryWayCard icon="i-lucide-cloud" :title="t('自建中转')" :active="Boolean(online_site)" :tag="relay.label" :tone="relay.tone"
-      :note="online_site ? t('使用本机的自建中转') : t('需先在“本机 → 自建中转”绑定')" :value="online_site"
+      :note="online_site ? t('使用本机的自建中转') : t('在“远程访问”页启用')" :value="online_site"
       :hint="relay.detail">
       <template #actions>
         <a v-if="online_site" class="panel-button is-outline is-small" :href="online_site" target="_blank" rel="noopener"><UIcon name="i-lucide-external-link" />{{ t('打开') }}</a>

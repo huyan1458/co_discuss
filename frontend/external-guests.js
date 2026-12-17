@@ -59,7 +59,7 @@ export function duration_label(seconds) {
 
 /**
  * Why a member takes no work while the conservative mode holds, in the page language, or "" when it can run read-only.
- * Follows the adapter layer's own declaration (`lockdown_support`), never the software's name.
+ * Follows the adapter layer's own declaration (`resolve_launch`), never the software's name.
  */
 export function paused_reason(adapter, config = {}) {
   return adapter ? lockdown_problem(adapter, { ...config, dpapi_current_user: false }) : "";

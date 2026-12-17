@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from contextlib import closing
-from heapq import merge, nlargest, nsmallest
+from heapq import heappush, heappushpop, merge, nlargest, nsmallest
 import json
 import os
 from pathlib import Path
@@ -222,12 +222,62 @@ def execution_hits(connection, scope, layout):
         yield (*order, 2, row["seq"] or 0), row["text"], False, field
 
 
+class _MaxOrder:
+    """Invert tuple comparison so a min-heap keeps the smallest `limit` timeline keys."""
+
+    __slots__ = ("key", "item")
+
+    def __init__(self, item):
+        self.key = item[0]
+        self.item = item
+
+    def __lt__(self, other):
+        return other.key < self.key
+
+
 def hit_time(item):
     """Order a hit by when it was said; message and execution times share the first 19 ISO characters."""
     return (item[3]["created_at"] or "")[:19], item[0]
 
 
-def search_transcript(connection, scope, pattern, message_query, limit, newest=False):
+def collect_dual_hits(hits, limit):
+    """Return `(earliest, latest, total)` in one pass without holding all hits in memory."""
+    earliest_heap, latest_heap = [], []
+    total = 0
+    for item in hits:
+        total += 1
+        wrapped = _MaxOrder(item)
+        if len(earliest_heap) < limit:
+            heappush(earliest_heap, wrapped)
+        elif wrapped.key < earliest_heap[0].key:
+            heappushpop(earliest_heap, wrapped)
+        recent = (hit_time(item), total, item)
+        if len(latest_heap) < limit:
+            heappush(latest_heap, recent)
+        elif recent > latest_heap[0]:
+            heappushpop(latest_heap, recent)
+    earliest = sorted((entry.item for entry in earliest_heap), key=lambda item: item[0])
+    latest = [entry[2] for entry in sorted(latest_heap, key=lambda entry: entry[0], reverse=True)]
+    return earliest, latest, total
+
+
+def format_hits(items, pattern, names, cache):
+    """Format hit tuples into response payloads, reusing snippets when an item appears in both orders."""
+    matches = []
+    for item in items:
+        cached = cache.get(id(item))
+        if cached is None:
+            _, text, by_number, field = item
+            spans = iter([(0, len(text))]) if by_number and not pattern.regex else pattern.spans(text)
+            snippet, ranges = snippet_ranges(text, spans)
+            cached = {**field, "author": names.get(field["author"], field["author"]),
+                      "snippet": snippet, "ranges": ranges}
+            cache[id(item)] = cached
+        matches.append(cached)
+    return matches
+
+
+def search_transcript(connection, scope, pattern, message_query, limit, newest=False, both_orders=False):
     """Search one room, count all matching fields and return the earliest matches, or the newest first."""
     connection.create_function("regexp", 2, pattern.matches, deterministic=True)
     room = scope["room"]
@@ -243,16 +293,22 @@ def search_transcript(connection, scope, pattern, message_query, limit, newest=F
                 total += 1
                 yield hit
 
-    earliest = (nlargest(limit, counted_hits(), key=hit_time) if newest
-                else nsmallest(limit, counted_hits(), key=lambda item: item[0]))
-    names = member_display_names(connection, room) if earliest else {}
-    matches = []
-    for _, text, by_number, field in earliest:
-        spans = iter([(0, len(text))]) if by_number and not pattern.regex else pattern.spans(text)
-        snippet, ranges = snippet_ranges(text, spans)
-        matches.append({**field, "author": names.get(field["author"], field["author"]),
-                        "snippet": snippet, "ranges": ranges})
-    return {"matches": matches, "total": total, "truncated": total > limit}
+    if both_orders:
+        earliest, latest, total = collect_dual_hits(counted_hits(), limit)
+        primary = latest if newest else earliest
+    else:
+        primary = (nlargest(limit, counted_hits(), key=hit_time) if newest
+                   else nsmallest(limit, counted_hits(), key=lambda item: item[0]))
+        latest = primary if newest else []
+    names = member_display_names(connection, room) if primary else {}
+    cache = {}
+    matches = format_hits(primary, pattern, names, cache)
+    payload = {"matches": matches, "total": total, "truncated": total > limit}
+    if both_orders:
+        payload["latest_at"] = (latest[0][3]["created_at"] or "")[:19] if latest else ""
+        if total > limit and not newest:
+            payload["recent_matches"] = format_hits(latest, pattern, names, cache)
+    return payload
 
 
 def search(connection, scopes, params, message_query, grouped):
@@ -269,13 +325,16 @@ def search(connection, scopes, params, message_query, grouped):
     newest = params.get("order") == "recent"
     rooms, total, truncated = [], 0, False
     for summary, scope in scopes:
-        result = search_transcript(connection, scope, pattern, message_query, GROUP_LIMIT, newest)
+        result = search_transcript(connection, scope, pattern, message_query, GROUP_LIMIT, newest, both_orders=True)
         if result["total"]:
-            rooms.append({**summary, "matches": result["matches"], "total": result["total"]})
+            room_entry = {**summary, "matches": result["matches"], "total": result["total"], "latest_at": result["latest_at"]}
+            if "recent_matches" in result:
+                room_entry["recent_matches"] = result["recent_matches"]
+            rooms.append(room_entry)
             total += result["total"]
             truncated |= result["truncated"]
     if newest:
-        rooms.sort(key=lambda room: (room["matches"][0]["created_at"] or "")[:19], reverse=True)
+        rooms.sort(key=lambda room: room["latest_at"], reverse=True)
     else:
         rooms.sort(key=lambda room: (not pattern.matches(1, room.get("title") or ""), -room["total"]))
     return {"rooms": rooms, "total": total, "truncated": truncated}

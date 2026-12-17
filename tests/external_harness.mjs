@@ -14,7 +14,6 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 import { listen_local } from './local_port.mjs';
-import { lending_requirement, resolve_launch } from '../runner/adapters/index.mjs';
 import { detect_python } from '../runner/discussion_runner.mjs';
 import { software_device } from './passkey_authenticator.mjs';
 

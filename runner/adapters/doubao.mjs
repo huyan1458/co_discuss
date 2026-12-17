@@ -6,7 +6,7 @@ import { isAbsolute, dirname, join } from 'node:path';
 import { t } from '../i18n.mjs';
 import { claude } from './claude.mjs';
 import { cli_delivery } from './cli.mjs';
-import { json_line, launch_directory, model_entry, page_sessions, query_catalog, same_path, trim_preview } from './common.mjs';
+import { delivery_policy, json_line, launch_directory, model_entry, page_sessions, query_catalog, same_path, trim_preview } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 
 const PROFILE = adapter_profile('doubao');
@@ -45,14 +45,23 @@ function restricted_access() {
   return { supported: false, reason: t('豆包 CLI 无头模式无法强制只读，请显式选择全放开') };
 }
 
+/** Only an explicit unrestricted grant can start the headless client. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  if (policy.grant !== 'all') throw new Error(restricted_access().reason);
+  return ['--dangerously-bypass-approvals-and-sandbox'];
+}
+
 function invocation(config, binding, task) {
-  if (config.project_access !== 'full') throw new Error(restricted_access().reason);
-  const args = ['-C', launch_directory(config, task), '-p', '-', '--output-format', 'stream-json',
-    '--dangerously-bypass-approvals-and-sandbox'];
+  const flags = task.translate_permissions?.() ?? permissions(config, task);
+  const args = ['-C', launch_directory(config, task), '-p', '-', '--output-format', 'stream-json', ...flags];
   if (binding.session_id) args.push('--resume', binding.session_id);
   if (config.model) args.push('--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
   return { ...command(config.executable, args), input: task.prompt };
+}
+
+function version_command(executable, environment = process.env) {
+  return command(executable, ['--version'], environment);
 }
 
 // Doubao may repeat one assistant block, then emit the same text again as the result.
@@ -147,7 +156,8 @@ function installation(home, env, shared) {
 
 export const doubao = {
   installation, login: { key: 'doubao', methods: [] },
-  id: 'doubao', invocation, lifecycle, events, restricted_access, models: { list: models },
+  version_command,
+  id: 'doubao', permissions, invocation, lifecycle, events, restricted_access, models: { list: models },
   session: { list: list_sessions, preview: preview_session, exists: session_exists },
   deliver: (config, binding, task, spawn_process) => cli_delivery(doubao, config, binding, task, spawn_process),
   on_stderr(state, text) {

@@ -19,10 +19,10 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import MemberConfig from "./MemberConfig.vue";
 import MemberDossier from "./MemberDossier.vue";
 import WorkflowExperts from "./WorkflowExperts.vue";
-import { member_default_access, MAX_LABEL } from "./member-actions.js";
+import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actions.js";
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
-import { platform_pet } from "../runner/adapters/profiles.mjs";
+import { adapter_capabilities, platform_pet } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -58,6 +58,8 @@ const skin_open = ref(false), settings_open = ref(false), skills_open = ref(fals
 const removing = ref(null), saving = ref("");
 // Edits of entries not yet joined, by entry key; a new expert is its own entry until saved or discarded.
 const drafts = reactive({});
+// The ask flag chosen on an entry before it joins, by entry key. Kept apart from the drafts so it never reaches a preset.
+const asks = reactive({});
 const fresh_entry = ref(null);
 const phone = ref(false);
 let phone_query = null;
@@ -119,8 +121,9 @@ function describe(target) {
   const name = member ? target.name : entry.name;
   const values = member ? member_values(name) : drafts[entry.key] || source_values(entry);
   const base = view.value.launch.profiles[member ? name : entry.platform] || {};
-  const profile = member ? base : { ...base, adapter: values.adapter || base.adapter, model: values.model, effort: values.effort, service_tier: values.service_tier, project_access: values.project_access };
-  if (!member) { if (values.system_prompt === null) delete profile.system_prompt; else profile.system_prompt = values.system_prompt; }
+  const shown_profile = member ? base : { ...base, adapter: values.adapter || base.adapter, model: values.model, effort: values.effort, service_tier: values.service_tier, project_access: values.project_access };
+  if (!member) { if (values.system_prompt === null) delete shown_profile.system_prompt; else shown_profile.system_prompt = values.system_prompt; }
+  const profile = { ...shown_profile, ask_on_exceed: shown_ask(member ? base : { ...shown_profile, ask_on_exceed: asks[entry.key] }) };
   const own = member ? [name] : instances(entry.key);
   const host_name = own.includes(props.host) ? props.host : own.find((item) => props.hostOptions.includes(item)) || "";
   return { member, name, entry, values, profile, kind: entry.kind, key: entry.key, count: own.length, index: member ? props.members.indexOf(name) : -1, host_name,
@@ -164,10 +167,26 @@ async function add_entry(entry) {
   props.api.add(entry.key === NEW_KEY ? entry.platform : entry.key);
   await nextTick();
   const name = props.members.at(-1);
+  if (name && !draft) apply_ask(entry, name);
   if (!name || !draft) return;
   const source = entry.key === NEW_KEY ? member_values(name) : source_values(entry);
   for (const field of FIELDS) if (!same(draft[field], source[field])) write_member(name, field, draft[field]);
   if (draft.mode && draft.mode !== "cli") props.api.set_mode(name, draft.mode);
+  apply_ask(entry, name);
+}
+/**
+ * Carry an ask choice made on the entry onto the member it added (on only where the member's software can ask at its
+ * level). An entry never chosen leaves the member without one, so the new room's template default can still apply.
+ */
+function apply_ask(entry, name) {
+  if (!Object.hasOwn(asks, entry.key)) return;
+  const profile = view.value.launch.profiles[name] || {};
+  write_member(name, "ask_on_exceed", asks[entry.key] && Boolean(adapter_capabilities(profile.adapter)?.ask?.includes(profile.project_access)));
+}
+/** The ask a card shows: its own choice, else in a new room the applied template's 新成员默认询问 (as on creation). */
+function shown_ask(profile) {
+  const level = bridge.supported_access(profile.adapter, profile.project_access || member_default_access(view.value.launch));
+  return asks_on_exceed(profile, level, !props.hostless && view.value.create_default_ask);
 }
 
 /** The main button: add (or add again) the chosen entry, or take the chosen member out. */
@@ -211,6 +230,7 @@ function write(field, value) {
   const target = focused.value;
   if (!target) return;
   if (target.member) return write_member(target.name, field, value);
+  if (field === "ask_on_exceed") { asks[target.key] = value === true; return; }
   const draft = drafts[target.key] ||= { ...source_values(target.entry) };
   draft[field] = value;
 }
@@ -323,7 +343,7 @@ function revert() {
   const target = focused.value;
   if (!target) return;
   const source = source_values(target.entry);
-  if (!target.member) { delete drafts[target.key]; return; }
+  if (!target.member) { delete drafts[target.key]; delete asks[target.key]; return; }
   for (const field of FIELDS) {
     if (field === "label") { if (bridge.label_draft(target.name)) bridge.write_label_draft(target.name, ""); continue; }
     if (!same(target.values[field], source[field])) write_member(target.name, field, source[field]);
@@ -374,6 +394,7 @@ function new_expert() {
   const values = { label: t("新专家"), description: "", portrait: "", adapter: saved.adapter || "", model: "", effort: "", service_tier: "", project_access: "read", system_prompt: "" };
   fresh_entry.value = { key: NEW_KEY, kind: "preset", group: "preset", name: platform, platform, label: values.label, preset: null, draft_source: values };
   drafts[NEW_KEY] = { ...values };
+  delete asks[NEW_KEY];
   focus.value = { kind: "entry", key: NEW_KEY };
   nextTick(() => { name_input.value?.focus(); name_input.value?.select(); });
 }
@@ -381,6 +402,7 @@ function discard_new() {
   for (const name of props.members.filter((item) => entry_key_of(item) === NEW_KEY)) props.api.remove(name);
   fresh_entry.value = null;
   delete drafts[NEW_KEY];
+  delete asks[NEW_KEY];
   focus.value = props.entries[0] ? { kind: "entry", key: props.entries[0].key } : null;
 }
 

@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { external_of } from './external-members.js';
-import { adapter_profile, platform_adapters, resolved_access } from '../runner/adapters/profiles.mjs';
+import { adapter_capabilities, adapter_profile, platform_adapters, resolved_access } from '../runner/adapters/profiles.mjs';
+import { access_options } from '../runner/expert_prompts.mjs';
 /**
  * What an owner can do with one free-room member. The rail's member menu is the quick entry and the room overview
  * lays the same actions out in full, so both read them from here instead of keeping two lists.
@@ -63,8 +64,42 @@ export function project_files(member, saved, view, held = null) {
   // CLIs and API members get project access per run from their adapter's levels; App members keep their own settings.
   if (!adapter_profile(profile.adapter)?.access_levels) return { text: t("App 内设置"), hint: t("App 成员的权限在 App 里设置") };
   if (profile.own_project) return { text: t("agy 内设置"), hint: t("续接它自己的 agy 对话，权限沿用该对话所在项目") };
-  return { value: profile.project_access || "read", editable: view.access?.can_manage && view.launch.available };
+  return { value: profile.project_access || "read", ask: profile.ask_on_exceed === true, editable: view.access?.can_manage && view.launch.available };
 }
+
+// What the ask variants mean, and why one cannot be chosen (plan 权限模型重构 §4.4).
+const ASK_HINT = t("档位放行的操作照常执行；超出的操作先在执行卡片上问房主，2 分钟未答按拒绝。");
+const ASK_UNSUPPORTED = t("这个软件还不能把超出档位的操作转给房主批准");
+const ASK_LABELS = { read: t("只读·询问"), write: t("可写·询问") };
+
+/**
+ * The project levels a member card offers, shared by the card's back, the new-room panel, the member picker and the
+ * rail: `access_options` with 只读·询问 and 可写·询问 after 只读 and 可写. An ask item is open only where the software
+ * declares it (`capabilities.ask`, the same rule as `resolve_launch`'s `ask_unsupported`). Each item carries `key`
+ * (unique), `base` (the saved `project_access`) and `ask` (the saved `ask_on_exceed`). `ask: false` leaves them out,
+ * for presets, workflow cards and template members, which never keep the flag.
+ */
+export function access_choices(adapter, full_only_hint = "", restricted_hint = "", { ask = true } = {}) {
+  const asks = adapter_capabilities(adapter)?.ask || [];
+  return access_options(adapter, full_only_hint, restricted_hint).flatMap((option) => {
+    const plain = { ...option, key: option.value, base: option.value, ask: false };
+    if (!ask || !["read", "write"].includes(option.value)) return [plain];
+    const unsupported = !asks.includes(option.value);
+    return [plain, { ...option, key: `${option.value}:ask`, base: option.value, ask: true, label: ASK_LABELS[option.value],
+      disabled: Boolean(option.disabled || unsupported), explain_on_click: Boolean(option.explain_on_click && !unsupported),
+      hint: option.disabled ? option.hint : unsupported ? ASK_UNSUPPORTED : ASK_HINT }];
+  });
+}
+/**
+ * Whether a new-room member asks the owner beyond its level: its own choice when it made one, else the applied
+ * template's 新成员默认询问 (`default_ask`) where its software can ask at `level`. The same rule as the room's creation.
+ */
+export function asks_on_exceed(profile, level, default_ask) {
+  if (typeof profile?.ask_on_exceed === "boolean") return profile.ask_on_exceed;
+  return Boolean(default_ask) && (adapter_capabilities(profile?.adapter)?.ask || []).includes(level);
+}
+/** Whether a choice is the saved level and ask flag. */
+export const access_choice_checked = (option, project_access, ask_on_exceed) => option.base === project_access && option.ask === (ask_on_exceed === true);
 
 /** Compare API sources only within the same room snapshot. Older runners omit the group. */
 export function same_model_source(drafts) {

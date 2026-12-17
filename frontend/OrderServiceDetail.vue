@@ -36,15 +36,16 @@ phone_media.addEventListener("change", track_phone);
 onBeforeUnmount(() => phone_media.removeEventListener("change", track_phone));
 
 const busy = ref(new Set());
-const tab = ref("codes");
+const tab = ref("config");
 const links = computed(() => order_links_state.links || []);
 const link_of = (link_id) => links.value.find((link) => link.link_id === link_id) || null;
 const link = computed(() => link_of(props.linkId));
 const expert = computed(() => hire_expert_name(link.value));
-// "进房" lends one expert into the borrower's own room: its third tab lists the leases, with no way into that room.
+// "进房" lends one expert into the borrower's own room: under its codes it lists the leases, with no way into that room.
 const hiring = computed(() => link.value?.channel === "hire");
 const jev_modes = { record: t("只记录"), block: t("拦截"), off: t("关闭监测") };
-const tabs = computed(() => ({ codes: t("使用码"), config: t("服务配置"), rooms: hiring.value ? t("借出记录") : t("服务房间") }));
+// Settings first; the codes share one tab with what they opened (#36814): the rooms, or for a lent expert its leases.
+const tabs = computed(() => ({ config: t("服务配置"), codes: hiring.value ? t("使用码与借出") : t("使用码与房间") }));
 const PURPOSES = [{ value: "personal", label: t("个人码") }, { value: "distribution", label: t("分发码（不限）") }];
 const LEASE_STATES = { reserved: ["warning", t("留位中")], active: ["success", t("借出中")], ended: ["neutral", t("已结束")] };
 // Why a lease ended, as the computer records it (runner/order_links.mjs); an unknown reason shows as written.
@@ -75,9 +76,6 @@ const qr_open = ref(false);
 const revoking_link = ref(null);
 const revoking_code = ref(null);
 const unusable_open = ref(false);
-// The code whose rooms the "服务房间" tab shows, set from a code's "N 间房"; cleared there, or by opening another service.
-const room_code = ref(null);
-watch(() => props.linkId, () => { room_code.value = null; });
 
 function keep_amounts() {
   try { localStorage.setItem(AMOUNT_STORE, JSON.stringify(amounts.value)); } catch { /* Private mode. */ }
@@ -96,12 +94,12 @@ const code_rooms = (code_id) => rooms.value.filter(room => room.code_id === code
 // The overview tiles above the tabs: usable codes, rooms (with those working now), billing and the workflow in use.
 const usable_codes = computed(() => order_links_state.codes ? codes_of(props.linkId).filter((code) => code_state(code) === "active").length : link.value?.codes ?? 0);
 const working_rooms = computed(() => rooms.value.filter((room) => room.state === "working" || room.state === "queued").length);
-const shown_rooms = computed(() => room_code.value ? code_rooms(room_code.value) : rooms.value);
-const filter_code = computed(() => room_code.value ? code_of(room_code.value) : null);
-function show_code_rooms(code) {
-  room_code.value = code.code_id;
-  tab.value = "rooms";
-}
+// Rooms and leases hang under the code that opened them (#36896); any whose code is not listed are shown apart, not dropped.
+const code_leases = (code_id) => leases.value.filter((lease) => lease.code_id === code_id);
+const listed_code = (code_id) => codes_of(props.linkId).some((code) => code.code_id === code_id);
+const stray_rooms = computed(() => order_links_state.codes ? rooms.value.filter((room) => !listed_code(room.code_id)) : []);
+const stray_leases = computed(() => order_links_state.codes ? leases.value.filter((lease) => !listed_code(lease.code_id)) : []);
+const group_rooms = (group) => group.codes.reduce((total, code) => total + code_rooms(code.code_id).length, 0);
 
 // ---- Changing a listed service in place (#35146, #35557): no read/edit modes; each field saves on its own ----
 // Text fields save when they lose focus, the timeout when its popover closes, a new template once its check passes.
@@ -360,6 +358,7 @@ function lease_text(lease) {
           <UButton size="sm" color="primary" variant="soft" :icon="key_open ? 'i-lucide-minus' : 'i-lucide-plus'" :label="t('生成使用码')"
             :aria-expanded="key_open" @click="key_open ? close_key_form() : key_open = true" />
         </div>
+        <p v-if="hiring" class="order-manage-meta">{{ t("占用 {busy}/{capacity} · 借出的专家在对方电脑的房间里工作，这里不提供进入入口。", { busy: lent, capacity: link.hire?.capacity ?? 0 }) }}</p>
         <form v-if="key_open" class="order-key-new" @submit.prevent="create_codes" @keydown.esc.stop="close_key_form">
           <div class="order-key-fields">
             <div class="order-key-main">
@@ -411,7 +410,7 @@ function lease_text(lease) {
         <p v-if="!codes_of(linkId).length" class="order-link-empty">{{ !order_links_state.codes ? t("正在读取…") : t("还没有使用码。") }}</p>
         <template v-for="group in code_groups" :key="group.key">
           <button v-if="group.folding && group.codes.length" type="button" class="order-key-more" :aria-expanded="unusable_open" @click="unusable_open = !unusable_open">
-            <UIcon :name="unusable_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t("不可用 {count}", { count: group.codes.length }) }}
+            <UIcon :name="unusable_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ !hiring && group_rooms(group) ? t("不可用 {count} · {rooms} 间房", { count: group.codes.length, rooms: group_rooms(group) }) : t("不可用 {count}", { count: group.codes.length }) }}
           </button>
           <ul v-if="!group.folding || unusable_open" class="order-link-list">
             <li v-for="code in group.codes" :key="code.code_id" class="order-link-item">
@@ -423,38 +422,37 @@ function lease_text(lease) {
                     <button v-if="code.code" type="button" class="order-link-code" :title="t('复制使用码')"
                       @click.stop="copy(code.code, t('已复制使用码'))">{{ code.code }}</button>
                     <span v-else :title="copy_reason(code)">…{{ code.tail }}</span>
-                    <template v-if="!hiring"> · <button type="button" class="order-link-code" :title="t('看这个码开的房间')" @click.stop="show_code_rooms(code)">{{ t("{count} 间房", { count: code_rooms(code.code_id).length }) }}</button></template>
+                    <template v-if="!hiring && order_links_state.rooms"> · {{ t("{count} 间房", { count: code_rooms(code.code_id).length }) }}</template>
                   </small>
                   <small>{{ code_terms_text(code) }}</small>
                 </div>
                 <span v-if="code.state !== 'invalid' && code.state !== 'revoked'" class="order-link-copy" :title="copy_reason(code)"><UButton size="xs" color="primary" variant="soft" icon="i-lucide-send" :label="t('复制链接加码')" :disabled="!code.code || !link.url" @click="copy(link_with_code(code), t('已复制链接和使用码'))" /></span>
                 <UButton v-if="code.state !== 'invalid'" size="xs" color="neutral" variant="ghost" icon="i-lucide-ban" :aria-label="t('作废使用码')" :title="code.state === 'revoked' ? t('已作废') : t('作废使用码')" :disabled="code.state === 'revoked' || busy.has(`code:${code.code_id}`)" @click="revoking_code = code" />
               </div>
+              <!-- What the code opened, indented under it; a code with nothing opened adds no row. -->
+              <ul v-if="hiring && code_leases(code.code_id).length" class="code-children code-leases">
+                <li v-for="lease in code_leases(code.code_id)" :key="lease.lease_id">
+                  <UBadge size="sm" variant="soft" :color="LEASE_STATES[lease.state]?.[0] || 'neutral'">{{ LEASE_STATES[lease.state]?.[1] || lease.state }}</UBadge>
+                  <small>{{ lease_text(lease) }}</small>
+                </li>
+              </ul>
+              <ServiceRooms v-else-if="!hiring && code_rooms(code.code_id).length" class="code-children" :rooms="code_rooms(code.code_id)" @watch-room="emit('watch-room', $event)" />
             </li>
           </ul>
         </template>
-      </template>
-      <template v-else-if="tab === 'rooms' && hiring">
-        <p class="order-manage-meta">{{ t("占用 {busy}/{capacity} · 借出的专家在对方电脑的房间里工作，这里不提供进入入口。", { busy: lent, capacity: link.hire?.capacity ?? 0 }) }}</p>
-        <ul v-if="leases.length" class="order-link-list">
-          <li v-for="lease in leases" :key="lease.lease_id" class="order-link-item">
-            <div class="order-link-row">
-              <div class="order-link-row-main">
-                <strong>{{ t("码 …{tail}", { tail: code_of(lease.code_id)?.tail || "" }) }}<UBadge size="sm" variant="soft" :color="LEASE_STATES[lease.state]?.[0] || 'neutral'">{{ LEASE_STATES[lease.state]?.[1] || lease.state }}</UBadge></strong>
-                <small>{{ lease_text(lease) }}</small>
-              </div>
-            </div>
-          </li>
-        </ul>
-        <p v-else class="order-link-empty">{{ t("还没有借出记录。对方用个人码借用后会列在这里。") }}</p>
-      </template>
-      <template v-else-if="tab === 'rooms'">
-        <div v-if="room_code" class="room-code-filter">
-          <span>{{ t("使用码 {note} · …{tail} 开的房间", { note: filter_code?.note || t("未备注"), tail: filter_code?.tail || "" }) }}</span>
-          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-x" :label="t('看全部')" @click="room_code = null" />
-        </div>
-        <ServiceRooms v-if="shown_rooms.length" :rooms="shown_rooms" show-code @watch-room="emit('watch-room', $event)" />
-        <p v-else class="order-link-empty">{{ !order_links_state.rooms ? t("正在读取…") : room_code ? t("还没有房间。对方输入这个码后，开的房间会列在这里。") : t("还没有服务房间。") }}</p>
+        <section v-if="stray_leases.length" class="service-rooms-section">
+          <header class="service-section-title"><h3>{{ t("其他借出记录") }}</h3><small>{{ t("对应的使用码不在列表中") }}</small></header>
+          <ul class="code-children code-leases">
+            <li v-for="lease in stray_leases" :key="lease.lease_id">
+              <UBadge size="sm" variant="soft" :color="LEASE_STATES[lease.state]?.[0] || 'neutral'">{{ LEASE_STATES[lease.state]?.[1] || lease.state }}</UBadge>
+              <small>{{ lease_text(lease) }}</small>
+            </li>
+          </ul>
+        </section>
+        <section v-if="stray_rooms.length" class="service-rooms-section">
+          <header class="service-section-title"><h3>{{ t("其他房间") }}</h3><small>{{ t("对应的使用码不在列表中") }}</small></header>
+          <ServiceRooms :rooms="stray_rooms" show-code @watch-room="emit('watch-room', $event)" />
+        </section>
       </template>
       <dl v-else-if="hiring" class="service-config config-group">
         <dt>{{ t("专家") }}</dt><dd>{{ expert }}</dd>
@@ -587,7 +585,16 @@ function lease_text(lease) {
 .service-tiles small { overflow: hidden; font-size: 11px; color: var(--ui-text-dimmed); text-overflow: ellipsis; white-space: nowrap; }
 @container services (max-width: 640px) { .service-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .jev-settings { display: grid; gap: 6px; white-space: normal; }
-.room-code-filter { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 0 4px 0 10px; border-radius: 6px; background: var(--ui-bg-muted); color: var(--ui-text-muted); font-size: 12px; }
+/* What a code opened sits indented under its row, joined to it by a quiet line on the left (#36896). */
+.code-children { margin: -2px 0 8px 2px; padding: 0 0 0 10px; border-left: 2px solid var(--ui-border-muted); list-style: none; }
+.code-leases { display: grid; gap: 4px; padding-block: 2px; }
+.code-leases li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 28px; }
+.code-leases small { color: var(--ui-text-muted); font-size: 12px; }
+/* Rooms or leases whose code is no longer listed: shown only when there are any, under a quiet heading. */
+.service-rooms-section { display: grid; gap: 6px; margin-top: 14px; }
+.service-section-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.service-section-title h3 { color: var(--ui-text-toned); font-size: 12px; font-weight: 600; }
+.service-section-title small { color: var(--ui-text-muted); font-size: 12px; }
 @container services (min-width: 821px) { .service-back { display: none; } }
 @container services (max-width: 820px) { .order-detail-page { padding: 12px 14px 0; } }
 /* The name and its state on the left, the service's actions on the right, on one row at every width. */

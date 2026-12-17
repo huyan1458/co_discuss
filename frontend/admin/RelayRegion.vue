@@ -8,6 +8,7 @@ import { computed, inject, ref } from "vue";
 import { call } from "./api.js";
 import { t } from '../i18n.js';
 
+const props = defineProps({ disabled: Boolean });
 const { state, reload, notify } = inject("panel");
 const busy = ref(false);
 const items = computed(() => [
@@ -39,7 +40,7 @@ async function choose(region) {
 </script>
 
 <template>
-  <USelect :model-value="current" :items="items" icon="i-lucide-map-pin" size="sm" :disabled="busy" class="relay-region"
+  <USelect :model-value="current" :items="items" icon="i-lucide-map-pin" size="sm" :disabled="busy || props.disabled" class="relay-region"
     :aria-label="t('中转地区')" :title="t('中转地区：请在没有操作进行时切换。')" @update:model-value="choose" />
 </template>
 

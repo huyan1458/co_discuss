@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 
-import { native_pi_permissions } from '../runner/adapters/api.mjs';
+import { pi_native as native_pi_permissions } from './permission_fixtures.mjs';
 import { confined_call } from '../runner/adapters/api_pi_extension.mjs';
-import { claude_permissions, claude_rule_path } from '../runner/adapters/claude.mjs';
-import { ADAPTER_IDS, adapter_capabilities, lockdown_support } from '../runner/adapters/profiles.mjs';
+import { claude_args as claude_permissions } from './permission_fixtures.mjs';
+import { claude_rule_path } from '../runner/adapters/claude.mjs';
+import { ADAPTER_IDS, adapter_capabilities, launch_policy, resolve_launch } from '../runner/adapters/profiles.mjs';
 import { createServer } from 'node:http';
 
 import { chat_task_files, free_task_files, FreeRoomRunner, protection_pause } from '../runner/free_runner.mjs';
@@ -44,19 +45,20 @@ test('the host’s withheld controls are refused, reads and the kept controls ar
 });
 
 test('managed read eligibility includes Codex CLI but not apps, adopted projects or incompatible DPAPI setups', () => {
+  const support_for = (adapter, config = {}) => resolve_launch({ ...config, adapter }, launch_policy('guest'), config);
   // CodeBuddy's read tier confines shell reads with its lockdown hook (2026-12-03), so it reads as managed as Claude does.
   const eligible = adapter_capabilities('codex_cli').no_sandbox ? ['antigravity_cli', 'api', 'claude', 'codebuddy'] : ['antigravity_cli', 'api', 'claude', 'codebuddy', 'codex_cli'];
   for (const id of [...ADAPTER_IDS, 'unknown']) {
-    const support = lockdown_support(id);
-    assert.equal(support.supported, eligible.includes(id), id);
-    if (!support.supported) assert.ok(support.reason, id);
+    const support = support_for(id);
+    assert.equal(support.allowed, eligible.includes(id), id);
+    if (!support.allowed) assert.ok(support.reason, id);
   }
-  assert.equal(lockdown_support('claude', { project_access: 'own' }).supported, false);
-  assert.equal(lockdown_support('antigravity_cli', { session_id: 'existing' }).supported, false);
-  assert.equal(lockdown_support('codex_cli', { no_desktop: true }).supported, false);
-  assert.equal(lockdown_support('codex_cli', { dpapi_current_user: true, platform: 'win32' }).supported, false);
+  assert.equal(support_for('claude', { project_access: 'own' }).allowed, false);
+  assert.equal(support_for('antigravity_cli', { session_id: 'existing' }).allowed, false);
+  assert.equal(support_for('codex_cli', { no_desktop: true }).allowed, false);
+  assert.equal(support_for('codex_cli', { dpapi_current_user: true, platform: 'win32' }).allowed, false);
   if (!adapter_capabilities('codex_cli').no_sandbox) {
-    assert.equal(lockdown_support('codex_cli', { dpapi_current_user: true, platform: 'linux' }).supported, true);
+    assert.equal(support_for('codex_cli', { dpapi_current_user: true, platform: 'linux' }).allowed, true);
   }
 });
 

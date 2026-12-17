@@ -19,7 +19,7 @@ import { is_lending_blocked_address, is_web_tool, run_web_tool, web_search_key, 
 import { create_lease_limiter, is_lender_read_tool, lender_read_tools, open_lender_roots, run_lender_read_tool } from './lending.mjs';
 import { mark_question_public } from '../question_weixin.mjs';
 import { ensure_pi } from '../pi_runtime.mjs';
-import { log_entries, newest_record, not_sent, project_skill_directories } from './common.mjs';
+import { delivery_policy, log_entries, newest_record, not_sent, permission_level, project_skill_directories } from './common.mjs';
 import { API_PROVIDERS, DEFAULT_API_MAX_REQUESTS, takes_images } from './profiles.mjs';
 import { room_image } from '../image_service.mjs';
 import { t } from '../i18n.mjs';
@@ -105,7 +105,7 @@ export function participant_tools(context) {
     return tools.filter(item => EXTERNAL_TOOLS.has(item.name)
       || MIRROR_FILE_TOOLS.includes(item.name)
       || is_lender_read_tool(item.name)
-      || (context.lending?.public_web === true && is_web_tool(item.name)));
+      || (context.no_web === false && is_web_tool(item.name)));
   }
   return tools;
 }
@@ -849,9 +849,8 @@ const PROFILE_FIELDS = ['adapter', 'base_url', 'api_protocol', 'model', 'effort'
 /** Rebuild an execution's tool context inside the Pi process from the setup the runner wrote. */
 export function extension_context(setup, key) {
   const lending = setup.lending || null;
-  const lender_roots = lending?.lender_read_roots?.length
-    ? open_lender_roots(lending.lender_read_roots, { service_home: setup.home }) : null;
-  const no_web = Boolean(setup.no_web || (setup.external_access && !lending?.public_web));
+  const { read_roots, no_web } = setup.tool_policy ?? permissions(setup.profile || {}, { scene: setup.scene, widen: setup.widen, api_context: setup }).tools;
+  const lender_roots = read_roots?.length ? open_lender_roots(read_roots, { service_home: setup.home }) : null;
   const lease_limiter = lending?.limiter
     || (lending && (lending.max_web_calls || lending.max_cost_usd || lending.max_replies || lending.max_attempts || lending.max_minutes)
       ? create_lease_limiter(lending) : null);
@@ -873,9 +872,21 @@ function existing_skill_directories(paths) {
   }))];
 }
 
-/** Build Pi's skill arguments and native tool permissions for the requested access tier. */
-export function native_pi_permissions(profile, task, project_root, user_home = homedir()) {
-  const access = profile.project_access;
+/** Translate once for the native process and its serialized extension context. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const { ceiling } = policy;
+  const relay = Boolean(task.api_context.external_access);
+  const tools = {
+    read_roots: policy.read_roots || [],
+    no_web: Boolean(task.api_context.no_web || ceiling.web === 'off' || (relay && policy.workspace !== 'draft')),
+  };
+  const native = task.project_root === undefined ? { confine: null, skill_directories: [] }
+    : native_rules(permission_level(policy), task, task.project_root, task.user_home);
+  return { native, tools, extra_commands: policy.extra_commands || [] };
+}
+
+/** Build Pi's skill arguments and native file restrictions for a validated project root. */
+function native_rules(access, task, project_root, user_home = homedir()) {
   const extras = task.extra_directories || [];
   const extra_paths = extras.map(item => item.path);
   const owned = [task.draft_directory, task.knowledge_directory].filter(Boolean);
@@ -925,8 +936,9 @@ async function native_delivery(profile, binding, task, spawn_process) {
     const message = String(error.message || error);
     throw not_sent(new Error(key ? message.replaceAll(key, '[已隐藏]') : message));
   }
-  const { confine, skill_directories } = task.api_context.external_access
-    ? { confine: null, skill_directories: [] } : native_pi_permissions(profile, task, project_root);
+  const paths = task.api_context.external_access ? {} : { project_root };
+  const { native, tools, extra_commands } = task.translate_permissions?.(paths) ?? permissions(profile, { ...task, ...paths });
+  const { confine, skill_directories } = native;
   const lending = task.lending || task.api_context?.lending || null;
   let serialized_lending = lending;
   if (lending?.limiter) {
@@ -934,6 +946,7 @@ async function native_delivery(profile, binding, task, spawn_process) {
     const status = limiter.status?.() || {};
     const remaining_web_calls = rest.max_web_calls > 0 ? Math.max(0, rest.max_web_calls - (status.web_calls || 0)) : rest.max_web_calls;
     const remaining_cost = rest.max_cost_usd > 0 ? Math.max(0, rest.max_cost_usd - (status.total_cost_usd || 0)) : rest.max_cost_usd;
+    if (rest.max_web_calls > 0 && remaining_web_calls === 0) tools.no_web = true;
     serialized_lending = {
       ...rest,
       ...(rest.max_web_calls > 0 ? { max_web_calls: remaining_web_calls, ...(remaining_web_calls === 0 ? { public_web: false } : {}) } : {}),
@@ -941,7 +954,7 @@ async function native_delivery(profile, binding, task, spawn_process) {
     };
   }
   const setup = { ...task.api_context, ...(serialized_lending ? { lending: serialized_lending } : {}), participant: task.participant, directory: task.directory, task_id: task.id,
-    confine, extra_commands: task.extra_commands || [],
+    confine, extra_commands, tool_policy: tools,
     base_url: api_base_url(profile.base_url), profile: Object.fromEntries(PROFILE_FIELDS.filter(field => profile[field] !== undefined).map(field => [field, profile[field]])) };
   const context_file = join(task.directory, `${task.id}-pi-context.json`);
   writeFileSync(context_file, JSON.stringify(setup), { mode: 0o600 });
@@ -994,7 +1007,7 @@ function pi_usage(id, options) {
 /** The model API's behaviour; its static facts are in profiles.mjs. */
 export const api = {
   quota: api_quota,
-  id: 'api',
+  id: 'api', permissions,
   workspace_metadata: { files: ['AGENTS.md', 'CLAUDE.md'], directories: ['.pi'] },
   deliver: native_delivery,
   chat: native_delivery,

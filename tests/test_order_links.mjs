@@ -19,6 +19,7 @@ import { service_room_note } from '../runner/expert_prompts.mjs';
 import { HOST_ITEMS, host_permissions } from '../runner/host_permissions.mjs';
 import { link_store, strip_room_refs, with_ledger } from '../runner/orders.mjs';
 import { service_workflow_store } from '../runner/service_rooms.mjs';
+import { launch_policy } from '../runner/adapters/index.mjs';
 import { save_machine_links } from '../runner/remote_launch.mjs';
 import { room_templates_command } from '../runner/room_templates.mjs';
 import { SCHEDULER_PROVIDERS } from '../runner/scheduler.mjs';
@@ -747,7 +748,7 @@ test('key-only API hire uses the selected provider defaults and cannot reuse a d
 test('direct hire checks and pins one expert through the panel without writing templates', async t => {
   const { home } = fixture(t);
   const { create_panel } = await import('../runner/admin_panel.mjs');
-  const { lending_guarantees } = await import('../runner/adapters/index.mjs');
+  const { resolve_launch } = await import('../runner/adapters/index.mjs');
   const { read_room_templates } = await import('../runner/room_templates.mjs');
   const before = read_room_templates(home);
   const { api } = create_panel({ data: home, key: 'test', port: 0 });
@@ -757,7 +758,7 @@ test('direct hire checks and pins one expert through the panel without writing t
   const input = { channel: 'hire', member, service_note: 'Flag missing cases.' };
   const checked = await post('check', input);
   assert.equal(checked.ready, true);
-  assert.deepEqual(checked.setup.guarantees, lending_guarantees(member.adapter));
+  assert.deepEqual(checked.setup.guarantees, resolve_launch(member).guarantees);
   assert.equal(checked._snapshot, undefined);
   const revision = checked.revision;
   for (const change of [{ service_note: 'changed' }, { member: { ...member, label: 'Other' } }])
@@ -1085,7 +1086,7 @@ test('direct hire delivers the selected model, private prompt and service note t
   await room.say('@' + member + ' test', { to: [member] });
   let delivered;
   await client.poll_record(f.home, id, { fetcher: relay.fetcher, retry_delays: [], deliver: async (profile, _session, task) => {
-    delivered = [profile.model, profile.system_prompt, profile.project_access, _session.session_id, task.boundary.host_context];
+    delivered = [profile.model, profile.system_prompt, profile.project_access, _session.session_id, launch_policy(task.scene, task).ceiling.host_context];
     task.on_note('unsubmitted text');
     task.on_cost(0);
     task.on_exit();

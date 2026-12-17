@@ -40,7 +40,7 @@ import { use_workflow_library } from "./workflow-library.js";
 import PrivateChat from "./PrivateChat.vue";
 import SchedulerLog from "./SchedulerLog.vue";
 import FilePreview from "./FilePreview.vue";
-import { file_preview } from "./file-preview.js";
+import { annotation_excerpts, file_preview, quote_in_room } from "./file-preview.js";
 import RoomWelcome from "./RoomWelcome.vue";
 import { busy } from "./member-actions.js";
 import { t } from "./i18n.js";
@@ -393,8 +393,8 @@ const invited_rooms = use_invited_rooms();
 const { page_open: invited_page, selected: invited_record } = invited_rooms;
 const services_page = ref(false);
 const experience_page = ref(false);
-// A room whose own strategy copy the experience page edits (`{ room_id, room_draft: true }` on discuss:experience); "" for the global one.
-const experience_room = ref("");
+// The strategy branch the experience page opens (`{ branch }` on discuss:experience, from a room's 经验页); "" for the default one.
+const experience_branch = ref("");
 const can_open_experience = computed(() => !share.value && !order_mode && !view.value.guest
   && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
 let experience_jump = 0;
@@ -408,7 +408,7 @@ function open_experience(event) {
     return;
   }
   experience_jump += 1;
-  experience_room.value = event?.detail?.room_draft ? event.detail.room_id || "" : "";
+  experience_branch.value = typeof event?.detail?.branch === "string" ? event.detail.branch : "";
   workflow_library.close_page(() => {
     nav_open.value = false;
     modal.value = "";
@@ -419,6 +419,25 @@ function open_experience(event) {
   });
 }
 onMounted(() => document.addEventListener("discuss:experience", open_experience));
+// 交给 MOSS on the experience page (`detail: { annotations }`, annotation_list rows): open MOSS's own window with the
+// chosen annotations waiting above its box as quotes, so the owner can add a sentence before sending.
+onMounted(() => document.addEventListener("discuss:hand-to-moss", hand_to_moss));
+onBeforeUnmount(() => document.removeEventListener("discuss:hand-to-moss", hand_to_moss));
+async function hand_to_moss(event) {
+  const annotations = Array.isArray(event?.detail?.annotations) ? event.detail.annotations : [];
+  if (!annotations.length) return;
+  try {
+    let room_id = view.value.rooms.find((item) => item.system_kind === "steward" && !item.archived)?.id;
+    if (!room_id) {
+      if (!await bridge.ensure_steward_configured()) return;
+      room_id = (await bridge.local_request("steward", { open: true, lang: window.codiscuss_i18n?.locale })).room_id;
+    }
+    quote_in_room(room_id, room.value?.id, annotations.flatMap(annotation_excerpts));
+    await bridge.show_steward_room(room_id);
+  } catch (error) {
+    bridge.notify("error", error.message);
+  }
+}
 onMounted(() => {
   if (!bridge.experience_notification_link) return;
   watch(() => Boolean(view.value.admin?.local || view.value.admin?.logged_in), ready => {
@@ -644,7 +663,7 @@ function manage_room({ room, action, job }) {
  * panel, the workflow on the workflow page, and whether the computer reaches the online site under Settings.
  */
 function order_settings(target) {
-  if (target === "remote") return open_settings();
+  if (target === "remote") return open_settings("devices");
   if (target === "workflows") { open_workflows(); workflow_library.open_overview(); return; }
   if (target === "create") return create_channel(null);
 }
@@ -715,8 +734,11 @@ function show_room(id) {
 
 const open_room = (event) => { modal.value = ""; info_open.value = false; choose_room(event.detail); };
 const open_steward = (event) => { modal.value = ""; choose_room(event.detail); };
-function open_settings() {
+// Settings opens at the given category, or at the one last shown.
+const settings_section = ref("appearance");
+function open_settings(section = "") {
   nav_open.value = false;
+  if (section) settings_section.value = section;
   modal.value = "settings";
 }
 function open_steward_setup(event) {
@@ -1022,7 +1044,7 @@ function resize_nav_by_key(event) {
     <div v-if="nav_docked" class="channel-nav-resizer" role="separator" tabindex="0" :aria-label="t('调整房间栏宽度')" aria-orientation="vertical" aria-controls="channel-sidebar" :aria-valuemin="NAV_MIN" :aria-valuemax="nav_max" :aria-valuenow="effective_nav_width" :aria-valuetext="t('{count} 像素', { count: effective_nav_width })" :title="t('拖动调整房间栏宽度，也可使用方向键')" @pointerdown="start_nav_resize" @pointermove="resize_nav" @pointerup="finish_nav_resize" @pointercancel="finish_nav_resize" @lostpointercapture="finish_nav_resize" @keydown="resize_nav_by_key"></div>
 
     <main class="channel-main" :class="{ 'has-moss-windows': moss_list_docked, 'is-moss-rail': moss_list_docked && moss_list_rail, 'is-moss-folding': moss_list_docked && moss_rail_folding }" :style="split_tab ? { '--split-left': split_ratio + 'fr', '--split-right': (1 - split_ratio) + 'fr' } : null">
-      <aside v-if="moss_list_docked" class="channel-moss-windows"><MossWindowList :rail="moss_list_rail" :setup="steward_setup ? steward_setup_window || 'main' : ''" @toggle="toggle_moss_rail" @open-room="choose_room" @notify-settings="open_settings()" /></aside>
+      <aside v-if="moss_list_docked" class="channel-moss-windows"><MossWindowList :rail="moss_list_rail" :setup="steward_setup ? steward_setup_window || 'main' : ''" @toggle="toggle_moss_rail" @open-room="choose_room" @notify-settings="open_settings('notify')" /></aside>
       <div ref="topbar" class="channel-topbar" :class="{ 'is-overlay': !middle_page && (room || creating_preview) && view.tab === 'discussion' && !split_tab }">
         <header class="channel-header">
           <UTooltip v-if="rail_inline" :text="nav_collapsed ? t('展开房间栏') : t('收起房间栏')"><UButton icon="i-lucide-panel-left" color="neutral" variant="ghost" size="sm" class="channel-desktop-nav channel-icon-button channel-panel-toggle" :aria-label="nav_collapsed ? t('展开房间栏') : t('收起房间栏')" :aria-expanded="!nav_collapsed" aria-controls="channel-sidebar" @click="nav_collapsed = !nav_collapsed" /></UTooltip>
@@ -1051,7 +1073,7 @@ function resize_nav_by_key(event) {
           <template v-else-if="steward_setup">
             <div class="channel-title"><div class="channel-title-copy"><h1>{{ private_setup ? t("MOSS · 私信") : t("MOSS") }}</h1></div></div>
           </template>
-          <div v-else-if="moss_tabs" class="channel-moss-tabs"><MossWindowList tabs @open-room="choose_room" @notify-settings="open_settings()" @all="moss_windows_open = true" /></div>
+          <div v-else-if="moss_tabs" class="channel-moss-tabs"><MossWindowList tabs @open-room="choose_room" @notify-settings="open_settings('notify')" @all="moss_windows_open = true" /></div>
           <template v-else>
             <div class="channel-title"><div class="channel-title-copy"><h1 :title="room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title">{{ room?.system_kind?.startsWith('steward') ? moss_page_title : room?.title || creating_title || t('共议') }}</h1></div><UBadge v-if="room?.archived" color="neutral" variant="subtle" size="sm">{{ t("已存档") }}</UBadge></div>
           </template>
@@ -1111,7 +1133,7 @@ function resize_nav_by_key(event) {
       <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary /></div>
       <div v-else-if="invited_page" class="channel-body"><div class="channel-content"><InvitedRoomPage /></div></div>
       <div v-else-if="services_page" class="channel-body"><ServicesPage :key="view.file_cache_scope" @settings="order_settings" @watch-room="choose_room" /></div>
-      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="`${view.file_cache_scope}:${experience_room}`" :room-id="experience_room" /></div></div>
+      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="`${view.file_cache_scope}:${experience_branch}`" :branch="experience_branch" @open-message="open_room_message" /></div></div>
       <div v-else-if="analytics_page" class="channel-body"><div class="channel-content"><AnalyticsPage @open-room="choose_room" @open-message="open_room_message" /></div></div>
       <!-- MOSS's first page, in the look of its conversation: its picture and one line in the middle, then the choice (#15610). -->
       <div v-if="steward_setup" class="channel-body"><div class="channel-content"><div class="steward-setup-page">
@@ -1248,11 +1270,11 @@ function resize_nav_by_key(event) {
       <template #body><OrderRail v-if="order_mode" :session="order_mode.session" :room-id="room?.id || ''" @mentioned="info_open = false" /><InvitedRoomRail v-else-if="invited_page" drawer /><MossRail v-else-if="steward_room" :key="room.id" @open-room="info_open = false; choose_room($event)" @open-message="open_detail" @navigate="info_open = false" /><div v-else-if="share" inert class="channel-share-inert"><FreeBoard /></div><FreeBoard v-else @history="info_open = false; open_consensus()" @locate="(name) => locate_member(name, { close_drawer: true })" @manage="info_open = false; manage_room($event)" /></template>
     </USlideover>
     <USlideover v-model:open="moss_windows_open" side="bottom" :title="t('MOSS 的窗口')" :ui="{ overlay: 'channel-drawer-overlay', content: 'channel-moss-windows-drawer' }">
-      <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings()" /></template>
+      <template #body><MossWindowList drawer @open-room="moss_windows_open = false; choose_room($event)" @notify-settings="moss_windows_open = false; open_settings('notify')" /></template>
     </USlideover>
     <FilePreview :split-host="preview_host" @show-files="open_split('files')" />
     <JoinInvitedDialog />
-    <WorkspaceDialogs v-model="modal" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
+    <WorkspaceDialogs v-model="modal" v-model:settings-section="settings_section" v-model:reading-width="reading_width" v-model:effects="effects" v-model:fold-level="fold_level" v-model:fold-keep="fold_keep" v-model:card-text="card_text" v-model:room-archive="room_archive" :room-archive-options="ROOM_ARCHIVE_OPTIONS" :fold-options="FOLD_OPTIONS" :fold-keep-options="FOLD_KEEP_OPTIONS" :card-text-options="CARD_TEXT_OPTIONS" :reading-options="width_options" :effect-options="EFFECT_OPTIONS" :target-room="managed_room" :target-folder="target_folder" />
   </div>
 </template>
 

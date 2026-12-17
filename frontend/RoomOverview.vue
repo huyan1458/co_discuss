@@ -34,10 +34,10 @@ import MemberTextDialog from "./MemberTextDialog.vue";
 import MemberNameEdit from "./MemberNameEdit.vue";
 import ExternalMemberDialog from "./ExternalMemberDialog.vue";
 import MemoBlock from "./memo-block.js";
-import { member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
+import { access_choice_checked, access_choices as access_choice_items, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
-import { access_label, access_options, MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
+import { MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import RoomTemplateDialog from "./RoomTemplateDialog.vue";
@@ -77,37 +77,43 @@ const room = computed(() => view.value.room);
 const room_host_strategy = computed(() => view.value.host_strategy_pending?.[room.value?.id] ?? room.value?.host_strategy ?? "");
 const free = computed(() => !["active", "paused"].includes(room.value.session?.status));
 const saved = computed(() => view.value.launch.room_models?.room_id === room.value.id ? view.value.launch.room_models : null);
-// 本房间单独一份: the room's own strategy copy (`room_document`), switched on and off here and edited on the experience page.
-const room_copy = shallowRef(null);
-const room_copy_on = ref(null);
-const room_copy_available = computed(() => Boolean(saved.value?.registered && view.value.access?.can_manage && !view.value.share
+// The strategy branch this room's host reads: follows the default branch unless one is chosen here.
+const FOLLOW = "__follow";
+const room_branch_view = shallowRef(null);
+const room_branch_pending = ref(null);
+const room_branch_available = computed(() => Boolean(saved.value?.registered && view.value.access?.can_manage && !view.value.share
   && (view.value.launch?.available || view.value.launch?.remote)));
-const room_copy_enabled = computed(() => room_copy_on.value ?? Boolean(room_copy.value?.enabled));
-const global_active = computed(() => Boolean(view.value.launch.host_experience?.documents?.active));
-function take_room_copy(result, id) {
-  if (result?.room_document?.room_id === id && room.value?.id === id) room_copy.value = result.room_document;
+const room_branch_value = computed(() => room_branch_pending.value ?? (room_branch_view.value?.room_branch?.explicit ? room_branch_view.value.room_branch.branch : FOLLOW));
+const room_branch_items = computed(() => {
+  const branches = room_branch_view.value?.branches;
+  if (!branches) return [];
+  return [{ value: FOLLOW, label: t("跟随默认分支（{name}）", { name: branches.default }) }, ...branches.list.map(row => ({ value: row.name, label: row.name }))];
+});
+function take_room_branch(result, id) {
+  if (result?.room_branch?.room === id && room.value?.id === id) room_branch_view.value = result;
 }
-async function read_room_copy() {
+async function read_room_branch() {
   const id = room.value?.id;
-  if (!id || !room_copy_available.value) return;
-  try { take_room_copy(await bridge.manage_experience({ action: "document_read", room: id }), id); }
-  catch { /* The switch stays disabled until a read succeeds. */ }
+  if (!id || !room_branch_available.value) return;
+  try { take_room_branch(await bridge.manage_experience({ action: "document_read", room: id }), id); }
+  catch { /* The choice stays disabled until a read succeeds. */ }
 }
-watch([() => room.value?.id, room_copy_available], () => { room_copy.value = null; read_room_copy(); }, { immediate: true });
-async function toggle_room_copy(on) {
+watch([() => room.value?.id, room_branch_available], () => { room_branch_view.value = null; read_room_branch(); }, { immediate: true });
+async function choose_room_branch(value) {
   const id = room.value.id;
-  const revision = on ? view.value.launch.host_experience?.documents?.revision : room_copy.value?.revision;
-  room_copy_on.value = on;
+  room_branch_pending.value = value;
   try {
-    take_room_copy(await bridge.manage_experience({ action: on ? "room_enable" : "room_disable", room: id, revision }), id);
+    take_room_branch(await bridge.manage_experience({ action: "room_branch", room: id, branch: value === FOLLOW ? null : value,
+      revision: room_branch_view.value?.branches?.revision }), id);
   } catch (error) {
     bridge.notify("error", error.message);
-    read_room_copy();
-  } finally { room_copy_on.value = null; }
+    read_room_branch();
+  } finally { room_branch_pending.value = null; }
 }
-/** 经验页 opens the global strategy; with the room's own copy switched on, 编辑 opens that copy. */
+/** 经验页 opens the strategy on the branch this room's host reads. */
 function open_room_strategy() {
-  document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { room_id: room.value.id, room_draft: room_copy_enabled.value } }));
+  const branch = room_branch_view.value?.room_branch?.branch || "";
+  document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { branch } }));
 }
 const media_changes = ref({});
 const room_media_scope = computed(() => JSON.stringify([view.value.file_cache_scope, room.value?.id]));
@@ -148,9 +154,9 @@ const moss_window = computed(() => room.value.system_kind === "steward_private" 
 function access_choices(member) {
   const profile = saved.value?.participants?.[member.name];
   const adapter = profile?.adapter;
-  const options = access_options(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile));
-  // The observer seat holds only a read-only member; the website refuses raising it, so the other levels stay greyed.
-  if (live(member).observer) return options.map((option) => option.value === "read" ? option : { ...option, disabled: true, hint: t("旁观席成员只能只读，撤下旁观席后再调高") });
+  const options = access_choice_items(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile));
+  // The observer seat holds only a read-only member that never asks for more; the website refuses raising it.
+  if (live(member).observer) return options.map((option) => option.base === "read" && !option.ask ? option : { ...option, disabled: true, hint: t("旁观席成员只能只读，撤下旁观席后再调高") });
   return options;
 }
 /** Explain which requests use the selected setting and how the adapter handles reads. */
@@ -568,12 +574,12 @@ function files(member) {
   return project_files(member, saved.value, view.value, protection_of(member));
 }
 
-/** Switch one member's project files; the change applies from its next request and keeps its session. */
-async function switch_access(member, project_access) {
-  if (files(member).value === project_access) return;
+/** Switch one member's project files and ask flag; the change applies from its next request and keeps its session. */
+async function switch_access(member, option) {
+  if (access_choice_checked(option, files(member).value, files(member).ask)) return;
   try {
-    if (!await bridge.set_member_access({ name: member.name, project_access })) return;
-    bridge.notify("info", t("{name} 已改为{access}，下次处理请求起生效。", { name: bridge.display_name(member.name), access: access_label(project_access) }));
+    if (!await bridge.set_member_access({ name: member.name, project_access: option.base, ask_on_exceed: option.ask })) return;
+    bridge.notify("info", t("{name} 已改为{access}，下次处理请求起生效。", { name: bridge.display_name(member.name), access: t(option.label) }));
   } catch (error) { bridge.notify("error", error.message); }
 }
 
@@ -1131,16 +1137,16 @@ watch(() => [room.value.id, is_bot_window.value], () => {
               <UButton v-if="model_editable(member)" icon="i-lucide-pencil" size="xs" variant="ghost" color="neutral" :aria-label="t('更改 {name} 的模型与强度', { name: member.name })" :title="t('更改模型与思考强度')" @click="edit_model(member)" /></dd></div>
             <div class="overview-files"><dt>{{ t("项目文件") }}</dt><dd>
               <div v-if="files(member).value" class="expert-card-modes overview-switch" :class="{ 'is-locked': !files(member).editable }" role="radiogroup" :aria-label="t('{name} 的项目文件权限', { name: member.name })" :title="files(member).hint || undefined">
-                <button v-for="option in access_choices(member)" :key="option.value" type="button" role="radio" :aria-checked="files(member).value === option.value" :title="option.hint ? t(option.hint) : undefined"
+                <button v-for="option in access_choices(member)" :key="option.key" type="button" role="radio" :aria-checked="access_choice_checked(option, files(member).value, files(member).ask)" :title="option.hint ? t(option.hint) : undefined"
                   :disabled="!files(member).editable || option.disabled && !option.explain_on_click"
                   :aria-disabled="option.disabled || !files(member).editable"
-                  @click="option.explain_on_click ? bridge.notify('info', option.hint) : switch_access(member, option.value)">{{ t(option.label) }}</button>
+                  @click="option.explain_on_click ? bridge.notify('info', option.hint) : switch_access(member, option)">{{ t(option.label) }}</button>
               </div>
               <span v-else class="overview-muted" :title="files(member).hint">{{ files(member).text }}</span>
             </dd></div>
             <div v-if="group_access_hint(member)" class="overview-group-note overview-muted">{{ group_access_hint(member) }}</div>
             <!-- The context at the card's end, always; it moves up beside the name only once it runs low (#15303). -->
-            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" mode="full" /></dd></div>
+            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full" /></dd></div>
             </template>
             <div v-if="saved?.participants?.[member.name]?.outside_directory" class="overview-outside" :title="bridge.display_path(saved.participants[member.name].outside_directory)">
               <UIcon name="i-lucide-triangle-alert" /><span>{{ t('在 {path} 工作，房间目录{access}', { path: bridge.display_path(saved.participants[member.name].outside_directory), access: saved.participants[member.name].outside_enforced ? t('只读') : t('只读（仅任务要求，程序拦不住）') }) }}</span></div>
@@ -1281,14 +1287,12 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         <div><dt>{{ t("主持人") }}</dt><dd>{{ room.host ? bridge.display_name(room.host) : t('未指定') }}</dd></div>
         <div><dt>{{ t("主持策略") }}</dt><dd>
           <HostStrategySettings :model-value="room_host_strategy" :disabled="!view.access?.can_manage || room.archived"
-            :manage-label="room_copy_enabled ? t('编辑') : t('经验页')"
-            :note="room_copy_enabled && room_copy ? t('本房间稿 · 从第 {version} 版分出', { version: room_copy.base_version }) : ''"
             @update:model-value="bridge.set_room_host_strategy?.($event)" @manage="open_room_strategy">
-            <template v-if="room_copy_available" #extra>
-              <USwitch :model-value="room_copy_enabled" size="xs" class="room-copy-switch" :label="t('本房间单独一份')"
-                :disabled="!room_copy || room.archived || room_copy_on !== null || (!room_copy_enabled && !global_active)"
-                :title="room_copy && !room_copy_enabled && !global_active ? t('经验页启用第 1 版后可用') : t('打开后本房间主持人只收这份策略，其他房间不受影响')"
-                @update:model-value="toggle_room_copy" />
+            <template v-if="room_branch_available" #extra>
+              <USelect :model-value="room_branch_value" :items="room_branch_items" size="xs" class="room-branch-select" :aria-label="t('策略分支')"
+                :disabled="!room_branch_view || room.archived || room_branch_pending !== null || !room_branch_view.documents?.active"
+                :title="room_branch_view && !room_branch_view.documents?.active ? t('经验页启用第 1 版后可用') : t('本房间主持人收这个分支最新提交的策略')"
+                @update:model-value="choose_room_branch" />
             </template>
           </HostStrategySettings></dd></div>
         <div><dt>{{ t("智能调度") }}</dt><dd>
@@ -1580,7 +1584,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-relay-limit { display: flex; flex-direction: column; gap: 4px; }
 .overview-field-help { color: var(--ui-text-muted); font-size: 12px; line-height: 19px; }
 /* Duties: the note, then one row each (kind icon, text with its schedule under it, delete). */
-.room-copy-switch { flex-shrink: 0; margin-inline-start: auto; font-size: 12px; white-space: nowrap; }
+.room-branch-select { flex-shrink: 1; width: 12em; min-width: 0; margin-inline-start: auto; }
 .overview-duties { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .overview-duties ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .overview-duties li { display: flex; align-items: center; gap: 8px; min-height: 28px; }

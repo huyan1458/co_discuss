@@ -1,6 +1,6 @@
 <script setup>
 import { format_datetime, sync_schedule_timezone } from "./timezone.js";
-import { computed, inject, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, ref, watch } from "vue";
 import CreateDiscussion from "./CreateDiscussion.vue";
 import RoomTemplateBar from "./RoomTemplateBar.vue";
 import DiscussionLimits from "./DiscussionLimits.vue";
@@ -8,6 +8,7 @@ import ExtraDirectoriesField from "./ExtraDirectoriesField.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
 import GitCloneForm from "./GitCloneForm.vue";
 import AccountSettings from "./AccountSettings.vue";
+import DeviceSettings from "./DeviceSettings.vue";
 import SpeechSettings from "./SpeechSettings.vue";
 import WeixinSettings from "./WeixinSettings.vue";
 import TimezonePicker from "./TimezonePicker.vue";
@@ -23,6 +24,8 @@ const fold_level = defineModel("foldLevel", { type: String, default: "loose" });
 const fold_keep = defineModel("foldKeep", { type: String, default: "medium" });
 const card_text = defineModel("cardText", { type: String, default: "medium" });
 const room_archive = defineModel("roomArchive", { type: String, default: "menu" });
+// The settings category on the right; a caller may open Settings at one (e.g. 通知), otherwise the last one stays.
+const settings_section = defineModel("settingsSection", { type: String, default: "appearance" });
 const rendered_mode = ref(mode.value);
 watch(mode, (value) => { if (value) rendered_mode.value = value; });
 // 新建房间 has two steps (room #35873): 选成员, then 房间设置; it opens at the first each time.
@@ -265,6 +268,32 @@ const details_open = ref(false);
 const topic_limits = ref(null);
 const limits_locked = computed(() => ["active", "paused"].includes(view.value.room?.session?.status));
 const pending_theme = ref(null);
+// 设置: categories on the left, the chosen one's title and its content on the right (room #37022; no explanation line, #37187).
+// Every category's content stays mounted (v-show), so switching keeps drafts and loaded data and never reloads.
+const settings_groups = computed(() => [
+  { label: t("偏好"), items: [
+    { key: "appearance", icon: "i-lucide-contrast", label: t("外观与显示") },
+    { key: "reading", icon: "i-lucide-book-open-text", label: t("阅读") },
+    { key: "speech", icon: "i-lucide-audio-lines", label: t("语音") },
+  ] },
+  { label: t("账号与设备"), items: [
+    { key: "account", icon: "i-lucide-user-round", label: t("账号") },
+    // A hosted account signs in at its entry and pairs no devices.
+    ...view.value.launch.projects_restricted ? [] : [{ key: "devices", icon: "i-lucide-smartphone", label: t("已配对设备") }],
+  ] },
+  { label: t("服务"), items: [
+    { key: "agents", icon: "i-lucide-bot", label: t("AI 软件") },
+    { key: "notify", icon: "i-lucide-bell", label: t("通知") },
+  ] },
+]);
+const settings_items = computed(() => settings_groups.value.flatMap(group => group.items));
+const settings_current = computed(() => settings_items.value.find(item => item.key === settings_section.value) || settings_items.value[0]);
+// Each category opens at its top, not where the previous one was scrolled to.
+const settings_body = ref(null);
+watch(() => settings_current.value.key, () => { if (settings_body.value) settings_body.value.scrollTop = 0; });
+// Filled in once frontend/AgentSoftwareSettings.vue exists; until then the category shows a placeholder.
+const agent_software_module = Object.values(import.meta.glob("./AgentSoftwareSettings.vue"))[0];
+const AgentSoftwareSettings = agent_software_module ? defineAsyncComponent(agent_software_module) : null;
 const themes = [{ value: "channel", title: t("协作频道"), description: t("深灰界面 · 房间导航 · 成员侧栏") }, { value: "channel-light", title: t("协作频道 · 浅色"), description: t("纯白界面 · 中性灰阶 · 清晰阅读") }];
 
 /** Map the topic form onto the existing controller's draft fields. */
@@ -396,9 +425,19 @@ const keep_open = (event) => event.preventDefault();
         </template>
         <div class="dialog-actions"><UButton :label="t('取消')" color="neutral" variant="ghost" @click="mode = ''" /><UButton type="submit" :label="rendered_mode === 'delete' ? t('立即销毁') : titles[rendered_mode]" :color="rendered_mode === 'delete' ? 'error' : 'primary'" :loading="is_running('manage_channel') || view.directory_pending.includes(`delete:${targetRoom?.id}`)" /></div>
       </form>
-      <div v-else-if="rendered_mode === 'settings'">
-        <AccountSettings />
-        <h3 class="account-appearance-heading">{{ t("外观") }}</h3>
+      <div v-else-if="rendered_mode === 'settings'" class="settings-layout">
+        <nav class="settings-nav" role="tablist" aria-orientation="vertical" :aria-label="t('设置分类')">
+          <template v-for="group in settings_groups" :key="group.label">
+            <p class="settings-nav-group">{{ group.label }}</p>
+            <button v-for="item in group.items" :id="`settings-tab-${item.key}`" :key="item.key" type="button" role="tab" class="settings-nav-item" :class="{ chosen: settings_current.key === item.key }" :aria-selected="settings_current.key === item.key" :aria-controls="`settings-panel-${item.key}`" @click="settings_section = item.key"><UIcon :name="item.icon" class="settings-nav-icon" aria-hidden="true" /><span class="settings-nav-label">{{ item.label }}</span></button>
+          </template>
+        </nav>
+        <div class="settings-pane">
+          <header class="settings-pane-header"><h2>{{ settings_current.label }}</h2></header>
+          <div ref="settings_body" class="settings-pane-body">
+        <section v-show="settings_current.key === 'account'" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account"><AccountSettings :devices="false" /></section>
+        <section v-if="!view.launch.projects_restricted" v-show="settings_current.key === 'devices'" id="settings-panel-devices" role="tabpanel" aria-labelledby="settings-tab-devices" class="settings-devices" :data-empty="t('这里没有需要配对的设备。')"><DeviceSettings /></section>
+        <section v-show="settings_current.key === 'appearance'" id="settings-panel-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance">
         <div class="theme-choices"><button v-for="theme in themes" :key="theme.value" :class="{ chosen: view.theme === theme.value }" :aria-pressed="view.theme === theme.value" @click="choose_theme(theme.value)"><span class="theme-preview" :class="theme.value" aria-hidden="true"><i class="theme-preview-side"></i><i class="theme-preview-main"><b></b><b></b><b></b></i></span><span><strong>{{ theme.title }}</strong><small>{{ theme.description }}</small></span><span class="theme-check"><UIcon v-if="view.theme === theme.value" name="i-lucide-check" /></span></button></div>
         <!-- Each setting is one row: its name on the left, its choices on the right; a note, if any, runs below both. -->
         <div class="channel-settings-group">
@@ -420,7 +459,8 @@ const keep_open = (event) => event.preventDefault();
             <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-room-archive-label"><UButton v-for="option in roomArchiveOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: room_archive === option.value }" :aria-pressed="room_archive === option.value" @click="room_archive = option.value" /></div>
           </section>
         </div>
-        <h3 class="account-appearance-heading">{{ t("阅读") }}</h3>
+        </section>
+        <section v-show="settings_current.key === 'reading'" id="settings-panel-reading" role="tabpanel" aria-labelledby="settings-tab-reading">
         <div class="channel-settings-group">
           <section class="channel-setting-row">
             <h3 id="channel-reading-label">{{ t("对话宽度") }}</h3>
@@ -439,8 +479,15 @@ const keep_open = (event) => event.preventDefault();
             <div class="channel-reading-options" role="group" aria-labelledby="channel-fold-keep-label"><UButton v-for="option in foldKeepOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: fold_keep === option.value }" :aria-pressed="fold_keep === option.value" @click="fold_keep = option.value" /></div>
           </section>
         </div>
-        <SpeechSettings />
-        <WeixinSettings />
+        </section>
+        <section v-show="settings_current.key === 'speech'" id="settings-panel-speech" role="tabpanel" aria-labelledby="settings-tab-speech"><SpeechSettings :active="settings_current.key === 'speech'" /></section>
+        <section v-show="settings_current.key === 'agents'" id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-tab-agents">
+          <AgentSoftwareSettings v-if="AgentSoftwareSettings" />
+          <p v-else class="fine-print">{{ t("AI 软件页正在开发中。") }}</p>
+        </section>
+        <section v-show="settings_current.key === 'notify'" id="settings-panel-notify" role="tabpanel" aria-labelledby="settings-tab-notify"><WeixinSettings /></section>
+          </div>
+        </div>
       </div>
       <CreateDiscussion v-else-if="rendered_mode === 'create'" v-model:step="create_step" @submit="save_form" @cancel="mode = ''" />
       <form v-else-if="rendered_mode === 'edit'" class="dialog-form" @submit.prevent="save_form">

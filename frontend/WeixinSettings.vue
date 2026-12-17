@@ -21,7 +21,7 @@ async function ask_setup() {
   if (!await bridge.ensure_steward_configured()) return;
   confirm_setup.value = true;
 }
-const status = ref(null), unavailable = ref(""), busy = ref(""), open = ref(false);
+const status = ref(null), unavailable = ref(""), busy = ref(""), open = ref(true);
 // The QR code being scanned, drawn here from the content the service returned.
 const qr = ref("");
 let polling = false;
@@ -154,7 +154,7 @@ async function act(action, message) {
 
 <template>
   <section class="channel-reading-setting">
-    <UCollapsible v-model:open="open">
+    <UCollapsible v-model:open="open" disabled>
       <button type="button" class="weixin-header" :aria-expanded="open">
         <h3>{{ t('通知') }}</h3><small>{{ t('有事等你处理时提醒你') }}</small><span :class="{ 'is-ready': channels.some(item => item.enabled && item.ready) || (!channels.length && status?.context_ready) }"><template v-if="status || unavailable">{{ summary }}</template><template v-else><span class="sr-only">{{ summary }}</span><USkeleton class="inline-block h-3 w-16 align-middle" aria-hidden="true" /></template></span><UIcon :name="open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
       </button>

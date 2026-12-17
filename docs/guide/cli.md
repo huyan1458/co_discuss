@@ -76,6 +76,7 @@
 | 添加模型规则或删除自建规则 | `codiscuss launch prompts rule-add MODEL [--file FILE]` / `rule-delete ID`（用 `rule-list` 查看规则 ID） |
 | 查看、保存或删除本机个人策略 | `codiscuss launch strategies list` / `set <名称> --file FILE` / `delete <名称>` |
 | 查看本机可邀请的平台及最近订阅额度（须有「管理成员名单」权限）。每个窗口列出适用模型组和重置时间。已到重置时间的窗口显示 `reset_passed`，新读数到达前不显示余量；其余窗口显示观测时的剩余比例。查不到订阅额度时显示 `unknown`。 | `codiscuss launch host-control invite --list` |
+| 只读本机已缓存的订阅额度（成员也能用）。每个账号列出各窗口的剩余比例、重置时间，以及读数时间 `updated_at` 和距今秒数 `age_seconds`；读数过时的话，重置时间也可能不准。不刷新额度，刷新仍只有你能做。 | `codiscuss launch quota` |
 | 不等某次执行，让它转到后台（须有执行控制权限）。 | `codiscuss launch host-control detach --execution RUN_ID` 或 `codiscuss launch host-control detach --member NAME` |
 
 邀请查询只返回平台名称、接入方式、类型和可授予的最高项目权限，默认邀请权限为只读。查询不改成员名单，也不产生通知卡，访客在场时不可用。要实际邀请，再用 `invite --name <平台>`。
@@ -89,16 +90,17 @@
 | 操作 | 命令 | JSON 文件内容 |
 | --- | --- | --- |
 | 读取策略、记忆与待处理确认卡 | `document_read` | 无需文件 |
-| 保存策略与记忆全文 | `document_save --file FILE` | `revision`（取自 `documents.revision`），以及 `strategy`、`memory` 中的至少一份全文，可选 `summary` |
+| 保存策略与记忆全文到工作区 | `document_save --file FILE` | `revision`（取自 `documents.revision`），可选 `branch`，以及 `strategy`、`memory` 中的至少一份全文；只写入工作区。首次启用时这次保存就是第 1 版，须带完整 `strategy` 和可选 `summary` |
 | 确认或忽略消息下的修改提议 | `document_confirm --file FILE` 或 `document_dismiss --file FILE` | `id`（提议编号）、`revision`（该提议卡片自身的 `revision`）；确认记忆时可选传 `after` 调整到期日，冲突核对后明确替换当前范围时加 `replace: true` |
 | 列出文档版本历史 | `document_history` | 无需文件。若 `document_history.available` 为 `false`，检查本机 Git |
 | 读取历史版本对照目标 | `document_diff --file FILE` | `id` 填历史列表中的完整 Git 提交号，返回 `document_target` 供对比当前 `documents` |
 | 退回指定版本 | `document_restore --file FILE` | `id`（目标提交号）和最新的 `documents.revision`；只回退策略与记忆两份正文并新增一个版本 |
 | 标记或取消稳定版 | `document_stable --file FILE` | `id`（目标提交号）、最新的 `documents.revision` 和布尔值 `stable`（`true` 标记，`false` 取消） |
-| 为单个房间启用或关闭单独的策略稿 | `room_enable --file FILE`、`room_disable --file FILE` | `room`（房间号）和 `revision`（启用取 `documents.revision`，关闭取 `room_document.revision`）。启用时从全局当前版复制；关闭只停用，稿仍保留。该房间的主持人开启后只收本房间稿（记忆仍用全局）。本房间稿只有策略 |
-| 读写、查看本房间稿 | `document_read`、`document_save`、`document_history`、`document_diff`、`document_restore`、`document_stable`，文件里加 `room` | 保存时 `revision` 取 `room_document.revision`，只传 `strategy` 和可选 `summary` |
-| 把本房间稿并回全局 | `room_merge_read --file FILE`，再 `room_merge_apply --file FILE` | `room`；读取返回 `room_merge`（逐条差异，由程序比对，不调用模型）；应用时带其 `revision` 和要并回的 `items`（条目编号），全局版本加一。任一边已变化返回 409 |
-| 合入官方新版，或把全局新版合入本房间稿 | `merge_request`、`merge_apply`、`merge_dismiss`（本房间稿另加 `room`） | 只有改过的稿、且官方（或全局）有新版时才有待合入。`merge_request` 带 `documents.revision`（本房间稿取 `room_document.revision`），经 MOSS 生成建议；`merge_apply` 带 `suggestion.revision` 和 `items`，所选条目与当前原文不符时返回 409；`merge_dismiss` 记录不合入，到下一版再提示 |
+| 提交未提交的改动，或丢弃它们 | `document_commit --file FILE`、`document_discard --file FILE` | `revision`（取 `documents.revision`），可选 `branch`（缺省为默认分支）；提交可选 `summary`，缺省用 `documents.dirty.summary`。保存只写入工作区，提交才产生新版本，主持人只收已提交的版本。记忆不分支，工作区和已提交内容各一份，所有分支共用 |
+| 新建、切换默认、删除分支，指定房间用的分支 | `branch_create`、`branch_default`、`branch_delete`、`room_branch`（`--file FILE`） | 都带 `revision`（取 `branches.revision`）。`branch_create` 传 `name` 和可选 `from`；`branch_default`、`branch_delete` 传 `name`（不能删 `main` 或默认分支）；`room_branch` 传 `room` 和 `branch`（`null` 清除指定，房间回到跟随默认分支）。所有分支共用一个递增的版本号 |
+| 把分支合并到 main | `branch_merge_read --file FILE`，再 `branch_merge_apply --file FILE` | `branch`；读取返回 `branch_merge`（逐条差异，由程序按行比对，不调用模型）；应用时带其 `revision` 和要合并的 `items`（条目编号），在 `main` 上新增一次提交。任一边已变化，或 `main` 有未提交的策略改动，返回 409 |
+| 合入官方新版 | `merge_request`、`merge_apply`、`merge_dismiss`（`--file FILE`，可加 `branch`） | 只有改过官方稿、且官方有新版时才有待合入。`merge_request` 带 `documents.revision`，经 MOSS 生成建议；`merge_apply` 带 `suggestion.revision` 和 `items`，所选条目与当前原文不符返回 409；`merge_dismiss` 记录不合入，到下一版再提示 |
+| 给策略行加批注，处理 MOSS 的代办卡片 | `annotation_list`、`annotation_add`、`annotation_delete`、`assist_list`、`assist_decide`（`--file FILE`） | 批注只存在本机，不进版本历史；一条批注可挂多段行 `ranges`（`[{start,end}]`），按行号加原文定位，行号变了按原文重新对上，某段原文没了则该段 `start` 为 `null`，全部没了则 `lost` 为真。`annotation_add` 传 `branch`、`ranges`、`note`，重叠的行合并；主持人也能加（须带来源消息，未处理的最多 10 条），MOSS 也能加（不需来源）。MOSS 需要你决定的版本操作会生成代办卡片，`assist_list` 列出，`assist_decide` 传 `id` 和 `decision`（`approve` 或 `dismiss`）；同意时由程序取最新凭据直接执行，卡片涉及的分支在同意前变了返回 409，卡片标为过期 |
 
 [经验文档、确认卡与版本回退说明](members.md#主持策略与提示词)
 

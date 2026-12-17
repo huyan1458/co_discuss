@@ -12,12 +12,12 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { adapter_profile, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
-import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, lockdown_support, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
+import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
 import { host_documents } from './experience_documents.mjs';
-import { delivery_documents } from './experience_rooms.mjs';
+import { delivery_documents } from './experience_branches.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
@@ -324,10 +324,9 @@ export function protection_pause(profile, protection, guest) {
 }
 
 /** Never run a protected task with a read label when the adapter would start without its sandbox. */
-function managed_read_support(profile) {
-  return capabilities_of(profile.adapter).no_sandbox
-    ? { supported: false, reason: t('当前运行环境未启用文件沙箱') }
-    : lockdown_support(profile.adapter, profile);
+function managed_read_support(profile, scene = 'guest') {
+  const { allowed, reason } = resolve_launch(profile, launch_policy(scene));
+  return { supported: allowed, reason };
 }
 
 /** Whether this saved profile can take an observer turn without any writable project root. */
@@ -463,7 +462,7 @@ function room_change_line(event, shown, host_id) {
   if (event.kind === 'member.changed' && data.status !== data.from_status)
     return t('{name}：{from} → {to}', { name: who, from: status(data.from_status), to: status(data.status) });
   if (event.kind === 'member.changed' && data.role !== data.from_role) return t('{name} 的角色改为 {role}', { name: who, role: data.role });
-  if (event.kind === 'execution.changed' && data.member_id !== host_id && ['failed', 'cancelled'].includes(data.status)) {
+  if (event.kind === 'execution.changed' && !data.waiting_approval && data.member_id !== host_id && ['failed', 'cancelled'].includes(data.status)) {
     const result = String(data.result || '').replace(/\s+/g, ' ').slice(0, ROOM_CHANGE_RESULT_CHARS);
     return t(data.status === 'failed' ? '{name} 的执行 #{id} 失败：{result}' : '{name} 的执行 #{id} 被停止：{result}', { name: who, id: data.execution_id, result });
   }
@@ -1118,6 +1117,7 @@ export function free_task_files(config, member, execution, binding, { session = 
       host_rule_text: rule_text, editable_text: user_text, builtin: service_note || steward_system_prompt(steward_window), platform, role: member.role,
     });
   return { id, participant: member.name, project_access: profile.project_access, directory: config.directory, member_directory, task_path, draft_directory, scratch_directory, scratch_created,
+    scene: service_room ? 'service_room' : protection === 'conservative' ? 'guest' : config.moss_window ? 'group_window' : 'member',
     ...(service_room ? { service_room: true } : {}),
     extra_directories: readable_directories, attachment_directories,
     ...extra_commands, ...(juice_process ? { juice_process: true } : {}), ...(member.role === 'host' ? { skill_hash: host_skill_digest(skills_directory) } : {}),
@@ -1128,10 +1128,29 @@ export function free_task_files(config, member, execution, binding, { session = 
     skill_directories: service_room ? [...new Set(skills.map(file => join(skills_directory, file.split('/')[0]))),
       ...(workflow && !workflow.error ? [workflow.directory] : [])]
       : steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
-      : [skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : [])], access_path, inbox, images,
+      : [skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : [])],
+    selected_skills, access_path, inbox, images,
     ...delivery, host_rule_text: rule_text, editable_text: user_text, prompt: [delivery.prompt, strategy_note].filter(Boolean).join('\n\n'),
     strategy_note, host_strategy: strategy, host_strategy_hash: strategy_hash, image,
     profile, ...(config.moss_window ? { window_note, window_skill_catalog: catalog } : {}), ...(workflow_field ? { workflow: { ...workflow_field, skill: host_workflow.skill, ...api_sub_workflows(workflow_field, host_workflow) } } : {}) };
+}
+
+/** Count Unicode characters across unique readable protocol skill files listed for one execution. */
+function measure_skill_chars(paths) {
+  let total = 0;
+  const seen = new Set();
+  for (const path of paths || []) {
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    try { total += readFileSync(path, 'utf8').length; } catch { /* Missing or unreadable skill file is skipped. */ }
+  }
+  return total;
+}
+
+/** Count Unicode characters in the task JSON file written by the runner for this execution. */
+function measure_file_chars(path) {
+  if (!path) return 0;
+  try { return readFileSync(path, 'utf8').length; } catch { return 0; }
 }
 
 /** Fingerprint of the prompts sent to a member, to tell whether its session already holds the current text. */
@@ -1337,6 +1356,7 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
     skill_directories: group ? [] : [join(config.project, BUNDLED_SKILLS_DIR), ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow_dir ? [workflow_dir] : [])], access_path,
+    scene: protection === 'conservative' ? 'guest' : group ? 'group_window' : 'chat',
     ...delivery, inbox: false, profile, role };
 }
 
@@ -1450,12 +1470,14 @@ export class FreeRoomRunner {
     this.paused_preparations = new Map();
     this.execution_leases = new Map();
     this.renewals = new Map();
+    this.protocol_metrics = new Map();
     this.stopping = false;
     this.workspace_activity = new Set();
     this.workspace = { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace };
     this.read_session_observation = observe_session;
     // Execution id -> { phase, at, sent_phase, sent_at }: what the member's software last showed it doing.
     this.activity = new Map();
+    this.approval_turns = new Map();
     this.diagnostics = new Map();
     // Execution id -> until when its completed software may still record its receipt (0: stop it now), see `closing`.
     this.closed_at = new Map();
@@ -1597,6 +1619,10 @@ export class FreeRoomRunner {
     for (const next of inbox.executions) {
       const row = next.continues ? this.row(next.member) : null;
       if (row && row.execution_id === next.continues && LIVE.includes(row.status)) await this.carry_on(next.member, next.continues, next.id);
+    }
+    for (const [id, turn] of this.approval_turns) {
+      if (!active.has(id)) this.approval_turns.delete(id);
+      else if (!inbox.archived) await this.run_approvals(turn, inbox.execution_approvals || []);
     }
     const present = new Set(inbox.members.map(member => member.name));
     // A member sent away or removed no longer appears; its live work was already voided on the website.
@@ -2355,7 +2381,7 @@ export class FreeRoomRunner {
     if (group && !moss_group_enabled(this.config.api_home, this.config)) {
       return this.fail(member.name, execution.id, t('MOSS 群窗口已关闭。'));
     }
-    if (group && (!saved || !managed_read_support(saved).supported ||
+    if (group && (!saved || !managed_read_support(saved, 'group_window').supported ||
         !this.config.cwd || saved.cwd !== this.config.cwd || this.config.extra_directories?.some(item => item.access !== 'read'))) {
       return this.fail(member.name, execution.id, t('当前 MOSS 软件无法按群窗口要求以只读档运行。'));
     }
@@ -2380,7 +2406,7 @@ export class FreeRoomRunner {
     const service_room = latest_guest?.service_room === true;
     const guest_level = service_room ? '' : guest_protection(latest_guest);
     if (execution.restricted_origin) {
-      const read = managed_read_support(adapter);
+      const read = managed_read_support(adapter, 'group_window');
       if (!read.supported) return this.fail(member.name, execution.id,
         room_text('群友发起的请求必须以只读档运行，当前软件不支持：{reason}', { reason: read.reason }));
     }
@@ -2562,6 +2588,19 @@ export class FreeRoomRunner {
       this.record_diagnostics(execution.id, { workflow: workflow_binding });
       if (warning) this.note(execution.id, warning);
       record_wakeup_text(task.directory, task.id, delivery_prompt);
+      const prior_metrics = this.protocol_metrics.get(execution.id);
+      const system_chars = !resume && !binding.session_id && task.system_text ? task.system_text.length : 0;
+      const task_chars = resume ? 0 : measure_file_chars(task.task_path);
+      const skill_chars = prior_metrics?.protocol_skill_chars ?? (resume ? 0 : measure_skill_chars(task.selected_skills));
+      this.protocol_metrics.set(execution.id, {
+        protocol_prompt_chars: (prior_metrics?.protocol_prompt_chars || 0) + delivery_prompt.length + task_chars + system_chars,
+        protocol_skill_chars: skill_chars,
+        llm_steps: prior_metrics?.llm_steps || 0,
+      });
+      const ask = task.scene === 'member' && task.profile.ask_on_exceed === true
+        && capabilities_of(task.profile.adapter).ask.includes(task.profile.project_access);
+      const turn = ask ? { id: execution.id, execution: true, approvals: { live: new Map(), reports: [] } } : null;
+      if (turn) this.approval_turns.set(turn.id, turn);
       const result = await this.timed_delivery_step(execution.id, 'adapter_delivery', () => this.deliver(review_request ? structuredClone(task.profile) : task.profile, binding, { ...task, child_environment: () => ({
         ...model_environment(this.config, member), ...design_environment(this.config, task.juice_process && !review_request ? member : null),
       }), prompt: delivery_prompt, ...(resume ? { images: [] } : {}), room_title: this.room_title,
@@ -2621,14 +2660,23 @@ export class FreeRoomRunner {
           if (active) this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(listener_key, this.instance);
           else this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(listener_key);
         },
+        ...(turn ? { on_approval: event => {
+          if (current() && this.approval_turns.get(live()) === turn) return this.note_approval(turn, event);
+        } } : {}),
         on_schedule: (schedule, handle) => this.schedule_fire(member.name, live(), schedule, handle),
         on_output: (path, chunk) => { appendFileSync(path, chunk, { mode: 0o600 }); this.touch(live()); this.segments.mark(live()); },
         on_activity: (phase, tool, call, { synthetic = false } = {}) => {
           if (!current()) return;
           worked = true;
           this.touch(live(), phase);
-          this.segments.mark(live(), phase, tool, call);
-          if (!synthetic && phase !== 'waiting') this.record_diagnostics(live(), { last_activity_at: Date.now() });
+          const target_id = live();
+          const prev_seq = this.segments.executions.get(target_id)?.next_seq || 0;
+          this.segments.mark(target_id, phase, tool, call);
+          if (phase && (this.segments.executions.get(target_id)?.next_seq || 0) > prev_seq) {
+            const metrics = this.protocol_metrics.get(target_id);
+            if (metrics && phase === 'thinking') metrics.llm_steps += 1;
+          }
+          if (!synthetic && phase !== 'waiting') this.record_diagnostics(target_id, { last_activity_at: Date.now() });
         },
         // Only while the execution runs: its final list was sent when it ended, and nothing would send or clear a later one.
         on_background_tasks: list => {
@@ -2700,6 +2748,7 @@ export class FreeRoomRunner {
       if (strategy_note && !isolated_session) this.remember_prompt(member.name, task.host_strategy_hash, 'host-strategy');
       if (!isolated_session) this.clear_stopped(member.name);
       this.save(member.name, { status: result.status === 'sidecar_pending' ? 'sidecar_pending' : 'running', attempts: 0 });
+      if (turn) turn.approve = result.approve;
       if (result.steer && !isolated_report) this.steers.set(execution.id, result.steer);
       const delivery = result.capabilities || capabilities_of(adapter.adapter).delivery;
       const reported = { ...delivery, ...(desired_stoppable === undefined ? {} : { stoppable: desired_stoppable }),
@@ -2916,12 +2965,16 @@ export class FreeRoomRunner {
       return this.resume_preparation(member, execution, this.paused_preparations.get(execution.id));
     }
     if (this.delivering.has(execution.id)) return;
-    // A restart between persisting and invoking cannot prove non-delivery, so it never resends.
-    if (row.status === 'delivering') {
+    const approval = this.approval_turns.get(execution.id);
+    const waiting = execution.waiting_approval || (approval && [...approval.approvals.live.values()].some(item => item.expires_at > Date.now()));
+    if (waiting) {
+      // Keep renewing this execution, but never retry or fail it for being quiet while its owner decides.
+      if (this.activity.get(execution.id)?.phase !== 'waiting') this.touch(execution.id, 'waiting');
+    } else if (row.status === 'delivering') {
+      // A restart between persisting and invoking cannot prove non-delivery, so it never resends.
       if (this.failure_evidence(execution.id) || this.execution_record(`recovery:${execution.id}`)) return this.recover_orphan(member, row, execution);
       return this.fail(member.name, execution.id, room_text("上次投递结果不明，未自动重发；请核对原会话后重新发送"));
-    }
-    if (execution.paused_at) {
+    } else if (execution.paused_at) {
       // A paused turn ending is not a failure: the execution waits, renewed, for the owner's words.
       if (await this.hold_paused(member, row, execution)) return;
     } else {
@@ -2992,7 +3045,16 @@ export class FreeRoomRunner {
     if (strategy) this.store.db.prepare('UPDATE metadata SET value=? WHERE key=?').run(JSON.stringify({ ...strategy, id }), strategy_key);
     this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run('execution-source:' + id, String(old));
     this.continued.set(old, id);
-    for (const map of [this.generations, this.steers, this.activity, this.replies, this.exited, this.execution_processes, this.refusal_hints, this.refusal_retries, this.delivery_caps]) {
+    const turn = this.approval_turns.get(old);
+    if (turn) {
+      // The answered execution's prompts cannot authorize anything in its continuation.
+      for (const key of turn.approvals.live.keys()) turn.approve?.(key, 'deny');
+      this.approval_turns.delete(old);
+      turn.id = id;
+      turn.approvals = { live: new Map(), reports: [] };
+      this.approval_turns.set(id, turn);
+    }
+    for (const map of [this.generations, this.steers, this.activity, this.replies, this.exited, this.execution_processes, this.refusal_hints, this.refusal_retries, this.delivery_caps, this.protocol_metrics]) {
       if (map.has(old)) { map.set(id, map.get(old)); map.delete(old); }
     }
     for (const set of [this.denied, this.not_started, this.not_retryable, this.turn_ended]) if (set.delete(old)) set.add(id);
@@ -3262,6 +3324,7 @@ export class FreeRoomRunner {
   /** Release ownership on every exit path, including capture that completes after cancellation. */
   async drop_workspace(id) {
     const snapshot = this.snapshots.get(id);
+    this.protocol_metrics.delete(id);
     if (!snapshot) return;
     this.snapshots.delete(id);
     await snapshot.capture;
@@ -3423,9 +3486,16 @@ export class FreeRoomRunner {
    */
   report_usage(execution_id, profile, usage) {
     const account = quota_account(profile);
+    const metrics = this.protocol_metrics.get(execution_id);
+    const llm_steps = Math.max(1, metrics?.llm_steps || 0, this.segments.executions.get(execution_id)?.next_seq ? 1 : 0);
+    const overhead = usage?.turn && metrics ? {
+      protocol_prompt_chars: metrics.protocol_prompt_chars || 0,
+      protocol_skill_chars: metrics.protocol_skill_chars || 0,
+      llm_steps,
+    } : {};
     const reported = !account || !usage ? Promise.resolve() :
       api(this.config, `/executions/${execution_id}`, { action: 'usage', account, ...(usage.context && { context: usage.context }),
-        ...(usage.account && { quota: usage.account }), ...(usage.turn && { turn: usage.turn }) })
+        ...(usage.account && { quota: usage.account }), ...(usage.turn && { turn: usage.turn }), ...overhead })
         .catch(error => this.log(`执行 #${execution_id} 的用量未能上报：${error.message}`));
     if (account && reads_quota(profile)) {
       account_quota(profile, { service_home: this.config.api_home }).then(async quota => {
@@ -4338,7 +4408,7 @@ export class FreeRoomRunner {
       const failed_steers = new Set();
       const live = this.chat_turns.get(member.name);
       if (live?.stopping) continue;
-      if (live?.approvals) await this.run_chat_approvals(live, decisions);
+      if (live?.approvals) await this.run_approvals(live, decisions);
       for (const chat of chats) {
         const failed = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`chat-steer-failure:${chat.id}`);
         if (chat.status === 'pending' && failed) {
@@ -4394,7 +4464,7 @@ export class FreeRoomRunner {
     const protection = guest_protection(guest);
     // A private link's order room: the chat goes without web access too, where the software can turn it off.
     const no_web = guest?.no_web === true;
-    const paused = group && !managed_read_support(profile).supported
+    const paused = group && !managed_read_support(profile, 'group_window').supported
       ? t('当前 MOSS 软件无法按群窗口要求以只读档运行。')
       : protection_pause(profile, protection);
     if (paused) return this.chat_report(chat.id, { action: 'fail', reason: paused });
@@ -4435,7 +4505,7 @@ export class FreeRoomRunner {
     };
     ended.then(async ({ error, stopped }) => {
       turn.release_cache();
-      await this.flush_chat_approvals(turn);
+      await this.flush_approvals(turn);
       if (this.chat_turns.get(member.name) === turn) this.chat_turns.delete(member.name);
       if (stopped || turn.stopping) return;
       const reply = notes.at(-1);
@@ -4489,7 +4559,7 @@ export class FreeRoomRunner {
       },
       on_output: (path, chunk) => appendFileSync(path, chunk, { mode: 0o600 }),
       ...(capabilities_of(profile.adapter).interactive_approval ? {
-        on_approval: event => this.note_chat_approval(turn, event),
+        on_approval: event => this.note_approval(turn, event),
       } : {}),
       on_diagnostic: facts => {
         const id = facts.interjection_confirmed;
@@ -4539,47 +4609,53 @@ export class FreeRoomRunner {
   }
 
   /** Record the current adapter's request and resolution without accepting a command from the browser. */
-  note_chat_approval(turn, { kind, request_id, tool, command, expires_at, status }) {
+  note_approval(turn, { kind, request_id, tool, command, expires_at, status }) {
     const { live, reports } = turn.approvals;
     if (kind === 'approval_requested') {
       live.set(request_id, { tool, command, expires_at });
-      reports.push({ action: 'request', request_id, tool, command, expires_at });
+      const fields = turn.execution ? { tool_name: tool, input_text: command } : { tool, command };
+      reports.push({ action: 'request', request_id, ...fields, expires_at });
     } else if (kind === 'approval_resolved') {
       live.delete(request_id);
       reports.push({ action: 'resolve', request_id, status });
     }
-    if (reports.length) return this.flush_chat_approvals(turn);
+    if (turn.execution) this.touch(turn.id, live.size ? 'waiting' : 'thinking');
+    if (reports.length) return this.flush_approvals(turn);
   }
 
-  /** Deliver each authorized decision once to the still-live chat handle. */
-  async run_chat_approvals(turn, decisions) {
-    for (const { chat_id, request_id, decision, expires_at } of decisions) {
+  /** Deliver each authorized decision once to the same live process and request. */
+  async run_approvals(turn, decisions) {
+    const field = turn.execution ? 'execution_id' : 'chat_id';
+    for (const { [field]: id, request_id, decision, expires_at } of decisions) {
       const asked = turn.approvals.live.get(request_id);
-      if (chat_id !== turn.id || !turn.approve || asked?.expires_at !== expires_at || expires_at <= Date.now()) continue;
+      if (id !== turn.id || !turn.approve || !asked || asked.expires_at !== expires_at || expires_at <= Date.now()
+        || !['allow', 'deny'].includes(decision)) continue;
       // Another machine's website cannot release a tool on its own word: there an allow also needs what a paired
-      // device signed (`chat-approval`). A refusal releases nothing, so the website's word is enough for it.
+      // device signed for this request. A refusal releases nothing, so the website's word is enough for it.
       if (decision === 'allow' && !own_website(this.config.site)
-        && !take_signed_approval(this.config.directory, { chat_id, request_id, ...asked })) continue;
+        && !take_signed_approval(this.config.directory, { [field]: id, request_id, ...asked })) continue;
       turn.approvals.live.delete(request_id);
       let received = false;
       try { received = await turn.approve(request_id, decision); }
       catch { /* The original adapter can no longer receive the decision. */ }
       if (!received && !turn.approvals.reports.some(report => report.request_id === request_id && report.action === 'resolve')) {
-        this.note_chat_approval(turn, { kind: 'approval_resolved', request_id, status: 'closed' });
+        this.note_approval(turn, { kind: 'approval_resolved', request_id, status: 'closed' });
       }
     }
-    await this.flush_chat_approvals(turn);
+    await this.flush_approvals(turn);
   }
 
   /** Send adapter evidence in order. Network failure can be retried without replaying an approval. */
-  async flush_chat_approvals(turn) {
+  async flush_approvals(turn) {
     const approvals = turn.approvals;
     if (approvals.flushing) return approvals.flushing;
+    if (!approvals.reports.length) return;
+    const path = `/${turn.execution ? 'executions' : 'chats'}/${turn.id}/approval`;
     approvals.flushing = (async () => {
       while (approvals.reports.length) {
         const report = approvals.reports[0];
         try {
-          await api(this.config, `/chats/${turn.id}/approval`, report);
+          await api(this.config, path, report);
         } catch (error) {
           if (![400, 403, 404, 409].includes(error.status)) break;
         }

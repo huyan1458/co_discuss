@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { t } from '../i18n.mjs';
-import { program_on_path } from './common.mjs';
+import { delivery_policy, permission_level, program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
 import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, launch_directory, log_entries, model_entry, json_line, not_sent,
@@ -66,8 +66,8 @@ export function codex_sandbox_missing(platform = process.platform, env = process
 }
 
 /** 全放开, or a hosted background instance where the sandbox cannot start: its limits rest on the task's rules alone. */
-function runs_unsandboxed(config) {
-  return config.project_access === 'full' || Boolean(adapter_capabilities('codex_cli').no_sandbox);
+function runs_unsandboxed(policy) {
+  return policy.grant === 'all' || Boolean(adapter_capabilities('codex_cli').no_sandbox);
 }
 
 /**
@@ -83,25 +83,20 @@ export function codex_developer_instructions() {
  * Why 只读 or 可写 cannot run on this computer, or ''. On a person's own computer nothing but the sandbox stands between
  * Codex and all of that person's files, so its absence is reported instead of quietly running with full access.
  */
-export function codex_sandbox_refusal(config, platform = process.platform, env = process.env) {
-  if (runs_unsandboxed(config) || ['auto', 'own'].includes(config.project_access) || !codex_sandbox_missing(platform, env)) return '';
+export function codex_sandbox_refusal(policy, platform = process.platform, env = process.env) {
+  if (runs_unsandboxed(policy) || ['auto', 'own'].includes(permission_level(policy)) || !codex_sandbox_missing(platform, env)) return '';
   return '这台电脑的 Codex 还没有配置 Windows 沙箱，只读和可写权限无法生效，未交付任务。请在管理员终端运行 codex sandbox setup --elevated --current-user 配置沙箱，或把这位成员的项目权限改成“全放开”（Codex 将拥有当前 Windows 账号的全部权限）。';
-}
-
-function needs_confinement(config, task) {
-  return task.lending || config.lending || (task.boundary || config.boundary)?.reads === 'confined';
 }
 
 function mxc_refusal(missing) {
   return not_sent(new Error(t('未通过借出检查，缺项为 {missing}。', { missing: 'MXC ' + missing })));
 }
 
-function mxc_filesystem(draft, lending) {
-  const paths = lending.lender_read_roots || [];
+function mxc_filesystem(draft, paths, service_home) {
   if (!draft || !isAbsolute(draft) || is_unc_path(draft) || !Array.isArray(paths)
       || paths.some(path => typeof path !== 'string' || !isAbsolute(path))) throw mxc_refusal('filesystem');
   const real = realpathSync.native(draft);
-  const { roots, rejected } = open_lender_roots(paths, { service_home: lending.service_home });
+  const { roots, rejected } = open_lender_roots(paths, { service_home });
   if (!same_path(real, draft) || is_unc_path(real) || dirname(real) === real || !statSync(real).isDirectory()
       || rejected.length || roots.some(root => is_unc_path(root) || is_inside(root, real) || is_inside(real, root))) {
     throw mxc_refusal('filesystem');
@@ -116,13 +111,11 @@ function toml_entries(values) {
 }
 
 /** A fresh, offline MXC profile. No built-in base profile, host workspace or ambient shell environment. */
-export function codex_lending_permissions(config, task, platform = process.platform) {
+function mxc_profile(config, task, policy, platform) {
   if (platform !== 'win32' || adapter_capabilities('codex_cli').no_sandbox) throw mxc_refusal('windows.sandbox');
-  const boundary = task.boundary || config.boundary || {};
-  const lending = task.lending || config.lending || {};
-  if ((boundary.web ?? (lending.public_web ? 'on' : 'off')) !== 'off') throw mxc_refusal('web');
+  if (policy.ceiling.web !== 'off') throw mxc_refusal('web');
   let filesystem;
-  try { filesystem = mxc_filesystem(task.draft_directory, lending); }
+  try { filesystem = mxc_filesystem(task.draft_directory, policy.read_roots ?? [], (task.lending || config.lending)?.service_home); }
   catch { throw mxc_refusal('filesystem'); }
   const name = 'codiscuss-' + randomUUID();
   const profile = '{filesystem={' + toml_entries(filesystem) + '},network={enabled=false}}';
@@ -140,13 +133,15 @@ export function codex_lending_permissions(config, task, platform = process.platf
  * Build a per-invocation profile without inheriting a user's custom profile of the same name. The room's other project
  * directories (`task.extra_directories`) get their own read or write entry.
  */
-export function codex_permissions(config, task, platform = process.platform) {
-  if (needs_confinement(config, task)) return codex_lending_permissions(config, task, platform);
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const platform = task.platform ?? process.platform;
+  if (policy.workspace === 'draft') return mxc_profile(config, task, policy, platform);
+  const level = permission_level(policy);
   // Running without approval or sandbox, there is no profile to build or check.
-  if (runs_unsandboxed(config)) return { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] };
+  if (runs_unsandboxed(policy)) return { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] };
   const name = `codiscuss-${randomUUID()}`;
   // A taken-over manual member writes like 可写: its own config may sandbox read-only and then could not save its answer draft.
-  const base = ['auto', 'own'].includes(config.project_access) || (project_directory(config) && config.project_access === 'write')
+  const base = ['auto', 'own'].includes(level) || (project_directory(config) && level === 'write')
     ? ':workspace' : ':read-only';
   const drafts = resolve(task.draft_directory).replaceAll('\\', '/');
   const extras = Object.fromEntries((task.extra_directories || []).map(item => [resolve(item.path).replaceAll('\\', '/'), item.access]));
@@ -168,7 +163,7 @@ export function codex_permissions(config, task, platform = process.platform) {
     '-c', `shell_environment_policy.set.TMP=${JSON.stringify(temp_path)}`] : [];
   // 自动 is what `codex exec --approve-for-me` sets (that flag is missing on `exec resume`): the model asks to escalate
   // and Codex's automatic review answers instead of a person (tested 0.163).
-  const approval = config.project_access === 'auto' ? ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"']
+  const approval = level === 'auto' ? ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"']
     : ['-c', 'approval_policy="never"'];
   const defaults = task.protected_workspace_paths ? ['-c', 'project_doc_fallback_filenames=[]'] : [];
   return { name, args: ['-c', `default_permissions=${JSON.stringify(name)}`, '-c', `permissions.${name}=${profile}`, ...approval, ...temp, ...defaults] };
@@ -293,21 +288,22 @@ async function check_codex_permissions(config, task, permissions, spawn_process)
  * saved profile name, defined only for the run that wrote it, no longer loads (tested 0.174.0, §3.13-10).
  */
 function invocation(config, binding, task) {
-  const refusal = !needs_confinement(config, task) && codex_sandbox_refusal(config);
+  const policy = task.policy ?? delivery_policy(config, task);
+  const refusal = policy.workspace !== 'draft' && codex_sandbox_refusal(policy);
   if (refusal) throw not_sent(new Error(refusal));
-  const permissions = codex_permissions(config, task);
-  const full = !permissions.name;
+  const profile = task.translate_permissions?.() ?? permissions(config, task, policy);
+  const full = !profile.name;
   // The bridge sets these only when it starts a thread; the runner sends the member's prompt only for a new one.
   const developer_instructions = [codex_developer_instructions(), task.system_text || ''].filter(Boolean).join('\n\n');
-  const thread_id = permissions.mxc ? '' : binding.session_id || '';
-  const input = `${JSON.stringify({ prompt: task.prompt, ...(task.on_followup && !permissions.mxc ? { background: true } : {}), thread_id, cwd: launch_directory(config, task),
+  const thread_id = profile.mxc ? '' : binding.session_id || '';
+  const input = `${JSON.stringify({ prompt: task.prompt, ...(task.on_followup && !profile.mxc ? { background: true } : {}), thread_id, cwd: launch_directory(config, task),
     model: config.model || '', effort: config.effort || '', service_tier: config.service_tier || '', full,
-    ...(permissions.name ? { permissions: permissions.name, ...(!permissions.mxc && config.project_access === 'auto' ? { auto: true } : {}) } : {}),
+    ...(profile.name ? { permissions: profile.name, ...(!profile.mxc && permission_level(policy) === 'auto' ? { auto: true } : {}) } : {}),
     ...(developer_instructions ? { developer_instructions } : {}),
-    ...(!permissions.mxc && task.images?.length ? { images: task.images.map(image => image.path) } : {}) })}\n`;
-  return { executable: process.execPath, args: [CODEX_BRIDGE, config.executable, ...(full ? [] : permissions.args)], input,
+    ...(!profile.mxc && task.images?.length ? { images: task.images.map(image => image.path) } : {}) })}\n`;
+  return { executable: process.execPath, args: [CODEX_BRIDGE, config.executable, ...(full ? [] : profile.args)], input,
     steer: (text, interjection_id) => `${JSON.stringify({ steer: text, interjection_id })}\n`,
-    ...(permissions.name ? { check: spawn_process => check_codex_permissions(config, task, permissions, spawn_process) } : {}) };
+    ...(profile.name ? { check: spawn_process => check_codex_permissions(config, task, profile, spawn_process) } : {}) };
 }
 
 /** Keep the actual resume failure even when later model-refresh logs replace the diagnostic tail. */
@@ -773,7 +769,7 @@ export function codex_skills(profile, options = {}) {
  * active writer when the session is open in an ordinary terminal. The daemon is never started or stopped here.
  */
 async function chat(config, binding, task, spawn_process, user_home) {
-  if (needs_confinement(config, task)) return deliver(config, binding, task, spawn_process, user_home);
+  if ((task.policy ?? delivery_policy(config, task)).workspace === 'draft') return deliver(config, binding, task, spawn_process, user_home);
   const link = await daemon_link(config.executable, binding.session_id, spawn_process);
   if (!link) return codex_cli.deliver(config, binding, task, spawn_process, user_home);
   return daemon_chat(link, binding.session_id, task);
@@ -835,7 +831,7 @@ function windows_codex_spawn(spawn_process, executable, task) {
 
 function deliver(config, binding, task, spawn_process, user_home) {
   const launch = process.platform === 'win32' ? windows_codex_spawn(spawn_process, config.executable, task) : spawn_process;
-  if (needs_confinement(config, task)) binding = { ...binding, session_id: '' };
+  if ((task.policy ?? delivery_policy(config, task)).workspace === 'draft') binding = { ...binding, session_id: '' };
   return cli_delivery(codex_cli, config, binding, task, launch, user_home);
 }
 
@@ -953,7 +949,7 @@ export const codex_cli = {
   quota: codex_quota,
   readonly_artifact_directories,
   recover_turn, failure_class,
-  id: 'codex_cli', catalog_source: 'codex-app-server',
+  id: 'codex_cli', permissions, catalog_source: 'codex-app-server',
   workspace_metadata: { files: ['AGENTS.md', 'AGENTS.override.md'], directories: ['.codex', '.agents'] },
   deliver,
   chat,

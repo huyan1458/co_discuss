@@ -45,6 +45,21 @@ export async function analytics_cli(args) {
       requests: usage.requests,
       unpriced: usage.unpriced_requests,
     }));
+    const overhead = report.usage_statistics?.overhead;
+    if (overhead?.host) {
+      console.log(t('共议机制开销：主持编排（精确）Token {host_tokens}（{host_token_share}）、${host_cost}（{host_cost_share}）；协议与技能（估算，已统计 {measured}/{covered} 次）重放 Token {proto_tokens}（{proto_token_share}）、${proto_cost}（{proto_cost_share}）。', {
+        host_tokens: overhead.host.total_tokens,
+        host_token_share: rate(overhead.host.token_share),
+        host_cost: Number(overhead.host.cost_usd || 0).toFixed(2),
+        host_cost_share: rate(overhead.host.cost_share),
+        measured: overhead.protocol_estimated?.measured_requests ?? 0,
+        covered: overhead.protocol_estimated?.covered_requests ?? 0,
+        proto_tokens: overhead.protocol_estimated?.estimated_replay_tokens ?? 0,
+        proto_token_share: rate(overhead.protocol_estimated?.token_share),
+        proto_cost: Number(overhead.protocol_estimated?.estimated_cost_usd || 0).toFixed(2),
+        proto_cost_share: rate(overhead.protocol_estimated?.cost_share),
+      }));
+    }
   }
   if (report.room_performance?.length) {
     console.log(t('每个房间跑得怎样'));

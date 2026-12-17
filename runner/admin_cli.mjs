@@ -55,9 +55,10 @@ export const HELP = t(`用法：codiscuss admin <命令> [参数]（与管理面
   hosting on|off                           开关托管服务并重启本机网站（仅 Windows）
 
 管理员入口
-  site status                              本地网页地址与线上网站地址
-  site connect <接入码|线上网站地址> [绑定令牌]     绑定自建中转（管理员外出、邀请外部专家用）；在部署该网站的电脑上只填线上网站地址即可
-  site disconnect                          解绑自建中转，已配对的设备不能再连到这台电脑
+  site status                              本地网页地址、线上网站地址、当前接法与已配对设备数
+  site connect <接入码|线上网站地址> [绑定令牌] [--kind docker|cloudflare] [--switch [--force]]  绑定自建中转（管理员外出、邀请外部专家用）；在部署该网站的电脑上只填线上网站地址即可；已绑定别的入口时加 --switch 切换，旧入口下已配对的设备要在新入口重新扫码；旧入口连不上、释放托管账号失败时再加 --force，旧入口服务器上这些账号的记录会残留
+  site disconnect [--force]                解绑自建中转，已配对的设备不能再连到这台电脑；入口连不上、释放托管账号失败时加 --force
+  site pair [--temporary] [--without-passkey]  在当前入口添加设备：输出配对链接、配对码与到期时间
   site origins [list|add <url> [--subdomains]|remove <url>] 管理其他访问地址；仅撤销失去覆盖的设备
   site region [地区]                       查看或设置中转地区（auto、apac、apac-ne、apac-se、wnam、enam、weur、eeur、oc、sam、afr、me）
   site network [--since TIME] [--until TIME] [--by 10m|1h]  网络异常与分段耗时报告
@@ -66,7 +67,7 @@ export const HELP = t(`用法：codiscuss admin <命令> [参数]（与管理面
 登录入口与访问方式（需打开托管管理）
   entry start|stop                         启动或停止登录入口
   entry open|close relay|tunnel            开启或关闭访问方式：自建中转 | Cloudflare 隧道，两种可同时开启
-  entry join <接入码>                       用接入码绑定自建中转并开启托管账号入口
+  entry join <接入码> [--switch [--force]]    用接入码绑定自建中转并开启托管账号入口；已绑定别的入口时加 --switch 切换
   entry code [--config <wrangler.jsonc>] [--site <地址>]   在部署线上站点的电脑上生成接入码（不填用上次的）
   entry tunnel <域名> [隧道名]              设置 Cloudflare 隧道，输出授权链接；域名须已托管在 Cloudflare
   entry tunnel reconnect                   重新连接隧道，保留登录会话
@@ -111,6 +112,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
+  + t('  software [refresh | update ID | update --all]  查看本机 AI 软件的安装状态与版本、重新检测，或更新 npm 全局安装的命令行软件') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('    update 的 JSON 里 schedules[].handoff = {"room_id": 房间, "instruction": 指令} 设定定时任务完成后交给哪个房间（room_id 填 "steward" 交给主理人），留空为不转交') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
@@ -423,7 +425,10 @@ async function update(call, data, version) {
 async function entry_command(call, [action, first, second], values) {
   if (action === 'start' || action === 'stop') return call(`entry/${action}`, {});
   if (action === 'open' || action === 'close') return call('entry/way', { way: need(first, 'relay|tunnel'), enabled: action === 'open' });
-  if (action === 'join') return call('relay/join', { code: need(first, t('接入码')) });
+  if (action === 'join') {
+    if (values.force && !values.switch) throw new Error(HELP);
+    return call('relay/join', { code: need(first, t('接入码')), ...(values.switch ? { switch: true } : {}), ...(values.force ? { force: true } : {}) });
+  }
   if (action === 'code') return call('site/code', { config: values.config || '', site: values.site || '' });
   if (action === 'tunnel' && first === 'reconnect') return call('tunnel/reconnect', {});
   if (action === 'tunnel') return first === 'status' ? call('tunnel/setup') : setup_tunnel(call, need(first, t('域名')), second || '');
@@ -431,16 +436,22 @@ async function entry_command(call, [action, first, second], values) {
 }
 
 /** The owner's own ways in: the local page and the online site this computer is bound to. */
-async function site_command(call, [action, first, second], subdomains) {
+async function site_command(call, [action, first, second], values) {
   if (!action || action === 'status') {
     const state = await call('state');
-    return { local: state.service.url || null, online: state.online_site || null };
+    return { local: state.service.url || null, online: state.online_site || null,
+      kind: state.remote?.kind || null, devices: state.remote?.devices ?? 0 };
   }
-  if (action === 'connect') return call('site/connect', { site: need(first, t('站点')), setup_key: second || '' });
-  if (action === 'disconnect') return call('site/disconnect', {});
+  if (action === 'connect') {
+    if ((values.kind !== undefined && !['docker', 'cloudflare'].includes(values.kind)) || (values.force && !values.switch)) throw new Error(HELP);
+    return call('site/connect', { site: need(first, t('站点')), setup_key: second || '',
+      ...(values.kind ? { kind: values.kind } : {}), ...(values.switch ? { switch: true } : {}), ...(values.force ? { force: true } : {}) });
+  }
+  if (action === 'pair') return call('site/pair', { temporary: Boolean(values.temporary), without_passkey: Boolean(values['without-passkey']) });
+  if (action === 'disconnect') return call('site/disconnect', values.force ? { force: true } : {});
   if (action === 'origins') {
     if ((!first || first === 'list') && !second) return call('site/origins');
-    if (['add', 'remove'].includes(first) && second) return call('site/origins', { action: first, origin: second, subdomains });
+    if (['add', 'remove'].includes(first) && second) return call('site/origins', { action: first, origin: second, subdomains: values.subdomains });
     throw new Error(HELP);
   }
   if (action === 'region') return call('site/region', first === undefined ? undefined : { region: first });
@@ -682,8 +693,9 @@ const same_path = (left, right) => process.platform === 'win32'
 /** Run one `codiscuss admin` command and print its result as JSON. */
 export async function admin_cli(args, { client = panel_client, print = text => process.stdout.write(text) } = {}) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-    subdomains: { type: 'boolean' }, data: { type: 'string' }, help: { type: 'boolean', short: 'h' }, 'no-isolate': { type: 'boolean' }, 'no-start': { type: 'boolean' },
-    since: { type: 'string' }, until: { type: 'string' }, by: { type: 'string' }, weeks: { type: 'string' },
+    subdomains: { type: 'boolean' }, switch: { type: 'boolean' }, force: { type: 'boolean' }, kind: { type: 'string' }, temporary: { type: 'boolean' }, 'without-passkey': { type: 'boolean' },
+    data: { type: 'string' }, help: { type: 'boolean', short: 'h' }, 'no-isolate': { type: 'boolean' }, 'no-start': { type: 'boolean' },
+    since: { type: 'string' }, until: { type: 'string' }, by: { type: 'string' }, weeks: { type: 'string' }, all: { type: 'boolean' },
     'project-data-root': { type: 'string' },
     confirm: { type: 'boolean' },
     provider: { type: 'string' }, region: { type: 'string' }, bucket: { type: 'string' },
@@ -702,7 +714,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   if ((process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))) && !own_instance)
     throw new Error(t('托管账号的房间成员不能使用管理命令'));
   if (!command || values.help || command === 'help') return print(HELP +
-    t('  experience document_read|document_save|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss [--file JSON]  先读文档或确认卡，写入时带 revision\n') +
+    t('  experience document_read|document_save|document_commit|document_discard|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]  先读文档或确认卡，写入时带 revision\n') +
     t('  lending status  查看各软件的版本、借出准入结果和缺项\n') +
     t('  lending verify <adapter> [model]  在本机实测借出隔离（会使用当前登录和模型额度）\n') +
     t('  media <image-settings|image-check|image-generate|model-settings|video-settings|video-check|video-generate|design-settings|design-check|media-job> [--file FILE]  管理本机媒体服务\n') +
@@ -749,6 +761,14 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       request = { action: action === 'clear' ? 'clear' : 'stop_all', room_id, revision };
     }
     const result = await call('daemon', request);
+    print(`${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
+  if (command === 'software') {
+    const [action, id, ...extra] = rest;
+    const update = action === 'update';
+    if (extra.length || (action && !['refresh', 'update'].includes(action)) || (update && Boolean(id) === Boolean(values.all)) || (!update && (id || values.all))) throw new Error(HELP);
+    const result = await call('agent-software', update ? { action, ...(values.all ? { all: true } : { id }) } : { action: action || 'list' });
     print(`${JSON.stringify(result, null, 2)}\n`);
     return result;
   }
@@ -854,7 +874,7 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       throw new Error(HELP);
     },
     update: () => (rest[0] === 'check' ? call('update/check') : rest[0] === 'versions' ? call('update/versions') : update(call, data, rest[0])),
-    site: () => site_command(call, rest, values.subdomains),
+    site: () => site_command(call, rest, values),
     entry: () => entry_command(call, rest, values),
     runtime: () => (rest[0] === 'sync' ? call('clis/install', {}) : Promise.reject(new Error(HELP))),
     drives: () => (rest[0] === 'restrict' ? call('drives/restrict', {}) : Promise.reject(new Error(HELP))),

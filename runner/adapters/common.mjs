@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { TASK_SUBCOMMANDS } from '../expert_prompts.mjs';
 import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
+import { LAUNCH_SCENES, launch_policy } from './profiles.mjs';
 
 // The room defines which website subcommands a task may run; adapters turn them into each software's permission rules.
 export { TASK_SUBCOMMANDS };
@@ -25,6 +26,31 @@ export function task_extra_commands(task) {
   const commands = task.extra_commands || [];
   return task.api_context?.external_access ? [...commands, 'repo'] : commands;
 }
+
+/** Translate only the scene and authorized owner choices supplied by the dispatcher. */
+export function delivery_policy(config = {}, task) {
+  const { scene = 'member', widen } = task;
+  const { project_access } = config;
+  const ask = scene === 'member' && !task.chat && config.ask_on_exceed === true;
+  const policy = launch_policy(scene, { project_access, ask, widen });
+  const fixed = LAUNCH_SCENES[scene].project_access;
+  policy.extra_commands = task_extra_commands(task);
+  if (scene === 'guest') return policy;
+  // An omitted native tier must still be rejected by software requiring an explicit choice.
+  if (project_access == null) return { ...policy, grant: undefined, on_exceed: 'deny' };
+  if (fixed && project_access !== fixed) {
+    const { grant, on_exceed } = launch_policy('member', { project_access });
+    return { ...policy, grant, on_exceed };
+  }
+  return policy;
+}
+
+/** The effective native tier. Unsupported interactive review keeps read/write in their deny modes. */
+export function permission_level({ grant, on_exceed }) {
+  if (grant === 'all') return 'full';
+  return grant === 'write' && on_exceed === 'auto' ? 'auto' : grant;
+}
+
 export const CALL_TIMEOUT_MS = 30_000;
 export const CLI_MAX_RUN_MS = 2 * 60 * 60_000;
 /** The shared headless process limit, including the operator's override. */

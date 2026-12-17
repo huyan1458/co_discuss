@@ -24,24 +24,32 @@ If you installed with npm install --global codiscuss, you need the source reposi
 
 ### 1. Link your computer to the online site
 
-**Docker**. On your server, run `docker logs codiscuss-entry`. Run the complete `codiscuss local connect "access-code"` command on your AI computer, or paste the entire quoted value under **Overview → Local → Self-hosted relay → Bind** in its management panel. The code works once for one hour. When it expires or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Continue to step 2.
+**Docker**. On your server, run `docker logs codiscuss-entry`. Run the complete `codiscuss local connect "access-code"` command on your AI computer, or open **Remote access** in its management panel, click **Turn on** on the **Docker entry** card and paste the entire quoted value. The code works once for one hour. When it expires or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Continue to step 2.
 
 **Cloudflare**. Choose either method below on your AI computer.
 
 - **CLI:** In a terminal, run:
   `codiscuss local connect https://your-site`
   If this is also the computer where you deployed the site and wrangler login is configured, the command creates a one-time token and links it automatically. If the AI runs on another computer, run `codiscuss token` on the deployment computer, then run `codiscuss local connect https://your-site --setup-key <token>` on the AI computer.
-- **Management panel access code:** On the deployment computer, open the management panel and go to **Overview** → **This computer** → **Self-hosted relay** → **Generate access code**, or run `codiscuss admin entry code`. On the AI computer, open its management panel, go to **Overview** → **This computer** → **Self-hosted relay** → **Bind**, and paste the **Access code**.
+- **Management panel access code:** On the deployment computer, open **Remote access** in the management panel and choose **Generate access code** from the **⋯** menu of the **Current entry** row, or run `codiscuss admin entry code`. On the AI computer, open **Remote access** in its management panel, click **Turn on** on the **Cloudflare entry** card, and paste the **Access code**.
 
-To stop remote access, select **Unlink** in the management panel or run `codiscuss local disconnect https://your-site`.
+Once the panel has bound the entry, the same dialog goes on to show the pairing QR code, so you can do step 2 right away. To add more devices later, click **Add device** in the **Devices** row of **Remote access**.
+
+**Switching to another entry** (for example from Cloudflare to Docker): click **Switch** on the other card in **Remote access** and paste the new entry's access code. A computer uses one entry at a time. Before switching, the dialog lists what happens: paired devices must scan again on the new entry; external expert invite links and order links already sent point to the old entry and must be made again; hosted accounts inviting external experts through the old entry are turned back on under the new entry once the switch succeeds, so their external expert addresses change and must be sent to the experts again (if an account cannot be turned back on, a notice appears at the bottom right and it is retried automatically). If the new entry cannot be bound (the code expired or was used, or the network is down), the computer stays on the old one. While the hosted accounts' **Self-hosted relay** is on, switching is refused; turn it off first. On the command line, use `codiscuss admin site connect <access-code> --switch`. `codiscuss local connect` does not switch: while the computer is connected to another entry, it refuses and points you to that command.
+
+If the old entry can no longer be reached (its server is off, for example), the switch stops at releasing the hosted accounts and the computer stays on the old entry. The dialog's button then becomes **Force switch**: the accounts' bindings on this computer are removed as usual, and their records stay behind on the old entry's server. On the command line, add `--force` after `--switch`. Unlinking meets the same case with **Force unbind** in its confirmation, or `codiscuss admin site disconnect --force`.
+
+Switching, binding and unbinding work only in the management panel or CLI on the computer itself, never from a paired device.
+
+To stop remote access, choose **Unlink** from the **⋯** menu of the **Current entry** row, or run `codiscuss local disconnect https://your-site`. Devices paired through that entry are revoked with it.
 
 ### Reverse proxy on your own domain
 
 Point an HTTPS reverse proxy at the bound online site. Forward the page and API content unchanged, including paths, queries, WebSocket upgrades and subprotocols. Keep the browser on your own address.
 
-Open **This computer → Self-hosted relay → Other access addresses** in the management panel. Add an origin such as `https://relay.example.com`, optionally with a port, without a path. This server delivers the page and can use the access granted to devices paired there. Add only origins you trust.
+Open **Remote access → Current entry → ⋯ → Other access addresses** in the management panel. Add an origin such as `https://relay.example.com`, optionally with a port, without a path. This server delivers the page and can use the access granted to devices paired there. Add only origins you trust.
 
-On the computer’s local page, open **Settings → Account**, choose the pairing address, then select **Add device**. Open the new link or scan its QR code and pair again to create a passkey on the new origin. The bound site remains the default. Exact matching is the default. Select **Include subdomains** to allow the base hostname and its descendants at any depth. For example, example.com includes a.example.com and excludes badexample.com. A suffix rule without a port allows any HTTPS port. An explicit port, including :443, must match. Choose **Enter an address** to pair at a specific origin. Each subdomain requires separate pairing, and its operator can use the permissions of devices paired there. Removing a rule revokes only devices and pairing codes no longer covered by the bound site or another rule. To add a suffix rule from the CLI, run `codiscuss admin site origins add https://example.com --subdomains`. The CLI equivalents are `codiscuss admin site origins list`, `codiscuss admin site origins add <url>` and `codiscuss admin site origins remove <url>`.
+On the computer’s local page, open **Settings → Paired devices**, choose the pairing address, then select **Add device**. Open the new link or scan its QR code and pair again to create a passkey on the new origin. The bound site remains the default. Exact matching is the default. Select **Include subdomains** to allow the base hostname and its descendants at any depth. For example, example.com includes a.example.com and excludes badexample.com. A suffix rule without a port allows any HTTPS port. An explicit port, including :443, must match. Choose **Enter an address** to pair at a specific origin. Each subdomain requires separate pairing, and its operator can use the permissions of devices paired there. Removing a rule revokes only devices and pairing codes no longer covered by the bound site or another rule. To add a suffix rule from the CLI, run `codiscuss admin site origins add https://example.com --subdomains`. The CLI equivalents are `codiscuss admin site origins list`, `codiscuss admin site origins add <url>` and `codiscuss admin site origins remove <url>`.
 
 ### 2. Pair your phone or tablet while at the computer
 
@@ -49,7 +57,7 @@ Pairing can create a passkey, a credential you unlock with your face, fingerprin
 
 Each remote device must be paired once at the computer. You do not need to register an account or remember a password.
 
-1. On the computer's local site, open **Settings** → **Account** → **Paired devices** and select **Add device**. The site shows a QR code and a 12-character **Pairing code**. It is valid for 2 minutes and works once.
+1. On the computer's local site, open **Settings** → **Paired devices** and select **Add device**. The site shows a QR code and a 12-character **Pairing code**. It is valid for 2 minutes and works once.
    - For a borrowed device, select **Temporary device**. Access lasts 1 day and cannot be renewed.
    - If an older browser does not support passkeys, such as an Android tablet without Google Play services, you can select **No passkey**. This skips daily confirmation and renewal. After expiry, pair again at the computer. Use only when needed.
    - An IP address requires you to select **No passkey** on the computer before clicking **Add device**, even with a trusted certificate. Anyone holding the unlocked phone can control your computer without daily confirmation. Pair again after 30 days for regular devices or one day for temporary devices. Prefer a domain when available.
@@ -60,7 +68,7 @@ Each remote device must be paired once at the computer. You do not need to regis
 
 - **30-day access and renewal:** Each regular device with a passkey is authorized for 30 days. During the final 7 days before expiry or within 30 days after expiry, open Settings on the phone and confirm with the passkey to renew for another 30 days. After the grace period, pair again at the computer.
 - **Daily confirmation:** On the first visit to the online site each day, passkey-enabled devices ask for Face ID, fingerprint, or the device passcode. For the next 24 hours you can create rooms, send messages, and change project permissions without another prompt.
-- **Review activity and unlink:** On the computer or any paired device, go to **Settings** → **Account** → **Paired devices**. Select the clock icon (**Activity**) to review pairing, confirmation, and remote actions. Select **Unpair** for a lost device or one showing activity you do not recognize. This blocks future remote actions but does not stop running tasks or undo file changes.
+- **Review activity and unlink:** On the computer or any paired device, go to **Settings** → **Paired devices**. Select the clock icon (**Activity**) to review pairing, confirmation, and remote actions. Select **Unpair** for a lost device or one showing activity you do not recognize. This blocks future remote actions but does not stop running tasks or undo file changes.
 
 ### 4. What you can do while away
 
@@ -84,7 +92,7 @@ Guests and external experts look up the public keys for the computer ID in their
 
 ## Faster access from mainland China
 
-Docker uses your server's region. The settings below apply only to Cloudflare. Choose where it lives in the computer’s management panel under Overview → Local → Self-hosted relay → Relay region, and **match it to where your phone and computer enter Cloudflare**:
+Docker uses your server's region. The settings below apply only to Cloudflare. Choose where it lives in the computer’s management panel under Remote access → Current entry → Relay region, and **match it to where your phone and computer enter Cloudflare**:
 
 - **Phone without a proxy, computer direct or through a US node**: direct connections from mainland China to Cloudflare’s free plan usually land on the US West Coast, so choose **Western North America**.
 - **Phone and computer both through Asian nodes** (a proxy in Hong Kong or Japan, or a Hong Kong front server): choose **Asia Pacific**.

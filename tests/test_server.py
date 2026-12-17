@@ -1351,6 +1351,27 @@ class DiscussionTests(unittest.TestCase):
                          (1001, 1001, 50, True))
         self.assertEqual(group["matches"], one["matches"][:50])
 
+    def test_global_search_returns_recent_order_metadata_for_instant_resort(self):
+        """Default grouped search returns latest_at and, when capped, recent_matches matching order=recent."""
+        if self.external:
+            self.skipTest("requires the local SQLite fixture")
+        room_id = self.room["id"]
+        with closing(connect_db(self.database)) as connection, connection:
+            connection.executemany("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
+                VALUES (?,'用户','resort-needle','user',?,?)""",
+                [(room_id, f"search-resort-{index}", f"2026-11-28T00:{index // 60:02d}:{index % 60:02d}Z")
+                 for index in range(60)])
+        relevance = self.request("/api/search?q=resort-needle")[1]["rooms"][0]
+        recent = self.request("/api/search?q=resort-needle&order=recent")[1]["rooms"][0]
+        self.assertEqual(relevance["latest_at"], "2026-11-28T00:00:59")
+        self.assertEqual(relevance["recent_matches"], recent["matches"])
+        self.assertEqual(len(relevance["matches"]), 50)
+        self.assertNotEqual(relevance["matches"][0]["message_id"], recent["matches"][0]["message_id"])
+        small = self.post("small-resort-needle", "search-resort-small")[1]["message"]
+        small_group = self.request("/api/search?q=small-resort-needle")[1]["rooms"][0]
+        self.assertEqual(small_group["latest_at"], small["created_at"][:19])
+        self.assertNotIn("recent_matches", small_group)
+
     def attachment_request(self, path, data=None, headers=None):
         """Read raw bytes so content headers and binary round trips are verified."""
         actor = parse_qs(urlsplit(path).query).get("actor", ["用户"])[0]

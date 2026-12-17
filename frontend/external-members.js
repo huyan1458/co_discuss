@@ -10,7 +10,7 @@
 import { computed, effectScope, inject, ref, watch } from "vue";
 import { locale, t } from "./i18n.js";
 import { cache_scope } from "./latest-guard.js";
-import { adapter_profile, API_PROVIDERS, lockdown_support } from "../runner/adapters/profiles.mjs";
+import { adapter_profile, API_PROVIDERS, launch_policy, resolve_launch } from "../runner/adapters/profiles.mjs";
 import runner_english from "../runner/i18n_en.mjs";
 
 // Local service operations (runner), in one table so a renamed operation changes here only.
@@ -71,7 +71,7 @@ const LOCKDOWN_REASONS = {
 /** "" when this software supports managed read-only runs, else why not, in the page language. */
 export function lockdown_problem(adapter, config = {}) {
   if (!adapter) return "";
-  const { supported, reason } = lockdown_support(adapter, { dpapi_current_user: true, ...config });
+  const { allowed: supported, reason } = resolve_launch({ ...config, adapter }, launch_policy("guest"), { dpapi_current_user: true, ...config });
   return supported ? "" : LOCKDOWN_REASONS[reason] || reason || t("不能收窄");
 }
 

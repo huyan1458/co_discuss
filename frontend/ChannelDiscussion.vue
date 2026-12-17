@@ -76,6 +76,7 @@ import GoalNoticeCard from "./GoalNoticeCard.vue";
 import ExecutionDenials from "./ExecutionDenials.vue";
 import ExecutionNotes from "./ExecutionNotes.vue";
 import ExecutionDetails from "./ExecutionDetails.vue";
+import ExecutionApprovals from "./ExecutionApprovals.vue";
 import WorkingText from "./loading/WorkingText.vue";
 import UploadPercent from "./UploadPercent.vue";
 import AttachmentUploadRing from "./loading/AttachmentUploadRing.vue";
@@ -114,6 +115,7 @@ import RequestStatus from "./RequestStatus.vue";
 import { order_mode } from "./order/order-mode.js";
 import OrderComposer from "./order/OrderComposer.vue";
 import { delegation_state, moss_avatar, moss_bot_name, moss_local, moss_running, moss_window_name, report_state_label, report_tone } from "./moss.js";
+import MossAssistCard from "./MossAssistCard.vue";
 
 const pending_seat = ref(null), pending_seat_open = ref(false);
 const emit = defineEmits(["detail", "edit", "open-room-message", "return-room", "dismiss-room-return"]);
@@ -844,6 +846,8 @@ const stable_computed = (getter) => computed((previous) => {
   return previous !== undefined && same_value(previous, next) ? previous : next;
 });
 const can_manage = computed(() => Boolean(view.value.access?.can_manage));
+/** A room execution by id, with its tool requests waiting for the owner (`approvals`). */
+const execution_of = (id) => id ? (room.value.free?.executions || []).find((item) => item.id === id) || null : null;
 // Read inside the cards' slots instead of `view.*` and `room.*`: a slot's reads belong to the child component that renders
 // it (UChatMessage, a tooltip), so reading the snapshot there redrew every card on each publish, data changed or not. A
 // computed re-reads each snapshot but tells its readers only when its value changes.
@@ -854,15 +858,28 @@ const current_room_id = computed(() => room.value?.id);
 // Strategy and memory proposals live on this computer: only the owner's own management view shows them, not a guest or a shared page.
 const experience_owner = computed(() => can_manage.value && !is_share.value && !view.value.guest && !order_mode);
 const owner_experience = computed(() => experience_owner.value ? view.value.launch.host_experience : null);
-// Document proposals (strategy or memory) under the owner's message they came from, in this room only.
-const document_proposals = computed(() => {
-  const by_message = new Map(), here = current_room_id.value;
+// Document proposals (strategy or memory) under the answer of the execution that proposed them (user #37132): on its
+// working or failed card until it answers. A proposal without a known execution stays under the message it cited.
+// Kept by content: the executions change on every publish, and a new map would rebuild every card.
+const document_proposals = stable_computed(() => {
+  const by_message = new Map(), by_execution = new Map(), here = current_room_id.value;
+  const add = (index, key, item) => index.has(key) ? index.get(key).push(item) : index.set(key, [item]);
   for (const item of owner_experience.value?.document_proposals || []) {
     if (item.room_id !== here) continue;
-    if (!by_message.has(item.message_id)) by_message.set(item.message_id, []);
-    by_message.get(item.message_id).push(item);
+    const execution = item.execution_id ? executions_by_id.value.get(item.execution_id) : null;
+    if (execution?.answer_id != null) add(by_message, execution.answer_id, item);
+    else if (execution) add(by_execution, execution.id, item);
+    else add(by_message, item.message_id, item);
   }
-  return by_message;
+  // MOSS's 经你同意 cards (`assist_propose`) follow the same rule; they cite no message, so one whose execution is gone is not shown.
+  for (const item of owner_experience.value?.assists || []) {
+    if (item.room_id !== here) continue;
+    const execution = item.execution_id ? executions_by_id.value.get(item.execution_id) : null;
+    const entry = { ...item, assist: true };
+    if (execution?.answer_id != null) add(by_message, execution.answer_id, entry);
+    else if (execution) add(by_execution, execution.id, entry);
+  }
+  return { by_message, by_execution };
 });
 // Every view snapshot rebuilds these lists, empty ones included; the transcript's v-memo keys on them, so keep the old
 // reference while their content is the same.
@@ -5075,7 +5092,7 @@ function message_card(message) {
     rate_dispatch: Boolean(message.host_dispatch && view.value.access?.can_manage && !is_share.value),
     intervention_note: intervention_note(message),
     mute: mute_state(message), scheduled_duty: scheduled_duty(message),
-    document_cards: (!message.withdrawn && document_proposals.value.get(message.id)) || NO_ITEMS,
+    document_cards: (!message.withdrawn && document_proposals.value.by_message.get(message.id)) || NO_ITEMS,
     channel_out: channel_out_label(message)[0], channel_out_title: channel_out_label(message)[1],
     bot_avatar: is_bot_window.value ? room.value?.external_bot?.avatar || "" : "",
     bot_name: is_bot_window.value ? room.value?.external_bot?.display_name || "" : "",
@@ -5870,6 +5887,9 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               <button v-if="work.notes > 1" type="button" class="channel-working-count" :aria-expanded="open_working_notes.has(message.execution_id)" :aria-label="open_working_notes.has(message.execution_id) ? t('收起过程说明') : t('展开全部 {value1} 段过程说明', { value1: work.notes })" @click.stop="toggle_working_notes(message.execution_id)">{{ t('{value1} 段', { value1: work.notes }) }}<UIcon name="i-lucide-chevron-down" /></button>
             </p>
           </div></LiveClock>
+          <!-- Tool requests beyond the member's level wait here for the owner (plan 权限模型重构 §4.4). -->
+          <ExecutionApprovals v-if="!is_share && (execution_of(message.execution_id)?.approvals?.length || execution_of(message.execution_id)?.waiting_approval)" :execution="execution_of(message.execution_id)" :room-id="current_room_id" :can-decide="can_manage" />
+          <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.execution_id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
         </div>
         <!-- Waiting to redeliver keeps the full card: the reason and its buttons do not fit one line. -->
         <UChatMessage v-else-if="message.slot_card && !message.failure" :id="`execution-${message.id}`" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
@@ -5902,6 +5922,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </template>
             <!-- The same row the answer keeps folded after its result: open while working. -->
             <LiveClock :message="message" v-slot="{ work, note_map }"><ExecutionNotes v-if="work.last_note" live :count="work.notes" :notes="note_map.get(message.execution_id)?.length >= work.notes ? note_map.get(message.execution_id) : [{ seq: work.notes, text: work.last_note }]" /></LiveClock>
+            <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.execution_id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
           </template>
         </UChatMessage>
         <section v-else-if="message.failure" :id="message.id" class="channel-message channel-failed-execution" :class="message.marks?.edge" :data-author="bridge.identities[message.author]?.style" :aria-label="`${bridge.display_name(message.author)} ${message.undeliverable ? t('无法投递') : t('执行失败')}`">
@@ -5935,6 +5956,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </ExecutionNotes>
           </LiveClock>
           <ExecutionDenials v-if="message.failure.denials?.length" :denials="message.failure.denials" />
+          <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.failure.id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
         </section>
         <div v-else-if="message.withdrawn" :id="String(message.id)" :data-message-id="message.id" class="channel-withdrawn" :data-author="bridge.identities[message.author]?.style">
           <div class="channel-withdrawn-head">
@@ -6079,7 +6101,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </template>
             </div>
             <div v-if="card.scheduled_duty" class="channel-proactive-mute is-done"><UIcon name="i-lucide-alarm-clock" /><span :title="card.scheduled_duty">{{ t("定时汇报 · {text}", { text: card.scheduled_duty }) }}</span></div>
-            <ExperienceDocProposal v-for="item in card.document_cards" :key="`${view.file_cache_scope}:${current_room_id}:doc:${item.id}`" :item="item" />
+            <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in card.document_cards" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
             <div v-if="card.mute === 'done'" class="channel-proactive-mute is-done"><UIcon name="i-lucide-bell-off" /><span>{{ t("已记下，同类提醒不再告诉你") }}</span></div>
             <form v-else-if="card.mute === 'open' || card.mute === 'sending'" class="channel-proactive-mute is-open" @submit.prevent="send_mute(message)">
               <UInput v-model="mute_reason" size="sm" autofocus :maxlength="200" :placeholder="t('为什么不用告诉你？一句话即可')" :aria-label="t('不用告诉你的原因')" :disabled="card.mute === 'sending'" @keydown.esc.prevent="mute_open = 0" />
@@ -6293,7 +6315,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                   <li v-for="(excerpt, index) in excerpts" :key="excerpt.id">
                     <span class="excerpt-number">{{ index + 1 }}.</span>
                     <div class="excerpt-item">
-                      <small>{{ excerpt.visual_key ? t('交互式可视化 · {value1}', { value1: excerpt_source(excerpt) }) : t('选中文字 · {value1}', { value1: excerpt_source(excerpt) }) }}</small>
+                      <small>{{ excerpt.visual_key ? t('交互式可视化 · {value1}', { value1: excerpt_source(excerpt) }) : excerpt.annotation_id ? t('批注 · {value1}', { value1: excerpt_source(excerpt) }) : t('选中文字 · {value1}', { value1: excerpt_source(excerpt) }) }}</small>
                       <p class="excerpt-text">{{ excerpt.text }}</p>
                       <ExcerptEditCard v-if="editing_excerpt === excerpt.id" inline :removable="false" :comment="excerpt.comment"
                         @save="(comment) => { excerpt.comment = comment; editing_excerpt = 0; }" @cancel="editing_excerpt = 0" />

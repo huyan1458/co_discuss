@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { claude_boundary_permissions, claude_permissions, claude_rule_path, claude_shell_check } from '../runner/adapters/claude.mjs';
-import { deliver_task, lending_requirement } from '../runner/adapters/index.mjs';
+import { claude_args as claude_permissions } from './permission_fixtures.mjs';
+import { claude_rule_path, claude_shell_check } from '../runner/adapters/claude.mjs';
+import { adapter_of, deliver_task, launch_policy } from '../runner/adapters/index.mjs';
 
 function fixture(t) {
   const root = fileURLToPath(new URL('../.test-tmp/', import.meta.url));
@@ -19,8 +20,8 @@ function fixture(t) {
 test('restricted boundary separates file access, shell, web and startup settings', t => {
   const dir = fixture(t);
   const draft = join(dir, 'draft'), docs = join(dir, 'docs');
-  const { boundary } = lending_requirement({ adapter: 'claude' });
-  const args = claude_boundary_permissions({ draft_directory: draft }, boundary, [docs]);
+  mkdirSync(docs);
+  const args = claude_permissions({}, { draft_directory: draft, scene: 'lease', widen: { lender_read_roots: [docs] }, lending: { lender_read_roots: [docs] } });
   const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--disallowedTools'));
   const denied = args.slice(args.indexOf('--disallowedTools') + 1);
   assert.ok(args.includes('--safe-mode') && args.includes('--no-session-persistence'));
@@ -35,7 +36,9 @@ test('restricted boundary separates file access, shell, web and startup settings
   const hook = settings.hooks.PreToolUse[0].hooks[0];
   assert.equal(hook.onFailure, 'block');
   assert.equal(hook.timeout, 5);
-  const other = claude_boundary_permissions({}, { ...boundary, shell: 'off', web: 'on' });
+  const policy = launch_policy('lease', { widen: { web: 'on' } });
+  policy.ceiling.shell = 'off';
+  const other = adapter_of('claude').permissions({}, {}, policy).args;
   assert.ok(other.slice(other.indexOf('--disallowedTools')).includes('PowerShell'));
   assert.ok(other.slice(0, other.indexOf('--disallowedTools')).includes('WebSearch'));
   const ordinary = claude_permissions({ project_access: 'read' }, {}, dir);
@@ -87,7 +90,7 @@ test('lending launches a fresh safe-mode session and registers the guard before 
   const access_path = join(dir, 'access.json');
   writeFileSync(access_path, '{}');
   let child;
-  const task = { id: 1, prompt: 'local', lending: {}, directory: dir, draft_directory: dir, access_path,
+  const task = { id: 1, prompt: 'local', scene: 'lease', lending: {}, directory: dir, draft_directory: dir, access_path,
     on_process() {}, on_output() {}, on_binding() {}, on_failure: assert.fail };
   const launch = (_exe, args, { env }) => {
     assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
@@ -104,7 +107,7 @@ test('a Claude process that closes before guard acknowledgement never gets the p
   const dir = fixture(t);
   const access_path = join(dir, 'access.json');
   writeFileSync(access_path, '{}');
-  const task = { id: 2, prompt: 'local', lending: {}, directory: dir, draft_directory: dir, access_path,
+  const task = { id: 2, prompt: 'local', scene: 'lease', lending: {}, directory: dir, draft_directory: dir, access_path,
     on_process() {}, on_output() {}, on_binding: assert.fail, on_failure: assert.fail, on_exit: assert.fail };
   const writes = [];
   const launch = () => {

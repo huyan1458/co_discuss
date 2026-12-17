@@ -134,7 +134,7 @@ function locate(body, row) {
   return pair === null ? null : pair + 1;
 }
 
-function card(row, docs) {
+export function card(row, docs) {
   const { source, anchor, ...public_row } = row;
   const body = docs[row.document];
   const position = row.status === 'pending' ? locate(body, row) : row.start;
@@ -169,16 +169,24 @@ export function official_fields(strategy, base = {}) {
     official_base_text: base.official_base_text ?? official };
 }
 
+/** Highest version number used by any branch. Every commit on every branch takes the next one. */
+export function version_counter(state) {
+  const heads = Object.values(state.branches || {}).map(branch => branch.head?.version || 0);
+  return Math.max(state.version_counter || 0, state.documents?.version || 0, ...heads);
+}
+
 export function save(state, input, fallback) {
   const docs = read_documents(state);
   const strategy = validate('strategy', clean(Object.hasOwn(input, 'strategy') ? input.strategy : docs.strategy));
   const memory = validate('memory', clean(Object.hasOwn(input, 'memory') ? input.memory : docs.memory));
   if (docs.active && strategy === docs.strategy && memory === docs.memory) return;
-  state.documents = { version: docs.version + 1, strategy, memory, created_at: new Date().toISOString(),
-    summary: checked_summary(input.summary, fallback), ...official_fields(strategy, docs) };
+  const version = version_counter(state) + 1;
+  state.version_counter = version;
+  state.documents = { version, strategy, memory, created_at: new Date().toISOString(),
+    summary: checked_summary(input.summary, fallback), ...(input.source ? { source: input.source } : {}), ...official_fields(strategy, docs) };
 }
 
-function revised_text(body, row, after) {
+export function revised_text(body, row, after) {
   const all = lines(body);
   if (!range_at(body, row).valid) reject('invalid_document_range', t('行号超出文档范围。'));
   all.splice(row.start - 1, row.end - row.start + 1, ...lines(after));
@@ -216,7 +224,7 @@ export function propose_document(state, input, source) {
   return { proposed: true, id: existing?.id ?? row.id, base_version: docs.version };
 }
 
-function decide(state, input, docs) {
+export function decide(state, input, docs) {
   const row = state.document_proposals?.find(item => item.id === input.id);
   if (!row || row.status !== 'pending') reject('stale_proposal', t('建议已处理或不存在。'), 409);
   const target = card(row, docs);
@@ -228,23 +236,21 @@ function decide(state, input, docs) {
     reject('document_conflict', t('无法唯一定位提议时的原文，请核对文档后重新提议。'), 409, details);
   const after = Object.hasOwn(input, 'after') ? clean(input.after) : row.after;
   const text = revised_text(docs[row.document], target, after);
-  save(state, { [row.document]: text, summary: row.summary }, row.summary);
+  save(state, { [row.document]: text, summary: row.summary, source: { kind: 'card', room_id: row.room_id, message_id: row.message_id } }, row.summary);
   Object.assign(row, { status: 'confirmed', applied_version: state.documents.version, after });
 }
 
-/** Apply an owner decision to a private copy of the settings under the write lock. */
-export function edit_documents(state, input, target) {
-  const docs = read_documents(state);
-  if (input.action === 'document_confirm') require_active(docs);
-  if (['document_confirm', 'document_dismiss'].includes(input.action)) return decide(state, input, docs);
-  check_revision(input.revision, docs.revision);
-  if (input.action !== 'document_save' || !Object.hasOwn(input, 'strategy')) require_active(docs);
-  if (input.action === 'document_restore')
-    return save(state, { strategy: target.strategy, memory: target.memory }, t('恢复第 {version} 版', { version: target.version }));
-  if (input.action === 'document_stable') return;
-  if (input.action !== 'document_save' || (!Object.hasOwn(input, 'strategy') && !Object.hasOwn(input, 'memory')))
-    reject('invalid_document_action', t('未知的经验操作。'));
-  save(state, input, t('保存策略和记忆'));
+/** Apply a confirmed edit to the uncommitted text of the same document, or refuse when it touches changed lines. */
+export function rebase_edit(row, body, after) {
+  const target = card(row, { [row.document]: body });
+  if (target.conflict) reject('uncommitted_overlap', t('这几行有未提交的改动，请先提交或撤销。'), 409);
+  return revised_text(body, target, after);
+}
+
+/** Memory lines whose validity date has passed. */
+export function memory_expired_lines(memory) {
+  const today = local_day();
+  return lines(memory).flatMap((line, index) => expiry(line) < today ? [index + 1] : []);
 }
 
 /** Build the exact numbered lines the room host receives and may cite. */

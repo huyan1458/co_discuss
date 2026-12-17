@@ -19,7 +19,7 @@ import { room_text } from '../room_text.mjs';
 import { soffice_env } from '../soffice.mjs';
 import { bind_access, carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, EDIT_TOOLS, edge_entries, launch_directory, log_entries, marked, MAX_DENIALS, model_entry, json_line,
   clock_reset_at, newest_record, not_sent, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_text, prompt_title, query_catalog,
-  remove_session_files, report_edits, same_path, TASK_SUBCOMMANDS, task_extra_commands, BackgroundTasks, background_state, track_edits, tree_killable, typed_prompt, shell_written_paths } from './common.mjs';
+  remove_session_files, report_edits, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, BackgroundTasks, background_state, track_edits, tree_killable, typed_prompt, shell_written_paths } from './common.mjs';
 
 // A message posted to an open Claude window that has not started by then is reported, not failed.
 const INBOX_CHECK_MS = 90_000;
@@ -236,26 +236,36 @@ function claude_skill_directories(user_home = homedir()) {
   return [...paths];
 }
 
-/** Build headless permissions from the project tier; read/write admit only the room's codiscuss shell commands. */
-export function claude_permissions(config, task, user_home = homedir()) {
-  if (task.lending) return claude_lending_permissions(config, task, user_home);
-  if (task.service_room) return claude_service_permissions(config, task);
+/** Translate the selected policy into CLI flags, command guard and owner approval channel. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const extra = policy.extra_commands || [];
+  const guard = policy.workspace === 'draft';
+  // Neither lending nor service rooms can forward a tool to the owner.
+  const isolated = guard || policy.workspace === 'isolated';
+  const approval_enabled = !isolated && typeof task.on_approval === 'function'
+    && (task.chat ? policy.on_exceed === 'auto' : policy.on_exceed === 'ask');
+  const args = guard ? draft_flags(task, policy, extra)
+    : isolated ? workspace_flags(config, task) : local_flags(config, task, permission_level(policy), extra, approval_enabled);
+  if (approval_enabled) args.unshift('--permission-prompts', 'host', '--permission-prompt-tool', 'stdio');
+  return { args, isolated, guard, extra, approval_enabled };
+}
+
+function local_flags(config, task, project_access, extra, approval_enabled) {
   const extras = task.extra_directories || [];
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
-  const { project_access } = config;
   const project = project_directory(config);
   const unrestricted_commands = ['own', 'auto', 'full'].includes(project_access);
   const mcp_files = unrestricted_commands ? writable_extras.map(path => join(path, '.mcp.json')).filter(file => existsSync(file)) : [];
   const mcp = mcp_files.length ? ['--mcp-config', ...mcp_files] : [];
   const settings = task.protected_workspace_paths ? ['--setting-sources', 'user'] : [];
   // Only the member's own runtime folder: the runtime directory holds every member's credential (凭据文件隔离).
-  const global_skills = claude_skill_directories(user_home);
+  const global_skills = claude_skill_directories(task.user_home ?? homedir());
   // At 全放开 the user's own global skill folders stay readable but are no longer edit-protected, like the project ones.
   const protected_dirs = [...(task.skill_directories || []), ...(project_access === 'full' ? [] : global_skills), ...(task.attachment_directories || [])];
   const added = new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...protected_dirs, ...global_skills, ...extras.map(item => item.path)].filter(Boolean));
   const mode = unrestricted_commands ? ['--permission-mode', project_access === 'full' ? 'bypassPermissions' : 'auto']
-    : ['--settings', COMMAND_HOOK_SETTINGS];
-  const subcommands = unrestricted_commands ? TASK_SUBCOMMANDS : [...TASK_SUBCOMMANDS, ...task_extra_commands(task)];
+    : approval_enabled ? [] : ['--settings', COMMAND_HOOK_SETTINGS];
+  const subcommands = unrestricted_commands ? TASK_SUBCOMMANDS : [...TASK_SUBCOMMANDS, ...extra];
   const commands = subcommands.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
     [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
   const writable = [task.draft_directory, task.knowledge_directory, ...writable_extras, project_access === 'write' && project].filter(Boolean);
@@ -296,24 +306,15 @@ const LENDING_SETTINGS = JSON.stringify({
   }] }] },
 });
 
-/** Lending mode: confine reads to draft + validated lender_read_roots, writes to draft only, shell to codiscuss only, web by public_web. */
-function claude_lending_permissions(_config, task, user_home) {
-  const lender_roots = open_lender_roots(task.lending?.lender_read_roots || [], {
-    service_home: task.lending?.service_home || '',
-    user_home,
+/** Restrict native file tools to validated read roots and the writable draft. */
+function draft_flags(task, { ceiling: boundary, read_roots: roots }, extra) {
+  const read_roots = open_lender_roots(roots || [], {
+    service_home: task.lending?.service_home || '', user_home: task.user_home,
   }).roots;
-  return claude_boundary_permissions(task, {
-    reads: 'confined', writes: 'confined', shell: 'codiscuss_only',
-    web: task.lending.public_web === true ? 'on' : 'off', host_context: 'strip',
-  }, lender_roots);
-}
-
-/** Translate a restricted run's read-only and writable directories and tool policy into Claude CLI flags. */
-export function claude_boundary_permissions(task, boundary, read_roots = []) {
   const reads = [...new Set([task.member_directory, ...read_roots, ...(task.skill_directories || [])].filter(Boolean))];
   const writes = [task.draft_directory].filter(Boolean);
   const granted = [...new Set([...reads, ...writes])];
-  const subcommands = [...TASK_SUBCOMMANDS, ...task_extra_commands(task)];
+  const subcommands = [...TASK_SUBCOMMANDS, ...extra];
   const commands = subcommands.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
     [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
   const web = ['WebSearch', 'WebFetch'];
@@ -332,7 +333,7 @@ export function claude_boundary_permissions(task, boundary, read_roots = []) {
  * A writable service turn keeps the owner's startup customizations off and scopes Claude's native file tools.
  * Shell commands and web tools are available. The file-tool rules do not sandbox programs launched in the shell.
  */
-function claude_service_permissions(config, task) {
+function workspace_flags(config, task) {
   const skills = task.skill_directories || [];
   const granted = [...new Set([task.member_directory, task.draft_directory, ...skills].filter(Boolean))];
   const scope = { ...task, extra_directories: [], knowledge_directory: '' };
@@ -1194,23 +1195,51 @@ function process_alive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
+/** Count only running time, even if several owner prompts overlap. */
+function active_timeout(callback, remaining, paused = false) {
+  let timer, started;
+  function resume() {
+    if (timer != null) return;
+    started = Date.now();
+    timer = setTimeout(callback, remaining);
+  }
+  function pause() {
+    if (timer == null) return;
+    clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(0, remaining - (Date.now() - started));
+  }
+  if (!paused) resume();
+  return { pause, resume };
+}
+
+/** Never offer a truncated shell command. Only room executions send the full input JSON for approval. */
+function approval_preview(request, room) {
+  const subject = room ? JSON.stringify(request.input) : tool_subject({ input: request.input });
+  if (subject.length <= APPROVAL_SUBJECT_LIMIT) return subject;
+  if (!SHELL_TOOL_NAMES.test(request.tool_name)) return subject.slice(0, APPROVAL_SUBJECT_LIMIT - 1).toWellFormed() + '…';
+  // The room backend uses Python len(), so a supplementary character counts once.
+  return room && [...subject].length > APPROVAL_SUBJECT_LIMIT ? null : subject;
+}
+
 /** Keep Claude's pending prompts scoped to one process and send decisions with the original tool inputs. */
-function claude_approvals(child, notify) {
+function claude_approvals(child, notify, on_wait) {
   const pending = new Map(), seen = new Set();
   let closed = false;
   const send = message => child.stdin.write(JSON.stringify(message) + '\n');
+  function respond(id, response) {
+    if (child.stdin.destroyed || child.stdin.writableEnded || child.exitCode !== null) return false;
+    try { send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } }); return true; }
+    catch { return false; } // Broken stdin cannot carry the decision.
+  }
   function resolve_request(id, status) {
     const entry = pending.get(id);
     if (!entry) return false;
     pending.delete(id);
     clearTimeout(entry.timer);
-    let sent = false;
-    if (status !== 'closed' && !child.stdin.destroyed && !child.stdin.writableEnded && child.exitCode === null) {
-      const response = status === 'allowed' ? { behavior: 'allow', updatedInput: entry.input }
-        : { behavior: 'deny', message: status === 'expired' ? '审批超时 / Approval timed out.' : '房主拒绝 / The session owner declined.' };
-      try { send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } }); sent = true; }
-      catch { /* Broken stdin cannot carry the owner's decision. */ }
-    }
+    const sent = status !== 'closed' && respond(id, status === 'allowed' ? { behavior: 'allow', updatedInput: entry.input }
+      : { behavior: 'deny', message: status === 'expired' ? '审批超时 / Approval timed out.' : '房主拒绝 / The session owner declined.' });
+    if (!pending.size) on_wait?.(false);
     notify({ kind: 'approval_resolved', request_id: id, status: sent ? status : 'closed' });
     return sent;
   }
@@ -1222,12 +1251,14 @@ function claude_approvals(child, notify) {
     if (closed || request?.subtype !== 'can_use_tool' || typeof id !== 'string' || !id || seen.has(id)
       || typeof request.tool_name !== 'string' || !request.input || typeof request.input !== 'object' || Array.isArray(request.input)) return true;
     seen.add(id);
+    const command = approval_preview(request, Boolean(on_wait));
+    if (command === null) {
+      respond(id, { behavior: 'deny', message: '命令过长，请缩短命令或改用脚本文件后重试。 / Command too long. Shorten it or use a script file, then try again.' });
+      return true;
+    }
     const expires_at = Date.now() + APPROVAL_TIMEOUT_MS;
     pending.set(id, { input: request.input, expires_at, timer: setTimeout(() => resolve_request(id, 'expired'), APPROVAL_TIMEOUT_MS) });
-    const subject = tool_subject({ input: request.input });
-    // Keep shell text intact: an over-limit command must not become approvable with its tail hidden.
-    const command = subject.length > APPROVAL_SUBJECT_LIMIT && !SHELL_TOOL_NAMES.test(request.tool_name)
-      ? subject.slice(0, APPROVAL_SUBJECT_LIMIT - 1).toWellFormed() + '…' : subject;
+    if (pending.size === 1) on_wait?.(true);
     notify({ kind: 'approval_requested', request_id: id, tool: request.tool_name, command, expires_at });
     return true;
   }
@@ -1267,7 +1298,7 @@ export async function claude_shell_check(input, extra, { file = SHELL_CHECK_FILE
 }
 
 /** Safe mode ignores even --settings command hooks in 2.1.348. Register a stream callback before sending any prompt. */
-function claude_shell_guard(child, task) {
+function claude_shell_guard(child, extra) {
   const id = randomUUID();
   const send = message => child.stdin.write(JSON.stringify(message) + '\n');
   let initialized;
@@ -1295,7 +1326,7 @@ function claude_shell_guard(child, task) {
     }
     if (event?.type !== 'control_request' || event.request?.subtype !== 'hook_callback') return false;
     const input = event.request.callback_id === id ? event.request.input : null;
-    claude_shell_check(input, task_extra_commands(task)).then(response => {
+    claude_shell_check(input, extra).then(response => {
       if (child.stdin.writable) send({ type: 'control_response', response: { subtype: 'success', request_id: event.request_id, response } });
     }).catch(() => child.kill());
     return true;
@@ -1305,7 +1336,8 @@ function claude_shell_guard(child, task) {
 
 /** Use one official Claude process per turn and resume the persisted session, or post into the member's open window. */
 async function deliver(config, binding, task, spawn_process = spawn, user_home, options = {}) {
-  const isolated = task.service_room || task.lending;
+  const permission = task.translate_permissions?.() ?? permissions(config, { ...task, user_home });
+  const { isolated, approval_enabled, extra } = permission;
   if (isolated) binding = {};
   const window = isolated ? null : held_window(config, binding);
   // Only a task written for the window names its credential file; a background process gets it through its environment.
@@ -1325,31 +1357,28 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
   const launch_env = standalone_claude_env(process.env, () => persisted);
   if (isolated) launch_env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   const model = launch_model(config, Boolean(binding.session_id || binding.fork), launch_env, user_home);
-  // Keep read/write lockdown and the existing full bypass unchanged. The runner must explicitly offer an owner channel.
-  const approval_enabled = !task.lending && task.chat && config.project_access === 'auto' && typeof task.on_approval === 'function';
   // The prompt goes in as the first stdin message and stdin stays open, so an interjection can follow while the turn runs.
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...fork,
     ...(task.chat ? ['--include-partial-messages', '--replay-user-messages'] : []),
-    ...(approval_enabled ? ['--permission-prompts', 'host', '--permission-prompt-tool', 'stdio'] : []),
     ...(model ? ['--model', model] : []), ...(config.effort ? ['--effort', config.effort] : []),
-    ...claude_permissions(config, task, user_home), ...system];
+    ...permission.args, ...system];
   let child;
   try {
     child = spawn_process(config.executable, args, {
       cwd: launch_directory(config, task), windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...soffice_env(launch_env), CODISCUSS_EXTRA_COMMANDS: JSON.stringify(task_extra_commands(task)), DISCUSS_ACCESS_FILE: task.access_path },
+      env: { ...soffice_env(launch_env), CODISCUSS_EXTRA_COMMANDS: JSON.stringify(extra), DISCUSS_ACCESS_FILE: task.access_path },
     });
   } catch (error) { throw not_sent(error); }
   tree_killable(child);
   let spawned = false;
   const max_run_ms = cli_max_run_ms();
   let timed_out = false;
-  const limit_timer = setTimeout(() => {
+  const limit_timer = active_timeout(() => {
     timed_out = true;
     child.kill();
     task.on_failure(cli_timeout_reason(max_run_ms), { retryable: false });
   }, max_run_ms);
-  child.once('error', () => clearTimeout(limit_timer));
+  child.once('error', limit_timer.pause);
   const log_path = resolve(task.directory, `claude-${task.id}.log`);
   let last_record = null, api_error = null, stall_timer = null, gave_up = false;
   const stall_ms = Number(process.env.CODISCUSS_CLAUDE_RETRY_STALL_MS) || CONNECTION_STALL_MS;
@@ -1378,8 +1407,15 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
   child.lingers = () => background.size > 0 && child.exitCode === null && child.signalCode === null;
   child.linger = child.lingers;
   const chat_output = task.chat ? chat_stdout(task, log_path, session_id) : null;
-  const approvals = approval_enabled ? claude_approvals(child, task.on_approval) : null;
-  const guard = task.lending ? claude_shell_guard(child, task) : null;
+  let waiting = false;
+  const approvals = approval_enabled ? claude_approvals(child, task.on_approval, task.chat ? null : pending => {
+    waiting = pending;
+    for (const timer of [limit_timer, stall_timer]) {
+      if (pending) timer?.pause();
+      else timer?.resume();
+    }
+  }) : null;
+  const guard = permission.guard ? claude_shell_guard(child, extra) : null;
   let guard_ready = !guard;
   if (!chat_output && !guard) child.stdout.on('data', chunk => task.on_output(log_path, chunk));
   const pending_edits = new Map();
@@ -1399,14 +1435,14 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
     const retry = claude_api_retry(event);
     if (retry) {
       task.on_note?.(room_text('连接 Claude 接口失败，正在第 {attempt}/{max} 次重试', { attempt: retry.attempt, max: retry.max }));
-      if (retry.connection && !stall_timer) stall_timer = setTimeout(() => {
+      if (retry.connection && !stall_timer) stall_timer = active_timeout(() => {
         gave_up = true;
         child.kill();
         task.on_failure(room_text('连接 Claude 接口中断后 {minutes} 分钟仍未恢复，已停止本次执行；多为网络或代理不稳定，可稍后重试', { minutes: Math.round(stall_ms / 60_000) }));
-      }, stall_ms);
+      }, stall_ms, waiting);
       return;
     }
-    if (event.type === 'assistant') { clearTimeout(stall_timer); stall_timer = null; }
+    if (event.type === 'assistant') { stall_timer?.pause(); stall_timer = null; }
     if (event.type === 'system' && event.subtype === 'task_started' && event.is_backgrounded) {
       background.add(event.task_id);
       listed.set(event.task_id, { kind: event.task_type === 'local_agent' ? 'agent' : event.task_type === 'local_bash' ? 'command' : 'monitor',
@@ -1433,9 +1469,9 @@ async function deliver(config, binding, task, spawn_process = spawn, user_home, 
   child.stdin.on('error', () => approvals?.close());
   child.stderr.on('data', chunk => task.on_output(log_path, chunk));
   child.once('close', code => {
-    clearTimeout(limit_timer);
-    clearTimeout(stall_timer);
     approvals?.close();
+    limit_timer.pause();
+    stall_timer?.pause();
     if (!spawned || !guard_ready || timed_out || gave_up) return;
     const denials = claude_result_denials(last_record);
     if (denials.length) task.on_denials?.(denials);
@@ -1903,7 +1939,7 @@ function installation(home, env, shared) {
 }
 
 export const claude = {
-  installation,
+  installation, permissions,
   login: { key: 'claude', methods: [
     { key: 'setup_token', label: 'Setup Token（推荐）', fields: ['token'] },
     { key: 'subscription', label: 'Claude 账号登录', interactive: true, args: ['auth', 'login'] },

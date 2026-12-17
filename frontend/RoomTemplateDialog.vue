@@ -28,6 +28,8 @@ const target = ref("new");
 const name = ref("");
 const include_directories = ref(false);
 const set_default = ref(false);
+// The owner's preference for members added later (plan 权限模型重构 §4.5): off unless chosen; members themselves never keep the flag.
+const default_ask = ref(false);
 const draft = ref(null);
 const loading = ref(false);
 const load_error = ref("");
@@ -85,6 +87,7 @@ function choose_target(value) {
   target.value = value;
   name.value = value === "overwrite" ? active_label.value : "";
   set_default.value = value === "overwrite" && active.value?.id === default_id.value;
+  default_ask.value = value === "overwrite" && (active.value?.default_ask_on_exceed ?? active.value?.template?.default_ask_on_exceed) === true;
 }
 
 const DRIVE_LABELS = { free: t("创建后不开启讨论或 Goal"), discussion: t("创建后开启讨论"), goal: t("创建后开启 Goal") };
@@ -142,7 +145,7 @@ async function save() {
   // Fix everything the save needs now: the dialog may be closed or reopened before it finishes.
   const epoch = dialog_epoch;
   const fixed = { name: overwriting.value && trimmed.value === active_label.value ? active.value.name : trimmed.value,
-    id: overwriting.value ? active.value.id : "", include: include_directories.value, make_default: overwriting_default.value || Boolean(set_default.value) };
+    id: overwriting.value ? active.value.id : "", include: include_directories.value, make_default: overwriting_default.value || Boolean(set_default.value), default_ask: default_ask.value === true };
   saving.value = true;
   try {
     // A room is read again at saving time, so a change made while the dialog was open is not lost.
@@ -153,7 +156,7 @@ async function save() {
       return;
     }
     // One write: the computer clears the default only if it still points at this template.
-    await bridge.save_room_template({ ...(fixed.id ? { id: fixed.id } : {}), name: fixed.name, template, set_default: fixed.make_default });
+    await bridge.save_room_template({ ...(fixed.id ? { id: fixed.id } : {}), name: fixed.name, template: { ...template, default_ask_on_exceed: fixed.default_ask }, set_default: fixed.make_default });
     bridge.notify("info", fixed.id ? t("已更新模板「{name}」", { name: fixed.name }) : t("已保存模板「{name}」", { name: fixed.name }));
     if (epoch === dialog_epoch) open.value = false;
   } catch (error) {
@@ -198,7 +201,8 @@ async function save() {
 
         <div class="room-template-options">
           <UCheckbox v-if="directory" v-model="include_directories" :label="t('含项目目录')" :description="t('同时保存主目录 {path}、其他项目目录及各自的只读或可写权限；默认不存，套用时沿用表单里的目录。', { path: directory })" />
-          <UCheckbox :model-value="overwriting_default || set_default" :disabled="overwriting_default" :label="t('设为默认模板')"
+          <UCheckbox v-model="default_ask" :label="t('新成员默认询问')" :description="t('套用这个模板后新加入的成员，只读或可写档默认选“询问”：超出档位的操作先问你。软件不支持时照常不询问。')" />
+            <UCheckbox :model-value="overwriting_default || set_default" :disabled="overwriting_default" :label="t('设为默认模板')"
             :description="overwriting_default ? t('当前已是默认模板；如需更换，请将其他模板设为默认。') : t('新房间、快速创建与 MOSS 建房自动沿用；建房时的临时改动不会改写默认模板。')"
             @update:model-value="set_default = Boolean($event)" />
         </div>

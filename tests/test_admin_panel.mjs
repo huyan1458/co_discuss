@@ -1737,6 +1737,134 @@ test('every hosted account can invite external experts: the panel binds its own 
   assert.equal(machine_links(instance_home(data, 'demo')).sites[site], undefined);
 });
 
+test('switching the entry binds the new site before leaving the old one; refused or failed switches keep the old entry', async () => {
+  const { data, ops } = fixture();
+  const old_site = 'https://old-entry.example', new_site = 'https://new-entry.example', code = `${new_site}/#codiscuss-bind=${'d'.repeat(64)}`;
+  // Saved through the same module as the runner, which seals the file with DPAPI on Windows.
+  const { machine_links, save_machine_links } = await import('../runner/remote_launch.mjs');
+  const links = () => machine_links(data).sites;
+  save_machine_links(data, { sites: { [old_site]: { id: 'a'.repeat(32), private_key: 'key', token: 'owner-token' } } });
+  // A device recorded without a site (paired before sites were recorded) may belong to another binding and is kept.
+  writeFileSync(join(data, 'devices.json'), JSON.stringify({ devices: { phone: { site: old_site, origin: old_site, public_key: {}, passkeys: [], expires_at: Date.now() + 86_400_000 },
+    legacy: { public_key: {}, passkeys: [], expires_at: Date.now() + 86_400_000 } } }));
+  const real = globalThis.fetch;
+  // The old site cannot be reached to release a hosted account bound under it, until it comes back.
+  let old_down = true;
+  const new_calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const address = String(url);
+    if (address === `${new_site}/api/admin`) return Response.json({ devices: true });
+    if (address.startsWith(`${old_site}/api/machines/`)) return old_down ? new Response('{}', { status: 502 }) : Response.json({ released: true });
+    if (address.startsWith(`${new_site}/`)) {
+      new_calls.push(new URL(address).pathname);
+      return Response.json(address.endsWith('/setup') ? { setup_key: 'c'.repeat(64), expires_at: 0 } : { launches: [] });
+    }
+    return real(url, init);
+  };
+  after(() => { globalThis.fetch = real; });
+  let connects = 0, fail = '';
+  ops.reconcile_external = async () => {};
+  ops.connect_site = async (home, origin) => {
+    connects += 1;
+    if (fail) throw new Error(fail);
+    save_machine_links(home, { sites: { ...links(), [origin]: { id: 'b'.repeat(32), private_key: 'key', token: 'new-token' } } });
+    return {};
+  };
+  const { request } = await serve(data, ops);
+  const cookie = (await request('/enter?key=owner-key')).headers.get('set-cookie').split(';')[0];
+  const connect = body => request('/api/site/connect', { cookie, body });
+  const state = async () => (await request('/api/state', { cookie })).json();
+  assert.deepEqual((await state()).remote, { kind: 'cloudflare', devices: 1, accounts: [] }, 'a binding from before the panel recorded its way is a Cloudflare entry');
+
+  assert.equal((await connect({ site: code, kind: 'docker' })).status, 409, 'bound elsewhere, binding without switch is refused');
+  save_entry_settings(data, { relay_enabled: true });
+  assert.match((await (await connect({ site: code, kind: 'docker', switch: true })).json()).error, /托管账号入口/);
+  assert.equal(connects, 0, 'nothing is bound while the hosted accounts\' relay is on');
+  save_entry_settings(data, { relay_enabled: false });
+  fail = '接入码已用过';
+  assert.match((await (await connect({ site: code, kind: 'docker', switch: true })).json()).error, /接入码已用过/);
+  assert.deepEqual(Object.keys(links()), [old_site], 'a failed switch keeps the old entry');
+  assert.equal((await state()).remote.devices, 1);
+
+  fail = '';
+  writeFileSync(join(data, 'account-sites.json'), JSON.stringify({ demo: { site: old_site, machine: 'e'.repeat(32) } }));
+  assert.deepEqual((await state()).remote.accounts, ['demo'], 'the account that stops on a switch is listed');
+  const unreleased = await connect({ site: code, kind: 'docker', switch: true });
+  assert.equal(unreleased.status, 409);
+  assert.equal((await unreleased.json()).code, 'release_failed', 'the page is told it may force the switch');
+  assert.equal(connects, 1, 'nothing is bound while an account is still held on the old site');
+  assert.deepEqual(Object.keys(links()), [old_site]);
+
+  const forced = await (await connect({ site: code, kind: 'docker', switch: true, force: true })).json();
+  assert.equal(forced.site, new_site);
+  assert.deepEqual(forced.released_accounts, ['demo'], 'forced, the account\'s own binding goes though the old site kept its record');
+  // Its external experts come back on under the new entry (owner #37069), bound as a computer of its own there.
+  assert.deepEqual(forced.reenabled_accounts, ['demo']);
+  assert.deepEqual(forced.reenable_failed, []);
+  assert.equal(forced.revoked_devices, 1);
+  const account_sites = () => JSON.parse(readFileSync(join(data, 'account-sites.json'), 'utf8'));
+  assert.equal(account_sites().demo.site, new_site);
+  assert.ok(new_calls.includes(`/api/machines/${'b'.repeat(32)}/setup`) && new_calls.includes('/api/machines'));
+  assert.equal(machine_links(instance_home(data, 'demo')).sites[old_site], undefined, 'nothing of the account is left on the old entry here');
+  assert.ok(machine_links(instance_home(data, 'demo')).sites[new_site]?.id);
+
+  // Switching back with the old entry reachable: released there first, then turned on again under it.
+  old_down = false;
+  ops.connect_site = async (home, origin) => {
+    connects += 1;
+    save_machine_links(home, { sites: { ...links(), [origin]: { id: 'a'.repeat(32), private_key: 'key', token: 'owner-token' } } });
+    return {};
+  };
+  globalThis.fetch = ((inner) => async (url, init) => (String(url) === `${old_site}/api/admin` ? Response.json({ devices: true })
+    : String(url).startsWith(`${old_site}/api/machines/`) && String(url).endsWith('/setup') ? Response.json({ setup_key: 'f'.repeat(64), expires_at: 0 })
+    : String(url) === `${old_site}/api/machines` ? Response.json({}) : inner(url, init)))(globalThis.fetch);
+  const back = await (await connect({ site: `${old_site}/#codiscuss-bind=${'d'.repeat(64)}`, kind: 'cloudflare', switch: true })).json();
+  assert.deepEqual([back.released_accounts, back.reenabled_accounts], [['demo'], ['demo']]);
+  assert.ok(new_calls.some(path => path.endsWith('/release')), 'released on the entry being left');
+  assert.equal(account_sites().demo.site, old_site);
+  assert.equal(machine_links(instance_home(data, 'demo')).sites[new_site], undefined);
+
+  // Back to the new entry for the checks below, with no account this time.
+  writeFileSync(join(data, 'account-sites.json'), '{}');
+  save_machine_links(instance_home(data, 'demo'), { sites: {} });
+  const switched = await (await connect({ site: code, kind: 'docker', switch: true })).json();
+  assert.equal(switched.site, new_site);
+  assert.equal(switched.replaced, old_site);
+  assert.equal(switched.revoked_devices, 0, 'the old entry\'s device went with the first switch');
+  assert.deepEqual(Object.keys(links()), [new_site], 'the old binding is left once the new one works');
+  const after_switch = await state();
+  assert.equal(after_switch.online_site, new_site);
+  assert.deepEqual(after_switch.remote, { kind: 'docker', devices: 0, accounts: [] }, 'devices of the old entry do not carry over');
+  assert.ok(JSON.parse(readFileSync(join(data, 'devices.json'), 'utf8')).devices.legacy, 'a device without a recorded site is kept');
+});
+
+test('a relay entry bound from the command line survives the panel starting; only the entry a cut-short switch was leaving goes', async () => {
+  const { data, ops } = fixture();
+  const panel_site = 'https://panel-entry.example', cli_site = 'https://cli-entry.example';
+  const { machine_links, save_machine_links } = await import('../runner/remote_launch.mjs');
+  const record = () => JSON.parse(readFileSync(join(data, 'panel-remote.json'), 'utf8'));
+  const bind_both = () => save_machine_links(data, { sites: { [panel_site]: { id: 'a'.repeat(32), private_key: 'key' }, [cli_site]: { id: 'b'.repeat(32), private_key: 'key' } } });
+  bind_both();
+  writeFileSync(join(data, 'panel-remote.json'), JSON.stringify({ site: panel_site, kind: 'cloudflare' }));
+  writeFileSync(join(data, 'devices.json'), JSON.stringify({ devices: { phone: { site: cli_site, origin: cli_site, public_key: {}, passkeys: [], expires_at: Date.now() + 86_400_000 } } }));
+  create_panel({ data, key: KEY, port: 0, ops });
+  assert.deepEqual(Object.keys(machine_links(data).sites).sort(), [cli_site, panel_site], 'the command-line binding is kept');
+  assert.ok(JSON.parse(readFileSync(join(data, 'devices.json'), 'utf8')).devices.phone, 'and so are its devices');
+
+  // The panel stopped after binding the new entry, before leaving the old: the next start leaves exactly the old one.
+  writeFileSync(join(data, 'panel-remote.json'), JSON.stringify({ site: panel_site, kind: 'cloudflare', switching: { from: panel_site, to: cli_site, kind: 'docker' } }));
+  create_panel({ data, key: KEY, port: 0, ops });
+  assert.deepEqual(Object.keys(machine_links(data).sites), [cli_site]);
+  assert.deepEqual(record(), { site: cli_site, kind: 'docker' });
+
+  // Stopped before the new entry was bound: nothing is left, the record only forgets the switch.
+  save_machine_links(data, { sites: { [panel_site]: { id: 'a'.repeat(32), private_key: 'key' } } });
+  writeFileSync(join(data, 'panel-remote.json'), JSON.stringify({ site: panel_site, kind: 'cloudflare', switching: { from: panel_site, to: cli_site, kind: 'docker' } }));
+  create_panel({ data, key: KEY, port: 0, ops });
+  assert.deepEqual(Object.keys(machine_links(data).sites), [panel_site]);
+  assert.deepEqual(record(), { site: panel_site, kind: 'cloudflare' });
+});
+
 test('with the owner\'s domain on, every account gets a direct identity that follows the domain, and none once it is off', async () => {
   const { direct_link } = await import('../runner/remote_launch.mjs');
   const { reconcile_external } = await import('../runner/admin_panel.mjs');
@@ -1865,7 +1993,9 @@ test('host documents share the same owner revision in admin and on a paired devi
   experience.revision = documents.revision;
   assert.equal((await paired({ experience, access_file: 'member' })).status, 403);
   assert.equal((await paired({ experience })).status, 200);
-  assert.equal((await run('document_read')).documents.version, 2);
+  const after_save = (await run('document_read')).documents;
+  assert.equal(after_save.version, 1);
+  assert.equal(after_save.dirty.memory, true);
 });
 
 test('admin and paired device share the platform schedule timezone', async t => {

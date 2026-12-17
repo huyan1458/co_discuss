@@ -8,6 +8,7 @@ description: 交付界面改动或收到实机截图、录屏验收请求时使�
 ## 环境
 
 - 桌面默认 1440 × 900 CSS 像素、缩放 100%，手机宽度 390 × 844，优先用 WebKit 引擎（iPhone 上的浏览器都用它）；用户或项目另有要求时以其为准。交付时写明实际视口、缩放和浏览器，没达到要求的写明差在哪里。
+- Windows 下用 Playwright 启动 Chromium 时，传 `channel="chrome"`（走系统 Chrome）或 `channel="chromium"`（走完整版 `chrome.exe`），不要裸调默认的 `chromium.launch()`（其默认的 `chrome-headless-shell.exe` 为控制台子系统，后台执行时会弹出黑框终端窗口）。
 - 需要另起服务时用隔离数据和空闲端口，不占用用户正在用的端口。
 - 工具自选，交付时写明用了什么。
 

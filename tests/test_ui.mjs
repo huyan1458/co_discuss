@@ -1395,6 +1395,32 @@ test('API project access is chosen like a CLI, and switching software drops a le
   assert.match(f.context.access_options('', '沿用本次设置', 'api'), /value="auto"\s+disabled/);
 });
 
+// Plan 权限模型重构 §4.5: a room template's 新成员默认询问 applies when the web page creates a room from it.
+function asking_template_fixture(profiles) {
+  const f = theme_fixture(), state = f.context.test_state;
+  f.context.window.discuss_backup = { adapter_profile, resolved_access };
+  Object.assign(f.context, { structuredClone, render_launch_settings() {}, render_launch_summaries() {}, render_expert_inputs() {}, render_host_options() {} });
+  state.launch.available = true;
+  state.launch.room_templates = [{ id: 'ask', name: 'Ask', updated_at: '', members: [], host: '', include_directories: false, default_ask_on_exceed: true }];
+  assert.equal(f.context.apply_room_template('ask'), true);
+  state.launch.workspace = { cwd: 'C:\\project' };
+  state.launch.profiles = profiles;
+  return f.context.creation_launch_options().participants;
+}
+
+test('members added after applying an asking template ask by default where their software can', () => {
+  const sent = asking_template_fixture({ Claude: { adapter: 'claude', project_access: 'write' }, 'Claude-2': { adapter: 'claude', project_access: 'read' },
+    Codex: { adapter: 'codex_cli', project_access: 'write' }, 'Claude-3': { adapter: 'claude', project_access: 'full' } });
+  assert.deepEqual([sent.Claude.ask_on_exceed, sent['Claude-2'].ask_on_exceed], [true, true]);
+  assert.equal(sent.Codex.ask_on_exceed, undefined, 'a software that cannot ask gets no flag');
+  assert.equal(sent['Claude-3'].ask_on_exceed, undefined, 'full access has nothing to ask about');
+});
+
+test('a member set by hand not to ask keeps its choice under an asking template', () => {
+  const sent = asking_template_fixture({ Claude: { adapter: 'claude', project_access: 'write', ask_on_exceed: false } });
+  assert.equal(sent.Claude.ask_on_exceed, false);
+});
+
 test('another instance added from the roster starts at the saved project access, not the first card grant', () => {
   const f = theme_fixture(), state = f.context.test_state, written = [];
   f.context.window.discuss_backup = { adapter_profile };
@@ -7969,7 +7995,7 @@ test("project access options and rail submenu disable unsupported levels with a 
   const end = free_board.indexOf("/** Switch one member's project files", start);
   const switched = [];
   const context = vm.createContext({
-    t, access_options,
+    t, access_options, access_choices, access_choice_checked,
     view: { value: { access: { can_manage: true }, launch: { available: true, room_models: { room_id: "r1",
       participants: { TRAE: { adapter: "trae_cli", project_access: "full" } } } } } },
     room: { value: { id: "r1" } },
@@ -7982,9 +8008,9 @@ test("project access options and rail submenu disable unsupported levels with a 
   const [entry] = context.access_menu({ name: "TRAE", observer: false });
   assert.equal(entry.disabled, false);
   assert.deepEqual(entry.children.map(item => [item.label, item.disabled, item.checked]), [
-    ["只读", true, false], ["可写", true, false], ["自动", true, false], ["全放开", false, true],
+    ["只读", true, false], ["只读·询问", true, false], ["可写", true, false], ["可写·询问", true, false], ["自动", true, false], ["全放开", false, true],
   ]);
-  for (const item of entry.children.slice(0, 3)) {
+  for (const item of entry.children.slice(0, 5)) {
     assert.equal(item.description, "此软件在本机不支持该档位，只能全放开");
     assert.equal(item.title, "此软件在本机不支持该档位，只能全放开");
     item.onSelect();

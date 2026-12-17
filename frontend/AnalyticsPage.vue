@@ -410,6 +410,8 @@ const figures = computed(() => {
 const CHART_W = 1000;
 const CHART_H = 150;
 const MARK_H = 22;
+const CHART_TOTAL_H = CHART_H + MARK_H + 6;
+const CONCURRENCY_GRID_STEP = 5;
 const timeline = computed(() => {
   const live_info = is_live.value ? live_series(live.value) : null;
   const series = is_live.value ? live_info : report.value?.time?.concurrency;
@@ -418,11 +420,19 @@ const timeline = computed(() => {
   const room_points = series?.room_points || [];
   if (points.length < 2) return null;
   const peak_value = Math.max(1, ...points, ...room_points);
+  const axis_max = Math.max(CONCURRENCY_GRID_STEP, Math.ceil(peak_value / CONCURRENCY_GRID_STEP) * CONCURRENCY_GRID_STEP);
+  const grid_step = axis_max > 50 ? Math.ceil(axis_max / 10 / CONCURRENCY_GRID_STEP) * CONCURRENCY_GRID_STEP : CONCURRENCY_GRID_STEP;
+  const y_at = (value, scale = 1) => CHART_H - (value / axis_max) * (CHART_H - 8) * scale;
+  const grid_lines = [];
+  for (let value = grid_step; value <= axis_max; value += grid_step) {
+    const y = y_at(value, 1);
+    grid_lines.push({ value, y: Number(y.toFixed(1)), top: (y / CHART_TOTAL_H) * 100 });
+  }
   const worst = Math.max(1, ...unfinished);
   const slot = CHART_W / points.length;
-  const shared = { peak_value, slot, step: series.step, points, unfinished, room_points, rooms: series.rooms || [],
+  const shared = { peak_value, axis_max, grid_lines, slot, step: series.step, points, unfinished, room_points, rooms: series.rooms || [],
     area: (scale) => {
-      const y = (value) => CHART_H - (value / peak_value) * (CHART_H - 8) * scale;
+      const y = (value) => y_at(value, scale);
       const path = (values) => values.map((value, index) => `${(index + 0.5) * slot},${y(value).toFixed(1)}`).join(" L");
       const line = path(points);
       return { fill: `M0,${CHART_H} L${line} L${CHART_W},${CHART_H} Z`, stroke: `M${line}`, rooms: room_points.length ? `M${path(room_points)}` : "" };
@@ -1288,17 +1298,19 @@ async function copy_share_card() {
               </div>
               <div class="analytics-timeline-plot" @pointermove="hover_pointer" @pointerleave="leave_pointer" @pointerdown="start_touch"
                 @pointerup="end_touch" @pointercancel="cancel_touch" @click="click_timeline">
-                <svg :viewBox="`0 0 ${CHART_W} ${CHART_H + MARK_H + 6}`" preserveAspectRatio="none" role="img" :aria-label="t('同时在跑的专家')">
+                <svg :viewBox="`0 0 ${CHART_W} ${CHART_TOTAL_H}`" preserveAspectRatio="none" role="img" :aria-label="t('同时在跑的专家')">
+                  <line v-for="grid in timeline.grid_lines" :key="grid.value" :x1="0" :x2="CHART_W" :y1="grid.y" :y2="grid.y" class="analytics-grid" vector-effect="non-scaling-stroke" />
                   <path class="analytics-area" :d="timeline.area(1).fill" />
                   <path class="analytics-line" :d="timeline.area(1).stroke" vector-effect="non-scaling-stroke" />
                   <path v-if="timeline.room_points.length" class="analytics-room-line" :d="timeline.area(1).rooms" vector-effect="non-scaling-stroke" />
                   <line :x1="0" :x2="CHART_W" :y1="CHART_H" :y2="CHART_H" class="analytics-axis" vector-effect="non-scaling-stroke" />
                   <rect v-for="mark in timeline.marks" :key="mark.index" class="analytics-fail-mark" :x="mark.x" :y="CHART_H + 4" :width="Math.max(2, timeline.slot - 1)" :height="mark.h" />
                   <line v-if="pinned_slot >= 0" class="analytics-guide is-pinned" vector-effect="non-scaling-stroke"
-                    :x1="(pinned_slot + 0.5) * timeline.slot" :x2="(pinned_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_H + MARK_H + 6" />
+                    :x1="(pinned_slot + 0.5) * timeline.slot" :x2="(pinned_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_TOTAL_H" />
                   <line v-if="hovered_slot >= 0 && hovered_slot !== pinned_slot" class="analytics-guide" vector-effect="non-scaling-stroke"
-                    :x1="(hovered_slot + 0.5) * timeline.slot" :x2="(hovered_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_H + MARK_H + 6" />
+                    :x1="(hovered_slot + 0.5) * timeline.slot" :x2="(hovered_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_TOTAL_H" />
                 </svg>
+                <span v-for="grid in timeline.grid_lines" :key="`y-${grid.value}`" class="analytics-grid-label" :style="{ top: `${grid.top}%` }" aria-hidden="true">{{ grid.value }}</span>
                 <span v-for="label in timeline.labels" :key="label.x" class="analytics-axis-label" :style="{ left: `${label.x}%` }">{{ label.text }}</span>
                 <!-- Which rooms ran in the pointed step (#15959): a hover preview lets the pointer through, a click pins it so its rooms open. -->
                 <i v-if="panel_slot >= 0 && timeline.rooms[panel_slot]?.rooms.length && panel_geometry?.connector" class="analytics-timeline-connector"
@@ -1426,17 +1438,19 @@ async function copy_share_card() {
             </div>
             <div class="analytics-timeline-plot" @pointermove="hover_pointer" @pointerleave="leave_pointer" @pointerdown="start_touch"
                 @pointerup="end_touch" @pointercancel="cancel_touch" @click="click_timeline">
-              <svg :viewBox="`0 0 ${CHART_W} ${CHART_H + MARK_H + 6}`" preserveAspectRatio="none" role="img" :aria-label="t('同时在跑的专家')">
+              <svg :viewBox="`0 0 ${CHART_W} ${CHART_TOTAL_H}`" preserveAspectRatio="none" role="img" :aria-label="t('同时在跑的专家')">
+                <line v-for="grid in timeline.grid_lines" :key="grid.value" :x1="0" :x2="CHART_W" :y1="grid.y" :y2="grid.y" class="analytics-grid" vector-effect="non-scaling-stroke" />
                 <path class="analytics-area" :d="timeline.area(grow.value.value).fill" />
                 <path class="analytics-line" :d="timeline.area(grow.value.value).stroke" vector-effect="non-scaling-stroke" />
                 <path v-if="timeline.room_points.length" class="analytics-room-line" :d="timeline.area(grow.value.value).rooms" vector-effect="non-scaling-stroke" />
                 <line :x1="0" :x2="CHART_W" :y1="CHART_H" :y2="CHART_H" class="analytics-axis" vector-effect="non-scaling-stroke" />
                 <rect v-for="mark in timeline.marks" :key="mark.index" class="analytics-fail-mark" :x="mark.x" :y="CHART_H + 4" :width="Math.max(2, timeline.slot - 1)" :height="mark.h * grow.value.value" />
                 <line v-if="pinned_slot >= 0" class="analytics-guide is-pinned" vector-effect="non-scaling-stroke"
-                  :x1="(pinned_slot + 0.5) * timeline.slot" :x2="(pinned_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_H + MARK_H + 6" />
+                  :x1="(pinned_slot + 0.5) * timeline.slot" :x2="(pinned_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_TOTAL_H" />
                 <line v-if="hovered_slot >= 0 && hovered_slot !== pinned_slot" class="analytics-guide" vector-effect="non-scaling-stroke"
-                  :x1="(hovered_slot + 0.5) * timeline.slot" :x2="(hovered_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_H + MARK_H + 6" />
+                  :x1="(hovered_slot + 0.5) * timeline.slot" :x2="(hovered_slot + 0.5) * timeline.slot" y1="0" :y2="CHART_TOTAL_H" />
               </svg>
+              <span v-for="grid in timeline.grid_lines" :key="`y-${grid.value}`" class="analytics-grid-label" :style="{ top: `${grid.top}%` }" aria-hidden="true">{{ grid.value }}</span>
               <span v-for="label in timeline.labels" :key="label.x" class="analytics-axis-label" :style="{ left: `${label.x}%` }">{{ label.text }}</span>
                 <!-- Which rooms ran in the pointed step (#15959): a hover preview lets the pointer through, a click pins it so its rooms open. -->
                 <i v-if="panel_slot >= 0 && timeline.rooms[panel_slot]?.rooms.length && panel_geometry?.connector" class="analytics-timeline-connector"
@@ -2160,6 +2174,8 @@ async function copy_share_card() {
 .analytics-line { fill: none; stroke: var(--channel-accent); stroke-width: 2px; stroke-linejoin: round; }
 .analytics-room-line { fill: none; stroke: var(--viz-4); stroke-width: 1.5px; stroke-dasharray: 4 3; stroke-linejoin: round; }
 .analytics-axis { stroke: var(--ui-border); stroke-width: 1px; }
+.analytics-grid { stroke: color-mix(in srgb, var(--ui-border) 75%, transparent); stroke-width: 1px; stroke-dasharray: 4 4; }
+.analytics-grid-label { position: absolute; left: 2px; transform: translateY(-50%); padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, var(--ui-bg-elevated) 78%, transparent); font-size: 10.5px; line-height: 1.2; color: var(--ui-text-dimmed); font-variant-numeric: tabular-nums; pointer-events: none; }
 .analytics-fail-mark { fill: var(--ui-error); opacity: .85; }
 .analytics-guide { stroke: var(--ui-text-dimmed); stroke-width: 1px; stroke-dasharray: 3 3; }
 .analytics-guide.is-pinned { stroke: var(--channel-accent); }

@@ -4,6 +4,9 @@
  * - its static facts in `profiles.mjs` (label, platform, config fields, efforts, access levels, capabilities), plain data
  *   the web page reads as well;
  * - its behaviour in its own module, a descriptor with the same shape for every software:
+ *   - `permissions(config, task, policy)` translates the delivery policy into the software's flags and settings.
+ *     Call `task.translate_permissions(context)` at the point a headless launch needs them. The optional context
+ *     supplies resources resolved during preflight, such as the validated project root.
  *   - `deliver(config, binding, task, spawn_process, user_home)` → `{session_id, status, capabilities, steer?}`, where
  *     `capabilities` `{stoppable, progress, ends?}` says what this one delivery can do (`ends`: a turn it can neither stop
  *     nor follow is still watched, and `task.on_turn_end()` reports when it ended, saying nothing about an answer; the
@@ -90,14 +93,15 @@ import { deepseek_harness } from './deepseek_harness.mjs';
 import { doubao } from './doubao.mjs';
 import { trae_app } from './trae_app.mjs';
 import { trae_cli } from './trae_cli.mjs';
-import { execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
-import { adapter_capabilities, adapter_profile, ADAPTER_IDS, lending_guarantees, lockdown_support, quota_account, resolve_launch as resolve_declared_launch, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
+import { delivery_policy, execution_marker, MODEL_PATTERN, not_sent, project_skill_directories } from './common.mjs';
+import { adapter_capabilities, adapter_profile, ADAPTER_IDS, launch_policy, quota_account,
+  resolve_launch as resolve_declared_launch, takes_images as profile_takes_images, uses_configured_model } from './profiles.mjs';
 import { cleanup_lease as cleanup_lease_impl, create_lease_limiter, lending_child_env, open_lender_roots, sweep_stale_leases as sweep_stale_leases_impl } from './lending.mjs';
 import { vision_profile } from './api_pi.mjs';
 
 export { close_log_worker } from './log_worker.mjs';
 export { execution_marker, project_skill_directories };
-export { adapter_capabilities as capabilities_of, lending_guarantees, lockdown_support };
+export { adapter_capabilities as capabilities_of, launch_policy };
 export { create_lease_limiter, open_lender_roots };
 export { member_default_label, member_platform, PLATFORM_NICKNAMES, platform_label } from './profiles.mjs';
 
@@ -118,12 +122,6 @@ const VERSION_OUTPUT_BYTES = 64 * 1024;
 const VERSION_PATTERN = /\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/;
 const launch_versions = new Map();
 
-/** Required for both invitation and service-code launches. Pi's tool boundary ships with the runner. */
-export function lending_requirement(profile, public_web = false) {
-  return { project_access: 'read',
-    boundary: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: public_web ? 'on' : 'off', host_context: 'strip' } };
-}
-
 function executable_stamp(path) {
   try {
     const file = statSync(path, { bigint: true });
@@ -131,12 +129,32 @@ function executable_stamp(path) {
   } catch { return ''; }
 }
 
-function probe_launch_version(profile) {
+function probe_launch_version(profile, environment = process.env) {
+  let executable = profile.executable;
+  let args = ['--version'];
+  let extra_env = adapter_profile(profile.adapter)?.setup_probe?.env;
+  const resolve_version = adapter_of(profile.adapter)?.version_command;
+  if (resolve_version) {
+    try {
+      const resolved = resolve_version(profile.executable, environment);
+      executable = resolved.executable || executable;
+      args = resolved.args || args;
+      if (resolved.env) extra_env = { ...extra_env, ...resolved.env };
+    } catch { return Promise.resolve(''); }
+  } else if (process.platform === 'win32' && /\.cmd$/i.test(executable) && adapter_profile(profile.adapter)?.setup_probe?.allow_cmd) {
+    executable = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-Command', '& $env:DISCUSS_PROBE_PATH --version; exit $LASTEXITCODE'];
+    extra_env = { ...extra_env, DISCUSS_PROBE_PATH: profile.executable };
+  }
   const options = { timeout: VERSION_TIMEOUT_MS, windowsHide: true, encoding: 'utf8', maxBuffer: VERSION_OUTPUT_BYTES,
-    env: { ...lending_child_env(), ...adapter_profile(profile.adapter).setup_probe?.env } };
+    env: { ...lending_child_env(environment), ...extra_env } };
   return new Promise(done => {
-    const child = execFile(profile.executable, ['--version'], options, (error, stdout) =>
-      done(error ? '' : stdout.match(VERSION_PATTERN)?.[1] || ''));
+    const child = execFile(executable, args, options, (error, stdout, stderr) => {
+      if (error) return done('');
+      const output = `${stdout || ''}\n${stderr || ''}`;
+      if (adapter_profile(profile.adapter)?.setup_probe?.reject_version?.test(output.trim())) return done('');
+      done(output.match(VERSION_PATTERN)?.[1] || '');
+    });
     child.stdin?.end();
   }).catch(() => '');
 }
@@ -151,7 +169,7 @@ function cached_version(file, stamp) {
   } catch { return ''; }
 }
 
-function launch_version(profile, home) {
+function launch_version(profile, home, { refresh = false, env = process.env } = {}) {
   const { executable, adapter } = profile;
   const kind = adapter_profile(adapter)?.kind;
   if (kind === 'api') return { version: PI_VERSION };
@@ -162,11 +180,11 @@ function launch_version(profile, home) {
   if (executable === process.execPath) return { version: process.versions.node, stamp };
   const key = createHash('sha256').update(JSON.stringify([adapter, executable])).digest('hex');
   const file = home && join(home, 'launch-versions', key + '.json');
-  const previous = launch_versions.get(key);
+  const previous = !refresh && launch_versions.get(key);
   if (previous?.stamp === stamp) return previous;
-  const entry = { stamp, version: cached_version(file, stamp) };
+  const entry = { stamp, version: refresh ? '' : cached_version(file, stamp) };
   launch_versions.set(key, entry);
-  if (!entry.version) entry.pending = probe_launch_version(profile).then(version => {
+  if (!entry.version) entry.pending = probe_launch_version(profile, env).then(version => {
     if (launch_versions.get(key) !== entry) return;
     if (!version || executable_stamp(executable) !== stamp) return launch_versions.delete(key);
     entry.version = version;
@@ -180,32 +198,71 @@ function launch_version(profile, home) {
 }
 
 /** Lending is decided by what each adapter declares; real-machine tests are a manual tool (`codiscuss admin lending verify`). */
-export function resolve_launch(profile, requirement = {}, environment = {}) {
-  const config = typeof profile === 'string' ? { adapter: profile } : profile;
-  const result = resolve_declared_launch(config, requirement, environment);
+export function resolve_launch(profile, policy = {}, environment = {}) {
+  const config = typeof profile === 'string' ? { adapter: profile } : profile ?? {};
+  const access = ['read', 'write'].includes(policy.grant) && policy.on_exceed !== 'auto'
+    ? adapter_of(config.adapter)?.restricted_access?.(config) ?? null : null;
+  const result = resolve_declared_launch(config, policy, { ...environment, restricted_access: access });
+  if (environment.report_access) result.restricted_access = access;
   return environment.report_version ? { ...result, version: launch_version(config, environment.service_home).version || '' } : result;
 }
 
 /** The installed version of a profile's software, waiting for a first probe; empty when it cannot be read. */
-export async function software_version(profile, home) {
-  const probe = launch_version(profile, home);
+export async function software_version(profile, home, options = {}) {
+  const probe = launch_version(profile, home, options);
   await probe.pending;
   return probe.version || '';
+}
+
+/** Probe a CLI executable directly with `--version` (ignoring caches) and return `{ok, version}`. */
+export async function probe_cli_executable(executable, { adapter = '', allow_cmd = false, reject_version = null, env = process.env, extra_env = null } = {}) {
+  if (typeof executable !== 'string' || !isAbsolute(executable) || !statSync(executable, { throwIfNoEntry: false })?.isFile()) {
+    return { ok: false, version: '' };
+  }
+  if (adapter && !valid_software_executable(adapter, executable)) return { ok: false, version: '' };
+  if (!adapter && process.platform === 'win32') {
+    const extension = extname(executable).toLowerCase();
+    if (extension !== '.exe' && !(extension === '.cmd' && allow_cmd)) return { ok: false, version: '' };
+  }
+  if (executable === process.execPath) return { ok: true, version: process.versions.node };
+  let command = executable;
+  let args = ['--version'];
+  let probe_env = { ...adapter_profile(adapter)?.setup_probe?.env, ...extra_env };
+  const resolve_version = adapter && adapter_of(adapter)?.version_command;
+  if (resolve_version) {
+    try {
+      const resolved = resolve_version(executable, env);
+      command = resolved.executable || command;
+      args = resolved.args || args;
+      if (resolved.env) probe_env = { ...probe_env, ...resolved.env };
+    } catch { return { ok: false, version: '' }; }
+  } else if (process.platform === 'win32' && /\.cmd$/i.test(executable) && (allow_cmd || adapter_profile(adapter)?.setup_probe?.allow_cmd)) {
+    command = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-Command', '& $env:DISCUSS_PROBE_PATH --version; exit $LASTEXITCODE'];
+    probe_env = { ...probe_env, DISCUSS_PROBE_PATH: executable };
+  }
+  const options = { timeout: VERSION_TIMEOUT_MS, windowsHide: true, encoding: 'utf8', maxBuffer: VERSION_OUTPUT_BYTES,
+    env: { ...lending_child_env(env), ...probe_env } };
+  return new Promise(done => {
+    const child = execFile(command, args, options, (error, stdout, stderr) => {
+      if (error) return done({ ok: false, version: '' });
+      const output = `${stdout || ''}\n${stderr || ''}`;
+      const reject = reject_version || adapter_profile(adapter)?.setup_probe?.reject_version;
+      if (reject?.test(output.trim())) return done({ ok: false, version: '' });
+      done({ ok: true, version: output.match(VERSION_PATTERN)?.[1] || '' });
+    });
+    child.stdin?.end();
+  }).catch(() => ({ ok: false, version: '' }));
 }
 
 /** Local-only readout for the admin panel, with the same defaults as a new service. */
 export function lending_status(home, participants) {
   return Object.values(ADAPTERS).map(({ id, label }) => {
     const profile = Object.values(participants).find(item => item?.adapter === id) || { adapter: id };
-    const { version, allowed, missing } = resolve_launch(profile, lending_requirement(profile),
+    const { version, allowed, missing } = resolve_launch(profile, launch_policy('lease'),
       { service_home: home, dpapi_current_user: true, report_version: true });
     return { adapter: id, software: label, version, allowed, missing };
   });
-}
-
-/** Runtime eligibility for restricted access, or null for adapters without a version requirement. */
-export function restricted_access(profile) {
-  return adapter_of(profile?.adapter)?.restricted_access?.(profile) ?? null;
 }
 
 /** Read the selected installation's compatibility without launching it or changing project access. */
@@ -217,12 +274,6 @@ export function software_availability(profile) {
 export function assert_software_available(profile) {
   const availability = software_availability(profile);
   if (availability && !availability.available) throw new Error(availability.reason);
-}
-
-/** Validate a new restricted tier selection without changing the saved tier. */
-export function assert_restricted_access(profile, level) {
-  const access = ['read', 'write'].includes(level) ? restricted_access(profile) : null;
-  if (access && !access.supported) throw new Error(access.reason);
 }
 
 /** Installed CLI distributions and their declared copy layout; no software-specific logic escapes this module. */
@@ -354,6 +405,8 @@ function with_lending_environment(spawn_process, lending, task) {
 export async function deliver_task(config, binding, task, spawn_process = spawn, user_home = homedir()) {
   const adapter = adapter_of(config.adapter);
   if (!adapter) throw new Error('不支持的软件适配器');
+  const policy = adapter.permissions || task.lending ? delivery_policy(config, task) : null;
+  if (task.lending && policy.workspace !== 'draft') throw not_sent(new Error('invalid_lending_workspace'));
   if (task.shared_group_workspace) {
     try { task = { ...task, protected_workspace_paths: prepare_group_workspace(config.cwd) }; }
     catch (error) { throw not_sent(error); }
@@ -366,6 +419,12 @@ export async function deliver_task(config, binding, task, spawn_process = spawn,
   let spawn_child = task.child_environment ? with_child_environment(spawn_process, task.child_environment) : spawn_process;
   if (task.lending && adapter.id !== 'api' && adapter_capabilities(config.adapter).lend?.env_whitelist) {
     spawn_child = with_lending_environment(spawn_child, task.lending, task);
+  }
+  if (adapter.permissions) {
+    // Resolve once. Each adapter requests its flags at the original preflight point, after any
+    // session and path checks, so a resumed window or daemon need not prepare a headless launch.
+    const input = { ...task, user_home };
+    task = { ...task, policy, translate_permissions: context => adapter.permissions(config, { ...input, ...context }, policy) };
   }
   // A private chat turn (`task.chat`) goes through the adapter's own `chat` when it has one, else as a usual delivery.
   if (task.chat && adapter.chat) return adapter.chat(config, binding, task, spawn_child, user_home);

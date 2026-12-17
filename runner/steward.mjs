@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { account_space } from './account_space.mjs';
-import { adapter_capabilities, adapter_profile, lockdown_support } from './adapters/profiles.mjs';
+import { adapter_profile, launch_policy, resolve_launch } from './adapters/profiles.mjs';
 import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import { CHANNELS, default_group_rules, group_rules, moss_queue_receipts, platform_format_items } from './channels.mjs';
 import { legacy_group_note, moss_habits_patch, moss_window_key, moss_windows_patch, RETIRED_STEWARD_SKILL } from './moss_windows.mjs';
@@ -149,7 +149,7 @@ export function steward_status(home, settings, room_id, lang) {
       ...steward_private_defaults(home, settings), room_id: settings.steward?.private?.room_id || null } },
     duty_runs, channel_queue_receipts: moss_queue_receipts(home), group_skills: steward_group_skill_choices(),
     group_adapters: [...new Set(Object.values(settings.participants || {}).map(profile => profile.adapter)
-      .filter(adapter => !adapter_capabilities(adapter).no_sandbox && lockdown_support(adapter, { project_access: 'read' }).supported))],
+      .filter(adapter => resolve_launch({ adapter }, launch_policy('group_window')).allowed))],
     skills: SKILLS.map(id => ({ id, available: Boolean(steward_skill(id)), allowed: view.skills.includes(id), platform: platform_skill(id) })) };
 }
 

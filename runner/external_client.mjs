@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
-import { lending_requirement, resolve_launch } from './adapters/index.mjs';
+import { launch_policy, resolve_launch } from './adapters/index.mjs';
 import { adapter_capabilities, adapter_profile, API_PROVIDERS } from './adapters/profiles.mjs';
 import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
 import {
@@ -917,8 +917,11 @@ async function start_run(home, record, execution, { confined, software, request_
   const orders = loan && await import('./order_links.mjs');
   const launch = { ...software, adapter: record.ai.adapter, model: record.ai.model || software.model || '', effort: record.ai.effort,
     ...(adapter_profile(record.ai.adapter)?.service_tiers ? { service_tier: record.ai.service_tier ?? '' } : {}) };
-  const requirement = confined ? lending_requirement(launch, loan?.public_web === true) : {};
-  const decision = resolve_launch(launch, requirement, { service_home: home, dpapi_current_user: true });
+  const scene = loan ? 'lease' : 'external_confined';
+  const widen = loan ? { web: loan.public_web === true ? 'on' : 'off', lender_read_roots: loan.lender_read_roots }
+    : { unconfined: !confined };
+  const policy = launch_policy(scene, { widen });
+  const decision = resolve_launch(launch, policy, { service_home: home, dpapi_current_user: true });
   if (!decision.allowed) {
     if (loan) await pause_unsafe_service(home, loan, decision.missing, deps).catch(error => deps.log?.(error.message));
     return finish(home, record.id, execution.id, { local: t('未通过借出检查，缺项为 {missing}。', { missing: decision.missing.join(', ') }),
@@ -955,11 +958,11 @@ async function start_run(home, record, execution, { confined, software, request_
     ...(bound_access ? { access_env: 'DISCUSS_ACCESS_FILE' } : { access_file: access_path }), instructions });
   // 不受限 means the AI works on this computer as usual (全放开): a sandbox would run its commands as another Windows
   // account, which cannot open the record's credential (DPAPI, current user), so its `codiscuss` calls would all fail.
-  const lending = confined && { service_home: home, temp_dir: workdir, public_web: requirement.boundary.web === 'on',
+  const lending = confined && { service_home: home, temp_dir: workdir, public_web: policy.ceiling.web === 'on',
     lender_read_roots: loan?.lender_read_roots || [],
     ...(loan ? { ...orders.hire_limiter(home, loan, record.joined_at), lease_id: loan.lease_id, link_id: loan.link_id,
       max_minutes: loan.minutes, started_at: record.joined_at, max_replies: loan.answers, max_attempts: loan.attempts, max_cost_usd: loan.daily_cost } : {}) };
-  const profile = { ...launch, cwd: workdir, project_access: requirement.project_access || 'full',
+  const profile = { ...launch, cwd: workdir, project_access: policy.grant === 'all' ? 'full' : policy.grant,
     // No own prompt, not even one left in an older record or in this software's local settings.
     system_prompt: record.hire?.brief || '', ...(lending ? { lending } : {}) };
   const log_path = join(base, `external-${execution.id}.log`);
@@ -987,7 +990,7 @@ async function start_run(home, record, execution, { confined, software, request_
     const usage = lending.limiter.status();
     if (usage.web_calls >= lending.max_web_calls || usage.total_cost_usd + lending.web_call_cost_usd > lending.max_cost_usd) {
       lending.public_web = false;
-      requirement.boundary.web = 'off';
+      widen.web = 'off';
     }
     const jev_cfg = orders.hire_jev_config(home, loan);
     if (jev_cfg.enabled) {
@@ -1029,7 +1032,7 @@ async function start_run(home, record, execution, { confined, software, request_
   const result = await deliver(profile, { session_id: confined ? '' : record.session_id || '' }, {
     id: `external-${execution.id}`, participant: record.member, directory: base, member_directory: base, task_path, access_path,
     draft_directory: drafts, extra_directories: [], skill_directories: [skills_directory], prompt: resume || prompt, profile, images: [],
-    room_title: record.room_title, ...(lending ? { lending, boundary: requirement.boundary, on_cost } : {}),
+    room_title: record.room_title, scene, widen, ...(lending ? { lending, on_cost } : {}),
     // For the model API: its room and repo tools go through `proxy_request` / `repo_command` with `external_access`;
     // no member credential or key is passed (CONTRACT §5.1).
     api_context: { home, site: record.site, room: record.room, mode: 'free', role: 'member', execution_id: execution.id, requests,

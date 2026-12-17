@@ -4340,8 +4340,9 @@ async function save_member_choice(command, name, choice) {
 }
 
 /** Switch a woken member's project files between read-only and writable; the local service applies it from its next run. */
-function set_member_access({ name, project_access }) {
-  return save_member_choice("room-member-access", name, { project_access });
+function set_member_access({ name, project_access, ask_on_exceed }) {
+  // The ask flag goes with the level it was chosen with; a caller that leaves it out keeps the member's flag.
+  return save_member_choice("room-member-access", name, { project_access, ...(ask_on_exceed === undefined ? {} : { ask_on_exceed: ask_on_exceed === true }) });
 }
 
 /** Change a woken CLI member's model and effort; the local service applies them from its next run and keeps its session. */
@@ -4798,7 +4799,7 @@ async function invite_member({ name, access, project_access = "read", session_id
 /** Use only the settings of a fresh session in a pending or just-confirmed card. */
 function copied_member_profile(profile) {
   if (!profile?.adapter) return null;
-  return Object.fromEntries(["adapter", "model", "effort", "service_tier", "project_access", "default_model", "default_effort", "default_service_tier"]
+  return Object.fromEntries(["adapter", "model", "effort", "service_tier", "project_access", "ask_on_exceed", "default_model", "default_effort", "default_service_tier"]
     .filter(field => profile[field] !== undefined).map(field => [field, profile[field]]));
 }
 
@@ -7622,7 +7623,7 @@ function take_pairing_code() {
   state.device.pairing_machine = new URLSearchParams(location.hash.slice(1)).get("machine") || "";
   state.device.pairing_fp = (location.hash.match(/(?:^#|&)fp=([0-9a-f]{32})/) || [])[1] || "";
   history.replaceState(null, "", `${location.pathname}${location.search}`);
-  notify("info", t('已读取配对码：打开 设置 → 账号，点“配对”'));
+  notify("info", t('已读取配对码：打开 设置 → 已配对设备，点“配对”'));
 }
 
 /** Take the code and computer fingerprint from a scanned pairing link; answers the code, or "" when it is not one. */
@@ -8089,7 +8090,7 @@ async function passkey_assertion(options) {
 
 /** Show a pairing code for a new device; only this computer's own page can, so new devices are added in front of it. */
 async function invite_device(temporary, without_passkey = false, origin) {
-  if (!state.admin.local) throw new Error(t('新设备只能在电脑前添加：请在电脑本机网页打开 设置 → 账号 → 添加设备'));
+  if (!state.admin.local) throw new Error(t('新设备只能在电脑前添加：请在电脑本机网页打开 设置 → 已配对设备 → 添加设备'));
   return local_launch_request("device-pairing", { temporary, without_passkey, origin });
 }
 
@@ -8144,7 +8145,7 @@ async function meet_device_need(error) {
   }
   if (error.need === "pairing" && (state.admin.devices || state.admin.pairing)) forget_pairing();
   if (error.need === "pairing" || error.need === "renew") {
-    if (state.device.needs !== error.need) notify("warning", error.need === "pairing" ? t('这台设备还没有与电脑配对：打开 设置 → 账号，扫描或输入配对码') : t('这台设备的授权已到期：打开 设置 → 账号 用通行密钥续期'));
+    if (state.device.needs !== error.need) notify("warning", error.need === "pairing" ? t('这台设备还没有与电脑配对：打开 设置 → 已配对设备，扫描或输入配对码') : t('这台设备的授权已到期：打开 设置 → 已配对设备 用通行密钥续期'));
     state.device.needs = error.need;
     publish_view();
   }
@@ -10324,7 +10325,7 @@ async function load_relay_machine() {
       const notify_needed = state.device.needs !== "pairing";
       forget_pairing();
       if (state.remote_rooms) show_computer_rooms(false).catch(() => {});
-      if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 账号，扫描或输入配对码'));
+      if (notify_needed) notify("warning", t('这台设备还没有与电脑配对：打开 设置 → 已配对设备，扫描或输入配对码'));
       return null;
     }
     // An expired login is not a lost pairing: the sign-in shows again, and the computer stays known.
@@ -11260,8 +11261,18 @@ function stop_member_chat(room_id, chat_id) {
 function decide_chat_approval(room_id, { chat_id, request_id, tool, command, expires_at }, decision) {
   if (paired_with_site()) return local_launch_request("chat-approval", { room_id, chat_id, request_id, tool, command, expires_at, decision });
   // A self-hosted site opened at a loopback address (an SSH forward) is still another machine's website.
-  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 账号 配对这台设备')));
+  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 已配对设备 配对这台设备')));
   return request_json(`/api/rooms/${room_id}/chats/${chat_id}/approval`, { action: "decide", request_id, decision });
+}
+
+/**
+ * Answer a room execution's tool request (plan 权限模型重构 §4.4), the same way as a private turn's: on a website
+ * elsewhere the paired device signs it for the computer (`execution-approval`), else the room route takes it.
+ */
+function decide_execution_approval(room_id, { execution_id, request_id, tool_name, input_text, expires_at }, decision) {
+  if (paired_with_site()) return local_launch_request("execution-approval", { room_id, execution_id, request_id, tool_name, input_text, expires_at, decision });
+  if (state.admin.pairing) return Promise.reject(new Error(t('审批须从与电脑配对的设备发出：打开 设置 → 已配对设备 配对这台设备')));
+  return request_json(`/api/rooms/${room_id}/executions/${execution_id}/approval`, { action: "decide", request_id, decision });
 }
 
 /**
@@ -11660,8 +11671,10 @@ function write_launch_field(name, field, value) {
     if (field === "adapter" && value === "api") {
       const profile = state.launch.profiles[name], preset = state.launch.api_providers?.[platform_of(name)];
       if (preset && !profile.base_url) Object.assign(profile, { base_url: preset.base_url, api_protocol: preset.api_protocol, model: preset.models[0] || "" });
-      for (const key of ["effort", "service_tier", "session_id", "project_access", "project_id", "executable", "source_thread_id", "ipc_directory", "allowed_tools"]) delete profile[key];
+      for (const key of ["effort", "service_tier", "session_id", "project_access", "ask_on_exceed", "project_id", "executable", "source_thread_id", "ipc_directory", "allowed_tools"]) delete profile[key];
     }
+    // A new software that cannot ask at this level drops the ask flag, which the computer would refuse on creating the room.
+    if (field === "adapter" && !window.discuss_backup?.adapter_profile(value)?.capabilities?.ask?.includes(state.launch.profiles[name].project_access)) delete state.launch.profiles[name].ask_on_exceed;
     if (field === "adapter" && value !== "api") keep_entry_executable(name, value);
     if (field === "base_url") delete state.launch.profiles[name].api_key_ref;
     fill_api_key(state.launch.profiles[name]);
@@ -11713,6 +11726,9 @@ function creation_launch_options() {
   for (const profile of Object.values(options.participants || {})) {
     if (!access_settable(profile.adapter) || profile.project_access === "own") continue;
     profile.project_access = full_only_hint(profile.adapter) ? "full" : supported_access(profile.adapter, profile.project_access || default_member_access());
+    // The template's 新成员默认询问 fills in a member whose ask was never chosen, where its software can ask at this level.
+    if (typeof profile.ask_on_exceed !== "boolean" && template_default_ask()
+      && window.discuss_backup?.adapter_profile(profile.adapter)?.capabilities?.ask?.includes(profile.project_access)) profile.ask_on_exceed = true;
   }
   return { ...options, ...(enabled && provider && model && api_key_ref ? { scheduler: { provider, model, api_key_ref } } : {}),
     ...(state.create_host_workflows ? { host_workflows: true, ...(state.create_host_permissions ? { host_permissions: state.create_host_permissions } : {}) } : {}),
@@ -11720,6 +11736,11 @@ function creation_launch_options() {
     ...(state.create_api_max_requests !== DEFAULT_API_MAX_REQUESTS ? { api_max_requests: state.create_api_max_requests } : {}),
     ...(state.create_image_generation ? { image_generation: true, image_mode: state.create_image_mode } : {}),
     ...(state.create_video_generation ? { video_generation: true } : {}), ...(state.create_model_generation ? { model_generation: true, ...(state.create_model_specialist ? { model_specialist: state.create_model_specialist } : {}) } : {}) };
+}
+
+/** Whether the template applied to the new room asks the owner by default (房间模板 “新成员默认询问”). */
+function template_default_ask() {
+  return room_template_view().templates.find(item => item.id === active_room_template_id)?.default_ask_on_exceed === true;
 }
 
 /** The workflow binding a new room is launched with: its source (scope, project) and which member plays each card. */
@@ -13847,7 +13868,7 @@ function view_snapshot() {
       days: share_draft.days || SHARE_DEFAULT_DAYS, linked: Boolean(share_draft.linked || share_link(share_draft.room_id)), link: share_draft.link || null, cover_images: share_draft.cover_images || [], sites: share_draft.sites || [], card_defaults: share_draft.card_defaults || null, upload: share_draft.upload ? { ...share_draft.upload } : null } : null,
     share_links: SHARE ? {} : share_links(), share_days: SHARE_DAYS,
     tab: state.tab, split: state.split, snapshot_id: state.snapshot_id, context_dirty: state.context_dirty,
-    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_template_workflow: state.create_template_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
+    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", create_default_ask: template_default_ask(), named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_template_workflow: state.create_template_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
     create_host_strategy: state.create_host_strategy || "", host_strategies: state.launch.host_strategies || [],
     host_strategy_pending: Object.fromEntries([...(state.host_strategy_writes || [])].map(([room_id, write]) => [room_id, write.value])) };
 }
@@ -15063,7 +15084,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
-  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
+  set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,
   rooms_read_seq: () => state.rooms_read_seq || 0 };

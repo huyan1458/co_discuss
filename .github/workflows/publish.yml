@@ -94,6 +94,6 @@ jobs:
             tags+=(--tag "$image:${GITHUB_REF_NAME#v}" --tag "$image:latest")
           done
           cd "$RUNNER_TEMP/package"
-          docker buildx build --platform linux/amd64,linux/arm64 --file deploy/Dockerfile \
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --file deploy/Dockerfile \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             "${tags[@]}" --push .

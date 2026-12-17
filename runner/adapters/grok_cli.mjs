@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { t } from '../i18n.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { DENIAL_FIELD, json_line, MAX_DENIALS, MODEL_PATTERN, model_entry, page_sessions, project_directory,
-  project_skill_directories, query_catalog, same_path, TASK_SUBCOMMANDS, task_extra_commands, tree_killable, trim_preview } from './common.mjs';
+  project_skill_directories, query_catalog, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable, trim_preview } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -33,8 +33,8 @@ function edit_rules(directories, flag) {
 }
 
 /** Map a room tier to Grok's tool rules. The rules do not provide an OS filesystem boundary. */
-function permission_args(config, task) {
-  const { project_access } = config;
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const project_access = permission_level(policy);
   if (project_access === 'full') return ['--sandbox', 'disabled', '--always-approve'];
   if (project_access === 'auto') return ['--permission-mode', 'auto'];
   if (!['read', 'write'].includes(project_access)) throw new Error(t('Grok Build CLI 需要显式选择项目权限'));
@@ -50,7 +50,7 @@ function permission_args(config, task) {
     ...project_roots.map(root => join(root, '.grok', 'skills')),
     project_access === 'read' && project,
   ];
-  const commands = [...new Set([...TASK_SUBCOMMANDS, ...task_extra_commands(task)])]
+  const commands = [...new Set([...TASK_SUBCOMMANDS, ...(policy.extra_commands || [])])]
     .flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program => {
       const prefix = program + ' ' + command;
       return ['--allow', 'Bash(' + prefix + ')', '--allow', 'Bash(' + prefix + ' *)'];
@@ -62,7 +62,8 @@ function permission_args(config, task) {
 
 /** Use an exact UUID and stdin so Grok never treats task text as flags or exposes it in argv. */
 function invocation(config, binding, task) {
-  const args = [...START_FLAGS, ...permission_args(config, task), '-p', '--output-format', 'streaming-json'];
+  const flags = task.translate_permissions?.() ?? permissions(config, task);
+  const args = [...START_FLAGS, ...flags, '-p', '--output-format', 'streaming-json'];
   const source = binding.fork?.from || binding.session_id;
   if ((source || binding.fork) && !UUID.test(source)) throw new Error(t('Grok 会话 ID 必须是 UUID'));
   if (config.model) args.push('--model', config.model);
@@ -281,10 +282,10 @@ async function compact_session(id, { profile, signal, spawn_process = spawn } = 
   if (!UUID.test(id) || !profile?.executable || !adapter_profile('grok_cli').access_levels.includes(profile.project_access))
     return { status: 'unsupported' };
   if (signal?.aborted) return { status: 'failed' };
-  const permissions = profile.project_access === 'full' ? ['--sandbox', 'disabled'] : permission_args(profile, {});
+  const flags = permissions(profile, {}).filter(arg => arg !== '--always-approve');
   return new Promise(resolve => {
     const child = tree_killable(spawn_process(profile.executable,
-      [...START_FLAGS, ...permissions, '--resume', id, '-p', '--output-format', 'streaming-json'],
+      [...START_FLAGS, ...flags, '--resume', id, '-p', '--output-format', 'streaming-json'],
       { cwd: profile.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
     let compacted = false, ended = false, failed = false;
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -450,7 +451,7 @@ function installation(home, env, shared) {
 export const grok_cli = {
   installation,
   login: { key: 'grok_cli', methods: [] },
-  id: 'grok_cli', deliver, invocation, lifecycle, events, recover_turn, recovery_log: true, models: { list: models },
+  id: 'grok_cli', permissions, deliver, invocation, lifecycle, events, recover_turn, recovery_log: true, models: { list: models },
   session: { exists: session_exists, branch, settings: session_settings, usage: session_usage,
     list: list_sessions, preview: preview_session, compact: compact_session },
   quota,

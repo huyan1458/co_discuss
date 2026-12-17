@@ -6,7 +6,6 @@
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { call } from "./api.js";
 import EntryTabs from "./EntryTabs.vue";
-import OnlineSiteRow from "./OnlineSiteRow.vue";
 import TimezonePicker from "../TimezonePicker.vue";
 import LanguagePicker from "../LanguagePicker.vue";
 import { display_timezone } from "../timezone.js";
@@ -192,7 +191,6 @@ async function ensure_panel_schedule_timezone() {
         </div>
         <div class="panel-side"><button type="button" class="panel-button is-outline is-small" :disabled="!libreoffice.install_command" @click="copy_install_command"><UIcon name="i-lucide-copy" />{{ t('复制安装命令') }}</button></div>
       </div>
-      <OnlineSiteRow />
       <div v-if="state.hosting" class="panel-row runtime-row">
         <div class="panel-tile"><UIcon name="i-lucide-hard-drive-download" /></div>
         <div class="panel-main">

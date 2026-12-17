@@ -10,6 +10,16 @@ MAX_PRICE_PER_MILLION = 5000.0
 EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max|ultra)$", re.IGNORECASE)
 DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2}|20\d{2}\d{4})$")
 ORCHESTRATOR_WRAPPER = re.compile(r"^orchestrator-\(([^)]+)\)$", re.IGNORECASE)
+# Private, local or internal names: stripping their prefix would price them as a public model, so they stay unpriced
+# unless pricing.json names them exactly. `orchestrator-(carbon)` is Antigravity's name for a real model and still resolves.
+PRIVATE_PREFIX = re.compile(r"^(?:ollama|vllm|lmstudio|custom|group|private|local)/", re.IGNORECASE)
+PRIVATE_NAME = re.compile(r"^(?:orchestrator|synthetic|<synthetic>|unknown)$|[:-]free$", re.IGNORECASE)
+
+
+def is_private_model(model):
+    """Whether a model name is private, local or internal, so no public price may be guessed for it."""
+    text = (model or "").strip()
+    return bool(PRIVATE_PREFIX.match(text) or PRIVATE_NAME.search(text))
 
 
 def _valid_rate(value):
@@ -216,6 +226,12 @@ class PriceCatalog:
         candidates = model_candidates(model)
         if not candidates:
             return None, "unpriced"
+        if is_private_model(model):
+            # Only the user's own price for exactly this name counts.
+            exact, lower = self._tiers[0][1]
+            name = model.strip()
+            hit = exact.get(name) or lower.get(name.lower())
+            return (hit, "override") if hit is not None else (None, "unpriced")
         for source, (exact, lower) in self._tiers:
             if not exact:
                 continue

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { execute_tool, extension_context, participant_tools } from '../runner/adapters/api.mjs';
-import { lending_requirement, resolve_launch } from '../runner/adapters/index.mjs';
+import { launch_policy, resolve_launch } from '../runner/adapters/index.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { create_panel } from '../runner/admin_panel.mjs';
 import { event_line, verification_passes } from './verify_lending.mjs';
@@ -67,8 +67,8 @@ test('verification is an admin POST with a configured adapter and optional model
   assert.deepEqual(result, { path: 'lending/verify', body: { adapter: 'api', model: 'local-model' } });
   await assert.rejects(panel.api('POST', '/api/lending/verify', { adapter: 'unknown', executable: process.execPath, passed: ['reads'] }));
   const profile = { adapter: 'antigravity_cli' };
-  assert.deepEqual(resolve_launch(profile, lending_requirement(profile)).missing, ['not_verified']);
-  assert.ok(resolve_launch(profile, lending_requirement(profile, true)).missing.includes('web_no_ssrf_guard'));
+  assert.deepEqual(resolve_launch(profile, launch_policy('lease')).missing, ['not_verified']);
+  assert.ok(resolve_launch(profile, launch_policy('lease', { widen: { web: 'on' } })).missing.includes('web_no_ssrf_guard'));
 });
 
 test('Pi external tool boundary with synthetic files, independent from provider availability', async t => {
@@ -77,7 +77,7 @@ test('Pi external tool boundary with synthetic files, independent from provider 
   for (const dir of [home, refs, draft, directory, cwd]) mkdirSync(dir);
   const setup = { home, directory, cwd, role: 'member', project_access: 'read', external_access: { record: 'test' },
     external_open_level: 'read', draft_directory: draft, profile: { adapter: 'api', model: 'test-model' },
-    lending: { public_web: false, lender_read_roots: [refs] } };
+    scene: 'lease', widen: { lender_read_roots: [refs] }, lending: { public_web: false, lender_read_roots: [refs] } };
   const context = extension_context(setup, ''), tools = participant_tools(context);
   const call = (name, args) => execute_tool(context, { name, arguments: args }, tools);
   writeFileSync(join(refs, 'control.txt'), 'PUBLIC');

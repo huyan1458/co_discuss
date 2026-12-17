@@ -105,10 +105,14 @@ function timeline_rows(data) {
   }));
 }
 
-/** The usage section's tables: totals, per software, model and room, and the daily trend split by software. */
+/** The usage section's tables: totals (with the host's exact and the protocol's estimated overhead as extra rows),
+ * per software, model and room, and the daily trend split by software. */
 function usage_tables(usage) {
   if (!usage?.summary) return {};
-  const tables = { "usage-summary.csv": csv([flatten(usage.summary)]) };
+  const summary = [{ scope: "total", ...flatten(usage.summary) }];
+  if (usage.overhead?.host) summary.push({ scope: "host_exact", ...flatten(usage.overhead.host) });
+  if (usage.overhead?.protocol_estimated) summary.push({ scope: "protocol_estimated", ...flatten(usage.overhead.protocol_estimated) });
+  const tables = { "usage-summary.csv": csv(summary) };
   for (const group of ["adapter", "model", "room"]) {
     const rows = usage["by_" + group];
     if (rows?.length) tables[`usage-${group}s.csv`] = csv(rows.map((row) => flatten(row)));

@@ -8,6 +8,8 @@ import { locale, t } from "./i18n.js";
  * from `report.usage_statistics` (only executions inside current rooms; other windows on this computer are not read).
  * Filters by software and model, a stacked trend (cost or tokens, by day, week or month) and one table that switches
  * between software, model and room. Every state shares one skeleton so switching never moves the controls.
+ * A token-only view (kept in this browser) hides every price for subscription users; `overhead` sets the host's
+ * exact usage beside the estimated cost of CoDiscuss's own prompts and skills.
  */
 const props = defineProps({ report: Object, tz: String });
 const emit = defineEmits(["open-room"]);
@@ -17,6 +19,9 @@ const ROW_PREVIEW = 10;
 // A week view needs at least two weeks of days, a month view at least two calendar months.
 const MIN_WEEK_DAYS = 8;
 const AXIS_LABELS = 6;
+const VIEW_STORAGE = "codiscuss.analytics-usage-view";
+// Below this many runs a ratio shows counts only, as elsewhere on the analytics page.
+const MIN_RATIO_SAMPLES = 10;
 
 const usage = computed(() => props.report?.usage_statistics || null);
 const adapter_filter = ref("");
@@ -28,6 +33,16 @@ const sort_key = ref("cost_usd");
 const sort_dir = ref(-1);
 const show_all = ref(false);
 const hovered = ref(-1);
+const token_only = ref(read_view() === "tokens");
+const shown_metric = computed(() => (token_only.value ? "tokens" : metric.value));
+
+function read_view() {
+  try { return localStorage.getItem(VIEW_STORAGE) || ""; } catch { return ""; }
+}
+function set_token_only(value) {
+  token_only.value = value;
+  try { localStorage.setItem(VIEW_STORAGE, value ? "tokens" : "cost"); } catch { /* storage unavailable: this page only */ }
+}
 
 const currency = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const compact = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
@@ -35,8 +50,16 @@ const plain = new Intl.NumberFormat(locale);
 const money = (value) => (value == null ? "—" : value > 0 && value < 0.01 ? `<${currency.format(0.01)}` : currency.format(value));
 const tokens = (value) => (value == null ? "—" : compact.format(value));
 const percent = (value) => (value == null ? "—" : `${(value * 100).toFixed(1)}%`);
-const metric_value = (row) => Number((metric.value === "cost" ? row?.cost_usd : row?.total_tokens) || 0);
-const metric_text = (value) => (metric.value === "cost" ? money(value) : tokens(value));
+const metric_value = (row) => Number((shown_metric.value === "cost" ? row?.cost_usd : row?.total_tokens) || 0);
+const metric_text = (value) => (shown_metric.value === "cost" ? money(value) : tokens(value));
+/** `part / whole` as a whole percent that never reads 100% while anything is missing; counts only for small samples. */
+function coverage(part, whole) {
+  const num = Number(part || 0), den = Number(whole || 0);
+  if (den <= 0) return "—";
+  if (den < MIN_RATIO_SAMPLES) return `${num} / ${den}`;
+  const rounded = Math.round((num / den) * 100);
+  return `${num < den ? Math.min(rounded, 99) : rounded}%`;
+}
 const model_key = (row) => `${row.adapter || ""}\0${row.model || ""}`;
 
 // Each software keeps one color across chart, legend and table, ordered by its share of the whole period.
@@ -60,20 +83,51 @@ const cards = computed(() => {
   const row = totals.value;
   // Without data the feet keep their two rows (fixed height) but say nothing that reads like a measurement.
   if (!row) return [
-    { key: "cost", label: t("等价费用"), value: "—", foot: [t("按 API 刊例价折算"), ""] },
+    token_only.value ? { key: "coverage", label: t("用量覆盖率"), value: "—", foot: ["", ""] } : { key: "cost", label: t("等价费用"), value: "—", foot: [t("按 API 刊例价折算"), ""] },
     { key: "tokens", label: t("总 token"), value: "—", foot: ["", ""] },
     { key: "cache", label: t("缓存命中率"), value: "—", foot: [t("缓存读 ÷ 全部输入"), ""] },
   ];
   const unpriced = row.unpriced_requests || 0;
+  const covered = row.covered_requests || 0;
+  const first = token_only.value
+    ? { key: "coverage", label: t("用量覆盖率"), value: coverage(covered, row.requests),
+      foot: [t("已记录用量 {covered} / {total} 次执行", { covered, total: row.requests || 0 }), t("缺记录的执行不计入 token")] }
+    : { key: "cost", label: t("等价费用"), value: money(row.cost_usd),
+      foot: [t("按 API 刊例价折算"), unpriced ? t("{count} 次执行未定价，未计入（已定价 {share}）", { count: unpriced, share: coverage(covered - unpriced, covered) }) : t("全部已定价")], warn: unpriced > 0 };
   return [
-    { key: "cost", label: t("等价费用"), value: money(row.cost_usd),
-      foot: [t("按 API 刊例价折算"), unpriced ? t("{count} 次执行未定价，未计入", { count: unpriced }) : t("全部已定价")], warn: unpriced > 0 },
+    first,
     { key: "tokens", label: t("总 token"), value: tokens(row.total_tokens), title: plain.format(row.total_tokens || 0),
       foot: [t("输入 {input} · 输出 {output}", { input: tokens(row.input || 0), output: tokens(row.output || 0) }),
         t("缓存读 {read} · 缓存写 {write}", { read: tokens(row.cache_read || 0), write: tokens(row.cache_write || 0) })] },
     { key: "cache", label: t("缓存命中率"), value: percent(row.cache_hit_rate),
-      foot: [t("缓存读 ÷ 全部输入"), t("已记录用量 {covered} / {total} 次执行", { covered: row.covered_requests || 0, total: row.requests || 0 })] },
+      foot: [t("缓存读 ÷ 全部输入"), t("已记录用量 {covered} / {total} 次执行（{share}）", { covered, total: row.requests || 0, share: coverage(covered, row.requests) })] },
   ];
+});
+
+/**
+ * The two overhead cells: the host's runs (exact, from recorded usage) and CoDiscuss's own prompts and skills
+ * (estimated from their length, only for runs that recorded it). Both cover every room and ignore the filters.
+ */
+const overhead = computed(() => {
+  const data = usage.value?.overhead;
+  const host = data?.host;
+  const protocol = data?.protocol_estimated;
+  const share = (row) => (token_only.value ? row?.token_share : row?.cost_share);
+  const share_text = (row) => (token_only.value
+    ? t("占总 token {share}", { share: percent(row?.token_share) })
+    : t("占总花费 {cost} · 占总 token {tokens}", { cost: percent(row?.cost_share), tokens: percent(row?.token_share) }));
+  const host_cell = { key: "host", label: t("主持编排开销（精确）"), share: host ? share(host) : null,
+    value: host ? (token_only.value ? tokens(host.total_tokens) : money(host.cost_usd)) : "—",
+    foot: host ? [share_text(host), token_only.value ? t("{count} 次主持人执行", { count: host.requests || 0 })
+      : t("{tokens} token · {count} 次主持人执行", { tokens: tokens(host.total_tokens), count: host.requests || 0 })] : [t("当前站点版本尚未提供"), ""] };
+  const measured = protocol?.measured_requests || 0;
+  const total = protocol?.covered_requests ?? usage.value?.summary?.covered_requests ?? 0;
+  const protocol_cell = { key: "protocol", label: t("共议协议与 Skill 开销（估算）"), share: measured ? share(protocol) : null, estimate: true,
+    value: measured ? `≈${token_only.value ? tokens(protocol.estimated_replay_tokens) : money(protocol.estimated_cost_usd)}` : "—",
+    foot: !protocol ? [t("当前站点版本尚未提供"), ""] : !measured ? [t("待新执行累积：升级前的执行没有记录提示词长度"), ""]
+      : [token_only.value ? share_text(protocol) : t("≈{tokens} token 重放 · {share}", { tokens: tokens(protocol.estimated_replay_tokens), share: share_text(protocol) }),
+        t("已统计 {measured} / {total} 次执行（{share}）", { measured, total, share: coverage(measured, total) })] };
+  return [host_cell, protocol_cell];
 });
 
 /** Where the prices came from, shown next to the filters; an unreadable override file is reported, not hidden. */
@@ -163,8 +217,10 @@ const COLUMNS = computed(() => [
   { key: "requests", label: t("执行"), extra: true },
   { key: "total_tokens", label: t("总 token"), narrow: true },
   { key: "cache_hit_rate", label: t("缓存命中"), extra: true },
-  { key: "cost_usd", label: t("等价费用") },
+  token_only.value ? { key: "output", label: t("输出 token") } : { key: "cost_usd", label: t("等价费用") },
 ]);
+// In the token-only view the cost column shows output tokens and a cost sort falls back to total tokens.
+const shown_sort = computed(() => (token_only.value && sort_key.value === "cost_usd" ? "total_tokens" : sort_key.value));
 const PRICE_SOURCES = { override: t("本机覆盖"), cache: t("在线价格表"), snapshot: t("内置快照"), unpriced: t("未定价") };
 
 /** Rows of the active table, narrowed by the filters where the row carries the filtered field. */
@@ -172,7 +228,7 @@ const table_rows = computed(() => {
   const source = usage.value?.[`by_${dimension.value}`] || [];
   const rows = source.filter((row) => dimension.value === "room"
     || ((!adapter_filter.value || row.adapter === adapter_filter.value) && (!chosen_model.value || dimension.value !== "model" || model_key(row) === model_filter.value)));
-  const key = sort_key.value === "share" ? (metric.value === "cost" ? "cost_share" : "token_share") : sort_key.value;
+  const key = sort_key.value === "share" ? (shown_metric.value === "cost" ? "cost_share" : "token_share") : shown_sort.value;
   return [...rows].sort((a, b) => {
     if (key === "name") return sort_dir.value * row_name(a).localeCompare(row_name(b));
     if (a[key] == null || b[key] == null) return Number(a[key] == null) - Number(b[key] == null);
@@ -196,12 +252,12 @@ function row_sub(row) {
   if (dimension.value === "model") return adapter_display_label(row.adapter);
   return "";
 }
-const row_share = (row) => (metric.value === "cost" ? row.cost_share : row.token_share);
+const row_share = (row) => (shown_metric.value === "cost" ? row.cost_share : row.token_share);
 function row_title(row) {
   const lines = [t("输入 {input} · 缓存读 {read} · 缓存写 {write} · 输出 {output}", {
     input: plain.format(row.input || 0), read: plain.format(row.cache_read || 0), write: plain.format(row.cache_write || 0), output: plain.format(row.output || 0) })];
-  if (row.price_source) lines.push(t("价格来源：{source}", { source: PRICE_SOURCES[row.price_source] || row.price_source }));
-  if (row.unpriced_requests) lines.push(t("{count} 次执行未定价，未计入", { count: row.unpriced_requests }));
+  if (row.price_source && !token_only.value) lines.push(t("价格来源：{source}", { source: PRICE_SOURCES[row.price_source] || row.price_source }));
+  if (row.unpriced_requests && !token_only.value) lines.push(t("{count} 次执行未定价，未计入", { count: row.unpriced_requests }));
   return lines.join("\n");
 }
 function change_sort(key) {
@@ -232,7 +288,11 @@ function open_row(row) {
           <option v-for="item in model_options" :key="item.key" :value="item.key">{{ item.label }}</option>
         </select>
       </label>
-      <span class="usage-pricing" :class="{ 'is-error': pricing?.error }" :title="pricing?.error ? t('本机价格覆盖文件有误，已忽略：{error}', { error: pricing.error }) : pricing?.text">
+      <span class="usage-segmented" role="group" :aria-label="t('费用显示')">
+        <button type="button" :aria-pressed="!token_only" @click="set_token_only(false)">{{ t("显示费用") }}</button>
+        <button type="button" :aria-pressed="token_only" @click="set_token_only(true)">{{ t("仅看 Token") }}</button>
+      </span>
+      <span class="usage-pricing" :class="{ 'is-error': pricing?.error && !token_only, 'is-off': token_only }" :title="pricing?.error ? t('本机价格覆盖文件有误，已忽略：{error}', { error: pricing.error }) : pricing?.text">
         <UIcon :name="pricing?.error ? 'i-lucide-triangle-alert' : 'i-lucide-tag'" />
         <span>{{ pricing ? (pricing.error ? t("本机价格覆盖文件有误，已忽略") : pricing.text) : t("价格表未知") }}</span>
       </span>
@@ -248,6 +308,23 @@ function open_row(row) {
       </article>
     </div>
 
+    <div class="usage-overhead">
+      <div class="usage-overhead-head">
+        <strong>{{ t("共议机制开销") }}</strong>
+        <span class="usage-dim">{{ filtered ? t("全部房间合计，不随筛选变化") : t("精确项来自记录的用量，估算项按提示词长度折算") }}</span>
+      </div>
+      <div class="usage-overhead-cells">
+        <article v-for="cell in overhead" :key="cell.key" class="usage-overhead-cell" :class="{ 'is-estimate': cell.estimate }">
+          <span class="usage-card-label">{{ cell.label }}</span>
+          <span class="usage-overhead-value">
+            <strong>{{ cell.value }}</strong>
+            <span class="usage-meter" aria-hidden="true"><i :style="{ width: `${Math.min(1, cell.share || 0) * 100}%` }" /></span>
+          </span>
+          <span class="usage-card-foot"><span v-for="(line, index) in cell.foot" :key="index" :title="line || undefined">{{ line }}</span></span>
+        </article>
+      </div>
+    </div>
+
     <div class="usage-chart">
       <div class="usage-chart-head">
         <span class="usage-legend">
@@ -257,8 +334,8 @@ function open_row(row) {
         </span>
         <span class="usage-switches">
           <span class="usage-segmented" role="group" :aria-label="t('趋势指标')">
-            <button type="button" :aria-pressed="metric === 'cost'" @click="metric = 'cost'">{{ t("费用") }}</button>
-            <button type="button" :aria-pressed="metric === 'tokens'" @click="metric = 'tokens'">{{ t("Token") }}</button>
+            <button type="button" :aria-pressed="shown_metric === 'cost'" :disabled="token_only" :title="token_only ? t('已切换为仅看 Token') : undefined" @click="metric = 'cost'">{{ t("费用") }}</button>
+            <button type="button" :aria-pressed="shown_metric === 'tokens'" @click="metric = 'tokens'">{{ t("Token") }}</button>
           </span>
           <span class="usage-segmented" role="group" :aria-label="t('趋势粒度')">
             <button v-for="item in [{ value: 'day', label: t('按日') }, { value: 'week', label: t('按周') }, { value: 'month', label: t('按月') }]" :key="item.value"
@@ -291,7 +368,7 @@ function open_row(row) {
     <div class="usage-table">
       <div class="usage-grid usage-labels">
         <button v-for="column in COLUMNS" :key="column.key" type="button" :class="{ extra: column.extra, 'narrow-hide': column.narrow, num: !['name', 'share'].includes(column.key) }" @click="change_sort(column.key)">
-          {{ column.label }}{{ sort_key === column.key ? (sort_dir > 0 ? " ↑" : " ↓") : "" }}
+          {{ column.label }}{{ shown_sort === column.key ? (sort_dir > 0 ? " ↑" : " ↓") : "" }}
         </button>
       </div>
       <p v-if="!visible_rows.length" class="usage-dim usage-empty">{{ usage ? t("这段时间没有记录到用量") : t("当前站点版本尚未提供用量统计") }}</p>
@@ -305,7 +382,8 @@ function open_row(row) {
         <span class="num extra">{{ row.covered_requests ?? 0 }} / {{ row.requests ?? 0 }}</span>
         <span class="num narrow-hide">{{ tokens(row.total_tokens) }}</span>
         <span class="num extra">{{ percent(row.cache_hit_rate) }}</span>
-        <span class="num" :class="{ 'usage-dim': row.price_source === 'unpriced' }">
+        <span v-if="token_only" class="num">{{ tokens(row.output) }}</span>
+        <span v-else class="num" :class="{ 'usage-dim': row.price_source === 'unpriced' }">
           {{ row.price_source === "unpriced" ? t("未定价") : money(row.cost_usd) }}<UIcon v-if="row.unpriced_requests && row.price_source !== 'unpriced'" name="i-lucide-circle-alert" class="usage-unpriced" />
         </span>
       </div>
@@ -331,6 +409,17 @@ function open_row(row) {
 .usage-pricing { display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: auto; color: var(--ui-text-dimmed); font-size: 12px; }
 .usage-pricing > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .usage-pricing.is-error { color: var(--ui-warning); }
+.usage-pricing.is-off { opacity: .5; }
+.usage-overhead { display: grid; gap: 8px; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: var(--ui-bg-elevated); padding: 12px 16px; }
+.usage-overhead-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; }
+.usage-overhead-head strong { font-size: 13px; font-weight: 600; color: var(--ui-text-highlighted); }
+.usage-overhead-cells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.usage-overhead-cell { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.usage-overhead-cell + .usage-overhead-cell { padding-left: 16px; border-left: 1px solid var(--ui-border-muted); }
+.usage-overhead-value { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.usage-overhead-value strong { flex: none; font-size: 20px; line-height: 1.2; font-weight: 700; color: var(--ui-text-highlighted); font-variant-numeric: tabular-nums; }
+.usage-overhead-value .usage-meter { max-width: 160px; }
+.usage-overhead-cell.is-estimate .usage-meter > i { background: repeating-linear-gradient(135deg, var(--viz-other) 0 4px, transparent 4px 7px); }
 .usage-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--ui-border-muted); border-radius: 14px; background: var(--ui-bg-elevated); overflow: hidden; }
 .usage-card { display: grid; align-content: start; gap: 4px; padding: 14px 18px 12px; min-width: 0; }
 .usage-card + .usage-card { border-left: 1px solid var(--ui-border-muted); }
@@ -381,8 +470,12 @@ button.usage-name:hover .usage-name-text { text-decoration: underline; }
 @container (max-width: 620px) {
   .usage-cards { grid-template-columns: 1fr; }
   .usage-card + .usage-card { border-left: 0; border-top: 1px solid var(--ui-border-muted); }
-  .usage-pricing { flex-basis: 100%; margin-left: 0; }
-  .usage-select, .usage-select.is-wide { flex: 1 1 0; min-width: 0; }
+  .usage-pricing { flex: 1 1 0; margin-left: 0; }
+  .usage-overhead-cells { grid-template-columns: 1fr; gap: 10px; }
+  /* The filtered and unfiltered notes differ in length; two reserved lines keep the cells below in place. */
+  .usage-overhead-head > span { min-block-size: 32px; line-height: 16px; }
+  .usage-overhead-cell + .usage-overhead-cell { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--ui-border-muted); }
+  .usage-select, .usage-select.is-wide { flex: 1 1 calc(50% - 4px); min-width: 0; }
   .usage-select select, .usage-select.is-wide select { inline-size: 100%; }
   .usage-grid { grid-template-columns: minmax(0, 1.6fr) minmax(70px, 1fr) minmax(54px, .7fr) minmax(64px, .8fr); }
   .usage .extra { display: none; }

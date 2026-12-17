@@ -2,7 +2,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 
-import { create_lease_limiter, lending_requirement, member_default_label, open_lender_roots, resolve_launch } from './adapters/index.mjs';
+import { create_lease_limiter, launch_policy, member_default_label, open_lender_roots, resolve_launch } from './adapters/index.mjs';
 import { API_PROVIDERS, adapter_capabilities, adapter_profile } from './adapters/profiles.mjs';
 import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
 import { MAX_EXPERT_PROMPT } from './expert_prompts.mjs';
@@ -267,7 +267,7 @@ export async function link_check(home, ctx, body = {}) {
   let isolation;
   if (hire) {
     const [profile] = Object.values(people.participants);
-    isolation = resolve_launch(profile, lending_requirement(profile, hire.public_web), { service_home: home, dpapi_current_user: true });
+    isolation = resolve_launch(profile, launch_policy('lease', { widen: { web: hire.public_web ? 'on' : 'off', lender_read_roots: hire.lender_read_roots } }), { service_home: home, dpapi_current_user: true });
     checks.push({ item: 'isolation', ok: isolation.allowed, missing: isolation.missing,
       problems: isolation.missing.map(rule => ({ rule })) });
   }

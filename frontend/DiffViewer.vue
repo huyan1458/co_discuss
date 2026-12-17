@@ -24,6 +24,8 @@ import { t } from "./i18n.js";
 
 // Below this panel width the file list folds behind its toggle and floats over the patch when opened.
 const COMPACT_WIDTH = 640;
+// The narrowest patch area that still gives each side of a side-by-side view about 60 characters of 12px code.
+const SPLIT_MIN_WIDTH = 900;
 const MODE_KEY = "ai-codiscuss-diff-mode";
 const NARROW_SCREEN = window.matchMedia("(max-width: 640px)");
 
@@ -86,11 +88,22 @@ const split_rows = computed(() => {
   return rows;
 });
 
+// A file only added (or only removed) has nothing for the other half: side by side, it is drawn as one full-width
+// column with that side's line numbers, and the mode buttons stay as chosen.
+const one_side = computed(() => {
+  const kinds = new Set(lines.value.map((line) => line.kind));
+  if (kinds.has("ctx") || (kinds.has("add") && kinds.has("del"))) return "";
+  return kinds.has("add") ? "new_line" : kinds.has("del") ? "old_line" : "";
+});
+const number_sides = computed(() => one_side.value ? [one_side.value] : ["old_line", "new_line"]);
+
 const stored_mode = localStorage.getItem(MODE_KEY);
 const mode = ref(["split", "unified"].includes(stored_mode) ? stored_mode : NARROW_SCREEN.matches ? "unified" : "split");
 function choose_mode(value) {
   mode.value = value;
   localStorage.setItem(MODE_KEY, value);
+  // Pressing 并排 while it was set aside for width keeps it side by side in this panel anyway (user #36955).
+  forced_split.value = value === "split" && !split_fits.value;
 }
 
 // Hunk jumps: the patch lines that open a hunk, and which one was jumped to last.
@@ -105,12 +118,20 @@ function jump(step) {
 }
 
 // The list stays beside the patch while the panel is wide enough; narrower, it floats over the patch when opened.
-const root = ref(null), width = ref(Infinity), list_open = ref(true), compact_list = ref(false);
+// A single changed file leaves nothing to pick, so its list starts folded and the patch gets the width.
+const root = ref(null), width = ref(Infinity), list_open = ref(files.value.length > 1), compact_list = ref(false);
 const compact = computed(() => width.value < COMPACT_WIDTH);
 const list_shown = computed(() => compact.value ? compact_list.value : list_open.value);
 const watcher = new ResizeObserver(([entry]) => { width.value = entry.contentRect.width; });
-onMounted(() => watcher.observe(root.value));
-onBeforeUnmount(() => watcher.disconnect());
+// Side by side needs room for two columns of code; narrower, the patch is shown unified (old and new lines stacked)
+// while the chosen mode is kept for when the panel widens again (user 2026-12-17 #36943).
+const code_width = ref(Infinity);
+const split_fits = computed(() => code_width.value >= SPLIT_MIN_WIDTH);
+const forced_split = ref(false);
+const shown_mode = computed(() => mode.value === "split" && (split_fits.value || forced_split.value) ? "split" : "unified");
+const code_watcher = new ResizeObserver(([entry]) => { code_width.value = entry.contentRect.width; });
+onMounted(() => { watcher.observe(root.value); code_watcher.observe(code.value); });
+onBeforeUnmount(() => { watcher.disconnect(); code_watcher.disconnect(); });
 function toggle_list() {
   if (compact.value) compact_list.value = !compact_list.value;
   else list_open.value = !list_open.value;
@@ -190,27 +211,27 @@ function escape_key(event) {
       <UButton icon="i-lucide-list-tree" color="neutral" variant="ghost" size="sm" :aria-pressed="list_shown"
         :title="list_shown ? t('隐藏文件列表') : t('显示文件列表')" :aria-label="list_shown ? t('隐藏文件列表') : t('显示文件列表')" @click="toggle_list" />
       <span class="diff-viewer-path" :title="current?.path">
-        <template v-if="current"><span class="diff-viewer-folder">{{ folder(current.path) }}</span>{{ name(current.path) }}</template>
+        <bdi v-if="current" dir="ltr"><span class="diff-viewer-folder">{{ folder(current.path) }}</span>{{ name(current.path) }}</bdi>
       </span>
       <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="sm" :title="t('上一处差异')" :aria-label="t('上一处差异')" :disabled="hunk_at <= 0" @click="jump(-1)" />
       <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="sm" :title="t('下一处差异')" :aria-label="t('下一处差异')" :disabled="hunk_at >= hunks.length - 1" @click="jump(1)" />
       <span class="diff-viewer-counter">{{ t('{value1}/{value2} 处差异', { value1: hunks.length ? hunk_at + 1 : 0, value2: hunks.length }) }}</span>
       <div class="diff-viewer-modes" role="group" :aria-label="t('差异显示方式')">
-        <button type="button" :aria-pressed="mode === 'split'" :title="t('并排对比')" @click="choose_mode('split')"><UIcon name="i-lucide-columns-2" /><span v-if="!compact">{{ t('并排') }}</span></button>
-        <button type="button" :aria-pressed="mode === 'unified'" :title="t('统一视图')" @click="choose_mode('unified')"><UIcon name="i-lucide-rows-2" /><span v-if="!compact">{{ t('统一') }}</span></button>
+        <button type="button" :aria-pressed="shown_mode === 'split'" :title="split_fits || shown_mode === 'split' ? t('并排对比') : t('宽度不足，已按统一视图显示，点击仍用并排')" @click="choose_mode('split')"><UIcon name="i-lucide-columns-2" /><span v-if="!compact">{{ t('并排') }}</span></button>
+        <button type="button" :aria-pressed="shown_mode === 'unified'" :title="t('统一视图')" @click="choose_mode('unified')"><UIcon name="i-lucide-rows-2" /><span v-if="!compact">{{ t('统一') }}</span></button>
       </div>
     </div>
     <div class="diff-viewer-main">
       <ul v-if="list_shown" class="diff-viewer-files" :class="{ 'is-floating': compact }" :aria-label="t('改动的文件')">
         <li v-for="file in files" :key="file.path">
           <button type="button" class="diff-viewer-file" :aria-current="file.path === current?.path" :title="file.path" @click="select_file(file.path)">
-            <span class="diff-viewer-file-name">{{ name(file.path) }}<small>{{ folder(file.path) }}</small></span>
+            <span class="diff-viewer-file-name">{{ name(file.path) }}<small><bdi dir="ltr">{{ folder(file.path) }}</bdi></small></span>
             <span v-if="file.stat?.skipped" class="diff-viewer-note">{{ file.stat.skipped === 'binary' ? t('二进制文件') : t('未记录差异') }}</span>
             <span v-else-if="Number.isInteger(file.stat?.added)" class="diff-viewer-count"><b class="is-add">+{{ file.stat.added }}</b> <b class="is-del">-{{ file.stat.removed }}</b></span>
           </button>
         </li>
       </ul>
-      <div ref="code" class="diff-viewer-code" :class="`is-${mode}`" @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
+      <div ref="code" class="diff-viewer-code" :class="`is-${shown_mode}`" @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
         <div v-if="!patches && loading" class="diff-viewer-skeleton" :aria-label="t('正在读取改动…')" aria-busy="true">
           <USkeleton v-for="row in 6" :key="row" class="h-3" :class="row % 2 ? 'w-3/5' : 'w-2/5'" />
         </div>
@@ -223,7 +244,7 @@ function escape_key(event) {
         <p v-else-if="patches && !current_patch" class="diff-viewer-empty">{{ t('未记录差异') }}</p>
         <!-- A patch too long to keep is stored empty (a minified file is one huge line), so there are no lines to draw. -->
         <p v-else-if="current_patch && !current_patch.patch" class="diff-viewer-empty">{{ current_patch.truncated ? t('改动太长，无法显示差异') : t('没有逐行内容变化') }}</p>
-        <div v-else-if="current_patch && mode === 'split'" class="diff-viewer-rows">
+        <div v-else-if="current_patch && shown_mode === 'split' && !one_side" class="diff-viewer-rows">
           <div v-for="(row, position) in split_rows" :key="position" class="diff-viewer-split" :class="`is-${row.kind}`" :data-hunk="row.kind === 'hunk' && row.left.text.startsWith('@@ ') ? row.left.index : undefined">
             <span v-if="row.kind === 'hunk'" class="diff-viewer-hunk">{{ row.left.text }}</span>
             <template v-else>
@@ -238,7 +259,7 @@ function escape_key(event) {
         <div v-else-if="current_patch" class="diff-viewer-rows">
           <div v-for="(line, index) in lines" :key="index" class="diff-viewer-unified" :class="[`is-${line.kind}`, { 'is-selected': selected({ index }) }]"
             :data-hunk="line.text.startsWith('@@ ') ? index : undefined" :data-diff-line="line.old_line || line.new_line ? index : undefined">
-            <span v-for="side in ['old_line', 'new_line']" :key="side" class="diff-viewer-number"><button v-if="can_annotate && line[side]" type="button" :disabled="Boolean(editing)"
+            <span v-for="side in number_sides" :key="side" class="diff-viewer-number"><button v-if="can_annotate && line[side]" type="button" :disabled="Boolean(editing)"
               :aria-label="t('批注差异行 {value1}', { value1: line[side] })" @pointerdown="start_drag(index, $event)" @click="select_line(index, $event)">{{ line[side] }}</button><template v-else>{{ line[side] }}</template></span>
             <span class="diff-viewer-text">{{ line.text }}<span v-if="diff.proposal && line.show_cr" class="diff-viewer-cr" aria-hidden="true">␍</span></span>
           </div>
@@ -289,9 +310,13 @@ function escape_key(event) {
 .diff-viewer-unified { display: flex; white-space: pre; }
 .diff-viewer-unified .diff-viewer-number { position: sticky; left: 0; background: var(--diff-bg); }
 .diff-viewer-unified .diff-viewer-number + .diff-viewer-number { left: 6ch; }
+/* One-sided files shown side by side wrap like the split view instead of scrolling sideways. */
+.diff-viewer-code.is-split .diff-viewer-unified { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-viewer-code.is-split .diff-viewer-unified .diff-viewer-text { flex: 1; min-width: 0; }
 /* Side by side: each half wraps its own long lines so the two sides stay row-aligned. */
 .diff-viewer-split { display: grid; grid-template-columns: 6ch minmax(0, 1fr) 6ch minmax(0, 1fr); }
-.diff-viewer-split .diff-viewer-text { white-space: pre-wrap; word-break: break-all; }
+/* Wrap at spaces and punctuation; only a run too long for the column breaks inside it. */
+.diff-viewer-split .diff-viewer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-viewer-split .diff-viewer-number:nth-child(3) { border-left: 1px solid var(--ui-border-muted); }
 .diff-viewer-hunk { grid-column: 1 / -1; padding: 0 10px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .diff-viewer-code :is(.is-hunk) { color: var(--ui-text-dimmed); background: color-mix(in srgb, var(--ui-primary) 8%, var(--diff-bg)); }

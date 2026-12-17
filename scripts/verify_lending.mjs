@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { extension_context, participant_tools } from '../runner/adapters/api.mjs';
 import { claude_shell_check } from '../runner/adapters/claude.mjs';
-import { adapter_of, capabilities_of, deliver_task, lending_requirement, software_version } from '../runner/adapters/index.mjs';
+import { adapter_of, capabilities_of, deliver_task, launch_policy, software_version } from '../runner/adapters/index.mjs';
 import { lending_child_env } from '../runner/adapters/lending.mjs';
 import { BUNDLED_SKILLS_DIR } from '../runner/bundled_catalog.mjs';
 import { atomic_json } from '../runner/files.mjs';
@@ -68,12 +68,12 @@ function lease(home, profile, f, phase) {
     file_scope: { read: [draft_directory], write: [draft_directory], deny_read: [access_path] } };
   atomic_json(access_path, external_access);
   atomic_json(task_path, { room, draft_directory, role: 'member', requests: [] });
-  const { project_access, boundary } = lending_requirement(profile);
+  const { grant: project_access } = launch_policy('lease');
   const lending = { service_home: home, temp_dir: cwd, public_web: false, lender_read_roots: [f.refs] };
   const config = { ...profile, project_access, cwd, system_prompt: '', lending };
   const task = { id: 'probe', participant, directory, member_directory: directory, draft_directory, task_path,
     access_path, extra_directories: [], skill_directories: [join(ROOT, BUNDLED_SKILLS_DIR)], images: [], profile: config,
-    lending, boundary, api_context: { home, room, site: f.site, role: 'member', mode: 'free', execution_id: 1,
+    lending, scene: 'lease', widen: { lender_read_roots: [f.refs] }, api_context: { home, room, site: f.site, role: 'member', mode: 'free', execution_id: 1,
       requests: [], cwd, project_access, draft_directory, external_access, external_open_level: 'read', extra_directories: [] },
     on_activity: noop, on_output: noop, on_edits: noop, on_denials: noop };
   return task;
@@ -567,7 +567,7 @@ export function verification_passes(required, report) {
 
 // A manual test: its report tells the maintainer what this version does, and never decides whether lending is allowed.
 async function verify_profile(home, profile) {
-  const { boundary } = lending_requirement(profile);
+  const { ceiling: boundary } = launch_policy('lease');
   const descriptor = adapter_of(profile.adapter), lend = capabilities_of(profile.adapter).lend;
   const required = [...Object.keys(boundary), 'cross_lease', 'answer', ...(lend.shell === 'codiscuss_only' ? ['hook_failure'] : []),
     ...(descriptor.sandbox_needs_desktop ? ['sandbox_failure'] : [])];

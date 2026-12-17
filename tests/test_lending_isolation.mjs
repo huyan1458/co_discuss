@@ -10,12 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { extension_context, participant_tools } from '../runner/adapters/api.mjs';
 import { pi_delivery, pi_home } from '../runner/adapters/api_pi.mjs';
 import { fetch_page, is_lending_blocked_address, run_web_tool } from '../runner/adapters/api_web.mjs';
-import { claude_permissions } from '../runner/adapters/claude.mjs';
-import { codebuddy_permissions } from '../runner/adapters/codebuddy.mjs';
-import { ADAPTERS, cleanup_lease, close_log_worker, create_lease_limiter, deliver_task, lending_guarantees, lending_requirement,
-  lockdown_support, open_lender_roots, resolve_launch, sweep_stale_leases } from '../runner/adapters/index.mjs';
+import { claude_args as claude_permissions } from './permission_fixtures.mjs';
+import { delivery_policy } from '../runner/adapters/common.mjs';
+import { ADAPTERS, cleanup_lease, close_log_worker, create_lease_limiter, deliver_task,
+  open_lender_roots, resolve_launch, sweep_stale_leases } from '../runner/adapters/index.mjs';
 import { is_inside, is_unc_path, lending_child_env, resolve_lender_read_path, run_lender_read_tool } from '../runner/adapters/lending.mjs';
-import { ADAPTER_IDS } from '../runner/adapters/profiles.mjs';
+import { access_policy, adapter_capabilities, ADAPTER_IDS, LAUNCH_SCENES, launch_policy } from '../runner/adapters/profiles.mjs';
 import { draft_check_result, event_line, network_result, silent_check_result, silent_probe, verify_lending,
   withhold_probe_reply } from '../scripts/verify_lending.mjs';
 import { verified_test_cli } from './external_harness.mjs';
@@ -45,6 +45,12 @@ function fake_pi_spawn(events) {
     return child;
   };
 }
+
+test('Lending without a draft workspace is rejected before delivery', async () => {
+  const config = { adapter: 'claude', project_access: 'full' };
+  await assert.rejects(deliver_task(config, {}, { lending: {} }, () => assert.fail('must not spawn')),
+    { message: 'invalid_lending_workspace', delivery_status: 'not_sent' });
+});
 
 test('PLAN §6 #7: lender_read_roots allows inside root, blocks outside, junction/symlink escape, UNC, repo_read secrets and ~/.codiscuss', () => {
   const dir = make_temp('lending-roots-');
@@ -122,7 +128,7 @@ test('PLAN §6 #7: lender_read_roots allows inside root, blocks outside, junctio
       external_access: true,
       external_open_level: 'none',
       profile: { adapter: 'api', model: 'test-model', base_url: 'https://api.example.com/v1', api_protocol: 'chat' },
-      lending: { lender_read_roots: [allowed_root], public_web: false },
+      scene: 'lease', widen: { lender_read_roots: [allowed_root] }, lending: { lender_read_roots: [allowed_root], public_web: false },
     }, '');
     const names = participant_tools(ctx).map(item => item.name);
     assert.ok(names.includes('lender_read'));
@@ -219,12 +225,12 @@ test('PLAN §6 #8: lending web blocks loopback, private, metadata, Clash fake-ip
     const ctx1 = extension_context({
       home: '', directory: '', external_access: true, external_open_level: 'none',
       profile: { adapter: 'api', model: 'm', base_url: 'https://api.example.com/v1', api_protocol: 'chat' },
-      lending: { public_web: true, limiter: shared_limiter, web_call_cost_usd: 0.01 },
+      scene: 'lease', widen: { web: 'on' }, lending: { public_web: true, limiter: shared_limiter, web_call_cost_usd: 0.01 },
     }, '');
     const ctx2 = extension_context({
       home: '', directory: '', external_access: true, external_open_level: 'none',
       profile: { adapter: 'api', model: 'm', base_url: 'https://api.example.com/v1', api_protocol: 'chat' },
-      lending: { public_web: true, limiter: shared_limiter, web_call_cost_usd: 0.01 },
+      scene: 'lease', widen: { web: 'on' }, lending: { public_web: true, limiter: shared_limiter, web_call_cost_usd: 0.01 },
     }, '');
     assert.equal(ctx1.lease_limiter, shared_limiter);
     assert.equal(ctx2.lease_limiter, shared_limiter);
@@ -367,7 +373,7 @@ test('pi_delivery reports actual cost via task.on_cost, updates shared limiter, 
     const ctx_delivery2 = extension_context({
       home: service_home, directory: dir, external_access: true, external_open_level: 'none',
       profile: { adapter: 'api', model: 'm', base_url: 'https://api.example.com/v1', api_protocol: 'chat' },
-      lending: { public_web: remaining > 0, max_web_calls: remaining },
+      scene: 'lease', widen: { web: remaining > 0 ? 'on' : 'off' }, lending: { public_web: remaining > 0, max_web_calls: remaining },
     }, '');
     assert.equal(ctx_delivery2.no_web, true);
     assert.ok(!participant_tools(ctx_delivery2).some(t => t.name === 'web_fetch'));
@@ -376,25 +382,137 @@ test('pi_delivery reports actual cost via task.on_cost, updates shared limiter, 
   }
 });
 
+test('saved access and the owner approval flag map to the six supported choices', () => {
+  for (const ask of [false, true]) {
+    for (const grant of ['read', 'write']) {
+      assert.deepEqual(access_policy(grant, ask), { grant, on_exceed: ask ? 'ask' : 'deny' });
+    }
+    assert.deepEqual(access_policy('auto', ask), { grant: 'write', on_exceed: 'auto' });
+    assert.deepEqual(access_policy('full', ask), { grant: 'all', on_exceed: 'deny' });
+  }
+  assert.deepEqual(access_policy('read', 'auto'), { grant: 'read', on_exceed: 'deny' });
+  assert.equal(launch_policy('member', { project_access: 'read', ask: 'auto', widen: { on_exceed: 'auto' } }).on_exceed, 'deny');
+  assert.throws(() => launch_policy('unknown'), RangeError);
+  assert.throws(() => access_policy('unknown'), RangeError);
+});
+
+const MACHINE = { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'on', host_context: 'inherit' };
+const SHARED = { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'on', host_context: 'inherit' };
+const LENT = { ...SHARED, web: 'off', host_context: 'strip' };
+const ORDER = { ...SHARED, shell: 'unrestricted', host_context: 'strip' };
+const FIXED_SCENES = {
+  group_window: SHARED, guest: SHARED, external_confined: LENT, lease: LENT, service_room: ORDER,
+};
+
+test('members and private chats accept owner choices within the machine ceiling', () => {
+  assert.deepEqual(Object.keys(LAUNCH_SCENES).sort(), ['member', 'chat', ...Object.keys(FIXED_SCENES)].sort());
+  assert.deepEqual(launch_policy('member'), { ceiling: MACHINE, workspace: 'local', grant: 'write', on_exceed: 'deny' });
+  assert.deepEqual(launch_policy('member', { project_access: 'read', ask: true }),
+    { ceiling: MACHINE, workspace: 'local', grant: 'read', on_exceed: 'ask' });
+  assert.deepEqual(launch_policy('chat', { project_access: 'auto', ask: true }),
+    { ceiling: MACHINE, workspace: 'local', grant: 'write', on_exceed: 'auto' });
+  assert.deepEqual(launch_policy('member', { project_access: 'own', ask: true }),
+    { ceiling: MACHINE, workspace: 'local', grant: 'own', on_exceed: 'deny' });
+  assert.equal(launch_policy('lease', { project_access: 'own' }).grant, 'read');
+});
+
+for (const [scene, ceiling] of Object.entries(FIXED_SCENES)) {
+  test(scene + ' rejects interactive and automatic review and unauthorized widening', () => {
+    const expected = { ceiling, workspace: LAUNCH_SCENES[scene].workspace, grant: scene === 'service_room' ? 'write' : 'read', on_exceed: 'deny' };
+    assert.deepEqual(launch_policy(scene), expected);
+    const widen = { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', host_context: 'inherit', web: 'uncontrolled' };
+    for (const project_access of ['read', 'write', 'auto', 'full']) {
+      assert.deepEqual(launch_policy(scene, { project_access, ask: true, widen }), expected);
+    }
+  });
+}
+
+test('lease web and read roots stay separate from the trusted invitation opt-out', () => {
+  const roots = ['/library'];
+  const widen = { web: 'on', lender_read_roots: roots, unconfined: true };
+  const lease = launch_policy('lease', { widen });
+  roots.push('/unapproved');
+  assert.deepEqual(lease, {
+    ceiling: { ...LENT, web: 'on' }, workspace: 'draft', read_roots: ['/library'], grant: 'read', on_exceed: 'deny',
+  });
+  const check = resolve_launch('api', lease);
+  assert.deepEqual(check.missing, []);
+  assert.equal(check.allowed, true);
+  assert.deepEqual(launch_policy('external_confined', { widen: { web: 'on', lender_read_roots: roots } }),
+    { ceiling: LENT, workspace: 'draft', grant: 'read', on_exceed: 'deny' });
+  assert.deepEqual(launch_policy('external_confined', { widen, ask: true }),
+    { ceiling: MACHINE, workspace: 'local', grant: 'all', on_exceed: 'deny' });
+  assert.deepEqual(launch_policy('guest', { widen }), { ceiling: SHARED, workspace: 'local', grant: 'read', on_exceed: 'deny' });
+});
+
+test('only explicit lease choices may widen the ceiling; admission checks native levels and review', () => {
+  const override = { reads: 'unconfined', web: 'on' };
+  const policy = delivery_policy({ project_access: 'read', boundary: override }, {
+    scene: 'lease', boundary: override, extra_commands: ['channel send'], widen: { lender_read_roots: ['/library'] },
+  });
+  assert.deepEqual(policy.ceiling, LENT);
+  assert.equal(policy.workspace, 'draft');
+  assert.deepEqual(policy.extra_commands, ['channel send']);
+  assert.deepEqual(policy.read_roots, ['/library']);
+  assert.deepEqual(resolve_launch('api', launch_policy('member', { project_access: 'auto' })).missing, ['level_unsupported']);
+  const unsupported = resolve_launch('api', launch_policy('member', { ask: true }));
+  assert.deepEqual(unsupported.missing, ['ask_unsupported']);
+  assert.ok(unsupported.reason);
+  assert.throws(() => delivery_policy({ project_access: 'invalid' }, {}), { delivery_status: 'not_sent' });
+});
+
+test('room approval follows explicit capabilities and is never inherited by a restricted scene or private chat', () => {
+  for (const adapter of ADAPTER_IDS) {
+    const levels = adapter === 'claude' ? ['read', 'write'] : [];
+    assert.deepEqual(ADAPTERS[adapter].capabilities.ask, levels);
+    assert.deepEqual(adapter_capabilities(adapter).ask, levels);
+  }
+  const profile = { adapter: 'claude', project_access: 'read', ask_on_exceed: true };
+  for (const scene of ['chat', 'guest', 'lease', 'group_window', 'service_room', 'external_confined']) {
+    assert.equal(delivery_policy(profile, { scene }).on_exceed, 'deny');
+  }
+  assert.equal(delivery_policy(profile, { scene: 'member' }).on_exceed, 'ask');
+  assert.equal(delivery_policy(profile, { chat: true }).on_exceed, 'deny');
+  assert.equal(resolve_launch(profile, launch_policy('member', { ask: true })).allowed, true);
+  assert.equal(adapter_capabilities('claude').interactive_approval, true);
+});
+
+test('translators honor the supplied policy even if old task fields disagree', () => {
+  const config = { project_access: 'full' };
+  const task = { extra_commands: ['channel send'], service_room: true, lending: { public_web: true }, api_context: {} };
+  const read = launch_policy('member', { project_access: 'read', ask: true });
+  const deny = launch_policy('member', { project_access: 'read' });
+  for (const id of ['claude', 'codebuddy', 'antigravity_cli', 'grok_cli', 'api']) {
+    const translate = ADAPTERS[id].permissions;
+    assert.deepEqual(translate(config, task, read), translate({ project_access: 'read' }, { api_context: {} }, deny), id);
+  }
+  assert.throws(() => ADAPTERS.doubao.permissions(config, task, read));
+  assert.throws(() => ADAPTERS.trae_cli.permissions(config, task, read));
+  const draft = delivery_policy({ project_access: 'read' }, { scene: 'lease', lending: { public_web: false } });
+  const restricted = ADAPTERS.claude.permissions(config, task, draft);
+  assert.equal(restricted.guard, true);
+  assert.ok(restricted.args.slice(restricted.args.indexOf('--disallowedTools')).includes('WebFetch'));
+  assert.throws(() => ADAPTERS.codex_cli.permissions(config, { platform: 'linux' }, draft), { delivery_status: 'not_sent' });
+});
+
 test('launch decisions enforce every required boundary and preserve ordinary read-only capability checks', () => {
   const env = { platform: 'win32', dpapi_current_user: true };
   const codex = { adapter: 'codex_cli' };
-  const check = environment => resolve_launch(codex, lending_requirement(codex), environment);
+  const check = environment => resolve_launch(codex, launch_policy('lease'), environment);
   assert.ok(check(env).missing.includes('dpapi_current_user'));
   assert.ok(check({ no_desktop: true }).missing.includes('no_desktop'));
   assert.ok(check({ no_desktop: true }).missing.includes('writes_unconfined'));
   assert.ok(check({ platform: 'linux' }).missing.includes('reads_unconfined'));
-  assert.equal(lockdown_support('claude').supported, true);
-  assert.equal(resolve_launch('claude', { project_access: 'read' }).allowed, true);
-  assert.equal(resolve_launch('api', lending_requirement({ adapter: 'api' })).allowed, true);
-  assert.equal(resolve_launch('claude', lending_requirement({ adapter: 'claude' })).allowed, true);
-  assert.ok(resolve_launch('claude', lending_requirement({ adapter: 'claude' }, true)).missing.includes('web_no_ssrf_guard'));
-  assert.deepEqual(resolve_launch('antigravity_cli', lending_requirement({ adapter: 'antigravity_cli' })).missing, ['not_verified']);
-  assert.equal(resolve_launch('codex', lending_requirement({ adapter: 'codex' })).allowed, false);
+  assert.equal(resolve_launch('claude', launch_policy('guest')).allowed, true);
+  assert.equal(resolve_launch('api', launch_policy('lease')).allowed, true);
+  assert.equal(resolve_launch('claude', launch_policy('lease')).allowed, true);
+  assert.ok(resolve_launch('claude', launch_policy('lease', { widen: { web: 'on' } })).missing.includes('web_no_ssrf_guard'));
+  assert.deepEqual(resolve_launch('antigravity_cli', launch_policy('lease')).missing, ['not_verified']);
+  assert.equal(resolve_launch('codex', launch_policy('lease')).allowed, false);
   for (const adapter of ADAPTER_IDS) {
-    const result = resolve_launch({ adapter }, { project_access: 'read' }, env);
-    assert.deepEqual(result.guarantees, lending_guarantees(adapter, env));
-    assert.deepEqual({ supported: result.allowed, reason: result.reason }, lockdown_support(adapter, env));
+    const result = resolve_launch({ adapter }, launch_policy('guest'), env);
+    assert.deepEqual(result.guarantees, resolve_launch(adapter, {}, env).guarantees);
+    assert.equal(result.allowed, !result.reason);
   }
   assert.deepEqual(lending_child_env({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', PRIVATE_VAR: 'no' }), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 });
@@ -537,17 +655,17 @@ test('a draft marker or modified fixture blocks admission, and a missing tool re
 
 test('Adapter lending declarations, Claude/CodeBuddy read roots, and index.mjs env passthrough', async () => {
   for (const id of ADAPTER_IDS) {
-    const info = lending_guarantees(id);
+    const info = resolve_launch(id, {}).guarantees;
     assert.ok(info.lend && typeof info.lend.reads === 'string', `${id} missing lend declaration`);
     assert.ok(Array.isArray(info.caveats));
   }
-  assert.deepEqual(lending_guarantees('api').caveats, []);
-  assert.ok(lending_guarantees('claude').caveats.includes('no_secret_filter'));
-  assert.ok(lending_guarantees('claude').caveats.includes('shell_codiscuss_only'));
-  assert.ok(lending_guarantees('claude').caveats.includes('web_no_ssrf_guard'));
-  assert.ok(lending_guarantees('codebuddy').caveats.includes('no_secret_filter'));
-  assert.ok(lending_guarantees('codex_cli').caveats.includes('reads_unconfined'));
-  assert.ok(lending_guarantees('codex_cli', { no_desktop: true }).caveats.includes('writes_unconfined'));
+  assert.deepEqual(resolve_launch('api', {}).guarantees.caveats, []);
+  assert.ok(resolve_launch('claude', {}).guarantees.caveats.includes('no_secret_filter'));
+  assert.ok(resolve_launch('claude', {}).guarantees.caveats.includes('shell_codiscuss_only'));
+  assert.ok(resolve_launch('claude', {}).guarantees.caveats.includes('web_no_ssrf_guard'));
+  assert.ok(resolve_launch('codebuddy', {}).guarantees.caveats.includes('no_secret_filter'));
+  assert.ok(resolve_launch('codex_cli', {}).guarantees.caveats.includes('reads_unconfined'));
+  assert.ok(resolve_launch('codex_cli', {}, { no_desktop: true }).guarantees.caveats.includes('writes_unconfined'));
 
   const dir = make_temp('cli-lend-');
   try {
@@ -558,14 +676,14 @@ test('Adapter lending declarations, Claude/CodeBuddy read roots, and index.mjs e
     const base_task = { draft_directory: draft_dir, member_directory: dir, access_path: join(dir, 'a.access.json') };
 
     // Claude lending permissions.
-    const claude_off = claude_permissions({}, { ...base_task, lending: { lender_read_roots: [ref_dir], public_web: false } }, dir);
+    const claude_off = claude_permissions({}, { ...base_task, scene: 'lease', widen: { lender_read_roots: [ref_dir] }, lending: { lender_read_roots: [ref_dir], public_web: false } }, dir);
     assert.ok(claude_off.includes('--no-session-persistence'));
     assert.ok(claude_off.some(a => a.includes('blockReadsOutsideWorkingDirectories')));
     assert.ok(!claude_off.slice(claude_off.indexOf('--allowedTools'), claude_off.indexOf('--disallowedTools')).includes('WebFetch'));
 
     // CodeBuddy receives lender_read_roots in --add-dir and denies edits on them, and toggles WebFetch.
-    const cb_off = codebuddy_permissions({ project_access: 'read', cwd: dir }, {
-      ...base_task, lending: { lender_read_roots: [ref_dir], public_web: false, service_home: join(dir, 'svc') },
+    const { args: cb_off } = ADAPTERS.codebuddy.permissions({ project_access: 'read', cwd: dir }, {
+      ...base_task, scene: 'lease', widen: { lender_read_roots: [ref_dir] }, lending: { lender_read_roots: [ref_dir], public_web: false, service_home: join(dir, 'svc') },
     });
     assert.ok(cb_off.includes(ref_dir));
     assert.ok(cb_off.slice(cb_off.indexOf('--disallowedTools')).includes('WebFetch'));
@@ -599,7 +717,7 @@ test('Adapter lending declarations, Claude/CodeBuddy read roots, and index.mjs e
           id: 't-cb', directory: dir, member_directory: dir, draft_directory: draft_dir,
           access_path: join(dir, 'a.access.json'), prompt: 'hi',
           on_process: () => {}, on_output: () => {}, on_exit: () => {}, on_failure: () => {},
-          lending: { lender_read_roots: [ref_dir], public_web: false, temp_dir: dir },
+          scene: 'lease', widen: { lender_read_roots: [ref_dir] }, lending: { lender_read_roots: [ref_dir], public_web: false, temp_dir: dir },
         },
         fake_spawn,
         dir,

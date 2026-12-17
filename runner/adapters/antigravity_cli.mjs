@@ -16,7 +16,7 @@ import { allowed_command } from './claude_lockdown_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { open_lender_roots } from './lending.mjs';
 import { BackgroundTasks, carve_protected, DENIAL_FIELD, EDIT_TOOLS, json_line, launch_directory, MAX_DENIALS, model_entry, MODEL_PATTERN, not_sent, page_sessions, project_directory, project_skill_directories,
-  prompt_title, query_catalog, read_json, remove_session_files, same_path, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, trim_preview } from './common.mjs';
+  prompt_title, query_catalog, read_json, remove_session_files, same_path, shell_written_paths, TASK_SUBCOMMANDS, delivery_policy, permission_level, trim_preview } from './common.mjs';
 
 // agy stores its generation settings as protobuf; field 28 (tag bytes 0xe2 0x01) holds the model actually used.
 const AGY_MODEL_TAG = [0xe2, 0x01];
@@ -318,15 +318,20 @@ export function antigravity_project(config, root = join(homedir(), '.gemini', 'c
 const AGY_WEB_DENY_RULES = Object.freeze(['read_url(*)', 'execute_url(*)', 'download_url(*)', 'custom(tool:search_web)']);
 const AGY_WEB_TOOL_MATCHER = 'search_web|read_url_content|open_browser_url|read_browser_page|browser_.*';
 
-/**
- * Derive the effective launch boundary (`host_context`, `web`) for this agy invocation from `task.boundary`,
- * `config.boundary`, or `task.lending` without introducing separate scenario parameter generators.
- */
-export function agy_launch_boundary(config = {}, task = {}) {
-  const boundary = task.boundary || config.boundary || {};
-  const host_context = boundary.host_context || (task.lending ? 'strip' : 'inherit');
-  const web = boundary.web || (task.lending ? (task.lending.public_web === true ? 'on' : 'off') : 'on');
-  return { host_context, web };
+/** Keep the ordinary project flags for local and order workspaces until service enforcement is enabled. */
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const { ceiling } = policy;
+  const host_context = policy.workspace === 'isolated' ? 'inherit' : ceiling.host_context;
+  const boundary = { host_context, web: ceiling.web };
+  const strip_host = host_context === 'strip';
+  const level = permission_level(policy);
+  const full = level === 'full' && !strip_host;
+  const read_roots = policy.read_roots?.length ? open_lender_roots(policy.read_roots, {
+    service_home: task.lending?.service_home || '', user_home: task.user_home,
+  }).roots : [];
+  return { boundary, strip_host, read_roots, level, full, extra_commands: policy.extra_commands || [],
+    isolated_home: agy_isolated_home(task, boundary),
+    flags: ['--mode', 'accept-edits', ...(full ? ['--dangerously-skip-permissions'] : [])] };
 }
 
 /** Resolve the isolated home directory used to strip `USERPROFILE` / `HOME` personal rules and skills while keeping system OAuth. */
@@ -362,42 +367,33 @@ function ensure_agy_web_off_hooks(cwd, task) {
  * Resolve only the user's selected folders, plus the room's other project directories (`task.extra_directories`); do
  * not inherit another project's grants or settings.
  */
-function agy_lender_roots(task, user_home) {
-  if (!task.lending?.lender_read_roots?.length) return [];
-  return open_lender_roots(task.lending.lender_read_roots, {
-    service_home: task.lending.service_home || '',
-    ...(user_home ? { user_home } : {}),
-  }).roots;
-}
-
-function agy_folders(config, task, root, user_home) {
+function agy_folders(config, task, root, read_roots) {
   const selected = (config.project_id || config.project_name)
     ? (antigravity_project(config, root).projectResources?.resources || [])
       .map(resource => resource.gitFolder?.folderUri || resource.folder?.folderUri)
       .filter(uri => uri?.startsWith('file:')).map(uri => fileURLToPath(uri))
     : [launch_directory(config, task)];
-  return unique_paths([...selected, ...agy_lender_roots(task, user_home), ...(task.extra_directories || []).map(item => item.path)]);
+  return unique_paths([...selected, ...read_roots, ...(task.extra_directories || []).map(item => item.path)]);
 }
 
 /**
  * Build native deny rules for protected directories, with separate writable answer storage. The room's project
  * directories this member may only read are protected whatever its own access.
  */
-function agy_project_grants(config, task, folders, user_home, { boundary = agy_launch_boundary(config, task), extra_protected = [] } = {}) {
-  const strip_host = boundary.host_context === 'strip';
+function agy_project_grants(config, task, folders, user_home, permission) {
+  const { boundary, strip_host, read_roots, level, full, isolated_home, extra_commands, extra_protected } = permission;
   const web_off = boundary.web === 'off';
   const read_only = [...(task.extra_directories || []).filter(item => item.access === 'read').map(item => item.path),
-    ...agy_lender_roots(task, user_home)];
+    ...read_roots];
   const writable_extras = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
   const projects = unique_paths([project_directory(config), ...folders]).filter(directory => !same_path(directory, task.draft_directory)
     && ![...read_only, ...writable_extras].some(path => same_path(path, directory)));
   const attachments = task.attachment_directories || [];
-  const read_only_project = config.project_access === 'read' || strip_host;
-  const project_skills = project_skill_directories(unique_paths([...projects, ...writable_extras]), config.project_access);
+  const read_only_project = level === 'read' || strip_host;
+  const project_skills = project_skill_directories(unique_paths([...projects, ...writable_extras]), level);
   // At 全放开 the user's own global skills and agy config are no longer protected, like the project skills.
   // When host_context is stripped, personal skills are never mounted and agy runs under an isolated home whose .gemini is also write-denied.
-  const isolated_home = agy_isolated_home(task, boundary);
-  const user_owned = config.project_access === 'full' && !strip_host ? [] : [
+  const user_owned = full ? [] : [
     ...(strip_host ? [] : agy_skill_directories(user_home)),
     join(user_home, '.gemini'),
     ...(isolated_home ? [join(isolated_home, '.gemini')] : []),
@@ -409,7 +405,6 @@ function agy_project_grants(config, task, folders, user_home, { boundary = agy_l
   }
   const write_rule = directory => `write_file(${resolve(directory).replaceAll('\\', '/')})`;
   // 全放开 also allows commands outside agy's sandbox and MCP tools; deny rules are still written, but bypass may override them.
-  const full = config.project_access === 'full' && !strip_host;
   // The expert's own knowledge is written like its drafts, whatever its project access: a protected folder holding it
   // (its workflow) is denied entry by entry around it, since agy's deny wins over allow.
   const denied = [...carve_protected(protected_paths, task.knowledge_directory).map(item => item.path), ...attachments];
@@ -420,7 +415,6 @@ function agy_project_grants(config, task, folders, user_home, { boundary = agy_l
     throw new Error('agy 知识库目录不能位于只读项目、运行目录、技能或 .gemini 配置目录中，未交付讨论任务');
   }
   const writable = unique_paths([task.draft_directory, task.knowledge_directory, ...writable_extras, ...(read_only_project ? [] : projects)]);
-  const extra_commands = task_extra_commands(task);
   const saved_denials = full || strip_host ? [] : agy_saved_denials(user_home, writable, denied, { protected_skills: project_skills,
     knowledge_directory: task.knowledge_directory, extra_commands });
   const web_denials = web_off ? AGY_WEB_DENY_RULES : [];
@@ -453,10 +447,8 @@ function ensure_outside_project(root) {
  * Prepare per-member native permissions via `--project outside-of-project` and a session `--settings` file; external
  * conversations keep their own project, so they are refused. Any legacy per-room project file is removed on upgrade.
  */
-export function prepare_agy_project(config, binding, task, user_home = homedir()) {
-  const boundary = agy_launch_boundary(config, task);
-  const strip_host = boundary.host_context === 'strip';
-  const isolated_home = agy_isolated_home(task, boundary);
+export function prepare_agy_project(config, binding, task, user_home = homedir(), permission = permissions(config, { ...task, user_home })) {
+  const { boundary, strip_host, isolated_home, read_roots, full, extra_commands } = permission;
   const key = createHash('sha256').update(task.participant).digest('hex');
   const record_path = join(task.directory, `agy-project-${key}.json`);
   const settings_path = join(task.directory, `agy-settings-${key}.json`);
@@ -468,17 +460,14 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   if (record.session_id && binding.session_id && record.session_id !== binding.session_id
     && !same_branch(record.session_id, binding.session_id, isolated_home || user_home)) throw new Error('agy 项目记录与会话绑定不符，未交付讨论任务');
   if (!strip_host) {
-    check_agy_shell(user_home, {
-      confined: config.project_access !== 'full',
-      extra_commands: task.extra_commands || [],
-    });
+    check_agy_shell(user_home, { confined: !full, extra_commands });
   }
   const config_root = join(isolated_home || user_home, '.gemini', 'config');
   const cwd = launch_directory(config, task);
   const hook_agents_dir = boundary.web === 'off' ? ensure_agy_web_off_hooks(cwd, task) : '';
-  const directories = agy_folders(config, task, config_root, user_home);
+  const directories = agy_folders(config, task, config_root, read_roots);
   const grants = agy_project_grants(config, task, directories, user_home, {
-    boundary,
+    ...permission,
     extra_protected: hook_agents_dir ? [hook_agents_dir] : [],
   });
   if (record.project_id && record.project_id !== AGY_OUTSIDE_PROJECT && !/^[a-f0-9-]{36}$/.test(record.project_id)) {
@@ -527,9 +516,9 @@ export function remove_agy_projects(directory, user_home = homedir()) {
 
 /** Native agy arguments; an expert the owner chose to host keeps its own conversation's project and permissions. */
 function invocation(config, binding, task, user_home) {
-  const boundary = agy_launch_boundary(config, task);
-  const strip_host = boundary.host_context === 'strip';
-  const project = config.session_id ? null : prepare_agy_project(config, binding, task, user_home);
+  const permission = task.agy_permission ?? task.translate_permissions?.() ?? permissions(config, { ...task, user_home });
+  const { strip_host, isolated_home } = permission;
+  const project = config.session_id ? null : prepare_agy_project(config, binding, task, user_home, permission);
   const cwd = launch_directory(config, task);
   const extra = (project ? project.directories : (task.extra_directories || []).map(item => item.path))
     .filter(directory => !same_path(directory, cwd));
@@ -542,12 +531,11 @@ function invocation(config, binding, task, user_home) {
     ...added.flatMap(directory => ['--add-dir', directory])];
   // Headless agy refuses `--mode auto` ("not available for this account", 1.4.10–1.4.11) though its interactive window
   // offers it; 全放开 uses the flag its own denial message suggests on top of the open session grants.
-  args.push('--mode', 'accept-edits', ...(config.project_access === 'full' && !strip_host ? ['--dangerously-skip-permissions'] : []),
+  args.push(...permission.flags,
     ...(project ? ['--project', project.project_id, '--settings', project.settings_path] : []));
   if (binding.session_id) args.push('--conversation', binding.session_id);
   if (config.model) args.push('--model', config.model);
   args.push('-p', task.prompt);
-  const isolated_home = project?.isolated_home || agy_isolated_home(task, boundary);
   return { args, env: agy_environment(process.env, { isolated_home }), ...(project ? { on_session: project.bind } : {}) };
 }
 
@@ -1192,8 +1180,8 @@ function deliver(config, binding, task, spawn_process, user_home = homedir()) {
   if (binding.session_id && conversation_open_elsewhere(binding.session_id, user_home)) {
     throw not_sent(new Error('这个会话正在你的 agy 终端里打开，外部写入会被终端覆盖；请先关闭终端，或直接在终端里继续'));
   }
-  const boundary = agy_launch_boundary(config, task);
-  const isolated_home = agy_isolated_home(task, boundary);
+  const agy_permission = task.translate_permissions?.() ?? permissions(config, { ...task, user_home });
+  const { isolated_home } = agy_permission;
   if (isolated_home && task.lending && !task.lending.home_dir) {
     // Mutate the lending reference read by deliver_task's with_lending_environment closure so USERPROFILE/HOME are redirected.
     task.lending.home_dir = isolated_home;
@@ -1204,7 +1192,7 @@ function deliver(config, binding, task, spawn_process, user_home = homedir()) {
       env: agy_environment(options.env || process.env, { isolated_home }),
     })
     : spawn_process;
-  return cli_delivery(antigravity_cli, config, binding, task, wrapped_spawn, user_home);
+  return cli_delivery(antigravity_cli, config, binding, { ...task, agy_permission }, wrapped_spawn, user_home);
 }
 
 /**
@@ -1303,7 +1291,7 @@ export const antigravity_cli = {
   login: { key: 'agy', methods: [
     { key: 'google', label: 'Google 账号登录', interactive: true, pty: true },
   ] },
-  id: 'antigravity_cli', catalog_source: 'antigravity-cli',
+  id: 'antigravity_cli', permissions, catalog_source: 'antigravity-cli',
   workspace_metadata: { files: ['GEMINI.md'], directories: ['.agents', '.agent', '.gemini'] },
   // A deleted room's session records and any legacy private agy projects are removed with it.
   cleanup: remove_agy_projects, sweep: sweep_legacy_agy_projects,

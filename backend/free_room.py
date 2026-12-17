@@ -18,15 +18,17 @@ import uuid
 from contextlib import contextmanager
 
 from .analytics_live import ROUND_WAITS_SQL
-from .chat_approvals import approval_decisions
+from .chat_approvals import approval_decisions, now_ms
+from .execution_approvals import attach_approvals, execution_decisions, expire_approvals
 from .execution_diagnostics import diagnostic_detail, record_diagnostics
 from .identity import MAX_ROOM_AGENTS, default_label, is_ai, platform_of
 from . import message_queue, observer
 from .message_queue import BACKGROUND_SQL as REQUEST_BACKGROUND_SQL, DETACHED_SQL, pause as pause_queue, queue_view
 from .runner_room_revision import fingerprint as runner_room_fingerprint
 from .texts import BoundaryError, Text, incoming_text, load_texts, save_text, text_payload
-from .runtime import (LEASE_SECONDS, MAX_EXECUTION_SEGMENTS, begin_write, enforce_session_limits,
-                      require_owner, save_segments, session_limits_view, token_hash)
+from .runtime import (EXECUTION_USAGE_OVERHEAD_COLUMNS, LEASE_SECONDS, MAX_EXECUTION_SEGMENTS, begin_write,
+                      enforce_session_limits, require_owner, save_segments,
+                      session_limits_view, token_hash)
 
 # Adapter and client values are named by the runner's adapter layer; the site only checks their shape (AGENTS.md red line 9).
 ADAPTER_VALUE = re.compile(r"[a-z][a-z0-9_]{1,31}")
@@ -900,22 +902,49 @@ def record_usage(connection, room_id, row, payload, now):
         save_account_quota(connection, account, payload["quota"], now, partial=True)
     if payload.get("turn") is not None:
         counts = checked_turn(payload["turn"])
-        connection.execute("""INSERT INTO execution_usage (execution_id,room_id,member_id,input,cache_read,cache_write,output)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(execution_id) DO UPDATE SET input=excluded.input,cache_read=excluded.cache_read,
-            cache_write=excluded.cache_write,output=excluded.output""",
-                           (row["id"], room_id, row["member_id"], *(counts[key] for key in TURN_FIELDS)))
+        overhead = checked_overhead(payload, payload["turn"])
+        connection.execute("""INSERT INTO execution_usage (
+                execution_id,room_id,member_id,input,cache_read,cache_write,output,
+                protocol_prompt_chars,protocol_skill_chars,llm_steps)
+            VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(execution_id) DO UPDATE SET
+                input=excluded.input,cache_read=excluded.cache_read,
+                cache_write=excluded.cache_write,output=excluded.output,
+                protocol_prompt_chars=CASE WHEN excluded.protocol_prompt_chars>0 THEN excluded.protocol_prompt_chars ELSE execution_usage.protocol_prompt_chars END,
+                protocol_skill_chars=CASE WHEN excluded.protocol_skill_chars>0 THEN excluded.protocol_skill_chars ELSE execution_usage.protocol_skill_chars END,
+                llm_steps=CASE WHEN excluded.llm_steps>0 THEN excluded.llm_steps ELSE execution_usage.llm_steps END""",
+                           (row["id"], room_id, row["member_id"],
+                            *(counts[key] for key in TURN_FIELDS),
+                            *(overhead[key] for key in EXECUTION_USAGE_OVERHEAD_COLUMNS)))
 
 
 TURN_FIELDS = ("input", "cache_read", "cache_write", "output")
+# Far above any real single execution, and well inside SQLite's 64-bit INTEGER, so oversized reports are a 400, not a 500.
+MAX_TURN_TOKENS = 10 ** 12
+MAX_OVERHEAD_VALUES = {"protocol_prompt_chars": 10 ** 9, "protocol_skill_chars": 10 ** 9, "llm_steps": 10 ** 6}
 
 
 def checked_turn(value):
-    """One execution's token counts `{input, cache_read, cache_write, output}`, each a non-negative integer."""
+    """One execution's token counts `{input, cache_read, cache_write, output}`, each an integer in 0..MAX_TURN_TOKENS."""
     fields = value if isinstance(value, dict) else {}
     counts = {key: fields.get(key, 0) for key in TURN_FIELDS}
-    if any(type(number) is not int or number < 0 for number in counts.values()):
-        raise ValueError(Text("turn 须带非负整数 input、cache_read、cache_write 与 output"))
+    if any(type(number) is not int or not 0 <= number <= MAX_TURN_TOKENS for number in counts.values()):
+        raise ValueError(Text("turn 的 input、cache_read、cache_write 与 output 须为 0 到 {max} 的整数", max=MAX_TURN_TOKENS))
     return counts
+
+
+def checked_overhead(payload, turn_value):
+    """Optional bounded non-negative integer protocol overhead metrics reported with an execution's turn usage."""
+    turn_fields = turn_value if isinstance(turn_value, dict) else {}
+    values = {}
+    for key in EXECUTION_USAGE_OVERHEAD_COLUMNS:
+        raw = payload.get(key)
+        if raw is None:
+            raw = turn_fields.get(key, 0)
+        limit = MAX_OVERHEAD_VALUES[key]
+        if type(raw) is not int or not 0 <= raw <= limit:
+            raise ValueError(Text("{field} 须为 0 到 {max} 的整数", field=key, max=limit))
+        values[key] = raw
+    return values
 
 
 def batch_member_usage(connection, ids):
@@ -3940,6 +3969,7 @@ def notice_stalled_executions(connection, room_id):
         (SELECT MAX(chain_id) FROM member_requests WHERE execution_id=e.id) AS chain_id
         FROM member_executions e JOIN room_members m ON m.id=e.member_id
         WHERE e.room_id=? AND e.status IN ('dispatched','started') AND m.role<>'host' AND MAX(e.activity_at,e.created_at)<=?
+        AND NOT EXISTS(SELECT 1 FROM execution_approvals a WHERE a.execution_id=e.id AND a.status IN ('pending','queued'))
         AND NOT EXISTS(SELECT 1 FROM execution_capabilities c WHERE c.execution_id=e.id AND c.progress=0)""",
                               (room_id, now - STALL_SECONDS)).fetchall()
     for row in rows:
@@ -4324,17 +4354,21 @@ def inbox_needs_maintenance(connection, room_id):
         UNION ALL SELECT 1 FROM member_executions e JOIN room_members m ON m.id=e.member_id
         WHERE e.room_id=:room AND e.status IN ('dispatched','started') AND m.role<>'host'
         AND MAX(e.activity_at,e.created_at)<=:stall_at
+        AND NOT EXISTS(SELECT 1 FROM execution_approvals a WHERE a.execution_id=e.id AND a.status IN ('pending','queued'))
         AND NOT EXISTS(SELECT 1 FROM execution_capabilities c WHERE c.execution_id=e.id AND c.progress=0)
         AND EXISTS(SELECT 1 FROM room_members h WHERE h.room_id=e.room_id AND h.role='host' AND h.status='active')
         AND EXISTS(SELECT 1 FROM member_requests r WHERE r.execution_id=e.id AND r.chain_id>0)
         AND NOT EXISTS(SELECT 1 FROM free_host_wakes w WHERE w.room_id=e.room_id
             AND w.key='stall:' || e.id || ':' || MAX(e.activity_at,e.created_at))
+        UNION ALL SELECT 1 FROM member_executions e JOIN execution_approvals a ON a.execution_id=e.id
+        WHERE e.room_id=:room AND e.status IN ('dispatched','started')
+        AND a.status IN ('pending','queued') AND a.expires_at<=:now_ms
         UNION ALL SELECT 1 FROM free_host_checkins c WHERE c.room_id=:room AND (c.due_at<=:now
             OR NOT EXISTS(SELECT 1 FROM room_members h
                 WHERE h.id=c.host_id AND h.room_id=c.room_id AND h.role='host' AND h.status='active'))
         UNION ALL SELECT 1 FROM member_recommendations rec JOIN member_requests r ON r.message_id=rec.message_id AND r.purpose='route'
         WHERE rec.room_id=:room AND rec.status='waiting' AND r.status IN ('completed','cancelled','failed')
-        LIMIT 1""", {"room": room_id, "now": now, "stall_at": now - STALL_SECONDS,
+        LIMIT 1""", {"room": room_id, "now": now, "stall_at": now - STALL_SECONDS, "now_ms": now_ms(),
                      "seat_seconds": external_members.PENDING_SEAT_SECONDS}).fetchone()
     if pending:
         return True
@@ -4380,6 +4414,7 @@ def inbox(connection, room_id, token):
     enforce_session_limits(connection, room_id)
     external_members.expire_room(connection, room_id)
     expire_executions(connection, room_id)
+    expire_approvals(connection, room_id)
     notice_stalled_executions(connection, room_id)
     fire_host_checkin(connection, room_id)
     release_recommendations(connection, room_id)
@@ -4453,7 +4488,9 @@ def inbox_view(connection, room_id):
                   for row in connection.execute(
          f"""SELECT {EXECUTION_PUBLIC_COLUMNS},m.name FROM member_executions e JOIN room_members m ON m.id=e.member_id
          WHERE e.room_id=? AND e.status IN ('dispatched','started') ORDER BY e.id""", (room_id,))]
+    attach_approvals(connection, executions, owner=True)
     return {"room_id": room_id, "room_revision": runner_room_fingerprint(connection, room_id),
+            "execution_approvals": execution_decisions(connection, room_id),
             "chat_approval_decisions": approval_decisions(connection, room_id),
             "archived": bool(archived), "members": members, "observers": observers, "executions": executions,
             "file_rewinds": [] if archived else pending_file_rewinds(connection, room_id)}

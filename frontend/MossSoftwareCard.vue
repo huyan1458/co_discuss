@@ -4,14 +4,14 @@
  * this computer's configured software, one per saved preset so two API presets both show (#24035; shown when choosing or
  * changing), then a card with the chosen one's model and
  * strength (the expert card's `ModelEffortPicker`) and 更换软件. A group lists only software that the runner can start read-only
- * (`lockdown`, `lockdown_support`). `fallback` / `fallbackPreset` is the software used while nothing is chosen (a group
+ * (`lockdown`, `resolve_launch`). `fallback` / `fallbackPreset` is the software used while nothing is chosen (a group
  * follows 主理人). A saved choice without `preset` (or with one no longer configured) means the first preset of its software.
  *
  * Props: `value` (`{adapter, preset, model, effort, service_tier}`), `choosing` (MOSS's first page: the row always, a hint before a pick),
  * `lockdown`, `fallback`, `fallbackPreset`; v-model `changing`. Emits `update` with patches to the choice.
  */
 import { computed, inject } from "vue";
-import { adapter_profile, lockdown_support } from "../runner/adapters/profiles.mjs";
+import { adapter_profile, launch_policy, resolve_launch } from "../runner/adapters/profiles.mjs";
 import ModelEffortPicker from "./ModelEffortPicker.vue";
 import { t } from "./i18n.js";
 
@@ -25,7 +25,7 @@ const presets = computed(() => {
   const result = new Map();
   for (const [preset, { adapter }] of Object.entries(view.value.launch.saved_profiles || {})) {
     const software = adapter_profile(adapter);
-    if (!software || (props.lockdown && !lockdown_support(adapter, { no_desktop: Boolean(view.value.launch.full_access_only?.includes(adapter)) }).supported)) continue;
+    if (!software || (props.lockdown && !resolve_launch({ adapter }, launch_policy("group_window"), { no_desktop: Boolean(view.value.launch.full_access_only?.includes(adapter)) }).allowed)) continue;
     const name = software.platform || bridge.platform_of(preset);
     result.set(preset, { ...bridge.identities[name], preset, adapter, name: software.platform ? t(software.label) : bridge.default_name(name) });
   }

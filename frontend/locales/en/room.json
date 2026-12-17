@@ -1077,6 +1077,7 @@
   "{value1}/{value2} 处差异": "{value1}/{value2} changes",
   "差异显示方式": "Diff view",
   "并排对比": "Side by side",
+  "宽度不足，已按统一视图显示，点击仍用并排": "Too narrow for side by side, shown unified; click to use side by side anyway",
   "并排": "Split",
   "统一视图": "Unified view",
   "统一": "Unified",

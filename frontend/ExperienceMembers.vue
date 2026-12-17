@@ -5,13 +5,13 @@ let cache;
 
 <script setup>
 /** Account prompts for members: the shared one plus one card per platform that has a prompt. Room card prompts are separate. */
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowReactive } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowReactive, watch } from "vue";
 import { AI_PLATFORMS } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 import { prompts, prompts_error, save_member_prompt } from "./system-prompts-store.js";
 
 const props = defineProps({ focus: String, add: String, headTarget: String });
-const emit = defineEmits(["focused", "options"]);
+const emit = defineEmits(["focused", "options", "outline"]);
 const { bridge, view } = inject("discussion");
 const PROGRAM = "program", MAX_LENGTH = 4000, HIGHLIGHT_MS = 2000;
 const scope = view.value.file_cache_scope;
@@ -26,6 +26,8 @@ const active = computed(() => configured.value ?? AI_PLATFORMS.filter(name => br
 const loading = computed(() => !prompts.value && !prompts_error.value);
 // Cards on the page are exactly the prompts that exist (plus one being written), so the count in the header matches.
 const groups = computed(() => [PROGRAM, ...AI_PLATFORMS.filter(name => saved(name) || name in drafts.value || pending.value[name])]);
+// The experience page lists the groups in its outline: `{ id, label }`, the id being the group's element.
+watch(groups, keys => emit("outline", keys.map(key => ({ id: "experience-member-" + key, label: label_of(key) }))), { immediate: true });
 // Platforms without a prompt yet, the ones set up on this computer first.
 const addable = computed(() => {
   if (loading.value) return [];
@@ -109,7 +111,7 @@ else if (props.focus) focus_group(props.focus);
   <section class="experience-section member-prompts">
     <Teleport defer :to="headTarget || 'body'" :disabled="!headTarget">
       <UDropdownMenu :items="add_items" :disabled="!add_count" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu' }">
-        <UButton icon="i-lucide-plus" :label="t('添加')" size="sm" class="channel-primary-button" :disabled="!add_count" :title="add_count ? undefined : t('都已添加')" />
+        <UButton icon="i-lucide-plus" :label="t('添加')" size="sm" class="channel-primary-button justify-self-end" :disabled="!add_count" :title="add_count ? undefined : t('都已添加')" />
       </UDropdownMenu>
     </Teleport>
     <article v-if="prompts?.managed" class="experience-group experience-row">

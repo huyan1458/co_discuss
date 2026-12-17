@@ -108,11 +108,11 @@ import { execute_tool, participant_tools, system_prompt } from '../runner/adapte
 import { pi_delivery, pi_provider } from '../runner/adapters/api_pi.mjs';
 import { glob_regex, open_project, run_file_tool } from '../runner/adapters/api_files.mjs';
 import { DiscussionService, migrate_platform_ids, migrate_service_home, persisted_env, read_registry, register_room, remove_room_files, service_pid, service_ready, start_service, sweep_service_home, unregister_room } from '../runner/discussion_service.mjs';
-import { card_platform_ready, chat_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { card_platform_ready, chat_approval, execution_approval, expert_presets, host_control, launch_settings, participant_profile, restore_room, room_profiles, save_expert_presets, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { adapter_of, capabilities_of, delivery_model_identity, deliver_task, execution_details, recover_turn, software_defaults, software_models, valid_software_executable } from '../runner/adapters/index.mjs';
 import { codebuddy_permission_gate, codebuddy_rule_path, codebuddy_tool_allowed } from '../runner/adapters/codebuddy.mjs';
 import { read_wakeup_text } from '../runner/wakeup_text.mjs';
-import { adapter_profile, inherited_access, lockdown_support, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
+import { adapter_profile, inherited_access, launch_policy, resolve_launch, managed_project_access, NO_DESKTOP_VARIABLE, project_access_rank, setup_clients } from '../runner/adapters/profiles.mjs';
 
 test('a user wake-up carries the unread messages before it, shortened', async t => {
   const messages = [
@@ -149,7 +149,7 @@ test('a host wake-up lists the roster changes the owner made since its last wake
     { id: 44, at, kind: 'member.changed', data: { member_id: 7, status: 'away', from_status: 'active', role: 'member', from_role: 'member' } },
     { id: 45, at, kind: 'execution.changed', data: { member_id: 8, execution_id: 90, status: 'cancelled', result: '用户打断' } },
     { id: 46, at, kind: 'execution.changed', data: { member_id: 1, execution_id: 91, status: 'failed', result: '主持人自己' } },
-    { id: 47, at, kind: 'message.posted', data: {} },
+    { id: 47, at, kind: 'execution.changed', data: { member_id: 8, execution_id: 92, status: 'failed', waiting_approval: true } },
   ];
   const paths = [];
   const server = createServer((request, response) => {
@@ -167,7 +167,7 @@ test('a host wake-up lists the roster changes the owner made since its last wake
   assert.match(text, /房主把 Claude-Fable 的显示名改为 神/);
   assert.match(text, /神（Claude-Fable）：在场 → 暂离/);
   assert.match(text, /Claude-2 的执行 #90 被停止：用户打断/);
-  assert.doesNotMatch(text, /Claude-2 的显示名|#91/);
+  assert.doesNotMatch(text, /Claude-2 的显示名|#91|#92/);
   assert.equal((await host_room_changes(config, 47, { host_id: 1 })).text, '');
 });
 
@@ -215,8 +215,11 @@ test('project access ranks runner-managed levels and leaves independent sessions
   assert.equal(managed_project_access(undefined, 'full'), null);
 });
 import { read_only_enforced } from '../runner/project_files.mjs';
-import { adopted_fork, claude_api_error, claude_api_retry, claude_auth_plan, claude_input, claude_permissions, claude_exit_error, claude_inbox_ready, claude_rule_path, post_inbox, standalone_claude_env, watch_window_turn } from '../runner/adapters/claude.mjs';
-import { session_settings as codex_session_settings, codex_cli, codex_developer_instructions, codex_permissions, codex_sandbox_missing, codex_sandbox_refusal } from '../runner/adapters/codex_cli.mjs';
+import { delivery_policy } from '../runner/adapters/common.mjs';
+import { claude_args as claude_permissions } from './permission_fixtures.mjs';
+import { adopted_fork, claude_api_error, claude_api_retry, claude_auth_plan, claude_input, claude_exit_error, claude_inbox_ready, claude_rule_path, post_inbox, standalone_claude_env, watch_window_turn } from '../runner/adapters/claude.mjs';
+import { codex_profile as codex_permissions } from './permission_fixtures.mjs';
+import { session_settings as codex_session_settings, codex_cli, codex_developer_instructions, codex_sandbox_missing, codex_sandbox_refusal } from '../runner/adapters/codex_cli.mjs';
 import { agy_rule, prepare_agy_project, remove_agy_projects, sweep_legacy_agy_projects } from '../runner/adapters/antigravity_cli.mjs';
 import { kill_process_tree, run_program, shell_written_paths, TASK_SUBCOMMANDS, task_extra_commands, watch_events } from '../runner/adapters/common.mjs';
 import { cli_delivery } from '../runner/adapters/cli.mjs';
@@ -1076,6 +1079,7 @@ test('MOSS group wake bundles at most five bounded files and exposes only read-o
   const { config } = task_fixture(t);
   config.site = `http://127.0.0.1:${server.address().port}`;
   config.api_home = join(config.directory, 'service');
+  config.cwd = config.directory;
   config.moss_window = { channel: 'test', chat_id: 'group' };
   config.participants = { Claude: { adapter: 'claude', project_access: 'read' } };
   config.members = { Claude: { token: 'a'.repeat(32) } };
@@ -1720,7 +1724,7 @@ async function fixture(t) {
       result = { archived: false, members: ['away', 'removed'].includes(member.status) ? [] : [member],
         observers, executions: active_executions(), execution_minutes: 60,
         file_rewinds: [...file_rewinds.values()].filter(job => !job.restore_result),
-        chat_approval_decisions: member.chat_approval_decisions };
+        execution_approvals: member.execution_approvals, chat_approval_decisions: member.chat_approval_decisions };
     } else if (/^\/rewind\/\d+\/files$/.test(route)) {
       const job = file_rewinds.get(Number(route.split('/')[2]));
       if (body) {
@@ -1760,6 +1764,10 @@ async function fixture(t) {
       }
       if (failure === 'after') { request.socket.destroy(); return; }
       result = execution;
+    } else if (/^\/executions\/\d+\/approval$/.test(route)) {
+      const execution = executions.get(Number(route.split('/')[2]));
+      (execution.approval_reports ??= []).push(body);
+      result = {};
     } else if (route.startsWith('/executions/')) {
       const id = Number(route.split('/')[2]);
       const execution = executions.get(id);
@@ -3100,6 +3108,11 @@ async function headless_turn(t, adapter, wire, { binding = {}, exit_code = 0, pr
   return { result, outcome: await promise, notes, phases, sessions, logs, cli, prompt, access_path };
 }
 
+test('Antigravity CLI accepts a room default of auto during participant validation', () => {
+  const profile = { adapter: 'antigravity_cli', executable: process.execPath };
+  assert.deepEqual(participant_profile('Antigravity', { Antigravity: profile }, { project_access: 'auto' }, false), profile);
+});
+
 test('Doubao setup enables invitations only under full access', async t => {
   const { detect_clients } = await import('../runner/discussion_setup.mjs');
   const home = mkdtempSync(join(tmpdir(), 'doubao-setup-'));
@@ -3150,7 +3163,7 @@ test('Doubao only accepts explicit full access and classifies missing login', as
   const profile = adapter_profile('doubao');
   assert.deepEqual(profile.access_levels, ['full']);
   assert.equal(setup_clients().find(client => client.key === 'doubao').allow_cmd, true);
-  assert.equal(lockdown_support('doubao').supported, false);
+  assert.equal(resolve_launch({ adapter: 'doubao' }, launch_policy('guest')).allowed, false);
   assert.equal(profile.capabilities.capture, 'final_remark');
   assert.equal(profile.capabilities.rewind, 'kept');
   assert.equal(profile.capabilities.chat, true);
@@ -3290,7 +3303,7 @@ test('DSH exposes the tested project tiers and excludes automatic lockdown', asy
   assert.equal(profile.capabilities.rewind, 'kept');
   assert.equal(capabilities_of('deepseek_harness').confines_reads, false);
   assert.equal(capabilities_of('deepseek_harness').limits_directories, true);
-  assert.equal(lockdown_support('deepseek_harness').supported, false);
+  assert.equal(resolve_launch({ adapter: 'deepseek_harness' }, launch_policy('guest')).allowed, false);
   assert.equal(adapter_of('deepseek_harness').session, undefined);
   assert.equal(profile.models, true);
   assert.deepEqual(profile.efforts, ['off', 'low', 'high', 'max']);
@@ -3342,15 +3355,20 @@ function dsh_version_fixture(root, version) {
 }
 
 test('DSH version eligibility follows the installation and refuses old restricted rooms before spawn', async t => {
-  const { restricted_access } = await import('../runner/adapters/index.mjs');
+  const { resolve_launch } = await import('../runner/adapters/index.mjs');
+  const installation_access = profile => resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
   const root = mkdtempSync(join(tmpdir(), 'dsh-version-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { executable, manifest } = dsh_version_fixture(root, '0.2.2-rc.3');
   const profile = { adapter: 'deepseek_harness', executable, cwd: root, project_access: 'read' };
-  assert.deepEqual(restricted_access(profile), { supported: true, version: '0.2.2-rc.3', verified_version: '0.2.2-rc.3' });
-  assert.equal(restricted_access({ ...profile, adapter: 'grok_cli' }), null);
+  assert.deepEqual(installation_access(profile), { supported: true, version: '0.2.2-rc.3', verified_version: '0.2.2-rc.3' });
+  assert.equal(installation_access({ ...profile, adapter: 'grok_cli' }), null);
   writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.3' }));
-  const status = restricted_access(profile);
+  const status = installation_access(profile);
+  const decision = resolve_launch(profile, launch_policy('member', { project_access: 'read' }));
+  assert.equal(decision.allowed, false);
+  assert.deepEqual(decision.missing, ['restricted_access']);
+  assert.equal(decision.reason, status.reason);
   assert.equal(status.supported, false);
   assert.deepEqual(status.reason_text.params, { version: '0.2.3', verified: '0.2.2-rc.3' });
   const task = { id: 'old-room', access_path: join(root, 'access.json'), prompt: 'must not start' };
@@ -3360,8 +3378,8 @@ test('DSH version eligibility follows the installation and refuses old restricte
   }
   assert.ok(adapter_of(profile.adapter).invocation({ ...profile, project_access: 'full' }, {}, task).args.includes('danger-full-access'));
   rmSync(manifest);
-  assert.equal(restricted_access(profile).version, '');
-  assert.equal(restricted_access(profile).supported, false);
+  assert.equal(installation_access(profile).version, '');
+  assert.equal(installation_access(profile).supported, false);
 });
 
 test('DSH resolves each mutation against the current grant, including stale full-access requests', async () => {
@@ -3628,7 +3646,7 @@ test('Grok maps four room tiers without becoming eligible for automatic lockdown
   const values = (args, flag) => args.flatMap((value, index) => value === flag ? [args[index + 1]] : []);
   const rule = directory => 'Edit(' + directory.replaceAll('\\', '/') + '/**)';
   assert.deepEqual(adapter_profile('grok_cli').access_levels, ['read', 'write', 'auto', 'full']);
-  assert.equal(lockdown_support('grok_cli').supported, false);
+  assert.equal(resolve_launch({ adapter: 'grok_cli' }, launch_policy('guest')).allowed, false);
   assert.equal(capabilities_of('grok_cli').confines_reads, false);
   assert.ok(!capabilities_of('grok_cli').enforces_read_only);
   for (const tier of ['read', 'write']) {
@@ -4286,13 +4304,14 @@ test('TRAE CN hands off separate executions in the same project only to their ow
 });
 
 test('TRAE CN preflight distinguishes installation compatibility from project access', { skip: process.platform !== 'win32' }, async t => {
-  const { software_availability, restricted_access } = await import('../runner/adapters/index.mjs');
+  const { software_availability, resolve_launch } = await import('../runner/adapters/index.mjs');
+  const installation_access = profile => resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
   const directory = mkdtempSync(join(tmpdir(), 'trae-availability-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const executable = fake_trae_installation(directory);
   const profile = { adapter: 'trae_app', executable, project_access: 'full' };
   assert.deepEqual(software_availability(profile), { available: true, version: '3.4.35', reason: '' });
-  assert.equal(restricted_access(profile).supported, false);
+  assert.equal(installation_access(profile).supported, false);
   rmSync(join(directory, 'resources', 'app', 'node_modules', '@byted-icube', 'ai-modules-chat', 'dist', 'index.mjs'));
   const unavailable = software_availability(profile);
   assert.equal(unavailable.version, '3.4.35');
@@ -6132,15 +6151,15 @@ test('codex on a personal Windows computer without a sandbox refuses 只读 and 
   const home = mkdtempSync(join(tmpdir(), 'codex-no-sandbox-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const env = { CODEX_HOME: home };
-  for (const project_access of ['read', 'write']) assert.match(codex_sandbox_refusal({ project_access }, 'win32', env), /codex sandbox setup --elevated/);
-  for (const project_access of ['full', 'auto', 'own']) assert.equal(codex_sandbox_refusal({ project_access }, 'win32', env), '');
-  assert.equal(codex_sandbox_refusal({ project_access: 'read' }, 'linux', env), '');
+  for (const project_access of ['read', 'write']) assert.match(codex_sandbox_refusal(delivery_policy({ project_access }, {}), 'win32', env), /codex sandbox setup --elevated/);
+  for (const project_access of ['full', 'auto', 'own']) assert.equal(codex_sandbox_refusal(delivery_policy({ project_access }, {}), 'win32', env), '');
+  assert.equal(codex_sandbox_refusal(delivery_policy({ project_access: 'read' }, {}), 'linux', env), '');
   writeFileSync(join(home, 'config.toml'), '[windows]\nsandbox = "elevated"\n');
-  assert.equal(codex_sandbox_refusal({ project_access: 'read' }, 'win32', env), '');
+  assert.equal(codex_sandbox_refusal(delivery_policy({ project_access: 'read' }, {}), 'win32', env), '');
   rmSync(join(home, 'config.toml'));
   process.env[NO_DESKTOP_VARIABLE] = '1';
   t.after(() => { delete process.env[NO_DESKTOP_VARIABLE]; });
-  assert.equal(codex_sandbox_refusal({ project_access: 'read' }, 'win32', env), '', 'a hosted instance runs on the task rules');
+  assert.equal(codex_sandbox_refusal(delivery_policy({ project_access: 'read' }, {}), 'win32', env), '', 'a hosted instance runs on the task rules');
 });
 
 test('codex on Windows reads the sandbox chosen in its config', t => {
@@ -9882,6 +9901,67 @@ test('a stopped private download releases its lease and is never delivered even 
   assert.equal(delivered, 0);
   assert.equal(runner.chat_turns.size, 0);
   assert.deepEqual(f.calls.filter(call => call.startsWith('chat:')), ['chat:start']);
+});
+
+test('room approval keeps the lease live without retry and accepts only a matching signed decision once', async t => {
+  const f = await fixture(t);
+  f.config.participants.Codex = { adapter: 'claude', executable: process.execPath, project_access: 'read', ask_on_exceed: true };
+  f.config.token = 'private-token'.padEnd(32, 'x');
+  f.config.members.Codex.token = 'member-token'.padEnd(32, 'x');
+  const home = join(f.config.directory, 'home'), path = join(home, 'room.json');
+  mkdirSync(home);
+  writeFileSync(path, JSON.stringify({ ...f.config, data_directory: f.config.directory }));
+  register_room(home, path);
+  let notify;
+  const approvals = [];
+  const runner = new FreeRoomRunner(f.config, f.store, async (_, __, task) => {
+    notify = task.on_approval;
+    return { status: 'accepted', approve(request_id, decision) {
+      approvals.push([request_id, decision]);
+      notify({ kind: 'approval_resolved', request_id, status: 'allowed' });
+      return true;
+    } };
+  });
+  await runner.tick();
+  const execution = f.current_execution(), request_id = 'run', expires_at = Date.now() + 120000;
+  const command = '{"command":"npm test"}';
+  await notify({ kind: 'approval_requested', request_id, tool: 'Bash', command, expires_at });
+  assert.deepEqual(execution.approval_reports, [{ action: 'request', request_id, tool_name: 'Bash', input_text: command, expires_at }]);
+  const signed = { site: f.config.site, room_id: 'room', execution_id: execution.id, request_id, tool_name: 'Bash',
+    input_text: command, expires_at, decision: 'allow' };
+  f.member.execution_approvals = [signed];
+  await assert.rejects(execution_approval(home, signed));
+  await chat_approval(home, { ...signed, chat_id: execution.id, tool: 'Bash', command }, 'paired-device');
+  await execution_approval(home, { ...signed, input_text: 'different' }, 'paired-device');
+  runner.save(f.member.name, { last_renew: 0, error: 'no activity' });
+  await runner.tick();
+  assert.deepEqual(approvals, []);
+  assert.ok(f.calls.includes('renew'));
+  assert.equal(execution.status, 'started');
+  assert.equal(execution.retry, null);
+  runner.save(f.member.name, { error: '' });
+  await execution_approval(home, signed, 'paired-device');
+  await runner.tick();
+  await runner.tick();
+  assert.deepEqual(approvals, [['run', 'allow']]);
+  assert.deepEqual(execution.approval_reports.at(-1), { action: 'resolve', request_id, status: 'allowed' });
+});
+
+test('a stopped room execution cannot receive its outstanding tool decision', async t => {
+  const f = await fixture(t);
+  as_own_website(t, f);
+  f.config.participants.Codex = { adapter: 'claude', executable: process.execPath, project_access: 'write', ask_on_exceed: true };
+  const expires_at = Date.now() + 120000, decisions = [];
+  const runner = new FreeRoomRunner(f.config, f.store, async (_, __, task) => {
+    await task.on_approval({ kind: 'approval_requested', request_id: 'run', tool: 'Read', command: '{}', expires_at });
+    return { status: 'accepted', approve: (...args) => decisions.push(args) };
+  });
+  await runner.tick();
+  const execution_id = f.current_execution().id;
+  f.finish_execution(execution_id, 'cancelled');
+  f.member.execution_approvals = [{ execution_id, request_id: 'run', expires_at, decision: 'allow' }];
+  await runner.tick();
+  assert.deepEqual(decisions, []);
 });
 
 test('another machine’s site cannot release a private chat tool without a paired device’s signed allow', async t => {

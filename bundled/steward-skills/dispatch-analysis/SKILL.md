@@ -21,7 +21,7 @@ description: "审查 AI CoDiscuss 主持人的派活反馈、改派、作废与�
 ## 提交策略与记忆修改提议
 
 - 先用 `codiscuss launch experience-moss --file JSON`（或 `launch experience-propose --file JSON`、同名 API 工具）提交 `{"action": "document_read"}`，读取 `{active, version, revision, strategy, memory}`。
-- **策略与记忆启用后（`active: true`）**：房主提出的长期要求（含分工偏好）改 `strategy`，有依据的近期模型或成员观察改 `memory`（行尾带 `〔至 YYYY-MM-DD〕`，省略则默认 14 天后）。按 LF 分行定位从 1 起的行号，核对全文并保留无关条款。提交 `{"action": "document_propose", "message_id": 来源消息编号, "document": "strategy"|"memory", "revision": "读到的revision", "start": 起, "end": 止, "before": "原行", "after": "新行", "summary": "一句说明与依据 #编号"}`（新增用 `start = end + 1`、`before: ""`；删除用 `after: ""`）。确认卡直接挂在原消息下由房主点“确认”或“忽略”，不进经验页，MOSS 不能代房主确认。需要定期复盘时作为普通定时任务运行本技能，同样走 `document_propose` 出确认卡，不再跑专用的每日复盘报告入口。
+- **策略与记忆启用后（`active: true`）**：房主提出的长期要求（含分工偏好）改 `strategy`，有依据的近期模型或成员观察改 `memory`（行尾带 `〔至 YYYY-MM-DD〕`，省略则默认 14 天后）。和额度、刷新有关的记忆，到期日按 `codiscuss launch quota` 返回的对应账号 `resets_at` 写，并看 `age_seconds` 判断读数是否过时；读不到重置时间就先问房主，不套默认的 14 天。按 LF 分行定位从 1 起的行号，核对全文并保留无关条款。提交 `{"action": "document_propose", "message_id": 来源消息编号, "document": "strategy"|"memory", "revision": "读到的revision", "start": 起, "end": 止, "before": "原行", "after": "新行", "summary": "一句说明与依据 #编号"}`（新增用 `start = end + 1`、`before: ""`；删除用 `after: ""`）。确认卡直接挂在原消息下由房主点“确认”或“忽略”，不进经验页，MOSS 不能代房主确认。需要定期复盘时作为普通定时任务运行本技能，同样走 `document_propose` 出确认卡，不再跑专用的每日复盘报告入口。
 - **旧版尚未切换时（`active: false`）**：用消息编号关联原话，由程序读取摘录。把房主明确要求、派活事实和你的推断分开，推断在 `why` 中标明，不能冒充房主原话。引用、历史快照、评价或进度提问不授予修改权限。按当前规则编号核对全文，改已有条目时带原条目 `id`，`text` 写完整结果，保留同条中未涉及的分工与审查职责。
 - MOSS 只提议，不代交确认（`document_confirm`、`confirm_rule`），也不用 `owner-change`、`accept`、批量合并或直接写配置绕过确认。公开回答、简报和通知只报条数、类别与实际状态，不贴私人策略、记忆、原话或差异。只有写入回执能证明已生效。
 

@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   agy_denial,
-  agy_launch_boundary,
   agy_skill_directories,
   antigravity_cli,
   prepare_agy_project,
@@ -38,11 +37,12 @@ function setup_fake_user_home(base) {
   return { home, personal_root: join(home, '.agents', 'skills'), config_skills_root: join(home, '.gemini', 'config', 'skills') };
 }
 
-test('agy_launch_boundary derives strip/off for lending and supports explicit boundary override', () => {
+test('agy_launch_boundary uses explicit scenes and ignores legacy boundary overrides', () => {
+  const agy_launch_boundary = (config, task) => antigravity_cli.permissions(config, task).boundary;
   assert.deepEqual(agy_launch_boundary({}, {}), { host_context: 'inherit', web: 'on' });
-  assert.deepEqual(agy_launch_boundary({}, { lending: { public_web: false } }), { host_context: 'strip', web: 'off' });
-  assert.deepEqual(agy_launch_boundary({}, { lending: { public_web: true } }), { host_context: 'strip', web: 'on' });
-  assert.deepEqual(agy_launch_boundary({}, { boundary: { host_context: 'strip', web: 'off' } }), { host_context: 'strip', web: 'off' });
+  assert.deepEqual(agy_launch_boundary({}, { scene: 'lease' }), { host_context: 'strip', web: 'off' });
+  assert.deepEqual(agy_launch_boundary({}, { scene: 'lease', widen: { web: 'on' } }), { host_context: 'strip', web: 'on' });
+  assert.deepEqual(agy_launch_boundary({}, { scene: 'external_confined', boundary: { host_context: 'inherit', web: 'on' } }), { host_context: 'strip', web: 'off' });
 });
 
 test('host_context: strip omits personal agy_skill_directories, isolates USERPROFILE/HOME, and ignores host wildcard grants', async () => {
@@ -77,6 +77,7 @@ test('host_context: strip omits personal agy_skill_directories, isolates USERPRO
       skill_directories: [bundled_skills],
       access_path: join(dir, 'a.access.json'),
       prompt: 'answer the question',
+      scene: 'lease', widen: { lender_read_roots: [lender_docs] },
       lending: {
         service_home: join(dir, 'service'),
         temp_dir: work_dir,
@@ -200,7 +201,7 @@ test('web: off adds URL/web deny rules and read-only PreToolUse web blocker hook
         member_directory: runtime_off,
         draft_directory: draft_dir,
         skill_directories: [bundled_skills],
-        lending: { temp_dir: work_off, public_web: false },
+        scene: 'lease', lending: { temp_dir: work_off, public_web: false },
       },
       home,
     );
@@ -232,7 +233,7 @@ test('web: off adds URL/web deny rules and read-only PreToolUse web blocker hook
         member_directory: runtime_on,
         draft_directory: draft_dir,
         skill_directories: [bundled_skills],
-        lending: { temp_dir: work_on, public_web: true },
+        scene: 'lease', widen: { web: 'on' }, lending: { temp_dir: work_on, public_web: true },
       },
       home,
     );

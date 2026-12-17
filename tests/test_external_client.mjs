@@ -354,7 +354,8 @@ test('confined invitations start without a personal session or personal prompt',
   const [run] = delivery.runs;
   assert.equal(run.binding.session_id, '');
   assert.equal(run.task.lending.public_web, false);
-  assert.equal(run.task.boundary.host_context, 'strip');
+  assert.equal(run.task.scene, 'external_confined');
+  assert.equal(run.task.widen.unconfined, false);
   assert.equal(run.profile.system_prompt, '');
   assert.doesNotMatch(run.task.prompt, /在对方房间里说话谨慎些/);
 });

@@ -19,9 +19,9 @@ import SessionBrowser from "./SessionBrowser.vue";
 import WorkflowExperts from "./WorkflowExperts.vue";
 import { LEND_DURATIONS, SCOPES, WAKES, scope_label } from "./external-members.js";
 import { profile_quota, quota_peak, quota_text, quota_title } from "./quota.js";
-import { MAX_LABEL, member_default_access } from "./member-actions.js";
+import { MAX_LABEL, access_choice_checked, access_choices, member_default_access } from "./member-actions.js";
 import { adapter_profile, effective_service_tier, same_session_family } from "../runner/adapters/profiles.mjs";
-import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, READ_RULE, access_label as access_source, access_options, free_task_text } from "../runner/expert_prompts.mjs";
+import { EXPERT_PROMPT_PRESETS, MAX_EXPERT_PROMPT, READ_RULE, access_label as access_source, free_task_text } from "../runner/expert_prompts.mjs";
 // The runner names the levels in Chinese; the page shows them in its own language.
 const access_label = (level) => t(access_source(level));
 
@@ -209,7 +209,9 @@ const raised = computed(() => ACCESS_ORDER.indexOf(access.value) > ACCESS_ORDER.
 const access_fact = (warn) => raised.value ? {
   label: t('项目'), value: t('{level} · 已自动提权', { level: access_label(access.value) }), tone: access.value === "full" ? "error" : "warn",
   title: t('本机这个软件不支持“{wanted}”，已自动提到它支持的“{level}”', { wanted: access_label(wanted_access.value), level: access_label(access.value) }),
-} : { label: t('项目'), value: access_label(access.value), ...(warn && access.value !== "read" ? { tone: "warn" } : {}) };
+} : { label: t('项目'), value: asks.value ? t('{level}·询问', { level: access_label(access.value) }) : access_label(access.value), ...(warn && access.value !== "read" ? { tone: "warn" } : {}) };
+// The ask flag holds only for a level its software can ask at; a preset never keeps it.
+const asks = computed(() => !preset.value && profile.value.ask_on_exceed === true && ["read", "write"].includes(access.value));
 const host_fact = computed(() => t('不可（须本机唤醒）'));
 // A workflow card naming software this computer has not set up (known once the library listed the platforms).
 const platform_missing = computed(() => {
@@ -570,6 +572,11 @@ function write_setting(field, value) {
   if (preset.value) preset.value[field] = value;
   else bridge.write_launch(props.name, field, value);
 }
+/** A project level with its ask flag; a preset keeps only the level (plan 权限模型重构 §4.5). */
+function choose_access(option) {
+  write_setting("project_access", option.base);
+  if (!preset.value) write_setting("ask_on_exceed", option.ask);
+}
 
 /** A model change clears the old model's effort override in a portable card. */
 function write_model(value) {
@@ -746,9 +753,9 @@ onBeforeUnmount(() => { document.removeEventListener("pointerdown", close_on_out
         <div v-if="sets_access && !joining" class="expert-card-field">
           <span>{{ t('项目') }}</span>
           <div class="expert-card-modes expert-card-project-modes" role="radiogroup" :aria-label="t('{value1} 的项目文件权限', { value1: name })">
-            <button v-for="option in access_options(profile.adapter, full_only, restricted_hint)" :key="option.value" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
+            <button v-for="option in access_choices(profile.adapter, full_only, restricted_hint, { ask: !preset })" :key="option.key" type="button" role="radio" :title="option.hint ? t(option.hint) : undefined"
               :disabled="access_locked || option.disabled && !option.explain_on_click" :aria-disabled="option.disabled || access_locked"
-              :aria-checked="access === option.value" @click="option.explain_on_click ? bridge.notify('info', option.hint) : write_setting('project_access', option.value)">{{ t(option.label) }}</button>
+              :aria-checked="access_choice_checked(option, access, !preset && profile.ask_on_exceed)" @click="option.explain_on_click ? bridge.notify('info', option.hint) : choose_access(option)">{{ t(option.label) }}</button>
           </div>
         </div>
         <ApiSettings v-if="api_mode" :name="name" effort />

@@ -1,18 +1,25 @@
 """Usage statistics over executions in existing non-system rooms."""
+from bisect import bisect_right
+from collections import defaultdict
 from datetime import date, timedelta
 
 from .pricing import load_price_catalog
 
 TOKENS_PER_MILLION = 1_000_000.0
+CHARS_PER_ESTIMATED_TOKEN = 2.5
 
 USAGE_QUERY = """
-SELECT e.id, e.room_id, e.created_at, coalesce(e.model, '') AS model, m.adapter,
+SELECT e.id, e.room_id, e.created_at, coalesce(e.model, '') AS model,
+       m.name AS member_name, m.adapter,
        r.title, f.name AS folder,
        u.execution_id AS has_usage,
        coalesce(u.input, 0) AS input,
        coalesce(u.cache_read, 0) AS cache_read,
        coalesce(u.cache_write, 0) AS cache_write,
-       coalesce(u.output, 0) AS output
+       coalesce(u.output, 0) AS output,
+       coalesce(u.protocol_prompt_chars, 0) AS protocol_prompt_chars,
+       coalesce(u.protocol_skill_chars, 0) AS protocol_skill_chars,
+       coalesce(u.llm_steps, 0) AS llm_steps
 FROM member_executions e
 JOIN room_members m ON m.id = e.member_id
 JOIN rooms r ON r.id = e.room_id
@@ -86,17 +93,78 @@ def _day_labels(dates, start, end, zone, local_date_fn):
     return [str(first + timedelta(days=offset)) for offset in range(count)]
 
 
+def _host_timeline(connection):
+    """Build a creation-second host lookup matching analytics_rooms._host_usage."""
+    current = dict(connection.execute("SELECT room_id,name FROM room_members WHERE role='host'"))
+    times, names = defaultdict(list), defaultdict(list)
+    changes = connection.execute("""SELECT e.room_id,e.at,m.name,json_extract(e.data,'$.role')='host' AS took
+        FROM room_events e JOIN room_members m ON m.id=json_extract(e.data,'$.member_id')
+        WHERE e.kind IN ('member.joined','member.changed') AND json_valid(e.data)
+          AND (json_extract(e.data,'$.role')='host') <> (json_extract(e.data,'$.from_role') IS 'host')
+        ORDER BY e.room_id,e.at,e.id""")
+    for room, stamp, name, took in changes:
+        if not names[room]:
+            names[room].append(name if not took else None)
+        if not took and names[room][-1] != name:
+            continue
+        times[room].append(stamp)
+        names[room].append(name if took else None)
+
+    def is_host(room_id, member_name, created_at):
+        host = current.get(room_id)
+        if room_id in names:
+            index = bisect_right(times[room_id], created_at * 1000 + 999)
+            host = names[room_id][index]
+        return host == member_name
+
+    return is_host
+
+
+def _estimate_protocol_run(prompt_chars, skill_chars, llm_steps, inp, cr, cw, price):
+    """Estimate injected tokens, multi-step replay tokens, and equivalent USD cost for one measured execution."""
+    total_chars = prompt_chars + skill_chars
+    injected = round(total_chars / CHARS_PER_ESTIMATED_TOKEN)
+    steps = max(1, llm_steps)
+    denom = inp + cr + cw
+    replay = min(injected * steps, denom) if denom > 0 else injected * steps
+    if price is None or replay <= 0:
+        return injected, replay, 0.0
+    if denom > 0:
+        r_in = inp / denom
+        r_cr = cr / denom
+        r_cw = cw / denom
+    elif steps > 1:
+        r_in = 1.0 / steps
+        r_cr = (steps - 1.0) / steps
+        r_cw = 0.0
+    else:
+        r_in, r_cr, r_cw = 1.0, 0.0, 0.0
+    eff_rate = r_in * price["input"] + r_cr * price["cache_read"] + r_cw * price["cache_write"]
+    return injected, replay, (replay * eff_rate) / TOKENS_PER_MILLION
+
+
 def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, service_home=None):
-    """Aggregate token usage and API-list-price equivalent cost across existing rooms."""
+    """Aggregate token usage, API-list-price cost, and CoDiscuss mechanism overhead across existing rooms."""
     start, end = bounds
     tz_name = dates["tz"]
     zone = report_zone_fn(tz_name)
     catalog = load_price_catalog(service_home)
+    is_host = _host_timeline(connection)
 
     day_list = _day_labels(dates, start, end, zone, local_date_fn)
     series_map = {day: {"day": day, "cost_usd": 0.0, "total_tokens": 0, "by_adapter": {}} for day in day_list}
 
     summary = _new_bucket()
+    host_bucket = _new_bucket()
+    protocol = {
+        "measured_requests": 0,
+        "covered_requests": 0,
+        "prompt_chars": 0,
+        "skill_chars": 0,
+        "estimated_injected_tokens": 0,
+        "estimated_replay_tokens": 0,
+        "estimated_cost_usd": 0.0,
+    }
     adapters = {}
     models = {}
     rooms = {}
@@ -127,6 +195,9 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
 
         _add_to_bucket(summary, covered, unpriced, inp, cr, cw, out, tokens, cost)
 
+        if is_host(room_id, row["member_name"], row["created_at"]):
+            _add_to_bucket(host_bucket, covered, unpriced, inp, cr, cw, out, tokens, cost)
+
         if adapter not in adapters:
             adapters[adapter] = _new_bucket(adapter=adapter)
         _add_to_bucket(adapters[adapter], covered, unpriced, inp, cr, cw, out, tokens, cost)
@@ -141,6 +212,21 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
         _add_to_bucket(rooms[room_id], covered, unpriced, inp, cr, cw, out, tokens, cost)
 
         if covered:
+            protocol["covered_requests"] += 1
+            prompt_chars = int(row["protocol_prompt_chars"] or 0)
+            skill_chars = int(row["protocol_skill_chars"] or 0)
+            llm_steps = int(row["llm_steps"] or 0)
+            if prompt_chars > 0 or skill_chars > 0:
+                protocol["measured_requests"] += 1
+                protocol["prompt_chars"] += prompt_chars
+                protocol["skill_chars"] += skill_chars
+                inj_tok, rep_tok, est_cost = _estimate_protocol_run(
+                    prompt_chars, skill_chars, llm_steps, inp, cr, cw, price
+                )
+                protocol["estimated_injected_tokens"] += inj_tok
+                protocol["estimated_replay_tokens"] += rep_tok
+                protocol["estimated_cost_usd"] += est_cost
+
             day = str(local_date_fn(row["created_at"], zone, tz_name))
             bucket = series_map.get(day)
             if bucket is None:
@@ -161,6 +247,22 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
     summary["cache_hit_rate"] = _cache_hit_rate(summary["input"], summary["cache_read"], summary["cache_write"])
     summary["pricing_source"] = catalog.source_info
 
+    host_cost = round(host_bucket["cost_usd"], 6)
+    host_overhead = {
+        **host_bucket,
+        "cost_usd": host_cost,
+        "cost_share": _share(host_cost, total_cost),
+        "token_share": _share(host_bucket["total_tokens"], total_tokens),
+    }
+
+    est_cost_total = round(protocol["estimated_cost_usd"], 6)
+    protocol_overhead = {
+        **protocol,
+        "estimated_cost_usd": est_cost_total,
+        "cost_share": _share(est_cost_total, total_cost),
+        "token_share": _share(protocol["estimated_replay_tokens"], total_tokens),
+    }
+
     series = []
     for day in sorted(series_map):
         bucket = series_map[day]
@@ -176,6 +278,10 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
 
     return {
         "summary": summary,
+        "overhead": {
+            "host": host_overhead,
+            "protocol_estimated": protocol_overhead,
+        },
         "series": series,
         "by_adapter": _finalize_buckets(adapters, total_cost, total_tokens, ("adapter",)),
         "by_model": _finalize_buckets(models, total_cost, total_tokens, ("model", "adapter")),

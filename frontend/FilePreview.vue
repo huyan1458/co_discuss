@@ -2048,7 +2048,7 @@ onBeforeUnmount(() => {
 
 <template>
   <UModal :open="preview_visible" :portal="in_pane ? splitHost : true" :title="preview_name" :description="active_path" :content="modal_content" :modal="!can_dock" :overlay="!can_dock" :transition="!can_dock && !fold_fading"
-    :ui="{ content: `project-editor${can_dock ? ' is-switchable' : ''}${docked ? ' is-docked' : ''}${in_pane ? ' is-in-pane' : ''}`, overlay: fold_fading ? 'project-editor-overlay-folding' : '' }" @update:open="value => value ? (open = true) : fold()">
+    :ui="{ content: `project-editor${can_dock ? ' is-switchable' : ''}${docked ? ' is-docked' : ''}${in_pane ? ' is-in-pane' : ''}${tab?.diff ? ' is-diff' : ''}`, overlay: fold_fading ? 'project-editor-overlay-folding' : '' }" @update:open="value => value ? (open = true) : fold()">
     <template #content>
      <div ref="frame" class="project-editor-frame" :class="{ 'is-docked': docked }" :style="{ '--file-device-pixel': `${1 / device_ratio}px` }" :data-preview-room="tab?.room_id" @touchstart.passive="preview_touch_start" @touchmove="preview_touch_move"
        @touchend="preview_touch_end" @touchcancel="cancel_touch">
@@ -2279,6 +2279,8 @@ onBeforeUnmount(() => {
     top: calc(round(nearest, 32px, var(--file-device-pixel)) - 32px); }
 }
 /* Split pane: the full height of the window's right side, joined to the messages by a line that can be dragged. */
+/* A diff shows a file list and two columns side by side, so its floating window may grow wider than a file's. */
+@media (min-width: 641px) { :global(.project-editor.is-diff) { width: min(1760px, calc(100vw - 48px)); } }
 :global(.project-editor.is-docked) { inset: 0 0 0 auto; width: var(--file-dock-width); height: 100dvh; margin: 0; }
 :global(.project-editor.is-in-pane) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
 .file-pane-back { position: sticky; left: 0; z-index: 1; flex: none; background: var(--ui-bg-elevated); }

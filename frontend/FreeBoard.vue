@@ -25,10 +25,9 @@ import MemberDescriptionDialog from "./MemberDescriptionDialog.vue";
 import MemberNameEdit from "./MemberNameEdit.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
-import { busy, same_model_source, shared_choices, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
+import { access_choice_checked, access_choices, busy, same_model_source, shared_choices, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
-import { access_label, access_options } from "../runner/expert_prompts.mjs";
 import MemoBlock from "./memo-block.js";
 import ExternalMemberDialog from "./ExternalMemberDialog.vue";
 import { copy_seat_link, declined, external_of, external_tag, revoke_member } from "./external-members.js";
@@ -434,28 +433,28 @@ function access_menu(member, batch = false) {
   const adapter = profile.adapter;
   return [{ label: t("项目权限"), icon: "i-lucide-folder-lock", disabled: !files.editable,
     ...(!files.editable && files.hint ? { description: files.hint } : {}),
-    children: access_options(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile)).map((option) => {
-      // The observer seat holds only a read-only member; the website refuses raising it.
-      const observer_locked = Boolean(member.observer && option.value !== "read");
+    children: access_choices(adapter, bridge.full_only_hint?.(adapter), bridge.restricted_access_hint(profile)).map((option) => {
+      // The observer seat holds only a read-only member that never asks for more; the website refuses raising it.
+      const observer_locked = Boolean(member.observer && (option.base !== "read" || option.ask));
       const disabled = Boolean(option.disabled || observer_locked);
       const reason = observer_locked
         ? t("旁观席成员只能只读，撤下旁观席后再调高")
         : option.disabled && option.hint ? t(option.hint) : undefined;
       return {
-        type: "checkbox", value: option.value, slot: "access", label: t(option.label), checked: files.value === option.value, disabled,
+        type: "checkbox", value: option.key, slot: "access", label: t(option.label), checked: access_choice_checked(option, files.value, files.ask), disabled,
         description: reason, title: reason || (option.hint ? t(option.hint) : undefined),
-        onSelect: () => batch ? bridge.set_member_access({ name: member.name, project_access: option.value })
-          : !disabled && switch_access(member, files.value, option.value),
+        onSelect: () => batch ? bridge.set_member_access({ name: member.name, project_access: option.base, ask_on_exceed: option.ask })
+          : !disabled && switch_access(member, files, option),
       };
     }) }];
 }
 
-/** Switch one member's project files; the change applies from its next request and keeps its session. */
-async function switch_access(member, current, project_access) {
-  if (current === project_access) return;
+/** Switch one member's project files and ask flag; the change applies from its next request and keeps its session. */
+async function switch_access(member, files, option) {
+  if (access_choice_checked(option, files.value, files.ask)) return;
   try {
-    if (!await bridge.set_member_access({ name: member.name, project_access })) return;
-    bridge.notify("info", t("{name} 已改为{access}，下次处理请求起生效。", { name: bridge.display_name(member.name), access: t(access_label(project_access)) }));
+    if (!await bridge.set_member_access({ name: member.name, project_access: option.base, ask_on_exceed: option.ask })) return;
+    bridge.notify("info", t("{name} 已改为{access}，下次处理请求起生效。", { name: bridge.display_name(member.name), access: t(option.label) }));
   } catch (error) { bridge.notify("error", error.message); }
 }
 
@@ -825,7 +824,7 @@ watch(() => room.value.id, () => { starting.value = false; });
             <div class="pb-member-body" :data-member="member.name">
               <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
-              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" mode="row" class="pb-member-usage" /></div>
+              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage" /></div>
             </div>
             <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
             </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>

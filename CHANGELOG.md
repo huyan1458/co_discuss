@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.80 (2026-12-17 03:07)
+
+- New: Member permissions add “Read · ask” and “Write · ask”, so actions beyond the level ask the owner on the run card first.
+- New: Member cards show cache freshness and time left, plus roughly how much more continuing after expiry costs.
+- New: Usage statistics now show CoDiscuss's own overhead and can switch to “Tokens only”.
+- Changed: The new-room and invite panels can “Restore default order” in one click.
+
 ## 0.6.79 (2026-12-16 23:52)
 
 - New: Room creation now uses a two-step full-screen wizard, with a redesigned invite panel and animated platform mascots.

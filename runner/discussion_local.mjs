@@ -1,7 +1,7 @@
 /** Own the local website and the discussion service it starts; local stop also stops a pre-existing service. */
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -29,13 +29,15 @@ const SERVICE_REVIVE_MS = 10_000;
 const CONNECTION_TOKEN_BYTES = 32;
 const BIND_MARK = '#codiscuss-bind=';
 const LOCAL_HELP = t(`用法：codiscuss local open|start|status|stop [--json]
-      codiscuss local connect "接入码" [--no-open]
-      codiscuss local connect SITE [--setup-key KEY] [--no-open]
+      codiscuss local connect "接入码" [--kind docker|cloudflare] [--no-open]
+      codiscuss local connect SITE [--setup-key KEY] [--kind docker|cloudflare] [--no-open]
       codiscuss local disconnect SITE
 
 connect 把这台电脑绑定到线上网站（只用于外出时中转，网站不存房间、不设账号）：用部署者的一次性绑定令牌登记本机，
   Docker 入口请从 docker logs 复制完整接入码。Cloudflare 可用部署电脑生成的接入码或 --setup-key，未提供时在部署电脑上通过已登录的 wrangler 生成。
   之后在电脑本机网页“设置 → 账号 → 添加设备”扫码配对外出设备。
+  一台电脑只连一个中转入口：已连着另一个时拒绝，换用新入口请运行 codiscuss admin site connect "接入码" --switch。
+  --kind 只决定管理面板显示的接法，省略时粘接入码算 Docker 入口，填网站地址算 Cloudflare 入口。
   自托管 Python 站点：在网站“设置 → 账号 → 绑定电脑”生成令牌，带 --setup-key 绑定后同样用扫码配对设备；
   不带令牌则打开连接链接，只连接这台电脑上的浏览器。
 disconnect 撤销该站点的新启动权限（含其他设备经网站转来的启动）；已运行的讨论须另行暂停。
@@ -63,6 +65,22 @@ export function parse_access_code(value) {
   return { site: connection_site(text.slice(0, mark)), setup_key };
 }
 
+// The management panel's record of the current relay entry and its way (`docker` or `cloudflare`), which only names
+// the entry on its "远程访问" page; binding from the command line keeps it too, so both ways agree on one entry.
+export const REMOTE_FILE = 'panel-remote.json';
+export const REMOTE_KINDS = ['docker', 'cloudflare'];
+
+/** Read the panel's record of the current relay entry, or {} when there is none. */
+export function read_remote_entry(home) {
+  try { return JSON.parse(readFileSync(join(home, REMOTE_FILE), 'utf8')); } catch { return {}; }
+}
+
+/** Replace the panel's record of the current relay entry; null removes it. */
+export function save_remote_entry(home, value) {
+  if (value) atomic_json(join(home, REMOTE_FILE), value);
+  else rmSync(join(home, REMOTE_FILE), { force: true });
+}
+
 /** Save only a token hash, or revoke this site's connection without touching active discussions. */
 export function save_site_connection(home, site, token = null) {
   const origin = connection_site(site);
@@ -77,7 +95,7 @@ export function save_site_connection(home, site, token = null) {
 }
 
 /** Start the local service and open a site-bound connection whose credential stays in the URL fragment. */
-async function connect_site(home, site, { no_open, setup_key, relay_only }) {
+async function connect_site(home, site, { no_open, setup_key, relay_only, kind }) {
   const origin = connection_site(site);
   const local = await start_local(home);
   // The online website keeps no rooms or accounts: this computer binds itself with the deployer's one-time token.
@@ -85,7 +103,14 @@ async function connect_site(home, site, { no_open, setup_key, relay_only }) {
   const state = await fetch(`${origin}/api/admin`, { redirect: 'error', signal: AbortSignal.timeout(10000) }).then(response => response.json()).catch(() => ({}));
   // The management panel asks for a relay only (--relay-only): it does not list or manage self-hosted bindings.
   if (state.devices || (state.pairing && setup_key && !relay_only)) {
+    // One relay entry at a time, as in the panel; the panel itself binds with --relay-only while it switches.
+    if (state.devices && !relay_only) {
+      const { machine_links } = await import('./remote_launch.mjs');
+      const other = Object.entries(machine_links(home).sites || {}).find(([item, link]) => item !== origin && link?.id && link?.private_key && !link.queue_only)?.[0];
+      if (other) throw new Error(t('这台电脑已连着入口 {value1}。换用新入口请运行 codiscuss admin site connect "接入码" --switch（已配对的设备要在新入口重新扫码）', { value1: other }));
+    }
     await bind_machine(home, origin, setup_key, { queue_only: !state.devices });
+    if (state.devices && !relay_only) save_remote_entry(home, { site: origin, kind: REMOTE_KINDS.includes(kind) ? kind : 'cloudflare' });
     if (!no_open) open_site(signed_site_url(`${local.url}/#settings=devices`, home));
     return { connected: origin, local_url: local.url, url: `${local.url}/#settings=devices`, bound: true };
   }
@@ -376,7 +401,7 @@ function local_summary(command, result, opened) {
  */
 export async function local_main(args, output) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-    'no-open': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, 'setup-key': { type: 'string' },
+    'no-open': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, 'setup-key': { type: 'string' }, kind: { type: 'string' },
     'relay-only': { type: 'boolean' },
   } });
   const [command = 'open', site] = positionals;
@@ -390,10 +415,13 @@ export async function local_main(args, output) {
   };
   if (['connect', 'disconnect'].includes(command)) {
     if (positionals.length !== 2 || (values['no-open'] && command !== 'connect')) throw new Error(LOCAL_HELP);
+    if (values.kind !== undefined && (command !== 'connect' || !REMOTE_KINDS.includes(values.kind))) throw new Error(LOCAL_HELP);
     const code = command === 'connect' && parse_access_code(site);
     const origin = code?.site || connection_site(site);
     const result = command === 'connect'
-      ? await connect_site(home, origin, { no_open: values['no-open'], setup_key: code?.setup_key || values['setup-key'], relay_only: values['relay-only'] })
+      ? await connect_site(home, origin, { no_open: values['no-open'], setup_key: code?.setup_key || values['setup-key'], relay_only: values['relay-only'],
+        // A pasted access code is what a Docker entry prints; a bare address is a Cloudflare site deployed from here.
+        kind: values.kind ?? (code ? 'docker' : 'cloudflare') })
       : (save_site_connection(home, origin), { disconnected: origin });
     report(result, command === 'connect' && !values['no-open']);
     return result;

@@ -111,6 +111,35 @@ export function add_excerpt(excerpt) {
 }
 
 /**
+ * An experience-page annotation (`annotation_list` row `{ id, branch, ranges: [{ start, end, saved_start, saved_end,
+ * text }], note }`) as composer excerpts, one per range: the annotated strategy text is the quote, and the note is the
+ * last range's comment, so the owner can add a sentence before sending. A lost range keeps the line it was saved at.
+ */
+export function annotation_excerpts(annotation) {
+  const ranges = annotation.ranges || [];
+  return ranges.map((range, index) => {
+    const start = Number(range.start ?? range.saved_start) || 0;
+    return { path: "", name: "", annotation_id: String(annotation.id), branch: annotation.branch || "main", start,
+      end: Number(range.end ?? range.saved_end) || start, text: String(range.text ?? ""),
+      comment: index === ranges.length - 1 ? String(annotation.note ?? "") : "" };
+  });
+}
+
+/**
+ * Add excerpts to a room's composer: the shown room's directly, any other room's to its stash, which that room's view
+ * takes back when it opens (ChannelDiscussion).
+ */
+export function quote_in_room(room_id, shown_room_id, excerpts) {
+  const made = excerpts.map((excerpt) => ({ ...excerpt, id: ++excerpt_serial }));
+  if (room_id === shown_room_id) file_preview.excerpts = [...file_preview.excerpts, ...made];
+  else {
+    const kept = room_quotes.get(room_id);
+    room_quotes.set(room_id, { refs: kept?.refs || [], excerpts: [...(kept?.excerpts || []), ...made] });
+  }
+  file_preview.focus_composer++;
+}
+
+/**
  * Put a visual panel's result above the composer as a quote of its message, replacing that panel's earlier result.
  * Sent as a quote, its text can neither call members nor run a room command. The composer is not focused, so a phone
  * keyboard does not open on its own. Returns "added" or "replaced".
@@ -129,6 +158,10 @@ export function put_visual_result(visual, text) {
 /** Where an excerpt came from, as the composer's list shows it. */
 export function excerpt_source(excerpt) {
   if (excerpt.message_id) return `${excerpt.name} #${excerpt.message_id}`;
+  if (excerpt.annotation_id) {
+    const values = { branch: excerpt.branch, value1: excerpt.start, value2: excerpt.end };
+    return excerpt.start === excerpt.end ? t('主持策略 · {branch} · 第 {value1} 行', values) : t('主持策略 · {branch} · 第 {value1}–{value2} 行', values);
+  }
   const { start: value1, end: value2, diff_side } = excerpt;
   const values = { value1, value2 };
   const lines = !value1 ? "" : diff_side === "old"
@@ -550,6 +583,8 @@ export function excerpt_lines({ start, end, diff_side }) {
 function excerpt_origin(excerpt) {
   if (excerpt.diff_side) return `\`${excerpt.path}\`（执行 #${excerpt.execution_id} · ${JSON.stringify(excerpt.diff_member || "")}）`;
   if (excerpt.message_id) return `${excerpt.name} 的消息 #${excerpt.message_id}`;
+  // A strategy annotation handed to MOSS: the branch and annotation ID let MOSS find it with `assist_read` / annotation_list.
+  if (excerpt.annotation_id) return `主持策略批注（分支 ${JSON.stringify(excerpt.branch || "")} · 批注 ID ${excerpt.annotation_id}）`;
   if (excerpt.attachment_id) {
     const owner = excerpt.attachment_message_id ? `消息 #${excerpt.attachment_message_id} 的附件` : "附件";
     return `${owner} \`${excerpt.name}\`（附件 ID ${excerpt.attachment_id}）`;
@@ -601,6 +636,10 @@ function read_excerpt_head(line) {
 function origin_fields(origin) {
   let match = origin.match(/^(.*) 的消息 #(\d+)$/);
   if (match) return { path: `#${match[2]}`, name: match[1], message_id: Number(match[2]) };
+  match = origin.match(/^主持策略批注（分支 ("(?:[^"\\]|\\.)*") · 批注 ID ([^）]+)）$/);
+  if (match) {
+    try { return { path: "", name: "", branch: JSON.parse(match[1]), annotation_id: match[2] }; } catch { return null; }
+  }
   match = origin.match(/^(?:消息 #(\d+) 的附件|附件) `(.+)`（附件 ID ([^）]+)）$/);
   if (match) return { path: match[2], name: match[2], attachment_id: /^\d+$/.test(match[3]) ? Number(match[3]) : match[3], attachment_message_id: Number(match[1]) || 0 };
   match = origin.match(/^`(.+)`$/);

@@ -185,8 +185,9 @@ export function list_remote_directories({ path = '', offset = 0 } = {}, { projec
 const SIGNED_APPROVALS = 'signed-approvals';
 
 /** One file per request, named after everything the device saw, so an allow fits no other request. */
-function approval_file(directory, { chat_id, request_id, tool, command, expires_at }) {
-  const seen = JSON.stringify([chat_id, request_id, tool, command || '', expires_at]);
+function approval_file(directory, { chat_id, execution_id, request_id, tool, command, expires_at }) {
+  const turn = execution_id === undefined ? chat_id : `execution:${execution_id}`;
+  const seen = JSON.stringify([turn, request_id, tool, command || '', expires_at]);
   return join(directory, SIGNED_APPROVALS, `${createHash('sha256').update(seen).digest('hex')}.json`);
 }
 

@@ -28,8 +28,8 @@ import { API_PROVIDERS, admin_key_record, api_base_url, save_api_key, saved_api_
 import { speech_key_ref } from './tts.mjs';
 import { STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
 import { ensure_tunnel, stop_tunnel, start_tunnel_setup, tunnel_setup_state, tunnel_status } from './hosting_tunnel.mjs';
-import { pairing_origins, update_pairing_origins, RELAY_REGIONS } from './device_auth.mjs';
-import { discard_machine_links, machine_links, readable_machine_links, save_machine_links, set_aside_machine_links } from './remote_launch.mjs';
+import { machine_fingerprint, pairing_origins, revoke_site_devices, site_device_count, start_pairing, update_pairing_origins, RELAY_REGIONS } from './device_auth.mjs';
+import { discard_machine_links, keyed_links, machine_links, readable_machine_links, save_machine_links, set_aside_machine_links } from './remote_launch.mjs';
 import { network_report } from './network_log.mjs';
 import { read_relay_health, request_relay_reconnect } from './relay_health.mjs';
 import { instance_recovery } from './instance_recovery.mjs';
@@ -49,7 +49,7 @@ import { BUNDLED_CATALOG_PATH } from './bundled_catalog.mjs';
 import { list_workflows, workflows_home } from './workflows.mjs';
 import { launch_settings, order_command, owner_documents, save_launch_settings, save_managed_prompt } from './discussion_launch.mjs';
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
-import { local_status, save_site_connection } from './discussion_local.mjs';
+import { local_status, read_remote_entry, save_remote_entry, save_site_connection, REMOTE_KINDS } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { pricing_status, refresh_pricing_cache, set_pricing_auto_refresh } from './pricing.mjs';
 import { atomic_json } from './files.mjs';
@@ -1030,7 +1030,7 @@ export function error_body(error) {
   return { error: error_text.template.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(error_text.params, name) ? String(error_text.params[name]) : match),
     error_text, ...(Number.isSafeInteger(error.retry_after_sec) && error.retry_after_sec > 0
       ? { retry_after_sec: error.retry_after_sec, ...(error.code === 'full' ? { code: error.code } : {}) } : {}),
-    ...(error.code === 'daily_limit' ? { code: error.code } : {}),
+    ...(['daily_limit', 'release_failed'].includes(error.code) ? { code: error.code } : {}),
     ...(error.order_code ? { code: error.order_code, ...(error.details ? { details: error.details } : {}) } : {}) };
 }
 
@@ -1114,6 +1114,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     save_api_key, list_keys, remove_key, use_shared_programs, set_account_clis, service_overview, run_owner_service, latest_version, published_versions, check_package, begin_update,
     set_account_external, reconcile_external, autostart_enabled, set_autostart, entry_overview, start_entry, stop_entry, stop_tunnel, keep_tunnel, start_tunnel_setup, set_entry_way, set_relay_url, connect_site, make_access_code, join_relay, protect_account, start_verified, pricing_status, set_pricing_auto_refresh, refresh_pricing_cache, hand_over: () => {}, ...ops };
   const windows = process.platform === 'win32';
+  // A switch of entry cut short (the panel stopped between binding the new site and leaving the old) is finished here.
+  try { finish_switch(data); } catch { /* Retried at the next start. */ }
   const run_service = async command => {
     if (command !== 'start') await op.run_owner_service(data, 'stop');
     if (command !== 'stop') await op.run_owner_service(data, 'start');
@@ -1218,6 +1220,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (path === '/api/storage/steward' && method === 'POST') return panel_storage_steward(data);
     if (path === '/api/notify/moss-groups' && method === 'POST') return panel_moss_groups(data, body);
     if (path === '/api/notify/moss-bots' && method === 'POST') return panel_moss_request(data, 'moss-bots', body);
+    if (path === '/api/agent-software' && method === 'POST') return panel_moss_request(data, 'agent-software', body);
     if (path === '/api/storage/clean' && method === 'POST') return panel_clean(data, site_url(data), body);
     if (path === '/api/storage/repair' && method === 'POST') return panel_repair(data, site_url(data), body);
     if (path === '/api/storage/attachments' && method === 'POST') return panel_room_attachments(site_url(data), body);
@@ -1230,6 +1233,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       const service = op.service_overview(data), bound = bound_site(data);
       const restarts = hosting ? recovery.status() : {};
       return { libreoffice: soffice_status(), hosting, hosting_available: windows, version: VERSION, service, online_site: bound?.site || '', relay_region: bound?.region ?? 'apac', platform: process.platform,
+        remote: remote_overview(data, bound),
         relay_health: read_relay_health(data, bound, service.running && service.pid),
         launcher: windows && existsSync(launcher_path(data)), autostart: windows && op.autostart_enabled(), login_methods: LOGIN_METHODS, login_programs: cli_login_programs(), providers: API_PROVIDERS,
         ...(hosting ? { accounts: (await op.list_accounts(data)).map(item => ({ ...item, last_restart: restarts[item.name] })), clis: op.shared_cli_state(), entry: await op.entry_overview(data, { reach: false }) }
@@ -1239,7 +1243,11 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'GET' && section === 'entry' && !name) return hosting ? op.entry_overview(data) : null;
     // This computer: the owner's own service, its updates and login autostart.
     // The owner's site opens in the default browser (not the panel's own window), through a signed link while it is protected.
-    if (method === 'POST' && section === 'service' && name === 'open') { open_browser(signed_site_url(site_url(data), data)); return { ok: true }; }
+    if (method === 'POST' && section === 'service' && name === 'open') {
+      // "管理设备" opens the local page's device list, which stays the one place to list, revoke and renew devices.
+      open_browser(signed_site_url(body?.view === 'devices' ? `${site_url(data)}/#settings=devices` : site_url(data), data));
+      return { ok: true };
+    }
     if (method === 'POST' && section === 'service' && ['start', 'stop', 'restart'].includes(name)) return run_service(name);
     if (method === 'GET' && section === 'update' && name === 'progress') return update_job(data) || { status: 'none' };
     if (method === 'GET' && section === 'update' && name === 'versions') return { current: op.service_overview(data).version || VERSION, versions: await op.published_versions() };
@@ -1314,7 +1322,8 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     }
     // The owner's own online site: bound, checked and left here whether or not this computer hosts accounts.
     if (method === 'POST' && section === 'site' && name === 'connect') { const bound = await bind_online_site(data, body, op.connect_site); after_change(); return bound; }
-    if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data); after_change(); return left; }
+    if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data, { force: body?.force === true }); after_change(); return left; }
+    if (method === 'POST' && section === 'site' && name === 'pair') return pair_remote_device(data, body || {});
     if (section === 'site' && name === 'origins' && ['GET', 'POST'].includes(method)) {
       const bound = bound_site(data);
       if (!bound) throw panel_error('尚未绑定自建中转');
@@ -1372,7 +1381,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // The access code: made on the computer that deployed the online site, pasted on a hosting computer.
     if (method === 'GET' && section === 'site' && name === 'code') return { ...deploy_settings(data), site: deploy_settings(data).site || bound_site(data)?.site || '' };
     if (method === 'POST' && section === 'site' && name === 'code') return op.make_access_code(data, body);
-    if (method === 'POST' && section === 'relay' && name === 'join') return op.join_relay(data, body.code);
+    if (method === 'POST' && section === 'relay' && name === 'join') { const joined = await op.join_relay(data, body.code, { switch: body.switch === true, force: body.force === true, kind: body.kind }, op.connect_site); after_change(); return joined; }
     // The outside address: a Cloudflare tunnel set up by a job of its own (it waits for the owner in the browser).
     if (method === 'POST' && section === 'tunnel' && name === 'reconnect') {
       reconnecting_tunnel ??= reconnect_tunnel(data).finally(() => { reconnecting_tunnel = null; });
@@ -1584,11 +1593,76 @@ async function keep_tunnel(data) {
   return ensure_tunnel(data, want, port, running);
 }
 
-/** The online site this computer is bound to (`codiscuss local connect`) and its id there, or null. */
-function bound_site(data) {
+/** The online sites this computer is bound to as relays, in the order they were saved. */
+function relay_links(data) {
   // A self-hosted Python site (queue only) is bound the same way but is not a relay this panel manages.
-  const [site, link] = Object.entries(machine_links(data).sites || {}).find(([, item]) => item?.id && item?.private_key && !item.queue_only) || [];
+  return Object.entries(machine_links(data).sites || {}).filter(([, item]) => item?.id && item?.private_key && !item.queue_only);
+}
+
+/**
+ * The online site this computer is bound to (`codiscuss local connect`) and its id there, or null. The panel's current
+ * entry comes first, so a switch cut short between binding the new site and leaving the old one still answers the new.
+ */
+function bound_site(data) {
+  const links = relay_links(data), current = remote_settings(data).site;
+  const [site, link] = links.find(([origin]) => origin === current) || links[0] || [];
   return site ? { site, machine: link.id, region: RELAY_REGIONS.includes(link.relay_region) ? link.relay_region : 'apac' } : null;
+}
+
+// Which way the current entry was set up (`docker` or `cloudflare`), kept beside its address (`panel-remote.json`, also
+// written by `codiscuss local connect`). It only names the entry on the "远程访问" page; nothing else depends on it.
+const remote_settings = read_remote_entry;
+
+/** The way of the current entry; a binding made before the panel recorded one was a Cloudflare entry. */
+function remote_kind(data, bound) {
+  const saved = remote_settings(data);
+  return bound && saved.site === bound.site && REMOTE_KINDS.includes(saved.kind) ? saved.kind : 'cloudflare';
+}
+
+/**
+ * Leave one relay binding on this computer, then forget its devices so they never carry over to the next site. The
+ * binding goes first: should forgetting the devices fail, they are only kept, never left without the binding's removal.
+ */
+function leave_relay(data, site) {
+  save_site_connection(data, site);
+  return revoke_site_devices(data, site);
+}
+
+/**
+ * Finish a switch the panel was stopped in the middle of. Only the entry the switch recorded as being left goes, and only
+ * once the new one is bound; any other binding (one made with `codiscuss local connect`, say) is never touched.
+ */
+function finish_switch(data) {
+  const saved = remote_settings(data), switching = saved.switching;
+  if (!switching) return;
+  const sites = relay_links(data).map(([site]) => site);
+  if (!sites.includes(switching.to)) { save_remote_entry(data, { site: saved.site, kind: saved.kind }); return; }
+  if (switching.from !== switching.to && sites.includes(switching.from)) leave_relay(data, switching.from);
+  save_remote_entry(data, { site: switching.to, kind: switching.kind });
+}
+
+/**
+ * The current entry for the "远程访问" page: its way, how many devices are paired through it, and the hosted accounts
+ * that invite external experts through it (they stop on a switch; those on the owner's domain do not use it).
+ */
+function remote_overview(data, bound) {
+  if (!bound) return { kind: '', devices: 0, accounts: [] };
+  const accounts = Object.entries(read_account_sites(data)).filter(([, record]) => !record.direct).map(([name]) => name);
+  return { kind: remote_kind(data, bound), devices: site_device_count(data, bound.site), accounts };
+}
+
+/**
+ * Start pairing a device through the current entry, as "添加设备" in the local page does. An entry reached by IP address
+ * cannot use passkeys, so it only pairs devices allowed to go without one (chosen by the person at this computer).
+ */
+function pair_remote_device(data, { temporary, without_passkey }) {
+  const bound = bound_site(data);
+  if (!bound) throw panel_error('尚未绑定自建中转');
+  if (/^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(bound.site).hostname) && without_passkey !== true)
+    throw panel_error('入口地址是 IP，不支持通行密钥：请勾选“免通行密钥”后再添加设备');
+  const link = keyed_links(data).sites[bound.site];
+  return start_pairing(data, { site: bound.site, machine: link.id, fingerprint: machine_fingerprint(link),
+    temporary: temporary === true, without_passkey: without_passkey === true });
 }
 
 /** Read and compare the public version only, without sending any local credentials. */
@@ -1736,14 +1810,14 @@ function make_access_code(data, { config, site }) {
  * On a hosting computer: join the online relay with an access code, each step reported. Bind to the site (unless bound
  * already), take the entry address the site gives, then turn the relay on, which starts what it needs.
  */
-async function join_relay(data, text) {
+async function join_relay(data, text, { switch: switching = false, force = false, kind } = {}, connect = connect_site) {
   const { parse_access_code } = await import('./discussion_local.mjs');
   const code = parse_access_code(text);
   if (!code) throw panel_error('接入码不对，请粘贴 Docker 容器日志或 Cloudflare 部署电脑生成的完整接入码。');
-  const { site, setup_key: token } = code;
+  const { site } = code;
   const steps = [];
   if (bound_site(data)?.site === site) steps.push(t('已接入 {value1}', { value1: site }));
-  else { await connect_site(data, site, token); steps.push(t('已接入 {value1}', { value1: site })); }
+  else { await bind_online_site(data, { site: text, switch: switching, force, kind }, connect); steps.push(t('已接入 {value1}', { value1: site })); }
   const entry_url = await site_entry_url(site);
   await set_relay_url(data, entry_url);
   steps.push(t('入口地址 {value1}', { value1: entry_url }));
@@ -1782,30 +1856,98 @@ function connect_site(data, site, setup_key) {
   });
 }
 
-/** Bind this computer to the owner's online site; it has one at a time, and the address must be such a site. */
-async function bind_online_site(data, { site, setup_key }, connect) {
+/**
+ * Release the hosted accounts bound under this computer's online site; those on the owner's domain do not use it. A
+ * failure stops here, to be retried (#5617, #5660), or, when the owner forces it because the old site cannot be reached,
+ * the accounts' own bindings go anyway and their records stay behind on that site (#37028).
+ */
+async function release_site_accounts(data, { force = false, leaving = '' } = {}) {
+  const released = [];
+  for (const [name, record] of Object.entries(read_account_sites(data))) {
+    if (record.direct) continue;
+    try { await change_external(data, name, false, { removing: force }); }
+    catch (error) {
+      const template = leaving ? '没能在旧入口 {site} 上释放托管账号 {name}（{reason}），仍在使用旧入口。旧入口已连不上时可以强制切换：本机照常移除这些账号的绑定，旧入口服务器上它们的记录会残留。'
+        : '没能在入口 {site} 上释放托管账号 {name}（{reason}），没有解绑。入口已连不上时可以强制解绑：本机照常移除这些账号的绑定，入口服务器上它们的记录会残留。';
+      throw Object.assign(panel_error(template, { site: record.site, name, reason: error.message }), { status: 409, code: 'release_failed' });
+    }
+    released.push(name);
+  }
+  return released;
+}
+
+/** Ask an address whether it is a codiscuss entry that takes computers, before anything on this computer changes. */
+async function check_entry_site(origin) {
+  const answer = await fetch_outside(`${origin}/api/admin`, OUTSIDE_TIMEOUT_MS, { redirect: 'error' }).then(response => response.json()).catch(() => ({}));
+  if (!answer.devices) throw panel_error('这个地址不是共议线上站点：{value1}', { value1: origin });
+}
+
+/**
+ * Bind this computer to the owner's online site; it has one at a time, and the address must be such a site. Bound to
+ * another one already, it is refused unless `switch` is asked: then the new site is bound first and the old one left only
+ * once that worked, since an access code works once and a failed switch must not leave the computer with neither (#36925).
+ */
+async function bind_online_site(data, { site, setup_key, kind, switch: switching, force }, connect) {
   const bound = bound_site(data);
+  if (kind !== undefined && kind !== '' && !REMOTE_KINDS.includes(kind)) throw panel_error('接法只能是 docker 或 cloudflare');
   // An access code (`站点/#codiscuss-bind=令牌`) carries both, so one paste binds (user 2026-11-19, #5469).
   const { parse_access_code } = await import('./discussion_local.mjs');
   const code = parse_access_code(site);
   if (code) ({ site, setup_key } = code);
   let origin;
   try { origin = new URL(String(site || '').trim()).origin; } catch { throw panel_error('线上网站地址格式不对，请填写入口地址（如 https://relay.example.com）或完整接入码。'); }
-  if (bound && bound.site !== origin) throw panel_error('这台电脑已绑定 {value1}，请先解绑', { value1: bound.site });
-  const result = await connect(data, origin, setup_key);
-  if (!result) throw panel_error('这个地址不是共议线上站点：{value1}', { value1: origin });
-  return result;
+  const replacing = bound && bound.site !== origin ? bound : null;
+  let released = [];
+  if (replacing) {
+    if (switching !== true) throw Object.assign(panel_error('这台电脑已绑定 {value1}。要换用新入口，请在“远程访问”页点“切换”，或在命令行加 --switch（已配对的设备要在新入口重新扫码）', { value1: replacing.site }), { status: 409 });
+    if (entry_settings(data).relay_enabled) throw panel_error('托管账号入口的自建中转还开着，请先关闭它');
+    await check_entry_site(origin);
+    released = await release_site_accounts(data, { force: force === true, leaving: replacing.site });
+  }
+  const keep = remote_settings(data);
+  const way = REMOTE_KINDS.includes(kind) ? kind : keep.site === origin && REMOTE_KINDS.includes(keep.kind) ? keep.kind : 'cloudflare';
+  // Recorded before binding: should the panel stop between binding the new site and leaving the old, the next start
+  // finishes the switch by leaving exactly this old site (`finish_switch`).
+  if (replacing) save_remote_entry(data, { site: keep.site, kind: keep.kind, switching: { from: replacing.site, to: origin, kind: way } });
+  let result;
+  try { result = await connect(data, origin, setup_key); }
+  catch (failure) {
+    if (replacing) save_remote_entry(data, { site: keep.site, kind: keep.kind });
+    if (!released.length) throw failure;
+    throw new Error(t('{reason}（仍在使用 {site}；这些托管账号已停止邀请外部专家，需要时重新开启：{names}）', { reason: failure.message, site: replacing.site, names: released.join('、') }));
+  }
+  if (!result || !relay_links(data).some(([item]) => item === origin)) {
+    if (replacing) save_remote_entry(data, { site: keep.site, kind: keep.kind });
+    throw panel_error('这个地址不是共议线上站点：{value1}', { value1: origin });
+  }
+  const revoked = replacing ? leave_relay(data, replacing.site) : 0;
+  save_remote_entry(data, { site: origin, kind: way });
+  const again = replacing ? await reenable_accounts(data, released) : {};
+  return { ...bound_site(data), kind: remote_kind(data, bound_site(data)), ...(replacing ? { replaced: replacing.site, revoked_devices: revoked, released_accounts: released, ...again } : {}) };
+}
+
+/**
+ * Turn external experts back on for the accounts a switch released, now under the new entry (owner #37069), so their new
+ * addresses can be sent on at once. The switch is done whatever happens here; one that fails is retried by the
+ * reconcile every minute, which would set them all up on its own anyway.
+ */
+async function reenable_accounts(data, names) {
+  const reenabled_accounts = [], reenable_failed = [];
+  for (const name of names) {
+    try { await change_external(data, name, true); reenabled_accounts.push(name); }
+    catch (error) { reenable_failed.push({ name, reason: error.message }); }
+  }
+  return { reenabled_accounts, reenable_failed };
 }
 
 /** Leave the online site: its paired devices can no longer reach this computer. The hosted accounts' address depends on it. */
-async function disconnect_site(data) {
+async function disconnect_site(data, { force = false } = {}) {
   const bound = bound_site(data);
   if (!bound) return { disconnected: '' };
   if (entry_settings(data).relay_enabled) throw panel_error('托管账号入口的自建中转还开着，请先关闭它');
-  // The accounts bound under this computer are released first (a failure stops here, to be retried); those reached on
-  // the owner's domain do not use the online site (#5617, #5660).
-  for (const [name, record] of Object.entries(read_account_sites(data))) if (!record.direct) await change_external(data, name, false);
-  save_site_connection(data, bound.site);
+  await release_site_accounts(data, { force: force === true });
+  leave_relay(data, bound.site);
+  save_remote_entry(data, null);
   return { disconnected: bound.site };
 }
 
@@ -1866,7 +2008,7 @@ async function set_account_external(data, name, on, bind = bind_account_site, { 
     return { external: true, site };
   }
   const bound = bound_site(data);
-  if (!bound) throw panel_error('这台电脑未绑定自建中转，请在管理面板“本机 → 自建中转”处绑定');
+  if (!bound) throw panel_error('这台电脑未绑定自建中转，请在管理面板“远程访问”页启用');
   const answer = await fetch_outside(`${bound.site}/api/machines/${bound.machine}/setup`, OUTSIDE_TIMEOUT_MS,
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Machine-Token': machine_links(data).sites[bound.site].token }, body: '{}' });
   const given = await answer.json().catch(() => ({}));

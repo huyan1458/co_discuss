@@ -12,11 +12,11 @@ import RelayReconnect from "./RelayReconnect.vue";
 import TunnelDialog from "./TunnelDialog.vue";
 import { t } from '../i18n.js';
 
-const { state, reload, notify, binding } = inject("panel");
+const { state, reload, notify, choose } = inject("panel");
 const entry = computed(() => state.value.entry || { running: false, port: 0, public_url: "", relay_enabled: false, tunnel_enabled: false, relay: {} });
 const entry_busy = ref(""), tunnel_open = ref(false);
 const WAYS = [
-  { key: "relay", icon: "i-lucide-cloud", label: t('自建中转'), note: t('使用本机的自建中转。请先在“本机 → 自建中转”绑定。'), turned_on: t('已开启自建中转'), turned_off: t('已关闭自建中转') },
+  { key: "relay", icon: "i-lucide-cloud", label: t('自建中转'), note: t('使用本机的自建中转。请先在“远程访问”页启用。'), turned_on: t('已开启自建中转'), turned_off: t('已关闭自建中转') },
   { key: "tunnel", icon: "i-lucide-globe", label: t('Cloudflare 隧道'), note: t('通过 Cloudflare 隧道访问这台电脑，需要有托管在 Cloudflare 上的域名。'), turned_on: t('已开启 Cloudflare 隧道'), turned_off: t('已关闭 Cloudflare 隧道') },
 ];
 const enabled = (way) => Boolean(entry.value[`${way}_enabled`]);
@@ -24,7 +24,7 @@ const ways_on = computed(() => WAYS.filter((item) => enabled(item.key)));
 // With both on, new accounts are given the owner's domain: direct, and outside the Workers quota.
 const default_way = computed(() => (ways_on.value.length > 1 ? "tunnel" : ""));
 // The relay needs this computer bound to an online site (its entry address is fetched on turning it on); the tunnel, its setup.
-// The relay needs only the computer's binding ("本机 → 自建中转", #5494); turning it on fetches the entry address itself.
+// The relay needs only the computer's binding ("远程访问" page, #5494, #36925); turning it on fetches the entry address itself.
 const prepared = (way) => (way === "relay" ? Boolean(state.value.online_site) : Boolean(entry.value.tunnel));
 // The tunnel as cloudflared reports it: connected to Cloudflare, running but not (yet) connected, or not running.
 // Shown on a way that is on until the panel's check over the network answers.
@@ -45,7 +45,7 @@ const relay_state = computed(() => {
 // What the row of a way shows under its explanation: its address and state once prepared.
 function detail(way) {
   if (way === "relay" && prepared("relay")) {
-    // Until turned on there is no entry address yet; the site itself is shown in "本机 → 自建中转".
+    // Until turned on there is no entry address yet; the site itself is shown on the "远程访问" page.
     return entry.value.relay?.link ? { text: entry.value.relay.link, address: entry.value.relay.link, state: enabled("relay") ? relay_state.value : null } : null;
   }
   if (way === "tunnel" && prepared("tunnel")) return { text: entry.value.public_url, address: entry.value.public_url, state: enabled("tunnel") ? tunnel_state.value : null };
@@ -103,8 +103,8 @@ async function copy(text) {
         <USwitch :model-value="enabled(item.key)" :loading="entry_busy === item.key" :disabled="!prepared(item.key) || Boolean(entry_busy)" :title="!prepared(item.key) ? way_state(item.key).label : undefined" :aria-label="t('开启或关闭{value1}', { value1: item.label })" @update:model-value="(on) => toggle_way(item, on)" />
       </template>
       <template #actions>
-        <!-- Binding is the computer's (shared with the administrator's entry); the same dialog as "本机 → 自建中转" opens here. -->
-        <button v-if="item.key === 'relay'" type="button" class="panel-button is-outline is-small" :disabled="prepared('relay')" :title="prepared('relay') ? t('已绑定') : undefined" @click="binding++"><UIcon name="i-lucide-link" />{{ t('绑定') }}</button>
+        <!-- Binding is the computer's (shared with the administrator's entry) and is done on the "远程访问" page alone. -->
+        <button v-if="item.key === 'relay'" type="button" class="panel-button is-outline is-small" :disabled="prepared('relay')" :title="prepared('relay') ? t('已绑定') : undefined" @click="choose('remote')"><UIcon name="i-lucide-arrow-right" />{{ t('去启用') }}</button>
         <button type="button" class="panel-button is-outline is-small" :disabled="!enabled(item.key) || !detail(item.key)?.address" :title="!enabled(item.key) || !detail(item.key)?.address ? way_state(item.key).label : undefined" @click="copy(detail(item.key).address)"><UIcon name="i-lucide-copy" />{{ t('复制地址') }}</button>
         <RelayReconnect v-if="item.key === 'tunnel'" tunnel :disabled="entry_busy === 'tunnel'" />
         <button v-if="item.key === 'tunnel'" type="button" class="panel-button is-small" :class="prepared(item.key) ? 'is-plain' : 'is-outline'" @click="configure"><UIcon :name="prepared(item.key) ? 'i-lucide-pencil' : 'i-lucide-settings-2'" />{{ prepared(item.key) ? t('修改') : t('配置') }}</button>

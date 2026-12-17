@@ -33,8 +33,8 @@ import { guard_remote_directories, guard_remote_request, keep_signed_approval, l
 import { applied_here, inspect_room_patch, patch_error, patch_root, record_applied_patch, run_room_patch } from './patch_apply.mjs';
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
-import { account_quota, adapter_of, adoption_adapter, assert_restricted_access, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, restricted_access, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
-import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, lockdown_support, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
+import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, resolve_launch, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
+import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
@@ -49,9 +49,10 @@ import { stt_part } from './stt.mjs';
 import { image_check, image_settings, MODEL_ID, native_image_platforms, room_image, save_image_settings, validate_image_limits } from './image_service.mjs';
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
-import { document_view, edit_documents, propose_document, read_documents } from './experience_documents.mjs';
-import { edit_rooms, ensure_official_base, moss_merge, official_update, room_document_view, room_merge_view } from './experience_rooms.mjs';
-import { document_history, mark_strategy_stable, read_strategy_version, record_strategy_version, strategy_snapshot } from './strategy_versions.mjs';
+import { propose_document, read_documents } from './experience_documents.mjs';
+import { MAIN as MAIN_BRANCH, branch_for_room, branch_merge_view, branch_view, default_branch, edit_branches, ensure_official_base, history_chain, line_sources, migrate_branches, moss_merge, with_branch } from './experience_branches.mjs';
+import { add_annotation, decide_assist, delete_annotation, list_annotations, list_assists, propose_assist } from './experience_annotations.mjs';
+import { document_history, line_origins, mark_strategy_stable, read_strategy_version, record_strategy_version, snapshot_head, strategy_snapshot } from './strategy_versions.mjs';
 import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { acquire_lock, api, check_extra_directories, detect_python, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
@@ -190,6 +191,8 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch room-config --file FILE
       codiscuss launch room-models --file FILE
       codiscuss launch quota-refresh [--account ACCOUNT]
+      codiscuss launch quota [--access-file FILE]
+        ${t('只读本机已缓存的各账号订阅额度：剩余比例、重置时间和读数时间（updated_at、age_seconds），不刷新；房间成员凭据也能调用。')}
       codiscuss launch room-skills --file FILE
       codiscuss launch room-files --file FILE
       codiscuss launch share-job --file FILE
@@ -234,10 +237,13 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch templates [--file FILE]
       codiscuss launch experience document_read|document_save|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss [--file JSON]
         ${t('先用 document_read 读取版本。首次保存传 revision 和完整 strategy，启用后可单独保存 memory。历史操作用 document_history 中的 id，恢复和标稳定另带 revision，标稳定再传 stable。确认或忽略用卡片 id 和 revision。冲突时请重新提议。')}
-      codiscuss launch experience room_enable|room_disable|room_merge_read|room_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]
-        ${t('本房间稿：文件里加 room（房间号），document_read、document_save、document_history 等都作用于该房间稿。room_enable 取全局 revision，其余取 room_document.revision；room_merge_read 返回与全局的差异，room_merge_apply 带 revision 和 items 并回全局。官方新版或全局新版的合入：merge_request 请求 MOSS 生成建议，merge_apply 带 suggestion.revision 和 items，merge_dismiss 不合入。状态已变返回 409。')}
+      codiscuss launch experience document_commit|document_discard|branch_create|branch_default|branch_delete|room_branch|branch_merge_read|branch_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]
+        ${t('保存只写入工作区，document_commit 才产生版本，主持人只收已提交的版本。文件里的 branch 指定分支（缺省为默认分支），所有分支共用一个递增的版本号。分支操作带 branches.revision：branch_create 的 name 与 from，branch_default 与 branch_delete 的 name，room_branch 的 room 与 branch（null 清除）。branch_merge_read 返回与 main 的差异，branch_merge_apply 带 revision 和 items 合并到 main。官方新版的合入：merge_request 请求 MOSS 生成建议，merge_apply 带 suggestion.revision 和 items，merge_dismiss 不合入。状态已变返回 409。')}
+      codiscuss launch experience annotation_list|annotation_add|annotation_delete|assist_list|assist_decide [--file JSON]
+        ${t('批注存在本机，不进版本历史，一条批注可挂多段行（ranges），按行号加原文定位：annotation_list 列出（ranges 里 start 为 null 表示该段原文已不在，lost 为真表示整条失效），annotation_add 传 branch、ranges（[{start,end}]）、note，annotation_delete 传 id。assist_list 列出 MOSS 提出的代办卡片，assist_decide 传 id 和 decision（approve 或 dismiss），同意时由程序取最新凭据直接执行，卡片涉及的分支已变化返回 409。')}
       codiscuss launch experience dispatches --id ID [--limit N]
       codiscuss launch experience-propose [--message ID] --file JSON
+        ${t('主持人加批注：action=annotation_add，传 message_id（来源消息）、ranges、note；有重叠的行合并，未处理的最多 10 条。')}
         ${t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。')}
       codiscuss launch experience-moss --file JSON
       codiscuss launch prompts [list [--builtin] | get program|平台 | set program|平台 --file FILE]
@@ -305,11 +311,12 @@ ${t('prompts 查看或修改本机为所有成员（program）与各平台（{pl
 experience ${t('dispatches 按时间倒序查看引用该经验的派活。')}
 experience-moss ${t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。')}
   ${t('合入建议用 merge_read 读取新旧文本，再用 merge_propose 提交 scope、revision 和 items。')}
+  ${t('MOSS 加批注用 annotation_add（branch、ranges、note，不需来源消息）；需要房主决定的版本操作用 assist_propose 提交 tasks（kind 取 commit、discard、branch_create、branch_default、room_branch、branch_merge、official_merge）、reason、可选 ranges，生成待房主同意的卡片，同意前不执行。')}
 presets 读取本机的专家预设（含未删除的内置预设）与各平台默认描述；提供 JSON（presets 列表、description_templates 和/或 hidden_builtins 已删除的内置预设名）时替换对应部分。
 templates ${t('读取房间模板；用 --file FILE 提供 JSON，action 为 list、save、rename、delete 或 set-default。')}
 machine-link 返回本机连接指定 site 的电脑编号、名称与凭据，供已登录管理员的网页完成配对；不存在时创建。
 room-member 为房间邀请、请回一位成员；须提供 site、room_id、token、action（add/rejoin）、name。
-room-member-access 修改一位本机唤醒成员的项目权限（project_access 为 read/write/auto/full），下次投递起生效、保留原会话；须提供 site、room_id、token、name、project_access。
+${t('room-member-access 修改本机成员的项目权限，下次投递起生效并保留原会话。须提供 site、room_id、token、name、project_access（read/write/auto/full）。房主可在支持的只读和可写档设置 ask_on_exceed，省略则保留原值。')}
 room-member-model 修改一位本机唤醒 CLI 或 API 成员的模型与思考强度（空值恢复软件默认；API 成员空模型保留原模型），下次投递起生效、保留原会话；须提供 site、room_id、token、name、model、effort；支持速度档位的软件可另传 service_tier，空值跟随软件，省略则保留原设置。带 system_prompt（文字，空为不设）时只修改该成员的专属提示词，下次投递起生效
 room-member-adapter 把自由房间里空闲的 Codex 成员在 App（codex）与 CLI（codex_cli）间切换，保留原会话；须提供 site、room_id、token、name、adapter。
 room-profiles 导出房间的本机成员软件配置与实际会话 ID（不含凭据），供备份附带；须提供 site、room_id、token。
@@ -697,7 +704,7 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     // A changed model or effort not yet started with; while the member works in its own open window, that window's model runs.
     const model_pending = card_model && Number(profile.model_changed_at) > (applied[name] || 0);
     const in_window = model_pending && Boolean(adapter_of(profile.adapter)?.into_window?.(profile, { session_id: sessions[name] || profile.session_id }));
-    const access = restricted_access(profile);
+    const access = resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
     const availability = software_availability(profile);
     return [name, { ...(pending ? { defaults_pending: true } : {}), ...(model_pending ? { model_pending: in_window ? 'window' : 'next' } : {}),
       ...api, adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
@@ -710,6 +717,7 @@ export async function room_models(home, raw, { read_defaults = profile => cached
         ...(actual.service_tier_source === 'thread' ? { actual_service_tier_source: 'thread' } : {}) } : {}),
       ...(actual.model ? { actual_model: actual.model } : {}), ...(actual.effort ? { actual_effort: actual.effort } : {}),
       project_access: group ? moss_group_access(profile.adapter, group_access) : !facts?.capabilities.project ? 'read' : profile.project_access || config.project_access || 'read',
+      ...(!group && typeof profile.ask_on_exceed === 'boolean' ? { ask_on_exceed: profile.ask_on_exceed } : {}),
       // A member bound to its own conversation may keep that conversation's project, so this tool cannot set its access.
       own_project: Boolean(facts?.own_project_when_bound && profile.session_id),
       // A member working outside every project directory of the room only reads them; the page warns and names its directory.
@@ -1540,7 +1548,7 @@ function read_log_tail(path) {
 
 const CREATE_PREFERENCE_RANGES = { max_rounds: [0, 100], max_minutes: [0, 1440], goal_max_continues: [0, 100], goal_max_minutes: [0, 1440], chain_rounds: [0, 100], relay_rounds: [0, 100],
   api_max_requests: [0, MAX_API_MAX_REQUESTS] };
-const CREATE_PREFERENCE_FLAGS = ['named_followup', 'host_workflows', 'advanced_open', 'image_generation', 'video_generation', 'model_generation'];
+const CREATE_PREFERENCE_FLAGS = ['named_followup', 'host_workflows', 'advanced_open', 'image_generation', 'video_generation', 'model_generation', 'default_ask_on_exceed'];
 const MAX_PREFERENCE_MODEL_LENGTH = 200;
 // The official row's saved order (user 2026-11-29, #16674) and preset rows' saved order; unknown keys are ignored by the page.
 const MAX_PLATFORM_ORDER = 100;
@@ -1625,11 +1633,20 @@ function experience_state(settings) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
+// Where each line of the branch's newest committed strategy came from; without history every edited line reads as manual.
+function committed_line_sources(home, state, documents) {
+  const rows = document_history(home, history_chain(state, documents.branch)).versions;
+  const traced = line_origins(home, rows);
+  const { strategy } = documents.committed;
+  return line_sources(traced.length ? traced : [{ strategy, version: documents.version, source: null }], strategy);
+}
+
 function experience_view(home, state, input = {}) {
-  const view = { revision: state?.revision || 0, ...with_channel_locale(home, () => document_view(state || {})) };
-  view.documents.official_update = official_update(state || {});
-  if (typeof input.room === 'string' && input.room) view.room_document = room_document_view(state || {}, input.room);
-  if (input.action === 'room_merge_read') view.room_merge = room_merge_view(state || {}, input);
+  const view = { revision: state?.revision || 0, ...with_channel_locale(home, () => branch_view(state || {}, input)) };
+  // MOSS's assist cards, shown in its window under the answer that proposed them, like document proposals.
+  view.assists = list_assists(state || {});
+  if (input.action === 'branch_merge_read') view.branch_merge = branch_merge_view(state || {}, input);
+  if (input.action === 'document_read') view.documents.line_sources = committed_line_sources(home, state || {}, view.documents);
   return view;
 }
 
@@ -1780,19 +1797,32 @@ async function verify_rule_source(home, source) {
   return fresh.cited === source.cited && fresh.message_hash === source.message_hash;
 }
 
-const DOCUMENT_READS = new Set(['document_read', 'document_history', 'document_diff', 'room_merge_read']);
+const DOCUMENT_READS = new Set(['document_read', 'document_history', 'document_diff', 'branch_merge_read', 'annotation_list', 'assist_list']);
+const ANNOTATION_ACTIONS = new Set(['annotation_list', 'annotation_add', 'annotation_delete']);
+const ASSIST_ACTIONS = new Set(['assist_list', 'assist_decide']);
 const DOCUMENT_VERSIONS = new Set(['document_diff', 'document_restore', 'document_stable']);
-const ROOM_ACTIONS = new Set(['room_enable', 'room_disable', 'room_merge_read', 'room_merge_apply', 'merge_request', 'merge_apply', 'merge_dismiss']);
-const ROOM_SCOPED_DOCUMENTS = new Set(['document_save', 'document_restore', 'document_stable', 'document_history', 'document_diff']);
+const BRANCH_ACTIONS = new Set(['branch_create', 'branch_default', 'branch_delete', 'branch_merge_read', 'branch_merge_apply', 'room_branch',
+  'merge_request', 'merge_apply', 'merge_dismiss']);
+const RETIRED_ROOM_ACTIONS = new Set(['room_enable', 'room_disable', 'room_merge_read', 'room_merge_apply']);
 const MERGE_WAKE_FAILED = 'merge_wake_failed';
 
-const room_scoped = input => ROOM_ACTIONS.has(input.action) || (input.room !== undefined && ROOM_SCOPED_DOCUMENTS.has(input.action));
+function retired_room_draft() {
+  return Object.assign(new Error(t('本房间稿已改为分支，请用 branch_create 新建分支，再用 room_branch 指定给房间。')),
+    { code: 'legacy_room_retired', http_status: 400, details: {} });
+}
 
-function document_target(home, input) {
+function invalid_document_version() {
+  return Object.assign(new Error(t('找不到该文档版本。')), { code: 'invalid_document_version', http_status: 400, details: {} });
+}
+
+function document_target(home, input, state) {
   if (!DOCUMENT_VERSIONS.has(input.action)) return;
-  const snapshot = read_strategy_version(home, input.id)?.host_experience;
-  const target = input.room !== undefined ? snapshot?.room_documents?.[input.room] : snapshot?.documents;
-  if (!target) throw Object.assign(new Error(t('找不到该文档版本。')), { code: 'invalid_document_version', http_status: 400, details: {} });
+  if (!read_strategy_version(home, input.id)) throw invalid_document_version();
+  if (input.action === 'document_stable') return {};
+  const chain = history_chain(state, input.branch ?? default_branch(state));
+  const row = document_history(home, chain).versions.find(item => item.id === input.id);
+  const target = row && snapshot_head(read_strategy_version(home, input.id)?.host_experience, row);
+  if (!target) throw invalid_document_version();
   return target;
 }
 
@@ -1801,16 +1831,20 @@ function write_documents(home, input, source = null) {
     const previous = launch_settings(home, { locked: true });
     const settings = structuredClone(previous);
     const state = settings.host_experience = structuredClone(experience_state(settings));
-    const target = document_target(home, input);
-    const migrated = ensure_official_base(state);
+    const migrated = [ensure_official_base(state), migrate_branches(state)].includes(true);
+    const target = document_target(home, input, state);
     if (DOCUMENT_READS.has(input.action)) {
       if (migrated) persist_launch_settings(home, previous, settings);
       return { state, target };
     }
     let receipt, wake;
-    if (source) receipt = propose_document(state, input, source);
-    else if (room_scoped(input)) ({ wake } = edit_rooms(state, input, target));
-    else edit_documents(state, input, target);
+    if (source && input.action === 'annotation_add')
+      receipt = add_annotation(state, { ...input, branch: branch_for_room(state, source.room_id) }, { author: 'host', source });
+    else if (source) receipt = propose_for_room(state, input, source);
+    else if (input.action === 'annotation_add') add_annotation(state, input);
+    else if (input.action === 'annotation_delete') delete_annotation(state, input);
+    else if (input.action === 'assist_decide') decide_assist(state, input);
+    else ({ wake } = edit_branches(state, input, target));
     if (input.action === 'document_stable')
       mark_strategy_stable(home, input.id, input.stable);
     else {
@@ -1821,6 +1855,15 @@ function write_documents(home, input, source = null) {
   }));
 }
 
+// The host proposes against the committed text of the branch its room reads, and the card commits to that branch.
+function propose_for_room(state, input, source) {
+  const branch = branch_for_room(state, source.room_id);
+  const receipt = with_branch(state, branch, sub => propose_document(sub, input, source));
+  const row = state.document_proposals?.find(item => item.id === receipt.id);
+  if (row && !row.branch) row.branch = branch;
+  return { ...receipt, branch };
+}
+
 /** Shared owner entry point for the website, paired devices, local CLI and authenticated admin panel. */
 export async function owner_documents(home, input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw retired_owner_experience();
@@ -1829,7 +1872,10 @@ export async function owner_documents(home, input = {}) {
   const action = !input.action || input.action === 'list' ? 'document_read' : input.action;
   if (action === 'dispatches') return cited_experience_dispatches(home, input);
   if (action === 'review') throw retired_review();
-  if (typeof action !== 'string' || !(action.startsWith('document_') || ROOM_ACTIONS.has(action))) throw retired_owner_experience();
+  if (RETIRED_ROOM_ACTIONS.has(action) || (input.room !== undefined && action !== 'room_branch' && !DOCUMENT_READS.has(action)))
+    throw retired_room_draft();
+  if (typeof action !== 'string' || !(action.startsWith('document_') || BRANCH_ACTIONS.has(action) || ANNOTATION_ACTIONS.has(action) || ASSIST_ACTIONS.has(action)))
+    throw retired_owner_experience();
   const normalized = action === input.action ? input : { ...input, action };
   if (action === 'document_confirm') {
     const row = experience_state(launch_settings(home)).document_proposals?.find(item => item.id === normalized.id);
@@ -1842,14 +1888,35 @@ export async function owner_documents(home, input = {}) {
   if (wake) await request_merge_suggestion(home, wake);
   const view = experience_view(home, wake ? experience_state(launch_settings(home)) : state, normalized);
   if (target) view.document_target = target;
+  const fresh = experience_state(launch_settings(home));
+  if (ANNOTATION_ACTIONS.has(action)) view.annotations = list_annotations(fresh, normalized);
+  if (ASSIST_ACTIONS.has(action)) view.assists = list_assists(fresh);
   if (['document_history', 'document_restore', 'document_stable'].includes(action))
-    view.document_history = document_history(home, normalized.room || '');
+    view.document_history = document_history(home, history_chain(experience_state(launch_settings(home)), normalized.branch ?? default_branch(state)));
   return view;
 }
 
+function moss_assist_documents(home, current, access, input) {
+  if (!live_moss_requests(current, access).length)
+    throw Object.assign(new Error(t('只有用户能管理经验。')), { code: 'owner_required', http_status: 403, details: {} });
+  return with_launch_settings_lock(home, () => with_channel_locale(home, () => {
+    const previous = launch_settings(home, { locked: true });
+    const settings = structuredClone(previous);
+    const state = settings.host_experience = structuredClone(experience_state(settings));
+    const result = input.action === 'annotation_add'
+      ? add_annotation(state, { ...input, branch: input.branch ?? branch_for_room(state, current.config.room) }, { author: 'moss' })
+      : propose_assist(state, input);
+    // The card hangs under the answer of the execution that proposed it in MOSS's window, as document proposals do.
+    if (input.action === 'assist_propose') Object.assign(state.assists[result.id], { room_id: current.config.room, execution_id: access.execution_id });
+    state.revision = (state.revision || 0) + 1;
+    persist_launch_settings(home, previous, settings, input.action);
+    return result;
+  }));
+}
+
 /** Wake MOSS through its ordinary request path; when that fails the pending request is withdrawn so it can be retried. */
-async function request_merge_suggestion(home, { scope, room }) {
-  const context = { scope: room || 'global' };
+async function request_merge_suggestion(home, { scope }) {
+  const context = { scope };
   try {
     await steward_command(home, 'steward-request', { skill: 'strategy-merge', context });
   } catch (error) {
@@ -1892,6 +1959,7 @@ export async function moss_experience(home, access_file, input = {}) {
       !Object.values(current.config.members).some(member => member.token === access.token))
     throw new Error(t('只有主理人能跨房间提交经验建议。'));
   if (['merge_read', 'merge_propose'].includes(input?.action)) return moss_merge_documents(home, current, access, input);
+  if (['assist_propose', 'annotation_add'].includes(input?.action)) return moss_assist_documents(home, current, access, input);
   if (!input?.action?.startsWith('document_')) throw retired_propose();
   return member_documents(home, current, access, input, Number(input.message_id), 'moss');
 }
@@ -1911,10 +1979,14 @@ function moss_merge_documents(home, current, access, input) {
 
 async function member_documents(home, current, access, input, number, kind) {
   const requests = live_moss_requests(current, access);
-  if (!requests.length || !['document_read', 'document_propose'].includes(input.action))
+  if (!requests.length || !['document_read', 'document_propose', 'annotation_add'].includes(input.action))
     throw Object.assign(new Error(t('只有用户能管理经验。')), { code: 'owner_required', http_status: 403, details: {} });
   if (input.action === 'document_read')
-    return with_channel_locale(home, () => read_documents(experience_state(launch_settings(home))));
+    return with_channel_locale(home, () => {
+      const state = experience_state(launch_settings(home));
+      const branch = branch_for_room(state, current.config.room);
+      return { ...with_branch(state, branch, sub => read_documents(sub)), branch };
+    });
   if (!Number.isSafeInteger(number) || number < 1)
     throw new Error(t('建议须引用本房间的用户消息或派活记录。'));
   const message = await api(current.config, '/messages/' + number, undefined, access.token);
@@ -1931,7 +2003,7 @@ async function member_documents(home, current, access, input, number, kind) {
 
 /** Verify the host, current room and cited source before recording a document proposal. */
 export async function propose_experience(home, access_file, number, input = {}) {
-  const documents = Boolean(input?.action?.startsWith('document_'));
+  const documents = Boolean(input?.action?.startsWith('document_') || input?.action === 'annotation_add');
   const context = await host_room(home, access_file, documents);
   if (context.protection) throw new Error(guest_refusal('experience-propose', context.guest));
   if (!documents) throw retired_propose();
@@ -2325,7 +2397,7 @@ function validate_profile(name, profile, binding = false) {
   if (!binding && profile.adapter === 'api' && !Object.hasOwn(API_PROVIDERS, platform_of(name)))
     throw new Error(t('此软件不再提供 API 接入，请选择独立的 API 卡片。'));
   // Session bindings and project write access apply to one launch only, never to machine defaults.
-  const fields = binding ? [...PROFILE_FIELDS, 'session_id', 'project_access', 'preset_scope', 'preset_project_id', 'preset_origin', 'preset_source'] : PROFILE_FIELDS;
+  const fields = binding ? [...PROFILE_FIELDS, 'session_id', 'project_access', 'ask_on_exceed', 'preset_scope', 'preset_project_id', 'preset_origin', 'preset_source'] : PROFILE_FIELDS;
   if (Object.keys(profile).some(key => !fields.includes(key))) throw new Error('软件配置包含不支持的字段；默认配置不能保存房间或会话绑定');
   if (profile.preset_scope && !['global', 'project'].includes(profile.preset_scope)) throw new Error('专家作用域无效');
   if (profile.preset_project_id && !/^[0-9a-f]{16}$/.test(profile.preset_project_id)) throw new Error('专家项目编号无效');
@@ -2333,7 +2405,9 @@ function validate_profile(name, profile, binding = false) {
     throw new Error(t('专家预设来源无效'));
   if (profile.preset_origin !== undefined && profile.preset_origin !== SENIOR_DESIGNER_ROLE) throw new Error(t('专家预设来源无效'));
   for (const [key, value] of Object.entries(profile)) {
-    if (key === 'allowed_tools') {
+    if (key === 'ask_on_exceed') {
+      if (typeof value !== 'boolean') throw new Error(t('ask_on_exceed 必须为布尔值'));
+    } else if (key === 'allowed_tools') {
       if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error(`${name}.allowed_tools 必须为工具名称数组`);
     } else if (typeof value !== 'string') throw new Error(`${name}.${key} 必须为文本`);
     if (['executable', 'cwd', 'ipc_directory'].includes(key) && value && !isAbsolute(value)) throw new Error(`${name}.${key} 必须为完整绝对路径`);
@@ -2500,6 +2574,8 @@ export function participant_profile(name, defaults, input, current_host) {
   // An extra instance starts from its platform's settings but never from another instance's bound session.
   const { session_id: ignored_session, preset_scope: ignored_scope, preset_project_id: ignored_project_id, preset_origin: ignored_origin, preset_source: ignored_source, ...inherited } = name === platform ? {} : input.participants?.[platform] || {};
   const saved = { ...defaults[platform], ...(name === platform ? {} : defaults[name]) };
+  // Owner approval is scoped to a member. A second instance cannot inherit the first one's choice.
+  delete inherited.ask_on_exceed;
   if (input.without_saved_tools) delete saved.allowed_tools;
   // An adopted session keeps its own model and effort, and its adapter may differ from the saved one (App vs CLI),
   // so saved values that adapter rejects must not be validated against it.
@@ -2510,6 +2586,8 @@ export function participant_profile(name, defaults, input, current_host) {
   validate_profile(name, profile, true);
   if (!clients_of(name)?.includes(profile.adapter)) throw new Error(`请配置 ${name} 的 CLI / App 客户端，或在专家配置里把这位专家换成本机已配置的软件`);
   const facts = adapter_profile(profile.adapter);
+  const level = profile.project_access || input.project_access || 'read';
+  if (profile.ask_on_exceed) assert_ask_supported(profile, level);
   if (facts?.kind === 'remote_bot' && input.room?.system_kind !== 'steward_bot')
     throw new Error(t('请从 MOSS 的外部 Bot 设置创建窗口'));
   if (facts?.kind === 'api') {
@@ -2519,7 +2597,12 @@ export function participant_profile(name, defaults, input, current_host) {
   if (facts?.location === 'executable' && !valid_software_executable(profile.adapter, profile.executable))
     throw new Error(t('{name}：请指定此接入方式支持的可执行文件', { name }));
   assert_software_available(profile);
-  assert_restricted_access(profile, profile.project_access || input.project_access || 'read');
+  // A room default may fall back to the nearest offered level. Only installation constraints block it here.
+  if (['read', 'write'].includes(level)) {
+    const policy = launch_policy('member', { project_access: level });
+    const { restricted_access } = resolve_launch(profile, policy, { report_access: true });
+    if (restricted_access?.supported === false) throw new Error(restricted_access.reason);
+  }
   const cwd = profile.cwd || input.cwd;
   if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
   if (input.entry === 'conversation' && current_host) profile.session_id = input.current_session_id;
@@ -2894,21 +2977,35 @@ function inherited_project_access(config, profile, source) {
 }
 
 /**
- * A paired device answers a private turn's tool request in a room on a website elsewhere, which cannot release a tool
+ * A paired device answers a tool request in a room on a website elsewhere, which cannot release a tool
  * on its own word. The relay checked the signature: an allow is kept in the room's folder for its runner, then the
  * website is told, which updates the card and wakes the runner.
  */
-export async function chat_approval(home, input, device) {
-  const { site, room_id, chat_id, request_id, tool, command, expires_at, decision } = input;
+async function signed_tool_approval(home, input, device, execution) {
+  const { site, room_id, request_id, expires_at, decision } = input;
+  const field = execution ? 'execution_id' : 'chat_id';
+  const id = input[field];
+  const tool = execution ? input.tool_name : input.tool;
+  const command = execution ? input.input_text : input.command;
   if (!device) throw new Error(t('只有已配对的设备可以经这里审批工具'));
-  if (!Number.isSafeInteger(chat_id) || typeof request_id !== 'string' || typeof tool !== 'string' || typeof command !== 'string'
+  if (!Number.isSafeInteger(id) || id <= 0 || typeof request_id !== 'string' || typeof tool !== 'string' || typeof command !== 'string'
     || !Number.isSafeInteger(expires_at) || !['allow', 'deny'].includes(decision)) throw new Error(t('审批决定无效'));
   const path = registered_room_path(home, site, room_id);
   if (!path) throw new Error(t('这台电脑没有接入这个房间'));
   const config = load_config(path);
-  if (decision === 'allow') keep_signed_approval(config.directory, { chat_id, request_id, tool, command, expires_at });
-  await api(config, `/chats/${chat_id}/approval`, { action: 'decide', request_id, decision });
+  if (decision === 'allow') keep_signed_approval(config.directory, { [field]: id, request_id, tool, command, expires_at });
+  await api(config, `/${execution ? 'executions' : 'chats'}/${id}/approval`, { action: 'decide', request_id, decision });
   return { request_id };
+}
+
+/** Forward a signed decision for one private chat turn. */
+export function chat_approval(home, input, device) {
+  return signed_tool_approval(home, input, device, false);
+}
+
+/** Forward a signed decision for one room execution. */
+export function execution_approval(home, input, device) {
+  return signed_tool_approval(home, input, device, true);
 }
 
 /**
@@ -2934,12 +3031,26 @@ export async function room_member_access(home, raw) {
       assert_observer_read_only(room.members?.find(item => item.name === name), config, { ...profile, project_access });
     }
     assert_member_project_access(config, profile, name, project_access);
-    const next = { ...config, ...(window ? { project_access } : {}), participants: { ...config.participants, [name]: { ...profile, project_access } } };
+    const updated = { ...profile, project_access };
+    if (input.ask_on_exceed !== undefined) {
+      if (typeof input.ask_on_exceed !== 'boolean') throw new Error(t('ask_on_exceed 必须为布尔值'));
+      if (input.ask_on_exceed) assert_ask_supported(profile, project_access);
+      updated.ask_on_exceed = input.ask_on_exceed;
+    }
+    const next = { ...config, ...(window ? { project_access } : {}), participants: { ...config.participants, [name]: updated } };
     validate_config(next, dirname(path));
     if (window && window !== 'main') save_moss_room_preferences(home, window, { project_access });
     atomic_json(path, next);
-    return { ...result, project_access, ...inheritance };
+    return { ...result, project_access, ...(updated.ask_on_exceed !== undefined ? { ask_on_exceed: updated.ask_on_exceed } : {}), ...inheritance };
   } finally { release(); }
+}
+
+/** Only an explicitly supported tier may be configured to ask the owner. */
+function assert_ask_supported(profile, project_access) {
+  const policy = launch_policy('member', { project_access, ask: true });
+  const decision = resolve_launch(profile, policy);
+  if (policy.on_exceed !== 'ask' || !decision.allowed)
+    throw new Error(t(decision.reason || '这个软件还不能把超出档位的操作转给房主批准'));
 }
 
 /** Check that a managed access change is meaningful for the selected software and session. */
@@ -2948,11 +3059,12 @@ function assert_member_project_access(config, profile, name, access) {
   if (profile.project_access === 'own') throw new Error(`${name} 是手动接入的成员，权限沿用它自己会话的软件设置`);
   const facts = adapter_profile(profile.adapter);
   if (!facts?.access_levels) throw new Error(!facts?.capabilities.project ? `${name} 没有本机文件工具，项目固定只读` : `${name} 的项目权限在 App 内设置`);
-  if (!facts.access_levels.includes(access)) {
+  const decision = resolve_launch(profile, launch_policy('member', { project_access: access }));
+  if (decision.missing.includes('level_unsupported')) {
     const hint = facts.unsupported_hints?.[access];
     throw new Error(hint ? t(hint) : t('{software} 不支持此档位', { software: facts.label }));
   }
-  assert_restricted_access(profile, access);
+  if (!decision.allowed) throw new Error(decision.reason);
   if (facts.own_project_when_bound && profile.session_id) throw new Error(`${name} 续接的是它自己的 ${facts.label} 对话，项目权限沿用该对话所在项目，请在原软件中设置`);
   if (access === 'write' && !(profile.cwd || config.cwd)) throw new Error('本房间没有指定项目目录，可写没有作用；请在新建房间时选择项目目录');
 }
@@ -3103,7 +3215,7 @@ async function record_model_change(input, name, from, to, headers = {}) {
 export async function room_member_adapter(home, raw, { host } = {}) {
   const { input, path, window } = await member_room_context(home, raw);
   const { name, adapter } = input;
-  if (window?.includes(':') && !lockdown_support(adapter, { project_access: 'read' }).supported)
+  if (window?.includes(':') && !resolve_launch(adapter, launch_policy('group_window')).allowed)
     throw new Error(t('当前 MOSS 软件无法按群窗口要求以只读档运行。'));
   const room = await site_request(input.site, `/api/rooms/${input.room_id}`, input.token);
   const member = room.free.members.find(item => item.name === name);
@@ -5227,11 +5339,19 @@ function host_member_model(ctx, o) {
     ...(service_tier !== undefined ? { service_tier: host_service_tier(service_tier) } : {}) }, ctx.headers, { keep_omitted });
 }
 
+/** A member the owner opened asking for cannot be moved past read/write by the host: that would undo the owner's ask choice. */
+function assert_host_ask_access(config, name, access) {
+  if (config.participants?.[name]?.ask_on_exceed === true && !['read', 'write'].includes(access))
+    throw new Error(t('这个成员已由房主开启越界时询问，主持人只能把它调到只读或可写；自动或全放开须由房主修改。'));
+}
+
 function host_member_access(ctx, o) {
   const { batch, names } = host_member_selection(o.member);
   if (batch) return host_profile_batch(ctx, 'access', names, { access: o.access });
   assert_host_project_access(ctx, o.access);
-  return room_member_access(ctx.home, { ...ctx.owner, name: host_target(ctx, o.member).name, project_access: o.access });
+  const { name } = host_target(ctx, o.member);
+  assert_host_ask_access(ctx.config, name, o.access);
+  return room_member_access(ctx.home, { ...ctx.owner, name, project_access: o.access });
 }
 
 // Match the limits in backend/free_room.py before a compound operation writes any fields.
@@ -5269,6 +5389,7 @@ function plan_member_edit({ home, host, path, config }, member, o, action) {
   }
   if (o.access !== undefined || action === 'access') {
     assert_host_project_access({ config, host }, o.access);
+    assert_host_ask_access(config, name, o.access);
     assert_member_project_access(config, next, name, o.access);
     next = { ...next, project_access: o.access };
   }
@@ -5416,7 +5537,11 @@ async function host_label(ctx, { member: wanted, label, description }) {
 
 /** A platform can be invited with different models, so keep each subscription window's model scope. */
 function invite_subscription_quota(candidate, quotas) {
-  const reading = candidate.kind === 'api' ? null : quotas?.[quota_account(candidate)];
+  return subscription_reading(candidate.kind === 'api' ? null : quotas?.[quota_account(candidate)]);
+}
+
+/** One account's cached reading: remaining share per window and its reset time, or unknown without a reading. */
+function subscription_reading(reading) {
   if (!reading?.windows?.length || !reading.updated_at) return { status: 'unknown' };
   const now = Math.floor(Date.now() / 1000);
   const windows = reading.windows.map(({ kind, minutes, group, models, used, resets_at }) => {
@@ -5425,6 +5550,29 @@ function invite_subscription_quota(candidate, quotas) {
     return { ...window, remaining: 1 - used };
   });
   return { status: 'observed', updated_at: reading.updated_at, windows };
+}
+
+/**
+ * `launch quota`: this computer's cached subscription readings, never refreshed, so a room member's credential may read
+ * them (refreshing calls each vendor and stays with the owner). Each account carries when it was read, since a stale
+ * reading's reset time may be wrong too. API keys' balances are left out.
+ */
+export async function cached_quotas(home, { access_file, read_view = () => site_request(steward_site(home), '/api/rooms') } = {}) {
+  if (access_file) {
+    const access = JSON.parse(readFileSync(resolve(access_file), 'utf8').replace(/^﻿/, ''));
+    const path = registered_room_path(home, String(access.site || '').replace(/\/$/, ''), access.room);
+    if (!path) throw new Error(t('本机没有登记这个房间'));
+    const members = configuration_snapshot(path).config.members || {};
+    if (!access.token || !Object.values(members).some(member => member.token === access.token)) throw new Error(t('凭据不属于本房间的成员'));
+  }
+  const quotas = (await read_view())?.quotas || {};
+  const now = Math.floor(Date.now() / 1000);
+  const accounts = Object.entries(quotas).filter(([account]) => !account.startsWith('api:')).map(([account, reading]) => {
+    const observed = subscription_reading(reading);
+    return { account, ...observed, ...(observed.updated_at ? { age_seconds: Math.max(0, now - observed.updated_at) } : {}),
+      ...(reading?.signed_out ? { signed_out: true } : {}) };
+  });
+  return { accounts, now };
 }
 
 /** List configured platforms and recent subscription readings without exposing local settings or credentials. */
@@ -5669,7 +5817,7 @@ function host_spawn_members({ home, config, host }, o) {
   const participants = Object.fromEntries(names.map(name => [name, host_invite_profile(home, name, { access })]));
   if (!o.host) {
     // The same expert as this host: its software, model and effort, in a new session and at the access asked for.
-    const { session_id, cwd, project_access, ...own } = config.participants?.[host] || {};
+    const { session_id, cwd, project_access, ask_on_exceed, ...own } = config.participants?.[host] || {};
     const facts = adapter_profile(own.adapter);
     const effort = own.effort || launch_settings(home).participants?.[host_name]?.effort;
     if (effort && facts?.kind !== 'api' && !facts?.efforts?.includes(effort)) own.effort = '';
@@ -5887,6 +6035,11 @@ async function resolve_spawn_plan(ctx, o, submission_id, steward) {
   const { host_name, names, members, participants, access, labels, descriptions } = task ? steward_task_member(config, host)
     : template ? steward_template_members(home, template, settings.create_preferences || {})
       : preferences ? steward_spawn_members(home, preferences) : host_spawn_members(ctx, o);
+  if (template?.default_ask_on_exceed) {
+    for (const profile of Object.values(participants)) {
+      if (adapter_capabilities(profile.adapter).ask.includes(profile.project_access)) profile.ask_on_exceed = true;
+    }
+  }
   if (o.host_service_tier !== undefined) {
     const profile = participants[host_name];
     if (!profile) throw new Error(t('须有一位本机唤醒的主持人才能指定 --host-service-tier。'));
@@ -6238,7 +6391,13 @@ const HOST_CONTROLS = {
     }
     return ctx.call(`/executions/${execution_id}`, { action: 'retry' });
   },
-  details: (ctx, o) => execution_details_command(ctx.home, { ...ctx.owner, execution_id: execution_number(o.execution) }),
+  details: async (ctx, o) => {
+    const execution_id = execution_number(o.execution);
+    const details = await execution_details_command(ctx.home, { ...ctx.owner, execution_id });
+    const execution = ctx.roster.find(item => item.execution?.id === execution_id)?.execution
+      || ctx.room.free?.executions?.find(item => item.id === execution_id);
+    return execution?.waiting_approval ? { ...details, waiting_approval: true, activity: t('等待房主批准') } : details;
+  },
   order: host_order,
   invite: host_invite,
   away: (ctx, o) => host_member_presence(ctx, o, 'away'),
@@ -6281,6 +6440,8 @@ const HOST_CONTROLS = {
  * approvals, project directories, the owner's messages and private chats.
  */
 export async function host_control(home, action, options, launch_options = {}) {
+  if (Object.hasOwn(options, 'ask_on_exceed') || Object.hasOwn(options, 'default_ask_on_exceed'))
+    throw new Error(t('只有房主可以更改超出档位时是否询问'));
   if (!Object.hasOwn(HOST_CONTROLS, action || '')) throw new Error(`操作须为 ${Object.keys(HOST_CONTROLS).join('、')} 之一`);
   const context = await host_room(home, options.access_file, true, action);
   // A service room's host takes a guest's words: no room control at all, not even reading the owner's other rooms (B2 §0.5).
@@ -6515,7 +6676,7 @@ function moss_group_speed(adapter, service_tier) {
 
 function main_group_software_ready(settings) {
   const { adapter, preset } = settings.steward || {};
-  return lockdown_support(adapter, { project_access: 'read' }).supported && Boolean(steward_software(settings, adapter, preset)[1]);
+  return resolve_launch(adapter, launch_policy('group_window')).allowed && Boolean(steward_software(settings, adapter, preset)[1]);
 }
 
 /** Clear saved follower overrides as part of the same settings write as a compatible main-software switch. */
@@ -6530,7 +6691,7 @@ function clear_following_group_speeds(settings) {
 function moss_group_profile(home, settings, channel, chat_id, preferences, config) {
   const { adapter, preset } = moss_group_software(settings, preferences, config);
   const [platform, saved] = steward_software(settings, adapter, preset);
-  if (!saved || !lockdown_support(adapter, { project_access: 'read' }).supported) throw new Error(t('当前 MOSS 软件无法按群窗口要求以只读档运行。'));
+  if (!saved || !resolve_launch(adapter, launch_policy('group_window')).allowed) throw new Error(t('当前 MOSS 软件无法按群窗口要求以只读档运行。'));
   const cwd = moss_group_cwd(home, moss_window_key(channel, chat_id));
   const { executable, ipc_directory, base_url, api_protocol, api_key_ref } = saved;
   const provider = API_PROVIDERS[platform];
@@ -6752,7 +6913,7 @@ export async function moss_group_command(home, input, options = {}) {
     const settings = launch_settings(home);
     const windows = moss_windows(home);
     const groups = channel.ready(home) ? await channel.groups(home) : [];
-    return { bound: channel.ready(home), supported: lockdown_support(settings.steward?.adapter, { project_access: 'read' }).supported,
+    return { bound: channel.ready(home), supported: resolve_launch(settings.steward?.adapter, launch_policy('group_window')).allowed,
       confines_reads: adapter_capabilities(settings.steward?.adapter).confines_reads === true,
       groups: groups.map(group => {
         const key = moss_window_key(channel_id, group.id);
@@ -7267,6 +7428,7 @@ function keep_saved_locations(home, participants) {
  */
 export function command_help(action) {
   if (action === 'projects') return t('用法：codiscuss launch projects [--file FILE]\n不带文件时列出项目。克隆时在 JSON 中提供 create（项目名称）和 clone_url（无需登录的 HTTPS 仓库地址）。管理员可额外提供 clone_parent（已有父目录的绝对路径）；配对设备仅可选择已授权项目内的目录，托管账号使用自己的项目目录。\n');
+  if (action === 'quota') return t('用法：codiscuss launch quota [--access-file FILE]\n只读本机已缓存的各账号订阅额度、重置时间与读数时间，不刷新；房间成员凭据也能调用。\n');
   if (action === 'quota-refresh') return t('用法：codiscuss launch quota-refresh [--account ACCOUNT]\n通过已登记的房间刷新本机账号额度。\n');
   if (action === 'strategies') return t('个人策略库已停用，请改用主持策略文档（codiscuss launch experience document_read / document_save）。') + '\n';
   if (action === 'notify') return t('用法：codiscuss launch notify [groups CHANNEL | group-enable CHANNEL CHAT_ID | group-disable CHANNEL CHAT_ID | group-clear-pending CHANNEL CHAT_ID | group-sync CHANNEL CHAT_ID]\n不带操作时列出通知渠道。群窗口操作可通过已配对电脑转交。\n');
@@ -7394,6 +7556,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
       throw new Error(t('须指定 program 或平台：{platforms}', { platforms: AI_PLATFORMS.join('、') }));
     if (op === 'get') return process.stdout.write(`${read(key)}\n`);
     if (op !== 'set' || !values.file) throw new Error('用法：codiscuss launch prompts set program|平台 --file FILE');
+    if (values['access-file'] || process.env.DISCUSS_ACCESS_FILE) throw new Error(t('只有用户能修改本机提示词。'));
     const text = readFileSync(values.file, 'utf8').replace(/^\uFEFF/, '');
     const saved = save_launch_settings(home, { system_prompts: key === 'program' ? { program: text } : { platforms: { [key]: text } } });
     return process.stdout.write(`${JSON.stringify({ program: saved.system_prompts?.program || '', platforms: saved.system_prompts?.platforms || {} })}\n`);
@@ -7419,6 +7582,10 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   const input = input_text === undefined ? (values.file ? JSON.parse(readFileSync(values.file, 'utf8').replace(/^\uFEFF/, '')) : null) : JSON.parse(input_text);
   const home = service_home();
   assert_shared_home(home);
+  if (positionals[0] === 'quota') {
+    const result = await cached_quotas(home, { access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE });
+    return process.stdout.write(JSON.stringify(result) + '\n');
+  }
   if (positionals[0] === 'quota-refresh') {
     const result = await quota_refresh(home, input, { account: values.account, access_file: values['access-file'], remote: values.remote });
     // The caller waits for this process to exit; a pending slow read must not keep it alive.
@@ -7474,7 +7641,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     if (restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') delete result.clone_root;
     else result.clone_root = default_clone_root(home);
     result.restricted_access = Object.values(result.participants || {}).flatMap(profile => {
-      const access = restricted_access(profile);
+      const access = resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
       return access ? [{ adapter: profile.adapter, executable: profile.executable, access }] : [];
     });
     result.software_availability = Object.values(result.participants || {}).flatMap(profile => {
@@ -7564,6 +7731,12 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
       throw new Error(t('只有本机管理员可以管理外部 Bot'));
     result = await moss_bot_launch(home, input.method, input.path, input.body);
   }
+  else if (positionals[0] === 'agent-software') {
+    // Same boundary as moss-bots: the relay supplies --device only after its checks; the module re-checks the device.
+    const { agent_software_command } = await import('./agent_software.mjs');
+    result = await agent_software_command(home, input || {}, { remote: Boolean(values.remote), browser: Boolean(values.browser), device: values.device || '',
+      access_file: values['access-file'] || '' });
+  }
   else if (positionals[0] === 'notify') {
     const [, action, channel, chat_id] = positionals;
     const payload = input || (action ? { action, channel, ...(chat_id ? { chat_id } : {}) } : {});
@@ -7606,6 +7779,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'wipe-histories') result = wipe_histories(home);
   else if (positionals[0] === 'room-restore' && input) result = await restore_room(home, input);
   else if (positionals[0] === 'chat-approval' && input) result = await chat_approval(home, input, values.remote && values.device);
+  else if (positionals[0] === 'execution-approval' && input) result = await execution_approval(home, input, values.remote && values.device);
   else if (positionals[0] === 'room-patch' && input) {
     if (values['access-file'] !== undefined) throw patch_error('owner_required', 403);
     result = await room_patch(home, input, { remote: Boolean(values.remote) });
@@ -7620,7 +7794,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     // With several websites bound, the chosen pairing address says which one the new device joins.
     const bound = Object.entries(keyed_links(home).sites).filter(([origin, item]) => item.id && item.private_key && (!input?.site || origin === input.site));
     const [site, link] = bound.find(([origin]) => input?.origin && pairs_from(home, origin, input.origin)) || bound[0] || [];
-    if (!link) throw new Error('这台电脑未绑定自建中转，请在管理面板“本机 → 自建中转”处绑定');
+    if (!link) throw new Error('这台电脑未绑定自建中转，请在管理面板“远程访问”页启用');
     result = start_pairing(home, { site, origin: input?.origin || site, machine: link.id, fingerprint: machine_fingerprint(link), temporary: input?.temporary === true, without_passkey: input?.without_passkey === true });
   }
   else if (positionals[0] === 'devices' && !values.remote) {

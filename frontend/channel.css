@@ -83,7 +83,7 @@ html[data-theme^="channel"] .channel-panel-toggle { flex-shrink: 0; }
 .channel-sidebar-content { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 6px 8px 15px; }
 .channel-directory-heading { display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 0 16px 0 8px; color: #969da8; font-size: var(--channel-nav-text); font-weight: 600; }
 .channel-directory-heading > span { display: flex; align-items: center; gap: 5px; }
-.channel-section-toggle { display: flex; align-items: center; gap: 5px; padding: 4px 0; color: inherit; cursor: pointer; }
+.channel-section-toggle { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 0; color: inherit; white-space: nowrap; cursor: pointer; }
 .channel-section-toggle:hover { color: var(--ui-text-highlighted); }
 .channel-directory-heading [class*="icon"] { width: 12px; height: 12px; }
 /* New folder, new room and "…" show on heading hover, keyboard focus, or while a menu is open (#17991); touch and narrow screens keep them shown.
@@ -1422,16 +1422,53 @@ html[data-theme^="channel"] .channel-folder-modal [data-slot="close"] { position
 html[data-theme^="channel"] .channel-folder-modal .dialog-body { padding: 4px 24px 24px; }
 html[data-theme^="channel"] .channel-folder-modal .dialog-actions { border: 0; padding-top: 4px; margin: 0; gap: 8px; }
 html[data-theme^="channel"] .channel-manage-modal .dialog-form { gap: 10px; }
-html[data-theme^="channel"] .channel-settings-modal [data-slot="header"] { min-height: 0; padding: 20px 20px 14px; border-bottom: 0; }
-html[data-theme^="channel"] .channel-settings-modal .dialog-body { padding: 0 20px 20px; }
-/* Reserve the scrollbar's room on both sides from the start, so expanding a section never narrows the layout. */
-@media (hover: hover) and (pointer: fine) {
-  html[data-theme^="channel"] .channel-settings-modal .dialog-body { padding: 0 12px 20px; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
+/* 设置 (room #37022): a fixed-size panel, categories on the left, the chosen one's title and content on the right.
+   The panel's size, the left column and the title stay put whichever category is open; only the content scrolls. */
+html[data-theme^="channel"] .studio-modal.channel-settings-modal { inset: 0 !important; margin: auto; --tw-translate-x: 0 !important; --tw-translate-y: 0 !important; translate: 0 0 !important;
+  width: min(960px, calc(100vw - 32px)); max-width: none; height: min(720px, calc(100dvh - 32px)); max-height: none; overflow: hidden; }
+html[data-theme^="channel"] .channel-settings-modal [data-slot="header"] { min-height: 0; padding: 16px 20px 12px; border-bottom: 1px solid var(--ui-border-muted); }
+html[data-theme^="channel"] .studio-modal.channel-settings-modal .dialog-body { display: flex; flex: 1; min-height: 0; max-height: none; padding: 0; overflow: hidden; }
+.settings-layout { display: grid; flex: 1; grid-template-columns: 200px minmax(0, 1fr); min-width: 0; min-height: 0; }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; padding: 8px 10px 16px; overflow-y: auto; border-right: 1px solid var(--ui-border-muted); background: color-mix(in srgb, var(--ui-bg-elevated) 45%, transparent); scrollbar-width: thin; }
+.settings-nav-group { margin: 14px 10px 4px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; }
+.settings-nav-group:first-child { margin-top: 6px; }
+.settings-nav-item { display: flex; flex-shrink: 0; align-items: center; gap: 9px; min-height: 34px; padding: 0 10px; border-radius: 7px; color: var(--ui-text-muted); font-size: 13px; text-align: left; cursor: pointer; transition: background .12s, color .12s; }
+.settings-nav-item:hover { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
+.settings-nav-item.chosen { background: var(--ui-bg-accented); color: var(--ui-text-highlighted); font-weight: 500; }
+.settings-nav-item > .settings-nav-icon { flex-shrink: 0; width: 16px; height: 16px; }
+.settings-nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-pane-header { flex-shrink: 0; padding: 20px 24px 12px; }
+.settings-pane-header h2 { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 18px; font-weight: 600; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
+/* The scrollbar's room is kept from the start, so content growing past the height never narrows the layout. */
+.settings-pane-body { flex: 1; min-height: 0; padding: 4px 24px 24px; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
+/* The pane title already names the page: the account heading stays for screen readers only, and speech and notifications
+   open as pages, their collapse header reduced to the readiness state. */
+html[data-theme^="channel"] .settings-pane .account-settings > h3 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+html[data-theme^="channel"] .settings-pane .channel-reading-setting { border-top: 0; }
+html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) { display: flex; min-height: 0; padding-bottom: 10px; cursor: default; }
+html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) > :is(h3, small, :last-child) { display: none; }
+html[data-theme^="channel"] .settings-pane :is(.speech-header, .weixin-header) > span { margin-left: 0; }
+.settings-devices:empty::before { content: attr(data-empty); color: var(--ui-text-muted); font-size: 12px; }
+/* A phone: the whole screen, the categories a strip that scrolls sideways above the page. */
+@media (max-width: 600px) {
+  html[data-theme^="channel"] .studio-modal.channel-settings-modal { width: 100vw; height: 100dvh; border-radius: 0; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; gap: 4px; padding: 8px 12px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--ui-border-muted); scrollbar-width: none; }
+  .settings-nav-group { display: none; }
+  .settings-nav-item { min-height: 32px; }
+  .settings-pane-header { padding: 14px 16px 8px; }
+  .settings-pane-body { padding: 4px 16px 20px; }
 }
 html[data-theme^="channel"] .channel-manage-modal .fine-print { margin: 0; }
 html[data-theme^="channel"] .channel-folder-modal input { height: 40px; font-size: 13px; outline: none; }
-/* 新建房间 and 邀请成员 are full-screen pickers (room #35873, #36076): the whole window, its body a column that the picker fills. */
-html[data-theme^="channel"] .studio-modal:is(.channel-create-modal, .pb-invite-modal) { inset: 0 !important; --tw-translate-x: 0 !important; --tw-translate-y: 0 !important; translate: 0 0 !important; width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
+/* 新建房间 and 邀请成员 are pickers in a floating panel over the dimmed room (#36822 v16): at most 1460×940, centered,
+   16px clear of the window on smaller screens; a phone keeps the whole screen. Its body is a column the picker fills. */
+html[data-theme^="channel"] .studio-modal:is(.channel-create-modal, .pb-invite-modal) { inset: 0 !important; margin: auto; --tw-translate-x: 0 !important; --tw-translate-y: 0 !important; translate: 0 0 !important;
+  width: min(1460px, calc(100vw - 32px)); max-width: none; height: min(940px, calc(100dvh - 32px)); max-height: none; border-radius: 18px; overflow: hidden; }
+@media (max-width: 860px) {
+  html[data-theme^="channel"] .studio-modal:is(.channel-create-modal, .pb-invite-modal) { width: 100vw; height: 100dvh; border-radius: 0; }
+}
 html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="header"] { min-height: 0; padding: 12px 24px; }
 html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="description"] { display: none; }
 /* The topic input in the title shares the header with the template picker: let the title shrink, not overlap (#35996). */

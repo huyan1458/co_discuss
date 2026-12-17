@@ -37,6 +37,15 @@ import { device_command, pairing_passkey_challenge, pairing_proof, start_pairing
 import { software_device, software_passkey } from './passkey_authenticator.mjs';
 import { remote_execution_details } from '../runner/discussion_launch.mjs';
 import { record_wakeup_text } from '../runner/wakeup_text.mjs';
+import { branch_view, edit_branches } from '../runner/experience_branches.mjs';
+
+// State-level tests below treat a save as an immediate commit, as before saving and committing were separate.
+function edit_documents(state, input, target) {
+  const revision = () => branch_view(state).documents.revision;
+  if (input.action !== 'document_save') return edit_branches(state, input, target);
+  edit_branches(state, { ...input, revision: revision() }, target);
+  if (branch_view(state).documents.dirty.count) edit_branches(state, { action: 'document_commit', revision: revision() });
+}
 
 /** Pair a software browser with this computer the way a phone does after scanning the code. */
 async function pair_test_device(home, machine_id) {
@@ -3179,6 +3188,24 @@ test('personal host strategies are retired while legacy disk records survive unr
   assert.deepEqual(share_clean({ id: 'room', host_strategy: 'Private directions', experience: { text: 'Private rule' }, message_host_experience: [{}] }), { id: 'room' });
 });
 
+test('room approval is a boolean template default, never a choice saved in a template member', t => {
+  const home = mkdtempSync(join(tmpdir(), 'room-approval-template-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const member = { name: 'Claude', mode: 'cli', adapter: 'claude', project_access: 'read' };
+  const save = template => room_templates_command(home, { action: 'save', name: 'Review', set_default: true,
+    template: { members: [member], ...template } });
+  assert.equal(default_room_template(home).default_ask_on_exceed, false);
+  save({ default_ask_on_exceed: true });
+  assert.equal(default_room_template(home).default_ask_on_exceed, true);
+  assert.throws(() => save({ default_ask_on_exceed: 'true' }));
+  assert.throws(() => save({ members: [{ ...member, ask_on_exceed: true }] }));
+  const preset = { name: 'Claude-review', project_access: 'read', ask_on_exceed: true };
+  assert.throws(() => validate_preset(preset), /预设/);
+  assert.throws(() => save_workflow(home, { id: 'review', label: 'Review', skill: 'Review.', agents: [
+    { card: 'review', ...preset },
+  ] }, validate_preset, REPLACE), /预设/);
+});
+
 test('room templates roundtrip through HTTP, enforce an allowlist, and respect remote and hosted grants', async t => {
   const f = await fixture(t);
   const headers = { 'X-CoDiscuss-Local': '1' };
@@ -4416,7 +4443,7 @@ test('experience CLI checks source messages and refuses member management', asyn
 });
 
 test('host documents rebase pending edits after insertions and keep concurrent appends in order', async () => {
-  const { read_documents, document_view, edit_documents, propose_document } = await import('../runner/experience_documents.mjs');
+  const { read_documents, document_view, propose_document } = await import('../runner/experience_documents.mjs');
   const state = {};
   const { revision, strategy } = read_documents(state);
   const dated = text => text + '〔至 2099-12-31〕';
@@ -4450,7 +4477,7 @@ test('host documents rebase pending edits after insertions and keep concurrent a
 });
 
 test('host documents require a complete owner strategy to activate version one, even with a pending legacy card', async () => {
-  const { read_documents, document_view, edit_documents, propose_document } = await import('../runner/experience_documents.mjs');
+  const { read_documents, document_view, propose_document } = await import('../runner/experience_documents.mjs');
   const state = { entries: [{ id: 'host', text: 'Old advice', enabled: true }] };
   const { revision, strategy } = read_documents(state);
   const input = { document: 'memory', start: 1, end: 0, before: '', after: 'New〔至 2099-12-31〕', revision };
@@ -4558,6 +4585,16 @@ test('host documents confirm, deliver numbered lines, validate a real dispatch a
   assert.deepEqual((await api(config, '/messages/' + message.id)).experience, { id: 'v2:strategy:3-7', text: expected });
 });
 
+test('a document proposal carries its execution, which leads to the answer the card hangs under', async t => {
+  const { config, host, execution, read } = await document_fixture(t);
+  const [card] = (await read()).document_proposals;
+  assert.equal(card.execution_id, execution.id);
+  const { message: answer } = await api(config, '/messages', { author: host.name, execution_id: execution.id,
+    submission_id: randomUUID(), text: 'Proposed.' }, config.members.Codex.token);
+  const row = (await api(config, '')).free.executions.find(item => item.id === card.execution_id);
+  assert.equal(row.answer_id, answer.id);
+});
+
 test('host documents keep citations bound to the retry and its keep-working continuation', async t => {
   const { config, execution, host, member, docs } = await document_fixture(t);
   const { host_documents } = await import('../runner/experience_documents.mjs');
@@ -4582,8 +4619,9 @@ test('host documents reject stale changes even if a client still requests replac
   const { docs, settings, read, before, after, confirm } = await document_fixture(t);
   const current = 'Edited elsewhere.';
   assert.equal((await settings({ action: 'document_save', memory: '' })).status, 400);
-  const result = await settings({ action: 'document_save', strategy: docs.strategy.replace(before, current), revision: docs.revision });
+  const result = await settings({ action: 'document_save', strategy: docs.strategy.replace(before, current), revision: (await read()).documents.revision });
   assert.equal(result.status, 200);
+  assert.equal((await settings({ action: 'document_commit', revision: (await read()).documents.revision })).status, 200);
   const stale = await settings(confirm);
   assert.equal(stale.status, 409);
   for (const value of [before, current, after]) assert.ok(JSON.stringify(stale.body).includes(value), JSON.stringify(stale.body));
@@ -4600,15 +4638,17 @@ test('host documents allow unrelated edits and refuse member confirmation or wit
   const propose = input => propose_experience(home, access_file, message.id, input);
   await assert.rejects(propose(confirm), { code: 'owner_required' });
   await assert.rejects(propose({ action: 'document_propose', document: 'memory' }), { code: 'document_revision_required' });
-  const result = await settings({ action: 'document_save', memory: 'Keep〔至 2099-11-11〕', revision: docs.revision });
+  const result = await settings({ action: 'document_save', memory: 'Keep〔至 2099-11-11〕', revision: (await read()).documents.revision });
   assert.equal(result.status, 200);
+  assert.equal((await settings({ action: 'document_commit', revision: (await read()).documents.revision })).status, 200);
   const changed = (await settings(confirm)).body.host_experience.documents;
   assert.equal(changed.version, 3);
   assert.equal(changed.strategy.split('\n')[5], after);
   assert.equal(changed.memory, 'Keep〔至 2099-11-11〕');
   const { message: later } = await api(config, '/messages', { author: '用户', text: 'Observed', submission_id: randomUUID() });
+  const { revision: host_revision } = await propose(await { action: 'document_read' });
   const { id } = await propose_experience(home, access_file, later.id, { action: 'document_propose',
-    revision: changed.revision, document: 'memory', start: 2, end: 1, before: '', after: 'Observed' });
+    revision: host_revision, document: 'memory', start: 2, end: 1, before: '', after: 'Observed' });
   const card = (await read()).document_proposals.find(row => row.id === id);
   assert.match(card.after, /Observed〔至 \d{4}-\d{2}-\d{2}〕$/);
   await api(config, '/messages/' + later.id + '/retract', {});
@@ -5002,6 +5042,81 @@ test('custom host model rules survive settings writes and match effort variants 
   assert.deepEqual(matches(patch({}).system_prompts.host_model_rules), []);
 });
 
+test('only the owner changes room approval mode and host access changes retain it', async t => {
+  const { home, site, config, config_path, grant, control } = await host_management_fixture(t);
+  await grant(['roster', 'member_config', 'project_access']);
+  const { member } = await control('invite', { name: 'Claude' });
+  const owner = { site, room_id: config.room, token: config.token, name: member, project_access: 'read' };
+  await assert.rejects(room_member_access(home, { ...owner, ask_on_exceed: 'true' }), /boolean|布尔值/);
+  await assert.rejects(room_member_access(home, { ...owner, name: 'Codex', ask_on_exceed: true }), /批准|approval/);
+  await room_member_access(home, { ...owner, ask_on_exceed: true });
+  const models = await room_models(home, owner, { read_defaults: async () => ({}), read_session: () => ({}) });
+  assert.equal(models.participants[member].ask_on_exceed, true);
+  for (const action of ['access', 'configure']) {
+    await assert.rejects(control(action, { member, access: 'write', ask_on_exceed: false }), /房主|owner/);
+    await control(action, { member, access: action === 'access' ? 'write' : 'read' });
+    assert.equal(load_config(config_path).participants[member].ask_on_exceed, true);
+  }
+  // Even a full-access host cannot move a member the owner opened asking to auto or full: that would undo the ask.
+  const full_host = load_config(config_path);
+  full_host.participants.Codex.project_access = 'full';
+  writeFileSync(config_path, JSON.stringify(full_host));
+  for (const action of ['access', 'configure']) {
+    for (const denied of ['auto', 'full'])
+      await assert.rejects(control(action, { member, access: denied }), /开启越界时询问|turned on asking/);
+  }
+  assert.equal(load_config(config_path).participants[member].project_access, 'read');
+  // The owner's own access change is not blocked by the ask flag.
+  await room_member_access(home, { ...owner, project_access: 'auto' });
+  assert.equal(load_config(config_path).participants[member].project_access, 'auto');
+  await room_member_access(home, { ...owner, project_access: 'read' });
+  await room_member_access(home, { ...owner, ask_on_exceed: false });
+  assert.equal(load_config(config_path).participants[member].ask_on_exceed, false);
+});
+
+test('host execution details show a room approval while the runner waits for the owner and carries back the decision', async t => {
+  const f = await fixture(t);
+  const participants = { ...f.input.participants, Claude: { ...f.input.participants.Claude, project_access: 'read', ask_on_exceed: true } };
+  const { config_path } = await launch_discussion(f.home, { site: f.site, entry: 'web', participants,
+    room: { title: 'Approval', mode: 'free', host: 'Claude', members: ['Claude', 'Codex'], submission_id: randomUUID() } }, f.options);
+  const config = load_config(config_path);
+  await api(config, '/messages', { author: '用户', text: 'Please review.', submission_id: randomUUID() });
+  const store = new DiscussionStore(config.directory);
+  try {
+    const decisions = [], deliveries = [];
+    let access_file;
+    const runner = new FreeRoomRunner(config, store, async (_, __, task) => {
+      deliveries.push(task.participant);
+      if (task.participant !== 'Claude') return { status: 'accepted' };
+      access_file = task.access_path;
+      await task.on_approval({ kind: 'approval_requested', request_id: 'run', tool: 'Bash',
+        command: 'owner-only text', expires_at: Date.now() + 120000 });
+      return { status: 'accepted', async approve(request_id, decision) {
+        decisions.push([request_id, decision]);
+        await task.on_approval({ kind: 'approval_resolved', request_id, status: 'denied' });
+        return true;
+      } };
+    });
+    await runner.tick();
+    const [execution] = (await api(config, '/inbox')).executions;
+    const details = await host_control(f.home, 'details', { access_file, execution: execution.id });
+    assert.equal(details.waiting_approval, true);
+    assert.match(details.activity, /等待房主批准|Waiting for the room owner/);
+    assert.ok(!JSON.stringify(details).includes('owner-only text'));
+    await assert.rejects(host_control(f.home, 'approval', { access_file, execution: execution.id, request_id: 'run', decision: 'allow' }));
+    await api(config, '/messages', { author: '用户', text: '@Codex Check independently.', to: ['Codex'], submission_id: randomUUID() });
+    await runner.tick();
+    assert.deepEqual(deliveries, ['Claude', 'Codex']);
+    assert.equal((await api(config, `/executions/${execution.id}`)).waiting_approval, true);
+    await api(config, `/executions/${execution.id}/approval`, { request_id: 'run', decision: 'deny' });
+    await runner.tick();
+    assert.deepEqual(decisions, [['run', 'deny']]);
+    const updated = await api(config, `/executions/${execution.id}`);
+    assert.equal(updated.waiting_approval, false);
+    assert.equal(updated.approvals[0].status, 'denied');
+  } finally { store.close(); }
+});
+
 test('host batch configure, model and access atomically apply the same settings', async t => {
   const { home, config_path, access_file, grant, control, notices } = await host_management_fixture(t);
   await grant(['roster', 'member_config', 'project_access']);
@@ -5044,6 +5159,33 @@ test('host batch configure, model and access atomically apply the same settings'
   assert.ok(unchanged.results.every(item => !Object.hasOwn(item, 'notice_id')));
   assert.equal((await notices()).length, count + 2);
   assert.equal(readFileSync(config_path, 'utf8'), stable);
+});
+
+test('a room member credential reads the cached quotas but cannot refresh them', async t => {
+  const { cached_quotas } = await import('../runner/discussion_launch.mjs');
+  const f = await fixture(t);
+  const launched = await launch_discussion(f.home, { ...f.input, cwd: f.directory,
+    room: { title: '额度只读', mode: 'free', host: 'Codex', members: ['Codex'], submission_id: randomUUID() } }, f.options);
+  writeFileSync(join(f.home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(f.site).port) }));
+  const config = load_config(launched.config_path);
+  const access_file = join(f.directory, 'quota-reader.access.json');
+  writeFileSync(access_file, JSON.stringify({ site: f.site, room: config.room, member: 'Codex', token: config.members.Codex.token }));
+  const resets_at = Math.floor(Date.now() / 1000) + 3600;
+  await api(config, '/quotas', { account: 'Claude', quota: { windows: [{ kind: 'five_hour', minutes: 300, group: '', models: [], used: 0.25, resets_at }] } });
+
+  const { accounts } = await cached_quotas(f.home, { access_file });
+  const claude = accounts.find(item => item.account === 'Claude');
+  assert.equal(claude.status, 'observed');
+  assert.deepEqual(claude.windows, [{ kind: 'five_hour', minutes: 300, group: '', models: [], remaining: 0.75, resets_at }]);
+  assert.ok(claude.updated_at > 0 && claude.age_seconds >= 0);
+  const forged = join(f.directory, 'quota-forged.access.json');
+  writeFileSync(forged, JSON.stringify({ site: f.site, room: config.room, member: 'Codex', token: 'not-a-member' }));
+  await assert.rejects(cached_quotas(f.home, { access_file: forged }), /凭据不属于本房间的成员|does not belong/);
+
+  const refresh = spawnSync(process.execPath, [join(ROOT, 'runner', 'codiscuss.mjs'), 'launch', 'quota-refresh'],
+    { env: { ...process.env, DISCUSS_SERVICE_HOME: f.home, DISCUSS_ACCESS_FILE: access_file }, encoding: 'utf8', windowsHide: true });
+  assert.notEqual(refresh.status, 0);
+  assert.match(refresh.stderr, /不能刷新账号额度|cannot refresh/i);
 });
 
 test('host invite list is read-only and leaves real invite and rejoin notices intact', async t => {
@@ -5453,7 +5595,8 @@ test('host documents restrict MOSS to live proposals and reject retired legacy a
     message_id: message.id, before: '', after: 'Observed', revision: draft.revision }), { code: 'documents_inactive' });
   await assert.rejects(owner_documents(f.home, { action: 'document_confirm', id: 'old', revision: 'old' }),
     { code: 'documents_inactive' });
-  await owner_documents(f.home, { action: 'document_save', revision: draft.revision, strategy: draft.strategy });
+  const owner_revision = (await owner_documents(f.home, { action: 'document_read' })).documents.revision;
+  await owner_documents(f.home, { action: 'document_save', revision: owner_revision, strategy: draft.strategy });
   const { revision } = await send({ action: 'document_read' });
   const { id } = await send({ action: 'document_propose', document: 'memory', start: 1, end: 0, message_id: message.id,
     before: '', after: 'Observed', revision });

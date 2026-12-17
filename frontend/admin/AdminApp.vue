@@ -12,6 +12,7 @@ import { locale, t } from "../i18n.js";
 import { call } from "./api.js";
 import { create_latest_guard } from "../latest-guard.js";
 import OverviewPage from "./OverviewPage.vue";
+import RemotePage from "./RemotePage.vue";
 import AccountsPage from "./AccountsPage.vue";
 import StoragePage from "./StoragePage.vue";
 import OrdersPage from "./OrdersPage.vue";
@@ -20,11 +21,12 @@ import { format_storage_bytes, normalize_storage_snapshot } from "../storage-for
 // Served beside the page by the panel server, not bundled.
 const MARK = "/mark.svg";
 const OVERVIEW = { key: "overview", label: t('概览'), icon: "i-lucide-layout-dashboard" };
+const REMOTE = { key: "remote", label: t('远程访问'), icon: "i-lucide-radio-tower" };
 const ACCOUNTS = { key: "accounts", label: t('账号'), icon: "i-lucide-users" };
 const STORAGE = { key: "storage", label: t('存储'), icon: "i-lucide-hard-drive" };
 const ORDERS = { key: "orders", label: t('已上架'), icon: "i-lucide-link" };
 const state = ref({ hosting: false, service: {}, accounts: [], clis: {}, providers: {}, platform: "", storage: null });
-const pages = [OVERVIEW, ACCOUNTS, STORAGE, ORDERS];
+const pages = [OVERVIEW, REMOTE, ACCOUNTS, STORAGE, ORDERS];
 // The address keeps the page, so a reload or a link from the taskbar lands on the same one.
 const chosen = ref(location.hash.slice(1) || "overview");
 const page = computed(() => (pages.some((item) => item.key === chosen.value) ? chosen.value : "overview"));
@@ -180,9 +182,8 @@ async function sync() {
   finally { syncing = false; }
 }
 
-// Counts asks to bind the online site from elsewhere (the hosted relay card); "本机 → 自建中转" opens its dialog on each.
-const binding = ref(0);
-provide("panel", { state, reload, notify, refreshed, updating, binding, storage_raw, storage_loading, storage_error, load_storage, accept_storage, choose });
+// Binding, switching and unbinding the online site live on "远程访问" alone; other cards send the owner there (`choose`).
+provide("panel", { state, reload, notify, refreshed, updating, storage_raw, storage_loading, storage_error, load_storage, accept_storage, choose });
 onMounted(reload);
 let sync_timer = 0;
 onMounted(() => {
@@ -228,6 +229,7 @@ onMounted(() => {
         </template>
       </section>
       <OverviewPage v-else-if="page === 'overview'" />
+      <RemotePage v-else-if="page === 'remote'" />
       <StoragePage v-else-if="page === 'storage'" />
       <OrdersPage v-else-if="page === 'orders'" />
       <AccountsPage v-else />

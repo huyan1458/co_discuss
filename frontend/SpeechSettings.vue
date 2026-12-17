@@ -12,6 +12,8 @@ import { create_latest_guard } from "./latest-guard.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { t } from './i18n.js';
 
+// Whether this page is the one shown in Settings; the local services are polled only while it is.
+const props = defineProps({ active: { type: Boolean, default: true } });
 const { bridge } = inject("discussion");
 const updates = create_latest_guard();
 const service_reads = create_latest_guard();
@@ -33,8 +35,8 @@ let sample_audio = null;
 const typed_keys = reactive({});
 // Whether a typed key shows in clear, per service.
 const visible_keys = reactive({});
-// Collapsed by default; the header still says whether speech is ready.
-const open = ref(false);
+// Settings gives speech a page of its own, so it stays open; the header still says whether speech is ready.
+const open = ref(true);
 const service = computed(() => settings.catalog.find((item) => item.id === settings.provider) || {});
 const own = computed(() => settings.providers[settings.provider] || { member_voices: {} });
 const status = computed(() => unavailable.value ? t('需连接本机服务') : !loaded.value ? t('读取中…')
@@ -75,7 +77,7 @@ async function load_services() {
     if (service_reads.is_current(ticket)) services.value = result;
   } catch { /* Shown again at the next read. */ }
 }
-watch([open, loaded], ([shown, ready]) => {
+watch([() => open.value && props.active, loaded], ([shown, ready]) => {
   clearInterval(services_timer);
   if (!shown || !ready) return;
   load_services();
@@ -235,7 +237,7 @@ onBeforeUnmount(stop_preview);
 
 <template>
   <section class="channel-reading-setting">
-    <UCollapsible v-model:open="open">
+    <UCollapsible v-model:open="open" disabled>
       <button type="button" class="speech-header" :aria-expanded="open">
         <h3>{{ t('语音') }}</h3><small>{{ t('朗读与语音输入') }}</small><span :class="{ 'is-ready': settings.api_key_ref }">{{ status }}</span><UIcon :name="open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
       </button>

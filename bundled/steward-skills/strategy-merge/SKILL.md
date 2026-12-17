@@ -4,11 +4,11 @@ description: "为房主的主持策略生成合入建议：对照新旧版本，
 ---
 # 策略合入建议（strategy-merge）
 
-房主的策略稿与一个新版本都有改动时，生成合入建议。只提建议，不改文档，不代房主确认，公开回答只说条数。
+房主改过的策略与随包官方新版并存时，生成合入建议。只提建议，不改文档，不代房主确认，公开回答只说条数。
 
 ## 步骤
 
-1. 请求带 `scope`：`global` 是房主稿对随包官方新版，房间号是该房间稿对全局新版。先运行 `codiscuss launch experience-moss --file JSON`，文件写 `{"action":"merge_read","scope":"…"}`，得到 `base_text`（旧基准）、`mine_text`（房主当前稿）、`new_text`（新版本）、`revision`。没有等待中的请求时返回 409，直接说明。
+1. 请求带 `scope`：`global` 是 main 分支的策略对随包官方新版，分支名是该分支的策略对官方新版。先运行 `codiscuss launch experience-moss --file JSON`，文件写 `{"action":"merge_read","scope":"…"}`，得到 `base_text`（旧基准）、`mine_text`（房主当前稿）、`new_text`（新版本）、`revision`。没有等待中的请求时返回 409，直接说明。
 2. 以 `mine_text` 为准，找出新版相对基准新增、改写、删除的内容，逐条判断它在房主稿里怎样处理：
    - 房主稿没动过的行：采用新版的改动。
    - 房主已改过的行：保留房主的意思，不覆盖；新版和房主稿意思冲突时不合入，在理由里写明冲突。

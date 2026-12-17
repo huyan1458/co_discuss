@@ -67,6 +67,20 @@ def begin_write(connection):
         connection.execute("BEGIN IMMEDIATE")
 
 
+EXECUTION_USAGE_OVERHEAD_COLUMNS = ("protocol_prompt_chars", "protocol_skill_chars", "llm_steps")
+
+
+def ensure_execution_usage_columns(connection):
+    """Add protocol overhead columns to an older execution_usage table; run once while the database is initialized."""
+    rows = connection.execute("PRAGMA table_info(execution_usage)").fetchall()
+    if not rows:
+        return
+    existing = {row[1] for row in rows}
+    for column in EXECUTION_USAGE_OVERHEAD_COLUMNS:
+        if column not in existing:
+            connection.execute(f"ALTER TABLE execution_usage ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
+
 def limit_values(payload, current=None):
     """Validate bounded discussion settings; zero means no round/time preset."""
     if not isinstance(payload, dict) or set(payload) - set(LIMIT_DEFAULTS):

@@ -6,7 +6,8 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { codex_cli, codex_permissions } from '../runner/adapters/codex_cli.mjs';
+import { codex_profile as codex_permissions } from './permission_fixtures.mjs';
+import { codex_cli } from '../runner/adapters/codex_cli.mjs';
 import { NO_DESKTOP_VARIABLE } from '../runner/adapters/profiles.mjs';
 
 const TEST_ROOT = fileURLToPath(new URL('../.test-tmp', import.meta.url));
@@ -29,7 +30,7 @@ function fixture(t) {
   const config = { adapter: 'codex_cli', executable: 'codex.exe', cwd: work, project_access: 'full' };
   const task = {
     draft_directory: draft, knowledge_directory: home, extra_directories: [{ path: work, access: 'write' }],
-    lending: { service_home: home, lender_read_roots: [refs] }, boundary: { reads: 'confined', web: 'off' },
+    lending: { service_home: home, lender_read_roots: [refs] }, scene: 'lease', widen: { lender_read_roots: [refs] },
     on_process() {},
   };
   return { config, task, draft, refs, home };
@@ -52,9 +53,10 @@ test('Codex lending grants just drafts and designated read roots, offline and wi
   assert.notEqual(codex_permissions(config, task, 'win32').name, name);
 });
 
-test('Boundary alone selects confinement and never widens access when no lending data is available', t => {
+test('The confined scene alone selects confinement and never widens access when no lending data is available', t => {
   const { config, task, draft } = fixture(t);
   delete task.lending;
+  delete task.widen;
   const { mxc } = codex_permissions(config, task, 'win32');
   assert.deepEqual(mxc.filesystem, { [normalized(draft)]: 'write' });
   assert.throws(() => codex_permissions(config, task, 'linux'), not_sent);
@@ -65,12 +67,12 @@ test('Boundary alone selects confinement and never widens access when no lending
 test('Invalid roots or unavailable web access fail before delivery, even under full access', t => {
   const { config, task, home, draft } = fixture(t);
   for (const path of [home, draft, join(home, 'missing'), 'relative']) {
-    task.lending.lender_read_roots = [path];
+    task.widen.lender_read_roots = [path];
     assert.throws(() => codex_permissions(config, task, 'win32'), not_sent);
   }
-  task.lending.lender_read_roots = [];
+  task.widen.lender_read_roots = [];
   assert.throws(() => codex_permissions(config, { ...task, draft_directory: '' }, 'win32'), not_sent);
-  task.boundary.web = 'on';
+  task.widen.web = 'on';
   assert.throws(() => codex_permissions(config, task, 'win32'), not_sent);
 });
 

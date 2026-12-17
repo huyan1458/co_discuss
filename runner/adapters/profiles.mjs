@@ -101,6 +101,8 @@ export function host_model_rules(model_identity, role, overrides) {
  *   software, absent means it is stopped at once). `schedule_reports`: where a schedule the member set in its own
  *   software can be followed when it fires, so the host's comes into the room (`'window'`: only a delivery into its open
  *   window; absent: none).
+ * - `tier`: integration tier T0/T1/T2 from `.dev/docs/Design_适配能力.md` "接入档位"; absent when not rated.
+ * - `capabilities.ask`: project tiers with owner approval in room executions, separate from private chat approval.
  * - `capabilities.local_skills`: whether the behaviour implements `skills()` to list locally installed skills.
  * - `capabilities.web_off`: whether a run can be started without any web access (`no_web` in its API context), as a
  *   private link's order room requires; software without it is not taken there.
@@ -177,7 +179,7 @@ const DEFAULT_TERMINAL = { command: 'Command', edit: 'Edit', search: 'Search', p
 export function setup_clients() {
   const clients = Object.entries(ADAPTER_PROFILES).flatMap(([adapter, profile]) => profile.setup_probe
     ? [{ ...profile.setup_probe, name: profile.platform, adapter }] : []);
-  return [...clients, { key: 'cursor', name: 'Cursor CLI', commands: ['agent', 'cursor-agent'],
+  return [...clients, { key: 'cursor', name: 'Cursor CLI', icon_platform: 'Cursor', commands: ['agent', 'cursor-agent'],
     skills: ['.cursor', 'skills'], allow_cmd: true, reject_version: /^grok\s/i }];
 }
 
@@ -188,8 +190,10 @@ export function terminal_style(id) {
 
 export const ADAPTER_PROFILES = {
   codex_cli: {
+    tier: 'T0',
     setup_probe: { key: 'codex', commands: ['codex'], skills: ['.agents', 'skills'],
       windows_npm: ['@openai', 'codex.exe'] },
+    distribution: { npm_package: '@openai/codex', desktop_bundled_label: 'Codex Desktop' },
     terminal: { command: 'Shell', edit: 'Patch', search: 'Search', plan: 'Plan', bullet: '›', accent: '#539bc5' },
     plan_labels: CODEX_PLANS,
     platform: 'Codex', label: 'Codex CLI', kind: 'cli', location: 'executable', fields: ['project_id', 'project_name'],
@@ -210,6 +214,7 @@ export const ADAPTER_PROFILES = {
       close_grace_ms: 1500 },
   },
   codex: {
+    distribution: { desktop_app: true },
     terminal: { command: 'Shell', edit: 'Patch', search: 'Search', plan: 'Plan', bullet: '›', accent: '#539bc5' },
     plan_labels: CODEX_PLANS,
     platform: 'Codex', label: 'Codex App', kind: 'app', location: 'executable', fields: ['source_thread_id', 'project_id', 'project_name'],
@@ -219,8 +224,10 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   claude: {
+    tier: 'T0',
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
       windows_paths: [['USERPROFILE', '.local', 'bin', 'claude.exe']], posix_paths: [['HOME', '.local', 'bin', 'claude']] },
+    distribution: { npm_package: '@anthropic-ai/claude-code', self_update: 'claude update' },
     terminal: { command: 'Bash', edit: 'Update', search: 'Search', plan: 'Plan', bullet: '●', accent: '#d77757' },
     plan_labels: CLAUDE_PLANS,
     platform: 'Claude', label: 'Claude Code', kind: 'cli', location: 'executable', fields: [],
@@ -237,7 +244,7 @@ export const ADAPTER_PROFILES = {
     resume_command: session_id => `claude --resume ${session_id}`,
     // Claude Code runs commands through bash on Windows too, where the npm shim works without .cmd.
     windows_command: 'codiscuss',
-    capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true,
+    capabilities: { steer_receipt: true, live_details: true, compact_context: true, interactive_approval: true, ask: ['read', 'write'],
       delivery: PROCESS, rewind: 'cut', project: true, access_env: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       limits_directories: true, confines_reads: true, write_confines_reads: false, system_prompt: 'session', local_skills: true, service_room: true,
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full' },
@@ -249,9 +256,11 @@ export const ADAPTER_PROFILES = {
   },
   // WorkBuddy's engine as a CLI (CodeBuddy Code 2.188.1, measured 2026-12-03 against a local mock model, Windows).
   codebuddy: {
+    tier: 'T0',
     setup_probe: { key: 'codebuddy', commands: ['codebuddy'], skills: ['.codebuddy', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'codebuddy', 'bin', 'codebuddy.exe']],
       posix_paths: [['HOME', '.local', 'bin', 'codebuddy']] },
+    distribution: { npm_package: '@tencent-ai/codebuddy-code' },
     terminal: { command: 'Bash', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '●', accent: '#2f7cf6' },
     platform: 'CodeBuddy', label: 'CodeBuddy Code（WorkBuddy）', kind: 'cli', location: 'executable', fields: [],
     efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: true, models_open: true, access_levels: ALL_ACCESS,
@@ -280,6 +289,7 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   grok_cli: {
+    tier: 'T1',
     setup_probe: { key: 'grok', commands: ['grok'], skills: ['.grok', 'skills'],
       windows_paths: [['USERPROFILE', '.grok', 'bin', 'grok.exe']], posix_paths: [['HOME', '.grok', 'bin', 'grok']] },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
@@ -302,8 +312,10 @@ export const ADAPTER_PROFILES = {
       PROGRESS_RULE],
   },
   doubao: {
+    tier: 'T2',
     setup_probe: { key: 'doubao', commands: ['doubao'], skills: ['.agents', 'skills'], allow_cmd: true,
       env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' } },
+    distribution: { npm_package: '@bytedance/doubao-cli', self_update: 'doubao update' },
     platform: 'Doubao', label: t('豆包 CLI'), kind: 'cli', location: 'executable', fields: [],
     terminal: { command: 'Bash', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '●', accent: '#708bff' },
     efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: true,
@@ -319,7 +331,9 @@ export const ADAPTER_PROFILES = {
     rules: [PROGRESS_RULE],
   },
   deepseek_harness: {
+    tier: 'T2',
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },
+    distribution: { npm_package: '@deepseek-ai/dsh' },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
     platform: 'DSH', platform_label: 'DSH', label: 'DeepSeek Harness', kind: 'cli', location: 'executable', fields: [],
     client: 'dsh', efforts: ['off', 'low', 'high', 'max'], models: true,
@@ -336,6 +350,7 @@ export const ADAPTER_PROFILES = {
     rules: [PROGRESS_RULE],
   },
   trae_cli: {
+    tier: 'T2',
     setup_probe: { key: 'trae', commands: ['traex', 'traecli'], skills: ['.trae', 'skills'], allow_cmd: true,
       windows_paths: [['LOCALAPPDATA', 'Programs', 'TraeCLI', 'bin', 'traex.exe']] },
     platform: 'TRAE', label: 'TRAE CLI', kind: 'cli', location: 'executable', fields: [],
@@ -348,6 +363,7 @@ export const ADAPTER_PROFILES = {
   trae_app: {
     setup_probe: { key: 'trae-cn', commands: ['Trae CN'], skills: ['.trae-cn', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'Programs', 'Trae CN', 'Trae CN.exe']] },
+    distribution: { desktop_app: true },
     platform: 'TRAE', label: 'TRAE CN', kind: 'app', location: 'executable', fields: [],
     windows_executables: ['Trae CN.exe'], access_levels: ['full'], host_existing: false,
     capabilities: { delivery: { stoppable: false, progress: true, ends: true }, rewind: 'kept', project: true,
@@ -355,6 +371,7 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   antigravity_cli: {
+    tier: 'T1',
     setup_probe: { key: 'antigravity', commands: ['agy'], skills: ['.gemini', 'config', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'agy', 'bin', 'agy.exe']], posix_paths: [['HOME', '.local', 'bin', 'agy']],
       skills_config: ['.gemini', 'config', 'skills.json'],
@@ -385,6 +402,7 @@ export const ADAPTER_PROFILES = {
       PROGRESS_RULE],
   },
   antigravity: {
+    distribution: { desktop_app: true },
     terminal: { command: 'run_command', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: '#9272bc' },
     plan_options: GOOGLE_PLANS,
     platform: 'Antigravity', label: 'Antigravity App', kind: 'app', location: 'ipc_directory', fields: ['project_id', 'project_name'],
@@ -414,6 +432,8 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', host_context: 'strip', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
   },
 };
+
+for (const { capabilities } of Object.values(ADAPTER_PROFILES)) capabilities.ask ??= [];
 
 /** Every configured `adapter` value this version supports. */
 export const ADAPTER_IDS = Object.keys(ADAPTER_PROFILES);
@@ -446,6 +466,69 @@ export function same_session_family(left, right) {
 /** Rank a project access level, or return -1 when it is not a runner level. */
 export function project_access_rank(level) {
   return ALL_ACCESS.indexOf(level);
+}
+
+/**
+ * @typedef {object} LaunchPolicy
+ * @property {{reads: string, writes: string, shell: string, web: string, host_context: string}} ceiling
+ * @property {'local'|'draft'|'isolated'} workspace
+ * @property {string[]} [extra_commands]
+ * @property {string[]} [read_roots]
+ * @property {'read'|'write'|'all'|'own'} grant
+ * @property {'deny'|'ask'|'auto'} on_exceed
+ */
+
+/** Convert a saved runner tier and the owner's boolean approval flag. Only the auto tier can delegate review. */
+export function access_policy(project_access = 'write', ask = false) {
+  if (project_access === 'auto') return { grant: 'write', on_exceed: 'auto' };
+  if (project_access === 'full') return { grant: 'all', on_exceed: 'deny' };
+  if (project_access !== 'read' && project_access !== 'write') throw Object.assign(new RangeError('invalid_project_access'), { delivery_status: 'not_sent' });
+  return { grant: project_access, on_exceed: ask === true ? 'ask' : 'deny' };
+}
+
+const MACHINE = Object.freeze({
+  reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'on', host_context: 'inherit',
+});
+const SHARED = Object.freeze({ ...MACHINE, reads: 'confined', writes: 'confined', shell: 'codiscuss_only' });
+const LENT = Object.freeze({ ...SHARED, web: 'off', host_context: 'strip' });
+const ORDER = Object.freeze({ ...SHARED, shell: 'unrestricted', host_context: 'strip' });
+
+function launch_scene(ceiling, project_access, { workspace = 'local', widen = [], on_exceed = ['deny'] } = {}) {
+  return Object.freeze({ ceiling, project_access, workspace, widen: Object.freeze(widen), on_exceed: Object.freeze(on_exceed) });
+}
+
+// A null tier accepts the owner's saved choice. Other scenes fix the tier as well as the review options.
+const PERSONAL = launch_scene(MACHINE, null, { on_exceed: ['deny', 'ask', 'auto'] });
+export const LAUNCH_SCENES = Object.freeze({
+  member: PERSONAL,
+  chat: PERSONAL,
+  group_window: launch_scene(SHARED, 'read'),
+  guest: launch_scene(SHARED, 'read'),
+  external_confined: launch_scene(LENT, 'read', { workspace: 'draft', widen: ['unconfined'] }),
+  lease: launch_scene(LENT, 'read', { workspace: 'draft', widen: ['web', 'lender_read_roots'] }),
+  service_room: launch_scene(ORDER, 'write', { workspace: 'isolated' }),
+});
+
+/**
+ * Combine a scene with explicit owner choices, leaving path validation to the runner that opens the roots.
+ * @returns {LaunchPolicy} A fresh policy whose ceiling may be tightened for this execution alone.
+ */
+export function launch_policy(scene, { project_access, ask, widen = {} } = {}) {
+  if (!Object.hasOwn(LAUNCH_SCENES, scene)) throw new RangeError('invalid_launch_scene');
+  const rule = LAUNCH_SCENES[scene];
+  const allowed = key => rule.widen.includes(key) && Object.hasOwn(widen, key);
+  const unconfined = allowed('unconfined') && widen.unconfined === true;
+  const ceiling = { ...(unconfined ? MACHINE : rule.ceiling) };
+  if (allowed('web') && widen.web === 'on') ceiling.web = 'on';
+  const workspace = unconfined ? 'local' : rule.workspace;
+  const paths = {};
+  if (allowed('lender_read_roots') && Array.isArray(widen.lender_read_roots) && widen.lender_read_roots.length) {
+    paths.read_roots = [...widen.lender_read_roots];
+  }
+  const level = unconfined ? 'full' : rule.project_access ?? project_access;
+  if (level === 'own') return { ceiling, workspace, grant: 'own', on_exceed: 'deny' };
+  const { grant, on_exceed } = access_policy(level, ask);
+  return { ceiling, workspace, ...paths, grant, on_exceed: rule.on_exceed.includes(on_exceed) ? on_exceed : 'deny' };
 }
 
 /**
@@ -580,14 +663,6 @@ export function takes_images(profile) {
   return images === true || (images === 'configured' && profile.image_input !== 'text');
 }
 
-/**
- * Whether the adapter can use its read-only tier for an automatically restricted task: `{supported, reason}`.
- */
-export function lockdown_support(id, config = {}) {
-  const result = resolve_launch({ ...config, adapter: id }, { project_access: 'read' }, config);
-  return { supported: result.allowed, reason: result.reason };
-}
-
 const DEFAULT_LEND = Object.freeze({
   reads: 'unconfined',
   writes: 'unconfined',
@@ -604,7 +679,7 @@ const DEFAULT_LEND = Object.freeze({
 export function adapter_capabilities(id, environment = {}) {
   const profile = ADAPTER_PROFILES[id];
   const group_defaults = { confines_reads: false, write_confines_reads: false };
-  const defaults = { ...group_defaults, local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
+  const defaults = { ...group_defaults, ask: [], local_skills: false, service_room: false, lend: { ...DEFAULT_LEND } };
   if (!profile) return { delivery: IN_APP, rewind: 'kept', project: false, capture: false, ...defaults };
   const capabilities = { ...defaults, ...profile.capabilities, lend: { ...DEFAULT_LEND, ...(profile.capabilities?.lend || {}) } };
   return profile.sandbox_needs_desktop && (environment.no_desktop || no_desktop())
@@ -617,10 +692,6 @@ export function adapter_capabilities(id, environment = {}) {
  * Lending-mode isolation guarantees for an adapter, plus structured caveat codes for anything it cannot enforce.
  * UI renders warnings from these codes without branching on software names (AGENTS.md red line 9).
  */
-export function lending_guarantees(id, options = {}) {
-  return resolve_launch({ adapter: id }, {}, options).guarantees;
-}
-
 function describe_guarantees(lend) {
   const caveats = [];
   if (lend.reads !== 'confined') caveats.push('reads_unconfined');
@@ -672,13 +743,31 @@ function boundary_missing(lend, boundary) {
 }
 
 /** Shared, browser-safe declaration checks: the only thing that decides whether a launch is allowed. */
-export function resolve_launch(config, requirement = {}, environment = {}) {
+export function resolve_launch(config, policy = {}, environment = {}) {
   const profile = adapter_profile(config.adapter);
   const caps = adapter_capabilities(config.adapter, environment);
-  const [issue, reason = ''] = requirement.project_access === 'read' || requirement.boundary || !profile
-    ? confinement_issue(profile, caps, config, environment) : [];
-  const missing = boundary_missing(caps.lend, requirement.boundary || {});
+  const { ceiling, grant, on_exceed } = policy;
+  const confined = ceiling?.reads === 'confined' && policy.workspace !== 'isolated';
+  const lending = policy.workspace === 'draft';
+  const [issue, refusal = ''] = confined || !profile ? confinement_issue(profile, caps, config, environment) : [];
+  const missing = lending ? boundary_missing(caps.lend, ceiling) : [];
+  let reason = refusal;
   if (issue) missing.unshift(issue);
+  else if (grant && grant !== 'own') {
+    const level = grant === 'all' ? 'full' : on_exceed === 'auto' ? 'auto' : grant;
+    const access = ['read', 'write'].includes(level) ? environment.restricted_access : null;
+    if (!profile.access_levels?.includes(level)) {
+      missing.push('level_unsupported');
+      reason = access?.reason || profile.unsupported_hints?.[level] || t('该软件不支持此档位');
+    } else if (access?.supported === false) {
+      missing.push('restricted_access');
+      reason = access.reason;
+    }
+    if (on_exceed === 'ask' && !caps.ask.includes(grant)) {
+      missing.push('ask_unsupported');
+      reason ||= t('这个软件还不能把超出档位的操作转给房主批准');
+    }
+  }
   return { allowed: !missing.length, missing, reason, guarantees: describe_guarantees(caps.lend) };
 }
 

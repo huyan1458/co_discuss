@@ -543,6 +543,12 @@ class SingleMemberTests(FreeRoomTests):
         self.assertEqual(free["quotas"]["Claude"]["windows"][0]["used"], 0.3)
         turn = {"input": 100, "cache_read": 900, "cache_write": 0, "output": 50}
         self.assertEqual(self.request(url, {"action": "usage", "account": "Claude", "turn": {**turn, "output": -1}}, self.owner)[0], 400)
+        for oversized in ({"turn": {**turn, "input": 2 ** 63}}, {"turn": turn, "llm_steps": 2 ** 63},
+                          {"turn": {**turn, "protocol_skill_chars": 10 ** 10}}):
+            status, body = self.request(url, {"action": "usage", "account": "Claude", **oversized}, self.owner)
+            self.assertEqual(status, 400, body)
+        self.assertIn("llm_steps", self.request(url, {"action": "usage", "account": "Claude", "turn": turn, "llm_steps": -1},
+                                                self.owner)[1]["error"])
         self.assertEqual(self.request(url, {"action": "usage", "account": "Claude", "turn": turn}, self.owner)[0], 200)
         free = self.request(self.path)[1]["free"]
         self.assertEqual(next(item for item in free["executions"] if item["id"] == execution["id"])["usage"], turn)
@@ -983,6 +989,104 @@ class SingleMemberTests(FreeRoomTests):
         self.assertEqual(self.request(files, token=self.owner)[1]["total"], 0)
         with urlopen(Request(self.base + attachment["url"], headers={"X-Discussion-Token": self.owner}), timeout=10) as response:
             self.assertEqual(response.read(), data)
+
+    def pending_approval(self):
+        """Start one execution with an approval bound to its original arguments."""
+        self.say("开始", to=["Claude"])
+        execution = self.reserve()[1]
+        url = f"{self.path}/executions/{execution['id']}"
+        payload = {"action": "request", "request_id": "a", "tool_name": "Bash", "input_text": "echo private",
+                   "expires_at": int(time.time() * 1000) + 120000}
+        before = self.request(self.path + "/progress")[1]["revision"]
+        self.assertEqual(self.request(url + "/approval", payload, self.owner)[0], 200)
+        self.assertGreater(self.request(self.path + "/progress")[1]["revision"], before)
+        return url, payload
+
+    def test_execution_approval_owner_decision(self):
+        """Only the owner sees arguments and can queue a decision once."""
+        url, payload = self.pending_approval()
+        endpoint = url + "/approval"
+        allow = {"request_id": "a", "decision": "allow"}
+        for token in (None, self.member):
+            self.assertEqual(self.request(endpoint, allow, token)[0], 403)
+            self.assertNotIn("echo private", str(self.request(self.path, token=token)[1]))
+        free = self.request(self.path, token=self.owner)[1]["free"]
+        for card in (free["executions"][0], free["members"][0]["execution"], self.request(url, token=self.owner)[1],
+                     self.request(self.path + "/progress", token=self.owner)[1]["executions"][0]):
+            self.assertTrue(card["waiting_approval"])
+            self.assertEqual(card["approvals"][0]["input_text"], payload["input_text"])
+        self.assertEqual(self.request(endpoint, {**payload, "input_text": "changed"}, self.owner)[0], 409)
+        self.assertEqual(self.request(endpoint, allow, self.owner)[0], 200)
+        self.assertEqual(self.request(endpoint, {**allow, "action": "decide"}, self.owner)[0], 200)
+        self.assertEqual(self.request(endpoint, {**allow, "decision": "deny"}, self.owner)[0], 409)
+        decisions = self.request(self.path + "/inbox", token=self.owner)[1]["execution_approvals"]
+        self.assertEqual(decisions, [{**allow, "execution_id": int(url.split("/")[-1]), "expires_at": payload["expires_at"]}])
+        resolved = {"request_id": "a", "action": "resolve", "status": "allowed"}
+        self.assertEqual(self.request(endpoint, resolved, self.owner)[0], 200)
+        self.assertEqual(self.request(self.path + "/inbox", token=self.owner)[1]["execution_approvals"], [])
+        self.assertFalse(self.request(url, token=self.owner)[1]["waiting_approval"])
+        self.answer(int(url.split("/")[-1]))
+        self.assertEqual(self.request(endpoint, allow, self.owner)[0], 409)
+
+    def test_execution_approval_paired_device(self):
+        """Only the authenticated loopback bridge may stand in for the paired device."""
+        url, _ = self.pending_approval()
+        self.server.local_site = True
+        bridge = "be" * 32
+        self.server.connections_file = self.database.parent / "site-connections.json"
+        digest = hashlib.sha256(bridge.encode()).hexdigest()
+        self.server.connections_file.write_text(json.dumps({"sites": {"test": {"bridge_hash": digest}}}), encoding="utf-8")
+        headers = {"Content-Type": "application/json", "X-CoDiscuss-Bridge-Site": "test", "X-CoDiscuss-Bridge": bridge}
+        body = json.dumps({"request_id": "a", "decision": "deny"}).encode()
+        for changes in ({"X-CoDiscuss-Bridge": "ab" * 32}, {"X-Discussion-Token": self.member},
+                        {"X-Acting-Member-Token": self.member}):
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(Request(self.base + url + "/approval", headers={**headers, **changes}, data=body), timeout=10)
+            self.assertEqual(rejected.exception.code, 403)
+            rejected.exception.close()
+        with urlopen(Request(self.base + self.path + "/progress", headers=headers), timeout=10) as response:
+            self.assertEqual(json.load(response)["executions"][0]["approvals"][0]["request_id"], "a")
+        with urlopen(Request(self.base + url + "/approval", headers=headers, data=body), timeout=10) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_execution_approval_rewind_failure_completion(self):
+        """All terminal transitions close a pending request in the same transaction."""
+        for action in ("rewind", "fail", "complete"):
+            url, _ = self.pending_approval()
+            if action == "rewind":
+                anchor = self.messages()[-1][0]
+                plan = self.request(f"{self.path}/rewind?message_id={anchor}", token=self.owner)[1]
+                result = self.request(self.path + "/rewind", {"message_id": anchor, "revision": plan["revision"]}, self.owner)
+            elif action == "fail":
+                result = self.request(url, {"action": "fail", "reason": "CLI exited"}, self.owner)
+            else:
+                result = self.answer(int(url.split("/")[-1]))
+            self.assertIn(result[0], (200, 201), result)
+            self.assertEqual(self.request(url, token=self.owner)[1]["approvals"][0]["status"], "closed", action)
+
+    def test_execution_approval_expiry_and_stop(self):
+        """Expiry and interrupt both prevent late decisions and create terminal events."""
+        url, payload = self.pending_approval()
+        endpoint = url + "/approval"
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE execution_approvals SET expires_at=0")
+        deny = {"decision": "deny", "request_id": "a"}
+        self.assertEqual(self.request(endpoint, deny, self.owner)[0], 409)
+        self.request(self.path + "/inbox", token=self.owner)
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT status FROM execution_approvals").fetchone()[0], "expired")
+        self.assertEqual(self.request(endpoint, {"action": "resolve", "request_id": "a", "status": "expired"}, self.owner)[0], 200)
+        self.assertEqual(self.request(endpoint, {**payload, "request_id": "b"}, self.owner)[0], 200)
+        self.assertEqual(self.request(endpoint, {**deny, "request_id": "b"}, self.owner)[0], 200)
+        member_id = self.request(self.path)[1]["free"]["members"][0]["id"]
+        self.request(f"{self.path}/members/{member_id}/interrupt", {}, self.owner)
+        self.assertEqual(self.request(endpoint, {**deny, "request_id": "b"}, self.owner)[0], 409)
+        cards = self.request(url, token=self.owner)[1]["approvals"]
+        self.assertEqual([card["status"] for card in cards], ["expired", "closed"])
+        with closing(sqlite3.connect(self.database)) as connection:
+            kinds = [row[0] for row in connection.execute("SELECT kind FROM room_events WHERE kind LIKE 'execution.approval_%' ORDER BY rowid")]
+        self.assertEqual(kinds, ["execution.approval_" + suffix for suffix in
+                                ("requested", "expired", "requested", "decided", "closed")])
 
     def test_private_chat_approval_binds_owner_decision_to_original_request(self):
         member_id = self.request(f"{self.path}/inbox", token=self.owner)[1]["members"][0]["id"]
@@ -3819,6 +3923,27 @@ class HostTests(HostRoomTests):
         self.assertEqual((len(latest["executions"]), latest["earlier"]), (2, True))
         self.assertEqual((len(older["executions"]), older["earlier"]), (1, False))
         self.assertLess(older["executions"][0]["id"], min(item["id"] for item in latest["executions"]))
+
+    def test_execution_approval_host_cannot_decide_withdrawal_closes(self):
+        """A host can read waiting state but cannot authorize the dispatched member."""
+        FreeRoomTests.say(self, "开始")
+        dispatch = self.host_dispatch(to=["Codex"])
+        execution = self.reserve_for("Codex")[1]
+        url = f"{self.path}/executions/{execution['id']}"
+        payload = {"action": "request", "request_id": "a", "tool_name": "Read", "input_text": "private",
+                   "expires_at": int(time.time() * 1000) + 120000}
+        self.assertEqual(self.request(url + "/approval", payload, self.owner)[0], 200)
+        host = self.request(url, token=self.member)[1]
+        self.assertTrue(host["waiting_approval"])
+        self.assertEqual(host["approvals"], [])
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE member_executions SET created_at=unixepoch()-900,activity_at=unixepoch()-700 WHERE id=?",
+                               (execution["id"],))
+        self.request(self.path + "/inbox", token=self.owner)
+        self.assertNotIn(("Claude", "notice", "pending"), self.requests())
+        self.assertEqual(self.request(url + "/approval", {"request_id": "a", "decision": "allow"}, self.member)[0], 403)
+        self.assertEqual(self.request(f"{self.path}/dispatches/{dispatch}/withdraw", {}, self.owner)[0], 200)
+        self.assertEqual(self.request(url, token=self.owner)[1]["approvals"][0]["status"], "closed")
 
     def test_withdrawing_a_host_relay_stops_its_running_step_and_nothing_follows_or_hands_back(self):
         """A loop between two members, as the host sent it, ends at once when the host withdraws that dispatch."""

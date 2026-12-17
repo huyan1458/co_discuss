@@ -51,12 +51,12 @@ class AnalyticsTests(HostRoomTests):
             room = self.room["id"]
             run, member = db.execute("SELECT id,member_id FROM member_executions WHERE room_id=?", (room,)).fetchone()
             db.execute("UPDATE member_executions SET model='A' WHERE id=?", (run,))
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (run, room, member, 10, 10, 4, 2))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (run, room, member, 10, 10, 4, 2))
             db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,result,created_at,finished_at,model)
                 SELECT room_id,member_id,'interruption','cancelled','用户打断',created_at,created_at+5,'B'
                 FROM member_executions WHERE id=?""", (run,))
             stopped = db.execute("SELECT id FROM member_executions WHERE client_id='interruption'").fetchone()[0]
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (stopped, room, member, 26, 0, 0, 0))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (stopped, room, member, 26, 0, 0, 0))
             db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                 SELECT room_id,member_id,'no-usage','completed',created_at,created_at+2,'A'
                 FROM member_executions WHERE id=?""", (run,))
@@ -68,7 +68,7 @@ class AnalyticsTests(HostRoomTests):
                 SELECT room_id,member_id,'system-cancel','cancelled',created_at,created_at+1,'C'
                 FROM member_executions WHERE id=?""", (run,))
             cancelled = db.execute("SELECT id FROM member_executions WHERE client_id='system-cancel'").fetchone()[0]
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (cancelled, room, member, 52, 0, 0, 0))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (cancelled, room, member, 52, 0, 0, 0))
         row, = self.report("&compact=1")["room_performance"]
         self.assertEqual((row["tokens"], row["coverage"], row["intervention"]), (104, .75, .25))
         self.assertEqual((row["first_rate"], row["waste_rate"], row["host"]["token_share"]), (1, .75, 1))
@@ -752,7 +752,7 @@ class AnalyticsTests(HostRoomTests):
                 VALUES('sys-steward','Claude','claude','hash','host','2026-12-16T00:00:00Z')""").lastrowid
             sys_exec = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                 VALUES('sys-steward',?,'sys-1','completed',?,?,'claude-opus-5-5')""", (sys_mbr, day1, day1 + 10)).lastrowid
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (sys_exec, "sys-steward", sys_mbr, 500000, 0, 0, 500000))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (sys_exec, "sys-steward", sys_mbr, 500000, 0, 0, 500000))
 
             db.execute("UPDATE room_members SET adapter='codex_cli' WHERE room_id=? AND name='Codex'", (room,))
             db.execute("UPDATE room_members SET adapter='antigravity_cli' WHERE room_id=? AND name='Antigravity'", (room,))
@@ -761,19 +761,19 @@ class AnalyticsTests(HostRoomTests):
             e1 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                 VALUES(?,?,'u1','completed',?,?,'gemini-4-neon-medium-20261201')""",
                 (room, members["Antigravity"], day1, day1 + 20)).lastrowid
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e1, room, members["Antigravity"], 100_000, 300_000, 0, 50_000))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (e1, room, members["Antigravity"], 100_000, 300_000, 0, 50_000))
 
             # 2) Online cache model: custom-cached-v1 (priced in cache, overridden later)
             e2 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                 VALUES(?,?,'u2','completed',?,?,'custom-cached-v1')""",
                 (room, members["Codex"], day2, day2 + 15)).lastrowid
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e2, room, members["Codex"], 200_000, 200_000, 100_000, 100_000))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (e2, room, members["Codex"], 200_000, 200_000, 100_000, 100_000))
 
             # 3) Unpriced model with usage
             e3 = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
                 VALUES(?,?,'u3','completed',?,?,'mystery-unknown-model')""",
                 (room, members["Claude"], day2, day2 + 10)).lastrowid
-            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)", (e3, room, members["Claude"], 50_000, 50_000, 0, 10_000))
+            db.execute("INSERT INTO execution_usage(execution_id,room_id,member_id,input,cache_read,cache_write,output) VALUES (?,?,?,?,?,?,?)", (e3, room, members["Claude"], 50_000, 50_000, 0, 10_000))
 
             # 4) Uncovered execution (no row in execution_usage)
             db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
@@ -869,5 +869,127 @@ class AnalyticsTests(HostRoomTests):
                 finally:
                     pricing.load_snapshot.cache_clear()
                     self.server.analytics_cache.clear()
+            finally:
+                self.server.service_home = old_home
+
+    def test_usage_overhead_legacy_migration_host_attribution_and_protocol_estimate(self):
+        """Legacy 7-column execution_usage upgrades cleanly; host role timeline and protocol overhead isolate unmeasured runs."""
+        from pathlib import Path
+        import tempfile
+
+        now = int(time())
+        t1 = now - 3600
+        t2 = now - 1800
+        room = self.room["id"]
+        with closing(connect_db(self.database)) as db, db:
+            db.execute("UPDATE room_events SET at=? WHERE room_id=? AND kind IN ('member.joined','member.changed')",
+                       ((t1 - 600) * 1000, room))
+
+        # 1) Simulate a legacy 7-column execution_usage table with existing historical data; a restart adds the columns.
+        with closing(connect_db(self.database)) as db, db:
+            members = dict(db.execute("SELECT name,id FROM room_members WHERE room_id=?", (room,)).fetchall())
+            e_legacy = db.execute("""INSERT INTO member_executions(room_id,member_id,client_id,status,created_at,finished_at,model)
+                VALUES(?,?,'legacy-host','completed',?,?,'claude-opus-5-5')""",
+                (room, members["Claude"], t1, t1 + 10)).lastrowid
+            db.execute("DROP TABLE execution_usage")
+            db.execute("""CREATE TABLE execution_usage (
+                execution_id INTEGER PRIMARY KEY REFERENCES member_executions(id) ON DELETE CASCADE,
+                room_id TEXT NOT NULL,
+                member_id INTEGER NOT NULL,
+                input INTEGER NOT NULL DEFAULT 0,
+                cache_read INTEGER NOT NULL DEFAULT 0,
+                cache_write INTEGER NOT NULL DEFAULT 0,
+                output INTEGER NOT NULL DEFAULT 0
+            )""")
+            # Historical host execution without protocol char metrics (100k in, 400k cr, 0 cw, 50k out)
+            db.execute("INSERT INTO execution_usage VALUES (?,?,?,?,?,?,?)",
+                       (e_legacy, room, members["Claude"], 100_000, 400_000, 0, 50_000))
+        init_database(self.database, seed=False)
+        with closing(connect_db(self.database)) as db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(execution_usage)")]
+            self.assertEqual(columns[-3:], ["protocol_prompt_chars", "protocol_skill_chars", "llm_steps"])
+            self.assertEqual(tuple(db.execute("SELECT input,cache_read,output,llm_steps FROM execution_usage WHERE execution_id=?",
+                                              (e_legacy,)).fetchone()), (100_000, 400_000, 50_000, 0))
+
+        # Flush HTTP read pool so slots pick up the rebuilt table schema cleanly.
+        for idx, slot in enumerate(list(self.server.http_read_connections.slots)):
+            if slot is not None:
+                slot.close()
+                self.server.http_read_connections.slots[idx] = None
+
+        # 2) Dispatch a new member execution via HTTP API and report usage with protocol_prompt_chars, protocol_skill_chars, llm_steps.
+        FreeRoomTests.say(self, "请 Codex 执行", to=["Codex"])
+        status, reserved = self.reserve_for("Codex")
+        self.assertEqual(status, 200, reserved)
+        exec_id = reserved["id"]
+        with closing(connect_db(self.database)) as db, db:
+            db.execute("UPDATE member_executions SET created_at=?,finished_at=?,model='gpt-6.2-astra' WHERE id=?",
+                       (t2, t2 + 20, exec_id))
+
+        # Report usage via HTTP API into the table migrated at startup.
+        status, usage_resp = self.request(f"{self.path}/executions/{exec_id}", {
+            "action": "usage",
+            "account": "Codex",
+            "turn": {"input": 100_000, "cache_read": 300_000, "cache_write": 0, "output": 50_000},
+            "protocol_prompt_chars": 2500,
+            "protocol_skill_chars": 5000,
+            "llm_steps": 4,
+        }, self.owner)
+        self.assertEqual(status, 200, usage_resp)
+
+        # Transfer host role from Claude to Codex AFTER t2 + 100, so e_legacy (at t1) stays host and exec_id (at t2) stays non-host.
+        with patch("backend.server.time.time", return_value=t2 + 100), \
+             patch("backend.free_room.time.time", return_value=t2 + 100):
+            status, _ = self.request(f"{self.path}/members/{self.member_id('Codex')}", {"action": "role", "role": "host"}, self.owner)
+            self.assertEqual(status, 200)
+
+        with tempfile.TemporaryDirectory() as home_dir:
+            home = Path(home_dir)
+            (home / "pricing.json").write_text(json.dumps({
+                "models": {
+                    "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0},
+                    "gpt-6.2-astra": {"input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 10.0},
+                }
+            }), encoding="utf-8")
+            old_home = self.server.service_home
+            self.server.service_home = home
+            self.server.analytics_cache.clear()
+            try:
+                with patch("backend.server.time.time", return_value=now):
+                    report = self.report("&range=7d")
+                usage = report["usage_statistics"]
+                summary = usage["summary"]
+                overhead = usage["overhead"]
+
+                # Summary totals:
+                # e_legacy (Claude, host at t1): 550k tokens, cost = (100k*4 + 400k*0.2 + 50k*20)/1M = (0.4 + 0.08 + 1.0) = 1.48
+                # exec_id (Codex, member at t2): 450k tokens, cost = (100k*8 + 300k*0.4 + 50k*40)/1M = (0.8 + 0.12 + 2.0) = 2.92
+                # Total = 1,000,000 tokens, cost = 4.40
+                self.assertEqual(summary["total_tokens"], 1_000_000)
+                self.assertAlmostEqual(summary["cost_usd"], 4.40)
+
+                # Host exact overhead: only e_legacy (Claude was host at t1; Codex only became host at t2+100)
+                host_ov = overhead["host"]
+                self.assertEqual(host_ov["requests"], 1)
+                self.assertEqual(host_ov["covered_requests"], 1)
+                self.assertEqual(host_ov["total_tokens"], 550_000)
+                self.assertAlmostEqual(host_ov["cost_usd"], 1.48)
+                self.assertAlmostEqual(host_ov["token_share"], 0.55)
+                self.assertAlmostEqual(host_ov["cost_share"], 1.48 / 4.40)
+
+                # Protocol estimated overhead: isolates historical e_legacy (measured_requests=1 out of covered_requests=2)
+                proto_ov = overhead["protocol_estimated"]
+                self.assertEqual(proto_ov["covered_requests"], 2)
+                self.assertEqual(proto_ov["measured_requests"], 1)
+                self.assertEqual(proto_ov["prompt_chars"], 2500)
+                self.assertEqual(proto_ov["skill_chars"], 5000)
+                # injected = round(7500 / 2.5) = 3000; replay = 3000 * 4 = 12000 (capped by denom 400000)
+                self.assertEqual(proto_ov["estimated_injected_tokens"], 3000)
+                self.assertEqual(proto_ov["estimated_replay_tokens"], 12000)
+                # exec_id input mix: inp 100k / 400k = 0.25, cr 300k / 400k = 0.75 -> eff_rate = 0.25*8 + 0.75*0.4 = 2.3 USD/M
+                # est_cost = 12000 * 2.3 / 1_000_000 = 0.0276
+                self.assertAlmostEqual(proto_ov["estimated_cost_usd"], 0.0276)
+                self.assertAlmostEqual(proto_ov["token_share"], 12000 / 1_000_000)
+                self.assertAlmostEqual(proto_ov["cost_share"], 0.0276 / 4.40)
             finally:
                 self.server.service_home = old_home

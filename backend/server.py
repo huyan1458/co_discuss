@@ -50,7 +50,7 @@ from .remote_launch import (COMMAND_WAIT_MAX, MACHINE_ONLINE_SECONDS, claim_mach
 from .external_relay import ANSWER_BYTES_MAX, ExternalMailbox
 from .free_room import (active_members, add_member, after_free_message, after_proactive, authorize_free_write, batch_member_presence, check_answer, execution_action, free_view,
                         inbox, interrupt_for_message, interrupt_member, member_action, member_capability, member_values, migrate_free_tables, reserve_execution,
-                        room_failure_wakes, save_room_access, view_execution, recent_executions, LAST_NOTE_SQL, MAX_MESSAGE_ID)
+                        room_failure_wakes, save_room_access, view_execution, recent_executions, room_read_snapshot, LAST_NOTE_SQL, MAX_MESSAGE_ID)
 from . import bot_mcp, bot_room_tools, bot_schedules, moss_channel_sends
 from .free_room import continuation_end, execution_detail
 from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
@@ -60,6 +60,7 @@ from .free_room import account_quotas, quota_plans, quota_usage, report_quota, s
 from .free_room import HOST_WITHDRAW_RESULT, INTERJECTION_PARENT_SQL, OWNER_INTERRUPT_RESULT, OWNER_REWIND_RESULT, OWNER_STOP_RESULT, QUEUE_RESTART_RESULT, observed_host_versions
 from .free_room import adopt_recommendation, recommend_member, register_member, require_member
 from .chat_approvals import approval_action
+from .execution_approvals import attach_approvals, execution_approval
 from .private_chat import chat_action, member_chat
 from .external_members import external_api, guard_route as guard_external_route, is_external_path, owner_api as external_owner_api, require_external
 from .external_members import checked_proposal, proposal_directory
@@ -90,7 +91,7 @@ from .free_room import note_interjection_reads, record_bot_handoff_failure, save
 from .room_links import list_links
 from .free_room import insert_request, require_owner_or_host
 from .runtime import (begin_write, limit_values, owner_proxy_token, require_owner, token_hash,
-                     enforce_session_limits, room_limits_view, session_limits_view)
+                     enforce_session_limits, ensure_execution_usage_columns, room_limits_view, session_limits_view)
 from .goal_room import goal_action, goal_view
 from .mode_room import apply_mode_command, check_mode_command, finish_mode, mode_view
 from .session_room import (cancel_plan, complete_session_requests, current_session, discussion_action,
@@ -996,6 +997,7 @@ def init_database(database, seed=True):
             moss_results.migrate_delegations(connection)
             # Replaying the schema also installs proposal snapshot revision triggers on existing databases.
             connection.executescript(SCHEMA + cloud_shares.SCHEMA)
+            ensure_execution_usage_columns(connection)
             migrate_external_reads(connection)
             connection.execute("""CREATE TABLE IF NOT EXISTS message_no_wake (
                 message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -1665,6 +1667,7 @@ def room_progress(connection, room_id, token=""):
         raise LookupError(Text('房间不存在'))
     now = int(time.time())
     executions = json.loads(row["executions"])
+    attach_approvals(connection, executions, api_actor(connection, room_id, token) == "owner")
     if session_read_boundary(connection, room_id, token) is not None:
         try:
             reader_id = require_member(connection, room_id, token)["id"]
@@ -3226,7 +3229,7 @@ def record_api_event(database, record):
             if isinstance(payload_to_log, dict) and "proposal" in payload_to_log:
                 payload_to_log = {**payload_to_log, "proposal": True}
             if record["path"].startswith("/executions/") and isinstance(payload_to_log, dict):
-                payload_to_log = {key: value for key, value in payload_to_log.items() if key != "diagnostics"}
+                payload_to_log = {key: value for key, value in payload_to_log.items() if key not in ("diagnostics", "input_text")}
             if isinstance(payload_to_log, dict) and record["path"] == "/host-strategy":
                 payload_to_log = {key: bool(value) if key in ("host_strategy", "append") else value
                                   for key, value in payload_to_log.items()}
@@ -9131,6 +9134,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         site = self.local_request_site(method)
         if route == ["moss-bots"]:
             return self.handle_local_moss_bots(method)
+        if route == ["agent-software"]:
+            return self.handle_local_agent_software(method)
         if route == ["room-daemons"] and (self.entry_member_request() or self.read_only_request()
                 or self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER)):
             raise PermissionError(Text('需要管理员登录'))
@@ -9296,6 +9301,21 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise ValueError(Text("本机操作须使用 application/json"))
         return self.run_local_command("moss-bots", self.read_payload(), remote=True)
+
+    def handle_local_agent_software(self, method):
+        """Expose the AI software list and npm updates to the computer's own administrator page only."""
+        if method != "POST":
+            raise LookupError(Text("本机入口不存在"))
+        if (self.has_explicit_room_token or self.read_only_request()
+                or any(self.headers.get(header) is not None for header in
+                       (ACTING_MEMBER_HEADER, PROPOSAL_ACTING_MEMBER_HEADER))):
+            raise PermissionError(Text("需要管理员登录"))
+        with closing(connect_db(self.server.database)) as connection:
+            if not (self.local_visitor() or self.admin_session(connection)):
+                raise PermissionError(Text("需要管理员登录"))
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError(Text("本机操作须使用 application/json"))
+        return self.run_local_command("agent-software", self.read_payload(), remote=bool(self.bridge_origin))
 
     def authorize_wakeup_text(self, payload):
         """Never lift an explicit member or cross-room identity to owner when reading wakeup text."""
@@ -9699,7 +9719,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         arguments = ["node", str(ROOT / "runner" / "discussion_launch.mjs"), command]
         if remote:
             arguments.append("--remote")
-        if command in ("start", "room-config", "moss-bots"):
+        if command in ("start", "room-config", "moss-bots", "agent-software"):
             arguments.append("--browser")
         if configuration_locked:
             arguments.append("--configuration-locked")
@@ -10492,7 +10512,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             raise LookupError(Text('地址不存在'))
         room_id = parts[2]
         if parts[3:] == ["progress"] and method == "GET":
-            return self.respond(room_progress(connection, room_id, self.headers.get("X-Discussion-Token", "")))
+            if not self.read_only_request():
+                self.admin_as_owner(connection, room_id)
+            with room_read_snapshot(connection):
+                progress = room_progress(connection, room_id, self.headers.get("X-Discussion-Token", ""))
+            return self.respond(progress)
         if parts[3:] == ["destruction"]:
             # The room is gone: its runner reports under the old owner credential; the manager may retry the rest.
             if method == "GET":
@@ -11076,6 +11100,9 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if experience_reader(connection, room_id, token):
             attach_stopped_reasons(connection, room_id, (view.get("free") or {}).get("executions", []))
             view["intervention_notes"] = room_intervention_notes(connection, room_id)
+        free = view.get("free") or {}
+        cards = [*free.get("executions", []), *(member.get("execution") for member in free.get("members", []))]
+        attach_approvals(connection, cards, not self.read_only_request() and api_actor(connection, room_id, token) == "owner")
         if owner:
             current = runner_room_fingerprint(connection, room_id)
             view["room_revision"] = current if current == previous else None
@@ -12085,11 +12112,17 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             result = execution_diffs(connection, room_id, int(parts[4]), token)
         elif len(parts) == 6 and parts[3] == "executions" and parts[5] == "late-answer" and method == "GET":
             result = late_answer(connection, room_id, int(parts[4]), token)
+        elif len(parts) == 6 and parts[3] == "executions" and parts[5] == "approval" and method == "POST":
+            if self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER):
+                raise PermissionError(Text("需要本房间的控制凭据"))
+            result = execution_approval(connection, room_id, int(parts[4]), token, self.read_payload())
         elif len(parts) == 5 and parts[3] == "executions":
             execution_id = int(parts[4])
             if method == "GET":
                 result = view_execution(connection, room_id, execution_id, token)
-                if api_actor(connection, room_id, token) == "owner":
+                owner = api_actor(connection, room_id, token) == "owner"
+                attach_approvals(connection, [result], owner)
+                if owner:
                     ticket = bot_mcp.ticket_status(connection, room_id, execution_id)
                     if ticket:
                         result["bot_ticket"] = ticket

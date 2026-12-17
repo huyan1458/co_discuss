@@ -23,7 +23,7 @@ import { refusal } from './codebuddy_edit_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { carve_protected, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
   newest_record, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_title, query_catalog, remove_session_files,
-  same_path, TASK_SUBCOMMANDS, task_extra_commands, tree_killable } from './common.mjs';
+  same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable } from './common.mjs';
 
 const SESSION_ID = /^[0-9A-Za-z][0-9A-Za-z_:-]{0,127}$/;
 const EDIT_TOOL_NAMES = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
@@ -58,9 +58,9 @@ export function codebuddy_rule_path(directory) {
 }
 
 /** The directories the read and write tiers may edit: drafts, knowledge, writable extras, and the project at write. */
-export function codebuddy_writable(config, task) {
+function codebuddy_writable(config, task, level) {
   const writable_extras = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
-  return [task.draft_directory, task.knowledge_directory, ...writable_extras, config.project_access === 'write' && project_directory(config)].filter(Boolean);
+  return [task.draft_directory, task.knowledge_directory, ...writable_extras, level === 'write' && project_directory(config)].filter(Boolean);
 }
 
 /**
@@ -70,27 +70,34 @@ export function codebuddy_writable(config, task) {
  * lets only one plain room subcommand through, and edits stay inside the writable directories (protected ones denied).
  * Auto uses CodeBuddy's own reviewer, full its bypassPermissions mode (HIGH/CRITICAL commands may still be refused).
  */
-export function codebuddy_permissions(config, task) {
+function permissions(config, task, policy = delivery_policy(config, task)) {
+  const project_access = permission_level(policy);
+  const writable = codebuddy_writable(config, task, project_access);
+  const extra = policy.extra_commands || [];
+  const args = permission_flags(config, task, project_access, policy, writable);
+  return { args, writable, extra, protected_paths: task.protected_workspace_paths || [] };
+}
+
+function permission_flags(config, task, project_access, policy, writable) {
   const extras = task.extra_directories || [];
-  const { project_access } = config;
   const project = project_directory(config);
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
-  const lender_roots = task.lending?.lender_read_roots?.length
-    ? open_lender_roots(task.lending.lender_read_roots, { service_home: task.lending.service_home || '' }).roots : [];
+  const lender_roots = policy.read_roots?.length
+    ? open_lender_roots(policy.read_roots, { service_home: task.lending?.service_home || '' }).roots : [];
   const protected_dirs = [...(task.skill_directories || []), ...(task.attachment_directories || [])];
   const added = [...new Set([task.member_directory, task.draft_directory, task.knowledge_directory, ...lender_roots, ...protected_dirs,
     ...extras.map(item => item.path)].filter(Boolean))];
   const add_dir = added.length ? ['--add-dir', ...added] : [];
   if (project_access === 'full') return [...add_dir, '--permission-mode', 'bypassPermissions'];
   if (project_access === 'auto') return [...add_dir, '--permission-mode', 'auto'];
-  const commands = [...TASK_SUBCOMMANDS, ...task_extra_commands(task)].flatMap(command => ['codiscuss', 'codiscuss.cmd']
+  const commands = [...TASK_SUBCOMMANDS, ...(policy.extra_commands || [])].flatMap(command => ['codiscuss', 'codiscuss.cmd']
     .flatMap(program => [`Bash(${program} ${command}:*)`, `PowerShell(${program} ${command}:*)`]));
-  const edits = codebuddy_writable(config, task).flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
+  const edits = writable.flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
   const read_only = [...extras.filter(item => item.access === 'read').map(item => item.path), ...lender_roots];
   const project_skills = project_skill_directories([project, ...writable_extras], project_access);
   const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...project_skills, ...read_only].filter(Boolean))], task.knowledge_directory)
     .flatMap(({ path, directory }) => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(path)}${directory ? '/**' : ''})`));
-  const web_on = !task.lending || task.lending.public_web === true;
+  const web_on = policy.ceiling.web === 'on';
   const web_allowed = web_on ? ['WebSearch', 'WebFetch'] : [];
   const web_denied = web_on ? [] : ['WebSearch', 'WebFetch'];
   const all_denied = [...denied, ...web_denied];
@@ -183,11 +190,12 @@ function invocation(config, binding, task) {
     : binding.session_id ? ['--resume', session] : ['--session-id', session];
   // The appended system prompt is not kept by the session: each launch passes the current text (2.188.1).
   const system = task.system_text ? ['--append-system-prompt', task.system_text] : [];
-  const writable = codebuddy_writable(config, task);
-  task.codebuddy_permissions = { extra: task_extra_commands(task), writable, protected_paths: task.protected_workspace_paths || [] };
+  const permission = task.translate_permissions?.() ?? permissions(config, task);
+  const { writable, extra, protected_paths } = permission;
+  task.codebuddy_permissions = { extra, writable, protected_paths };
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...resume,
     ...(config.model ? ['--model', config.model] : []), ...(config.effort ? ['--effort', config.effort] : []),
-    ...system, ...codebuddy_permissions(config, task)];
+    ...system, ...permission.args];
   // The interrupted turn ends with an empty result of its own before the interjection's turn; that one is not the end.
   const steer = (text, id) => {
     const request_id = `steer-${randomUUID()}`;
@@ -197,9 +205,9 @@ function invocation(config, binding, task) {
   };
   // A member pinned to an installed version must not update itself between turns.
   return { args, input: codebuddy_input(task.prompt, task.images), steer,
-    env: { ...process.env, DISABLE_AUTOUPDATER: '1', CODISCUSS_EXTRA_COMMANDS: JSON.stringify(task_extra_commands(task)),
+    env: { ...process.env, DISABLE_AUTOUPDATER: '1', CODISCUSS_EXTRA_COMMANDS: JSON.stringify(extra),
       CODISCUSS_WRITABLE: JSON.stringify(writable),
-      CODISCUSS_PROTECTED_WORKSPACE_PATHS: JSON.stringify(task.protected_workspace_paths || []) } };
+      CODISCUSS_PROTECTED_WORKSPACE_PATHS: JSON.stringify(protected_paths) } };
 }
 
 /** Choose the session ID before launch so the init event can be checked against it. */
@@ -225,7 +233,7 @@ function denial(block, calls) {
  * process exits 0 even when signed out or after its own retries gave up; only `is_error` tells (2.188.1).
  */
 function permission_context(task) {
-  return task.codebuddy_permissions || { extra: task_extra_commands(task), writable: [], protected_paths: task.protected_workspace_paths || [] };
+  return task.codebuddy_permissions || { extra: task.policy?.extra_commands || [], writable: [], protected_paths: task.protected_workspace_paths || [] };
 }
 
 function lifecycle(state, event, task, bind) {
@@ -485,7 +493,7 @@ function installation(home, env, shared) {
 export const codebuddy = {
   installation,
   login: { key: 'codebuddy', methods: [] },
-  id: 'codebuddy', deliver, invocation, lifecycle, failure_class, recover_turn, recovery_log: true,
+  id: 'codebuddy', permissions, deliver, invocation, lifecycle, failure_class, recover_turn, recovery_log: true,
   workspace_metadata: { files: ['CODEBUDDY.md', 'CODEBUDDY.local.md'], directories: ['.codebuddy'] },
   events: claude.events,
   session: { path: (id, options) => session_path(id, options), exists: session_exists, owns: session_exists, cwd: session_cwd,

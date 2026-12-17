@@ -15,7 +15,7 @@ const STORE = 'room-templates.json';
 const BUILTIN_ID = 'default';
 const DEFAULT_CHAIN_ROUNDS = 10;
 const MIGRATED_FIELDS = ['scheduler', 'image_generation', 'image_mode', 'video_generation', 'model_generation', 'drive', 'max_rounds', 'max_minutes', 'named_followup',
-  'goal_max_continues', 'goal_max_minutes', 'goal_idle_seconds', 'host_workflows', 'host_permissions', 'host_strategy', 'chain_rounds', 'api_max_requests'];
+  'goal_max_continues', 'goal_max_minutes', 'goal_idle_seconds', 'host_workflows', 'host_permissions', 'host_strategy', 'chain_rounds', 'api_max_requests', 'default_ask_on_exceed'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const MEMBER_NAME = /^(\w+?)(?:-[0-9A-Za-z_]{1,16})?$/;
 const PLATFORMS = new Set([...Object.keys(API_PROVIDERS), ...Object.values(ADAPTER_PROFILES).map(item => item.platform).filter(Boolean)]);
@@ -73,6 +73,7 @@ function validate_template(template) {
       return Array.isArray(value.items);
     },
     host_strategy: value => typeof value === 'string' && value.length <= 4000,
+    default_ask_on_exceed: boolean,
     // The workflow rooms from this template start with: its cards add members beside `members`, which never hold them.
     workflow: value => {
       fields(value, { id: item => string(item) && item.length > 0, scope: one_of('global', 'project'), project_id: string, label: string }, 'workflow');
@@ -100,7 +101,7 @@ export function builtin_room_templates() {
     scheduler: { enabled: false, provider: '', model: '' }, image_generation: false, image_mode: 'api', video_generation: false, model_generation: false, drive: 'free',
     max_rounds: 0, max_minutes: 0, named_followup: false, goal_max_continues: 0, goal_max_minutes: 0,
     goal_idle_seconds: 120, host_workflows: true, host_permissions: { items: [...HOST_ITEMS], room_limit: DEFAULT_HOST_ROOM_LIMIT },
-    host_strategy: '', chain_rounds: DEFAULT_CHAIN_ROUNDS,
+    host_strategy: '', default_ask_on_exceed: false, chain_rounds: DEFAULT_CHAIN_ROUNDS,
     api_max_requests: DEFAULT_API_MAX_REQUESTS,
   }] };
 }

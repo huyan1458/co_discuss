@@ -43,7 +43,7 @@ html { scrollbar-gutter: stable; }
 .panel-brand small { color: var(--panel-faint); font-size: 12px; }
 
 .panel-tabs { display: flex; gap: 2px; padding: 4px; border-radius: 14px; background: var(--panel-tint); }
-.panel-tab { display: flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 10px; color: var(--panel-muted); font-size: 14px; transition: background-color .15s, color .15s, box-shadow .15s; }
+.panel-tab { display: flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 10px; color: var(--panel-muted); font-size: 14px; white-space: nowrap; transition: background-color .15s, color .15s, box-shadow .15s; }
 .panel-tab:hover { color: var(--panel-text); }
 .panel-tab.is-active { background: #fff; color: var(--panel-text); box-shadow: 0 1px 3px #0000001a, 0 1px 2px #0000000d; }
 .panel-tab > [class*="icon"] { width: 16px; height: 16px; }
@@ -178,8 +178,10 @@ a.panel-link:hover { text-decoration: underline; }
   .panel-tab { flex: 1; justify-content: center; padding: 0 8px; }
   .panel-logins, .panel-form-row { grid-template-columns: 1fr; }
 }
-@media (max-width: 350px) {
-  .panel-tab { gap: 4px; padding-inline: 4px; }
+/* Five tabs fit a phone by their words alone; the icons come back on wider screens. */
+@media (max-width: 480px) {
+  .panel-tab { padding-inline: 4px; }
+  .panel-tab > [class*="icon"] { display: none; }
 }
 
 /* The ways into this computer: three equal cards on each entry tab, one above the other on a phone. */

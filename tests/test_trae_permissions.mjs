@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { lockdown_support } from '../runner/adapters/profiles.mjs';
+import { launch_policy, resolve_launch } from '../runner/adapters/profiles.mjs';
 import { trae_app } from '../runner/adapters/trae_app.mjs';
 import {
   assert_trae_access, check_trae_guard, cleanup_trae_guard, prepare_trae_guard, trae_hook_decision, trae_restricted_access,
@@ -421,5 +421,5 @@ test('TRAE CN never inherits full access after a downgrade or qualifies for conf
     assert.throws(() => assert_trae_access(profile), /TRAE CN/);
     assert.equal(profile.project_access, level);
   }
-  assert.equal(lockdown_support('trae_app', { platform: 'win32' }).supported, false);
+  assert.equal(resolve_launch({ adapter: 'trae_app' }, launch_policy('guest'), { platform: 'win32' }).allowed, false);
 });
