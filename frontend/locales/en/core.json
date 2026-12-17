@@ -178,7 +178,6 @@
   "需要一位本地 AI 做主持人，没 @ 的消息才有人接。": "A local AI is needed as host to pick up messages that @ no one.",
   "创建并开启讨论": "Start discussion",
   "创建并开启 Goal": "Start Goal",
-  "创建并连接": "Create & connect",
   "创建协作房间": "Create room",
   "本机服务未连接，连接后才能唤醒本机 AI。在运行 AI 的电脑上执行下面的命令并完成网页授权，连上后自动检测。": "The local service is not connected, so local AI cannot be started. Run the command below on the computer that runs the AI and approve it in the browser; it is detected automatically once connected.",
   "这次做什么": "What to do",

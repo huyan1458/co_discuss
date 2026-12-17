@@ -12,6 +12,7 @@
  * Emits: `prompt` (text) and `skill` (`{ path, text, digest, original }`).
  */
 import { computed, inject, nextTick, ref, watch } from "vue";
+import ExpertSkills from "./ExpertSkills.vue";
 import { MAX_EXPERT_PROMPT } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
 
@@ -19,39 +20,44 @@ const props = defineProps({
   preset: { type: Object, default: null },
   advisor: Boolean,
   prompt: { type: Object, default: () => ({ text: "", own: false, preset: "" }) },
-  skillsEditable: Boolean,
-  skillDrafts: { type: Object, default: () => ({}) },
-  revision: { type: Number, default: 0 },
+  skillsReadonly: Boolean,
+  skillsReadonlyNote: { type: String, default: "" },
 });
-const emit = defineEmits(["prompt", "skill"]);
+const emit = defineEmits(["prompt"]);
 const { view, bridge } = inject("discussion");
 const SOURCES = "sources";
 const skills = ref(null), failure = ref("");
 let request = 0;
 
-/** Read the advisor's skills from the local service; a failed read says why instead of an empty 档案. */
+const skill_source = computed(() => {
+  if (!props.preset) return null;
+  const scope = props.preset.scope || "global";
+  const cwd = view.value.launch.workspace?.cwd || "";
+  return {
+    preset: props.preset.name,
+    scope,
+    ...(scope === "project" && props.preset.project_id ? { project_id: props.preset.project_id } : {}),
+    ...(scope === "project" && cwd ? { cwd } : {}),
+  };
+});
+const skill_blocked = computed(() => !view.value.launch.available ? t("连接本机服务后可读取技能与出处") : "");
+
+/** Read the advisor's sources ledger from the local service; a failed read says why instead of an empty 档案. */
 async function load() {
   const current = ++request;
   failure.value = "";
-  if (!props.advisor || !props.preset) { skills.value = []; return; }
-  if (!view.value.launch.available) { skills.value = []; failure.value = t("连接本机服务后可读取技能与出处"); return; }
+  if (!props.advisor || !skill_source.value) { skills.value = []; return; }
+  if (!view.value.launch.available) { skills.value = []; failure.value = skill_blocked.value; return; }
   try {
-    const result = await bridge.local_request("workflows", { action: "skills", preset: props.preset.name, scope: props.preset.scope || "global",
-      ...(props.preset.scope === "project" && props.preset.project_id ? { project_id: props.preset.project_id } : {}) });
+    const result = await bridge.local_request("workflows", { action: "skills", ...skill_source.value });
     if (current === request) skills.value = result.skills || [];
   } catch (error) { if (current === request) { skills.value = []; failure.value = error.message; } }
 }
-watch(() => [props.preset?.name, props.preset?.scope, props.advisor, props.revision].join("|"), load, { immediate: true });
+watch([() => JSON.stringify(skill_source.value), () => props.advisor, skill_blocked], load, { immediate: true });
 
 const render = (text) => window.discuss_markdown?.render_markdown ? window.discuss_markdown.render_markdown(text, []) : "";
-const own_skills = computed(() => (skills.value || []).filter((skill) => skill.name !== SOURCES));
-const skill_file = (skill) => skill.files.find((file) => /(^|\/)SKILL\.md$/.test(file.path));
-const skill_text = (skill) => props.skillDrafts[skill_file(skill)?.path]?.text ?? skill_file(skill)?.text ?? "";
-// Shown without its front matter, which is already the name and description on the card; edited as the whole file.
-const skill_html = (skill) => render(skill_text(skill).replace(/^---\n[\s\S]*?\n---\n*/, ""));
-const skill_editable = (skill) => props.skillsEditable && typeof skill_file(skill)?.text === "string";
 
-// ---- the one block being edited: "prompt" or a skill's SKILL.md path ----
+// ---- the one block being edited: "prompt" ----
 const editing = ref(""), draft = ref(""), box_height = ref(0), root = ref(null);
 async function start(key, text, event) {
   if (editing.value) return;
@@ -65,10 +71,7 @@ function finish() {
   const key = editing.value;
   if (!key) return;
   editing.value = "";
-  if (key === "prompt") return emit("prompt", draft.value);
-  const skill = own_skills.value.find((item) => skill_file(item)?.path === key);
-  const file = skill && skill_file(skill);
-  if (file) emit("skill", { path: file.path, text: draft.value, digest: file.digest || "", original: file.text });
+  if (key === "prompt") emit("prompt", draft.value);
 }
 function on_key(event) {
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); editing.value = ""; }
@@ -113,20 +116,9 @@ const prompt_note = computed(() => props.prompt.own ? "" : props.prompt.preset ?
       <div v-else class="member-dossier-block member-dossier-plain" :class="{ 'is-empty': !prompt.text }" role="button" tabindex="0" :title="t('点击修改')"
         @click="start('prompt', prompt.text, $event)" @keydown.enter.prevent="start('prompt', prompt.text, $event)">{{ prompt.text || t("还没有提示词，点击添加") }}</div>
     </section>
-    <section v-if="advisor">
-      <h5>{{ t("技能") }}<small v-if="skills">{{ t("{count} 项", { count: own_skills.length }) }}</small></h5>
-      <p v-if="!skills" class="member-dossier-empty">{{ t("正在读取…") }}</p>
-      <p v-else-if="failure" class="member-dossier-empty">{{ failure }}</p>
-      <p v-else-if="!own_skills.length" class="member-dossier-empty">{{ t("还没有技能") }}</p>
-      <details v-for="skill in own_skills" :key="skill.name" class="member-dossier-skill">
-        <summary><b>{{ skill.name }}</b><small v-if="skillDrafts[skill_file(skill)?.path]" class="member-dossier-dirty">{{ t("未保存") }}</small>
-          <UIcon name="i-lucide-chevron-down" /><p>{{ skill.description || t("没有描述") }}</p></summary>
-        <textarea v-if="editing && editing === skill_file(skill)?.path" v-model="draft" class="member-dossier-box is-code" :style="{ minHeight: box_height + 'px' }" spellcheck="false"
-          :aria-label="skill_file(skill).path" @blur="finish" @keydown="on_key" />
-        <div v-else-if="skill_editable(skill)" class="member-dossier-block member-dossier-text markdown-body" role="button" tabindex="0" :title="t('点击修改')"
-          @click="start(skill_file(skill).path, skill_text(skill), $event)" @keydown.enter.prevent="start(skill_file(skill).path, skill_text(skill), $event)" v-html="skill_html(skill)" />
-        <div v-else class="member-dossier-text markdown-body" v-html="skill_html(skill)" />
-      </details>
+    <section v-if="skill_source" class="member-dossier-skills-section">
+      <h5>{{ t("技能") }}</h5>
+      <ExpertSkills :source="skill_source" :blocked="skill_blocked" :readonly="skillsReadonly" :readonly-note="skillsReadonlyNote" :exclude="[SOURCES]" />
     </section>
   </div>
 </template>
@@ -160,18 +152,8 @@ const prompt_note = computed(() => props.prompt.own ? "" : props.prompt.preset ?
 .member-dossier-ledger summary { color: var(--ui-text-dimmed); font-size: 12px; cursor: pointer; }
 .member-dossier-ledger summary:hover { color: var(--ui-text-highlighted); }
 .member-dossier-ledger > div { margin-top: 10px; }
-.member-dossier-skill { margin-bottom: 10px; padding: 14px 16px; border-radius: 12px; background: var(--ui-bg-elevated); box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
-.member-dossier-skill summary { display: grid; grid-template-columns: auto 1fr auto; gap: 0 10px; align-items: center; list-style: none; cursor: pointer; }
-.member-dossier-skill summary::-webkit-details-marker { display: none; }
-.member-dossier-skill summary > p { grid-column: 1 / -1; }
-.member-dossier-skill summary > .iconify { grid-column: 3; width: 16px; height: 16px; color: var(--ui-text-dimmed); transition: transform .2s; }
-.member-dossier-skill[open] summary > .iconify { transform: rotate(180deg); }
-.member-dossier-dirty { color: var(--ui-warning, #e0a33a); font-size: 11px; }
-.member-dossier-skill > div, .member-dossier-skill > textarea { margin-top: 12px; }
-.member-dossier-skill .member-dossier-block { margin: 4px -10px -8px; }
-.member-dossier-skill .member-dossier-block:hover, .member-dossier-skill .member-dossier-block:focus-visible, .member-dossier-skill .member-dossier-box { background: color-mix(in srgb, var(--ui-text) 5%, transparent); }
-.member-dossier-skill b { color: var(--ui-text-highlighted); font-size: 14px; }
-.member-dossier-skill p { margin: 6px 0 0; color: var(--ui-text-muted); font-size: 13px; line-height: 1.6; }
+.member-dossier-skills-section :deep(.expert-skills) { height: auto; }
+.member-dossier-skills-section :deep(.skill-files) { min-height: 240px; }
 @keyframes dossier-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .member-dossier section { animation: none; } }
 </style>

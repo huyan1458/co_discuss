@@ -131,7 +131,10 @@ function describe(target) {
 const focused = computed(() => describe(focus.value));
 // Only a click changes the right side; hovering the roster previews nothing (#36822 v16).
 const shown = computed(() => focused.value);
-const changes = computed(() => focused.value ? [...changed_fields(focused.value), ...skill_changes.value] : []);
+const roster_count = computed(() => shown.value?.member
+  ? t("第 {index} 位", { index: shown.value.index + 1 })
+  : shown.value?.count ? t("已加入 ×{count}", { count: shown.value.count }) : "");
+const changes = computed(() => focused.value ? changed_fields(focused.value) : []);
 
 // The roster: platforms first, then presets with advisors among them in their saved order (#35958).
 const groups = computed(() => [
@@ -297,36 +300,6 @@ function commit_prompt(text) {
   write("system_prompt", preset && value === preset ? null : value);
 }
 
-// ---- skills: edited in the 档案 and saved with 更新 like any other field (#37400) ----
-// By entry key: { [path]: { text, digest } } for SKILL.md files whose text differs from what was read; digest guards the write.
-const skill_drafts = reactive({});
-const skill_changes = computed(() => Object.keys(skill_drafts[focused.value?.key] || {}));
-// Only a preset 更新 can write to; a bundled or read-only advisor's skills stay read-only until it is saved as one's own.
-const skills_editable = computed(() => Boolean(focused.value?.entry.preset) && !update_lock.value && view.value.launch.available);
-const dossier_revision = ref(0);
-function write_skill({ path, text, digest, original }) {
-  const key = focused.value?.key;
-  if (!key) return;
-  const own = skill_drafts[key] ||= {};
-  if (text === original) delete own[path]; else own[path] = { text, digest };
-  if (!Object.keys(own).length) delete skill_drafts[key];
-}
-/** Write an entry's edited skills; a file the expert changed meanwhile is refused and its edit kept. */
-async function save_skills(target) {
-  const own = skill_drafts[target.key], preset = target.entry.preset;
-  if (!own || !preset) return;
-  const scope = preset.scope || "global", cwd = view.value.launch.workspace?.cwd || "";
-  for (const [path, { text, digest }] of Object.entries(own)) {
-    try {
-      await bridge.local_request("workflows", { action: "skill-write", preset: preset.name, scope, ...(scope === "project" && preset.project_id ? { project_id: preset.project_id } : {}),
-        ...(cwd ? { cwd } : {}), path, text, digest });
-      delete own[path];
-    } catch (error) { bridge.notify(error.code === "skill_changed" ? "warning" : "error", error.message); }
-  }
-  if (!Object.keys(own).length) delete skill_drafts[target.key];
-  dossier_revision.value++;
-}
-
 // ---- save bar ----
 const update_lock = computed(() => {
   const target = focused.value;
@@ -356,7 +329,6 @@ const update_title = computed(() => update_lock.value || (focused.value ? t("更
 function revert() {
   const target = focused.value;
   if (!target) return;
-  delete skill_drafts[target.key];
   const source = source_values(target.entry);
   if (!target.member) { delete drafts[target.key]; delete asks[target.key]; return; }
   for (const field of FIELDS) {
@@ -374,12 +346,10 @@ async function update() {
   if (!target || update_lock.value || !changes.value.length || saving.value) return;
   saving.value = "update";
   try {
-    // The preset first, then its skills: two writes, so a refused skill keeps its edit unsaved while the preset is updated.
     if (changed_fields(target).length) {
       if (target.member) await bridge.save_expert_preset(target.name, undefined, { cwd: view.value.launch.workspace?.cwd || "" });
       else if (await bridge.save_preset_values(save_target(target.entry), target.values, { cwd: view.value.launch.workspace?.cwd || "" })) delete drafts[target.key];
     }
-    await save_skills(target);
   } finally { saving.value = ""; }
 }
 
@@ -508,11 +478,18 @@ function on_escape(event) {
   if (layer === pane) pane.value = ""; else layer.value = false;
 }
 
-// The first entry, or the first member, is chosen when the picker opens; a removed focus falls back to the first entry.
+/** Default focus: the last joined member if any, otherwise the first configured roster entry. */
+function fallback_focus() {
+  const last = props.members.at(-1);
+  if (last && entry_of(entry_key_of(last))) return { kind: "member", name: last };
+  const first = props.entries.find((entry) => !entry.unconfigured);
+  return first ? { kind: "entry", key: first.key } : null;
+}
+// The last joined member (or first configured entry) is chosen when the picker opens; an invalid focus falls back the same way.
 watch(() => [props.entries.length, props.members.join("|")], () => {
   const current = focus.value;
-  const valid = current && (current.kind === "member" ? props.members.includes(current.name) : entry_of(current.key));
-  if (!valid) focus.value = props.entries.find((entry) => !entry.unconfigured) ? { kind: "entry", key: props.entries.find((entry) => !entry.unconfigured).key } : null;
+  const valid = current && (current.kind === "member" ? props.members.includes(current.name) && Boolean(entry_of(entry_key_of(current.name))) : Boolean(entry_of(current.key)));
+  if (!valid) focus.value = fallback_focus();
 }, { immediate: true });
 // The 档案 stays open across entries and follows the chosen one (#37400).
 watch(() => focus.value && JSON.stringify(focus.value), () => { skin_open.value = false; });
@@ -548,7 +525,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent @drop.prevent="drag_drop(group, entry)" @dragend="dragging = null"
                 @click="select_entry(entry)" @dblclick="add_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
                 <img v-if="entry_portrait(entry)" class="roster-art" :src="picture(entry_portrait(entry))" alt="" draggable="false" />
-                <CardPet v-else :platform="entry.platform" :icon="identity(entry.platform).icon" pace="roster" />
+                <CardPet v-else :key="entry.unconfigured ? 'still' : 'roster'" :platform="entry.platform" :icon="identity(entry.platform).icon" :pace="entry.unconfigured ? 'still' : 'roster'" />
                 <span class="roster-vignette" />
                 <span class="roster-sign"><UAvatar :src="identity(entry.platform).icon" :text="identity(entry.platform).initials" :alt="entry.platform" size="3xs" class="channel-avatar" :class="identity(entry.platform).style" /></span>
                 <span v-if="entry_warn(entry)" class="roster-warn" :title="entry_warn(entry)" />
@@ -626,6 +603,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 :title="shown.hosting ? t('当前主持人') : shown.host_name ? t('设为主持人') : t('加入并设为主持人')" :aria-label="shown.hosting ? t('主持中') : t('主持')" @click="make_host">
                 <UIcon name="i-lucide-crown" /><span>{{ shown.hosting ? t("主持中") : t("主持") }}</span>
               </button>
+              <span v-if="phone && roster_count" class="roster-count">{{ roster_count }}</span>
             </div>
             <textarea ref="description_input" :key="'desc' + shown.key + shown.name" class="roster-description" :value="shown.values.description" rows="1" maxlength="200" :readonly="shown !== focused" spellcheck="false"
               :placeholder="t('写一两句：它擅长什么、什么时候找它')" :title="t('点击改描述')" :aria-label="t('{value1} 的描述', { value1: shown.name })" @input="grow" @change="commit_description" />
@@ -638,15 +616,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             </dl>
             <MemberConfig v-if="!phone" class="roster-config" :name="shown.name" :profile="shown.profile" :member="shown.member" :mode="shown.mode" :modes="start_modes" :platforms="platform_items"
               :inert="shown !== focused" @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" />
-            <!-- 加入 / 再加 / 移出 sit at the configuration's bottom right, the count at its left (#36822 v16). -->
-            <div class="roster-actions">
-              <span class="roster-count">{{ shown.member ? t("第 {index} 位", { index: shown.index + 1 }) : shown.count ? t("已加入 ×{count}", { count: shown.count }) : "" }}</span>
+            <div class="roster-actions" :class="{ 'is-new': is_new, 'is-dirty': !is_new && changes.length }">
               <button type="button" class="roster-link is-settings" :aria-pressed="settings_open" :title="t('设置')" :aria-label="t('设置')" @click="settings_open = true">
                 <UIcon name="i-lucide-sliders-horizontal" /><span>{{ t("设置") }}</span>
               </button>
               <button type="button" class="roster-cta" :class="{ 'is-in': shown.member }" :disabled="shown !== focused"
                 :title="shown.member ? t('移出阵容') : shown.count ? t('再加') : t('加入阵容')" :aria-label="shown.member ? t('移出') : shown.count ? t('再加') : t('加入')" @click="toggle(focused)">
                 <UIcon :name="shown.member ? 'i-lucide-minus' : 'i-lucide-plus'" /><span>{{ shown.member ? t("移出") : shown.count ? t("再加") : t("加入") }}</span>
+                <span v-if="!phone && roster_count" class="roster-count">{{ roster_count }}</span>
               </button>
             </div>
           </div>
@@ -663,8 +640,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
           <button type="button" class="roster-close" :title="t('收起（Esc）')" @click="pane = ''">{{ t("收起") }}<UIcon :name="phone ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" /></button>
         </header>
         <div class="roster-body">
-          <MemberDossier v-if="side_pane === 'doc'" :preset="focused.entry.preset" :advisor="Boolean(advisor)" :prompt="prompt" :skills-editable="skills_editable"
-            :skill-drafts="skill_drafts[focused.key] || {}" :revision="dossier_revision" @prompt="commit_prompt" @skill="write_skill" />
+          <MemberDossier v-if="side_pane === 'doc'" :preset="focused.entry.preset" :advisor="Boolean(advisor)" :prompt="prompt"
+            :skills-readonly="Boolean(update_lock)" :skills-readonly-note="update_lock" @prompt="commit_prompt" />
         </div>
       </section>
     </div>
@@ -813,16 +790,16 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-title { display: block; width: 100%; margin: 8px 0 0; padding: 0; border: 0; border-radius: 6px; outline: none; background: transparent; color: var(--ui-text-highlighted); font-size: 40px; font-weight: 800; line-height: 1.12; }
 .roster-title:hover:not([readonly]), .roster-description:hover:not([readonly]) { background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); }
 .roster-title:focus, .roster-description:focus { box-shadow: 0 0 0 1px var(--channel-accent); }
-/* The description is edited where it shows, like the 档案's blocks: the same light ground and small ✎ on hover (#37396). */
-@media (hover: hover) { .roster-description:hover:not([readonly]):not(:focus) { padding-right: 20px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c9cff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px top 5px; background-size: 12px; } }
-.roster-description { display: block; width: 100%; margin: 10px 0 0; padding: 0; border: 0; border-radius: 6px; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--ui-text-muted); font: inherit; font-size: 13.5px; line-height: 1.6; }
+/* The description is edited where it shows, like the 档案's blocks: the same light ground and small ✎ on hover (#37396).
+   Keep the right padding at rest so hovering never reflows the text. */
+@media (hover: hover) { .roster-description:hover:not([readonly]):not(:focus) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c9cff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px top 5px; background-size: 12px; } }
+.roster-description { display: block; width: 100%; margin: 10px 0 0; padding: 0 20px 0 0; border: 0; border-radius: 6px; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--ui-text-muted); font: inherit; font-size: 13.5px; line-height: 1.6; }
 .roster-warning { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12.5px; }
 .roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; }
 .roster-spec { display: none; }
 .roster-config { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
-.roster-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
-.roster-actions .roster-count { margin: 0 auto 0 0; }
-.roster-actions .roster-cta { height: 40px; padding: 0 20px 0 16px; }
+.roster-actions { display: flex; flex-wrap: wrap; align-items: center; margin-top: 16px; }
+.roster-actions .roster-cta { width: 100%; height: 40px; padding: 0 16px; justify-content: center; }
 /* 主持 beside the name: one step joins and hosts; gold while hosting (#36822 v16). */
 .roster-nmrow { display: flex; align-items: center; gap: 14px; min-width: 0; margin-top: 8px; }
 .roster-nmrow .roster-title { flex: 0 1 auto; width: auto; min-width: 2ch; max-width: 100%; margin: 0; field-sizing: content; }
@@ -849,7 +826,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-link.is-primary { background: var(--ui-text-highlighted); color: var(--ui-bg); font-weight: 600; box-shadow: none; }
 .roster-link.is-settings { display: none; }
 .roster-cta .iconify, .roster-link .iconify { width: 15px; height: 15px; }
-.roster-count { margin-left: 4px; color: var(--ui-text-dimmed); font-size: 12px; white-space: nowrap; }
+.roster-count { font-size: 12px; font-weight: 400; opacity: .8; }
 /* The right column: prompt editor or 档案. */
 .roster-side-title { color: var(--ui-text-highlighted); font-size: 15px; font-weight: 700; }
 .roster-side-title small { margin-left: 10px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; }
@@ -921,11 +898,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   /* A compact stage so the roster below gets most of the height (room #37264): the save buttons share the actions' row
      at its right end instead of a row of their own, the eyebrow goes, the description takes one line and the specs two. */
-  .roster-savebar { position: absolute; top: auto; right: 14px; bottom: 14px; padding: 0; gap: 4px; }
-  .roster-savebar > button { width: 32px; height: 32px; padding: 0; justify-content: center; }
-  .roster-savebar > button > span, .roster-save-status { display: none; }
-  .roster-stage-inner { align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 12px 14px; }
-  .roster-cardwrap { width: 72px; }
+  .roster-savebar { position: absolute; top: auto; right: 14px; bottom: 12px; padding: 0; gap: 4px; }
+  .roster-savebar > button, .roster-savebar button.is-icon { width: 32px; height: 32px; padding: 0; justify-content: center; }
+  .roster-savebar > button > span:not(.iconify), .roster-save-status { display: none; }
+  .roster-stage-inner { align-items: stretch; gap: 12px; padding: 12px 14px; }
+  .roster-cardwrap { width: clamp(88px, 26vw, 100px); }
   .roster-eyebrow { display: none; }
   .roster-card { border-radius: 12px; }
   .roster-plate, .roster-skin, .roster-floor { display: none; }
@@ -937,7 +914,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-skins { position: fixed; top: 96px; left: 12px; right: 12px; z-index: 60; width: auto; max-height: calc(100dvh - 120px); overflow-y: auto; }
   .roster-skins header button { width: 32px; height: 32px; display: inline-grid; place-items: center; }
   .roster-card-sign { top: 5px; left: 5px; width: 18px; height: 18px; }
-  .roster-copy { flex: 1; }
+  .roster-copy { flex: 1; display: flex; flex-direction: column; }
   .roster-eyebrow { font-size: 9.5px; }
   .roster-title { margin-top: 0; font-size: 20px; }
   .roster-nmrow { gap: 8px; margin-top: 0; }
@@ -948,10 +925,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-spec > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
   .roster-spec dt { flex: none; color: var(--ui-text-dimmed); font-size: 10px; }
   .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
-  .roster-actions { justify-content: flex-start; gap: 6px; margin-top: 8px; }
-  .roster-actions .roster-count { order: 3; margin: 0; }
+  /* Leave room for one, two or three 32px save controls with 4px gaps. */
+  .roster-actions { gap: 6px; margin-top: auto; padding: 8px 38px 0 0; }
+  .roster-actions.is-new { padding-right: 74px; }
+  .roster-actions.is-dirty { padding-right: 110px; }
+  .roster-count { margin-left: auto; white-space: nowrap; }
   .roster-actions .roster-cta, .roster-actions .roster-link { width: 36px; height: 32px; padding: 0; justify-content: center; border-radius: 9px; }
-  .roster-actions .roster-cta > span, .roster-actions .roster-link > span { display: none; }
+  .roster-actions .roster-cta { flex: 1 0 32px; container-type: inline-size; }
+  .roster-actions .roster-link > span:not(.iconify) { display: none; }
+  @container (width < 88px) {
+    .roster-actions .roster-cta > span:not(.iconify) { display: none; }
+  }
   .roster-side .roster-head { gap: 10px; }
   .roster-link.is-settings { display: inline-flex; }
   .roster-dock { gap: 10px; height: 91px; padding: 0 12px; }

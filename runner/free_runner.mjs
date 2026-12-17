@@ -15,7 +15,7 @@ import { adapter_profile, host_model_rules, managed_project_access, no_desktop, 
 import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
-import { launch_settings } from './launch_settings.mjs';
+import { account_fully_disabled, launch_settings, software_is_disabled } from './launch_settings.mjs';
 import { host_documents } from './experience_documents.mjs';
 import { delivery_documents } from './experience_branches.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
@@ -122,6 +122,12 @@ const MAX_RETRY_REASON = 500;
 export { changed_between, cwd_key, edited_changes, workspace_snapshot } from './file_diff.mjs';
 
 export const LIVE = ['reserving', 'delivering', 'sidecar_pending', 'running', 'retry_wait', 'storage_stopping'];
+
+/** Why a wake must not start, or '' when this software is still on. Checked before any process is spawned. */
+export function member_delivery_block(home, profile) {
+  if (!profile?.adapter || !software_is_disabled(home, profile.adapter)) return '';
+  return t('该软件已在设置中停用');
+}
 const LEASED = ['delivering', 'sidecar_pending', 'running', 'retry_wait'];
 // The longest private chat reply the site keeps.
 const CHAT_REPLY_LIMIT = 20000;
@@ -2397,6 +2403,8 @@ export class FreeRoomRunner {
       }
     }
     if (!adapter) return this.fail(member.name, execution.id, room_text("未配置 {value1} 的本机接入", { value1: member.name }));
+    const blocked = member_delivery_block(this.config.api_home, adapter);
+    if (blocked) return this.fail(member.name, execution.id, blocked);
     if ((observer_execution(execution) || member.observer || this.room?.members?.some(item => item.id === member.id && item.observer))
       && !observer_read_only(this.config, saved)) {
       return this.fail(member.name, execution.id, t('旁观执行要求项目和附加目录均为只读，且接入方式能强制只读。'));
@@ -3497,7 +3505,7 @@ export class FreeRoomRunner {
       api(this.config, `/executions/${execution_id}`, { action: 'usage', account, ...(usage.context && { context: usage.context }),
         ...(usage.account && { quota: usage.account }), ...(usage.turn && { turn: usage.turn }), ...overhead })
         .catch(error => this.log(`执行 #${execution_id} 的用量未能上报：${error.message}`));
-    if (account && reads_quota(profile)) {
+    if (account && reads_quota(profile) && !account_fully_disabled(this.config.api_home, account, [profile])) {
       account_quota(profile, { service_home: this.config.api_home }).then(async quota => {
         await reported;
         if (quota) await api(this.config, '/quotas', { account, quota });
@@ -4452,6 +4460,8 @@ export class FreeRoomRunner {
   /** Start one chat line as its own turn; the turn reports its reply or failure when it ends, without holding the tick. */
   async start_chat(member, chat) {
     const profile = this.config.participants[member.name];
+    const blocked = member_delivery_block(this.config.api_home, profile);
+    if (blocked) return this.chat_report(chat.id, { action: 'fail', reason: blocked });
     const group = this.config.moss_window;
     const chat_key = group ? group_private_chat_key(member.name) : member.name;
     const binding = this.store.binding(chat_key) || {};

@@ -440,7 +440,7 @@ const MESSAGE_PREVIEW_STRETCH = 1.5;
 // an answer of a few lines was folded for passing a character count; user 2026-11-20, #6099: a fixed 160-character
 // excerpt kept too little, and how readily messages fold is a reader's choice). Without a level the first one applies.
 // `fold`: a message folds when shown whole it is taller than this share of the window; `keep`: the excerpt's share.
-// How much the excerpt keeps is a separate choice (设置 → 阅读 → 折叠后显示, user 2026-11-21), also a share of the window's
+// How much the excerpt keeps is a separate choice (设置 → 外观与显示 → 折叠后显示, user 2026-11-21), also a share of the window's
 // height so phones, tablets and computers each keep lines in proportion to what they show.
 const MESSAGE_FOLD_LEVELS = { loose: { fold: 1.2 }, standard: { fold: 0.7 }, compact: { fold: 0.5 } };
 // User 2026-11-22, #6937: 0.15 / 0.3 / 0.5 kept only a heading or two on a phone, where the headings alone fill a few

@@ -71,7 +71,7 @@ function leave_roster(pet) {
  *
  * Props: `platform` (platform ID; its pet comes from the adapter profiles, PLATFORM_PETS), `icon` (the plain icon
  * shown for a platform without a pet), `host` (wears the crown), `pace` (`card`: its own moves every 5–9 s; `roster`:
- * shares one 3.5–7 s turn with every other roster pet). Motion stops under prefers-reduced-motion or the page's own
+ * shares one 3.5–7 s turn with every other roster pet; `still`: no motion). Motion stops under prefers-reduced-motion or the page's own
  * motion switch.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -88,7 +88,7 @@ const move = ref(""), dropping = ref(false), leaving = ref(false), gaze = ref(""
 const feet = ref({ foot: 0, left: 0.1, right: 0.1 });
 let idle_timer = 0, move_timer = 0, crown_timer = 0;
 
-const still = () => typeof window === "undefined" || document.documentElement.dataset.motion === "off" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const still = () => props.pace === "still" || typeof window === "undefined" || document.documentElement.dataset.motion === "off" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 // Each pet breathes and blinks on its own period, so a row of pets never moves in step.
 const seed = computed(() => [...props.platform].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 9973, 7));
 const pet_style = computed(() => {
@@ -172,7 +172,7 @@ onBeforeUnmount(() => { leave_roster(handle); clearTimeout(idle_timer); clearTim
 </script>
 
 <template>
-  <span ref="root" class="card-pet" :class="[move && `act-${move}`, { 'is-happy': move === 'cheer', 'is-host': host, 'is-dropping': dropping, 'is-leaving': leaving, 'is-plain': !mark }]"
+  <span ref="root" class="card-pet" :class="[move && `act-${move}`, { 'is-still': pace === 'still', 'is-happy': move === 'cheer', 'is-host': host, 'is-dropping': dropping, 'is-leaving': leaving, 'is-plain': !mark }]"
     :style="pet_style" aria-hidden="true" @pointermove="follow" @pointerleave="gaze = ''">
     <span class="card-pet-body-box">
       <span v-if="mark" class="card-pet-shadow" />
@@ -276,6 +276,7 @@ onBeforeUnmount(() => { leave_roster(handle); clearTimeout(idle_timer); clearTim
 @keyframes pet-zzz { 0% { opacity: 0; transform: none; } 30% { opacity: .85; } 100% { opacity: 0; transform: translate(40%, -120%) scale(1.3); } }
 @keyframes pet-crown-in { 0% { opacity: 0; transform: translateY(-260%) rotate(-25deg); } 60% { opacity: 1; transform: translateY(10%) rotate(6deg); } 80% { transform: translateY(-12%) rotate(-3deg); } 100% { opacity: 1; transform: none; } }
 @keyframes pet-crown-out { 0% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translate(60%, -300%) rotate(40deg); } }
+.card-pet.is-still :deep(*) { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .card-pet *, .card-pet :deep(*) { animation: none !important; transition: none !important; }
 }

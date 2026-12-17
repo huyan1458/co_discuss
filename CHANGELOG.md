@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.83 (2026-12-17 08:34)
+
+- New: Temporarily disable and re-enable installed software in “Settings → AI software”.
+- Changed: Browse preset skills by file in member dossiers and save writable skills directly.
+- Changed: On phones, switch directly between “Members” and “Room settings” and use Quick create.
+- Changed: Reading settings have moved into “Appearance”.
+
 ## 0.6.82 (2026-12-17 06:34)
 
 - Changed: Member dossiers now support inline editing of prompts and advisor skills, saved together via “Update” or “Save as”.

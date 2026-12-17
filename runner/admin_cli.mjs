@@ -112,7 +112,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
-  + t('  software [refresh | update ID | update --all]  查看本机 AI 软件的安装状态与版本、重新检测，或更新 npm 全局安装的命令行软件') + '\n'
+  + t('  software [refresh | update ID | update --all | disable ID | enable ID]  查看本机 AI 软件的安装状态与版本、重新检测、更新 npm 全局安装的命令行软件，或临时停用、重新启用某一软件') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('    update 的 JSON 里 schedules[].handoff = {"room_id": 房间, "instruction": 指令} 设定定时任务完成后交给哪个房间（room_id 填 "steward" 交给主理人），留空为不转交') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
@@ -767,8 +767,12 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   if (command === 'software') {
     const [action, id, ...extra] = rest;
     const update = action === 'update';
-    if (extra.length || (action && !['refresh', 'update'].includes(action)) || (update && Boolean(id) === Boolean(values.all)) || (!update && (id || values.all))) throw new Error(HELP);
-    const result = await call('agent-software', update ? { action, ...(values.all ? { all: true } : { id }) } : { action: action || 'list' });
+    const toggle = action === 'disable' || action === 'enable';
+    if (extra.length || (action && !['refresh', 'update', 'disable', 'enable'].includes(action))
+      || (update && Boolean(id) === Boolean(values.all)) || (toggle && (!id || values.all))
+      || (!update && !toggle && (id || values.all))) throw new Error(HELP);
+    const result = await call('agent-software', update ? { action, ...(values.all ? { all: true } : { id }) }
+      : toggle ? { action, id } : { action: action || 'list' });
     print(`${JSON.stringify(result, null, 2)}\n`);
     return result;
   }

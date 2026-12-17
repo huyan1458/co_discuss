@@ -21,6 +21,9 @@ const props = defineProps({
   source: { type: Object, required: true },
   // Why the skills cannot be read yet (e.g. the workflow is not saved); empty when they can.
   blocked: { type: String, default: "" },
+  readonly: Boolean,
+  readonlyNote: { type: String, default: "" },
+  exclude: { type: Array, default: () => [] },
 });
 const { view, bridge } = inject("discussion");
 const SKILL_NAME = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -29,8 +32,9 @@ const skills = ref([]), loading = ref(false), failure = ref(""), changed = ref([
 const location = ref("");
 const adding = ref(false), new_name = ref(""), new_description = ref("");
 const key = computed(() => JSON.stringify([cache_scope(view.value), props.source]));
-const files = computed(() => skills.value.flatMap((skill) => skill.files));
-const notes = computed(() => Object.fromEntries(skills.value.map((skill) => [skill.name, skill.description])));
+const visible_skills = computed(() => props.exclude.length ? skills.value.filter((skill) => !props.exclude.includes(skill.name)) : skills.value);
+const files = computed(() => visible_skills.value.flatMap((skill) => skill.files));
+const notes = computed(() => Object.fromEntries(visible_skills.value.map((skill) => [skill.name, skill.description])));
 const reads = create_latest_guard();
 const edits = new Map();
 let generation = 0;
@@ -141,6 +145,7 @@ async function create(folder, name) {
 async function add_skill() {
   const name = new_name.value.trim(), description = new_description.value.trim().replace(/\s*\n\s*/g, " ");
   if (!SKILL_NAME.test(name)) return bridge.notify("warning", t("技能名只能用小写英文和数字，可用单个连字符连接，1—40 位"));
+  if (props.exclude.includes(name)) return bridge.notify("warning", t("「{name}」是保留名称，请换一个技能名", { name }));
   if (!description) return bridge.notify("warning", t("请写一句描述：这条技能管什么"));
   const path = `${name}/SKILL.md`;
   try {
@@ -164,9 +169,9 @@ watch([key, () => props.blocked], ([next_key]) => {
 <template>
   <section class="expert-skills" :aria-label="t('技能')">
     <header class="expert-skills-head">
-      <span>{{ source.workflow ? t("这位专家自己读写的知识；这里的修改直接写入，不需要保存工作流") : t("这位专家自己读写的知识，修改直接写入") }}</span>
+      <span>{{ readonly && readonlyNote ? readonlyNote : source.workflow ? t("这位专家自己读写的知识；这里的修改直接写入，不需要保存工作流") : t("这位专家自己读写的知识，修改直接写入") }}</span>
       <UButton v-if="!blocked" icon="i-lucide-refresh-cw" size="xs" color="neutral" variant="ghost" :loading="loading" :aria-label="t('重新载入技能')" :title="t('重新载入技能')" @click="load()" />
-      <UButton v-if="!blocked" :label="t('新建技能')" icon="i-lucide-plus" size="xs" color="neutral" variant="soft" @click="adding = !adding" />
+      <UButton v-if="!blocked && !readonly" :label="t('新建技能')" icon="i-lucide-plus" size="xs" color="neutral" variant="soft" @click="adding = !adding" />
     </header>
     <p v-if="blocked" class="expert-skills-note">{{ blocked }}</p>
     <template v-else>
@@ -178,9 +183,9 @@ watch([key, () => props.blocked], ([next_key]) => {
         <UInput v-model="new_description" size="sm" class="expert-skills-grow" :placeholder="t('一句描述：这条技能管什么')" :aria-label="t('技能描述')" />
         <UButton type="submit" :label="t('创建')" size="sm" />
       </form>
-      <p v-if="!loading && !failure && !skills.length" class="expert-skills-note">{{ t("还没有技能。") }}</p>
-      <SkillFiles v-else :key="key" v-model:location="location" class="expert-skills-files" @focusin="bind_editor" @input="bind_editor" :files="files" :folders="skills.map((skill) => skill.name)" :notes="notes" :root-label="t('技能')"
-        :save="save" :remove="remove" :removable="(entry) => !entry.directory || !entry.path.includes('/')" :create="create" :can-create="(folder) => Boolean(folder)" />
+      <p v-if="!loading && !failure && !visible_skills.length" class="expert-skills-note">{{ t("还没有技能。") }}</p>
+      <SkillFiles v-else :key="key" v-model:location="location" class="expert-skills-files" @focusin="bind_editor" @input="bind_editor" :files="files" :folders="visible_skills.map((skill) => skill.name)" :notes="notes" :root-label="t('技能')"
+        :readonly="readonly" :save="readonly ? null : save" :remove="readonly ? null : remove" :removable="(entry) => !entry.directory || !entry.path.includes('/')" :create="readonly ? null : create" :can-create="(folder) => Boolean(folder)" />
     </template>
   </section>
 </template>

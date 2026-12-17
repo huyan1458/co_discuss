@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { adapter_profile, API_PROVIDERS, LEGACY_API_TARGETS, platform_adapters } from './adapters/profiles.mjs';
+import { adapter_profile, API_PROVIDERS, LEGACY_API_TARGETS, platform_adapters, quota_account } from './adapters/profiles.mjs';
 import { atomic_json } from './files.mjs';
 
 const LOCK_WAIT_MS = 5000;
@@ -119,4 +119,59 @@ export function launch_settings(home, { locked = false } = {}) {
   }
   if (!locked) delete settings.legacy_api_profiles;
   return settings;
+}
+
+/** A local CLI or App the Settings page can disable. Model APIs and remote bots are not software rows. */
+function local_software(id) {
+  const facts = adapter_profile(id);
+  return Boolean(facts && facts.kind !== 'api' && facts.kind !== 'remote_bot');
+}
+
+/** Software ids turned off in Settings, ignoring anything that is not a local software row. */
+export function disabled_software_ids(settings) {
+  const raw = settings?.disabled_software;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter(id => typeof id === 'string' && local_software(id)))].sort();
+}
+
+/** Whether this computer has turned that software off. The saved model and effort stay put. */
+export function software_is_disabled(home, adapter) {
+  if (!home || !local_software(adapter)) return false;
+  return disabled_software_ids(launch_settings(home)).includes(adapter);
+}
+
+/**
+ * Whether every configured local software row of one quota account is turned off.
+ * `extra` profiles (a room's members, for example) count as configured beside the saved defaults.
+ * An account with no configured local software is not treated as disabled.
+ */
+export function account_fully_disabled(home, account, extra = []) {
+  if (!home || !account) return false;
+  const disabled = new Set(disabled_software_ids(launch_settings(home)));
+  if (!disabled.size) return false;
+  const adapters = new Set();
+  for (const profile of [...Object.values(launch_settings(home).participants || {}), ...extra]) {
+    if (!profile || quota_account(profile) !== account) continue;
+    if (!local_software(profile.adapter)) continue;
+    adapters.add(profile.adapter);
+  }
+  return adapters.size > 0 && [...adapters].every(id => disabled.has(id));
+}
+
+/**
+ * Turn one software row off or on. Only `disabled_software` changes; saved participants stay as they are.
+ * @returns {string[]} The software ids that are off afterwards.
+ */
+export function set_software_disabled(home, id, disabled) {
+  if (!local_software(id)) throw Object.assign(new Error(`未知的 AI 软件：${id}`), { code: 'software_unknown' });
+  return with_launch_settings_lock(home, () => {
+    const settings = launch_settings(home, { locked: true });
+    const ids = new Set(disabled_software_ids(settings));
+    if (disabled) ids.add(id);
+    else ids.delete(id);
+    if (ids.size) settings.disabled_software = [...ids].sort();
+    else delete settings.disabled_software;
+    atomic_json(join(home, 'launch-settings.json'), settings);
+    return disabled_software_ids(settings);
+  });
 }

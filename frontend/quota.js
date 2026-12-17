@@ -1,6 +1,6 @@
 import { format_datetime, timezone_offset } from "./timezone.js";
 import { t } from './i18n.js';
-import { API_PROVIDERS, account_plan_options, quota_account } from '../runner/adapters/profiles.mjs';
+import { API_PROVIDERS, account_plan_options, adapter_profile, quota_account } from '../runner/adapters/profiles.mjs';
 /**
  * How full a member's session context is, how much of its account's usage limits is gone and the tokens its runs took,
  * for the context meter, the token usage pill and the member cards. The runner reports both after each turn (account quotas also on their own for
@@ -249,9 +249,34 @@ export function account_label(view, account) {
   return member?.name || 'API';
 }
 
+/** Accounts whose every configured local app is turned off in Settings. The bar and the panel leave them out. */
+export function suppressed_quota_accounts(view) {
+  const disabled = new Set(view?.launch?.disabled_software || []);
+  if (!disabled.size) return new Set();
+  const by_account = new Map();
+  const add = (profile) => {
+    const facts = adapter_profile(profile?.adapter);
+    if (!facts || facts.kind === "api" || facts.kind === "remote_bot") return;
+    const account = quota_account(profile);
+    if (!account) return;
+    if (!by_account.has(account)) by_account.set(account, new Set());
+    by_account.get(account).add(profile.adapter);
+  };
+  for (const profile of Object.values(view?.launch?.profiles || {})) add(profile);
+  const models = view?.launch?.room_models;
+  if (models?.participants) for (const profile of Object.values(models.participants)) add(profile);
+  const hidden = new Set();
+  for (const [account, adapters] of by_account) {
+    if ([...adapters].every((id) => disabled.has(id))) hidden.add(account);
+  }
+  return hidden;
+}
+
 export function quota_lines(view, now) {
+  const hidden = suppressed_quota_accounts(view);
   const accounts = [...new Set([...Object.keys(view?.quotas || {}), ...room_accounts(view).map((item) => item.account)])].sort();
   const lines = accounts.flatMap((account) => {
+    if (hidden.has(account)) return [];
     const quota = account_quota(view, account, now);
     const name = account_label(view, account);
     if (!quota) return [];

@@ -18,7 +18,7 @@ Windows, macOS, and Linux support the local site and service, launching local AI
 
 ### 4. What should I do first?
 
-Open `http://127.0.0.1:8765`. Choose **New room**, enter a **Topic**, then select **Add AI** and choose a configured member. Check that its card has a crown and choose **Create & connect**. Type `@`, select the member, and send a short test message. A reply in the room confirms the setup works. [Create a room and get a reply](first-run.md#3-create-a-room-and-get-a-reply).
+Open `http://127.0.0.1:8765`. Choose **New room**, enter a **Topic**, then select **Add AI** and choose a configured member. Check that its card has a crown and choose **Create**. Type `@`, select the member, and send a short test message. A reply in the room confirms the setup works. [Create a room and get a reply](first-run.md#3-create-a-room-and-get-a-reply).
 
 ### 5. When should I use a room, a discussion, Goal, or a workflow?
 
@@ -74,10 +74,10 @@ To see what changed in this version, click the version number after "AI CoDiscus
 | Appearance → Language · 语言 | 简体中文, English | Choose the display language. Changes take effect immediately. |
 | Appearance → Visual effects | Full, Compact | Compact turns off background blur and layered shadows for smoother scrolling on slower devices. |
 | Appearance → Archive button in room list | Menu only, Hover | Menu only is the default: hovering a room on desktop shows just “…”, and you archive from that menu. Hover adds the archive button next to it. Applies to this device only. |
-| Reading → Conversation width | Narrow, Default, Wide | Changes the column width in Messages and Private chat immediately. On narrow screens the column uses the available width. |
-| Reading → Card text size | Small, Medium, Large | Text size inside message cards. Medium is the default; the choice applies to this device only. |
-| Reading → Fold answers longer than | 0.5 screens, 0.7 screens, 1.2 screens | Answers longer than the chosen number of screen heights fold. 1.2 screens is the default; the choice applies to this device only. |
-| Reading → Lines shown when folded | Fewer, Medium, More | A folded answer keeps about 0.35, 0.6 or 0.9 of the screen, converted to lines from the screen height, so phones, tablets and computers each differ. Medium is the default; the choice applies to this device only. |
+| Appearance → Conversation width | Narrow, Default, Wide | Changes the column width in Messages and Private chat immediately. On narrow screens the column uses the available width. |
+| Appearance → Card text size | Small, Medium, Large | Text size inside message cards. Medium is the default; the choice applies to this device only. |
+| Appearance → Fold answers longer than | 0.5 screens, 0.7 screens, 1.2 screens | Answers longer than the chosen number of screen heights fold. 1.2 screens is the default; the choice applies to this device only. |
+| Appearance → Lines shown when folded | Fewer, Medium, More | A folded answer keeps about 0.35, 0.6 or 0.9 of the screen, converted to lines from the screen height, so phones, tablets and computers each differ. Medium is the default; the choice applies to this device only. |
 | Speech | Text-to-speech service, General voice, voices by platform and for files, Speed, Tone, Voice input, Local process | [Local and cloud speech](voice.md#read-aloud-and-voice-input-local-and-cloud-options) |
 | Notifications | WeChat: Scan to link, Send test, Unlink | [WeChat notifications](voice.md#wechat-notifications) |
 

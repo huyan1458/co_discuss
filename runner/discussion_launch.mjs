@@ -37,7 +37,7 @@ import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_soft
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
-import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
+import { account_fully_disabled, disabled_software_ids, launch_settings as read_launch_settings, software_is_disabled, with_launch_settings_lock } from './launch_settings.mjs';
 import { account_object_storage } from './attachment_policy.mjs';
 import { SCHEDULER_PROVIDERS, scheduler_check } from './scheduler.mjs';
 import { save_tts_settings, tts_release, tts_settings, tts_speak } from './tts.mjs';
@@ -614,11 +614,30 @@ export function launch_settings(home, options) {
 /** Refresh each configured account once and publish only fresh readings to the existing room endpoint. */
 export async function refresh_account_quotas(config, profiles, wanted, { read = account_quota, report = api, wait_ms = QUOTA_REFRESH_WAIT_MS } = {}) {
   const accounts = new Map();
+  const grouped = new Map();
   for (const profile of profiles) {
     const account = quota_account(profile);
-    if (account && adapter_profile(profile.adapter)?.kind === 'cli' && reads_quota(profile) && (!wanted || account === wanted)) accounts.set(account, profile);
+    if (account && adapter_profile(profile.adapter)?.kind === 'cli' && reads_quota(profile) && (!wanted || account === wanted)) {
+      const list = grouped.get(account) || [];
+      list.push(profile);
+      grouped.set(account, list);
+    }
   }
-  if (wanted && !accounts.size) throw new Error(t('没有可刷新的账号：{account}', { account: wanted }));
+  const turned_off = config.api_home ? new Set(disabled_software_ids(launch_settings(config.api_home))) : new Set();
+  const disabled_accounts = [];
+  for (const [account, list] of grouped) {
+    if (account_fully_disabled(config.api_home, account, profiles)) {
+      disabled_accounts.push(account);
+      continue;
+    }
+    let chosen = null;
+    for (const profile of list) if (!turned_off.has(profile.adapter)) chosen = profile;
+    accounts.set(account, chosen || list[list.length - 1]);
+  }
+  if (wanted && !accounts.size) {
+    if (disabled_accounts.includes(wanted)) throw new Error(t('该账号的软件已全部停用'));
+    throw new Error(t('没有可刷新的账号：{account}', { account: wanted }));
+  }
   const refreshed = [], failed = [], pending = [];
   // Accounts are independent, so read them together; a slow one is reported as pending instead of holding up the answer,
   // and the next read after a member works publishes it.
@@ -640,7 +659,7 @@ export async function refresh_account_quotas(config, profiles, wanted, { read = 
     } catch { failed.push(account); }
     finally { clearTimeout(timer); }
   }));
-  return { refreshed, failed, pending };
+  return { refreshed, failed, pending, ...(disabled_accounts.length ? { disabled: disabled_accounts } : {}) };
 }
 
 /** Use a registered room for the existing owner-authorized quota write. */
@@ -2495,7 +2514,10 @@ function launch_config(home, input, room, directory, options) {
   for (const name of new Set([room.host, ...Object.keys(room.experts)])) {
     if (!manual.has(name)) participants[name] = participant_profile(name, defaults, input, name === room.host);
   }
-  for (const [name, profile] of Object.entries(participants)) assert_model_available(home, name, profile);
+  for (const [name, profile] of Object.entries(participants)) {
+    if (software_is_disabled(home, profile.adapter)) throw new Error(t('{name}：该软件已在设置中停用', { name }));
+    assert_model_available(home, name, profile);
+  }
   const members = launch_members(input, Object.keys(participants), options);
   return validate_config({ site: input.site, room: room.id || 'preview', token: options.token, mode: 'free', participants, members, api_home: home,
     scheduler: input.scheduler || undefined,
@@ -2515,7 +2537,10 @@ function free_launch_config(home, input, room, directory, options) {
     ? {} : options.defaults || launch_settings(home).participants;
   const names = room.members.filter(woken_member).map(member => typeof member === 'string' ? member : member.name);
   const participants = Object.fromEntries(names.map(name => [name, participant_profile(name, defaults, input, false)]));
-  for (const [name, profile] of Object.entries(participants)) assert_model_available(home, name, profile);
+  for (const [name, profile] of Object.entries(participants)) {
+    if (software_is_disabled(home, profile.adapter)) throw new Error(t('{name}：该软件已在设置中停用', { name }));
+    assert_model_available(home, name, profile);
+  }
   const members = launch_members(input, names, options);
   // A workflow chosen at creation is written with the members, so the first wake already carries it.
   const workflow = input.workflow ? bind_room_workflow({}, { ...input.workflow, enabled: true }).workflow : undefined;
@@ -5039,6 +5064,7 @@ export function card_platform_ready(home, name) {
   const platform = platform_of(name || '');
   if (!platform) return false;
   const saved = launch_settings(home).participants[platform];
+  if (saved?.adapter && software_is_disabled(home, saved.adapter)) return false;
   const location = adapter_profile(saved?.adapter)?.location;
   return Boolean(saved ? (location ? saved[location] : saved.adapter === 'api') : card_api_profile(home, platform));
 }
@@ -5292,6 +5318,8 @@ function host_member_targets(ctx, names, self) {
 /** The profile a host-invited member starts from: this computer's saved settings, read-only unless the host asks. */
 function host_invite_profile(home, name, { access, model, effort, service_tier }) {
   if (access && !PROJECT_ACCESS.includes(access)) throw new Error('项目权限须为 read、write、auto 或 full');
+  const saved = launch_settings(home).participants[platform_of(name)];
+  if (saved?.adapter && software_is_disabled(home, saved.adapter)) throw new Error(t('该软件已在设置中停用'));
   if (!card_platform_ready(home, name)) {
     const ready = configured_platforms(home);
     throw new Error(`本机没有配置 ${name} 的软件或 API Key；只能邀请本机已配置的平台：${ready.join('、')}`);
@@ -5568,6 +5596,7 @@ export async function cached_quotas(home, { access_file, read_view = () => site_
   const quotas = (await read_view())?.quotas || {};
   const now = Math.floor(Date.now() / 1000);
   const accounts = Object.entries(quotas).filter(([account]) => !account.startsWith('api:')).map(([account, reading]) => {
+    if (account_fully_disabled(home, account)) return { account, status: 'disabled', disabled: true };
     const observed = subscription_reading(reading);
     return { account, ...observed, ...(observed.updated_at ? { age_seconds: Math.max(0, now - observed.updated_at) } : {}),
       ...(reading?.signed_out ? { signed_out: true } : {}) };
@@ -6563,6 +6592,11 @@ export async function adopt_workflow(home, { access_file, draft_file, workflow_i
   const members_by_card = bound === workflow.id ? config.workflow.members || {} : {};
   const present = new Set(roster.filter(member => member.status === 'active').map(member => member.name));
   assert_host_workflow_access(workflow, config, host, draft_file ? { original } : { members_by_card, present });
+  const disabled_cards = workflow.agents.filter(agent => {
+    const saved = launch_settings(home).participants[platform_of(agent.name || '')];
+    return saved?.adapter && software_is_disabled(home, saved.adapter);
+  });
+  if (disabled_cards.length) throw new Error(t('该软件已在设置中停用'));
   const missing = workflow.agents.filter(agent => !card_platform_ready(home, agent.name)).map(agent => agent.name || agent.card);
   if (missing.length) {
     const ready = configured_platforms(home);

@@ -257,8 +257,18 @@ async function change_selected_presence(action) {
 // conflicts already there on the first read were handed to the host as a room notice when they happened.
 /** Status dot colour, matching the discussion progress board. */
 const unregistered = awaiting_member;
+function member_adapter(member) {
+  const models = view.value.launch.room_models;
+  const saved = models?.room_id === room.value.id ? models?.participants?.[member.name]?.adapter : "";
+  return saved || member.adapter || "";
+}
+function member_software_disabled(member) {
+  const adapter = member_adapter(member);
+  return Boolean(adapter && adapter !== "api" && (view.value.launch.disabled_software || []).includes(adapter));
+}
 function member_tone(member) {
   if (member.status === "away") return "neutral";
+  if (member_software_disabled(member) && !LIVE.includes(member.execution?.status)) return "warning";
   // An external member that ended or expired is inert; one whose computer refused the last request needs a look.
   const external = external_of(member);
   if (external && (external.ended || (external.expires_at && external.expires_at <= clock.value))) return "neutral";
@@ -282,6 +292,7 @@ function member_status(member, state) {
   if (unregistered(member)) return member.access === 'external' ? t('待签到') : t('待注册');
   const execution = member.execution;
   if (execution && LIVE.includes(execution.status)) return execution.stale ? t('等待接入程序续租') : t('正在处理');
+  if (member_software_disabled(member)) return t('已停用');
   // Out of quota: nothing is delivered until the reset, except that the owner's next message to it is tried at once.
   if (member.quota_until) return t('额度已用尽，预计 {value1} 恢复；给它发新消息会立即再试', { value1: format_clock_time(member.quota_until * 1000, { hour: "2-digit", minute: "2-digit" }) });
   // Voided in a window or App the runner cannot stop: that turn may still run, so new messages wait for it.
@@ -442,7 +453,7 @@ function access_menu(member, batch = false) {
         : option.disabled && option.hint ? t(option.hint) : undefined;
       return {
         type: "checkbox", value: option.key, slot: "access", label: t(option.label), checked: access_choice_checked(option, files.value, files.ask), disabled,
-        description: reason, title: reason || (option.hint ? t(option.hint) : undefined),
+        title: reason || (option.hint ? t(option.hint) : undefined),
         onSelect: () => batch ? bridge.set_member_access({ name: member.name, project_access: option.base, ask_on_exceed: option.ask })
           : !disabled && switch_access(member, files, option),
       };
@@ -581,8 +592,18 @@ const batch_menu = computed(() => {
  * settings, its place in the room (停止 first, so the rest stay put when it is idle), joining from another window
  * (folded into 手动接入 › for a local member; an external member keeps its entries flat), and removal alone at the bottom.
  */
+function strip_disabled_descriptions(items) {
+  return items.map((item) => {
+    const children = item.children ? strip_disabled_descriptions(item.children) : undefined;
+    if (!item.disabled) return children ? { ...item, children } : item;
+    const { description, ...rest } = item;
+    const title = rest.title || description || undefined;
+    return { ...rest, ...(title ? { title } : {}), ...(children ? { children } : {}) };
+  });
+}
+
 function member_menu(member) {
-  if (selection.value?.has(member.name)) return batch_menu.value;
+  if (selection.value?.has(member.name)) return batch_menu.value.map(strip_disabled_descriptions);
   const locate = { label: t("定位最新发言"), icon: "i-lucide-locate-fixed", onSelect: () => locate_member(member.name) };
   const select = { label: t("多选"), icon: "i-lucide-list-checks", onSelect: start_selection };
   const description = !can_hover && room.value.descriptions?.[member.name];
@@ -598,7 +619,7 @@ function member_menu(member) {
     [...model_menu(member), ...access_menu(member), ...rail("settings")],
     rail("place"),
     external_of(member) || !join.length ? join : [{ label: t("手动接入"), icon: "i-lucide-plug", children: join }],
-    rail("removal")].filter((group) => group.length);
+    rail("removal")].filter((group) => group.length).map(strip_disabled_descriptions);
 }
 
 const inviting = ref(false);

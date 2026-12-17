@@ -6,6 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { agent_software_command, authorize_software_command, busy_adapters, update_item } from '../runner/agent_software.mjs';
+import { admin_cli } from '../runner/admin_cli.mjs';
+import { card_platform_ready, cached_quotas, launch_settings, refresh_account_quotas, save_launch_settings } from '../runner/discussion_launch.mjs';
+import { member_delivery_block } from '../runner/free_runner.mjs';
+import { set_software_disabled } from '../runner/launch_settings.mjs';
+import { read_software_cache, write_software_cache } from '../frontend/latest-guard.js';
 
 function home_with_device(t, device = 'dev1') {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-software-'));
@@ -60,4 +65,130 @@ test('an update that leaves the version unchanged counts as failed', async t => 
   assert.deepEqual([unchanged.ok, unchanged.reason], [false, 'version_unchanged']);
   const newer = await update_item(home, item, { exec_impl: async () => '', inspect_impl: async () => ({ items: [{ id: 'grok_cli', current_version: '1.1.0' }] }) });
   assert.deepEqual([newer.ok, newer.after_version], [true, '1.1.0']);
+});
+
+const quiet_network = { browser: true, env: {}, fetch_impl: async () => ({ ok: false }) };
+
+test('disabling a software row keeps the saved model and effort', async t => {
+  const home = home_with_device(t);
+  const executable = join(home, 'claude.cmd');
+  writeFileSync(executable, '@exit /b 0\r\n');
+  save_launch_settings(home, { participants: { Claude: { adapter: 'claude', executable, model: 'opus', effort: 'high' } } });
+  const disabled = await agent_software_command(home, { action: 'disable', id: 'claude' }, quiet_network);
+  assert.equal(disabled.items.find(item => item.id === 'claude').disabled, true);
+  assert.deepEqual(disabled.disabled_software, ['claude']);
+  const saved = launch_settings(home).participants.Claude;
+  assert.deepEqual({ model: saved.model, effort: saved.effort, executable: saved.executable }, { model: 'opus', effort: 'high', executable });
+  const enabled = await agent_software_command(home, { action: 'enable', id: 'claude' }, quiet_network);
+  assert.equal(enabled.items.find(item => item.id === 'claude').disabled, false);
+  assert.deepEqual(enabled.disabled_software, []);
+  assert.equal(launch_settings(home).participants.Claude.model, 'opus');
+});
+
+test('a software that is not installed cannot be disabled, and an unknown id is refused', async t => {
+  const home = home_with_device(t);
+  const listed = await agent_software_command(home, {}, quiet_network);
+  const missing = listed.items.find(item => !item.installed);
+  if (missing) {
+    await assert.rejects(agent_software_command(home, { action: 'disable', id: missing.id }, quiet_network), { code: 'software_not_installed' });
+    assert.equal(launch_settings(home).disabled_software, undefined);
+  }
+  await assert.rejects(agent_software_command(home, { action: 'disable', id: 'not-a-software' }, quiet_network), { code: 'software_unknown' });
+});
+
+function pin_chinese(t) {
+  const language = process.env.CODISCUSS_LANG;
+  process.env.CODISCUSS_LANG = 'zh-CN';
+  t.after(() => { if (language === undefined) delete process.env.CODISCUSS_LANG; else process.env.CODISCUSS_LANG = language; });
+}
+
+test('quota refresh and launch quota skip an account only when every configured app is disabled', async t => {
+  pin_chinese(t);
+  const home = home_with_device(t);
+  const executable = join(home, 'claude.cmd');
+  writeFileSync(executable, '@exit /b 0\r\n');
+  save_launch_settings(home, { participants: {
+    Claude: { adapter: 'claude', executable, model: 'opus', effort: 'high' },
+    Codex: { adapter: 'codex_cli', executable, model: 'gpt-5.4', effort: 'medium' },
+  } });
+  set_software_disabled(home, 'claude', true);
+  let reads = 0;
+  const once = await refresh_account_quotas({ api_home: home }, [
+    { adapter: 'claude' }, { adapter: 'codex_cli' }, { adapter: 'codex' },
+  ], undefined, { read: async () => { reads += 1; return { windows: [{ kind: 'five_hour', used: 0.2 }] }; }, report: async () => {} });
+  assert.equal(reads, 1);
+  assert.deepEqual(once.disabled, ['Claude']);
+  await assert.rejects(refresh_account_quotas({ api_home: home }, [{ adapter: 'claude' }], 'Claude', {
+    read: async () => { reads += 1; return null; }, report: async () => {},
+  }), /停用/);
+  assert.equal(reads, 1);
+  set_software_disabled(home, 'codex_cli', true);
+  set_software_disabled(home, 'codex', true);
+  const both = await refresh_account_quotas({ api_home: home }, [{ adapter: 'codex_cli' }, { adapter: 'codex' }], undefined, {
+    read: async () => { throw new Error('must not read'); }, report: async () => {},
+  });
+  assert.deepEqual(both, { refreshed: [], failed: [], pending: [], disabled: ['Codex'] });
+  const cached = await cached_quotas(home, { read_view: async () => ({ quotas: { Claude: { updated_at: 10, windows: [{ kind: 'five_hour', minutes: 300, used: 0.4, resets_at: 9e9 }] } } }) });
+  assert.deepEqual(cached.accounts, [{ account: 'Claude', status: 'disabled', disabled: true }]);
+});
+
+test('disabled software leaves the invite list and is refused before a room wake', async t => {
+  pin_chinese(t);
+  const home = home_with_device(t);
+  const executable = join(home, 'claude.cmd');
+  writeFileSync(executable, '@exit /b 0\r\n');
+  save_launch_settings(home, { participants: { Claude: { adapter: 'claude', executable, model: 'opus', effort: 'high' } } });
+  assert.equal(card_platform_ready(home, 'Claude'), true);
+  assert.equal(member_delivery_block(home, { adapter: 'claude' }), '');
+  set_software_disabled(home, 'claude', true);
+  assert.equal(card_platform_ready(home, 'Claude'), false);
+  assert.equal(member_delivery_block(home, { adapter: 'claude' }), '该软件已在设置中停用');
+  assert.equal(member_delivery_block(home, { adapter: 'codex_cli' }), '');
+});
+
+test('admin software disable and enable call the software endpoint', async t => {
+  const home = home_with_device(t);
+  const access = process.env.DISCUSS_ACCESS_FILE;
+  delete process.env.DISCUSS_ACCESS_FILE;
+  t.after(() => { if (access === undefined) delete process.env.DISCUSS_ACCESS_FILE; else process.env.DISCUSS_ACCESS_FILE = access; });
+  const calls = [];
+  const client = async () => async (path, body) => { calls.push([path, body]); return { ok: true }; };
+  await admin_cli(['software', 'disable', 'claude', '--data', home], { print() {}, client });
+  await admin_cli(['software', 'enable', 'claude', '--data', home], { print() {}, client });
+  assert.deepEqual(calls, [
+    ['agent-software', { action: 'disable', id: 'claude' }],
+    ['agent-software', { action: 'enable', id: 'claude' }],
+  ]);
+  await assert.rejects(admin_cli(['software', 'disable', '--data', home], { print() {}, client }), /software/);
+});
+
+function memory_storage(quota) {
+  const bag = new Map();
+  return {
+    getItem: (key) => bag.has(key) ? bag.get(key) : null,
+    setItem: (key, value) => {
+      if (quota && value.length > quota) throw new Error('quota');
+      bag.set(key, value);
+    },
+    removeItem: (key) => bag.delete(key),
+  };
+}
+
+test('the software list cache is isolated per computer and survives a full store', () => {
+  const storage = memory_storage();
+  const claude = { items: [{ id: 'claude', disabled: false }], disabled_software: [] };
+  write_software_cache('http://local|local|', claude, storage);
+  write_software_cache('http://local|paired|', { items: [{ id: 'codex', disabled: true }], disabled_software: ['codex'] }, storage);
+  assert.deepEqual(read_software_cache('http://local|local|', storage), claude);
+  assert.equal(read_software_cache('http://other|local|', storage), null);
+  storage.setItem('codiscuss.agent-software-cache', '{');
+  assert.equal(read_software_cache('http://local|local|', storage), null);
+  const tight = memory_storage(1);
+  write_software_cache('http://local|local|', claude, tight);
+  assert.equal(read_software_cache('http://local|local|', tight), null);
+  const once = memory_storage();
+  const real = once.setItem;
+  once.setItem = (key, value) => { once.setItem = real; throw new Error('quota'); };
+  write_software_cache('http://local|local|', claude, once);
+  assert.deepEqual(read_software_cache('http://local|local|', once), claude);
 });

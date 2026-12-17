@@ -1001,7 +1001,7 @@ state.create_video_generation = false;
 state.create_model_generation = false;
 state.create_model_specialist = "";
 let create_preferences_pending = {}, create_preferences_saving = null, create_preferences_version = 0;
-let active_room_template_id = "", create_template_folder = null, room_templates_version = 0;
+let active_room_template_id = "", create_template_folder = null, room_templates_version = 0, room_template_applied_seq = 0;
 const template_writes = new Map();
 const template_overlays = new Set();
 let create_form_epoch = 0, create_form_edited = false;
@@ -3500,6 +3500,7 @@ function apply_room_template(id, { automatic = false } = {}) {
   if (!template) return false;
   const edited = create_form_edited || !automatic;
   active_room_template_id = id;
+  room_template_applied_seq++;
   const folder = folder_workspace(create_template_folder);
   if (folder.cwd) state.launch.workspace = folder;
   else if (template.include_directories) state.launch.workspace = { cwd: template.cwd || "", extra_directories: structuredClone(template.extra_directories || []) };
@@ -7541,9 +7542,23 @@ function open_welcome(folder = null) {
 }
 
 /** Whether a member woken through the local service, or the paired computer, can start right away. */
+function software_entry_disabled(adapter) {
+  return Boolean(adapter && adapter !== "api" && (state.launch.disabled_software || []).includes(adapter));
+}
+
+/** Remember which software rows are off, and drop those platforms from the cards that can start here. */
+function apply_disabled_software(ids) {
+  state.launch.disabled_software = [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === "string" && id))];
+  const source = state.launch.card_platforms_source || state.launch.card_platforms || [];
+  if (!state.launch.card_platforms_source) state.launch.card_platforms_source = [...source];
+  state.launch.card_platforms = state.launch.card_platforms_source.filter(name => !software_entry_disabled(state.launch.profiles?.[platform_of(name)]?.adapter));
+  publish_view();
+}
+
 function launch_ready(name) {
   if (!state.launch.available) return Boolean(state.launch.relay?.clients?.[platform_of(name)]);
   const profile = state.launch.profiles[name] || {};
+  if (software_entry_disabled(profile.adapter)) return false;
   if (profile.adapter === "api") return Boolean(profile.base_url && profile.api_protocol && profile.api_key_ref && profile.model);
   return Boolean(profile.adapter && (profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable));
 }
@@ -10248,6 +10263,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     state.launch.full_access_only = settings.full_access_only || [];
     state.launch.restricted_access = settings.restricted_access || [];
     state.launch.software_availability = settings.software_availability || [];
+    state.launch.disabled_software = Array.isArray(settings.disabled_software) ? settings.disabled_software : [];
     state.launch.os_platform = settings.os_platform || "";
     // The user's own 主持策略, offered as chips after the built-in ones; a save on its way keeps the list it showed.
     if (!state.host_strategy_presets_pending) state.launch.host_strategies = Array.isArray(settings.host_strategies) ? settings.host_strategies : [];
@@ -10263,6 +10279,8 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
       // A self-hosted site is itself where invited members meet the computer, so its invite links name it.
       scheduler_providers: settings.scheduler_providers || {}, invite_site: state.admin.pairing ? { site: location.origin } : settings.invite_site || null, error: "",
       notice: relay_machine ? t('经电脑「{value1}」执行本机操作', { value1: relay_machine.name }) : local_connection ? t('已连接本机服务，讨论保存在当前网站') : "" });
+    state.launch.card_platforms_source = settings.platforms || [];
+    state.launch.card_platforms = state.launch.card_platforms_source.filter(name => !software_entry_disabled(state.launch.profiles?.[platform_of(name)]?.adapter));
     state.launch.computer_version = self_hosted_computer_version(settings);
     Object.values(state.launch.profiles).forEach(fill_api_key);
     move_browser_description_templates();
@@ -11618,6 +11636,7 @@ function platform_configured(name) {
   const platform = platform_of(name);
   if (!state.launch.available) return true;
   const profile = state.launch.profiles[platform];
+  if (software_entry_disabled(profile?.adapter)) return false;
   if (!LAUNCH_CLIENTS[platform]?.some(item => item.value === "api")) return local_entry_ready(profile);
   return Boolean(profile?.adapter === "api" && profile.base_url && profile.api_key_ref) || Boolean(provider_api_key(platform));
 }
@@ -13868,7 +13887,7 @@ function view_snapshot() {
       days: share_draft.days || SHARE_DEFAULT_DAYS, linked: Boolean(share_draft.linked || share_link(share_draft.room_id)), link: share_draft.link || null, cover_images: share_draft.cover_images || [], sites: share_draft.sites || [], card_defaults: share_draft.card_defaults || null, upload: share_draft.upload ? { ...share_draft.upload } : null } : null,
     share_links: SHARE ? {} : share_links(), share_days: SHARE_DAYS,
     tab: state.tab, split: state.split, snapshot_id: state.snapshot_id, context_dirty: state.context_dirty,
-    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", create_default_ask: template_default_ask(), named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_template_workflow: state.create_template_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
+    theme: document.documentElement.dataset.theme, fields, experts, launch, active_room_template_id: launch.room_templates.some(item => item.id === active_room_template_id) ? active_room_template_id : "", room_template_applied_seq, create_default_ask: template_default_ask(), named_followup: state.named_followup, create_discussion: state.create_discussion, create_goal: state.create_goal, create_chain_rounds: state.create_chain_rounds, create_host_workflows: state.create_host_workflows, create_host_permissions: state.create_host_permissions, create_workflow: state.create_workflow, create_template_workflow: state.create_template_workflow, create_api_max_requests: state.create_api_max_requests, create_auto_destroy: state.create_auto_destroy || 0, create_relay_rounds: state.create_relay_rounds ?? 0, create_image_generation: state.create_image_generation,
     create_host_strategy: state.create_host_strategy || "", host_strategies: state.launch.host_strategies || [],
     host_strategy_pending: Object.fromEntries([...(state.host_strategy_writes || [])].map(([room_id, write]) => [room_id, write.value])) };
 }
@@ -15067,7 +15086,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
   write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
-  start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
+  start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, apply_disabled_software, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
   upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,
   save_attachment_to_cloud: (file) => copy_attachment_to_cloud(file.room_id, file.id, file.file_name), attachment_url, attachment_relay_fallback, can_cloud_load_attachment, attachment_thumbnail_url, attachment_range_reader, read_zip_directory,

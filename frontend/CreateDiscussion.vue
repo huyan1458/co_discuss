@@ -494,6 +494,7 @@ async function quick_create() {
   }
   if (!value("title").trim()) {
     write("title", t("快速房间 {time}", { time: compact_datetime(Date.now()) }));
+    await nextTick();
   }
   submit({ auto_archive: QUICK_ARCHIVE_DAYS });
 }
@@ -549,7 +550,10 @@ async function choose_workflow(target) {
   finally { if (request === workflow_request) workflow_reading.value = false; }
   if (request !== workflow_request) return;
   const project = target.scope === "project" ? workflow_project(target) : null;
-  if (target.scope === "project" && !project) return bridge.notify("error", t("找不到工作流「{name}」所属的项目，请先在项目目录里添加该项目", { name: workflow.label || target.id }));
+  if (target.scope === "project" && !project) {
+    bridge.notify("error", t("找不到工作流「{name}」所属的项目，请先在项目目录里添加该项目", { name: workflow.label || target.id }));
+    return;
+  }
   drop_workflow();
   if (project) relay.value ? bridge.write_launch("workspace", "local_project", project.id) : bridge.write_launch("workspace", "cwd", project.path);
   const auto = [];
@@ -567,17 +571,34 @@ async function choose_workflow(target) {
   bridge.write_create_workflow({ scope: target.scope || "global", id: target.id, label: workflow.label || target.label || target.id,
     ...(project ? { project_id: target.project_id, saved_project_id: project.id, project_name: project.name } : {}), members, auto });
   nextTick(ensure_host);
+  return true;
 }
 
+/** Select only after the current template's roster has rendered. */
+async function select_template_tail(seq) {
+  await nextTick();
+  const last = selected_names.value.at(-1);
+  if (last && seq === view.value.room_template_applied_seq) roster.value?.select_member(last);
+}
+
+// When a room template is applied or switched, keep its member order and select the last added member.
+watch(() => view.value.room_template_applied_seq, (seq) => {
+  cancel_workflow_read();
+  added_order.value = [...chosen_names.value];
+  select_template_tail(seq);
+});
 // A template that keeps a workflow (#35146) brings it back: chosen as by hand, so its cards add their members. One that is
 // gone or switched off is not applied silently; the panel says so and the room starts without it.
 watch(() => view.value.create_template_workflow, async (pending) => {
   if (!pending) return;
+  const seq = view.value.room_template_applied_seq;
+  const request = workflow_request;
   bridge.clear_create_template_workflow();
   await workflow_library.load_all();
+  if (seq !== view.value.room_template_applied_seq || request !== workflow_request) return;
   const target = workflow_candidates.value.find((item) => workflow_key(item) === workflow_key(pending));
   if (!target) return bridge.notify("warning", t("模板里的工作流「{name}」找不到或已停用，没有带出", { name: pending.label || pending.id }));
-  choose_workflow(target);
+  if (await choose_workflow(target)) select_template_tail(seq);
 }, { immediate: true });
 
 // 新建房间并启用 from the 工作流 page hands its workflow over once the panel is open.
@@ -677,9 +698,9 @@ function revisit(name) {
 const workflow_members = computed(() => new Set(chosen_workflow.value ? Object.values(chosen_workflow.value.members) : []));
 const workflow_names = computed(() => [...workflow_members.value].map((name) => bridge.member_label(name)).join(t("、")));
 // The create button reads the same in both tabs.
-const create_label = computed(() => discussing.value ? t("创建并开启讨论") : goal.value ? t("创建并开启 Goal") : automatic.value ? t("创建并连接") : t("创建协作房间"));
+const create_label = computed(() => discussing.value ? t("创建并开启讨论") : goal.value ? t("创建并开启 Goal") : automatic.value ? t("创建") : t("创建协作房间"));
 // Every label is stacked in one grid cell so the button keeps the longest one's width and its neighbours never shift (#36941).
-const create_labels = computed(() => [t("创建并开启讨论"), t("创建并开启 Goal"), t("创建并连接"), t("创建协作房间")]);
+const create_labels = computed(() => [t("创建并开启讨论"), t("创建并开启 Goal"), t("创建"), t("创建协作房间")]);
 const preview_rows = computed(() => {
   const names = selected_names.value;
   const softwares = new Set(names.map((name) => bridge.platform_of(name))).size;
@@ -733,11 +754,6 @@ const summary = computed(() => {
     </div>
     <!-- The topic sits in the dialog's header for both steps (#35996); the header only holds the place. -->
     <Teleport defer to="#create-title-slot">
-      <!-- A phone has no room for the tabs: one fixed slot left of the topic opens 房间设置 (⚙) or returns to 成员 (←),
-           so the topic never shifts and the header's ✕ always closes (room #37344). -->
-      <button type="button" class="create-head-nav" :title="step === 1 ? t('房间设置') : t('回到成员')" :aria-label="step === 1 ? t('房间设置') : t('回到成员')" @click="step = step === 1 ? 2 : 1">
-        <UIcon :name="step === 1 ? 'i-lucide-settings' : 'i-lucide-arrow-left'" />
-      </button>
       <input ref="title_input" class="create-title" :class="{ 'is-missing': title_missing }" :value="value('title')" maxlength="80" autocomplete="off" spellcheck="false"
         :placeholder="t('这次要一起做什么？')" :aria-label="t('话题名称')" :aria-invalid="title_missing" @input="write('title', $event.target.value)" />
       <!-- Two side-by-side tabs, not a required sequence: the room can be created from either (#36822 v16). -->
@@ -765,12 +781,11 @@ const summary = computed(() => {
       <template #actions>
         <!-- No 取消 and no "← 成员" here: the header's ✕ closes the panel and the tabs switch pages (room #37344). Both tabs show
              快速创建 and the create button. -->
+        <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" :aria-label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
         <template v-if="step === 1">
-          <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
           <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
         <template v-else>
-          <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
           <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :aria-label="create_label" :disabled="submit_disabled" :loading="is_running('create')"><span class="create-labels"><span v-for="text in create_labels" :key="text" :class="{ 'is-hidden': text !== create_label }" :aria-hidden="text !== create_label">{{ text }}</span></span></UButton>
         </template>
       </template>
@@ -930,8 +945,6 @@ const summary = computed(() => {
 .create-title:focus { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); }
 .create-title.is-missing { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-error); animation: create-nudge .32s; }
 @keyframes create-nudge { 25% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
-.create-head-nav { display: none; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--ui-text-toned); box-shadow: inset 0 0 0 1px var(--ui-border); }
-.create-head-nav .iconify { width: 17px; height: 17px; }
 .create-steps { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
 .create-steps button { padding: 5px 14px; border-radius: 8px; }
 .create-steps button:hover { color: var(--ui-text-highlighted); }
@@ -1033,9 +1046,10 @@ const summary = computed(() => {
 }
 @media (max-width: 860px) {
   .create-notices { padding: 8px 12px 0; }
-  .create-title { flex: 1; height: 34px; padding: 0 8px; font-size: 15px; }
-  .create-steps { display: none; }
-  /* Step 2 on a phone: one column, the preview after the settings; the dock keeps count, back and create (#35996). */
+  .create-title { width: 100%; height: 34px; padding: 0 8px; font-size: 15px; }
+  .create-steps { grid-column: 1 / -1; font-size: 14px; }
+  .create-steps button { flex: 1; min-height: 34px; padding: 4px; }
+  /* Step 2 on a phone: one column, the preview after the settings. */
   .create-setup { display: block; overflow: auto; }
   .create-sx { overflow: visible; padding: 18px 16px 6px; }
   .create-block { margin-bottom: 24px; }
@@ -1046,8 +1060,7 @@ const summary = computed(() => {
   .create-fan { height: 150px; margin-top: 18px; }
   .create-fan-card { width: 70px; margin-left: calc(var(--ov-phone) - 70px); }
   .create-fan-card.is-host { width: 96px; }
-  /* A phone: the header's slot switches pages; the dock keeps the count and create, quick creation stays on wider screens. */
-  .create-quick { display: none; }
-  .create-head-nav { display: inline-grid; }
+  .create-quick { width: 38px; height: 38px; padding: 0; justify-content: center; }
+  .create-quick :deep([data-slot="label"]) { display: none; }
 }
 </style>

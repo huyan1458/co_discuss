@@ -281,7 +281,6 @@ const settings_groups = computed(() => [
   ] },
   { label: t("偏好"), items: [
     { key: "appearance", icon: "i-lucide-contrast", label: t("外观与显示") },
-    { key: "reading", icon: "i-lucide-book-open-text", label: t("阅读") },
     { key: "speech", icon: "i-lucide-audio-lines", label: t("语音") },
     { key: "notify", icon: "i-lucide-bell", label: t("通知") },
   ] },
@@ -457,10 +456,6 @@ const keep_open = (event) => event.preventDefault();
             <h3 id="channel-room-archive-label">{{ t("房间列表存档按钮") }}</h3>
             <div class="channel-reading-options channel-effect-options" role="group" aria-labelledby="channel-room-archive-label"><UButton v-for="option in roomArchiveOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: room_archive === option.value }" :aria-pressed="room_archive === option.value" @click="room_archive = option.value" /></div>
           </section>
-        </div>
-        </section>
-        <section v-show="settings_current.key === 'reading'" id="settings-panel-reading" role="tabpanel" aria-labelledby="settings-tab-reading">
-        <div class="channel-settings-group">
           <section class="channel-setting-row">
             <h3 id="channel-reading-label">{{ t("对话宽度") }}</h3>
             <div class="channel-reading-options" role="group" aria-labelledby="channel-reading-label"><UButton v-for="option in readingOptions" :key="option.value" :label="option.label" color="neutral" variant="ghost" :class="{ chosen: reading_width === option.value }" :aria-pressed="reading_width === option.value" @click="reading_width = option.value" /></div>
@@ -530,7 +525,8 @@ const keep_open = (event) => event.preventDefault();
 .create-title-slot { display: flex; flex: 1; align-items: center; gap: 22px; min-width: 0; }
 @media (max-width: 860px) {
   .create-modal-name { display: none; }
-  .create-title-slot { gap: 10px; }
+  /* Only the topic row shares its width with the template picker and close button. */
+  .create-title-slot { display: grid; grid-template-columns: minmax(0, 1fr) 102px; gap: 8px 0; }
 }
 .channel-folder-remove-actions:lang(en) { flex-wrap: wrap; }
 .channel-folder-remove-actions > button:lang(en) { white-space: nowrap; }

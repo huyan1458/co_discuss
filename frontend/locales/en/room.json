@@ -1720,7 +1720,6 @@
   "新成员加入后不打断其他成员；选中成员可设置软件、模型、项目权限和要续接的已有会话。": "New members join without interrupting others. Select a member to set software, model, project access and an existing session to continue.",
   "不使用": "None",
   "房间设置：工作流、项目目录、创建后、可选项": "Room settings: workflow, project folder, after creation, options",
-  "回到成员": "Back to Members",
   "已带入：{names}。清除或更换工作流时只收回它带入的成员。": "Brought in: {names}. Clearing or changing the workflow takes back only the members it brought.",
   "选一套工作流会带入它的成员卡片，项目工作流同时带入项目目录；右侧预览随即更新。": "A workflow brings in its member cards, and a project workflow also brings in its project folder; the preview on the right updates at once.",
   "平台成员不能删除": "Platform members cannot be deleted",

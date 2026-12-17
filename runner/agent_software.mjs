@@ -16,6 +16,7 @@ import { probe_cli_executable, software_version } from './adapters/index.mjs';
 import { ADAPTER_PROFILES, adapter_profile, setup_clients } from './adapters/profiles.mjs';
 import { detect_clients } from './discussion_setup.mjs';
 import { launch_settings } from './discussion_launch.mjs';
+import { disabled_software_ids, set_software_disabled } from './launch_settings.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { ISOLATED_ACCOUNT_VARIABLE } from './os_users.mjs';
@@ -448,6 +449,7 @@ export async function inspect_agent_software(home, {
   now = Date.now(),
 } = {}) {
   const settings = launch_settings(home);
+  const disabled_ids = new Set(disabled_software_ids(settings));
   const detected_list = detect_clients({}, search_path, env);
   const detected_by_key = new Map(detected_list.map(item => [item.key, item.executable || '']));
   const npm_prefix = detect_npm_prefix(env, run_sync);
@@ -523,6 +525,7 @@ export async function inspect_agent_software(home, {
       installed,
       version_ok,
       status: !installed ? 'not_installed' : version_ok ? 'ok' : 'error',
+      disabled: disabled_ids.has(target.id),
       executable: installed ? executable : (configured_executable || ''),
       source: installed ? source_info.source : 'none',
       desktop_label: source_info.desktop_label || '',
@@ -742,11 +745,42 @@ export async function update_agent_software(home, input = {}, options = {}) {
   return { ...snapshot, job };
 }
 
+function command_action(input) {
+  if (input?.action === 'update') return 'update';
+  if (input?.action === 'disable' || input?.action === 'enable') return input.action;
+  if (input?.action === 'refresh' || input?.refresh === true) return 'refresh';
+  return 'list';
+}
+
+/** Turn one installed software row off or on and return the same list the page already shows. */
+async function set_listed_software(home, input, context, disabled) {
+  const id = typeof input?.id === 'string' ? input.id.trim() : '';
+  if (!id) {
+    const template = '请指定 AI 软件';
+    throw software_error('software_target_missing', t(template), 400, { template, params: {} });
+  }
+  const snapshot = await inspect_agent_software(home, context);
+  const found = snapshot.items.find(item => item.id === id);
+  if (!found) {
+    const template = '未知的 AI 软件：{id}';
+    throw software_error('software_unknown', t(template, { id }), 400, { template, params: { id } });
+  }
+  if (!found.installed) {
+    const template = '{label} 尚未安装，无法停用';
+    const params = { label: found.label };
+    throw software_error('software_not_installed', t(template, params), 400, { template, params });
+  }
+  const disabled_software = set_software_disabled(home, id, disabled);
+  const items = snapshot.items.map(item => item.id === id ? { ...item, disabled } : item);
+  return { ...snapshot, items, disabled_software, job: read_update_job(home) };
+}
+
 /** Unified entrypoint for `codiscuss launch agent-software` (local bridge & paired device relay). */
 export async function agent_software_command(home, input = {}, context = {}) {
-  const action = input?.action === 'update' ? 'update' : input?.action === 'refresh' || input?.refresh === true ? 'refresh' : 'list';
+  const action = command_action(input);
   authorize_software_command(home, action, { ...context, input });
   if (action === 'update') return update_agent_software(home, input, context);
+  if (action === 'disable' || action === 'enable') return set_listed_software(home, input, context, action === 'disable');
   const snapshot = await inspect_agent_software(home, { ...context, refresh: action === 'refresh' });
-  return { ...snapshot, job: read_update_job(home) };
+  return { ...snapshot, disabled_software: disabled_software_ids(launch_settings(home)), job: read_update_job(home) };
 }

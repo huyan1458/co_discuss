@@ -8011,7 +8011,7 @@ test("project access options and rail submenu disable unsupported levels with a 
     ["只读", true, false], ["只读·询问", true, false], ["可写", true, false], ["可写·询问", true, false], ["自动", true, false], ["全放开", false, true],
   ]);
   for (const item of entry.children.slice(0, 5)) {
-    assert.equal(item.description, "此软件在本机不支持该档位，只能全放开");
+    assert.equal(item.description, undefined);
     assert.equal(item.title, "此软件在本机不支持该档位，只能全放开");
     item.onSelect();
   }
