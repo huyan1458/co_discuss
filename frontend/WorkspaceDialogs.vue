@@ -25,6 +25,9 @@ const card_text = defineModel("cardText", { type: String, default: "medium" });
 const room_archive = defineModel("roomArchive", { type: String, default: "menu" });
 const rendered_mode = ref(mode.value);
 watch(mode, (value) => { if (value) rendered_mode.value = value; });
+// 新建房间 has two steps (room #35873): 选成员, then 房间设置; it opens at the first each time.
+const create_step = ref(1);
+watch(mode, (value) => { if (value === "create") create_step.value = 1; });
 const { view, bridge, act, is_running } = inject("discussion");
 const open = computed({ get: () => Boolean(mode.value), set: (value) => { if (!value) mode.value = ""; } });
 const titles = { settings: t("设置"), create: t("新建房间"), folder: t("新建文件夹"), "rename-folder": t("编辑文件夹"), "delete-folder": t("移除文件夹"), "archive-folder": t("存档文件夹"), edit: t("编辑议题") };
@@ -297,6 +300,10 @@ const keep_open = (event) => event.preventDefault();
 
 <template>
   <UModal v-model:open="open" :title="final_confirm ? t('再次确认销毁') : titles[rendered_mode] || t('讨论')" :description="final_confirm ? undefined : descriptions[rendered_mode]" :ui="{ content: ['glass-panel studio-modal', folder_dialog && 'channel-folder-modal', ['restore', 'delete'].includes(rendered_mode) && 'channel-folder-modal channel-manage-modal', rendered_mode === 'archives' && 'channel-archive-modal', rendered_mode === 'settings' && 'channel-settings-modal', rendered_mode === 'create' && 'channel-create-modal'], body: 'dialog-body' }" :content="{ onInteractOutside: keep_open }" @after:leave="finish_theme_change">
+    <template v-if="rendered_mode === 'create' && !final_confirm" #title>
+      <!-- CreateDiscussion teleports the topic input and the step tabs here, so they belong to the form (#35996). -->
+      <span class="create-modal-title"><span class="create-modal-name">{{ titles.create }}</span><span id="create-title-slot" class="create-title-slot" /></span>
+    </template>
     <template #actions>
       <RoomTemplateBar v-if="rendered_mode === 'create'" />
     </template>
@@ -435,7 +442,7 @@ const keep_open = (event) => event.preventDefault();
         <SpeechSettings />
         <WeixinSettings />
       </div>
-      <CreateDiscussion v-else-if="rendered_mode === 'create'" @submit="save_form" @cancel="mode = ''" />
+      <CreateDiscussion v-else-if="rendered_mode === 'create'" v-model:step="create_step" @submit="save_form" @cancel="mode = ''" />
       <form v-else-if="rendered_mode === 'edit'" class="dialog-form" @submit.prevent="save_form">
         <UFormField :label="t('话题名称')" required><UInput :model-value="view.fields[form_id('title')]" :maxlength="80" required :placeholder="t('这次想讨论什么？')" class="w-full" @update:model-value="bridge.write_field(form_id('title'), $event)" /></UFormField>
         <UFormField :label="t('讨论目标')"><UTextarea :model-value="view.fields[form_id('goal')]" :maxlength="1000" :rows="2" :placeholder="t('希望通过讨论解决的问题')" class="w-full" @update:model-value="bridge.write_field(form_id('goal'), $event)" /></UFormField>
@@ -472,6 +479,13 @@ const keep_open = (event) => event.preventDefault();
 </template>
 
 <style scoped>
+/* 新建房间's title: the name, then the topic input and the steps that CreateDiscussion places in the slot (#35996). */
+.create-modal-title { display: flex; align-items: center; gap: 18px; min-width: 0; width: 100%; }
+.create-title-slot { display: flex; flex: 1; align-items: center; gap: 22px; min-width: 0; }
+@media (max-width: 860px) {
+  .create-modal-name { display: none; }
+  .create-title-slot { gap: 10px; }
+}
 .channel-folder-remove-actions:lang(en) { flex-wrap: wrap; }
 .channel-folder-remove-actions > button:lang(en) { white-space: nowrap; }
 .channel-destroy-export:lang(en) { align-items: flex-start; }

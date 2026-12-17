@@ -4110,6 +4110,31 @@ async function save_expert_preset(name, label, options = {}) {
   } catch (error) { show_toast(t('预设未保存：{value1}', { value1: error.message }), true); return false; }
 }
 
+/**
+ * Save a library entry's edited values (not yet a member) as a preset: `target.name` updates that preset in place, else
+ * `label` names a new one of `platform`. `values` holds label, description, portrait, model, effort, service_tier,
+ * project_access and system_prompt. Returns the saved preset, or null after saying why it failed.
+ */
+async function save_preset_values(target, values, options = {}) {
+  const scope = target.scope || "global";
+  const project_id = scope === "project" ? target.project_id || "" : "";
+  const pool = scope === "project" ? state.launch.project_presets.filter(item => !project_id || item.project_id === project_id) : expert_presets();
+  const label = String(options.label ?? values.label ?? "").trim();
+  const id = target.name || preset_identity(target.platform, label, pool);
+  const preset = { name: id, ...label && label !== id ? { label } : {}, description: String(values.description || "").trim() };
+  for (const field of ["model", "effort", "service_tier"]) preset[field] = values[field] || "";
+  if (values.project_access) preset.project_access = values.project_access;
+  if (values.system_prompt) preset.system_prompt = values.system_prompt;
+  if (values.portrait) preset.portrait = values.portrait;
+  try {
+    const result = await save_presets({ action: "save", scope, ...(project_id ? { project_id } : {}), ...(options.cwd && scope === "project" ? { cwd: options.cwd } : {}),
+      preset, overwrite: Boolean(target.name) });
+    const saved = (scope === "project" ? result?.project_presets : result?.presets)?.find(item => item.name === id) || preset;
+    show_toast(target.name ? t('已更新预设「{value1}」', { value1: label || id }) : t('已存为预设「{value1}」', { value1: label || id }));
+    return { scope, ...saved };
+  } catch (error) { show_toast(t('预设未保存：{value1}', { value1: error.message }), true); return null; }
+}
+
 /** Remove a global or project preset from the add row. Accepts a name string (global) or an options object. */
 async function delete_expert_preset(target, options = {}) {
   const spec = typeof target === "string" ? { name: target, ...options } : { ...target, ...options };
@@ -12494,7 +12519,7 @@ async function copy_member_access_text(name) {
 }
 
 /** Copy a member-specific entry instruction; only the launch variant carries the credential, never conversation context. */
-async function copy_member_join(name, with_credential = false) {
+async function copy_member_join(name, with_credential = false, quiet = false) {
   const room = state.room, access = access_snapshot();
   const member = access.members.find(item => item.name === name);
   if (!access.can_manage || !member) throw new Error(t("请使用房主浏览器选择本房间成员"));
@@ -12509,7 +12534,8 @@ async function copy_member_join(name, with_credential = false) {
 凭证文本（含 token，仅限你使用）：${JSON.stringify({ site: room_site(), room: room.id, member: name, token: member_credentials(room.id)[name].token })}` : "";
   await copy_text(`请以 ${name} 身份参与房间。
 ${instruction}${credential}`);
-  if (state.room?.id === room.id) notify("info", with_credential ? t("已复制 {name} 的启动指令（含 token）", { name }) : t("已复制 {name} 的参与说明", { name }));
+  // The invite dialog's result page shows "已复制" on the button itself; a toast there would cover its 完成 (#36161).
+  if (state.room?.id === room.id && !quiet) notify("info", with_credential ? t("已复制 {name} 的启动指令（含 token）", { name }) : t("已复制 {name} 的参与说明", { name }));
 }
 
 
@@ -13850,7 +13876,21 @@ function expert_control(container_id, name) {
 
 /** Add another instance of a platform to a topic draft; it starts from the platform's software settings. */
 function add_view_instance(container_id, platform, value) {
-  const taken = new Set(Object.keys(read_expert_inputs(container_id)));
+  const name = new_platform_instance(platform, new Set(Object.keys(read_expert_inputs(container_id))));
+  write_view_expert(container_id, name, value);
+  return name;
+}
+
+/** The invite dialog's new instance: its launch profile reaches the page at once, so its card shows the settings it joins with. */
+function publish_platform_instance(platform, taken) {
+  const name = new_platform_instance(platform, taken);
+  publish_view();
+  flush_view_publish();
+  return name;
+}
+
+/** Name a further instance of a platform no name in `taken` holds; a numbered one gets its own launch profile. */
+function new_platform_instance(platform, taken) {
   let name = platform;
   for (let number = 2; taken.has(name); number++) name = `${platform}-${number}`;
   // Project access is granted per member: a new instance starts from the saved default, never the first card's grant.
@@ -13858,7 +13898,6 @@ function add_view_instance(container_id, platform, value) {
   const access = full_only_hint(profile.adapter) ? "full" : state.launch.saved_profiles?.[platform]?.project_access;
   if (access) profile.project_access = access;
   if (name !== platform) state.launch.profiles = { ...state.launch.profiles, [name]: structuredClone(profile) };
-  write_view_expert(container_id, name, value);
   return name;
 }
 
@@ -14970,7 +15009,7 @@ async function execute_view_action(name, value) {
     save_context: () => save_context(event), save_topic: () => save_topic(event),
     filter: filter_view, reply: set_view_reply, cancel_reply, skip_turn,
     copy_cli: () => copy_context(), copy_background,
-    download_member_access, copy_member_access_text, copy_member_join, copy_member_launch: name => copy_member_join(name, true), pause_discussion, restart_discussion, start_room_discussion, end_room_discussion, start_room_goal, update_room_goal, goal_control,
+    download_member_access, copy_member_access_text, copy_member_join, copy_member_launch: name => copy_member_join(name, true), copy_member_launch_quiet: name => copy_member_join(name, true, true), pause_discussion, restart_discussion, start_room_discussion, end_room_discussion, start_room_goal, update_room_goal, goal_control,
     save_launch_defaults, resume_launch, discard_launch, retry_launch_connection, check_launch_connection: load_launch_settings,
     load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, copy_room_member,
     change_members_presence, enable_room_workflow, move_workflow_members, sync_room_workflow, set_room_host_workflows,
@@ -14997,7 +15036,7 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
@@ -15006,7 +15045,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
   attachment_first_hint,
   attachment_preview_download_url, open_attachment_local,
   can_cloud_open_attachment, open_attachment_url, attachment_url_is_external,
-  write_expert: write_view_expert, add_instance: add_view_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
+  write_expert: write_view_expert, add_instance: add_view_instance, new_instance: publish_platform_instance, add_preset: add_preset_instance, platform_of, execute: execute_view_action, theme: change_view_theme,
   reload_workflows, save_card_preset, save_presets, import_expert, workflow_preset, write_create_workflow, clear_create_template_workflow, write_create_host_workflows, write_create_api_max_requests, write_create_auto_destroy, write_create_image_generation, set_room_api_max_requests, set_room_image_generation, set_room_scheduler, set_room_extra_directories, set_room_project_directory,
   write_create_host_strategy, set_room_host_strategy, save_host_strategy_preset, delete_host_strategy_preset, open_strategy_manager,
   admin: { register: register_admin, login: login_admin, logout: logout_admin,

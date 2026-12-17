@@ -8,10 +8,12 @@ import AutoDestroyField from "./AutoDestroyField.vue";
 import ChainRoundsField from "./ChainRoundsField.vue";
 import DiscussionLimits from "./DiscussionLimits.vue";
 import GoalConfig from "./GoalConfig.vue";
-import ExpertCard from "./ExpertCard.vue";
 import ExtraDirectoriesField from "./ExtraDirectoriesField.vue";
 import ProjectDirectoryField from "./ProjectDirectoryField.vue";
-import RosterAdd from "./RosterAdd.vue";
+import RosterPicker from "./RosterPicker.vue";
+import CardPet from "./CardPet.vue";
+import { BUILTIN_HOST_STRATEGIES } from "../runner/expert_prompts.mjs";
+import { normalize_host_permissions } from "../runner/host_permissions.mjs";
 import SchedulerSettings from "./SchedulerSettings.vue";
 import ImageService from "./ImageService.vue";
 import VideoService from "./VideoService.vue";
@@ -26,8 +28,12 @@ import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
 import { t } from "./i18n.js";
+import catalog from "../bundled/catalog.json";
 
 const emit = defineEmits(["submit", "cancel"]);
+const roster = ref(null), title_input = ref(null), title_missing = ref(false), preferences_open = ref(false);
+// 1 选成员 (the full-screen member picker), 2 房间设置 (room #35873); the dialog's title switches between them.
+const step = defineModel("step", { type: Number, default: 1 });
 const { view, bridge, is_running, act } = inject("discussion");
 const EXPERT_CONTAINER = "new-expert-modes";
 const platforms = Object.keys(bridge.launch_clients);
@@ -66,7 +72,6 @@ watch(chosen_names, (names) => {
 const selected_names = computed(() => [...chosen_names.value].sort((left, right) => added_order.value.indexOf(left) - added_order.value.indexOf(right)));
 /** Instances already taken from one library card. */
 const instance_count = (platform) => selected_names.value.filter((name) => bridge.platform_of(name) === platform).length;
-const library = ref(null);
 const host = computed(() => value("host"));
 // Members that submit their own answers can host; web members only read. The user is the client, never the host.
 // A discussion's host is continued by the local service, so it cannot be a manual member.
@@ -102,41 +107,19 @@ const scheduling = computed(() => view.value.launch.available);
 const scheduler_active = computed(() => scheduling.value && Boolean(view.value.launch.scheduler?.enabled));
 // Always shown; when it cannot run yet, say what is missing instead of hiding it.
 const scheduling_blocker = computed(() => !view.value.launch.available ? t("连接本机服务后可开启") : "");
-const CAPABILITY_TAB_KEY = "codiscuss:create-room-capability";
 const capability_tabs = computed(() => [
-  { id: "scheduler", label: t("智能调度"), active: scheduler_active.value },
-  { id: "image", label: t("生图"), active: view.value.create_image_generation },
-  { id: "video", label: t("生视频"), active: view.value.create_video_generation },
-  { id: "model", label: t("生模型"), active: view.value.create_model_generation },
-  { id: "design", label: t("品味模型"), active: design_configured.value },
-  { id: "search", label: t("联网搜索"), active: search_key_configured(view.value.launch.api_keys) },
+  { id: "scheduler", label: t("智能调度"), active: scheduler_active.value, value: scheduler_active.value ? [view.value.launch.scheduler?.provider, view.value.launch.scheduler?.model].filter(Boolean).join(" · ") || t("已开启") : t("未开启") },
+  { id: "search", label: t("联网搜索"), active: search_key_configured(view.value.launch.api_keys), value: search_key_configured(view.value.launch.api_keys) ? t("已配置") : t("未配置") },
+  { id: "image", label: t("生图"), active: view.value.create_image_generation, value: view.value.create_image_generation ? t("已开启") : t("未开启") },
+  { id: "video", label: t("生视频"), active: view.value.create_video_generation, value: view.value.create_video_generation ? t("已开启") : t("未开启") },
+  { id: "model", label: t("生模型"), active: view.value.create_model_generation, value: view.value.create_model_generation ? t("已开启") : t("未开启") },
+  { id: "design", label: t("品味模型"), active: design_configured.value, value: design_configured.value ? t("已配置") : t("未配置") },
 ]);
 const design_configured = ref(false);
 const local_capabilities = computed(() => view.value.launch.available || view.value.launch.remote);
-const saved_capability = globalThis.localStorage?.getItem(CAPABILITY_TAB_KEY);
-const capability_tab = ref(saved_capability && capability_tabs.value.some(tab => tab.id === saved_capability) ? saved_capability : "scheduler");
-function reveal_capability(bar) {
-  if (!bar) return;
-  nextTick(() => {
-    const button = bar.querySelector('[aria-selected="true"]');
-    if (!button) return;
-    const tab = button.getBoundingClientRect(), strip = bar.getBoundingClientRect();
-    if (tab.right > strip.right) bar.scrollLeft += tab.right - strip.right + 4;
-    if (tab.left < strip.left) bar.scrollLeft += tab.left - strip.left - 4;
-  });
-}
-function select_capability(id) {
-  capability_tab.value = id;
-  globalThis.localStorage?.setItem(CAPABILITY_TAB_KEY, id);
-}
-function navigate_capabilities(event, index) {
-  const last = capability_tabs.value.length - 1;
-  const next = { Home: 0, End: last, ArrowLeft: (index + last) % (last + 1), ArrowRight: (index + 1) % (last + 1) }[event.key];
-  if (next === undefined) return;
-  event.preventDefault();
-  event.currentTarget.parentElement.children[next].focus();
-  select_capability(capability_tabs.value[next].id);
-}
+// One 可选项 row open at a time; its existing settings panel shows below the row (#35996).
+const open_option = ref("");
+const toggle_option = (id) => { open_option.value = open_option.value === id ? "" : id; };
 const scheduler_unready = computed(() => {
   const scheduler = view.value.launch.scheduler || {};
   return scheduling.value && scheduler.enabled && !(scheduler.provider && scheduler.model && scheduler.api_key_ref);
@@ -150,7 +133,6 @@ const blocker = computed(() => {
   if (workflow_missing.value.length) return t("工作流「{name}」需要 {names} 由本机唤醒；可重新选择或清除工作流", { name: chosen_workflow.value.label, names: workflow_missing.value.map((name) => bridge.member_label(name)).join(t("、")) });
   if (discussing.value && selected.value[host.value] !== "cli") return t("开启讨论需要先添加一位由本机唤醒的主持人");
   if (goal.value && selected.value[host.value] !== "cli") return t("开启 Goal 需要先添加一位由本机唤醒的主持人");
-  if (goal.value && !goal.value.objective.trim()) return t("填写 Goal 目标");
   if (needs_connection.value) return t("先连接本机服务，或把成员改为手动启动");
   if (driven.value && !launchable.value) return t("先连接本机服务");
   const unready = woken_names.value.filter((name) => !launch_ready(name));
@@ -202,8 +184,6 @@ function choose_drive(value) {
   nextTick(ensure_host);
 }
 
-/** A platform with local software can also join by hand; an API-only platform cannot. */
-const has_local = (name) => bridge.launch_clients[name]?.some((item) => item.value !== "api");
 /** Each member chooses its delivery: woken by the local service, or started by hand. A web AI joins as a manual member. */
 // Manual needs no local software, so any platform can be pasted into whichever AI the user runs by hand.
 const access_choices = (name) => driven.value && name === host.value ? [] : ["cli", "manual"];
@@ -221,12 +201,6 @@ function expert_status(name) {
   if (launch_ready(name) && software_blocked(name)) return { text: software_blocked(name), tone: "warn" };
   if (launch_ready(name) && access_pending(name)) return { text: t("待选择项目权限"), tone: "warn" };
   return launch_ready(name) ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
-}
-
-/** Describe a platform before adding an independent instance. */
-function library_description(name) {
-  if (instance_count(name)) return t("已加入 {count} 位 · 可继续添加", { count: instance_count(name) });
-  return has_local(name) ? t("API / 本地 App / CLI / 手动启动") : t("API / 手动启动");
 }
 
 // Presets follow the platforms, after a divider; each adds a named instance already set up for its job.
@@ -360,7 +334,6 @@ async function import_expert_files(input) {
 }
 // A platform not set up yet stays grey at the end of its row; its chip opens the setup instead of adding a member.
 const configuring = ref("");
-const unconfigured_chip = (name) => bridge.platform_configured(name) ? {} : { unconfigured: true, title: t("未配置，点击配置"), aria_label: t("配置 {value1}", { value1: bridge.default_name(bridge.platform_of(name)) }) };
 function configure_platform(value) {
   if (value.startsWith(PROJECT_PRESET_PREFIX)) {
     const preset = project_presets.value.find((item) => bridge.preset_key(item) === value.slice(PROJECT_PRESET_PREFIX.length));
@@ -369,27 +342,6 @@ function configure_platform(value) {
   }
   configuring.value = bridge.platform_of(value.startsWith(PRESET_PREFIX) ? value.slice(PRESET_PREFIX.length) : value);
 }
-const library_items = computed(() => [...experts.value.map((name) => ({ value: name, name: bridge.default_name(name), ...bridge.identities[name], sortable: true,
-  primaryGroup: roster_platform_group(name), title: library_description(name), aria_label: t("添加 {name} 实例", { name }), ...unconfigured_chip(name) })),
-  ...view.value && bridge.expert_presets().map((preset, index) => ({ value: PRESET_PREFIX + preset.name, name: preset.label || preset.name, ...bridge.identities[bridge.platform_of(preset.name)],
-    separated: index === 0, sortable: true, title: preset.description || t("专家预设"), aria_label: t("添加预设 {name}", { name: preset.label || preset.name }), removable: true })),
-  ...project_presets.value.map((preset) => ({
-    value: PROJECT_PRESET_PREFIX + bridge.preset_key(preset),
-    name: preset.label || preset.name,
-    ...bridge.identities[bridge.platform_of(preset.name)],
-    row: t("项目预设"),
-    projectPreset: true,
-    tag: multi_project_roots.value && preset.project_name ? preset.project_name : preset.readonly ? t("只读") : "",
-    title: [
-      preset.project_name ? `${t("项目")}：${preset.project_name}` : "",
-      preset.readonly ? t("只读目录") : "",
-      preset.description || t("项目专家预设"),
-    ].filter(Boolean).join(" · "),
-    aria_label: t("添加项目预设 {name}", { name: preset.label || preset.name }),
-    sortable: true,
-    removable: !preset.readonly,
-  }))]);
-
 /** Remove a global or project preset from the add row. */
 function remove_preset(value) {
   if (value.startsWith(PROJECT_PRESET_PREFIX)) {
@@ -408,6 +360,32 @@ function remove_preset(value) {
   }
   bridge.delete_expert_preset(value.slice(PRESET_PREFIX.length));
 }
+
+// The picker's roster (room #35958): platforms, then global and project presets in their saved order, advisors among them.
+const BUNDLED_EXPERTS = new Set((catalog.experts || []).map((item) => item.id));
+// A saved preset is named platform-id (Claude-khazix); the bundled ones keep their catalog id after the platform.
+const bundled = (name) => BUNDLED_EXPERTS.has(String(name).replace(/^[A-Za-z]+-/, ""));
+const roster_entries = computed(() => [
+  ...experts.value.map((name) => ({ key: name, kind: "platform", group: "platform", name, platform: name, label: bridge.default_name(name), preset: null,
+    unconfigured: !bridge.platform_configured(name), sortable: true })),
+  ...(view.value ? bridge.expert_presets() : []).map((preset) => preset_entry(PRESET_PREFIX + preset.name, preset, { removable: true })),
+  ...project_presets.value.map((preset) => preset_entry(PROJECT_PRESET_PREFIX + bridge.preset_key(preset), preset, {
+    tag: multi_project_roots.value && preset.project_name ? preset.project_name : preset.readonly ? t("只读") : t("项目"), readonly: Boolean(preset.readonly), removable: !preset.readonly })),
+]);
+/** One preset as a roster entry; an advisor is a preset with skills of its own, a bundled one cannot be overwritten. */
+function preset_entry(key, preset, extra) {
+  const platform = bridge.platform_of(preset.name);
+  return { key, kind: bridge.preset_skilled(preset) ? "advisor" : "preset", group: "preset", name: preset.name, platform, label: preset.label || preset.name, preset,
+    unconfigured: !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
+}
+/** Save a dragged order: platforms keep their own order, presets (global and project together) theirs. */
+function reorder_roster(group, keys) {
+  if (group === "platform") return reorder_experts(keys);
+  bridge.reorder_expert_presets?.(keys.map((key) => key.startsWith(PRESET_PREFIX) ? `global:${key.slice(PRESET_PREFIX.length)}` : key.slice(PROJECT_PRESET_PREFIX.length)));
+}
+const roster_api = { add: (key) => add_expert(key), remove: (name) => remove_expert(name), set_host: (name) => write("host", name), set_mode: (name, mode) => set_expert_mode(name, mode),
+  change_platform: (name, platform) => change_expert_platform(name, platform), replace: (name, preset) => replace_expert(name, preset), configure: (key) => configure_platform(key),
+  remove_preset: (key) => remove_preset(key), reorder: reorder_roster, access_choices: (name) => access_choices(name), status: (name) => expert_status(name) };
 
 /** Admit one library role, woken by the local service until its card says otherwise; a preset adds its own named instance. */
 function add_expert(name) {
@@ -475,12 +453,22 @@ function remove_expert(name) {
   // under the same name, it is the user's, and clearing or switching the workflow keeps it.
   const current = chosen_workflow.value;
   if (current?.auto?.includes(name)) bridge.write_create_workflow({ ...current, auto: current.auto.filter((item) => item !== name) });
-  nextTick(() => library.value?.focus_first());
 }
 
 /** Apply the button's readiness checks to every submission, then settle any unfinished wheel gesture. */
 function submit(options) {
   if (submit_disabled.value) return;
+  // The topic and a goal's objective are filled in by typing: point at the first one missing instead of a disabled button.
+  if (missing.value.length) {
+    if (!value("title").trim()) {
+      title_missing.value = false;
+      nextTick(() => { title_missing.value = true; title_input.value?.focus(); });
+    } else {
+      step.value = 2;
+      nextTick(() => goal_config.value?.$el?.querySelector?.("textarea")?.focus());
+    }
+    return;
+  }
   limit_picker.value?.settle();
   goal_config.value?.settle();
   emit("submit", options?.auto_archive ? options : undefined);
@@ -626,6 +614,84 @@ function view_recovery(room_id) {
   emit("cancel");
 }
 
+/** What still stops creation, shown at the dock's left in step 2. */
+const missing = computed(() => [value("title").trim() ? "" : t("话题名称"), goal.value && !goal.value.objective.trim() ? t("Goal 目标") : ""].filter(Boolean));
+// The dock's line in step 2, the same on a phone: the fields still to fill, then whatever else blocks creation.
+const dock_summary = computed(() => {
+  const reasons = [...missing.value, blocker.value].filter(Boolean);
+  if (step.value === 2 && reasons.length) return t("还差：{reason}", { reason: reasons.join(t("；")) });
+  return blocker.value ? t("还差：{reason}", { reason: blocker.value }) : summary.value;
+});
+
+// 03 可选项: a row is marked changed when it differs from the room template the form came from (#35996).
+const baseline = computed(() => {
+  const templates = view.value.launch.room_templates || [];
+  return templates.find((item) => item.id === (view.value.active_room_template_id || view.value.launch.default_room_template_id)) || null;
+});
+const changed = computed(() => {
+  const base = baseline.value;
+  if (!base) return {};
+  return {
+    scheduler: Boolean(view.value.launch.scheduler?.enabled) !== Boolean(base.scheduler?.enabled),
+    image: Boolean(view.value.create_image_generation) !== Boolean(base.image_generation),
+    video: Boolean(view.value.create_video_generation) !== Boolean(base.video_generation),
+    model: Boolean(view.value.create_model_generation) !== Boolean(base.model_generation),
+    strategy: String(view.value.create_host_strategy || "").trim() !== String(base.host_strategy || "").trim(),
+    permissions: host_permissions_key(view.value.create_host_workflows, view.value.create_host_permissions) !== host_permissions_key(base.host_workflows, base.host_permissions),
+    chain: base.chain_rounds !== undefined && view.value.create_chain_rounds !== base.chain_rounds,
+    api: base.api_max_requests !== undefined && view.value.create_api_max_requests !== base.api_max_requests,
+    destroy: Boolean(view.value.create_auto_destroy),
+  };
+});
+/** The switch, the ticked items and the room limit, so unticking one item counts as a change (#36047). */
+function host_permissions_key(enabled, permissions) {
+  if (!enabled) return "off";
+  const { items, room_limit } = normalize_host_permissions(permissions, true);
+  return JSON.stringify([[...items].sort(), room_limit]);
+}
+const changed_count = computed(() => Object.values(changed.value).filter(Boolean).length);
+const STRATEGY_LABELS = { balanced: t("均衡"), fast: t("求快"), deep: t("深入"), frugal: t("省 Token") };
+const strategy_label = computed(() => {
+  const text = String(view.value.create_host_strategy || "").trim();
+  const builtin = BUILTIN_HOST_STRATEGIES.find((item) => String(item.text || "").trim() === text);
+  if (builtin) return STRATEGY_LABELS[builtin.id] || builtin.label;
+  return (view.value.host_strategies || []).find((item) => String(item?.text || "").trim() === text)?.name || t("已自定义");
+});
+
+// The room preview: the host's card first and larger, then the others fanned so any number fits the column.
+const FAN_WIDTH = 500, FAN_HOST = 132, FAN_PHONE_WIDTH = 300, FAN_PHONE_HOST = 96;
+const fan_members = computed(() => [host.value, ...selected_names.value.filter((name) => name !== host.value)].filter((name) => selected.value[name]));
+const fan_style = computed(() => {
+  const gaps = Math.max(1, fan_members.value.length - 1);
+  return { "--ov": `${Math.max(18, Math.min(70, Math.round((FAN_WIDTH - FAN_HOST) / gaps)))}px`, "--ov-phone": `${Math.max(12, Math.min(44, Math.round((FAN_PHONE_WIDTH - FAN_PHONE_HOST) / gaps)))}px` };
+});
+const fan_picture = (name) => { const portrait = bridge.portrait_draft?.(name); return !portrait ? "" : portrait.startsWith("data:") ? portrait : `/icons/${portrait}.webp`; };
+const fan_identity = (name) => bridge.identities[bridge.platform_of(name)] || bridge.identities[name] || {};
+const access_text = (name) => ({ read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[view.value.launch.profiles[name]?.project_access || "read"] || "");
+/** Back to 选成员 with this member chosen. */
+function revisit(name) {
+  step.value = 1;
+  nextTick(() => roster.value?.select_member(name));
+}
+const preview_rows = computed(() => {
+  const names = selected_names.value;
+  const softwares = new Set(names.map((name) => bridge.platform_of(name))).size;
+  const reading = names.filter((name) => selected.value[name] === "cli" && (view.value.launch.profiles[name]?.project_access || "read") === "read").length;
+  const host_model = view.value.launch.profiles[host.value]?.model;
+  const rounds = Number(value("limit-max_rounds")), minutes = Number(value("limit-max_minutes"));
+  const after = discussing.value ? [t("开启讨论"), rounds ? t("最多 {count} 轮", { count: rounds }) : t("不限轮次"), minutes ? t("最长 {time}", { time: format_duration(minutes) }) : t("不限时长")].join(" · ")
+    : goal.value ? [t("开启 Goal"), goal.value.max_continues ? t("最多续跑 {count} 轮", { count: goal.value.max_continues }) : t("不限轮次"), goal.value.max_minutes ? t("最长 {time}", { time: format_duration(goal.value.max_minutes) }) : t("不限时长")].join(" · ")
+    : t("不开启，被点名时工作");
+  return [
+    { key: "host", label: t("主持"), text: host.value ? [bridge.member_label(host.value), host_model].filter(Boolean).join(" · ") : t("未指定") },
+    { key: "members", label: t("成员"), text: t("{count} 位 · {softwares} 家软件 · {reading} 位只读", { count: names.length, softwares, reading }) },
+    { key: "after", label: t("创建后"), text: after },
+    { key: "dir", label: t("目录"), text: view.value.launch.workspace?.cwd || t("草稿目录"), mono: Boolean(view.value.launch.workspace?.cwd) },
+    { key: "abilities", label: t("能力"), text: capability_tabs.value.filter((tab) => tab.active).map((tab) => tab.label).join(t("、")) || t("无") },
+  ];
+});
+watch(() => value("title"), (text) => { if (text.trim()) title_missing.value = false; });
+
 const summary = computed(() => {
   const names = Object.keys(selected.value);
   const parts = [chosen_workflow.value ? t("工作流「{name}」", { name: chosen_workflow.value.label }) : t("协作房间"), names.length ? t("{count} 位 AI", { count: names.length }) : t("暂无成员"), host.value ? t("{name} 主持", { name: bridge.member_label(host.value) }) : t("暂无主持人")];
@@ -639,8 +705,8 @@ const summary = computed(() => {
 </script>
 
 <template>
-  <div class="create-discussion">
-    <form id="create-discussion-form" v-keep-reading class="create-scroll dialog-form" @submit.prevent="submit">
+  <div class="create-discussion" :class="`is-step-${step}`">
+    <div v-if="recoveries.length || needs_connection" class="create-notices">
       <section v-if="recoveries.length" class="create-recoveries" :aria-label="t('未确认的新建请求')">
         <div v-for="item in recoveries" :key="item.id" class="create-recovery">
           <UIcon name="i-lucide-circle-alert" class="create-recovery-icon" aria-hidden="true" />
@@ -652,22 +718,23 @@ const summary = computed(() => {
           </div>
         </div>
       </section>
-      <section class="create-section">
-        <h3><span>1</span>{{ t("这次做什么") }}</h3>
-        <UFormField class="create-title-field" :label="t('话题名称')" required><UInput :model-value="value('title')" :maxlength="80" required autofocus size="lg" :placeholder="t('这次要一起做什么？')" class="w-full" @update:model-value="write('title', $event)" /></UFormField>
-        <UFormField class="create-project-field" :label="t('项目目录（可选）')" :description="view.launch.available ? t('本机唤醒的成员在此目录读写文件；不选则使用草稿空间，为这个房间单独建一个文件夹。') : relay ? t('由电脑「{computer}」唤醒的成员在所选项目中读写文件；不选则各用软件默认目录。', { computer: relay.name }) : t('连接本机服务后可指定：本机唤醒的成员将在此目录读写文件。')">
-          <ProjectDirectoryField :disabled="!launchable">
-            <!-- Holds the place of the other rows' remove button, so their folder buttons line up. -->
-            <template v-if="view.launch.available && view.launch.workspace.extra_directories?.length" #actions><span class="create-project-spacer" aria-hidden="true" /></template>
-          </ProjectDirectoryField>
-          <!-- Rarely needed, so only a link under the main directory until the first extra one is added. -->
-          <ExtraDirectoriesField v-if="view.launch.available && view.launch.workspace.cwd" class="create-extra-directories" :model-value="view.launch.workspace.extra_directories || []"
-            @update:model-value="bridge.write_launch('workspace', 'extra_directories', $event.length ? $event : undefined)" />
-        </UFormField>
-      </section>
-
-      <section class="create-section">
-        <h3><span>2</span>{{ t("谁来参与") }}</h3>
+      <div v-if="needs_connection" class="create-connect" role="status">
+        <p><UIcon name="i-lucide-plug-zap" />{{ t("本机服务未连接，连接后才能唤醒本机 AI。在运行 AI 的电脑上执行下面的命令并完成网页授权，连上后自动检测。") }}</p>
+        <div class="create-connect-command"><code>{{ view.launch.connect_command }}</code><UButton icon="i-lucide-copy" :aria-label="t('复制本机连接命令')" variant="ghost" color="neutral" @click="act('copy', view.launch.connect_command)" /></div>
+      </div>
+    </div>
+    <!-- The topic sits in the dialog's header for both steps (#35996); the header only holds the place. -->
+    <Teleport defer to="#create-title-slot">
+      <input ref="title_input" class="create-title" :class="{ 'is-missing': title_missing }" :value="value('title')" maxlength="80" autocomplete="off" spellcheck="false"
+        :placeholder="t('这次要一起做什么？')" :aria-label="t('话题名称')" :aria-invalid="title_missing" @input="write('title', $event.target.value)" />
+      <span class="create-step-count">{{ step }}/2</span>
+      <span class="create-steps" role="tablist" :aria-label="t('新建房间步骤')">
+        <button v-for="(label, index) in [t('选成员'), t('房间设置')]" :key="label" type="button" role="tab" :aria-selected="step === index + 1" :class="{ 'is-current': step === index + 1 }" @click="step = index + 1"><b>{{ index + 1 }}</b><span>{{ label }}</span></button>
+      </span>
+    </Teleport>
+    <RosterPicker ref="roster" class="create-roster" :step="step" :entries="roster_entries" :members="selected_names" :modes="selected" :host="host" :host-options="host_options" :api="roster_api"
+      :summary="dock_summary" :warn="step === 2 && dock_summary !== summary">
+      <template #tools>
         <PlatformConfigDialog v-model="configuring" />
         <div class="create-workflow">
           <span id="create-workflow-label">{{ t("工作流") }}</span>
@@ -675,7 +742,6 @@ const summary = computed(() => {
             labelledby="create-workflow-label" :title="!launchable ? t('连接本机服务后可选工作流') : chosen_workflow ? t('工作流「{name}」：已按卡片带入成员', { name: chosen_workflow.label }) : t('选一个工作流，按它的卡片带入成员，创建时一并启用')" @pick="choose_workflow" />
           <UButton v-if="chosen_workflow || workflow_reading" icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('清除工作流')" :title="t('清除工作流：撤下它带入的成员，你自己加的保留')" @click="clear_workflow" />
         </div>
-        <RosterAdd ref="library" :label="t('添加 AI')" :items="library_items" @add="add_expert" @configure="configure_platform" @remove="remove_preset" @reorder="reorder_experts" />
         <div class="create-expert-io">
           <UDropdownMenu :items="expert_items" :ui="{ content: 'channel-menu' }"><UButton :label="t('导入导出专家')" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
           <input :ref="expert_inputs.md" type="file" accept=".md,text/markdown" hidden @change="read_expert('md', $event)" />
@@ -688,80 +754,119 @@ const summary = computed(() => {
             <UButton :label="expert_import.kind === 'preset' ? t('取消') : t('保留本机的')" size="xs" color="neutral" variant="ghost" @click="expert_import = null" />
           </div>
         </div>
-        <div v-if="selected_names.length" class="create-experts" role="group" :aria-label="t('参与的 AI')">
-          <ExpertCard v-for="name in selected_names" :key="name" :name="name" :mode="selected[name]" :choices="access_choices(name)"
-            :status="expert_status(name)" :host="host === name" :hostable="host_options.includes(name)" hosting
-            :project-roots="project_roots" :cwd="view.launch.workspace?.cwd || ''"
-            @host="write('host', name)" @remove="remove_expert(name)" @mode="set_expert_mode(name, $event)" @replace="replace_expert(name, $event)" @platform="change_expert_platform(name, $event)" />
-        </div>
-        <p v-else class="create-experts-empty">{{ t("请至少添加一位成员。同一平台可添加多位，各自独立会话。") }}</p>
-        <div v-if="selected_names.length" class="fine-print create-hint create-host-hint">
-          <UIcon name="i-lucide-crown" />
-          <span>{{ host_options.length ? t('点卡片上的皇冠指定主持人：没 @ 任何人的消息由它分配；其他成员只在被你或主持人点名时发言。') : t('需要一位本地 AI 做主持人，没 @ 的消息才有人接。') }}</span>
-        </div>
-        <div class="create-capabilities">
-          <div :ref="reveal_capability" class="create-capability-tabs" role="tablist" :aria-label="t('可选配置')">
-            <button v-for="(tab, index) in capability_tabs" :id="'capability-tab-' + tab.id" :key="tab.id"
-              type="button" role="tab" :aria-selected="capability_tab === tab.id" :aria-controls="'capability-panel-' + tab.id"
-              :aria-description="tab.active ? t('已添加或配置') : t('未添加或配置')"
-              :tabindex="capability_tab === tab.id ? 0 : -1" @click="select_capability(tab.id)" @keydown="navigate_capabilities($event, index)">
-              <i aria-hidden="true" :class="{ 'is-configured': tab.active }" />
-              {{ tab.label }}
-            </button>
-          </div>
-          <div v-for="tab in capability_tabs" v-show="capability_tab === tab.id" :id="'capability-panel-' + tab.id"
-            :key="tab.id" class="create-capability-panel" role="tabpanel" :aria-labelledby="'capability-tab-' + tab.id">
-            <SchedulerSettings v-if="tab.id === 'scheduler'" :free="true" :blocker="scheduling_blocker" />
-            <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation" :disabled="!local_capabilities"
-          :mode="view.create_image_mode" @update:enabled="bridge.write_create_image_generation"
-          @update:mode="bridge.write_create_media({ image_mode: $event })" />
-            <VideoService v-else-if="tab.id === 'video'" :enabled="view.create_video_generation" :disabled="!local_capabilities"
-          @update:enabled="bridge.write_create_media({ video_generation: $event })" />
-            <ImageService v-else-if="tab.id === 'model'" model-service :enabled="view.create_model_generation" :disabled="!local_capabilities"
-          :specialist="view.create_model_specialist" :specialist-options="selected_names.map(name => ({ value: name, label: bridge.display_name(name) }))"
-          @update:specialist="bridge.write_create_media({ model_specialist: $event })"
-          @update:enabled="bridge.write_create_media({ model_generation: $event })" />
-            <DesignService v-else-if="tab.id === 'design'" :disabled="!local_capabilities" @configured="design_configured = $event" />
-            <WebSearchSettings v-else-if="tab.id === 'search'" :disabled="!local_capabilities" />
-          </div>
-        </div>
-      </section>
-
-      <section class="create-section">
-        <h3><span>3</span>{{ t("协作方式（可选）") }}</h3>
-        <div class="create-strategy">
-          <span>{{ t("主持策略") }}</span>
-          <HostStrategySettings loose :model-value="view.create_host_strategy || ''" @update:model-value="bridge.write_create_host_strategy?.($event)"
-            @manage="bridge.open_strategy_manager('')" />
-        </div>
-        <div class="create-drive">
-          <span>{{ t("创建后") }}</span>
-          <div class="expert-card-modes" role="radiogroup" :aria-label="t('创建后的推进方式')">
-            <button v-for="option in DRIVE_OPTIONS" :key="option.value" type="button" role="radio" :aria-checked="drive === option.value" @click="choose_drive(option.value)">{{ option.label }}</button>
-          </div>
-        </div>
-        <p class="fine-print create-drive-hint">{{ DRIVE_HINTS[drive] }}</p>
-        <template v-if="discussing">
-          <UFormField :label="t('讨论目标')" :description="t('写下问题、背景和顾虑，主持人据此推进。')"><UTextarea :model-value="value('goal')" :maxlength="1000" :rows="4" autoresize :maxrows="10" :placeholder="t('例如：我们在 A、B 两个方案之间犹豫，主要顾虑是成本和上线时间……')" class="w-full" @update:model-value="write('goal', $event)" /></UFormField>
-          <DiscussionLimits ref="limit_picker" :rounds="Number(value('limit-max_rounds'))" :minutes="Number(value('limit-max_minutes'))" :named_followup="Boolean(view.named_followup)"
-            @update:rounds="write('limit-max_rounds', String($event))" @update:minutes="write('limit-max_minutes', String($event))" @update:named_followup="bridge.write_named_followup($event)" />
+      </template>
+      <template #actions>
+        <template v-if="step === 1">
+          <UButton class="create-cancel" :label="t('取消')" color="neutral" variant="ghost" @click="emit('cancel')" />
+          <UButton class="channel-primary-button create-quick" icon="i-lucide-zap" :label="t('快速创建')" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
+          <UButton class="channel-primary-button create-next" trailing-icon="i-lucide-arrow-right" :label="t('下一步 · 房间设置')" @click="step = 2" />
         </template>
-        <GoalConfig v-if="goal" ref="goal_config" :objective="goal.objective" :continues="goal.max_continues" :minutes="goal.max_minutes" :idle="goal.idle_seconds ?? 120"
-          @update:objective="bridge.write_create_goal({ objective: $event })" @update:continues="bridge.write_create_goal({ max_continues: $event })" @update:minutes="bridge.write_create_goal({ max_minutes: $event })" @update:idle="bridge.write_create_goal({ idle_seconds: $event })" />
-      </section>
+        <template v-else>
+          <UButton class="create-back" icon="i-lucide-arrow-left" :label="t('上一步')" :aria-label="t('上一步')" color="neutral" variant="ghost" @click="step = 1" />
+          <UButton class="channel-primary-button create-quick" icon="i-lucide-zap" :label="t('快速创建')" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
+          <UButton type="submit" form="create-discussion-form" class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="discussing ? t('创建并开启讨论') : goal ? t('创建并开启 Goal') : automatic ? t('创建并连接') : t('创建协作房间')" :disabled="submit_disabled" :loading="is_running('create')" />
+        </template>
+      </template>
+      <template #setup>
+        <div class="create-setup">
+          <form id="create-discussion-form" v-keep-reading class="create-sx" @submit.prevent="submit">
+            <section class="create-block">
+              <h5><i>01</i>{{ t("项目目录") }}<small>{{ t("可选") }}</small></h5>
+              <ProjectDirectoryField :disabled="!launchable">
+                <template v-if="view.launch.available && view.launch.workspace.extra_directories?.length" #actions><span class="create-project-spacer" aria-hidden="true" /></template>
+              </ProjectDirectoryField>
+              <ExtraDirectoriesField v-if="view.launch.available && view.launch.workspace.cwd" class="create-extra-directories" :model-value="view.launch.workspace.extra_directories || []"
+                @update:model-value="bridge.write_launch('workspace', 'extra_directories', $event.length ? $event : undefined)" />
+              <p class="create-fine">{{ view.launch.available ? t("本机唤醒的成员在此目录读写文件；不选则使用草稿空间，为这个房间单独建一个文件夹。") : relay ? t("由电脑「{computer}」唤醒的成员在所选项目中读写文件；不选则各用软件默认目录。", { computer: relay.name }) : t("连接本机服务后可指定：本机唤醒的成员将在此目录读写文件。") }}</p>
+            </section>
 
-      <div class="create-accordions">
-        <details class="create-advanced">
-          <summary><UIcon name="i-lucide-chevron-right" class="create-advanced-icon" />{{ t("高级设置") }}</summary>
-          <HostWorkflowSwitch v-if="view.launch.available || view.launch.remote" :model-value="Boolean(view.create_host_workflows)" :permissions="view.create_host_permissions" @update:model-value="bridge.write_create_host_workflows($event)" />
-          <ChainRoundsField :title="t('连续派活上限')" class="create-advanced-field" :model-value="view.create_chain_rounds" @update:model-value="bridge.write_create_chain_rounds($event)" />
-          <ApiRequestsField v-if="view.launch.available || view.launch.remote" :title="t('API 请求上限')" class="create-advanced-field" :model-value="view.create_api_max_requests" @update:model-value="bridge.write_create_api_max_requests($event)" />
-          <AutoDestroyField :title="t('自动销毁')" class="create-advanced-field" :model-value="view.create_auto_destroy" @update:model-value="bridge.write_create_auto_destroy($event)" />
-          <p class="create-advanced-note">{{ t("建房后可在房间页修改。这里的临时改动仅对本次建房生效；如需长期沿用，请打开顶栏的房间模板选择器保存（不含“自动销毁”）。") }}</p>
-        </details>
+            <section class="create-block">
+              <h5><i>02</i>{{ t("创建后") }}</h5>
+              <div class="create-drives" role="radiogroup" :aria-label="t('创建后的推进方式')">
+                <button v-for="option in DRIVE_OPTIONS" :key="option.value" type="button" role="radio" :aria-checked="drive === option.value" @click="choose_drive(option.value)">
+                  <b>{{ option.label }}</b><span>{{ DRIVE_HINTS[option.value] }}</span>
+                </button>
+              </div>
+              <div v-if="discussing" class="create-drive-more">
+                <UTextarea :model-value="value('goal')" :maxlength="1000" :rows="3" autoresize :maxrows="10" :aria-label="t('讨论目标')" :placeholder="t('写下问题、背景和顾虑，主持人据此推进。')" class="w-full" @update:model-value="write('goal', $event)" />
+                <DiscussionLimits ref="limit_picker" :rounds="Number(value('limit-max_rounds'))" :minutes="Number(value('limit-max_minutes'))" :named_followup="Boolean(view.named_followup)"
+                  @update:rounds="write('limit-max_rounds', String($event))" @update:minutes="write('limit-max_minutes', String($event))" @update:named_followup="bridge.write_named_followup($event)" />
+              </div>
+              <GoalConfig v-if="goal" ref="goal_config" class="create-drive-more" :objective="goal.objective" :continues="goal.max_continues" :minutes="goal.max_minutes" :idle="goal.idle_seconds ?? 120"
+                @update:objective="bridge.write_create_goal({ objective: $event })" @update:continues="bridge.write_create_goal({ max_continues: $event })" @update:minutes="bridge.write_create_goal({ max_minutes: $event })" @update:idle="bridge.write_create_goal({ idle_seconds: $event })" />
+            </section>
 
-        <details class="create-advanced">
-          <summary><UIcon name="i-lucide-chevron-right" class="create-advanced-icon" />{{ t("本机房间偏好") }}</summary>
+            <section class="create-block">
+              <h5><i>03</i>{{ t("可选项") }}<small>{{ changed_count ? t("{count} 项已改 · 其余默认", { count: changed_count }) : t("全部默认") }}</small></h5>
+              <div class="create-opts">
+                <p class="create-subhead">{{ t("能力") }}</p>
+                <template v-for="tab in capability_tabs" :key="tab.id">
+                  <button type="button" class="create-opt" :aria-expanded="open_option === tab.id" @click="toggle_option(tab.id)">
+                    <span>{{ tab.label }}<i v-if="changed[tab.id]" class="create-changed" :title="t('已改')" /></span>
+                    <em :class="{ 'is-on': tab.active }">{{ tab.value }}</em>
+                    <UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
+                  </button>
+                  <div v-show="open_option === tab.id" class="create-opt-panel">
+                    <SchedulerSettings v-if="tab.id === 'scheduler'" :free="true" :blocker="scheduling_blocker" />
+                    <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation" :disabled="!local_capabilities"
+                      :mode="view.create_image_mode" @update:enabled="bridge.write_create_image_generation" @update:mode="bridge.write_create_media({ image_mode: $event })" />
+                    <VideoService v-else-if="tab.id === 'video'" :enabled="view.create_video_generation" :disabled="!local_capabilities" @update:enabled="bridge.write_create_media({ video_generation: $event })" />
+                    <ImageService v-else-if="tab.id === 'model'" model-service :enabled="view.create_model_generation" :disabled="!local_capabilities"
+                      :specialist="view.create_model_specialist" :specialist-options="selected_names.map(name => ({ value: name, label: bridge.display_name(name) }))"
+                      @update:specialist="bridge.write_create_media({ model_specialist: $event })" @update:enabled="bridge.write_create_media({ model_generation: $event })" />
+                    <DesignService v-else-if="tab.id === 'design'" :disabled="!local_capabilities" @configured="design_configured = $event" />
+                    <WebSearchSettings v-else-if="tab.id === 'search'" :disabled="!local_capabilities" />
+                  </div>
+                </template>
+                <p class="create-subhead">{{ t("主持与上限") }}</p>
+                <button type="button" class="create-opt" :aria-expanded="open_option === 'strategy'" @click="toggle_option('strategy')">
+                  <span>{{ t("主持策略") }}<i v-if="changed.strategy" class="create-changed" :title="t('已改')" /></span><em>{{ strategy_label }}</em><UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
+                </button>
+                <div v-show="open_option === 'strategy'" class="create-opt-panel">
+                  <HostStrategySettings loose :model-value="view.create_host_strategy || ''" @update:model-value="bridge.write_create_host_strategy?.($event)" @manage="bridge.open_strategy_manager('')" />
+                </div>
+                <template v-if="view.launch.available || view.launch.remote">
+                  <button type="button" class="create-opt" :aria-expanded="open_option === 'permissions'" @click="toggle_option('permissions')">
+                    <span>{{ t("主持人完整权限") }}<i v-if="changed.permissions" class="create-changed" :title="t('已改')" /></span><em :class="{ 'is-on': view.create_host_workflows }">{{ view.create_host_workflows ? t("已开启") : t("未开启") }}</em><UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
+                  </button>
+                  <div v-show="open_option === 'permissions'" class="create-opt-panel">
+                    <HostWorkflowSwitch :model-value="Boolean(view.create_host_workflows)" :permissions="view.create_host_permissions" @update:model-value="bridge.write_create_host_workflows($event)" />
+                  </div>
+                </template>
+                <div class="create-opt is-inline"><span>{{ t("连续派活上限") }}<i v-if="changed.chain" class="create-changed" :title="t('已改')" /></span>
+                  <ChainRoundsField no-help class="create-opt-field" :model-value="view.create_chain_rounds" @update:model-value="bridge.write_create_chain_rounds($event)" /></div>
+                <div v-if="view.launch.available || view.launch.remote" class="create-opt is-inline"><span>{{ t("API 请求上限") }}<i v-if="changed.api" class="create-changed" :title="t('已改')" /></span>
+                  <ApiRequestsField class="create-opt-field" :model-value="view.create_api_max_requests" @update:model-value="bridge.write_create_api_max_requests($event)" /></div>
+                <div class="create-opt is-inline"><span>{{ t("自动销毁") }}<i v-if="changed.destroy" class="create-changed" :title="t('已改')" /></span>
+                  <AutoDestroyField class="create-opt-field" :model-value="view.create_auto_destroy" @update:model-value="bridge.write_create_auto_destroy($event)" /></div>
+              </div>
+              <p class="create-fine">{{ t("建房后都可以在房间页修改。主持人与成员的默认权限属于本机设置：") }}<button type="button" @click="preferences_open = true">{{ t("本机房间偏好") }} ↗</button></p>
+            </section>
+          </form>
+
+          <aside class="create-preview" :aria-label="t('房间预览')">
+            <p class="create-eyebrow">ROOM · {{ t("房间预览") }}</p>
+            <h4 class="create-preview-title" :class="{ 'is-empty': !value('title').trim() }">{{ value("title").trim() || t("未命名房间") }}</h4>
+            <div v-if="fan_members.length" class="create-fan" :style="fan_style">
+              <button v-for="(name, index) in fan_members" :key="name" type="button" class="create-fan-card" :class="{ 'is-host': name === host }"
+                :style="{ '--i': index, '--r': index ? `${((index % 2 ? 1 : -1) * (1.5 + index % 3)).toFixed(1)}deg` : '0deg' }"
+                :title="[bridge.member_label(name), view.launch.profiles[name]?.model, access_text(name)].filter(Boolean).join(' · ')" :aria-label="t('回到选成员并选中 {name}', { name: bridge.member_label(name) })" @click="revisit(name)">
+                <img v-if="fan_picture(name)" :src="fan_picture(name)" alt="" draggable="false" />
+                <CardPet v-else :platform="bridge.platform_of(name)" :icon="fan_identity(name).icon" :host="name === host" pace="roster" />
+                <i class="create-fan-vignette" /><b>{{ bridge.member_label(name) }}</b><em v-if="name === host">{{ t("主持") }}</em>
+              </button>
+            </div>
+            <p v-else class="create-fine">{{ t("还没有成员。快速创建会自动加入第一位官方专家。") }}</p>
+            <dl class="create-sum">
+              <div v-for="row in preview_rows" :key="row.key"><dt>{{ row.label }}</dt><dd :class="{ 'is-mono': row.mono }">{{ row.text }}</dd></div>
+            </dl>
+            <button type="button" class="create-relink" @click="step = 1"><UIcon name="i-lucide-arrow-left" />{{ t("改阵容") }}</button>
+          </aside>
+        </div>
+      </template>
+    </RosterPicker>
+    <UModal v-model:open="preferences_open" :title="t('本机房间偏好')" :ui="{ content: 'channel-dialog' }">
+      <template #body>
           <div class="create-preferences">
             <p class="create-preferences-note">{{ t("保存在本机，修改即时生效，不随房间模板保存或覆盖。") }}</p>
             <div class="create-preference-item">
@@ -783,21 +888,8 @@ const summary = computed(() => {
               <small class="create-preference-help">{{ view.launch.available ? t("本机所有关联房间共用，修改立即生效；你在任一房间发言后重新计数。") : t("连接本机服务后可设置。") }}</small>
             </div>
           </div>
-        </details>
-      </div>
-    </form>
-    <footer class="create-footer">
-      <div v-if="needs_connection" class="create-connect" role="status">
-        <p><UIcon name="i-lucide-plug-zap" />{{ t("本机服务未连接，连接后才能唤醒本机 AI。在运行 AI 的电脑上执行下面的命令并完成网页授权，连上后自动检测。") }}</p>
-        <div class="create-connect-command"><code>{{ view.launch.connect_command }}</code><UButton icon="i-lucide-copy" :aria-label="t('复制本机连接命令')" variant="ghost" color="neutral" @click="act('copy', view.launch.connect_command)" /></div>
-      </div>
-      <div class="create-footer-row">
-        <span class="create-summary" :class="{ 'is-blocked': blocker }" :title="blocker || summary" role="status"><UIcon v-if="blocker" name="i-lucide-circle-alert" />{{ blocker ? t("还差：{reason}", { reason: blocker }) : selected_names.length || driven ? summary : "" }}</span>
-        <UButton class="create-cancel" :label="t('取消')" color="neutral" variant="ghost" @click="emit('cancel')" />
-        <UButton class="channel-primary-button" icon="i-lucide-zap" :label="t('快速创建')" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
-        <UButton type="submit" form="create-discussion-form" class="channel-primary-button" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="discussing ? t('创建并开启讨论') : goal ? t('创建并开启 Goal') : automatic ? t('创建并连接') : t('创建协作房间')" :disabled="submit_disabled" :loading="is_running('create')" />
-      </div>
-    </footer>
+      </template>
+    </UModal>
   </div>
 </template>
 
@@ -806,9 +898,83 @@ const summary = computed(() => {
 .create-workflow > span { flex-shrink: 0; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .create-expert-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--ui-text-muted); }
-/* A fixed height keeps the dialog still when switching room use or delivery adds or removes sections. */
-.create-discussion { display: flex; flex-direction: column; height: min(78dvh, 820px); }
-.create-scroll { flex: 1; min-height: 0; }
+.create-discussion { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; }
+.create-roster { flex: 1; min-height: 0; }
+.create-notices { display: flex; flex: none; flex-direction: column; gap: 6px; padding: 10px 24px 0; }
+.create-notices .create-connect { margin-bottom: 0; }
+.create-roster :deep(.create-workflow) { flex: 1 1 260px; }
+/* The topic and steps, teleported into the dialog header (#35996). */
+.create-title { flex: 0 1 420px; min-width: 0; height: 38px; padding: 0 12px; border: 0; border-radius: 8px 8px 0 0; outline: 0; background: transparent; color: var(--ui-text-highlighted); font-size: 17px; font-weight: 700; box-shadow: inset 0 -1.5px 0 var(--ui-border); transition: box-shadow .15s, background .15s; }
+.create-title::placeholder { color: var(--ui-text-dimmed); font-weight: 500; }
+.create-title:hover, .create-title:focus { background: var(--ui-bg-elevated); }
+.create-title:focus { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); }
+.create-title.is-missing { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-error); animation: create-nudge .32s; }
+@keyframes create-nudge { 25% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
+.create-step-count { display: none; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.create-steps { display: inline-flex; flex: none; align-items: center; gap: 10px; color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
+.create-steps button { display: inline-flex; align-items: center; gap: 6px; }
+.create-steps button + button::before { content: ""; width: 28px; height: 1px; margin-right: 4px; background: var(--ui-border-muted); }
+.create-steps b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--ui-border); font-size: 11px; font-weight: 600; }
+.create-steps .is-current { color: var(--ui-text-highlighted); }
+.create-steps .is-current b { background: var(--ui-text-highlighted); color: var(--ui-bg); box-shadow: none; }
+
+/* Step 2, 房间设置: three settings sections on the left, the room preview on the right (#35996). */
+.create-setup { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); height: 100%; min-height: 0; }
+.create-sx { min-height: 0; overflow: auto; padding: 30px 44px 30px 56px; scrollbar-width: thin; }
+.create-block { max-width: 680px; margin: 0 0 30px; }
+.create-block h5 { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; color: var(--ui-text-highlighted); font-size: 15px; font-weight: 700; }
+.create-block h5 i, .create-block h5 small { color: var(--ui-text-dimmed); font-size: 11px; font-style: normal; font-weight: 500; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.create-block h5 small { margin-left: auto; }
+.create-fine { margin: 8px 0 0; color: var(--ui-text-dimmed); font-size: 12px; line-height: 1.6; }
+.create-fine button { color: var(--ui-text-toned); text-decoration: underline; text-underline-offset: 3px; }
+.create-drives { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.create-drives button { display: flex; flex-direction: column; justify-content: flex-start; padding: 12px 14px; border-radius: 12px; text-align: left; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); box-shadow: inset 0 0 0 1px var(--ui-border-muted); transition: box-shadow .15s, transform .15s; }
+.create-drives button:hover { transform: translateY(-1px); }
+.create-drives b { display: block; margin-bottom: 4px; color: var(--ui-text-highlighted); font-size: 13.5px; }
+.create-drives span { display: block; color: var(--ui-text-muted); font-size: 11.5px; line-height: 1.5; }
+.create-drives button[aria-checked="true"] { background: color-mix(in srgb, var(--ui-text-highlighted) 7%, var(--ui-bg-elevated)); box-shadow: inset 0 0 0 1.5px var(--ui-text-highlighted); }
+.create-drive-more { display: grid; gap: 10px; margin-top: 12px; }
+.create-opts { display: flex; flex-direction: column; }
+.create-subhead { margin: 14px 0 0; color: var(--ui-text-dimmed); font-size: 10.5px; letter-spacing: .18em; }
+.create-subhead:first-child { margin-top: 0; }
+.create-opt { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; border-bottom: 1px solid var(--ui-border-muted); color: var(--ui-text); font-size: 13px; text-align: left; }
+.create-opt > span:first-child { display: flex; flex: 1; align-items: center; gap: 7px; min-width: 0; }
+.create-opt em { min-width: 0; overflow: hidden; color: var(--ui-text-muted); font-size: 12.5px; font-style: normal; white-space: nowrap; text-overflow: ellipsis; }
+.create-opt em.is-on { color: var(--ui-text-highlighted); }
+.create-opt-chevron { flex: none; width: 15px; height: 15px; color: var(--ui-text-dimmed); transition: transform .15s; }
+.create-opt[aria-expanded="true"] .create-opt-chevron { transform: rotate(180deg); }
+.create-opt:not(.is-inline):hover > span:first-child { color: var(--ui-text-highlighted); }
+.create-opt-field { flex: none; }
+.create-opt-field :deep(.limit-field-help) { display: none; }
+.create-changed { width: 5px; height: 5px; border-radius: 50%; background: light-dark(#c27c00, #e0b44a); }
+.create-opt-panel { padding: 12px 0 14px; border-bottom: 1px solid var(--ui-border-muted); }
+.create-opt-panel > :deep(div) { padding-top: 0; border-top: 0; }
+.create-preview { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: 34px 44px 30px 40px; border-left: 1px solid var(--ui-border-muted); background: color-mix(in srgb, var(--ui-bg-elevated) 55%, transparent); scrollbar-width: thin; }
+.create-eyebrow { margin: 0; color: var(--ui-text-dimmed); font-size: 10.5px; letter-spacing: .18em; }
+.create-preview-title { margin: 10px 0 0; color: var(--ui-text-highlighted); font-size: 34px; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.create-preview-title.is-empty { color: var(--ui-text-dimmed); font-weight: 600; }
+.create-fan { display: flex; align-items: flex-end; height: 206px; margin: 26px 0 8px; padding-left: 4px; }
+.create-fan-card { position: relative; flex: none; width: 96px; aspect-ratio: 3 / 4; margin-left: calc(var(--ov) - 96px); overflow: hidden; border-radius: 10px; background: #14151a; transform: rotate(var(--r)); transform-origin: 50% 100%; z-index: calc(20 - var(--i)); box-shadow: 0 14px 26px -12px rgba(0, 0, 0, .7), 0 0 0 1px rgba(255, 255, 255, .12); transition: transform .2s cubic-bezier(.2, .9, .3, 1); animation: create-deal .5s cubic-bezier(.2, .9, .3, 1) both; animation-delay: calc(var(--i) * .045s); }
+.create-fan-card:first-child { margin-left: 0; }
+.create-fan-card.is-host { width: 132px; z-index: 30; box-shadow: 0 18px 34px -12px rgba(0, 0, 0, .75), 0 0 0 2px light-dark(#a67a1c, #ecc66b), 0 0 28px -6px light-dark(#a67a1c, #ecc66b); }
+.create-fan-card:hover, .create-fan-card:focus-visible { transform: translateY(-12px) rotate(0deg); z-index: 40; }
+.create-fan-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
+.create-fan-vignette { position: absolute; inset: 0; background: linear-gradient(transparent 55%, rgba(5, 6, 9, .9)); pointer-events: none; }
+.create-fan-card b { position: absolute; right: 8px; bottom: 7px; left: 8px; overflow: hidden; color: #fff; font-size: 11.5px; font-weight: 650; text-align: left; white-space: nowrap; text-overflow: ellipsis; }
+.create-fan-card:not(.is-host) b { opacity: 0; transition: opacity .15s; }
+.create-fan-card:hover b, .create-fan-card:focus-visible b { opacity: 1; }
+.create-fan-card.is-host b { bottom: 9px; font-size: 13.5px; }
+.create-fan-card em { position: absolute; top: 8px; left: 8px; padding: 2px 6px; border-radius: 5px; background: light-dark(#a67a1c, #ecc66b); color: #2a1c00; font-size: 10px; font-style: normal; font-weight: 600; }
+@keyframes create-deal { from { opacity: 0; transform: translate(40px, 18px) rotate(10deg); } }
+.create-sum { display: grid; margin: 22px 0 0; border-top: 1px solid var(--ui-border-muted); }
+.create-sum div { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--ui-border-muted); font-size: 13px; }
+.create-sum:lang(en) div { grid-template-columns: 96px minmax(0, 1fr); }
+.create-sum dt { color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.7; letter-spacing: .1em; }
+.create-sum dd { margin: 0; color: var(--ui-text); overflow-wrap: anywhere; }
+.create-sum dd.is-mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+.create-relink { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; height: 32px; margin-top: 16px; padding: 0 12px 0 9px; border-radius: 9px; color: var(--ui-text-toned); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
+.create-relink:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
+@media (prefers-reduced-motion: reduce) { .create-fan-card, .create-title.is-missing { animation: none; } }
 .create-recoveries { display: flex; flex-direction: column; gap: 6px; }
 .create-recovery { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: var(--ui-bg-muted); font-size: 13px; }
 .create-recovery-icon { flex: none; width: 15px; height: 15px; color: var(--ui-warning); }
@@ -816,35 +982,9 @@ const summary = computed(() => {
 .create-recovery-text strong, .create-recovery-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .create-recovery-text small { color: var(--ui-text-muted); font-size: 12px; }
 .create-recovery-actions { flex: none; display: flex; gap: 2px; }
-.create-drive { display: flex; align-items: center; gap: 10px; color: var(--ui-text-dimmed); font-size: 12px; }
-.create-drive > span { flex-shrink: 0; }
-/* 主持策略 takes the same label column as 创建后 below it; its chips and note fill the rest. */
-.create-strategy { display: flex; align-items: flex-start; gap: 10px; color: var(--ui-text-dimmed); font-size: 12px; }
-.create-strategy > span { flex-shrink: 0; line-height: 28px; }
-.create-strategy > .host-strategy { flex: 1; }
 .create-project-spacer { flex-shrink: 0; width: 24px; }
-.create-drive > .expert-card-modes { width: 300px; max-width: 100%; }
-.create-drive-hint { margin: -4px 0 0; }
-.create-scroll { overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; padding: 12px 26px 24px; gap: 26px !important; }
-.create-section { display: flex; flex-direction: column; gap: 14px; }
 .create-extra-directories { margin-top: 6px; }
-.create-section + .create-section { padding-top: 22px; border-top: 1px solid var(--ui-border-muted); }
-.create-section h3 { display: flex; align-items: center; gap: 9px; color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; }
-.create-section h3 > span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: color-mix(in srgb, var(--channel-accent) 18%, transparent); color: var(--channel-accent); font-size: 11px; }
-/* Rarely changed settings fold away; the summary still shows the current value. */
-.create-accordions { display: flex; flex-direction: column; gap: 8px; }
-.create-advanced + .create-advanced { padding-top: 8px; }
-.create-advanced { padding-top: 16px; border-top: 1px solid var(--ui-border-muted); }
-.create-advanced > summary { display: flex; align-items: center; gap: 6px; min-height: 28px; list-style: none; color: var(--ui-text-muted); font-size: 12px; cursor: pointer; }
-.create-advanced > summary::-webkit-details-marker { display: none; }
-.create-advanced > summary:hover { color: var(--ui-text-highlighted); }
-.create-advanced > summary small { color: var(--ui-text-dimmed); font-size: 11px; }
-.create-advanced-icon { width: 14px; height: 14px; transition: transform .15s; }
-.create-advanced[open] > summary { margin-bottom: 10px; }
-.create-advanced[open] .create-advanced-icon { transform: rotate(90deg); }
-.create-advanced-field { margin-top: 14px; }
-.create-advanced-note { margin: 12px 0 0; color: var(--ui-text-dimmed); font-size: 11px; }
-/* Machine-wide room defaults live in their own card below Advanced settings so users see they sit outside templates. */
+/* Machine-wide room defaults, opened from 可选项 in their own dialog: they sit outside templates (#35996). */
 .create-preferences { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px; border: 1px solid var(--ui-border-muted); border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 35%, transparent); }
 .create-preferences-note { margin: 0; color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.5; }
 /* Title over help on the left; the control on the right sits on the help's line, not between the two (user #35155). */
@@ -858,73 +998,39 @@ const summary = computed(() => {
 .create-host-access.is-locked { opacity: 0.5; }
 .create-host-access button { padding: 0 8px; white-space: nowrap; }
 .create-preference-help { color: var(--ui-text-muted); font-size: 12px; line-height: 1.6; }
-.create-modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.create-mode { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--channel-edge-control, var(--ui-border)); border-radius: 8px; text-align: left; background: color-mix(in srgb, var(--ui-bg-elevated) 35%, transparent); color: var(--ui-text-muted); }
-.create-mode:hover { border-color: var(--ui-border-accented); }
-.create-mode-copy { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
-.create-mode strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; }
-.create-mode small { font-size: 11px; line-height: 1.6; }
-.create-mode > [class*="icon"] { flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; }
-.create-mode::after { content: ""; flex-shrink: 0; width: 14px; height: 14px; margin-top: 3px; border: 1px solid var(--ui-border-accented); border-radius: 50%; }
-.create-mode.is-selected { background: color-mix(in srgb, var(--channel-accent) 7%, var(--ui-bg)); }
-.create-mode.is-selected > [class*="icon"] { color: var(--channel-accent); }
-.create-mode.is-selected::after { border-color: var(--channel-accent); background: radial-gradient(circle, var(--channel-accent) 3px, transparent 3.5px); }
-.create-experts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(208px, 100%), 228px)); align-items: start; gap: 8px; }
-.create-experts-empty { margin: 0; padding: 18px 12px; border: 1px dashed var(--ui-border); border-radius: 8px; text-align: center; color: var(--ui-text-muted); font-size: 12px; }
-.create-capabilities { border: 1px solid var(--ui-border-muted); border-radius: 8px; min-width: 0; overflow-anchor: none; }
-.create-capability-tabs { display: flex; overflow-x: auto; scrollbar-width: thin; gap: 2px; padding: 4px; border-bottom: 1px solid var(--ui-border-muted); }
-.create-capability-tabs button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; padding: 7px 9px; border-radius: 5px; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
-.create-capability-tabs button[aria-selected="true"] { color: var(--channel-accent); background: var(--channel-ghost-hover); }
-.create-capability-tabs i { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-text-dimmed); opacity: .45; }
-.create-capability-tabs i.is-configured { background: var(--ui-success, #3fb27f); opacity: 1; }
-.create-capability-panel { padding: 12px; }
-.create-capability-panel > :deep(div) { padding-top: 0; border-top: 0; }
-.create-host-hint { display: flex; align-items: center; gap: 5px; }
-.create-host-hint > [class*="icon"] { flex-shrink: 0; width: 12px; height: 12px; color: light-dark(#9a6700, #e0b44a); }
-.create-host { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.create-label { min-width: 64px; color: var(--ui-text-toned); font-size: 12px; }
-.create-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.create-chips button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px; border: 1px solid var(--ui-border); border-radius: 999px; color: var(--ui-text-toned); font-size: 12px; }
-.create-chips button:hover { border-color: var(--ui-border-accented); }
-.create-chips button.is-selected { background: color-mix(in srgb, var(--channel-accent) 12%, transparent); color: var(--ui-text-highlighted); }
-.create-chips button [class*="icon"] { width: 13px; height: 13px; color: light-dark(#9a6700, #e0b44a); }
-.create-summary-minutes { width: 150px; }
-.create-hint { margin-top: -4px !important; }
-.create-footer { flex-shrink: 0; padding: 14px 26px 16px; border-top: 1px solid var(--ui-border-muted); }
-.create-footer-row { display: flex; align-items: center; gap: 8px; }
-.create-summary { flex: 1; min-width: 0; overflow: hidden; color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .create-connect { display: flex; flex-direction: column; gap: 10px; max-height: 30dvh; overflow: auto; margin-bottom: 8px; padding: 12px; border: 1px solid color-mix(in srgb, #e0b44a 45%, transparent); border-radius: 8px; background: color-mix(in srgb, #e0b44a 8%, transparent); font-size: 12px; }
 .create-connect p { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--ui-text-toned); line-height: 1.6; }
 .create-connect p > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; margin-top: 3px; color: light-dark(#9a6700, #e0b44a); }
 .create-connect-command { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ui-bg-elevated); }
 .create-connect-command code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.create-summary.is-blocked { display: flex; align-items: center; gap: 6px; color: light-dark(#9a6700, #e0b44a); font-weight: 600; }
-.create-summary.is-blocked > [class*="icon"] { flex-shrink: 0; width: 14px; height: 14px; }
 
 @media (max-width: 600px) {
-  .create-discussion { height: calc(100dvh - 130px); }
-  /* A phone shows as much of the form as it can at once (user 2026-11-18, #4771): tighter spacing. The topic keeps its label on its own line like the other fields (user 2026-11-19, #5426). */
-  .create-scroll { padding: 10px 14px 12px; gap: 12px !important; }
-  .create-section { gap: 8px; }
-  .create-section + .create-section { padding-top: 12px; }
-  .create-project-field :deep([data-slot="description"]) { display: none; }
   .create-extra-directories { margin-top: 2px; }
-  .create-section :deep(.roster-add) { gap: 4px 6px; }
-  .create-section :deep(.roster-add-chips) { gap: 4px; }
-  .create-experts-empty { padding: 8px 10px; }
-  .create-advanced { padding-top: 8px; }
   .create-preferences { padding: 12px; gap: 10px; }
   .create-preference-item + .create-preference-item { padding-top: 10px; }
   .create-preference-item { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "control" "help"; }
   .create-host-access { width: 100%; }
-  .create-modes { grid-template-columns: 1fr; }
-  .create-footer { padding: 8px 14px 10px; }
-  .create-summary:not(.is-blocked) { display: none; }
-  /* Three buttons do not fit a phone's width: Cancel gives way to the header's close button, and a blocker gets its own line. */
-  .create-footer-row { flex-wrap: wrap; justify-content: flex-end; }
-  .create-summary.is-blocked { flex-basis: 100%; white-space: normal; }
-  .create-cancel { display: none; }
 }
-@media (max-width: 420px) {
+@media (max-width: 860px) {
+  .create-notices { padding: 8px 12px 0; }
+  .create-title { flex: 1; height: 34px; padding: 0 8px; font-size: 15px; }
+  .create-step-count { display: inline; }
+  .create-steps { display: none; }
+  /* Step 2 on a phone: one column, the preview after the settings; the dock keeps count, back and create (#35996). */
+  .create-setup { display: block; overflow: auto; }
+  .create-sx { overflow: visible; padding: 18px 16px 6px; }
+  .create-block { margin-bottom: 24px; }
+  .create-drives { grid-template-columns: minmax(0, 1fr); }
+  .create-drives button:not([aria-checked="true"]) span { display: none; }
+  .create-preview { overflow: visible; padding: 20px 16px 26px; border-top: 1px solid var(--ui-border-muted); border-left: 0; }
+  .create-preview-title { font-size: 24px; }
+  .create-fan { height: 150px; margin-top: 18px; }
+  .create-fan-card { width: 70px; margin-left: calc(var(--ov-phone) - 70px); }
+  .create-fan-card.is-host { width: 96px; }
+  .is-step-2 .create-quick { display: none; }
+  .is-step-2 .create-back { width: 44px; justify-content: center; }
+  .is-step-2 .create-back :deep(span:not([class*="icon"])) { display: none; }
+  /* The dock keeps its slots and the next step; cancel gives way to the header's close button. */
+  .is-step-1 .create-cancel, .is-step-1 .create-quick { display: none; }
 }
 </style>

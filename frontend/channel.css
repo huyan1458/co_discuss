@@ -1430,10 +1430,12 @@ html[data-theme^="channel"] .channel-settings-modal .dialog-body { padding: 0 20
 }
 html[data-theme^="channel"] .channel-manage-modal .fine-print { margin: 0; }
 html[data-theme^="channel"] .channel-folder-modal input { height: 40px; font-size: 13px; outline: none; }
-html[data-theme^="channel"] .studio-modal.channel-create-modal { width: calc(100vw - 32px); max-width: 920px; }
-html[data-theme^="channel"] .studio-modal.pb-invite-modal { width: calc(100vw - 32px); max-width: 920px; }
-/* Top-anchored instead of centered: the body grows with the picked cards, and a centered dialog would move the pickers up on every add. */
-html[data-theme^="channel"] .studio-modal.pb-invite-modal { top: max(16px, 8dvh); --tw-translate-y: 0; }
+/* 新建房间 and 邀请成员 are full-screen pickers (room #35873, #36076): the whole window, its body a column that the picker fills. */
+html[data-theme^="channel"] .studio-modal:is(.channel-create-modal, .pb-invite-modal) { inset: 0 !important; --tw-translate-x: 0 !important; --tw-translate-y: 0 !important; translate: 0 0 !important; width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
+html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="header"] { min-height: 0; padding: 12px 24px; }
+html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="description"] { display: none; }
+/* The topic input in the title shares the header with the template picker: let the title shrink, not overlap (#35996). */
+html[data-theme^="channel"] .channel-create-modal [data-slot="header"] > div:first-child, html[data-theme^="channel"] .channel-create-modal [data-slot="title"] { flex: 1; min-width: 0; }
 html[data-theme^="channel"] .studio-modal.expert-naming-modal { top: max(16px, calc(50dvh - 150px)) !important; bottom: auto !important; translate: -50% 0 !important; }
 html[data-theme^="channel"] .studio-modal.session-browser-modal { width: calc(100vw - 32px); max-width: 920px; }
 @media (max-width: 720px) {
@@ -1462,7 +1464,7 @@ html[data-theme^="channel"] .channel-consensus-body .page-heading h2 { margin: 0
 html[data-theme^="channel"] .channel-consensus-body .page-heading h2 small { margin-left: 8px; color: var(--ui-text-muted); font-size: 12px; font-weight: 400; }
 html[data-theme^="channel"] .channel-consensus-body .merged-section + .merged-section { margin-top: 12px; padding-top: 12px; }
 html[data-theme^="channel"] .channel-consensus-body .consensus-card { padding: 10px 12px; }
-html[data-theme^="channel"] .channel-create-modal .dialog-body { padding: 0; max-height: none; overflow: hidden; }
+html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) .dialog-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; max-height: none; overflow: hidden; }
 html[data-theme^="channel"] .studio-modal.channel-archive-modal { width: calc(100vw - 48px); max-width: 900px; height: min(780px, calc(100dvh - 64px)); border-radius: 18px; }
 html[data-theme^="channel"] .channel-archive-modal [data-slot="header"] { padding: 36px 44px 28px; border: 0; }
 html[data-theme^="channel"] .channel-archive-modal [data-slot="title"] { font-size: 27px; font-weight: 600; letter-spacing: -.5px; }
@@ -1491,11 +1493,13 @@ html[data-theme^="channel"] .channel-archive-toolbar .channel-archive-search inp
 .channel-archive-restore:hover { background: var(--ui-border); }
 .channel-archive-empty { padding: 24px 0; text-align: center; color: var(--ui-text-muted); font-size: 13px; }
 @media (max-width: 600px) {
-  html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="header"] { padding: 18px 18px 16px; }
-  html[data-theme^="channel"] .channel-create-modal [data-slot="header"] { padding: 12px 14px 10px; }
+  html[data-theme^="channel"] .pb-invite-modal [data-slot="header"] { padding: 12px 56px 10px 14px; }
+  /* The template picker floats at the header's right (RoomTemplateBar): keep the topic input clear of it. */
+  html[data-theme^="channel"] .channel-create-modal [data-slot="header"] { padding: 12px 116px 10px 14px; }
+  /* On a phone the picker keeps its icons; the template's name stays in its tooltip and label. */
+  html[data-theme^="channel"] .channel-create-modal .room-template-bar:not(.is-picker) .room-template-name { display: none; }
   html[data-theme^="channel"] .channel-create-modal [data-slot="description"] { display: none; }
-  html[data-theme^="channel"] .channel-create-modal [data-slot="close"] { top: 8px; right: 8px; }
-  html[data-theme^="channel"] .pb-invite-modal .dialog-body { padding: 18px 18px 20px; }
+  html[data-theme^="channel"] :is(.channel-create-modal, .pb-invite-modal) [data-slot="close"] { top: 8px; right: 8px; }
   html[data-theme^="channel"] .studio-modal.channel-archive-modal { width: calc(100vw - 24px); height: calc(100dvh - 32px); }
   html[data-theme^="channel"] .channel-archive-modal [data-slot="header"] { padding: 24px 20px; }
   html[data-theme^="channel"] .channel-archive-modal [data-slot="title"] { font-size: 23px; }

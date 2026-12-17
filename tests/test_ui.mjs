@@ -3122,6 +3122,7 @@ function create_form_fixture() {
       view.value.experts[id][`${name}-${number}`] = mode;
     } };
   const context = vm.createContext({ computed, ref, nextTick, defineProps: () => ({}), defineEmits: () => event => submissions.push(event),
+    defineModel: (name, options) => ref(options?.default), catalog: { experts: [] },
     access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group,
     use_workflow_library: () => ({ all_list: ref(null) }),
     inject: () => ({ view, bridge, is_running: name => pending.value === name, act: () => {} }), onMounted: callback => callback(), onBeforeUnmount: () => {},
@@ -4475,7 +4476,7 @@ function participant_connection_fixture(props = {}) {
   };
   // No external user in these rooms: the guest store stays empty.
   const dialog = vm.createContext({ computed, ref, watch, onBeforeUnmount() {}, defineProps: () => props, defineModel: () => ref(false),
-    access_unoffered, member_default_access, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
+    access_unoffered, member_default_access, catalog: { experts: [] }, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
     inject: () => ({ view, bridge: { launch_clients: {}, platform_of: (name) => name.split("-")[0],
       unique_instance: (base, taken) => { let name = base; for (let number = 2; taken.has(name); number++) name = `${base}-${number}`; return name; } }, pending, act }) });
   const invite_dialog = readFileSync(new URL("../frontend/InviteDialog.vue", import.meta.url), "utf8");
