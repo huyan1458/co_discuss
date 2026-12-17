@@ -77,6 +77,38 @@ const room = computed(() => view.value.room);
 const room_host_strategy = computed(() => view.value.host_strategy_pending?.[room.value?.id] ?? room.value?.host_strategy ?? "");
 const free = computed(() => !["active", "paused"].includes(room.value.session?.status));
 const saved = computed(() => view.value.launch.room_models?.room_id === room.value.id ? view.value.launch.room_models : null);
+// 本房间单独一份: the room's own strategy copy (`room_document`), switched on and off here and edited on the experience page.
+const room_copy = shallowRef(null);
+const room_copy_on = ref(null);
+const room_copy_available = computed(() => Boolean(saved.value?.registered && view.value.access?.can_manage && !view.value.share
+  && (view.value.launch?.available || view.value.launch?.remote)));
+const room_copy_enabled = computed(() => room_copy_on.value ?? Boolean(room_copy.value?.enabled));
+const global_active = computed(() => Boolean(view.value.launch.host_experience?.documents?.active));
+function take_room_copy(result, id) {
+  if (result?.room_document?.room_id === id && room.value?.id === id) room_copy.value = result.room_document;
+}
+async function read_room_copy() {
+  const id = room.value?.id;
+  if (!id || !room_copy_available.value) return;
+  try { take_room_copy(await bridge.manage_experience({ action: "document_read", room: id }), id); }
+  catch { /* The switch stays disabled until a read succeeds. */ }
+}
+watch([() => room.value?.id, room_copy_available], () => { room_copy.value = null; read_room_copy(); }, { immediate: true });
+async function toggle_room_copy(on) {
+  const id = room.value.id;
+  const revision = on ? view.value.launch.host_experience?.documents?.revision : room_copy.value?.revision;
+  room_copy_on.value = on;
+  try {
+    take_room_copy(await bridge.manage_experience({ action: on ? "room_enable" : "room_disable", room: id, revision }), id);
+  } catch (error) {
+    bridge.notify("error", error.message);
+    read_room_copy();
+  } finally { room_copy_on.value = null; }
+}
+/** 经验页 opens the global strategy; with the room's own copy switched on, 编辑 opens that copy. */
+function open_room_strategy() {
+  document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { room_id: room.value.id, room_draft: room_copy_enabled.value } }));
+}
 const media_changes = ref({});
 const room_media_scope = computed(() => JSON.stringify([view.value.file_cache_scope, room.value?.id]));
 const room_media = computed(() => ({ ...saved.value, ...Object.fromEntries(
@@ -1249,7 +1281,16 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         <div><dt>{{ t("主持人") }}</dt><dd>{{ room.host ? bridge.display_name(room.host) : t('未指定') }}</dd></div>
         <div><dt>{{ t("主持策略") }}</dt><dd>
           <HostStrategySettings :model-value="room_host_strategy" :disabled="!view.access?.can_manage || room.archived"
-            @update:model-value="bridge.set_room_host_strategy?.($event)" @manage="bridge.open_strategy_manager(room.id)" /></dd></div>
+            :manage-label="room_copy_enabled ? t('编辑') : t('经验页')"
+            :note="room_copy_enabled && room_copy ? t('本房间稿 · 从第 {version} 版分出', { version: room_copy.base_version }) : ''"
+            @update:model-value="bridge.set_room_host_strategy?.($event)" @manage="open_room_strategy">
+            <template v-if="room_copy_available" #extra>
+              <USwitch :model-value="room_copy_enabled" size="xs" class="room-copy-switch" :label="t('本房间单独一份')"
+                :disabled="!room_copy || room.archived || room_copy_on !== null || (!room_copy_enabled && !global_active)"
+                :title="room_copy && !room_copy_enabled && !global_active ? t('经验页启用第 1 版后可用') : t('打开后本房间主持人只收这份策略，其他房间不受影响')"
+                @update:model-value="toggle_room_copy" />
+            </template>
+          </HostStrategySettings></dd></div>
         <div><dt>{{ t("智能调度") }}</dt><dd>
           <SchedulerSettings v-if="saved?.registered" room :free="free" :disabled="!view.access?.can_manage || room.archived" />
           <template v-else>{{ scheduler }}</template></dd></div>
@@ -1539,6 +1580,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-relay-limit { display: flex; flex-direction: column; gap: 4px; }
 .overview-field-help { color: var(--ui-text-muted); font-size: 12px; line-height: 19px; }
 /* Duties: the note, then one row each (kind icon, text with its schedule under it, delete). */
+.room-copy-switch { flex-shrink: 0; margin-inline-start: auto; font-size: 12px; white-space: nowrap; }
 .overview-duties { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .overview-duties ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .overview-duties li { display: flex; align-items: center; gap: 8px; min-height: 28px; }

@@ -321,6 +321,7 @@ export function sync_steward_platform_skills(home, project = PROJECT, refresh = 
 /** What the owner asks for when starting a skill from a page button, written in the owner's own voice. */
 const SKILL_REQUESTS = {
   'dispatch-analysis': locale => [t('帮我分析这段时间主持人的派活情况。', {}, locale), ''],
+  'strategy-merge': locale => [t('请对照新旧版本，给我的主持策略生成合入建议，只提建议，由我确认。', {}, locale), ''],
   'share-card': locale => [t('帮我给这个房间做一张分享卡。', {}, locale), ''],
   'notify-setup': locale => [t('帮我配置通知渠道。我还没选渠道，先看现状、推荐合适的渠道并讲清前提，等我选定再动手。', {}, locale),
     t('我同意你为此更改本机的通知设置。', {}, locale)],

@@ -34,8 +34,12 @@ export function strategy_snapshot(settings) {
   const prompts = settings.system_prompts || {};
   const documents = settings.host_experience?.documents;
   const { version, strategy, memory, created_at, summary } = documents || {};
+  const rooms = selected_fields(settings.host_experience?.room_documents, (room, doc) => doc && typeof doc.strategy === 'string'
+    ? { enabled: Boolean(doc.enabled), version: doc.version, base_version: doc.base_version, strategy: doc.strategy,
+      created_at: doc.created_at, summary: doc.summary } : undefined);
   return {
-    host_experience: documents ? { documents: { version, strategy, memory, created_at, summary } } : {},
+    host_experience: documents ? { documents: { version, strategy, memory, created_at, summary },
+      ...(Object.keys(rooms).length ? { room_documents: rooms } : {}) } : {},
     system_prompts: {
       program: typeof prompts.program === 'string' ? prompts.program : '',
       platforms: selected_fields(prompts.platforms, (id, text) =>
@@ -92,8 +96,13 @@ export function record_strategy_version(home, settings) {
     const previous = parent && git(directory, ['cat-file', 'blob', `${parent}:${FILE}`]);
     if (previous === data) return parent;
     const docs = settings.host_experience?.documents;
-    const record = docs && (!previous || JSON.parse(previous).host_experience?.documents?.version !== docs.version);
-    const subject = record ? 'CoDiscuss documents ' + JSON.stringify([docs.version, docs.created_at, docs.summary]) : 'CoDiscuss strategies';
+    const before = previous ? JSON.parse(previous).host_experience : {};
+    const record = docs && (!previous || before?.documents?.version !== docs.version);
+    const changed_room = Object.entries(JSON.parse(data).host_experience.room_documents || {})
+      .find(([room, doc]) => before?.room_documents?.[room]?.version !== doc.version);
+    const subject = record ? 'CoDiscuss documents ' + JSON.stringify([docs.version, docs.created_at, docs.summary])
+      : changed_room ? 'CoDiscuss room ' + JSON.stringify([changed_room[0], changed_room[1].version, changed_room[1].created_at, changed_room[1].summary])
+        : 'CoDiscuss strategies';
     const blob = git(directory, ['hash-object', '-w', '--stdin'], data + '\n');
     const tree = git(directory, ['mktree'], `100644 blob ${blob}\t${FILE}\n`);
     const parents = parent ? ['-p', parent] : [];
@@ -121,18 +130,21 @@ function version_list(home) {
 }
 
 /** List document saves without presenting unrelated profile commits as new document versions. */
-export function document_history(home) {
+export function document_history(home, room = '') {
   const { versions, version_available: available } = version_list(home);
   if (!versions.length) return { available, versions: [] };
   const stable = new Set(versions.filter(row => row.stable).map(row => row.id));
   try {
-    const prefix = 'CoDiscuss documents ';
+    const prefix = room ? 'CoDiscuss room ' : 'CoDiscuss documents ';
     const records = git(repository(home), ['log', '--format=%H %s', '--grep=^' + prefix, REF]);
-    return { available, versions: records ? records.split('\n').map(line => {
+    const rows = records ? records.split('\n').map(line => {
       const id = line.slice(0, line.indexOf(' '));
-      const [version, created_at, summary] = JSON.parse(line.slice(id.length + 1 + prefix.length));
-      return { id, version, created_at, summary, stable: stable.has(id) };
-    }) : [] };
+      const fields = JSON.parse(line.slice(id.length + 1 + prefix.length));
+      const [owner, ...rest] = room ? fields : [room, ...fields];
+      const [version, created_at, summary] = rest;
+      return { owner, row: { id, version, created_at, summary, stable: stable.has(id), ...(room ? { scope: 'room' } : {}) } };
+    }) : [];
+    return { available, versions: rows.filter(item => item.owner === room).map(item => item.row) };
   } catch { return { available: false, versions: [] }; }
 }
 

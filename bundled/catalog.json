@@ -51,6 +51,7 @@
     { "id": "rooms-overview", "source": "bundled/steward-skills/rooms-overview", "requires_confirmation": false },
     { "id": "codiscuss-help", "source": "bundled/steward-skills/codiscuss-help", "requires_confirmation": false },
     { "id": "dispatch-analysis", "source": "bundled/steward-skills/dispatch-analysis", "requires_confirmation": false },
+    { "id": "strategy-merge", "source": "bundled/steward-skills/strategy-merge", "requires_confirmation": false },
     { "id": "share-card", "source": "bundled/steward-skills/share-card", "requires_confirmation": false },
     { "id": "codiscuss-draft-cleanup", "source": "bundled/steward-skills/codiscuss-draft-cleanup", "requires_confirmation": false },
     { "id": "local-stt-setup", "source": "bundled/steward-skills/local-stt-setup", "requires_confirmation": true },

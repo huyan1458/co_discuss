@@ -50,6 +50,7 @@ import { image_check, image_settings, MODEL_ID, native_image_platforms, room_ima
 import { open_project, read_project_bytes } from './adapters/api_files.mjs';
 import { redact_media_text, run_image_tool } from './adapters/api_images.mjs';
 import { document_view, edit_documents, propose_document, read_documents } from './experience_documents.mjs';
+import { edit_rooms, ensure_official_base, moss_merge, official_update, room_document_view, room_merge_view } from './experience_rooms.mjs';
 import { document_history, mark_strategy_stable, read_strategy_version, record_strategy_version, strategy_snapshot } from './strategy_versions.mjs';
 import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_STRATEGIES, CODEX_IMAGE_PRESET, LEGACY_SENIOR_DESIGNER, MAX_EXPERT_PROMPT, PROJECT_ACCESS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { acquire_lock, api, check_extra_directories, detect_python, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
@@ -233,6 +234,8 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch templates [--file FILE]
       codiscuss launch experience document_read|document_save|document_history|document_diff|document_restore|document_stable|document_confirm|document_dismiss [--file JSON]
         ${t('先用 document_read 读取版本。首次保存传 revision 和完整 strategy，启用后可单独保存 memory。历史操作用 document_history 中的 id，恢复和标稳定另带 revision，标稳定再传 stable。确认或忽略用卡片 id 和 revision。冲突时请重新提议。')}
+      codiscuss launch experience room_enable|room_disable|room_merge_read|room_merge_apply|merge_request|merge_apply|merge_dismiss [--file JSON]
+        ${t('本房间稿：文件里加 room（房间号），document_read、document_save、document_history 等都作用于该房间稿。room_enable 取全局 revision，其余取 room_document.revision；room_merge_read 返回与全局的差异，room_merge_apply 带 revision 和 items 并回全局。官方新版或全局新版的合入：merge_request 请求 MOSS 生成建议，merge_apply 带 suggestion.revision 和 items，merge_dismiss 不合入。状态已变返回 409。')}
       codiscuss launch experience dispatches --id ID [--limit N]
       codiscuss launch experience-propose [--message ID] --file JSON
         ${t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。')}
@@ -301,6 +304,7 @@ ${t('prompts 查看或修改本机为所有成员（program）与各平台（{pl
   ${t('prompts rule-add MODEL [--file FILE] 添加模型规则；rule-delete ID 删除自建规则。')}
 experience ${t('dispatches 按时间倒序查看引用该经验的派活。')}
 experience-moss ${t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。')}
+  ${t('合入建议用 merge_read 读取新旧文本，再用 merge_propose 提交 scope、revision 和 items。')}
 presets 读取本机的专家预设（含未删除的内置预设）与各平台默认描述；提供 JSON（presets 列表、description_templates 和/或 hidden_builtins 已删除的内置预设名）时替换对应部分。
 templates ${t('读取房间模板；用 --file FILE 提供 JSON，action 为 list、save、rename、delete 或 set-default。')}
 machine-link 返回本机连接指定 site 的电脑编号、名称与凭据，供已登录管理员的网页完成配对；不存在时创建。
@@ -1621,8 +1625,12 @@ function experience_state(settings) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
-function experience_view(home, state) {
-  return { revision: state?.revision || 0, ...with_channel_locale(home, () => document_view(state || {})) };
+function experience_view(home, state, input = {}) {
+  const view = { revision: state?.revision || 0, ...with_channel_locale(home, () => document_view(state || {})) };
+  view.documents.official_update = official_update(state || {});
+  if (typeof input.room === 'string' && input.room) view.room_document = room_document_view(state || {}, input.room);
+  if (input.action === 'room_merge_read') view.room_merge = room_merge_view(state || {}, input);
+  return view;
 }
 
 const EXPERIENCE_DISPATCH_DEFAULT = 30;
@@ -1772,12 +1780,18 @@ async function verify_rule_source(home, source) {
   return fresh.cited === source.cited && fresh.message_hash === source.message_hash;
 }
 
-const DOCUMENT_READS = new Set(['document_read', 'document_history', 'document_diff']);
+const DOCUMENT_READS = new Set(['document_read', 'document_history', 'document_diff', 'room_merge_read']);
 const DOCUMENT_VERSIONS = new Set(['document_diff', 'document_restore', 'document_stable']);
+const ROOM_ACTIONS = new Set(['room_enable', 'room_disable', 'room_merge_read', 'room_merge_apply', 'merge_request', 'merge_apply', 'merge_dismiss']);
+const ROOM_SCOPED_DOCUMENTS = new Set(['document_save', 'document_restore', 'document_stable', 'document_history', 'document_diff']);
+const MERGE_WAKE_FAILED = 'merge_wake_failed';
+
+const room_scoped = input => ROOM_ACTIONS.has(input.action) || (input.room !== undefined && ROOM_SCOPED_DOCUMENTS.has(input.action));
 
 function document_target(home, input) {
   if (!DOCUMENT_VERSIONS.has(input.action)) return;
-  const target = read_strategy_version(home, input.id)?.host_experience?.documents;
+  const snapshot = read_strategy_version(home, input.id)?.host_experience;
+  const target = input.room !== undefined ? snapshot?.room_documents?.[input.room] : snapshot?.documents;
   if (!target) throw Object.assign(new Error(t('找不到该文档版本。')), { code: 'invalid_document_version', http_status: 400, details: {} });
   return target;
 }
@@ -1788,9 +1802,14 @@ function write_documents(home, input, source = null) {
     const settings = structuredClone(previous);
     const state = settings.host_experience = structuredClone(experience_state(settings));
     const target = document_target(home, input);
-    if (DOCUMENT_READS.has(input.action)) return { state, target };
-    let receipt;
+    const migrated = ensure_official_base(state);
+    if (DOCUMENT_READS.has(input.action)) {
+      if (migrated) persist_launch_settings(home, previous, settings);
+      return { state, target };
+    }
+    let receipt, wake;
     if (source) receipt = propose_document(state, input, source);
+    else if (room_scoped(input)) ({ wake } = edit_rooms(state, input, target));
     else edit_documents(state, input, target);
     if (input.action === 'document_stable')
       mark_strategy_stable(home, input.id, input.stable);
@@ -1798,7 +1817,7 @@ function write_documents(home, input, source = null) {
       state.revision = (state.revision || 0) + 1;
       persist_launch_settings(home, previous, settings, input.action);
     }
-    return { state, receipt };
+    return { state, receipt, wake };
   }));
 }
 
@@ -1810,7 +1829,7 @@ export async function owner_documents(home, input = {}) {
   const action = !input.action || input.action === 'list' ? 'document_read' : input.action;
   if (action === 'dispatches') return cited_experience_dispatches(home, input);
   if (action === 'review') throw retired_review();
-  if (typeof action !== 'string' || !action.startsWith('document_')) throw retired_owner_experience();
+  if (typeof action !== 'string' || !(action.startsWith('document_') || ROOM_ACTIONS.has(action))) throw retired_owner_experience();
   const normalized = action === input.action ? input : { ...input, action };
   if (action === 'document_confirm') {
     const row = experience_state(launch_settings(home)).document_proposals?.find(item => item.id === normalized.id);
@@ -1819,12 +1838,30 @@ export async function owner_documents(home, input = {}) {
         http_status: 409, code: 'rule_source_unavailable', details: {},
       });
   }
-  const { state, target } = write_documents(home, normalized);
-  const view = experience_view(home, state);
+  const { state, target, wake } = write_documents(home, normalized);
+  if (wake) await request_merge_suggestion(home, wake);
+  const view = experience_view(home, wake ? experience_state(launch_settings(home)) : state, normalized);
   if (target) view.document_target = target;
   if (['document_history', 'document_restore', 'document_stable'].includes(action))
-    view.document_history = document_history(home);
+    view.document_history = document_history(home, normalized.room || '');
   return view;
+}
+
+/** Wake MOSS through its ordinary request path; when that fails the pending request is withdrawn so it can be retried. */
+async function request_merge_suggestion(home, { scope, room }) {
+  const context = { scope: room || 'global' };
+  try {
+    await steward_command(home, 'steward-request', { skill: 'strategy-merge', context });
+  } catch (error) {
+    with_launch_settings_lock(home, () => {
+      const previous = launch_settings(home, { locked: true });
+      const settings = structuredClone(previous);
+      const state = settings.host_experience = structuredClone(experience_state(settings));
+      delete state.merges?.[scope];
+      persist_launch_settings(home, previous, settings);
+    });
+    throw Object.assign(error, { code: MERGE_WAKE_FAILED });
+  }
 }
 
 function live_moss_requests(current, access) {
@@ -1854,8 +1891,22 @@ export async function moss_experience(home, access_file, input = {}) {
   if (!current || current.config.room !== access.room || current.config.site !== access.site ||
       !Object.values(current.config.members).some(member => member.token === access.token))
     throw new Error(t('只有主理人能跨房间提交经验建议。'));
+  if (['merge_read', 'merge_propose'].includes(input?.action)) return moss_merge_documents(home, current, access, input);
   if (!input?.action?.startsWith('document_')) throw retired_propose();
   return member_documents(home, current, access, input, Number(input.message_id), 'moss');
+}
+
+function moss_merge_documents(home, current, access, input) {
+  if (!live_moss_requests(current, access).length)
+    throw Object.assign(new Error(t('只有用户能管理经验。')), { code: 'owner_required', http_status: 403, details: {} });
+  return with_launch_settings_lock(home, () => with_channel_locale(home, () => {
+    const previous = launch_settings(home, { locked: true });
+    const settings = structuredClone(previous);
+    const state = settings.host_experience = structuredClone(experience_state(settings));
+    const receipt = moss_merge(state, input);
+    if (input.action === 'merge_propose') persist_launch_settings(home, previous, settings);
+    return receipt;
+  }));
 }
 
 async function member_documents(home, current, access, input, number, kind) {

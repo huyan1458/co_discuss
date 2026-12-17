@@ -1,26 +1,49 @@
 <script setup>
-/** The host's strategy and memory as two numbered documents: read, edit as a whole, renew or delete lapsed memory, and go back through versions. */
-import { computed, inject, onMounted, ref } from "vue";
+/**
+ * The host's strategy and memory as two numbered documents: read, edit as a whole, renew or delete lapsed memory, and go back through versions.
+ * With `roomId`, the strategy is that room's own copy (`room_document`); memory stays the global one.
+ */
+import { computed, inject, onMounted, ref, shallowRef } from "vue";
 import ExperienceDocsHistory from "./ExperienceDocsHistory.vue";
 import ExperienceMembers from "./ExperienceMembers.vue";
 import { memory_body, memory_expiry, numbered_lines, renewed_day, with_expiry } from "./experience-docs.js";
 import { t } from "./i18n.js";
 import { load_prompts } from "./system-prompts-store.js";
 
+const props = defineProps({ roomId: { type: String, default: "" } });
 const { view, bridge } = inject("discussion");
 const TABS = ["strategy", "memory", "members"];
 const TAB_LABELS = { strategy: () => t("策略"), memory: () => t("记忆"), members: () => t("成员") };
 const tab = ref("strategy");
 const history_open = ref(false);
+// The history opens on the update to merge when reached from 全局已到第 M 版.
+const history_entry = ref("");
 const unreachable = ref(false);
 const docs = computed(() => view.value.launch.host_experience?.documents || null);
+// The room's copy, kept here: the page's own reads carry it, the periodic global refresh does not.
+const initial_room = view.value.launch.host_experience?.room_document;
+const room_doc = shallowRef(props.roomId && initial_room?.room_id === props.roomId ? initial_room : null);
+const room_mode = computed(() => Boolean(props.roomId));
+const room_title = computed(() => view.value.rooms.find(item => item.id === props.roomId)?.title || props.roomId);
+// The tab shows the room's copy: only the strategy, in a room.
+const room_tab = computed(() => room_mode.value && tab.value === "strategy");
+const scoped = () => room_tab.value ? { room: props.roomId } : {};
+function took(result) {
+  const copy = result?.room_document;
+  if (props.roomId && copy?.room_id === props.roomId) room_doc.value = copy;
+  return result;
+}
 // The owner's edit: `{ document, text, summary }`. Only one document is edited at a time.
 const draft = ref(null);
 // A save on its way: its text shows at once and goes back to the draft only if the write fails.
 const saving = ref(null);
 
-const text_of = name => saving.value?.document === name ? saving.value.text : docs.value?.[name] || "";
-const changed = computed(() => new Set(saving.value?.document === "strategy" ? [] : docs.value?.changed_lines || []));
+const text_of = name => saving.value?.document === name ? saving.value.text
+  : room_mode.value && name === "strategy" ? room_doc.value?.strategy || "" : docs.value?.[name] || "";
+const changed = computed(() => new Set(saving.value?.document === "strategy" ? [] : (room_mode.value ? room_doc.value : docs.value)?.changed_lines || []));
+// 版本历史's dot: an update waits to be merged into this strategy (official, or the global one for a room's copy); only on 策略.
+const update_pending = computed(() => tab.value === "strategy" && Boolean((room_mode.value ? room_doc.value?.update : docs.value?.official_update)?.pending));
+const ready = computed(() => Boolean(docs.value && (!room_tab.value || room_doc.value)));
 const expired = computed(() => new Set(saving.value?.document === "memory" ? [] : docs.value?.expired_lines || []));
 const lines = computed(() => numbered_lines(text_of(tab.value)).map(line => ({
   ...line,
@@ -32,14 +55,18 @@ const lines = computed(() => numbered_lines(text_of(tab.value)).map(line => ({
 const on_members = computed(() => tab.value === "members");
 const head_note = computed(() => {
   if (on_members.value) return t("各平台、各成员的提示词");
-  if (!docs.value) return unreachable.value ? t("连接本机服务后管理经验") : t("正在读取…");
+  if (!ready.value) return unreachable.value ? t("连接本机服务后管理经验") : t("正在读取…");
+  if (room_tab.value) return room_doc.value.enabled
+    ? t("本房间稿，从第 {base} 版分出 · 第 {version} 版", { base: room_doc.value.base_version, version: room_doc.value.version })
+    : t("未开启本房间单独一份，主持人用全局稿");
+  if (room_mode.value) return t("记忆沿用全局 · 第 {version} 版", { version: docs.value.version });
   if (!docs.value.active) return t("尚未启用 · 保存后即作为第 1 版发给主持人");
   return t("第 {version} 版", { version: docs.value.version });
 });
 
 async function read() {
   try {
-    await bridge.manage_experience({ action: "document_read" });
+    took(await bridge.manage_experience({ action: "document_read", ...(props.roomId ? { room: props.roomId } : {}) }));
     unreachable.value = false;
   } catch (error) {
     unreachable.value = true;
@@ -51,8 +78,9 @@ onMounted(() => {
   load_prompts(bridge);
 });
 
+const can_edit = computed(() => ready.value && (!room_tab.value || room_doc.value.enabled));
 function start_edit() {
-  if (!docs.value || saving.value) return;
+  if (!can_edit.value || saving.value) return;
   draft.value = { document: tab.value, text: text_of(tab.value), summary: "" };
 }
 
@@ -61,7 +89,9 @@ async function save(document, text, summary, back_to_draft) {
   if (!docs.value || saving.value) return;
   saving.value = { document, text };
   try {
-    await bridge.manage_experience({ action: "document_save", revision: docs.value.revision, [document]: text, ...(summary ? { summary } : {}) });
+    const room = room_mode.value && document === "strategy";
+    took(await bridge.manage_experience({ action: "document_save", revision: room ? room_doc.value.revision : docs.value.revision, [document]: text,
+      ...(summary ? { summary } : {}), ...(room ? { room: props.roomId } : {}) }));
   } catch (error) {
     if (back_to_draft) draft.value = back_to_draft;
     bridge.notify("error", error.message);
@@ -82,6 +112,10 @@ function change_memory(no, replacement, summary) {
 }
 const renew = line => change_memory(line.no, with_expiry(line.text, renewed_day()), t("续期第 {line} 行", { line: line.no }));
 const remove = line => change_memory(line.no, null, t("删除第 {line} 行", { line: line.no }));
+function open_history(entry = "") {
+  history_entry.value = entry;
+  history_open.value = true;
+}
 function close_history() {
   history_open.value = false;
   read();
@@ -94,16 +128,24 @@ function close_history() {
       <button v-for="name in TABS" :key="name" type="button" class="experience-nav-item" :aria-current="tab === name ? 'page' : undefined"
         :disabled="Boolean(draft)" @click="tab = name">{{ TAB_LABELS[name]() }}</button>
       <div class="docs-tools">
-        <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !docs || Boolean(draft) || Boolean(saving)" :title="on_members ? t('只用于策略和记忆') : undefined" @click="start_edit" />
-        <UButton icon="i-lucide-history" :label="t('版本历史')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !docs || Boolean(draft)" :title="on_members ? t('只用于策略和记忆') : undefined" @click="history_open = true" />
+        <UButton icon="i-lucide-pencil" :label="t('编辑')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving)" :title="on_members ? t('只用于策略和记忆') : undefined" @click="start_edit" />
+        <span class="docs-history-button">
+          <UButton icon="i-lucide-history" :label="t('版本历史')" size="sm" color="neutral" variant="ghost" :disabled="on_members || !ready || Boolean(draft)"
+            :title="on_members ? t('只用于策略和记忆') : update_pending ? t('有新版待合入') : undefined" @click="open_history()" />
+          <span v-if="update_pending && !on_members" class="docs-dot" aria-hidden="true" />
+        </span>
       </div>
     </nav>
     <div class="docs-note-row">
-      <p class="docs-note">{{ head_note }}</p>
-      <div id="docs-members-add" class="docs-note-action" />
+      <p class="docs-note"><template v-if="room_mode && !on_members"><strong class="docs-room">{{ t("房间：{title}", { title: room_title }) }}</strong> · </template>{{ head_note }}</p>
+      <div id="docs-members-add" class="docs-note-action">
+        <button v-if="room_tab && room_doc?.enabled && room_doc.update?.pending && !draft" type="button" class="docs-global-link" @click="open_history('__update')">
+          {{ t("全局已到第 {version} 版", { version: room_doc.global_version }) }}<UIcon name="i-lucide-chevron-right" />
+        </button>
+      </div>
     </div>
     <ExperienceMembers v-if="on_members" head-target="#docs-members-add" />
-    <div v-else-if="!docs" class="experience-section" role="status" :aria-label="t('正在读取…')">
+    <div v-else-if="!ready" class="experience-section" role="status" :aria-label="t('正在读取…')">
       <USkeleton v-for="index in 6" :key="index" class="h-5 w-full" />
     </div>
     <form v-else-if="draft" class="docs-editor" @submit.prevent="save_draft">
@@ -113,7 +155,7 @@ function close_history() {
       <input v-model="draft.summary" class="experience-field" maxlength="120" :placeholder="t('这次改了什么（选填）')" :aria-label="t('这次改了什么（选填）')" />
       <div class="docs-actions">
         <UButton color="neutral" variant="ghost" :label="t('取消')" @click="draft = null" />
-        <UButton type="submit" :label="t('保存')" :disabled="docs.active && draft.text === text_of(draft.document)" />
+        <UButton type="submit" :label="t('保存')" :disabled="(room_tab || docs.active) && draft.text === text_of(draft.document)" />
       </div>
     </form>
     <div v-else-if="!lines.length" class="experience-group experience-empty-card is-first">
@@ -136,7 +178,7 @@ function close_history() {
         </span>
       </li>
     </ol>
-    <ExperienceDocsHistory v-if="history_open" @close="close_history" />
+    <ExperienceDocsHistory v-if="history_open" :room-id="room_tab ? roomId : ''" :room-doc="room_tab ? room_doc : null" :entry="history_entry" @updated="took" @close="close_history" />
   </section>
 </template>
 
@@ -196,6 +238,11 @@ function close_history() {
 .docs-note-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
 .docs-note-action { display: flex; flex-shrink: 0; }
 .docs-note { margin: 0; min-height: 20px; color: var(--ui-text-muted); font-size: 13px; }
+.docs-room { color: var(--ui-text-highlighted); font-weight: 600; }
+.docs-history-button { position: relative; display: inline-flex; }
+.docs-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 999px; background: var(--channel-accent); box-shadow: 0 0 0 2px var(--ui-bg); pointer-events: none; }
+.docs-global-link { display: inline-flex; align-items: center; gap: 2px; color: var(--channel-accent); font-size: 13px; white-space: nowrap; }
+@media (hover: hover) { .docs-global-link:hover { text-decoration: underline; } }
 .docs-lines { margin: 0; padding: 6px 0; list-style: none; border: 1px solid var(--ui-border-muted); border-radius: 12px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
 .docs-lines.is-saving { opacity: .7; }
 .docs-line { display: flex; align-items: flex-start; gap: 10px; min-height: 28px; padding: 3px 12px 3px 0; border-left: 3px solid transparent; font-size: 14px; line-height: 1.6; }

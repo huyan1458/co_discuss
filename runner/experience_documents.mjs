@@ -17,10 +17,13 @@ const OFFICIAL = official_text('../bundled/host-strategy.md');
 const EN_OFFICIAL = official_text('../bundled/host-strategy.en.md');
 const english = body => body ? /^## General\s*$/m.test(body) : text_locale() === 'en';
 const official_for = body => english(body) ? EN_OFFICIAL : OFFICIAL;
-const lines = body => body ? body.split('\n') : [];
-const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const lines = body => body ? body.split('\n') : [];
+export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** Identity of the bundled official strategy a document is written in (language by its headings). */
+export const official_id = body => hash(official_for(body)).slice(0, 8);
+export { official_for };
 
-function reject(code, message, http_status = 400, details = {}) {
+export function reject(code, message, http_status = 400, details = {}) {
   throw Object.assign(new Error(message), { code, http_status, details });
 }
 
@@ -38,13 +41,13 @@ function valid_memory(line) {
     new Date(day).toISOString().slice(0, 10) === day;
 }
 
-function clean(value) {
+export function clean(value) {
   if (typeof value !== 'string' || value.length > MAX_DOCUMENT || value.includes('\0'))
     reject('invalid_document', t('文档必须是有效文本，最多 {limit} 个字符。', { limit: MAX_DOCUMENT }));
   return value.replace(/\r\n?/g, '\n');
 }
 
-function validate(document, body) {
+export function validate(document, body) {
   if (document === 'strategy') {
     const headings = lines(body).filter(line => /^##(?:\s|$)/.test(line));
     const titles = english(body) ? EN_HEADINGS : HEADINGS;
@@ -56,30 +59,37 @@ function validate(document, body) {
   return body;
 }
 
-function checked_summary(summary, fallback) {
+export function checked_summary(summary, fallback) {
   if (summary == null || summary === '') return fallback;
   if (typeof summary !== 'string' || summary.length > SUMMARY_LIMIT || /[\r\n]/.test(summary))
     reject('invalid_summary', t('版本说明最多 {limit} 字，限一行。', { limit: SUMMARY_LIMIT }));
   return summary.trim() || fallback;
 }
 
-function check_revision(given, expected, details = {}) {
+export function check_revision(given, expected, details = {}) {
   if (!given) reject('document_revision_required', t('请先读取文档或确认卡，再提交对应的 revision。'));
   if (given !== expected) reject('stale_document', t('文档已变更，请核对差异后再确认。'), 409, details);
 }
 
 /** Return editable text and its content-bound read receipt, never the private source messages. */
 export function read_documents(state) {
-  const { version = 0, strategy = official_for(), memory = '' } = state.documents || {};
-  return { active: version > 0, version, strategy, memory, revision: hash([version, strategy, memory]) };
+  const stored = state.documents || {};
+  const { version = 0, memory = '' } = stored;
+  const saved = stored.strategy ?? official_for();
+  // An unmodified owner document follows the bundled official text, so a package update needs no merge.
+  const follows_official = version > 0 && (stored.follows_official ?? saved === official_for(saved));
+  const strategy = follows_official ? official_for(saved) : saved;
+  return { active: version > 0, version, strategy, memory, revision: hash([version, strategy, memory]),
+    follows_official, official_base: follows_official ? official_id(strategy) : stored.official_base ?? official_id(strategy),
+    official_base_text: follows_official ? undefined : stored.official_base_text };
 }
 
 // Compare within each section; an insertion must not mark every following line as edited.
-function changed_lines(strategy) {
-  if (strategy === official_for(strategy)) return [];
+export function changed_lines(strategy, reference = official_for(strategy)) {
+  if (strategy === reference) return [];
   const official = new Map();
   let section = '';
-  for (const line of lines(official_for(strategy))) {
+  for (const line of lines(reference)) {
     if (line.startsWith('## ')) section = line;
     const key = section + '\n' + line;
     official.set(key, (official.get(key) || 0) + 1);
@@ -136,7 +146,7 @@ function card(row, docs) {
   return { ...public_row, start, end, current, conflict, revision: hash([row, conflict, current]) };
 }
 
-function require_active(docs) {
+export function require_active(docs) {
   if (!docs.active) reject('documents_inactive', t('主持策略尚未启用。请房主先保存完整策略作为第 1 版，再提交或确认建议。'), 409);
 }
 
@@ -145,17 +155,27 @@ export function document_view(state) {
   const docs = read_documents(state);
   const today = local_day();
   const expired_lines = lines(docs.memory).flatMap((line, index) => expiry(line) < today ? [index + 1] : []);
-  return { documents: { ...docs, official: official_for(docs.strategy), changed_lines: changed_lines(docs.strategy), expired_lines },
+  const { official_base_text, ...public_docs } = docs;
+  return { documents: { ...public_docs, official: official_for(docs.strategy), official_id: official_id(docs.strategy),
+    changed_lines: changed_lines(docs.strategy), expired_lines },
     document_proposals: (state.document_proposals || []).map(row => card(row, docs)) };
 }
 
-function save(state, input, fallback) {
+/** Record which official text the owner's strategy derives from, so a later bundled update can be told apart. */
+export function official_fields(strategy, base = {}) {
+  const official = official_for(strategy);
+  if (strategy === official) return { follows_official: true, official_base: official_id(strategy) };
+  return { follows_official: false, official_base: base.official_base ?? official_id(strategy),
+    official_base_text: base.official_base_text ?? official };
+}
+
+export function save(state, input, fallback) {
   const docs = read_documents(state);
   const strategy = validate('strategy', clean(Object.hasOwn(input, 'strategy') ? input.strategy : docs.strategy));
   const memory = validate('memory', clean(Object.hasOwn(input, 'memory') ? input.memory : docs.memory));
   if (docs.active && strategy === docs.strategy && memory === docs.memory) return;
   state.documents = { version: docs.version + 1, strategy, memory, created_at: new Date().toISOString(),
-    summary: checked_summary(input.summary, fallback) };
+    summary: checked_summary(input.summary, fallback), ...official_fields(strategy, docs) };
 }
 
 function revised_text(body, row, after) {

@@ -98,7 +98,7 @@ The owner can make changes locally or from a paired device. “Experience” in 
 When you state a lasting requirement in a room or in MOSS, run “/” → “Summarize lessons”, or when an AI proposes recording a dated observation, the host or MOSS places a **confirmation card** directly under that message (proposals do not queue up as a to-do list on the Experience page).
 
 - The card shows whether the change targets Strategy or Memory, the line numbers, and the before/after text (new Memory lines default to expiring in 14 days, which you can adjust before confirming). Select “Confirm” to apply the change as a new version, or “Dismiss” to leave the document unchanged.
-- Each card records its base version and original lines. If those lines changed before you confirmed, CoDiscuss will not overwrite them silently; the card displays the original text, the current lines, and the proposed text so you can explicitly replace the current range or dismiss the card.
+- Each card records its base version and original lines. If those lines changed before you confirmed, CoDiscuss will not overwrite them silently; the card displays the original text, the current lines, and the proposed text so you can check them and suggest again, edit directly on the “Experience” page, or select “Dismiss”.
 - After stopping, withdrawing, or rewinding, select “Add a reason” if it appears on the card, or open “Add a reason for withdrawing or reassigning” from a dispatch card’s actions menu for later review.
 
 ### Version history and restore
@@ -108,6 +108,15 @@ Select “Version history” at the top right of “Experience”. Each save to 
 - Select any version to compare its Strategy and Memory text against your current documents.
 - Use “Mark as stable” to flag a known-good version, or remove the stable mark.
 - Restoring a version writes both Strategy and Memory back to that version’s contents as a new version while keeping earlier versions in history.
+- **Official update**: when you have edited the strategy and the bundled official strategy has a new version, a small dot appears on “Version history” in the “Strategy” tab. Open it and pick “Official update … · to merge” at the top of the list. MOSS lists the suggested changes one by one (add, rewrite, delete, each with a one-line reason). Untick any you don’t want and select “Merge (N)” to save a new version, or select “Don’t merge” to be asked again at the next official version. If you never edited the official strategy, the new version is used directly without asking.
+
+### Own strategy for a room
+
+In a room, open “Room” → “Collaboration settings” and turn on “Own copy for this room” in the “Host strategy” row. CoDiscuss copies the current global strategy for this room. From then on this room’s host gets only that copy (memory stays global, and the chosen level still applies); other rooms are not affected. The button next to the switch reads “Experience” while it is off and opens the global strategy; when on, it reads “Edit” and opens this room’s copy, with “Room: room name” at the top of the page.
+
+- The room’s copy has its own version history. Pick “Merge into global · against global version N” at the top of the list, tick the changes, and select “Merge into global” to write them into the global strategy as a new global version.
+- If the global strategy changes in the meantime, “Global is at version M” appears at the right of the page header. Open it to merge changes into the room’s copy the same way as an official update.
+- Turning the switch off sends the room back to the global strategy. The room’s copy stays in history.
 
 For command-line instructions, see [Experience documents and version history](cli.md#experience-documents-and-version-history).
 

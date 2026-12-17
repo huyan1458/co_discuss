@@ -393,6 +393,8 @@ const invited_rooms = use_invited_rooms();
 const { page_open: invited_page, selected: invited_record } = invited_rooms;
 const services_page = ref(false);
 const experience_page = ref(false);
+// A room whose own strategy copy the experience page edits (`{ room_id, room_draft: true }` on discuss:experience); "" for the global one.
+const experience_room = ref("");
 const can_open_experience = computed(() => !share.value && !order_mode && !view.value.guest
   && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
 let experience_jump = 0;
@@ -406,6 +408,7 @@ function open_experience(event) {
     return;
   }
   experience_jump += 1;
+  experience_room.value = event?.detail?.room_draft ? event.detail.room_id || "" : "";
   workflow_library.close_page(() => {
     nav_open.value = false;
     modal.value = "";
@@ -1108,7 +1111,7 @@ function resize_nav_by_key(event) {
       <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary /></div>
       <div v-else-if="invited_page" class="channel-body"><div class="channel-content"><InvitedRoomPage /></div></div>
       <div v-else-if="services_page" class="channel-body"><ServicesPage :key="view.file_cache_scope" @settings="order_settings" @watch-room="choose_room" /></div>
-      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="view.file_cache_scope" /></div></div>
+      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="`${view.file_cache_scope}:${experience_room}`" :room-id="experience_room" /></div></div>
       <div v-else-if="analytics_page" class="channel-body"><div class="channel-content"><AnalyticsPage @open-room="choose_room" @open-message="open_room_message" /></div></div>
       <!-- MOSS's first page, in the look of its conversation: its picture and one line in the middle, then the choice (#15610). -->
       <div v-if="steward_setup" class="channel-body"><div class="channel-content"><div class="steward-setup-page">

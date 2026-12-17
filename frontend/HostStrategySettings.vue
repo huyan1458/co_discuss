@@ -8,7 +8,10 @@ import { computed, inject, ref } from "vue";
 import { BUILTIN_HOST_STRATEGIES } from "../runner/expert_prompts.mjs";
 import { t } from "./i18n.js";
 
-const props = defineProps({ modelValue: { type: String, default: "" }, disabled: Boolean, loose: Boolean, management: Boolean });
+// `manageLabel` and `note` let a room show its own strategy copy: the button opens it, the note says where it came from;
+// the `extra` slot sits between the chips and the button.
+const props = defineProps({ modelValue: { type: String, default: "" }, disabled: Boolean, loose: Boolean, management: Boolean,
+  manageLabel: { type: String, default: "" }, note: { type: String, default: "" } });
 const emit = defineEmits(["update:modelValue", "manage"]);
 const { view, bridge } = inject("discussion");
 
@@ -145,10 +148,11 @@ async function remove_preset(item) {
         <UButton :label="t('我的策略')" size="xs" color="neutral" :variant="shown.name ? 'soft' : 'ghost'"
           trailing-icon="i-lucide-chevron-down" :disabled="disabled" />
       </UDropdownMenu>
-      <UButton v-if="!management" class="host-strategy-manage" :label="t('管理策略')" size="xs" color="neutral" variant="ghost"
+      <slot name="extra" />
+      <UButton v-if="!management" class="host-strategy-manage" :label="manageLabel || t('经验页')" size="xs" color="neutral" variant="ghost"
         :disabled="disabled" @click="emit('manage')" />
     </div>
-    <p v-if="!management" class="host-strategy-note" :class="{ 'is-custom': !matched }" :title="note">{{ note }}</p>
+    <p v-if="!management" class="host-strategy-note" :class="{ 'is-custom': !matched && !props.note }" :title="props.note || note">{{ props.note || note }}</p>
     <template v-else>
       <p class="host-strategy-note" :title="shown.label">{{ t("当前查看「{name}」", { name: shown.label }) }}</p>
       <div :key="shown.key" class="host-strategy-preview" tabindex="0">{{ shown.text || t("均衡沿用主持人的通用规则，没有额外的策略正文。") }}</div>
@@ -186,7 +190,8 @@ async function remove_preset(item) {
 .host-strategy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .host-strategy.is-loose { gap: 6px; }
 .host-strategy-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
-.host-strategy-manage { flex-shrink: 0; align-self: flex-start; margin-top: 2px; }
+/* One width for 经验页 and 编辑, so switching a room's own copy on or off moves nothing. */
+.host-strategy-manage { flex-shrink: 0; align-self: flex-start; justify-content: center; min-width: 4.5em; margin-top: 2px; }
 /* Wrap entire chips first. Only a name wider than the row needs to wrap inside its chip. */
 .host-strategy-chips { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .host-strategy-chip { flex-shrink: 0; max-width: 100%; min-height: 26px; padding: 2px 11px; border: 1px solid var(--ui-border); border-radius: 13px; color: var(--ui-text-toned); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }

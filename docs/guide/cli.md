@@ -95,6 +95,10 @@
 | 读取历史版本对照目标 | `document_diff --file FILE` | `id` 填历史列表中的完整 Git 提交号，返回 `document_target` 供对比当前 `documents` |
 | 退回指定版本 | `document_restore --file FILE` | `id`（目标提交号）和最新的 `documents.revision`；只回退策略与记忆两份正文并新增一个版本 |
 | 标记或取消稳定版 | `document_stable --file FILE` | `id`（目标提交号）、最新的 `documents.revision` 和布尔值 `stable`（`true` 标记，`false` 取消） |
+| 为单个房间启用或关闭单独的策略稿 | `room_enable --file FILE`、`room_disable --file FILE` | `room`（房间号）和 `revision`（启用取 `documents.revision`，关闭取 `room_document.revision`）。启用时从全局当前版复制；关闭只停用，稿仍保留。该房间的主持人开启后只收本房间稿（记忆仍用全局）。本房间稿只有策略 |
+| 读写、查看本房间稿 | `document_read`、`document_save`、`document_history`、`document_diff`、`document_restore`、`document_stable`，文件里加 `room` | 保存时 `revision` 取 `room_document.revision`，只传 `strategy` 和可选 `summary` |
+| 把本房间稿并回全局 | `room_merge_read --file FILE`，再 `room_merge_apply --file FILE` | `room`；读取返回 `room_merge`（逐条差异，由程序比对，不调用模型）；应用时带其 `revision` 和要并回的 `items`（条目编号），全局版本加一。任一边已变化返回 409 |
+| 合入官方新版，或把全局新版合入本房间稿 | `merge_request`、`merge_apply`、`merge_dismiss`（本房间稿另加 `room`） | 只有改过的稿、且官方（或全局）有新版时才有待合入。`merge_request` 带 `documents.revision`（本房间稿取 `room_document.revision`），经 MOSS 生成建议；`merge_apply` 带 `suggestion.revision` 和 `items`，所选条目与当前原文不符时返回 409；`merge_dismiss` 记录不合入，到下一版再提示 |
 
 [经验文档、确认卡与版本回退说明](members.md#主持策略与提示词)
 

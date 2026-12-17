@@ -17,6 +17,7 @@ import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_
 import { SegmentLog } from './execution_progress.mjs';
 import { launch_settings } from './launch_settings.mjs';
 import { host_documents } from './experience_documents.mjs';
+import { delivery_documents } from './experience_rooms.mjs';
 import { record_wakeup_text } from './wakeup_text.mjs';
 import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
@@ -1145,11 +1146,11 @@ function task_cli(adapter) {
 }
 
 // Resolve once so a concurrent settings write cannot split the host prompt from its citable rules.
-function prompt_context(home, settings, _room_id, selection = '') {
+function prompt_context(home, settings, room_id, selection = '') {
   try {
     settings ??= launch_settings(home);
-    const docs = settings.host_experience?.documents;
-    if (docs?.version) {
+    const docs = delivery_documents(settings.host_experience || {}, room_id);
+    if (docs.version) {
       const scope = with_channel_locale(home, () => host_documents(docs, selection));
       return { layers: { ...settings.system_prompts, host: scope.host }, scope };
     }
