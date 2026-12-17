@@ -1,6 +1,6 @@
 {
   "name": "codiscuss",
-  "version": "0.6.78",
+  "version": "0.6.79",
   "bin": {
     "codiscuss": "runner/codiscuss.mjs"
   },
@@ -99,6 +99,8 @@
     "!bundled/skills/forum-browsing/**/maintenance.md",
     "!bundled/skills/forum-browsing/**/test_*.py",
     "scripts/verify_lending.mjs",
+    "scripts/build_pages.mjs",
+    "pages/public/**",
     "runner/*.mjs",
     "runner/vendor/node-telegram-bot-api/**",
     "runner/vendor/oceanic/**",
@@ -110,12 +112,16 @@
     "backend/*.py",
     "backend/schema.sql",
     "backend/attachment_policy.json",
+    "backend/pricing_snapshot.json",
     "backend/cloud_share_routes.mjs",
+    "backend/worker.mjs",
+    "backend/updates.mjs",
     "backend/migrations/*.sql",
     "frontend/locales/en/*.json",
     "server.py",
     "deploy/Dockerfile",
     "deploy/Dockerfile.dockerignore",
+    "deploy/entry/**",
     "web/**",
     "!web/pdfjs/**",
     "!web/office/**",
