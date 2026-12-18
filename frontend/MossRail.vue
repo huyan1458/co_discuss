@@ -9,7 +9,7 @@ import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { begin_moss_change, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { MOSS_KINDS, begin_moss_change, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_window_name, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
 import { calendar_day, format_clock_time, format_date } from "./timezone.js";
 import { member_usage } from "./quota.js";
 import { locale, t } from "./i18n.js";
@@ -102,15 +102,33 @@ const HANDOFF_INSTRUCTION_MAX = 500;
 const schedule_draft = reactive({ id: "", title: "", prompt: "", at: "09:00", weekdays: [], enabled: true, handoff_room: NO_HANDOFF, handoff_instruction: "" });
 const schedule_prompt_length = computed(() => schedule_draft.prompt.trim().length);
 const schedule_prompt_over = computed(() => schedule_prompt_length.value > SCHEDULE_PROMPT_MAX);
-// The rooms an answer can be handed to: the owner's ordinary collaboration rooms. The room a schedule already hands to stays listed.
-const handoff_options = computed(() => [
-  { label: t("不转交"), value: NO_HANDOFF },
-  { label: t("主理人"), value: STEWARD_HANDOFF },
-  ...view.value.rooms.filter((room) => (!room.system_kind && !room.archived) || room.id === schedule_draft.handoff_room)
-    .map((room) => ({ label: room.title || room.id, value: room.id })),
-]);
-const handoff_title = (item) => item?.handoff?.room_id === STEWARD_HANDOFF ? t("主理人") : item?.handoff?.room_id
-  ? view.value.rooms.find((room) => room.id === item.handoff.room_id)?.title || item.handoff.room_id : "";
+// The rooms a scheduled answer can be handed to: MOSS's own windows (主理人, 私信, 群) and other external bots.
+// A target already saved on this schedule stays listed when editing so nothing is silently dropped.
+const HANDOFF_KIND_ORDER = { steward: 0, steward_private: 1, steward_group: 2, steward_bot: 3 };
+const handoff_room_label = (room) => moss_window_name(room) || room?.title || room?.id || "";
+const handoff_options = computed(() => {
+  const self_id = view.value.room?.id;
+  const saved = schedule_draft.handoff_room;
+  const has_steward = view.value.rooms.some((room) => room.system_kind === "steward" && !room.archived);
+  const candidates = view.value.rooms
+    .filter((room) => room.id !== self_id && !room.archived && MOSS_KINDS.includes(room.system_kind) && room.system_kind !== "steward")
+    .sort((a, b) => (HANDOFF_KIND_ORDER[a.system_kind] ?? 9) - (HANDOFF_KIND_ORDER[b.system_kind] ?? 9));
+  const options = [{ label: t("不转交"), value: NO_HANDOFF }];
+  if (has_steward || saved === STEWARD_HANDOFF) options.push({ label: t("MOSS · 主理人"), value: STEWARD_HANDOFF });
+  for (const room of candidates) options.push({ label: handoff_room_label(room), value: room.id });
+  if (saved && saved !== NO_HANDOFF && saved !== STEWARD_HANDOFF && !options.some((item) => item.value === saved)) {
+    const existing = view.value.rooms.find((room) => room.id === saved);
+    options.push({ label: existing ? handoff_room_label(existing) : saved, value: saved });
+  }
+  return options;
+});
+const handoff_title = (item) => {
+  const id = item?.handoff?.room_id;
+  if (!id) return "";
+  if (id === STEWARD_HANDOFF) return t("MOSS · 主理人");
+  const room = view.value.rooms.find((entry) => entry.id === id);
+  return room ? handoff_room_label(room) : id;
+};
 function open_schedule_dialog(item = null) {
   schedule_draft.id = item?.id || "";
   schedule_draft.title = item?.title || "";
@@ -688,9 +706,9 @@ const loaded_work = computed(() => {
           </div>
           <h3 class="sched-group-title">{{ t("完成后交给") }}</h3>
           <div class="sched-group sched-dim">
-            <div class="sched-row">
+            <div class="sched-field">
               <span>{{ t("目标房间") }}</span>
-              <USelect v-model="schedule_draft.handoff_room" :items="handoff_options" value-key="value" size="sm" class="sched-handoff-room" :aria-label="t('目标房间')" />
+              <USelect v-model="schedule_draft.handoff_room" :items="handoff_options" value-key="value" size="sm" class="w-full sched-handoff-room" :aria-label="t('目标房间')" />
             </div>
             <label v-if="schedule_draft.handoff_room !== NO_HANDOFF" class="sched-field">
               <span>{{ t("给主持人的指令（可选）") }}</span>
@@ -775,7 +793,7 @@ const loaded_work = computed(() => {
 .moss-bot-schedule-source { overflow: hidden; color: var(--ui-text-dimmed); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-schedule-source .subtle-link { font-size: inherit; font-variant-numeric: tabular-nums; }
 .moss-bot-schedule-source.is-failed { color: var(--ui-error); }
-.sched-handoff-room { min-width: 150px; max-width: 60%; }
+.sched-handoff-room { margin-top: 4px; }
 .moss-bot-schedule-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 /* Schedule editor for an external bot's scheduled triggers. */
 .sched-settings { display: grid; gap: 8px; }

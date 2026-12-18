@@ -1,7 +1,4 @@
 <script>
-// Last answer for this page session, keyed like the browser store so reopening Settings does not wait on the service.
-let memory_scope = "";
-let memory_snapshot = null;
 // The update job whose result was already announced, so reopening Settings does not announce it again.
 let announced_job = "";
 </script>
@@ -12,26 +9,19 @@ let announced_job = "";
  * whether each is installed and runs, its version, the latest published one, and an update for command-line software
  * installed through npm. The same list works from a paired device, as the service answers through the relay.
  */
-import { computed, inject, onBeforeUnmount, onMounted, ref } from "vue";
-import { cache_scope, create_latest_guard, read_software_cache, write_software_cache } from "./latest-guard.js";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { cache_scope, create_latest_guard, preload_software_cache, read_software_snapshot, write_software_snapshot } from "./latest-guard.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { t } from "./i18n.js";
 
 const { view, bridge } = inject("discussion");
 const reads = create_latest_guard();
-const software_scope = () => cache_scope(view.value);
-function stored_snapshot() {
-  const scope = software_scope();
-  if (memory_scope === scope && Array.isArray(memory_snapshot?.items)) return memory_snapshot;
-  return read_software_cache(scope);
-}
-function remember_snapshot(result) {
+const software_scope = computed(() => cache_scope(view.value));
+function remember_snapshot(result, scope = software_scope.value) {
   if (!Array.isArray(result?.items)) return;
-  memory_scope = software_scope();
-  memory_snapshot = result;
-  write_software_cache(memory_scope, result);
+  write_software_snapshot(scope, result);
 }
-const restored = stored_snapshot();
+const restored = read_software_snapshot(software_scope.value);
 const snapshot = ref(restored);
 const selected_id = ref("");
 const loading = ref(!restored?.items?.length);
@@ -156,23 +146,28 @@ function follow_job(job) {
   else if (!failed.length) bridge.notify("info", t("没有需要更新的软件"));
 }
 
-function apply(result) {
+function apply(result, scope = software_scope.value) {
   snapshot.value = result;
-  remember_snapshot(result);
+  remember_snapshot(result, scope);
   follow_job(result.job);
   if (!selected_id.value || !result.items.some((item) => item.id === selected_id.value)) selected_id.value = result.items[0]?.id || "";
 }
 
 async function load(action = "") {
+  const scope = software_scope.value;
   const ticket = reads.next();
   try {
-    const result = await bridge.local_request("agent-software", action ? { action } : {});
-    if (reads.is_current(ticket)) { apply(result); unavailable.value = ""; }
+    const result = action
+      ? await bridge.local_request("agent-software", { action })
+      : await preload_software_cache(bridge, scope, { force: true });
+    if (reads.is_current(ticket) && scope === software_scope.value && result) { apply(result, scope); unavailable.value = ""; }
     return true;
   } catch (error) {
     // A shown list stays; only an empty page reports why.
-    if (!snapshot.value) unavailable.value = error.message;
-    else if (action) bridge.notify("error", error.message);
+    if (reads.is_current(ticket) && scope === software_scope.value) {
+      if (!snapshot.value) unavailable.value = error.message;
+      else if (action) bridge.notify("error", error.message);
+    }
     return false;
   } finally { if (reads.is_current(ticket)) loading.value = false; }
 }
@@ -229,6 +224,17 @@ async function run_update() {
     load();
   } finally { starting.value = false; }
 }
+
+watch(software_scope, (next, previous) => {
+  if (next === previous) return;
+  const cached = read_software_snapshot(next);
+  snapshot.value = cached;
+  loading.value = !cached?.items?.length;
+  unavailable.value = "";
+  selected_id.value = cached?.items?.[0]?.id || "";
+  if (cached?.items?.length) publish_disabled(cached.disabled_software || cached.items.filter((item) => item.disabled).map((item) => item.id));
+  load();
+});
 
 onMounted(() => {
   const saved = snapshot.value;
@@ -317,6 +323,10 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
             <dt>{{ t("路径") }}</dt><dd class="is-path" :title="source_text(selected)">{{ selected.executable || "—" }}</dd>
           </dl>
         </template>
+        <div v-else-if="loading && !items.length" class="agent-software-detail-skeleton" aria-hidden="true">
+          <div class="agent-software-skeleton-line is-title"></div>
+          <div v-for="index in 4" :key="index" class="agent-software-skeleton-line"></div>
+        </div>
       </div>
     </div>
     <ConfirmDialog v-model:open="confirm.open" :title="confirm.all ? t('更新全部软件') : t('更新软件')"
@@ -356,6 +366,9 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 .agent-software-state[data-status="update"] { color: var(--ui-primary); font-weight: 600; }
 .agent-software-state[data-status="disabled"] { color: var(--ui-warning, var(--ui-text-muted)); }
 .agent-software-detail { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.agent-software-detail-skeleton { display: flex; flex-direction: column; gap: 10px; }
+.agent-software-skeleton-line { height: 14px; border-radius: 4px; background: var(--ui-bg-elevated); opacity: 0.5; }
+.agent-software-skeleton-line.is-title { width: 45%; height: 20px; margin-bottom: 4px; }
 .agent-software-detail-head :disabled, .agent-software-tools :disabled { opacity: 0.45; }
 .agent-software-detail-head { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 8px; }
 .agent-software-detail-actions { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }

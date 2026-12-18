@@ -28,6 +28,8 @@ const REGISTRY_ATTEMPTS = 2;
 const NPM_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 const NPM_PREFIX_TIMEOUT_MS = 5000;
 const CACHE_FILE = 'software-latest-cache.json';
+const LIST_CACHE_FILE = 'software-list-cache.json';
+const LIST_CACHE_TTL_MS = 10 * 60 * 1000;
 const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const latest_memory = new Map();
@@ -551,6 +553,41 @@ function is_hosted_account(home, env = process.env) {
   return env[ISOLATED_ACCOUNT_VARIABLE] === '1' || Boolean(account_space(home).projects_root);
 }
 
+/** Return the last inspected software list if still within TTL, so opening Settings does not re-probe every CLI. */
+function read_list_cache(home, now = Date.now()) {
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, LIST_CACHE_FILE), 'utf8'));
+    if (!Array.isArray(parsed?.items) || !Number.isFinite(parsed.checked_at)) return null;
+    if (now - parsed.checked_at >= LIST_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the inspected software list so subsequent reads (including from newly paired devices) answer at once. */
+function write_list_cache(home, snapshot) {
+  if (!home || !Array.isArray(snapshot?.items)) return;
+  try {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    atomic_json(join(home, LIST_CACHE_FILE), { items: snapshot.items, checked_at: snapshot.checked_at || Date.now() });
+  } catch { /* Caching never fails a read or update. */ }
+}
+
+/** Overlay fast-changing local state (disabled flags, hosted guard, update job) onto a fresh or cached snapshot. */
+function overlay_live_state(home, snapshot, env = process.env) {
+  const disabled_software = disabled_software_ids(launch_settings(home));
+  const disabled_set = new Set(disabled_software);
+  const items = snapshot.items.map(item => ({ ...item, disabled: disabled_set.has(item.id) }));
+  return {
+    ...snapshot,
+    items,
+    can_update: !is_hosted_account(home, env),
+    disabled_software,
+    job: read_update_job(home),
+  };
+}
+
 /** Enforce permission boundary: only the local computer administrator or a currently valid paired device may read or update. */
 export function authorize_software_command(home, action, {
   remote = false,
@@ -686,7 +723,9 @@ export async function update_item(home, item, options) {
     } else if (item.update_method === 'self') {
       await run_self_update(self_update_spec(distribution), item.executable, { ...options, home });
     } else throw update_failure(update_refusal(item));
-    const after = (await (options.inspect_impl || inspect_agent_software)(home, { ...options, refresh: true })).items.find(entry => entry.id === item.id);
+    const after_snapshot = await (options.inspect_impl || inspect_agent_software)(home, { ...options, refresh: true });
+    write_list_cache(home, after_snapshot);
+    const after = after_snapshot.items.find(entry => entry.id === item.id);
     result.after_version = after?.current_version || '';
     if (!result.after_version || result.after_version === item.current_version) throw update_failure('version_unchanged');
     result.ok = true;
@@ -707,6 +746,7 @@ export async function run_update_job(home, job_id, options = {}) {
   const job = read_update_job(home);
   if (!job || job.id !== job_id) return null;
   const snapshot = await inspect_agent_software(home, { ...options, refresh: true });
+  write_list_cache(home, snapshot);
   const by_id = new Map(snapshot.items.map(item => [item.id, item]));
   const results = [];
   for (const id of job.ids) {
@@ -730,6 +770,7 @@ export async function update_agent_software(home, input = {}, options = {}) {
     throw software_error('software_update_running', t(template), 409, { template, params: {} });
   }
   const snapshot = await inspect_agent_software(home, { ...options, refresh: true });
+  write_list_cache(home, snapshot);
   let selected = select_update_targets(snapshot, input);
   const busy = busy_adapters(home);
   const blocked = selected.filter(item => busy.has(item.adapter));
@@ -759,7 +800,12 @@ async function set_listed_software(home, input, context, disabled) {
     const template = '请指定 AI 软件';
     throw software_error('software_target_missing', t(template), 400, { template, params: {} });
   }
-  const snapshot = await inspect_agent_software(home, context);
+  const now = context.now ?? Date.now();
+  let snapshot = read_list_cache(home, now);
+  if (!snapshot) {
+    snapshot = await inspect_agent_software(home, context);
+    write_list_cache(home, snapshot);
+  }
   const found = snapshot.items.find(item => item.id === id);
   if (!found) {
     const template = '未知的 AI 软件：{id}';
@@ -770,9 +816,10 @@ async function set_listed_software(home, input, context, disabled) {
     const params = { label: found.label };
     throw software_error('software_not_installed', t(template, params), 400, { template, params });
   }
-  const disabled_software = set_software_disabled(home, id, disabled);
-  const items = snapshot.items.map(item => item.id === id ? { ...item, disabled } : item);
-  return { ...snapshot, items, disabled_software, job: read_update_job(home) };
+  set_software_disabled(home, id, disabled);
+  const overlaid = overlay_live_state(home, snapshot, context.env);
+  write_list_cache(home, overlaid);
+  return overlaid;
 }
 
 /** Unified entrypoint for `codiscuss launch agent-software` (local bridge & paired device relay). */
@@ -781,6 +828,12 @@ export async function agent_software_command(home, input = {}, context = {}) {
   authorize_software_command(home, action, { ...context, input });
   if (action === 'update') return update_agent_software(home, input, context);
   if (action === 'disable' || action === 'enable') return set_listed_software(home, input, context, action === 'disable');
+  const now = context.now ?? Date.now();
+  if (action === 'list') {
+    const cached = read_list_cache(home, now);
+    if (cached) return overlay_live_state(home, cached, context.env);
+  }
   const snapshot = await inspect_agent_software(home, { ...context, refresh: action === 'refresh' });
-  return { ...snapshot, disabled_software: disabled_software_ids(launch_settings(home)), job: read_update_job(home) };
+  write_list_cache(home, snapshot);
+  return overlay_live_state(home, snapshot, context.env);
 }

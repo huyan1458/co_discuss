@@ -66,13 +66,29 @@ function Tomato({ state }) {
     h("path", { class: "cache-tomato-calyx", d: TOMATO_CALYX }), h("path", { class: "cache-tomato-stem", d: "M8 5.6V2.4" })]);
 }
 Tomato.props = ["state"];
-const fresh_state = computed(() => ({ running: t('执行中，缓存在用'), warm: t('保鲜中'), expiring: t('即将过期'), cold: t('已过期') })[fresh.value?.state] || "");
+const fresh_state = computed(() => ({
+  running: t('缓存使用中'),
+  warm: t('缓存保鲜中'),
+  expiring: t('缓存即将过期'),
+  cold: t('缓存已过期'),
+})[fresh.value?.state] || "");
 const countdown = computed(() => fresh.value?.remaining ? `${Math.floor(fresh.value.remaining / 60)}:${String(fresh.value.remaining % 60).padStart(2, "0")}` : "");
+const fresh_meta = computed(() => {
+  const state = fresh.value?.state;
+  if (state === "running") return t('实时续期');
+  if (state === "cold") return t('下次重算');
+  return countdown.value ? t('剩 {time}', { time: countdown.value }) : "";
+});
 const TTL_CHOICES = [5, 10, 30, 60];
 const usd = (value) => value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
 const fresh_cost = computed(() => fresh.value?.price ? {
-  hit: usd(fresh.value.tokens * fresh.value.price.cache_read / 1e6), miss: usd(fresh.value.tokens * fresh.value.price.input / 1e6),
-  extra: usd(fresh.value.extra_usd) } : null);
+  hit: usd(fresh.value.tokens * fresh.value.price.cache_read / 1e6),
+  miss: usd(fresh.value.tokens * fresh.value.price.input / 1e6),
+  extra: fresh.value.extra_usd >= 0.005 ? `+${usd(Math.max(0.01, fresh.value.extra_usd))}` : "",
+} : null);
+const ttl_options = computed(() => fresh.value
+  ? [...new Set([fresh.value.ttl.auto_seconds / 60, ...TTL_CHOICES])].sort((a, b) => a - b)
+  : []);
 function choose_ttl(event) {
   const minutes = Number(event.target.value);
   set_family_ttl(health.value.ttl.family, minutes * 60 === health.value.ttl.auto_seconds ? null : minutes);
@@ -104,26 +120,57 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
       <span v-if="fresh && mode === 'full'" class="cache-fresh" :class="`is-${fresh.state}`" :title="fresh_text"><Tomato :state="fresh.state" />{{ fresh_short }}</span>
     </button>
     <template #content>
-      <div class="context-meter-panel">
-        <div class="context-meter-head">
-          <span class="context-meter-muted">{{ t('上下文已用') }}</span>
-          <strong v-if="percent">{{ percent }}</strong>
-          <span class="context-meter-figures">{{ usage.context_window ? `~${tokens(usage.context_used)} / ${tokens(usage.context_window)}` : `~${tokens(usage.context_used)}` }}</span>
+      <div class="context-meter-panel is-context">
+        <div class="context-section">
+          <div class="context-meter-head">
+            <span class="context-meter-muted">{{ t('上下文') }}</span>
+            <strong v-if="percent" class="context-percent" :class="level && `is-${level}`">{{ percent }}</strong>
+            <span class="context-meter-figures is-sub">{{ usage.context_window ? `${tokens(usage.context_used)} / ${tokens(usage.context_window)}` : tokens(usage.context_used) }}</span>
+          </div>
+          <div v-if="fraction !== null" class="context-meter-bar" :class="level && `is-${level}`"><div :style="{ width: `${fraction * 100}%` }" /></div>
+          <p v-else class="context-unknown">{{ t('这款软件不报告上下文窗口大小') }}</p>
         </div>
-        <div v-if="fraction !== null" class="context-meter-bar" :class="level && `is-${level}`"><div :style="{ width: `${fraction * 100}%` }" /></div>
-        <p v-else class="context-meter-muted">{{ t('这款软件不报告上下文窗口大小') }}</p>
-        <dl v-if="fresh" class="context-meter-rows">
-          <div><dt>{{ t('缓存') }}</dt><dd class="cache-fresh" :class="`is-${fresh.state}`">{{ countdown ? t('{state} · 剩 {time}', { state: fresh_state, time: countdown }) : fresh_state }}</dd></div>
-          <div><dt>{{ t('保鲜时长') }}</dt><dd><select class="cache-ttl" :value="fresh.ttl.seconds / 60" :aria-label="t('保鲜时长')" @change="choose_ttl">
-            <option v-for="minutes in [...new Set([fresh.ttl.auto_seconds / 60, ...TTL_CHOICES])].sort((a, b) => a - b)" :key="minutes" :value="minutes">{{ minutes * 60 === fresh.ttl.auto_seconds ? t('自动 {minutes} 分钟', { minutes }) : t('{minutes} 分钟', { minutes }) }}</option>
-          </select></dd></div>
-          <div><dt>{{ t('续聊重算') }}</dt><dd>~{{ tokens(fresh.tokens) }} tok</dd></div>
-          <div v-if="fresh_cost"><dt>{{ t('命中 / 过期') }}</dt><dd>{{ fresh_cost.hit }} / {{ fresh_cost.miss }}</dd><small>{{ t('过期后续聊约多花 {value}', { value: fresh_cost.extra }) }}</small></div>
-          <small v-if="fresh.large && ['expiring', 'cold'].includes(fresh.state)" class="cache-large">{{ t('上下文较大，换新话题可考虑压缩或新开会话以省额度') }}</small>
-          <small>{{ t('按厂商典型保鲜时长估算，服务端可能提前清除缓存') }}</small>
-        </dl>
-        <USwitch v-if="health && health.state !== 'disabled'" class="cache-toggle" size="xs" :model-value="settings.enabled" :label="t('显示缓存保鲜')" @update:model-value="save_settings({ enabled: $event })" />
-        <slot name="actions" />
+
+        <section v-if="fresh" class="cache-card" :class="`is-${fresh.state}`" :aria-label="t('缓存')">
+          <div class="cache-card-head">
+            <Tomato :state="fresh.state" />
+            <strong class="cache-card-state">{{ fresh_state }}</strong>
+            <span v-if="fresh_meta" class="cache-card-meta">{{ fresh_meta }}</span>
+          </div>
+          <div v-if="fresh_cost" class="cache-cost-grid">
+            <div class="cache-cost-cell" :class="{ 'is-current': fresh.state !== 'cold' }">
+              <span class="cache-cost-label">{{ t('续聊命中') }}</span>
+              <strong class="cache-cost-value">{{ fresh_cost.hit }}</strong>
+            </div>
+            <div class="cache-cost-cell" :class="{ 'is-current': fresh.state === 'cold' }">
+              <span class="cache-cost-label">{{ t('过期重算') }}</span>
+              <span class="cache-cost-line">
+                <strong class="cache-cost-value">{{ fresh_cost.miss }}</strong>
+                <small v-if="fresh_cost.extra" class="cache-cost-extra">{{ fresh_cost.extra }}</small>
+              </span>
+            </div>
+          </div>
+          <p v-if="fresh.large && ['expiring', 'cold'].includes(fresh.state)" class="cache-large-tip">{{ t('上下文较大，换话题建议压缩或新开会话') }}</p>
+        </section>
+
+        <div v-if="health && health.state !== 'disabled'" class="cache-controls" :class="{ 'is-compact': !fresh }">
+          <div v-if="fresh" class="cache-control-row">
+            <span>{{ t('保鲜时长') }}</span>
+            <span class="cache-ttl-wrap">
+              <select class="cache-ttl" :value="fresh.ttl.seconds / 60" :aria-label="t('保鲜时长')" @change="choose_ttl">
+                <option v-for="minutes in ttl_options" :key="minutes" :value="minutes">{{ minutes * 60 === fresh.ttl.auto_seconds ? t('自动 {minutes} 分钟', { minutes }) : t('{minutes} 分钟', { minutes }) }}</option>
+              </select>
+              <svg class="cache-ttl-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </span>
+          </div>
+          <div class="cache-control-row">
+            <span class="cache-toggle-label" @click="save_settings({ enabled: !settings.enabled })">{{ t('显示缓存保鲜') }}</span>
+            <USwitch class="cache-toggle" size="xs" :model-value="settings.enabled" :aria-label="t('显示缓存保鲜')" @update:model-value="save_settings({ enabled: $event })" />
+          </div>
+          <small v-if="fresh" class="cache-note">{{ t('按厂商典型时长估算，服务端可能提前回收') }}</small>
+        </div>
+
+        <div v-if="$slots.actions" class="context-meter-actions"><slot name="actions" /></div>
       </div>
     </template>
   </UPopover>
@@ -193,10 +240,51 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
 .cache-fresh { display: inline-flex; align-items: center; color: var(--ui-text-dimmed); }
 .context-meter[data-mode="full"] .cache-fresh { margin-left: 6px; }
 .cache-fresh.is-expiring { color: var(--ui-warning); }
-dd.cache-fresh { justify-content: flex-end; }
-.cache-ttl { border: 0; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
-.context-meter-rows small.cache-large { color: var(--ui-warning); }
-.cache-toggle { margin-top: 8px; }
+/* Context & cache freshness popover: three distinct zones (context reading, inset cache card, quiet settings). */
+.context-meter-panel.is-context { width: min(272px, var(--reka-popover-content-available-width, calc(100vw - 24px))); gap: 10px; line-height: 18px; }
+.context-section { display: flex; flex-direction: column; gap: 7px; }
+.context-section .context-percent { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.context-section .context-percent.is-warn { color: var(--ui-warning); }
+.context-section .context-percent.is-error { color: var(--ui-error); }
+.context-meter-figures.is-sub { color: var(--ui-text-muted); font-size: 11.5px; font-weight: 400; }
+.context-section .context-meter-bar { height: 5px; margin: 0; border-radius: 999px; background: color-mix(in oklab, var(--ui-border-accented, var(--ui-border)) 72%, transparent); }
+.context-section .context-meter-bar > div { border-radius: 999px; transition: width .2s ease; }
+.context-unknown { margin: 0; color: var(--ui-text-dimmed); font-size: 11.5px; line-height: 16px; }
+.cache-card { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border: 1px solid color-mix(in oklab, var(--ui-border-accented, var(--ui-border)) 65%, transparent); border-radius: 8px; background: color-mix(in oklab, var(--ui-bg-elevated) 68%, transparent); }
+.cache-card.is-expiring { border-color: color-mix(in oklab, var(--ui-warning) 35%, var(--ui-border)); background: color-mix(in oklab, var(--ui-warning) 6%, var(--ui-bg-elevated)); }
+.cache-card-head { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.cache-card-state { color: var(--ui-text-highlighted); font-weight: 600; }
+.cache-card.is-expiring .cache-card-state { color: var(--ui-warning); }
+.cache-card.is-cold .cache-card-state { color: var(--ui-text); font-weight: 500; }
+.cache-card-meta { margin-left: auto; color: var(--ui-text-dimmed); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cache-card.is-warm .cache-card-meta { color: var(--ui-text-highlighted); font-weight: 500; }
+.cache-card.is-expiring .cache-card-meta { color: var(--ui-warning); font-weight: 600; }
+.cache-cost-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-top: 7px; border-top: 1px solid color-mix(in oklab, var(--ui-border) 75%, transparent); }
+.cache-cost-cell { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.cache-cost-cell + .cache-cost-cell { padding-left: 10px; border-left: 1px solid color-mix(in oklab, var(--ui-border) 75%, transparent); }
+.cache-cost-label { color: var(--ui-text-dimmed); font-size: 11px; line-height: 15px; }
+.cache-cost-line { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
+.cache-cost-value { color: var(--ui-text-muted); font-size: 12.5px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.cache-cost-cell.is-current .cache-cost-value { color: var(--ui-text-highlighted); font-weight: 600; }
+.cache-cost-extra { color: var(--ui-text-dimmed); font-size: 11px; line-height: 15px; font-variant-numeric: tabular-nums; }
+.cache-card.is-expiring .cache-cost-extra, .cache-card.is-cold .cache-cost-extra { color: var(--ui-warning); }
+.cache-large-tip { margin: 0; padding-top: 7px; border-top: 1px solid color-mix(in oklab, var(--ui-border) 75%, transparent); color: var(--ui-warning); font-size: 11px; line-height: 16px; }
+.cache-controls { display: flex; flex-direction: column; gap: 6px; }
+.cache-controls.is-compact { padding-top: 8px; border-top: 1px solid var(--ui-border); }
+.cache-control-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; color: var(--ui-text-muted); font-size: 12px; line-height: 18px; }
+.cache-ttl-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
+.cache-ttl { appearance: none; height: 24px; padding: 0 20px 0 8px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-bg); color: var(--ui-text); font: inherit; font-size: 11.5px; line-height: 22px; font-variant-numeric: tabular-nums; cursor: pointer; transition: border-color .15s, background-color .15s; }
+.cache-ttl:hover, .cache-ttl:focus-visible { border-color: var(--ui-border-accented, var(--ui-text-dimmed)); background: var(--ui-bg-elevated); outline: none; }
+.cache-ttl option { background: var(--ui-bg); color: var(--ui-text); }
+.cache-ttl-chevron { position: absolute; right: 5px; color: var(--ui-text-dimmed); pointer-events: none; }
+.cache-toggle-label { cursor: pointer; user-select: none; }
+.cache-toggle { flex: none; }
+.cache-note { color: var(--ui-text-dimmed); font-size: 11px; line-height: 15px; opacity: .88; }
+.context-meter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding-top: 8px; border-top: 1px solid var(--ui-border); color: var(--ui-text-dimmed); font-size: 11px; line-height: 16px; }
 /* Fingers need a bigger target than the 18px line; the reading itself stays small. */
-@media (pointer: coarse) { .context-meter, .token-usage { min-height: 32px; } }
+@media (pointer: coarse) {
+  .context-meter, .token-usage { min-height: 32px; }
+  .cache-control-row { min-height: 28px; }
+  .cache-ttl { height: 28px; line-height: 26px; }
+}
 </style>

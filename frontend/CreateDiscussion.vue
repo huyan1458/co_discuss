@@ -754,9 +754,12 @@ const summary = computed(() => {
     <Teleport defer to="#create-title-slot">
       <input ref="title_input" class="create-title" :class="{ 'is-missing': title_missing }" :value="value('title')" maxlength="80" autocomplete="off" spellcheck="false"
         :placeholder="t('这次要一起做什么？')" :aria-label="t('话题名称')" :aria-invalid="title_missing" @input="write('title', $event.target.value)" />
-      <!-- Two side-by-side tabs, not a required sequence: the room can be created from either (#36822 v16). -->
+      <!-- Two side-by-side tabs with numbered visual anchors on desktop; the room can be created from either (#37854). -->
       <span class="create-steps" role="tablist" :aria-label="t('新建房间')">
-        <button v-for="(label, index) in [t('成员'), t('房间设置')]" :key="label" type="button" role="tab" :aria-selected="step === index + 1" :class="{ 'is-current': step === index + 1 }" @click="step = index + 1">{{ label }}</button>
+        <template v-for="(label, index) in [t('成员'), t('房间设置')]" :key="label">
+          <i v-if="index > 0" class="create-step-line" aria-hidden="true" />
+          <button type="button" role="tab" :aria-selected="step === index + 1" :class="{ 'is-current': step === index + 1 }" @click="step = index + 1"><b>{{ index + 1 }}</b><span>{{ label }}</span></button>
+        </template>
       </span>
     </Teleport>
     <RosterPicker ref="roster" class="create-roster" :step="step" :entries="roster_entries" :members="selected_names" :modes="selected" :host="host" :host-options="host_options" :api="roster_api"
@@ -948,10 +951,13 @@ const summary = computed(() => {
 .create-title:focus { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); }
 .create-title.is-missing { border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--ui-error); animation: create-nudge .32s; }
 @keyframes create-nudge { 25% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
-.create-steps { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); color: var(--ui-text-dimmed); font-size: 12.5px; font-weight: 400; }
-.create-steps button { padding: 5px 14px; border-radius: 8px; }
-.create-steps button:hover { color: var(--ui-text-highlighted); }
-.create-steps .is-current { color: var(--ui-text-highlighted); background: var(--ui-bg-accented); box-shadow: inset 0 0 0 1px var(--ui-border-muted); font-weight: 600; }
+.create-steps { display: inline-flex; flex: none; align-items: center; gap: 6px; color: var(--ui-text-muted); font-size: 13.5px; font-weight: 500; }
+.create-steps button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 9px; color: var(--ui-text-muted); transition: color .15s, background .15s; }
+.create-steps button:hover { color: var(--ui-text-highlighted); background: color-mix(in srgb, var(--ui-bg-elevated) 80%, transparent); }
+.create-steps b { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ui-border-accented); color: var(--ui-text-muted); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.create-steps .create-step-line { width: 28px; height: 1px; background: var(--ui-border); flex: none; }
+.create-steps .is-current { color: var(--ui-text-highlighted); font-weight: 600; }
+.create-steps .is-current b { background: var(--ui-text-highlighted); color: var(--ui-bg); box-shadow: none; }
 .create-block .create-workflow { min-height: 44px; }
 .create-block .create-workflow > :deep(.workflow-select-trigger) { flex: 1; min-width: 0; height: 44px; }
 
@@ -1050,8 +1056,10 @@ const summary = computed(() => {
 @media (max-width: 860px) {
   .create-notices { padding: 8px 12px 0; }
   .create-title { width: 100%; height: 34px; padding: 0 8px; font-size: 15px; }
-  .create-steps { grid-column: 1 / -1; font-size: 14px; }
-  .create-steps button { flex: 1; min-height: 34px; padding: 4px; }
+  .create-steps { grid-column: 1 / -1; gap: 4px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ui-bg-elevated) 70%, transparent); font-size: 14px; }
+  .create-steps .create-step-line, .create-steps b { display: none; }
+  .create-steps button { flex: 1; justify-content: center; min-height: 34px; padding: 4px; border-radius: 8px; color: var(--ui-text-dimmed); font-weight: 400; }
+  .create-steps .is-current { color: var(--ui-text-highlighted); background: var(--ui-bg-accented); box-shadow: inset 0 0 0 1px var(--ui-border-muted); font-weight: 600; }
   /* Step 2 on a phone: one column, the preview after the settings. */
   .create-setup { display: block; overflow: auto; }
   .create-sx { overflow: visible; padding: 18px 16px 6px; }

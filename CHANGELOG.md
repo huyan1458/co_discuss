@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.85 (2026-12-17 21:00)
+
+- New: Scheduled bot results can be handed to MOSS private chats, group chats, or another linked bot window.
+- Changed: “AI software” shows the previous scan when available, so the list opens faster.
+- Changed: Member cards show cache status, time left, and the cost of continuing before or after expiry more clearly.
+
 ## 0.6.84 (2026-12-17 11:16)
 
 - New: Choose a platform for advisors and other presets before adding them while creating a room or inviting members. Their prompts and skills carry over.

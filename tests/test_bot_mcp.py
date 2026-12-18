@@ -594,6 +594,31 @@ class BotMCPTests(unittest.TestCase):
         view = client.room(f"/{room}")[1]
         self.assertEqual([r for r in view["free"]["requests"] if r["status"] in ("pending", "delivering")], [])
 
+    def test_scheduled_answer_can_be_handed_to_moss_windows_and_other_bots(self):
+        client = self._start_client()
+        room = client.create()["id"]
+        private_status, private_room = client.room("", {"title": "私信", "host": "Claude", "system_kind": "steward_private",
+            "members": [{"name": "Claude", "token": self.host_token, "adapter": "claude"}]})
+        self.assertEqual(private_status, 201, private_room)
+        group_status, group_room = client.room("", {"title": "热点群", "host": "Claude", "system_kind": "steward_group",
+            "window": {"channel": "qq", "chat_id": "10001"},
+            "members": [{"name": "Claude", "token": self.host_token, "adapter": "claude"}]})
+        self.assertEqual(group_status, 201, group_room)
+        other_bot = client.create("other_bot")["id"]
+        for slot, target in (("p", private_room["id"]), ("g", group_room["id"]), ("b", other_bot)):
+            self._schedule_handoff(room, target, instruction="收到请处理")
+            _, ticket = self._scheduled_run(client, room, slot)
+            self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="热点内容 " + slot)["structuredContent"]["ok"])
+            messages = client.room(f"/{target}/messages")[1]["messages"]
+            self.assertEqual(len(messages), 1, target)
+            self.assertIn("热点内容 " + slot, messages[0]["text"])
+        # Self-handoff stays refused without losing the answer.
+        self._schedule_handoff(room, room, instruction="循环")
+        _, ticket = self._scheduled_run(client, room, "s")
+        self.assertTrue(client.tool("submit_answer", ticket=ticket, answer="自转交测试")["structuredContent"]["ok"])
+        notices = [m for m in client.room(f"/{room}/messages")[1]["messages"] if m["source"] == "notice"]
+        self.assertTrue(any("没有转交出去" in m["text"] for m in notices), notices)
+
     def test_empty_instruction_is_said_so_and_any_error_keeps_the_answer(self):
         client = self._start_client()
         room, target = client.create()["id"], self._project_room(client, "AI热点快讯")

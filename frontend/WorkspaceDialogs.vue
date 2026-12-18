@@ -13,6 +13,7 @@ import WeixinSettings from "./WeixinSettings.vue";
 import TimezonePicker from "./TimezonePicker.vue";
 import LanguagePicker from "./LanguagePicker.vue";
 import { t } from "./i18n.js";
+import { cache_scope, preload_software_cache } from "./latest-guard.js";
 import { adapter_profile } from "../runner/adapters/profiles.mjs";
 
 const props = defineProps({ targetRoom: { type: Object, default: null }, targetFolder: { type: Object, default: null }, readingOptions: { type: Array, default: () => [] }, effectOptions: { type: Array, default: () => [] }, foldOptions: { type: Array, default: () => [] }, foldKeepOptions: { type: Array, default: () => [] }, cardTextOptions: { type: Array, default: () => [] }, roomArchiveOptions: { type: Array, default: () => [] } });
@@ -31,6 +32,15 @@ watch(mode, (value) => { if (value) rendered_mode.value = value; });
 const create_step = ref(1);
 watch(mode, (value) => { if (value === "create") create_step.value = 1; });
 const { view, bridge, act, is_running } = inject("discussion");
+// Preload the computer's AI software list once connected so Settings → AI 软件 opens populated even on a new device.
+watch(
+  () => [Boolean(view.value.launch?.available), cache_scope(view.value), Boolean(view.value.share), Boolean(view.value.admin?.local), Boolean(view.value.device?.needs)],
+  ([available, scope, share, local, needs]) => {
+    if (!available || share || (!local && needs)) return;
+    preload_software_cache(bridge, scope)?.catch(() => {});
+  },
+  { immediate: true },
+);
 // Nor does opening 新建房间 on a touch screen (phone or tablet) focus the topic: the on-screen keyboard would cover the roster
 // before anything is chosen (room #37279, #37289). Checked when the panel opens, so no listener is needed.
 const skip_autofocus = (event) => { if (mode.value === "create" && globalThis.matchMedia?.("(pointer: coarse)").matches) event.preventDefault(); };

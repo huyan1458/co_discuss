@@ -6506,8 +6506,10 @@ def send_bot_handoff(connection, home, member, handoff, answer, execution_id):
         if not row:
             raise PermissionError(Text("主理人窗口不存在或已存档"))
         target = row["room_id"]
-    elif source == target or not moss_bot_room_visible(connection, target):
-        raise PermissionError(Text("目标房间不是可见的协作房间"))
+    else:
+        entry = connection.execute("SELECT system_kind FROM room_directory WHERE room_id=?", (target,)).fetchone()
+        if source == target or not entry or entry["system_kind"] not in ("", *MOSS_WINDOW_KINDS, bot_mcp.KIND):
+            raise PermissionError(Text("目标房间不存在或不可转交"))
     limit = moss_relay_setting(home)
     room = require_room(connection, target, enforce_limits=False)
     if room["archived"]:

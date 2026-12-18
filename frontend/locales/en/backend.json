@@ -1299,6 +1299,7 @@
   "附件 {name} 超过本站点 {limit} MiB 的单个附件上限，跨房消息未发出": "Attachment {name} exceeds this site's {limit} MiB per-file limit; the cross-room message was not sent.",
   "回报委托结果的附件请放进本次回答（message post --attachment），room-post 不带附件": "Put attachments for a delegation result in this answer (message post --attachment); room-post does not carry them here.",
   "目标房间不是可见的协作房间": "The target room is not a visible collaboration room.",
+  "目标房间不存在或不可转交": "The target room does not exist or cannot receive hand-offs.",
   "定时任务「{task}」的回答 #{answer} 已转交给「{target}」": "The answer #{answer} of scheduled task “{task}” was handed to “{target}”.",
   "主理人": "Main MOSS",
   "房主为这条定时任务预设的指令：\n{instruction}": "Instruction the owner preset for this scheduled task:\n{instruction}",

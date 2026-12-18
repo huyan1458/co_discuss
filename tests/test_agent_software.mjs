@@ -10,7 +10,7 @@ import { admin_cli } from '../runner/admin_cli.mjs';
 import { card_platform_ready, cached_quotas, launch_settings, refresh_account_quotas, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { member_delivery_block } from '../runner/free_runner.mjs';
 import { set_software_disabled } from '../runner/launch_settings.mjs';
-import { read_software_cache, write_software_cache } from '../frontend/latest-guard.js';
+import { preload_software_cache, read_software_cache, read_software_snapshot, write_software_cache } from '../frontend/latest-guard.js';
 
 function home_with_device(t, device = 'dev1') {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-software-'));
@@ -191,4 +191,50 @@ test('the software list cache is isolated per computer and survives a full store
   once.setItem = (key, value) => { once.setItem = real; throw new Error('quota'); };
   write_software_cache('http://local|local|', claude, once);
   assert.deepEqual(read_software_cache('http://local|local|', once), claude);
+});
+
+test('agent-software list uses the local disk snapshot cache and overlays live disabled state', async t => {
+  const home = home_with_device(t);
+  const now = Date.now();
+  writeFileSync(join(home, 'software-list-cache.json'), JSON.stringify({
+    checked_at: now,
+    items: [{ id: 'claude', label: 'Claude Code', installed: true, status: 'ok', disabled: false }],
+  }));
+  const first = await agent_software_command(home, {}, { browser: true, env: {}, now: now + 1000 });
+  assert.equal(first.items.length, 1);
+  assert.equal(first.items[0].id, 'claude');
+  assert.equal(first.items[0].disabled, false);
+
+  // Toggling disable updates both live state and the cached list without re-probing.
+  const disabled = await agent_software_command(home, { action: 'disable', id: 'claude' }, { browser: true, env: {}, now: now + 2000 });
+  assert.equal(disabled.items[0].disabled, true);
+  assert.deepEqual(disabled.disabled_software, ['claude']);
+
+  // A subsequent list still hits the fresh cache and reflects the disabled flag.
+  const again = await agent_software_command(home, {}, { browser: true, env: {}, now: now + 3000 });
+  assert.equal(again.items[0].disabled, true);
+  assert.deepEqual(again.disabled_software, ['claude']);
+});
+
+test('preload_software_cache shares an in-flight read and populates both memory and browser storage', async () => {
+  const storage = memory_storage();
+  const scope = 'https://ai-co-discuss.pages.dev|machine-1|';
+  let calls = 0;
+  let finish;
+  const bridge = {
+    local_request(action) {
+      assert.equal(action, 'agent-software');
+      calls += 1;
+      return new Promise(resolve => { finish = resolve; });
+    },
+  };
+  const first = preload_software_cache(bridge, scope, { storage });
+  const second = preload_software_cache(bridge, scope, { force: true, storage });
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  const payload = { items: [{ id: 'claude', label: 'Claude Code', status: 'ok' }], disabled_software: [] };
+  finish(payload);
+  assert.deepEqual(await first, payload);
+  assert.deepEqual(read_software_snapshot(scope, storage), payload);
+  assert.deepEqual(read_software_cache(scope, storage), payload);
 });

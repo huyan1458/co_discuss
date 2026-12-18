@@ -898,6 +898,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-slot-remove .iconify { width: 12px; height: 12px; }
 .roster-slot-remove:focus-visible { display: grid; }
 @media (hover: hover) { .roster-slot:hover .roster-slot-remove { display: grid; } }
+@media (hover: none), (pointer: coarse) { .roster-slot-remove { display: grid; } }
 .roster-slot-empty { align-self: center; color: var(--ui-text-dimmed); font-size: 12px; white-space: nowrap; }
 .roster-dock-actions { display: flex; flex: none; align-items: center; gap: 8px; }
 .roster-dock-count > span.is-warn { color: light-dark(#9a6700, #e0b44a); font-weight: 600; }
@@ -928,8 +929,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-main > .roster-side { transition: var(--slide), opacity 220ms ease-out, visibility 0s linear 0s; }
   .roster-picker:not(.has-pane) .roster-main > .roster-side { opacity: 0; visibility: hidden; transform: translate3d(0, 16px, 0);
     transition: var(--slide), opacity 220ms ease-out, visibility 0s linear 511ms; }
-  /* 档案 and the prompt cover the roster below the card, with room for their text (#35961). */
-  .roster-side { grid-column: 1; grid-row: 2; z-index: 5; background: var(--ui-bg); }
+  /* 档案 covers the roster below the card on tablets; on phones (< 560px) it covers the stage too (#37867, #37876). */
+  .roster-side { grid-column: 1; grid-row: 2; z-index: 5; border-left: 0; background: var(--ui-bg); }
   .roster-head { height: 44px; padding: 0 14px; }
   .roster-body { padding: 12px 14px 14px; }
   .roster-side .roster-body { padding: 14px 16px 18px; }
@@ -970,7 +971,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-actions.is-dirty { padding-right: 110px; }
   .roster-count { margin-left: auto; white-space: nowrap; }
   .roster-actions .roster-cta, .roster-actions .roster-link { width: 36px; height: 32px; padding: 0; justify-content: center; border-radius: 9px; }
-  .roster-actions .roster-cta { flex: 1 0 32px; container-type: inline-size; }
+  .roster-actions .roster-cta { flex: 1 0 32px; max-width: 200px; container-type: inline-size; }
   .roster-actions .roster-link > span:not(.iconify) { display: none; }
   @container (width < 88px) {
     .roster-actions .roster-cta > span:not(.iconify) { display: none; }
@@ -982,7 +983,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-dock-count b { font-size: 20px; }
   .roster-dock-count b small, .roster-dock-count > span { display: none; }
   /* The slots scroll on their own; the next-step button keeps its place at the end (#35961). */
-  .roster-slots { padding: 12px 4px 6px; mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); }
+  .roster-slots { gap: 12px; padding: 12px 8px 6px; mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); }
   .roster-slot { width: 40px; }
   /* Step 2 on a phone: the dock keeps only the count, back and create (#35996). */
   .is-step-2 .roster-slots { display: none; }
@@ -991,5 +992,47 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .is-step-2 .roster-dock-count { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
   .is-step-2 .roster-dock-count > span.is-warn { display: -webkit-box; margin: 0; overflow: hidden; font-size: 11.5px; line-height: 1.35; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .roster-mini { width: 40px; height: 52px; }
+}
+@media (max-width: 559px) {
+  .roster-side { grid-row: 1 / -1; }
+  .roster-side-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .roster-side-title small { display: inline; }
+}
+@media (min-width: 560px) and (max-width: 860px) {
+  /* Tablet portrait: keep the stacked flow, but give the stage card, roster density and dock balanced proportions (#37856, #37862). */
+  .roster-head { height: 46px; padding: 0 20px; }
+  .roster-body { padding: 14px 20px 18px; }
+  .roster-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+  .roster-stage-inner { gap: 18px; padding: 16px 20px; }
+  .roster-cardwrap { width: clamp(136px, 20vw, 156px); }
+  .roster-card { border-radius: 14px; }
+  .roster-card-sign { top: 8px; left: 8px; width: 22px; height: 22px; }
+  .roster-card .roster-skin { top: 8px; right: 8px; height: 22px; padding: 0 8px; font-size: 10.5px; }
+  .roster-dochint { bottom: 8px; height: 22px; padding: 0 10px; font-size: 11px; }
+  .roster-nmrow { gap: 10px; }
+  .roster-title { font-size: 26px; }
+  .roster-host { width: auto; height: 28px; padding: 0 11px 0 9px; font-size: 12px; }
+  .roster-host > span { display: inline; }
+  .roster-description { margin-top: 6px; font-size: 13px; line-height: 1.5; height: auto !important; max-height: 40px; }
+  .roster-spec { gap: 8px 18px; margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+  .roster-spec dt { font-size: 11px; }
+  .roster-spec dd { font-size: 13px; }
+  .roster-savebar { right: 20px; bottom: 16px; gap: 6px; }
+  .roster-savebar > button, .roster-savebar button.is-icon { height: 34px; }
+  .roster-savebar button.is-icon { width: 34px; }
+  .roster-savebar > button:not(.is-icon) { width: auto; padding: 0 11px; }
+  .roster-savebar > button > span:not(.iconify) { display: inline; }
+  .roster-actions { gap: 8px; padding-top: 12px; }
+  .roster-actions.is-new { padding-right: 164px; }
+  .roster-actions.is-dirty { padding-right: 172px; }
+  .roster-actions .roster-cta, .roster-actions .roster-link { height: 34px; }
+  .roster-actions .roster-link { width: auto; padding: 0 12px; }
+  .roster-actions .roster-link > span:not(.iconify) { display: inline; }
+  .roster-dock { gap: 16px; height: 104px; padding: 0 20px; }
+  .roster-dock-count b { font-size: 24px; }
+  .roster-dock-count b small { display: inline; }
+  .roster-slots { gap: 12px; padding: 14px 8px 6px; }
+  .roster-slot { width: 52px; }
+  .roster-mini { width: 52px; height: 68px; border-radius: 9px; }
 }
 </style>
