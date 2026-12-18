@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.86 (2026-12-18 04:41)
+
+- New: Codex, Antigravity, CodeBuddy, Model API, Doubao, and TRAE now support read-only and writable approval modes for out-of-tier actions.
+- New: Doubao and TRAE now support “Read-only” and “Can write” tiers instead of requiring full access.
+- New: Rooms created by MOSS are placed in the “MOSS delegations” folder by default and can be converted to regular rooms from the menu.
+- Changed: When a preset’s platform is not configured, the member picker shows “Switch CLI” and a “Configure” shortcut.
+
 ## 0.6.85 (2026-12-17 21:00)
 
 - New: Scheduled bot results can be handed to MOSS private chats, group chats, or another linked bot window.
