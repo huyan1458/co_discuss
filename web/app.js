@@ -10259,6 +10259,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     receive_experience(settings.host_experience, experience_scope, experience_order);
     state.launch.full_access_only = settings.full_access_only || [];
     state.launch.restricted_access = settings.restricted_access || [];
+    state.launch.version_warnings = settings.version_warnings || [];
     state.launch.software_availability = settings.software_availability || [];
     state.launch.disabled_software = Array.isArray(settings.disabled_software) ? settings.disabled_software : [];
     state.launch.os_platform = settings.os_platform || "";
@@ -12199,8 +12200,19 @@ function full_only_hint(adapter) {
 /** Explain the installed version of the effective connection, without raising its selected access. */
 function restricted_access_hint(profile) {
   const access = profile?.restricted_access ?? state.launch.restricted_access?.find(item =>
-    item.adapter === profile?.adapter && item.executable === profile?.executable)?.access;
+    item.adapter === profile?.adapter && (!profile?.executable || item.executable === profile?.executable))?.access;
   return access?.supported === false ? server_text(access.reason_text, access.reason) : "";
+}
+
+/** Non-blocking warning when the installed software version exceeds CoDiscuss's verified baseline. */
+function unverified_version_hint(profile) {
+  if (restricted_access_hint(profile)) return "";
+  const access = profile?.restricted_access ?? state.launch.restricted_access?.find(item =>
+    item.adapter === profile?.adapter && (!profile?.executable || item.executable === profile?.executable))?.access;
+  if (access?.unverified) return server_text(access.warning_text, access.warning);
+  const warning = profile?.version_warning ?? state.launch.version_warnings?.find(item =>
+    item.adapter === profile?.adapter && (!profile?.executable || item.executable === profile?.executable))?.warning;
+  return warning?.unverified ? server_text(warning.reason_text, warning.reason) : "";
 }
 
 /**
@@ -15079,10 +15091,10 @@ function change_view_theme(theme) {
   try { localStorage.setItem(THEME_STORAGE_KEY, document.documentElement.dataset.theme); } catch { /* Keep the session preference. */ }
 }
 
-window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
+window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, server_text, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
   write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, preset_platform_profile, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
-  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
+  save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, unverified_version_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, apply_disabled_software, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,
   upload_composer_media_inputs, release_composer_media_inputs, snapshot_media_references, preview_media_reference, write_create_media,

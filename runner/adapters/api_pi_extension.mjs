@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 // Pi's extension loader binds static SDK imports to its own bundled modules.
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { execute_tool, extension_context, participant_tools } from './api.mjs';
-import { PI_PROVIDER, PI_TEXT_PROVIDER, pi_provider } from './api_pi.mjs';
+import { APPROVAL_PREFIX, PI_PROVIDER, PI_TEXT_PROVIDER, pi_provider } from './api_pi.mjs';
 import { takes_images } from './profiles.mjs';
 import { web_tools } from './api_web.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
@@ -61,30 +61,38 @@ function inside(target, folders) {
 
 const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
 const WRITE_TOOLS = new Set(['write', 'edit']);
+const APPROVAL_DIALOG_TIMEOUT_MS = 125_000;
 
 /** Check the real path and hand Pi that same absolute path. */
 function confined_file(confine, input, writing, cwd) {
   const field = Object.hasOwn(input, 'path') ? 'path' : Object.hasOwn(input, 'file_path') ? 'file_path' : '';
   try {
     const target = pi_tool_path(field ? input[field] : '.', cwd);
-    if (target !== target.replace(UNICODE_SPACES, ' ')) return '无法安全解析文件路径 / Cannot safely resolve the file path';
+    if (target !== target.replace(UNICODE_SPACES, ' ')) return { reason: '无法安全解析文件路径 / Cannot safely resolve the file path', askable: false };
     const in_service = inside(target, [confine.service]);
     if (writing) {
       // A workflow skill tree may contain this member's explicitly writable knowledge directory.
       const protected_skill = inside(target, confine.task_skills) && !inside(target, confine.knowledge);
       if (protected_skill || inside(target, confine.denied) || (in_service && !inside(target, confine.owned))) {
-        return '该路径属于只读或服务受保护目录，禁止编辑 / Cannot edit a read-only or protected service path';
+        return { reason: '该路径属于只读或服务受保护目录，禁止编辑 / Cannot edit a read-only or protected service path', askable: false };
       }
       if (!confine.full && !inside(target, confine.writable)) {
-        return '项目文件只读或路径未授予写权限 / Path is not writable at this access level';
+        if (confine.read_only_project && inside(target, [confine.read_only_project])) {
+          return { reason: '项目文件只读或路径未授予写权限 / Path is not writable at this access level', askable: false };
+        }
+        if (field) input[field] = target;
+        return { reason: '项目文件只读或路径未授予写权限 / Path is not writable at this access level', askable: true };
       }
     } else if (basename(target).toLowerCase().endsWith('.access.json') || inside(target, confine.private_files)
-      || (in_service && !inside(target, confine.service_readable)) || !inside(target, confine.readable)) {
-      return '当前权限档只能读取授权路径和本成员的非凭据运行文件 / Read access is limited to authorized paths';
+      || (in_service && !inside(target, confine.service_readable))) {
+      return { reason: '当前权限档只能读取授权路径和本成员的非凭据运行文件 / Read access is limited to authorized paths', askable: false };
+    } else if (!inside(target, confine.readable)) {
+      if (field) input[field] = target;
+      return { reason: '当前权限档只能读取授权路径和本成员的非凭据运行文件 / Read access is limited to authorized paths', askable: true };
     }
     if (field) input[field] = target;
   } catch {
-    return '无法安全解析文件路径 / Cannot safely resolve the file path';
+    return { reason: '无法安全解析文件路径 / Cannot safely resolve the file path', askable: false };
   }
 }
 
@@ -93,16 +101,33 @@ export function confined_call(confine, event, cwd = process.cwd()) {
   const input = event.input || {};
   const writing = WRITE_TOOLS.has(event.toolName);
   if (writing || (!confine.full && READ_TOOLS.has(event.toolName))) {
-    const reason = confined_file(confine, input, writing, cwd);
-    return reason ? { block: true, reason } : undefined;
+    const verdict = confined_file(confine, input, writing, cwd);
+    return verdict ? { block: true, askable: verdict.askable, reason: verdict.reason } : undefined;
   }
   if (confine.full) return undefined;
   if (['bash', 'powershell'].includes(event.toolName)) {
     return allowed_command(input.command, confine.extra_commands || []) ? undefined
-      : { block: true, reason: '命令只能是单条 codiscuss 任务子命令，参数必须是字面值。正文含特殊符号时请通过 --body-file 提交 / Only one codiscuss task command with literal arguments is allowed. Use --body-file for text with special characters' };
+      : { block: true, askable: true, reason: '命令只能是单条 codiscuss 任务子命令，参数必须是字面值。正文含特殊符号时请通过 --body-file 提交 / Only one codiscuss task command with literal arguments is allowed. Use --body-file for text with special characters' };
   }
   return confine.tools.includes(event.toolName) ? undefined
-    : { block: true, reason: '当前权限档不允许使用此工具 / This tool is not allowed at the current access level' };
+    : { block: true, askable: false, reason: '当前权限档不允许使用此工具 / This tool is not allowed at the current access level' };
+}
+
+/** Ask the runner over Pi's extension UI channel when an askable tool call exceeds the tier. */
+async function check_confined_call(confine, event, ctx) {
+  const verdict = confined_call(confine, event, ctx?.cwd);
+  if (!verdict) return undefined;
+  if (!confine.ask || !verdict.askable || typeof ctx?.ui?.select !== 'function') {
+    return { block: true, reason: verdict.reason };
+  }
+  const title = `${APPROVAL_PREFIX}${JSON.stringify({ tool: event.toolName, input: event.input || {} })}`;
+  const decision = await ctx.ui.select(title, ['allow', 'deny', 'expired'], { timeout: APPROVAL_DIALOG_TIMEOUT_MS });
+  if (decision === 'allow') return undefined;
+  if (decision === 'too_long') {
+    return { block: true, reason: '命令过长，请缩短命令或改用脚本文件后重试。 / Command too long. Shorten it or use a script file, then try again.' };
+  }
+  if (decision === 'deny') return { block: true, reason: '房主拒绝 / The session owner declined.' };
+  return { block: true, reason: '审批超时 / Approval timed out.' };
 }
 
 /** The model-facing text of one tool result: file tools return text, the rest JSON. */
@@ -133,7 +158,10 @@ export default function codiscuss_room(pi) {
     pi.on('session_start', () => pi.setActiveTools(allowed));
     pi.on('tool_call', event => allowed.includes(event.toolName) ? undefined :
       { block: true, reason: '外部成员不能使用此工具 / Tool is not available for an external member' });
-  } else if (setup.confine) pi.on('tool_call', (event, ctx) => confined_call({ ...setup.confine, extra_commands: setup.extra_commands || [], tools: definitions.map(item => item.name) }, event, ctx.cwd));
+  } else if (setup.confine) {
+    const confine = { ...setup.confine, extra_commands: setup.extra_commands || [], tools: definitions.map(item => item.name) };
+    pi.on('tool_call', (event, ctx) => check_confined_call(confine, event, ctx));
+  }
   for (const definition of definitions) {
     pi.registerTool({
       name: definition.name, label: definition.name, description: definition.description,

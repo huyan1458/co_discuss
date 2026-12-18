@@ -3132,7 +3132,8 @@ test('Doubao setup enables invitations only under full access', async t => {
   save_launch_settings(home, { participants: defaults });
   assert.equal(card_platform_ready(home, 'Doubao-review'), true);
   assert.deepEqual(participant_profile('Doubao-review', launch_settings(home).participants, { project_access: 'full' }), defaults.Doubao);
-  assert.throws(() => participant_profile('Doubao-review', defaults, { project_access: 'read' }));
+  assert.deepEqual(participant_profile('Doubao-review', defaults, { project_access: 'read' }), defaults.Doubao);
+  assert.deepEqual(participant_profile('Doubao-review', defaults, { project_access: 'write' }), defaults.Doubao);
 });
 
 test('Doubao resumes with native arguments and captures the terminal text once', async t => {
@@ -3159,9 +3160,10 @@ test('Doubao resumes with native arguments and captures the terminal text once',
   assert.equal(turn.result.steer, undefined);
 });
 
-test('Doubao only accepts explicit full access and classifies missing login', async t => {
+test('Doubao supports read/write/full with ask and classifies missing login', async t => {
   const profile = adapter_profile('doubao');
-  assert.deepEqual(profile.access_levels, ['full']);
+  assert.deepEqual(profile.access_levels, ['read', 'write', 'full']);
+  assert.deepEqual(profile.capabilities.ask, ['read', 'write']);
   assert.equal(setup_clients().find(client => client.key === 'doubao').allow_cmd, true);
   assert.equal(resolve_launch({ adapter: 'doubao' }, launch_policy('guest')).allowed, false);
   assert.equal(profile.capabilities.capture, 'final_remark');
@@ -3170,7 +3172,7 @@ test('Doubao only accepts explicit full access and classifies missing login', as
   assert.equal(profile.copy_bound, false);
   assert.equal(adapter_of('doubao').session.branch, undefined);
   assert.equal(adapter_of('doubao').session.compact, undefined);
-  for (const project_access of [undefined, 'read', 'write', 'auto']) {
+  for (const project_access of [undefined, 'auto']) {
     assert.throws(() => adapter_of('doubao').invocation({ project_access }, {}, {}), /全放开/);
   }
   const turn = await headless_turn(t, 'doubao', [], { stderr: 'login_required: sign in', exit_code: 4 });
@@ -3316,7 +3318,7 @@ test('DSH exposes the tested project tiers and excludes automatic lockdown', asy
 test('DSH restricted delivery requires the local guard and carries only the granted directory roots', t => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-guard-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const { executable } = dsh_version_fixture(root, '0.2.2-rc.3');
+  const { executable } = dsh_version_fixture(root, '0.3.0-rc.3');
   const project = join(root, 'project'), draft = join(root, 'draft');
   const knowledge = join(root, 'workflow', 'knowledge'), writable = join(root, 'extra-write'), readonly = join(root, 'extra-read');
   const task = { id: 'guard-test', access_path: join(root, 'access.json'), prompt: 'fixture', draft_directory: draft,
@@ -3354,27 +3356,95 @@ function dsh_version_fixture(root, version) {
   return { executable, manifest };
 }
 
-test('DSH version eligibility follows the installation and refuses old restricted rooms before spawn', async t => {
+test('DSH allows newer unverified versions with a warning while refusing below-minimum or broken runtime contracts', async t => {
   const { resolve_launch } = await import('../runner/adapters/index.mjs');
+  const { apply: apply_lockdown } = await import('../runner/adapters/deepseek_harness_lockdown.mjs');
   const installation_access = profile => resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
   const root = mkdtempSync(join(tmpdir(), 'dsh-version-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { executable, manifest } = dsh_version_fixture(root, '0.2.2-rc.3');
+  const entry = process.platform === 'win32' ? join(root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js') : executable;
   const profile = { adapter: 'deepseek_harness', executable, cwd: root, project_access: 'read' };
   assert.deepEqual(installation_access(profile), { supported: true, version: '0.2.2-rc.3', verified_version: '0.2.2-rc.3' });
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.3' }));
+  assert.deepEqual(installation_access(profile), { supported: true, version: '0.3.0-rc.3', verified_version: '0.3.0-rc.3' });
   assert.equal(installation_access({ ...profile, adapter: 'grok_cli' }), null);
-  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.3' }));
+
+  // Newer unverified versions (e.g. 0.4.0) warn without blocking restricted tiers, invitations or invocations.
+  const task = { id: 'newer-room', access_path: join(root, 'access.json'), prompt: 'allowed with warning' };
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0' }));
+  const newer = installation_access(profile);
+  assert.equal(newer.supported, true);
+  assert.equal(newer.unverified, true);
+  assert.equal(newer.version, '0.4.0');
+  assert.equal(newer.verified_version, '0.3.0-rc.3');
+  assert.equal(newer.warning_text?.params?.version, '0.4.0');
+  assert.equal(resolve_launch(profile, launch_policy('member', { project_access: 'read' })).allowed, true);
+  for (const project_access of ['read', 'write']) {
+    assert.equal(participant_profile('DSH', { DSH: { ...profile, project_access } }, { cwd: root }, false).project_access, project_access);
+    assert.ok(adapter_of(profile.adapter).invocation({ ...profile, project_access }, {}, task).args.some(arg => arg.endsWith('-lockdown.yaml')));
+  }
+
+  // Runtime fail-closed contract: missing ctx.tools.guard or presence of run_code aborts before providing codiscussLockdown.
+  const base_config = { cwd: root, writable: [root], protected_dirs: [], skill_dirs: [], extra_commands: [] };
+  const make_ctx = ({ with_guard = true, with_run_code = false } = {}) => {
+    const registered = new Map([['read', {}], ['write', {}], ['edit', {}], ['apply_patch', {}]]);
+    const listeners = [];
+    const guards = [];
+    let provided = false;
+    return {
+      fs: { resolve: async p => ({ displayPath: p, targetKey: p }), checkedTarget: async x => x },
+      shell: { execute: async () => ({}) },
+      tools: {
+        register: def => registered.set(def.name, def),
+        get: (name) => (name === 'run_code' && with_run_code ? {} : registered.get(name)),
+        ...(with_guard ? { guard: fn => guards.push(fn) } : {}),
+      },
+      on: (event, fn) => listeners.push([event, fn]),
+      provide: (service, val) => { if (service === 'codiscussLockdown' && val) provided = true; },
+      state: () => ({ provided, listeners, guards }),
+    };
+  };
+  const no_guard_ctx = make_ctx({ with_guard: false });
+  await assert.rejects(apply_lockdown(no_guard_ctx, base_config, entry), /内部工具接口已变化|internal tool interfaces changed/);
+  assert.equal(no_guard_ctx.state().provided, false);
+
+  const run_code_ctx = make_ctx({ with_guard: true, with_run_code: true });
+  await apply_lockdown(run_code_ctx, base_config, entry);
+  const [, on_created_bad] = run_code_ctx.state().listeners.find(([ev]) => ev === 'agent/created');
+  assert.throws(() => on_created_bad({ agent: { ctx: { tools: { restrict() {} } } } }), /内部工具接口已变化|internal tool interfaces changed/);
+
+  const good_ctx = make_ctx({ with_guard: true, with_run_code: false });
+  await apply_lockdown(good_ctx, base_config, entry);
+  assert.equal(good_ctx.state().provided, true);
+  assert.equal(good_ctx.state().guards[0]({ name: 'pwsh', host: undefined }), undefined);
+  assert.match(good_ctx.state().guards[0]({ name: 'subagent', host: undefined }), /不允许调用工具|does not allow/);
+  assert.match(good_ctx.state().guards[0]({ name: 'pwsh', host: { id: 'remote' } }), /不允许调用工具|does not allow/);
+  let restricted_allow = null;
+  const [, on_created_ok] = good_ctx.state().listeners.find(([ev]) => ev === 'agent/created');
+  on_created_ok({ agent: { ctx: { tools: { restrict: ({ allow }) => { restricted_allow = allow; } } } } });
+  assert.deepEqual(restricted_allow, ['pwsh', 'read', 'write', 'edit', 'apply_patch']);
+
+  // Below minimum supported version (< 0.2.2-rc.3) or missing manifest is still refused before spawn with error_text preserved.
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.1' }));
   const status = installation_access(profile);
   const decision = resolve_launch(profile, launch_policy('member', { project_access: 'read' }));
   assert.equal(decision.allowed, false);
   assert.deepEqual(decision.missing, ['restricted_access']);
-  assert.equal(decision.reason, status.reason);
   assert.equal(status.supported, false);
-  assert.deepEqual(status.reason_text.params, { version: '0.2.3', verified: '0.2.2-rc.3' });
-  const task = { id: 'old-room', access_path: join(root, 'access.json'), prompt: 'must not start' };
-  for (const project_access of ['read', 'write']) {
-    await assert.rejects(deliver_task({ ...profile, project_access }, {}, task, () => assert.fail('must refuse before spawn')),
-      error => /0\.2\.3.*0\.2\.2-rc\.3.*(手动切到全放开档或更新共议|Manually select Full access or update CoDiscuss)/.test(error.message));
+  assert.equal(status.verified_version, '0.3.0-rc.3');
+  const prev_lang = process.env.CODISCUSS_LANG;
+  process.env.CODISCUSS_LANG = 'en';
+  try {
+    for (const project_access of ['read', 'write']) {
+      await assert.rejects(deliver_task({ ...profile, project_access }, {}, task, () => assert.fail('must refuse before spawn')),
+        error => error.error_text?.template?.includes('{minimum}') && error.error_text?.params?.version === '0.2.1');
+      assert.throws(() => participant_profile('DSH', { DSH: { ...profile, project_access } }, { cwd: root }, false),
+        error => error.error_text?.template?.includes('{minimum}') && error.error_text?.params?.version === '0.2.1');
+    }
+  } finally {
+    if (prev_lang === undefined) delete process.env.CODISCUSS_LANG;
+    else process.env.CODISCUSS_LANG = prev_lang;
   }
   assert.ok(adapter_of(profile.adapter).invocation({ ...profile, project_access: 'full' }, {}, task).args.includes('danger-full-access'));
   rmSync(manifest);

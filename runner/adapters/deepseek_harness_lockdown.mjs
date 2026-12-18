@@ -1,4 +1,4 @@
-/** DSH 0.2.2-rc.3 headless plugin for the room's restricted tool set. */
+/** DSH headless plugin for the room's restricted tool set (verified through 0.3.0-rc.3, fail-closed on runtime contract). */
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -8,32 +8,57 @@ import { parseArgs } from 'node:util';
 import { t } from '../i18n.mjs';
 import { allowed_command, literal_words } from './claude_lockdown_hook.mjs';
 import { tree_killable } from './common.mjs';
+import { adapter_profile, compare_semver, is_newer_semver } from './profiles.mjs';
 
 export const name = 'codiscuss-lockdown';
 export const inject = ['fs', 'shell', 'tools'];
-const SUPPORTED_VERSION = '0.2.2-rc.3';
+const MIN_SUPPORTED_VERSION = '0.2.2-rc.3';
+const VERIFIED_VERSIONS = new Set(['0.2.2-rc.3', '0.3.0-rc.3']);
 const ROOM_CLI = fileURLToPath(new URL('../codiscuss.mjs', import.meta.url));
 const CORE_TOOLS = ['pwsh', 'read', 'write', 'edit'];
 const OPTIONAL_TOOLS = ['apply_patch', 'grep', 'glob', 'skill', 'todo_write'];
+const ALLOWED_TOOLS = new Set([...CORE_TOOLS, ...OPTIONAL_TOOLS]);
 const COMMAND_TIMEOUT_MS = 20_000;
 const COMMAND_OUTPUT_LIMIT = 1024 * 1024;
 const ROOM_CALL = Symbol('codiscuss room command');
 
-/** Read the version from the same package entry that starts the guard. */
+/**
+ * Read the version from the same package entry that starts the guard.
+ * Versions >= MIN_SUPPORTED_VERSION are allowed (`supported: true`) and rely on fail-closed runtime contract checks;
+ * unverified versions carry a non-blocking warning instead of locking out Read-only / Can write.
+ */
 export function dsh_restricted_access(entry) {
+  const facts = adapter_profile('deepseek_harness');
+  const verified = facts?.verified_version || '0.3.0-rc.3';
   let version = '';
   try {
     const manifest = join(dirname(realpathSync(entry)), '..', 'package.json');
     const info = JSON.parse(readFileSync(manifest, 'utf8'));
     if (info.name === '@deepseek-ai/dsh' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(info.version)) version = info.version;
   } catch { /* A missing or unreadable package cannot be verified. */ }
-  if (version === SUPPORTED_VERSION) return { supported: true, version, verified_version: SUPPORTED_VERSION };
-  const template = version
-    ? '本机 DeepSeek Harness 为 {version}，共议已验证 {verified} 的只读和可写档。请手动切到全放开档或更新共议。'
-    : '无法识别本机 DeepSeek Harness 版本，共议已验证 {verified} 的只读和可写档。请手动切到全放开档或更新共议。';
-  const params = { version, verified: SUPPORTED_VERSION };
-  return { supported: false, version, verified_version: SUPPORTED_VERSION, reason: t(template, params),
-    reason_text: { template, params } };
+  if (!version) {
+    const template = '无法识别本机 DeepSeek Harness 版本，共议已验证 {verified} 的只读和可写档。请手动切到全放开档或更新共议。';
+    const params = { version: '', verified };
+    return { supported: false, version: '', verified_version: verified, reason: t(template, params), reason_text: { template, params } };
+  }
+  if (compare_semver(version, MIN_SUPPORTED_VERSION) < 0) {
+    const template = '本机 DeepSeek Harness 版本 {version} 低于最低支持版本 {minimum}（已验证 {verified}），只读和可写档不可用。请升级软件或手动切到全放开档。';
+    const params = { version, minimum: MIN_SUPPORTED_VERSION, verified };
+    return { supported: false, version, verified_version: verified, reason: t(template, params), reason_text: { template, params } };
+  }
+  if (VERIFIED_VERSIONS.has(version)) return { supported: true, version, verified_version: version };
+  const template = is_newer_semver(version, verified)
+    ? '当前 {software} 版本 {version} 高于共议已验证版本 {verified}，可继续使用但不保证功能完整。'
+    : '当前 {software} 版本 {version} 未经共议验证（已验证 {verified}），可继续使用但不保证功能完整。';
+  const params = { software: facts?.label || 'DeepSeek Harness', version, verified };
+  return {
+    supported: true,
+    unverified: true,
+    version,
+    verified_version: verified,
+    warning: t(template, params),
+    warning_text: { template, params },
+  };
 }
 
 function contains(root, path) {
@@ -107,16 +132,31 @@ function register_room_tool(ctx, config) {
   });
 }
 
-/** Publish readiness only after the file guard, replacement tool and tool restriction are installed. */
-export async function apply(ctx, config) {
-  const access = dsh_restricted_access(process.argv[1]);
+/** Publish readiness only after the file guard, replacement tool, monotonic tool guard and agent restriction pass contract checks. */
+export async function apply(ctx, config, entry = process.argv[1]) {
+  const access = dsh_restricted_access(entry);
   if (!access.supported) throw new Error(access.reason);
-  if (typeof ctx.fs.checkedTarget !== 'function' || typeof ctx.shell.execute !== 'function') {
-    throw new Error(t('DeepSeek Harness 的受限档需要已验证的 {version} 版文件工具', { version: SUPPORTED_VERSION }));
+  const verified = adapter_profile('deepseek_harness')?.verified_version || '0.3.0-rc.3';
+  const contract_broken = () => new Error(t('DeepSeek Harness 当前版本的内部工具接口已变化（已验证 {verified}），受限档启动已中止。请手动切到全放开档或等待共议适配。', { verified }));
+  if (typeof ctx?.fs?.checkedTarget !== 'function'
+      || typeof ctx?.shell?.execute !== 'function'
+      || typeof ctx?.tools?.register !== 'function'
+      || typeof ctx?.tools?.get !== 'function'
+      || typeof ctx?.tools?.guard !== 'function'
+      || typeof ctx?.on !== 'function'
+      || typeof ctx?.provide !== 'function') {
+    throw contract_broken();
   }
   await install_file_policy(ctx.fs, config);
   register_room_tool(ctx, config);
+  ctx.tools.guard(exec => ALLOWED_TOOLS.has(exec?.name) && exec?.host === undefined
+    ? undefined : t('DeepSeek Harness 受限档不允许调用工具 {tool}', { tool: exec?.name || 'unknown' }));
   ctx.on('agent/created', ({ agent }) => {
+    if (!CORE_TOOLS.every(tool => ctx.tools.get(tool))
+        || ctx.tools.get('run_code', agent)
+        || typeof agent?.ctx?.tools?.restrict !== 'function') {
+      throw contract_broken();
+    }
     const optional = OPTIONAL_TOOLS.filter(tool => ctx.tools.get(tool));
     agent.ctx.tools.restrict({ allow: [...CORE_TOOLS, ...optional] });
   });

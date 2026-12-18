@@ -53,7 +53,7 @@ from .free_room import (active_members, add_member, after_free_message, after_pr
                         room_failure_wakes, save_room_access, view_execution, recent_executions, room_read_snapshot, LAST_NOTE_SQL, MAX_MESSAGE_ID)
 from . import bot_mcp, bot_room_tools, bot_schedules, moss_channel_sends
 from .free_room import continuation_end, execution_detail
-from .free_room import (add_interjection, answered_chain, lease_expired, private_group_report, public_interjection,
+from .free_room import (add_interjection, answered_chain, external_relay_root, lease_expired, private_group_report, public_interjection,
                         relay_execution_roots, relay_provenance, wake_host, MAX_INTERJECTION_LENGTH)
 from .free_room import ROOM_FAILURE_RESET_SQL, ROOM_WAITING_SINCE_SQL, STEWARD_SESSION_TEMPLATE, convert_suggestion, message_suggestions, replace_steward_member, save_suggestions, sync_participants
 from .free_room import account_quotas, quota_plans, quota_usage, report_quota, save_quota_plan
@@ -1015,7 +1015,7 @@ def init_database(database, seed=True):
             connection.execute("DELETE FROM room_links WHERE relation='peer'")
             relay_columns = {row[1] for row in connection.execute("PRAGMA table_info(message_relays)")}
             for name, definition in (("chain", "TEXT NOT NULL DEFAULT '[]'"), ("origin", "TEXT NOT NULL DEFAULT 'report'"),
-                                     ("speak", "INTEGER NOT NULL DEFAULT 0")):
+                                     ("speak", "INTEGER NOT NULL DEFAULT 0"), ("window_read", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in relay_columns:
                     connection.execute(f"ALTER TABLE message_relays ADD COLUMN {name} {definition}")
             if "expect" not in relay_columns:
@@ -3504,9 +3504,18 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if system_kind == "steward_private":
         require_no_active_steward_private(connection)
     if not system_kind and (moss_created or preset == "task"):
-        if delegation and folder_id is not None and folder_id != moss_topic_folder(connection):
-            raise ValueError(Text("群窗口只能在专用工作区创建委托任务房间"))
-        folder_id = moss_topic_folder(connection, create=True)
+        if delegation:
+            if folder_id is not None and folder_id != moss_topic_folder(connection):
+                raise ValueError(Text("群窗口只能在专用工作区创建委托任务房间"))
+            folder_id = moss_topic_folder(connection, create=True)
+        elif folder_id is not None:
+            folder = connection.execute("SELECT system_kind FROM topic_folders WHERE id=?", (folder_id,)).fetchone()
+            if folder is None:
+                raise ValueError(Text('文件夹不存在'))
+            if folder["system_kind"]:
+                raise ValueError(Text('不能将房间移入系统文件夹'))
+        else:
+            folder_id = moss_topic_folder(connection, create=True)
     elif order_folder:
         # An order room is a passing instance: it goes in the one order folder, as delegated rooms go in theirs.
         folder_id = order_topic_folder(connection, create=True)
@@ -6262,6 +6271,8 @@ def post_host_relay(connection, host, target, payload, execution_id, *, bot_wind
     source = connection.execute("SELECT system_kind FROM room_directory WHERE room_id=?", (room_id,)).fetchone()
     roots = relay_execution_roots(connection, room_id, host["id"], execution_id)
     chain, origin = relay_provenance(connection, room_id, host["id"], execution_id, roots)
+    tainted_window_read = (source["system_kind"] == moss_window_messages.GROUP_KIND
+                           or any(root["window_read"] or private_group_report(root) for root in roots))
     if bot_window:
         if (source["system_kind"] != bot_mcp.KIND or not moss_bot_room_visible(connection, target)
                 or target in chain or room_protected(connection, room_id)):
@@ -6302,7 +6313,7 @@ def post_host_relay(connection, host, target, payload, execution_id, *, bot_wind
             if not incoming.get("reply_to"):
                 if target in chain:
                     raise FileExistsError(Text("目标房间已在传话来源链上"))
-                incoming.update(chain=[*chain, target], origin=origin)
+                incoming.update(chain=[*chain, target], origin=origin, window_read=True)
                 return send_group_window_report(connection, host, room, payload, execution_id, origin)
         # A relay back into its source chain is a report, even if the chain began with the owner.
         else:
@@ -6322,7 +6333,7 @@ def post_host_relay(connection, host, target, payload, execution_id, *, bot_wind
         raise FileExistsError(Text("目标房间已在传话来源链上"))
     if target in chain and origin != "external":
         origin = "report"
-    incoming.update(chain=[*chain, target], origin=origin)
+    incoming.update(chain=[*chain, target], origin=origin, window_read=tainted_window_read)
     if source["system_kind"] in ("steward", "steward_private"):
         if room["system_kind"] == "steward" and source["system_kind"] == "steward_private" and incoming.get("expect", "reply") != "reply" and not incoming.get("reply_to"):
             raise PermissionError(Text("向主理人转交须等待回复"))
@@ -9932,6 +9943,18 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if hashed and connection.execute("SELECT 1 FROM room_members WHERE token_hash=? LIMIT 1", (hashed,)).fetchone():
             raise PermissionError(Text('需要管理员身份'))
 
+    def require_clean_steward_execution(self, connection, member_token):
+        """Verify an owner-side MOSS full room creation belongs to a live, untainted steward execution."""
+        execution = self.window_read_execution(connection, token_hash(member_token), require_live_lease=True)
+        if not execution or execution["role"] != "host" or execution["system_kind"] not in ("steward", "steward_private"):
+            raise PermissionError(Text("本次执行已失效"))
+        paused = connection.execute("SELECT paused_at FROM member_executions WHERE id=?", (execution["id"],)).fetchone()
+        if not paused or paused["paused_at"]:
+            raise PermissionError(Text("本次执行已失效"))
+        roots = relay_execution_roots(connection, execution["room_id"], execution["member_id"], execution["id"])
+        if any(private_group_report(root) or external_relay_root(root) or root["window_read"] for root in roots):
+            raise PermissionError(Text("处理群上报时只能回报原群或向房主提问"))
+
     def create_group_delegation(self, connection, payload, child_token):
         """Create a task and its source connection with the two proven group credentials."""
         owner = self.headers.get(moss_delegation.WINDOW_TOKEN_HEADER, "")
@@ -10469,6 +10492,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 if (payload.get("system_kind") in (*MOSS_WINDOW_KINDS, bot_mcp.KIND)
                         or payload.get("preset") == "task" or moss_created):
                     self.require_steward_creator(connection, token)
+                if "X-CoDiscuss-Steward-Member" in self.headers:
+                    self.require_clean_steward_execution(connection, self.headers.get("X-CoDiscuss-Steward-Member", ""))
                 room = create_room(connection, payload, token, moss_created=moss_created)
             connection.commit()
             return self.respond(room, 200 if room["duplicate"] else 201)

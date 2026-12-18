@@ -455,15 +455,16 @@ test('only explicit lease choices may widen the ceiling; admission checks native
   assert.deepEqual(policy.extra_commands, ['channel send']);
   assert.deepEqual(policy.read_roots, ['/library']);
   assert.deepEqual(resolve_launch('api', launch_policy('member', { project_access: 'auto' })).missing, ['level_unsupported']);
-  const unsupported = resolve_launch('api', launch_policy('member', { ask: true }));
+  const unsupported = resolve_launch('grok_cli', launch_policy('member', { ask: true }));
   assert.deepEqual(unsupported.missing, ['ask_unsupported']);
   assert.ok(unsupported.reason);
   assert.throws(() => delivery_policy({ project_access: 'invalid' }, {}), { delivery_status: 'not_sent' });
 });
 
 test('room approval follows explicit capabilities and is never inherited by a restricted scene or private chat', () => {
+  const ask_adapters = new Set(['codex_cli', 'claude', 'codebuddy', 'doubao', 'trae_cli', 'antigravity_cli', 'api']);
   for (const adapter of ADAPTER_IDS) {
-    const levels = adapter === 'claude' ? ['read', 'write'] : [];
+    const levels = ask_adapters.has(adapter) ? ['read', 'write'] : [];
     assert.deepEqual(ADAPTERS[adapter].capabilities.ask, levels);
     assert.deepEqual(adapter_capabilities(adapter).ask, levels);
   }
@@ -482,12 +483,10 @@ test('translators honor the supplied policy even if old task fields disagree', (
   const task = { extra_commands: ['channel send'], service_room: true, lending: { public_web: true }, api_context: {} };
   const read = launch_policy('member', { project_access: 'read', ask: true });
   const deny = launch_policy('member', { project_access: 'read' });
-  for (const id of ['claude', 'codebuddy', 'antigravity_cli', 'grok_cli', 'api']) {
+  for (const id of ['claude', 'codebuddy', 'antigravity_cli', 'grok_cli', 'api', 'doubao', 'trae_cli']) {
     const translate = ADAPTERS[id].permissions;
     assert.deepEqual(translate(config, task, read), translate({ project_access: 'read' }, { api_context: {} }, deny), id);
   }
-  assert.throws(() => ADAPTERS.doubao.permissions(config, task, read));
-  assert.throws(() => ADAPTERS.trae_cli.permissions(config, task, read));
   const draft = delivery_policy({ project_access: 'read' }, { scene: 'lease', lending: { public_web: false } });
   const restricted = ADAPTERS.claude.permissions(config, task, draft);
   assert.equal(restricted.guard, true);

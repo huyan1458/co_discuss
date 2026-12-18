@@ -22,6 +22,7 @@ import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actio
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, platform_pet } from "../runner/adapters/profiles.mjs";
+import { cache_scope, read_software_snapshot } from "./latest-guard.js";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -121,7 +122,8 @@ function describe(target) {
   const name = member ? target.name : drafts[entry.key]?.platform || entry.name;
   const values = member ? member_values(name) : drafts[entry.key] || source_values(entry);
   const platform = bridge.platform_of(name);
-  const base = values.platform ? bridge.preset_platform_profile(platform) : view.value.launch.profiles[member ? name : entry.platform] || {};
+  const base = values.platform ? bridge.preset_platform_profile(platform)
+    : (member ? view.value.launch.profiles[name] : view.value.launch.saved_profiles?.[entry.platform] || view.value.launch.profiles[entry.platform]) || {};
   const shown_profile = member ? base : { ...base, adapter: values.adapter || base.adapter, model: values.model, effort: values.effort, service_tier: values.service_tier, project_access: values.project_access };
   if (!member) { if (values.system_prompt === null) delete shown_profile.system_prompt; else shown_profile.system_prompt = values.system_prompt; }
   const profile = { ...shown_profile, ask_on_exceed: shown_ask(member ? base : { ...shown_profile, ask_on_exceed: asks[entry.key] }) };
@@ -154,10 +156,49 @@ const entry_model = (entry) => { const values = drafts[entry.key] || source_valu
 const entry_warn = (entry) => { const quota = profile_quota(view.value, view.value.launch.profiles[entry.platform] || {}); return quota_peak(quota)?.level ? quota_title(quota) : ""; };
 const identity = (name) => bridge.identities[bridge.platform_of(name)] || bridge.identities[name] || {};
 
+/** A platform card is locked when unconfigured; a preset or advisor stays selectable so the user can switch it to another configured CLI (#37886). */
+const entry_platform = (entry) => drafts[entry.key]?.platform || entry.platform;
+const entry_locked = (entry) => Boolean(entry.unconfigured && !entry.preset);
+const entry_needs_platform = (entry) => Boolean(entry.unconfigured && !drafts[entry.key]?.platform);
+const restricted_hint = (target) => target && target.mode !== "manual" ? (bridge.restricted_access_hint?.(target.profile) || "") : "";
+function unverified_hint(target) {
+  if (!target || target.mode === "manual" || restricted_hint(target)) return "";
+  const direct = bridge.unverified_version_hint?.(target.profile) || "";
+  if (direct) return direct;
+  const adapter = target.profile?.adapter;
+  if (!adapter) return "";
+  const cached = read_software_snapshot(cache_scope(view.value))?.items?.find((item) => item.adapter === adapter);
+  const warning = cached?.version_warning;
+  if (!warning?.unverified) return "";
+  return (bridge.server_text ? bridge.server_text(warning.reason_text, warning.reason) : warning.reason) || "";
+}
+function slot_warning(name) {
+  const status = props.api.status(name);
+  if (status.tone === "warn") return status.text;
+  if ((props.modes[name] || "cli") === "manual") return "";
+  const profile = view.value.launch.profiles[name];
+  const level = profile?.project_access || member_default_access(view.value.launch);
+  return ["read", "write"].includes(level) ? (bridge.restricted_access_hint?.(profile) || "") : "";
+}
+
 // ---- choosing and adding ----
+const DOUBLE_TAP_MS = 380;
+let last_tap = { key: "", at: 0 };
 function select_entry(entry) {
-  if (entry.unconfigured) return props.api.configure(entry.key);
+  if (entry_locked(entry)) return props.api.configure(entry.key);
   focus.value = { kind: "entry", key: entry.key };
+}
+/** Single tap selects; a second tap on the same card within DOUBLE_TAP_MS adds it on both touch and mouse (#37985). */
+function tap_entry(entry) {
+  if (entry_locked(entry)) { last_tap = { key: "", at: 0 }; return props.api.configure(entry.key); }
+  const now = Date.now();
+  const doubled = last_tap.key === entry.key && now - last_tap.at <= DOUBLE_TAP_MS;
+  focus.value = { kind: "entry", key: entry.key };
+  if (doubled) {
+    last_tap = { key: "", at: 0 };
+    return add_entry(entry);
+  }
+  last_tap = { key: entry.key, at: now };
 }
 function select_member(name) { focus.value = { kind: "member", name }; }
 // The room preview in step 2 sends the user back here with that member chosen.
@@ -166,7 +207,13 @@ watch(() => props.step, (value) => { if (value === 2) { pane.value = ""; skin_op
 
 /** Add one instance of an entry, carrying the entry's unsaved edits onto it; the roster keeps the entry chosen. */
 async function add_entry(entry) {
-  if (entry.unconfigured) return props.api.configure(entry.key);
+  if (entry_locked(entry)) return props.api.configure(entry.key);
+  if (entry_needs_platform(entry)) {
+    focus.value = { kind: "entry", key: entry.key };
+    if (phone.value) settings_open.value = true;
+    bridge.notify("warning", t("本机未配置 {platform}，请先切换为其他已配置平台，或去配置 {platform}", { platform: bridge.default_name(entry.platform) }));
+    return;
+  }
   const draft = drafts[entry.key];
   const before = props.members.length;
   props.api.add(entry.key === NEW_KEY ? entry.platform : entry.key);
@@ -556,18 +603,18 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <div class="roster-group-label">{{ group.label }}</div>
             <div class="roster-grid">
               <div v-for="entry in group.items" :key="entry.key" class="roster-entry" role="button" tabindex="0"
-                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry.unconfigured, 'is-dragging': dragging?.key === entry.key }]"
-                :title="entry.unconfigured ? t('未配置，点击配置') : entry.label" :aria-label="entry.unconfigured ? t('配置 {value1}', { value1: entry.label }) : entry.label"
+                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry_locked(entry), 'is-dragging': dragging?.key === entry.key }]"
+                :title="entry_locked(entry) ? t('未配置，点击配置') : entry.label" :aria-label="entry_locked(entry) ? t('配置 {value1}', { value1: entry.label }) : entry.label"
                 :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent @drop.prevent="drag_drop(group, entry)" @dragend="dragging = null"
-                @click="select_entry(entry)" @dblclick="add_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
+                @click="tap_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
                 <img v-if="entry_portrait(entry)" class="roster-art" :src="picture(entry_portrait(entry))" alt="" draggable="false" />
-                <CardPet v-else :key="entry.unconfigured ? 'still' : 'roster'" :platform="entry.platform" :icon="identity(entry.platform).icon" :pace="entry.unconfigured ? 'still' : 'roster'" />
+                <CardPet v-else :key="entry_locked(entry) ? 'still' : 'roster'" :platform="entry_platform(entry)" :icon="identity(entry_platform(entry)).icon" :pace="entry_locked(entry) ? 'still' : 'roster'" />
                 <span class="roster-vignette" />
-                <span class="roster-sign"><UAvatar :src="identity(entry.platform).icon" :text="identity(entry.platform).initials" :alt="entry.platform" size="3xs" class="channel-avatar" :class="identity(entry.platform).style" /></span>
+                <span class="roster-sign"><UAvatar :src="identity(entry_platform(entry)).icon" :text="identity(entry_platform(entry)).initials" :alt="entry_platform(entry)" size="3xs" class="channel-avatar" :class="identity(entry_platform(entry)).style" /></span>
                 <span v-if="entry_warn(entry)" class="roster-warn" :title="entry_warn(entry)" />
-                <button v-if="!entry.unconfigured" type="button" class="roster-pick" :aria-label="instances(entry.key).length ? t('再加 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
+                <button v-if="!entry_needs_platform(entry)" type="button" class="roster-pick" :aria-label="instances(entry.key).length ? t('再加 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
                   :title="instances(entry.key).length ? t('再加') : t('加入阵容')" @click.stop="add_entry(entry)">{{ instances(entry.key).length ? t("×{count} +", { count: instances(entry.key).length }) : "+" }}</button>
-                <span class="roster-name">{{ entry.key === NEW_KEY ? drafts[NEW_KEY]?.label : entry.label }}<small>{{ entry.unconfigured ? t("未配置") : entry.tag || entry_model(entry) }}</small></span>
+                <span class="roster-name"><b>{{ entry.key === NEW_KEY ? drafts[NEW_KEY]?.label : entry.label }}</b><small>{{ entry_locked(entry) ? t("未配置") : entry_needs_platform(entry) ? t("需换平台") : entry.tag || entry_model(entry) }}</small></span>
                 <i class="roster-edge" />
               </div>
               <button v-if="group.creates && !fresh_entry" type="button" class="roster-new" @click="new_expert"><b>+</b><span>{{ t("新建专家") }}</span></button>
@@ -644,6 +691,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <textarea ref="description_input" :key="'desc' + shown.key + shown.name" class="roster-description" :value="shown.values.description" rows="1" maxlength="200" :readonly="shown !== focused" spellcheck="false"
               :placeholder="t('写一两句：它擅长什么、什么时候找它')" :title="t('点击改描述')" :aria-label="t('{value1} 的描述', { value1: shown.name })" @input="grow" @change="commit_description" />
             <p v-if="shown.member && api.status(shown.name).tone === 'warn'" class="roster-warning"><UIcon name="i-lucide-triangle-alert" />{{ api.status(shown.name).text }}</p>
+            <p v-else-if="!shown.member && entry_needs_platform(shown.entry)" class="roster-warning">
+              <UIcon name="i-lucide-triangle-alert" />
+              <span>{{ t("本机未配置 {platform}，可切换为其他已配置平台", { platform: bridge.default_name(shown.entry.platform) }) }} <button type="button" class="roster-warning-action" @click="api.configure(shown.entry.key)">{{ t("去配置") }}</button></span>
+            </p>
+            <p v-else-if="restricted_hint(shown)" class="roster-warning"><UIcon name="i-lucide-triangle-alert" /><span>{{ restricted_hint(shown) }}</span></p>
+            <p v-else-if="unverified_hint(shown)" class="roster-warning"><UIcon name="i-lucide-triangle-alert" /><span>{{ unverified_hint(shown) }}</span></p>
             <dl class="roster-spec">
               <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.platform) }}</dd></div>
               <div><dt>{{ t("模型") }}</dt><dd>{{ shown.profile.model || t("默认") }}</dd></div>
@@ -697,8 +750,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
     <footer class="roster-dock">
       <div class="roster-dock-count"><b>{{ members.length }}<small>{{ t("位成员") }}</small></b><span :class="{ 'is-warn': warn }" :title="summary">{{ summary }}</span></div>
       <div class="roster-slots" role="list" :aria-label="t('参与的 AI')">
-        <div v-for="(name, index) in members" :key="name" role="listitem" class="roster-slot" :class="{ 'is-current': focused?.member && focused.name === name, 'is-host': host === name, 'is-warn': api.status(name).tone === 'warn' }"
-          :title="api.status(name).tone === 'warn' ? `${bridge.member_label(name)}：${api.status(name).text}` : bridge.member_label(name)">
+        <div v-for="(name, index) in members" :key="name" role="listitem" class="roster-slot" :class="{ 'is-current': focused?.member && focused.name === name, 'is-host': host === name, 'is-warn': Boolean(slot_warning(name)) }"
+          :title="slot_warning(name) ? `${bridge.member_label(name)}：${slot_warning(name)}` : bridge.member_label(name)">
           <button type="button" class="roster-mini" :aria-label="t('选中 {name}', { name: bridge.member_label(name) })" @click="select_member(name)">
             <img v-if="bridge.portrait_draft(name)" :src="picture(bridge.portrait_draft(name))" alt="" draggable="false" />
             <CardPet v-else :platform="bridge.platform_of(name)" :icon="identity(name).icon" :host="host === name" pace="roster" />
@@ -744,7 +797,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-group-label::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 11px; margin-bottom: 18px; }
 /* A roster card: 3:4, the picture or pet, the platform's mark, the add button and the name with its model. */
-.roster-entry { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 11px; background: #14151a; cursor: pointer; outline: none;
+.roster-entry { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 11px; background: #14151a; cursor: pointer; outline: none; touch-action: manipulation;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); transition: transform .18s cubic-bezier(.2, .9, .3, 1), box-shadow .18s; }
 .roster-entry:focus-visible { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); }
 /* Hover effects only where a pointer hovers: on iOS a tap that would reveal hover content is spent on the hover,
@@ -763,7 +816,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-entry:focus-visible .roster-pick, .roster-entry.is-in .roster-pick { opacity: 1; }
 @media (hover: hover) { .roster-entry:hover .roster-pick { opacity: 1; } }
 .roster-entry.is-in .roster-pick { background: #55d69a; color: #06230f; }
-.roster-name { position: absolute; left: 8px; right: 8px; bottom: 7px; color: #fff; font-size: 12px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.roster-name { position: absolute; left: 8px; right: 8px; bottom: 7px; color: #fff; font-size: 12px; font-weight: 650; line-height: 1.25; }
+.roster-name b { display: block; overflow: hidden; font-weight: inherit; white-space: nowrap; text-overflow: ellipsis; }
 .roster-name small { display: block; overflow: hidden; color: rgba(255, 255, 255, .6); font-size: 9.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
 .roster-edge { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .roster-entry.is-advisor .roster-edge { box-shadow: inset 0 0 0 1.5px var(--gold); }
@@ -831,8 +885,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
    Keep the right padding at rest so hovering never reflows the text. */
 @media (hover: hover) { .roster-description:hover:not([readonly]):not(:focus) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c9cff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px top 5px; background-size: 12px; } }
 .roster-description { display: block; width: 100%; margin: 10px 0 0; padding: 0 20px 0 0; border: 0; border-radius: 6px; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--ui-text-muted); font: inherit; font-size: 13.5px; line-height: 1.6; }
-.roster-warning { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12.5px; }
-.roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; }
+.roster-warning { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12.5px; line-height: 1.45; }
+.roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; margin-top: 2px; }
+.roster-warning-action { margin-left: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.roster-warning-action:hover { opacity: .85; }
 .roster-spec { display: none; }
 .roster-config { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .roster-actions { display: flex; flex-wrap: wrap; align-items: center; margin-top: 16px; }
@@ -938,8 +994,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   /* A compact stage so the roster below gets most of the height (room #37264): the save buttons share the actions' row
      at its right end instead of a row of their own, the eyebrow goes, the description takes one line and the specs two. */
-  .roster-savebar { position: absolute; top: auto; right: 14px; bottom: 12px; padding: 0; gap: 4px; }
-  .roster-savebar > button, .roster-savebar button.is-icon { width: 32px; height: 32px; padding: 0; justify-content: center; }
+  .roster-savebar { position: absolute; top: auto; right: 14px; bottom: 12px; padding: 0; gap: 5px; }
+  .roster-savebar > button, .roster-savebar button.is-icon { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 10px; }
+  .roster-savebar > button:not(.is-primary):not(.is-more), .roster-savebar button.is-icon:not(.is-more) { background: color-mix(in srgb, var(--ui-bg-elevated) 92%, transparent); color: var(--ui-text-toned); box-shadow: none; }
+  .roster-savebar > button.is-primary { color: light-dark(#a96a0c, #f3b94e); background: color-mix(in srgb, light-dark(#a96a0c, #f3b94e) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, light-dark(#a96a0c, #f3b94e) 32%, transparent); }
   .roster-savebar > button > span:not(.iconify), .roster-save-status { display: none; }
   .roster-stage-inner { align-items: stretch; gap: 12px; padding: 12px 14px; }
   .roster-cardwrap { width: clamp(88px, 26vw, 100px); }
@@ -956,22 +1014,27 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-card-sign { top: 5px; left: 5px; width: 18px; height: 18px; }
   .roster-copy { flex: 1; display: flex; flex-direction: column; }
   .roster-eyebrow { font-size: 9.5px; }
-  .roster-title { margin-top: 0; font-size: 20px; }
+  .roster-title { margin-top: 0; font-size: 19px; font-weight: 700; letter-spacing: -.015em; }
   .roster-nmrow { gap: 8px; margin-top: 0; }
-  .roster-host { width: 30px; height: 28px; padding: 0; justify-content: center; }
-  .roster-host > span { display: none; }
-  .roster-description { margin-top: 2px; font-size: 12.5px; line-height: 20px; height: 20px !important; max-height: 20px; overflow: hidden; }
-  .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; margin: 6px 0 0; }
-  .roster-spec > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-  .roster-spec dt { flex: none; color: var(--ui-text-dimmed); font-size: 10px; }
-  .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
-  /* Leave room for one, two or three 32px save controls with 4px gaps. */
+  .roster-host { height: 24px; gap: 4px; padding: 0 9px 0 7px; font-size: 11px; }
+  .roster-host .iconify { width: 12px; height: 12px; }
+  .roster-host[aria-pressed="true"] { background: color-mix(in srgb, var(--gold) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent); }
+  .roster-description { margin-top: 3px; font-size: 11.5px; line-height: 18px; height: 18px !important; max-height: 18px; overflow: hidden; }
+  .roster-description::placeholder { color: var(--ui-text-dimmed); opacity: .75; }
+  .roster-warning { margin-top: 4px; font-size: 11.5px; line-height: 1.35; }
+  .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
+  .roster-spec > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+  .roster-spec dt { flex: none; color: var(--ui-text-dimmed); font-size: 10.5px; font-weight: 400; }
+  .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text); font-size: 11.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+  /* Leave room for one, two or three 32px save controls with 5px gaps. */
   .roster-actions { gap: 6px; margin-top: auto; padding: 8px 38px 0 0; }
-  .roster-actions.is-new { padding-right: 74px; }
-  .roster-actions.is-dirty { padding-right: 110px; }
-  .roster-count { margin-left: auto; white-space: nowrap; }
-  .roster-actions .roster-cta, .roster-actions .roster-link { width: 36px; height: 32px; padding: 0; justify-content: center; border-radius: 9px; }
-  .roster-actions .roster-cta { flex: 1 0 32px; max-width: 200px; container-type: inline-size; }
+  .roster-actions.is-new { padding-right: 75px; }
+  .roster-actions.is-dirty { padding-right: 112px; }
+  .roster-count { margin-left: auto; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; opacity: 1; white-space: nowrap; }
+  .roster-actions .roster-cta, .roster-actions .roster-link { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 10px; }
+  .roster-actions .roster-link { background: color-mix(in srgb, var(--ui-bg-elevated) 92%, transparent); color: var(--ui-text-toned); box-shadow: none; }
+  .roster-actions .roster-cta { flex: 1 0 32px; max-width: 200px; container-type: inline-size; font-size: 13.5px; }
+  .roster-actions .roster-cta.is-in { background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 38%, transparent); font-weight: 600; }
   .roster-actions .roster-link > span:not(.iconify) { display: none; }
   @container (width < 88px) {
     .roster-actions .roster-cta > span:not(.iconify) { display: none; }
@@ -997,6 +1060,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-side { grid-row: 1 / -1; }
   .roster-side-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .roster-side-title small { display: inline; }
+  .roster-name { left: 6px; right: 6px; bottom: 6px; font-size: 10.5px; }
+  .roster-name small { font-size: 9px; }
 }
 @media (min-width: 560px) and (max-width: 860px) {
   /* Tablet portrait: keep the stacked flow, but give the stage card, roster density and dock balanced proportions (#37856, #37862). */

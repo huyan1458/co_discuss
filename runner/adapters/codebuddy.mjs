@@ -11,7 +11,7 @@ import { installed_program } from './common.mjs';
 import { open_lender_roots } from './lending.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,7 +21,7 @@ import { claude } from './claude.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
 import { refusal } from './codebuddy_edit_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
-import { carve_protected, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
+import { carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
   newest_record, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_title, query_catalog, remove_session_files,
   same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable } from './common.mjs';
 
@@ -39,12 +39,22 @@ const MAX_INLINE_IMAGE_BYTES = 3_750_000;
 const COMPACT_TIMEOUT_MS = 120_000;
 // A can_use_tool left unanswered holds the process. The decision is immediate; this only covers a reply that could not be written.
 const PERMISSION_TIMEOUT_MS = 15_000;
+// Room "ask when exceeding" waits for the owner; matches backend/execution_approvals.py and Claude approvals.
+const APPROVAL_TIMEOUT_MS = 120_000;
+const APPROVAL_SUBJECT_LIMIT = 16_000;
+const SHELL_TOOL_NAMES = /^(Bash|PowerShell)$/;
 const LOCKDOWN_HOOK = fileURLToPath(new URL('./claude_lockdown_hook.mjs', import.meta.url)).replaceAll('\\', '/');
+const ASK_HOOK = fileURLToPath(new URL('./codebuddy_ask_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const EDIT_HOOK = fileURLToPath(new URL('./codebuddy_edit_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const hook = script => [{ type: 'command', command: `"${process.execPath.replaceAll('\\', '/')}" "${script}"` }];
 // CodeBuddy runs the same PreToolUse hook protocol as Claude Code (tool_name / tool_input on stdin, exit 2 refuses). The
 // edit hook resolves junctions and links, which CodeBuddy's own path rules do not (2.188.1, Windows, 2026-12-03).
 const HOOK_SETTINGS = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: hook(LOCKDOWN_HOOK) },
+  { matcher: EDIT_TOOL_NAMES.join('|'), hooks: hook(EDIT_HOOK) }] } });
+// In ask mode the command hook only refuses CodeBuddy's auto-approved read-only commands (which would bypass asking);
+// other commands fall through to CodeBuddy's own permission check and become can_use_tool requests for the owner. The
+// edit hook stays so reads/writes cannot escape through junctions and read-tier project edits stay directly refused.
+const ASK_SETTINGS = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: hook(ASK_HOOK) },
   { matcher: EDIT_TOOL_NAMES.join('|'), hooks: hook(EDIT_HOOK) }] } });
 
 /** Where CodeBuddy keeps its settings and sessions: `CODEBUDDY_CONFIG_DIR` or `~/.codebuddy`. */
@@ -55,6 +65,20 @@ function config_root(env = process.env, home = homedir()) {
 /** A path as CodeBuddy's permission rules match it: `D:/dir/**`, forward slashes (Windows, 2.188.1). */
 export function codebuddy_rule_path(directory) {
   return resolve(directory).replaceAll('\\', '/');
+}
+
+/** Return both installed global skill paths and their canonical targets, including Windows junctions. */
+function codebuddy_skill_directories(user_home = homedir()) {
+  const paths = new Set();
+  for (const name of ['.agents', '.codebuddy']) {
+    const directory = join(user_home, name, 'skills');
+    try {
+      if (!statSync(directory).isDirectory()) continue;
+      paths.add(directory);
+      paths.add(realpathSync(directory));
+    } catch { /* Missing or unreadable skill directory. */ }
+  }
+  return [...paths];
 }
 
 /** The directories the read and write tiers may edit: drafts, knowledge, writable extras, and the project at write. */
@@ -94,14 +118,23 @@ function permission_flags(config, task, project_access, policy, writable) {
     .flatMap(program => [`Bash(${program} ${command}:*)`, `PowerShell(${program} ${command}:*)`]));
   const edits = writable.flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
   const read_only = [...extras.filter(item => item.access === 'read').map(item => item.path), ...lender_roots];
+  const isolated = policy.workspace === 'draft' || policy.workspace === 'isolated';
+  const ask = !isolated && !task.chat && policy.on_exceed === 'ask' && typeof task.on_approval === 'function';
+  // In ask mode a read-only member's edit of the main project is a hard deny, never forwarded to the owner.
+  const read_only_project = project_access === 'read' && ask ? project : '';
   const project_skills = project_skill_directories([project, ...writable_extras], project_access);
-  const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...project_skills, ...read_only].filter(Boolean))], task.knowledge_directory)
+  const global_skills = codebuddy_skill_directories(task.user_home ?? homedir());
+  const protected_workspaces = (task.protected_workspace_paths || []).filter(path => ask || existsSync(path));
+  const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...global_skills, ...project_skills,
+    ...read_only, read_only_project, ...protected_workspaces].filter(Boolean))], task.knowledge_directory)
     .flatMap(({ path, directory }) => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(path)}${directory ? '/**' : ''})`));
+  const credential_reads = task.access_path && (ask || existsSync(task.access_path))
+    ? [`Read(${codebuddy_rule_path(task.access_path)})`] : [];
   const web_on = policy.ceiling.web === 'on';
   const web_allowed = web_on ? ['WebSearch', 'WebFetch'] : [];
   const web_denied = web_on ? [] : ['WebSearch', 'WebFetch'];
-  const all_denied = [...denied, ...web_denied];
-  return [...add_dir, '--permission-mode', 'default', '--settings', HOOK_SETTINGS,
+  const all_denied = [...credential_reads, ...denied, ...web_denied];
+  return [...add_dir, '--permission-mode', 'default', '--settings', ask ? ASK_SETTINGS : HOOK_SETTINGS,
     '--allowedTools', ...web_allowed, ...commands, ...edits, ...(all_denied.length ? ['--disallowedTools', ...all_denied] : [])];
 }
 
@@ -115,28 +148,37 @@ export function codebuddy_tool_allowed(request, context = {}) {
 }
 
 /** The denial text CodeBuddy shows the model. The prefix is what the turn records as a refused action. */
-function permission_reason(tool, timed_out) {
-  const why = timed_out ? '审批超时，已拒绝 / Approval timed out and was refused.' : '本次运行不允许这个操作 / This run refused this action.';
+function permission_reason(tool, timed_out, declined = false, too_long = false) {
+  const why = too_long ? '命令过长，超过 16000 字符审批上限，请缩短命令或改用脚本文件 / Command too long: exceeds the 16000-character approval limit; shorten it or use a script file.'
+    : timed_out ? '审批超时，已拒绝 / Approval timed out and was refused.'
+    : declined ? '房主拒绝 / The session owner declined.'
+    : '本次运行不允许这个操作 / This run refused this action.';
   return `Error: Permission to use ${tool || 'tool'} has been denied. ${why}`;
 }
 
 /** One control_response. CodeBuddy reads `allowed` and `tool_use_id`; Claude's `behavior` field is rejected (2.188.1). */
-function permission_message(id, request, allowed, timed_out) {
+function permission_message(id, request, allowed, timed_out = false, declined = false, too_long = false) {
   const response = allowed
     ? { allowed: true, tool_use_id: request.tool_use_id, updatedInput: request.input }
-    : { allowed: false, tool_use_id: request.tool_use_id, reason: permission_reason(request.tool_name, timed_out), interrupt: false };
+    : { allowed: false, tool_use_id: request.tool_use_id, reason: permission_reason(request.tool_name, timed_out, declined, too_long), interrupt: false };
   return { type: 'control_response', response: { subtype: 'success', request_id: id, response } };
 }
 
 /**
- * Answer CodeBuddy's can_use_tool requests on the turn's stdin. An allowed request keeps the original input; anything
- * else is denied so the model can continue. A reply that cannot be written is denied again when the timer ends.
+ * Answer CodeBuddy's can_use_tool requests on the turn's stdin. By default an allowed request keeps the original input
+ * and anything else is denied so the model can continue; a reply that cannot be written is denied again when the timer
+ * ends. With `context.ask` and `context.on_approval` the request is held for the owner instead: the adapter reports
+ * approval_requested, the owner's decision arrives through approve(request_id, 'allow'|'deny'), and an unanswered
+ * request is denied at the approval timeout. The response keeps CodeBuddy's own shape (`allowed` / `tool_use_id`).
  */
-export function codebuddy_permission_gate(child, context, timeout_ms = PERMISSION_TIMEOUT_MS) {
+export function codebuddy_permission_gate(child, context = {}, timeout_ms = PERMISSION_TIMEOUT_MS) {
   const pending = new Map(), seen = new Set();
+  const asking = context.ask === true && typeof context.on_approval === 'function';
+  const approval_timeout_ms = context.approval_timeout_ms ?? APPROVAL_TIMEOUT_MS;
   const open = () => child.exitCode === null && !child.stdin.destroyed && !child.stdin.writableEnded;
   const send = message => { if (!open()) return false; child.stdin.write(`${JSON.stringify(message)}\n`); return true; };
-  function settle(id, allowed, timed_out) {
+  const want_wait = pending_now => { if (asking) context.on_wait?.(pending_now); };
+  function settle_auto(id, allowed, timed_out) {
     const entry = pending.get(id);
     if (!entry) return false;
     let sent = false;
@@ -146,6 +188,21 @@ export function codebuddy_permission_gate(child, context, timeout_ms = PERMISSIO
     clearTimeout(entry.timer);
     return true;
   }
+  function settle_ask(id, status) {
+    const entry = pending.get(id);
+    if (!entry) return false;
+    let sent = false;
+    if (status !== 'closed') {
+      try {
+        sent = send(permission_message(id, entry.request, status === 'allowed', status === 'expired', status === 'denied'));
+      } catch { sent = false; }
+    }
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    if (!pending.size) want_wait(false);
+    context.on_approval({ kind: 'approval_resolved', request_id: id, status: sent ? status : 'closed' });
+    return sent;
+  }
   return {
     record(event) {
       if (event?.type !== 'control_request' || event.request?.subtype !== 'can_use_tool') return false;
@@ -153,20 +210,56 @@ export function codebuddy_permission_gate(child, context, timeout_ms = PERMISSIO
       if (typeof id !== 'string' || !id || seen.has(id)) return true;
       seen.add(id);
       const request = event.request;
-      const timer = setTimeout(() => settle(id, false, true), timeout_ms);
+      if (asking) {
+        const subject = JSON.stringify(request.input ?? {});
+        const length = [...subject].length;
+        if (length > APPROVAL_SUBJECT_LIMIT && SHELL_TOOL_NAMES.test(request.tool_name)) {
+          try { send(permission_message(id, request, false, false, false, true)); } catch { /* The process is gone. */ }
+          return true;
+        }
+      }
+      const timer = setTimeout(() => asking ? settle_ask(id, 'expired') : settle_auto(id, false, true),
+        asking ? approval_timeout_ms : timeout_ms);
       if (typeof timer.unref === 'function') timer.unref();
-      pending.set(id, { request, timer });
+      const entry = { request, timer, expires_at: asking ? Date.now() + approval_timeout_ms : 0 };
+      pending.set(id, entry);
+      if (asking) {
+        if (pending.size === 1) want_wait(true);
+        const subject = JSON.stringify(request.input ?? {});
+        const chars = [...subject];
+        // Over-limit commands are refused above; other over-limit tools are cut by code point, never mid-pair.
+        const command = chars.length > APPROVAL_SUBJECT_LIMIT
+          ? chars.slice(0, APPROVAL_SUBJECT_LIMIT - 1).join('') + '…' : subject;
+        context.on_approval({ kind: 'approval_requested', request_id: id, tool: request.tool_name, command,
+          expires_at: entry.expires_at });
+        return true;
+      }
       let allowed = false;
       try { allowed = codebuddy_tool_allowed(request, context); } catch { allowed = false; }
-      settle(id, allowed, false);
+      settle_auto(id, allowed, false);
       return true;
     },
+    approve(id, decision) {
+      if (!asking) return false;
+      const entry = pending.get(id);
+      if (!entry || !['allow', 'deny'].includes(decision)) return false;
+      if (entry.expires_at <= Date.now()) { settle_ask(id, 'expired'); return false; }
+      return settle_ask(id, decision === 'allow' ? 'allowed' : 'denied');
+    },
     close() {
-      for (const [id, entry] of pending) {
-        clearTimeout(entry.timer);
-        try { send(permission_message(id, entry.request, false, true)); } catch { /* The process is already gone. */ }
-      }
+      const entries = [...pending];
       pending.clear();
+      let had_pending = false;
+      for (const [id, entry] of entries) {
+        clearTimeout(entry.timer);
+        if (asking) {
+          had_pending = true;
+          context.on_approval({ kind: 'approval_resolved', request_id: id, status: 'closed' });
+        } else {
+          try { send(permission_message(id, entry.request, false, true)); } catch { /* The process is already gone. */ }
+        }
+      }
+      if (had_pending) want_wait(false);
     },
   };
 }
@@ -182,7 +275,8 @@ export function codebuddy_input(text, images = []) {
  * The command line of one turn: stream-json in, kept open for interjections and closed at the final result. Flags only
  * on the command line: --allowedTools would take a positional prompt for one more tool.
  */
-function invocation(config, binding, task) {
+function invocation(config, binding, task, user_home = homedir()) {
+  task.codebuddy_started_at = Date.now();
   const session = task.codebuddy_session;
   const from = binding.fork?.from;
   if (from && !SESSION_ID.test(from)) throw new Error(t('CodeBuddy 会话 ID 格式不正确'));
@@ -190,7 +284,7 @@ function invocation(config, binding, task) {
     : binding.session_id ? ['--resume', session] : ['--session-id', session];
   // The appended system prompt is not kept by the session: each launch passes the current text (2.188.1).
   const system = task.system_text ? ['--append-system-prompt', task.system_text] : [];
-  const permission = task.translate_permissions?.() ?? permissions(config, task);
+  const permission = task.translate_permissions?.() ?? permissions(config, { ...task, user_home: task.user_home ?? user_home });
   const { writable, extra, protected_paths } = permission;
   task.codebuddy_permissions = { extra, writable, protected_paths };
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...resume,
@@ -211,10 +305,17 @@ function invocation(config, binding, task) {
 }
 
 /** Choose the session ID before launch so the init event can be checked against it. */
-function deliver(config, binding, task, spawn_process, user_home) {
+async function deliver(config, binding, task, spawn_process, user_home) {
   const codebuddy_session = binding.session_id || randomUUID();
   if (!SESSION_ID.test(codebuddy_session)) throw new Error(t('CodeBuddy 会话 ID 格式不正确'));
-  return cli_delivery(codebuddy, config, binding, { ...task, codebuddy_session, codebuddy_steers: { count: 0, pending: new Map() } }, spawn_process, user_home);
+  const isolated = task.policy?.workspace === 'draft' || task.policy?.workspace === 'isolated';
+  const asking = !isolated && !task.chat && task.policy?.on_exceed === 'ask' && typeof task.on_approval === 'function';
+  const approval = asking ? { enabled: true, gate: null,
+    approve(id, decision) { return approval.gate?.approve(id, decision) === true; } } : null;
+  const result = await cli_delivery(codebuddy, config, binding, { ...task, codebuddy_session,
+    codebuddy_steers: { count: 0, pending: new Map() },
+    ...(approval ? { codebuddy_approval: approval } : {}) }, spawn_process, user_home);
+  return approval ? { ...result, approve: approval.approve } : result;
 }
 
 /** A refused tool call, from the tool result and the call it answers. */
@@ -236,10 +337,39 @@ function permission_context(task) {
   return task.codebuddy_permissions || { extra: task.policy?.extra_commands || [], writable: [], protected_paths: task.protected_workspace_paths || [] };
 }
 
+/** Pause CodeBuddy's total run timer while a can_use_tool request waits for the owner; resume with the time left. */
+function pause_cli_limit(state, task) {
+  const clock = state.codebuddy_clock ||= { started: task.codebuddy_started_at || Date.now(), remaining: null, paused: false, resumed_at: 0 };
+  if (clock.paused) return;
+  clearTimeout(state.limit_timer);
+  clock.remaining = clock.remaining == null
+    ? Math.max(0, cli_max_run_ms() - (Date.now() - clock.started))
+    : Math.max(0, clock.remaining - (Date.now() - clock.resumed_at));
+  clock.paused = true;
+}
+function resume_cli_limit(state, task) {
+  const clock = state.codebuddy_clock;
+  if (!clock?.paused) return;
+  clock.paused = false;
+  clock.resumed_at = Date.now();
+  const remaining = clock.remaining ?? Math.max(0, cli_max_run_ms() - (Date.now() - clock.started));
+  state.limit_timer = setTimeout(() => {
+    task.on_diagnostic?.({ timeout_kind: 'total' });
+    state.error = cli_timeout_reason(cli_max_run_ms());
+    try { state.child.kill(); } catch { /* Already gone. */ }
+  }, Math.max(0, remaining));
+}
+
 function lifecycle(state, event, task, bind) {
   state.calls ??= new Map();
   if (!state.permission_gate) {
-    state.permission_gate = codebuddy_permission_gate(state.child, permission_context(task));
+    const approval = task.codebuddy_approval;
+    state.permission_gate = codebuddy_permission_gate(state.child, {
+      ...permission_context(task),
+      ...(approval?.enabled ? { ask: true, on_approval: task.on_approval,
+        on_wait: waiting => waiting ? pause_cli_limit(state, task) : resume_cli_limit(state, task) } : {}),
+    });
+    if (approval) approval.gate = state.permission_gate;
     state.child.once('close', () => state.permission_gate.close());
   }
   // A permission question is answered here. Leaving it unread keeps the process waiting on stdin.

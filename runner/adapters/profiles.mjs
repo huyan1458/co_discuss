@@ -191,9 +191,48 @@ export function terminal_style(id) {
   return ADAPTER_PROFILES[id]?.terminal ?? DEFAULT_TERMINAL;
 }
 
+const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** Compare two semver strings (`1.2.3`, `0.3.0-rc.3`, `0.2.2-rc.3`); returns >0 if left > right. */
+export function compare_semver(left, right) {
+  const a = SEMVER_PATTERN.exec(String(left || '').trim());
+  const b = SEMVER_PATTERN.exec(String(right || '').trim());
+  if (!a || !b) return 0;
+  for (let index = 1; index <= 3; index += 1) {
+    const diff = Number(a[index]) - Number(b[index]);
+    if (diff !== 0) return diff;
+  }
+  const pre_a = a[4] || '';
+  const pre_b = b[4] || '';
+  if (!pre_a && !pre_b) return 0;
+  if (!pre_a) return 1;
+  if (!pre_b) return -1;
+  const parts_a = pre_a.split('.');
+  const parts_b = pre_b.split('.');
+  for (let index = 0; index < Math.max(parts_a.length, parts_b.length); index += 1) {
+    if (index >= parts_a.length) return -1;
+    if (index >= parts_b.length) return 1;
+    const item_a = parts_a[index];
+    const item_b = parts_b[index];
+    if (item_a === item_b) continue;
+    const num_a = /^\d+$/.test(item_a);
+    const num_b = /^\d+$/.test(item_b);
+    if (num_a && num_b) return Number(item_a) - Number(item_b);
+    if (num_a) return -1;
+    if (num_b) return 1;
+    return item_a < item_b ? -1 : 1;
+  }
+  return 0;
+}
+
+export function is_newer_semver(candidate, current) {
+  return Boolean(candidate && current && compare_semver(candidate, current) > 0);
+}
+
 export const ADAPTER_PROFILES = {
   codex_cli: {
     tier: 'T0',
+    verified_version: '0.178.0',
     setup_probe: { key: 'codex', commands: ['codex'], skills: ['.agents', 'skills'],
       windows_npm: ['@openai', 'codex.exe'] },
     distribution: { npm_package: '@openai/codex', desktop_bundled_label: 'Codex Desktop' },
@@ -210,7 +249,8 @@ export const ADAPTER_PROFILES = {
     },
     client: 'codex', adopt: 'session', host_existing: true, session_family: 'codex', browse_sessions: true, copy_bound: true,
     sandbox_needs_desktop: true,
-    capabilities: { steer_receipt: true, live_details: true, compact_context: true, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
+    capabilities: { steer_receipt: true, live_details: true, compact_context: true, ask: ['read', 'write'],
+      delivery: PROCESS, rewind: 'cut', project: true, access_env: true, enforces_read_only: true, limits_directories: true, sandbox_commands: true, ripgrep: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       windows_sandbox_separate_user: true, system_prompt: 'session', native_image_gen: true, local_skills: true,
       lend: { reads: 'unconfined', writes: 'confined', shell: 'sandboxed', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'full' },
       // Codex CLI 0.163 records a command's output in its session about 0.1 s after reporting it done (2026-11-15).
@@ -228,6 +268,7 @@ export const ADAPTER_PROFILES = {
   },
   claude: {
     tier: 'T0',
+    verified_version: '2.1.348',
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
       windows_paths: [['USERPROFILE', '.local', 'bin', 'claude.exe']], posix_paths: [['HOME', '.local', 'bin', 'claude']] },
     distribution: { npm_package: '@anthropic-ai/claude-code', self_update: { command: 'claude update', args: ['update'], latest: { url: 'https://downloads.claude.ai/claude-code-releases/latest' } } },
@@ -260,6 +301,7 @@ export const ADAPTER_PROFILES = {
   // WorkBuddy's engine as a CLI (CodeBuddy Code 2.188.1, measured 2026-12-03 against a local mock model, Windows).
   codebuddy: {
     tier: 'T0',
+    verified_version: '2.191.3',
     setup_probe: { key: 'codebuddy', commands: ['codebuddy'], skills: ['.codebuddy', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'codebuddy', 'bin', 'codebuddy.exe']],
       posix_paths: [['HOME', '.local', 'bin', 'codebuddy']] },
@@ -278,7 +320,8 @@ export const ADAPTER_PROFILES = {
     windows_command: 'codiscuss',
     // An interjection interrupts the running turn (control request `interrupt`) and is answered next in the same process,
     // confirmed by the CLI's reply to the interrupt; read and write confine shell reads with the lockdown hook (2026-12-03).
-    capabilities: { steer_receipt: true, live_details: true, compact_context: true, delivery: PROCESS, rewind: 'cut', project: true,
+    capabilities: { steer_receipt: true, live_details: true, compact_context: true, ask: ['read', 'write'],
+      delivery: PROCESS, rewind: 'cut', project: true,
       access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, images: true, capture: FINAL_REMARK,
       system_prompt: 'launch',
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', fresh_session: true, env_whitelist: true, cleanup: 'full' } },
@@ -293,6 +336,7 @@ export const ADAPTER_PROFILES = {
   },
   grok_cli: {
     tier: 'T1',
+    verified_version: '2.0.13',
     distribution: { self_update: { command: 'grok update', args: ['update'], latest: { check_args: ['update', '--check', '--json'], field: 'latestVersion' } } },
     setup_probe: { key: 'grok', commands: ['grok'], skills: ['.grok', 'skills'],
       windows_paths: [['USERPROFILE', '.grok', 'bin', 'grok.exe']], posix_paths: [['HOME', '.grok', 'bin', 'grok']] },
@@ -317,6 +361,7 @@ export const ADAPTER_PROFILES = {
   },
   doubao: {
     tier: 'T2',
+    verified_version: '2.40.2',
     setup_probe: { key: 'doubao', commands: ['doubao'], skills: ['.agents', 'skills'], allow_cmd: true,
       env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' } },
     distribution: { npm_package: '@bytedance/doubao-cli', self_update: { command: 'doubao update', args: ['update'] } },
@@ -325,10 +370,15 @@ export const ADAPTER_PROFILES = {
     efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: true,
     adopt: 'session', browse_sessions: true, copy_bound: false,
     resume_command: session_id => `doubao --resume ${session_id}`,
-    access_levels: ['full'], host_existing: false,
-    lockdown_reason: t('豆包 CLI 无头模式无法强制只读'),
-    access_hints: { full: t('全放开：豆包 CLI 跳过审批并请求不受限的网络和文件访问') },
+    access_levels: ['read', 'write', 'full'], host_existing: false,
+    lockdown_reason: t('豆包 CLI 无法隔离本机文件读取'),
+    access_hints: {
+      read: t('只读：ACP 权限路由仅放行房间命令，禁止修改主项目与受保护目录，仍可读取项目外文件'),
+      write: t('可写：ACP 权限路由允许编辑主项目与可写额外目录、运行房间命令，保护只读目录，仍可读取项目外文件'),
+      full: t('全放开：豆包 CLI 跳过审批并请求不受限的网络和文件访问'),
+    },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
+      ask: ['read', 'write'],
       live_details: true, capture: FINAL_REMARK, chat: true,
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled',
         secret_filter: false, fresh_session: true, env_whitelist: true, cleanup: 'none' } },
@@ -336,6 +386,7 @@ export const ADAPTER_PROFILES = {
   },
   deepseek_harness: {
     tier: 'T2',
+    verified_version: '0.3.0-rc.3',
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },
     distribution: { npm_package: '@deepseek-ai/dsh' },
     terminal: { command: 'Shell', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: 'var(--ui-primary)' },
@@ -355,16 +406,25 @@ export const ADAPTER_PROFILES = {
   },
   trae_cli: {
     tier: 'T2',
+    verified_version: '0.221.0',
     setup_probe: { key: 'trae', commands: ['traex', 'traecli'], skills: ['.trae', 'skills'], allow_cmd: true,
       windows_paths: [['LOCALAPPDATA', 'Programs', 'TraeCLI', 'bin', 'traex.exe']] },
     platform: 'TRAE', label: 'TRAE CLI', kind: 'cli', location: 'executable', fields: [],
     windows_executables: ['traex.exe', 'traecli.cmd'],
-    access_levels: ['full'], host_existing: false,
+    access_levels: ['read', 'write', 'full'], host_existing: false,
+    lockdown_reason: t('TRAE CLI 无法隔离本机文件读取'),
+    access_hints: {
+      read: t('只读：ACP 权限路由与只读沙箱保护主项目，仅放行房间命令'),
+      write: t('可写：ACP 权限路由允许编辑主项目与可写额外目录、运行房间命令，保护只读目录'),
+      full: t('全放开：跳过权限审批并放开全部命令与目录访问'),
+    },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, capture: FINAL_REMARK,
+      ask: ['read', 'write'],
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'none' } },
     rules: [PROGRESS_RULE],
   },
   trae_app: {
+    verified_version: '3.4.35',
     setup_probe: { key: 'trae-cn', commands: ['Trae CN'], skills: ['.trae-cn', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'Programs', 'Trae CN', 'Trae CN.exe']] },
     distribution: { desktop_app: true },
@@ -376,6 +436,7 @@ export const ADAPTER_PROFILES = {
   },
   antigravity_cli: {
     tier: 'T1',
+    verified_version: '1.6.0',
     distribution: { self_update: { command: 'agy update', args: ['update'] } },
     setup_probe: { key: 'antigravity', commands: ['agy'], skills: ['.gemini', 'config', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'agy', 'bin', 'agy.exe']], posix_paths: [['HOME', '.local', 'bin', 'agy']],
@@ -397,7 +458,8 @@ export const ADAPTER_PROFILES = {
     unsupported_hints: { auto: t('agy 只在交互窗口提供自动模式，后台运行（-p）不支持') },
     // Only a conversation this tool created gets its session rules; an existing one keeps its own project and permissions.
     client: 'antigravity', adopt: 'session', host_existing: false, own_project_when_bound: true, browse_sessions: true, copy_bound: true,
-    capabilities: { steer_receipt: false, live_details: true, compact_context: false, delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
+    capabilities: { steer_receipt: false, live_details: true, compact_context: false, ask: ['read', 'write'],
+      delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true, chat: true, resume: true, capture: FINAL_REMARK, native_image_gen: true, local_skills: true,
       // Not lendable for now: agy 1.5.30 ran a `.agents/hooks.json` left in the draft directory (2026-12-15 real-machine test).
       lend: { reads: 'confined', writes: 'confined', shell: 'codiscuss_only', web: 'toggle_only', host_context: 'strip', fresh_session: true, env_whitelist: true, cleanup: 'full', verified: false } },
     // In read and write, agy allows only codiscuss commands and headless agy ends the turn on a denied one; agy streams no
@@ -407,6 +469,7 @@ export const ADAPTER_PROFILES = {
       PROGRESS_RULE],
   },
   antigravity: {
+    verified_version: '2.35.1',
     distribution: { desktop_app: true },
     terminal: { command: 'run_command', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: '#9272bc' },
     plan_options: GOOGLE_PLANS,
@@ -433,6 +496,7 @@ export const ADAPTER_PROFILES = {
     // the protocol: images are sent until the provider refuses them, then the model is remembered as text-only (api_pi.mjs).
     windows_command: 'codiscuss',
     capabilities: { delivery: PROCESS, rewind: 'cut', project: true, access_env: true, limits_directories: true, confines_reads: true,
+      ask: ['read', 'write'],
       chat: true, resume: true, images: 'configured', capture: FINAL_REMARK, system_prompt: 'session', web_off: true,
       lend: { reads: 'confined', writes: 'confined', shell: 'none', web: 'controlled', host_context: 'strip', secret_filter: true, fresh_session: true, env_whitelist: true, cleanup: 'full' } },
   },
@@ -447,6 +511,26 @@ export const ADAPTER_IDS = Object.keys(ADAPTER_PROFILES);
 export function adapter_profile(id) {
   const profile = ADAPTER_PROFILES[id];
   return profile ? { id, session_family: id, windows_command: 'codiscuss.cmd', ...profile } : null;
+}
+
+/**
+ * Non-blocking notice when an installed AI software version is newer than CoDiscuss's verified baseline (`verified_version`),
+ * or null when verified / unknown. Never blocks launching or restricted tiers.
+ */
+export function unverified_version_warning(adapter, current_version) {
+  const facts = adapter_profile(adapter);
+  const verified_version = facts?.verified_version || '';
+  const version = String(current_version || '').trim();
+  if (!verified_version || !version || !is_newer_semver(version, verified_version)) return null;
+  const template = t('当前 {software} 版本 {version} 高于共议已验证版本 {verified}，可继续使用但不保证功能完整。');
+  const params = { software: facts.label || adapter, version, verified: verified_version };
+  return {
+    unverified: true,
+    version,
+    verified_version,
+    reason: template.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? ''),
+    reason_text: { template, params },
+  };
 }
 
 const SPEED_ORDER = ['default', 'priority', 'ultrafast'];

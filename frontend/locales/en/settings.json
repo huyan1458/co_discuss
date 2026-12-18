@@ -594,6 +594,7 @@
   "浏览器无法播放这个文件的格式（例如 AVI、WMV 或特殊编码的 MOV），请下载后用本机软件打开。": "Your browser cannot play this format (e.g. AVI, WMV or certain MOV codecs). Download and open it with a local app.",
   "正在载入图片…": "Loading image…",
   "正在载入媒体…": "Loading media…",
+  "收起播放条 (H)": "Hide controls (H)",
   "图片读取失败": "Failed to load image",
   "保存图片": "Save image",
   "重新读取图片": "Reload image",
@@ -1304,5 +1305,8 @@
   "更新失败": "Update failed",
   "停用此软件": "Disable this software",
   "重新启用": "Enable again",
-  "尚未安装，无法停用": "Not installed, so it cannot be disabled"
+  "尚未安装，无法停用": "Not installed, so it cannot be disabled",
+  "权限受限": "Restricted",
+  "未验证": "Unverified",
+  "当前版本未通过受限权限验证": "This installed version has not passed restricted-permission verification"
 }

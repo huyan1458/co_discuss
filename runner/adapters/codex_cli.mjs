@@ -14,7 +14,7 @@ import { t } from '../i18n.mjs';
 import { delivery_policy, permission_level, program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
-import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, launch_directory, log_entries, model_entry, json_line, not_sent,
+import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, cli_max_run_ms, cli_timeout_reason, launch_directory, log_entries, model_entry, json_line, not_sent,
   page_sessions, project_directory, prompt_title, query_catalog, remove_session_files, same_path, shell_written_paths, track_windows_codex_tree,
   tree_killable, trim_preview } from './common.mjs';
 import { codex_limits, describe_rollout, preview_rollout, rollout_desktop, scan_observation } from './codex_rollout.mjs';
@@ -30,7 +30,10 @@ const CODEX_PERMISSIONS_MIN_MINOR = 163;
 const MXC_READY = 'CODISCUSS_MXC_READY';
 const MXC_ENV_KEYS = ['SYSTEMROOT', 'TEMP', 'TMP'];
 const FORK_TIMEOUT_MS = 60_000;
+const APPROVAL_TIMEOUT_MS = 120_000;
+const APPROVAL_SUBJECT_LIMIT = 16_000; // Matches backend/chat_approvals.py and claude.mjs.
 const CODEX_BRIDGE = fileURLToPath(new URL('./codex_bridge.mjs', import.meta.url));
+const approval_slots = new WeakMap();
 
 const WINDOWS_SANDBOX_VALUE = String.raw`sandbox\s*=\s*["'](?:elevated|unelevated)["']`;
 const WINDOWS_SANDBOX_TOP_LEVEL = new RegExp(String.raw`^windows(?:\.|\s*=\s*\{[^}]*\b)${WINDOWS_SANDBOX_VALUE}`);
@@ -163,10 +166,13 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
     '-c', `shell_environment_policy.set.TMP=${JSON.stringify(temp_path)}`] : [];
   // 自动 is what `codex exec --approve-for-me` sets (that flag is missing on `exec resume`): the model asks to escalate
   // and Codex's automatic review answers instead of a person (tested 0.163).
+  const isolated = policy.workspace === 'isolated';
+  const ask = !isolated && !task.chat && policy.on_exceed === 'ask' && ['read', 'write'].includes(level);
   const approval = level === 'auto' ? ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"']
+    : ask ? ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="user"']
     : ['-c', 'approval_policy="never"'];
   const defaults = task.protected_workspace_paths ? ['-c', 'project_doc_fallback_filenames=[]'] : [];
-  return { name, args: ['-c', `default_permissions=${JSON.stringify(name)}`, '-c', `permissions.${name}=${profile}`, ...approval, ...temp, ...defaults] };
+  return { name, ...(ask ? { ask: true } : {}), args: ['-c', `default_permissions=${JSON.stringify(name)}`, '-c', `permissions.${name}=${profile}`, ...approval, ...temp, ...defaults] };
 }
 
 /** End a private process and release inherited pipe handles without touching retained background work. */
@@ -280,6 +286,25 @@ async function check_codex_permissions(config, task, permissions, spawn_process)
   }
 }
 
+/** Read-only and protected directories that must never be widened through an interactive approval prompt. */
+function protected_approval_paths(config, task, policy) {
+  const readonly_extras = (task.extra_directories || []).filter(item => item?.access === 'read').map(item => item.path);
+  const readonly_project = permission_level(policy) === 'read' ? [project_directory(config) || config.cwd] : [];
+  const service_home = task.api_context?.home || task.service_home || '';
+  const service_protected = service_home ? [service_home, join(service_home, 'api-keys')] : [];
+  return [...new Set([
+    ...readonly_project,
+    ...readonly_extras,
+    ...service_protected,
+    ...(task.skill_directories || []),
+    ...(task.protected_workspace_paths || []),
+    ...(task.attachment_directories || []),
+    task.access_path,
+    task.member_directory,
+    task.directory,
+  ].filter(Boolean).map(path => resolve(path)))];
+}
+
 /**
  * One turn through `codex_bridge.mjs`, which runs `codex app-server` under the per-run permission profile and prints
  * `codex exec --json` events, so an interjection can enter the running turn. Every continuation names the exact bound
@@ -293,12 +318,15 @@ function invocation(config, binding, task) {
   if (refusal) throw not_sent(new Error(refusal));
   const profile = task.translate_permissions?.() ?? permissions(config, task, policy);
   const full = !profile.name;
+  const ask = Boolean(profile.name && !profile.mxc && profile.ask);
+  const protected_paths = ask ? protected_approval_paths(config, task, policy) : [];
   // The bridge sets these only when it starts a thread; the runner sends the member's prompt only for a new one.
   const developer_instructions = [codex_developer_instructions(), task.system_text || ''].filter(Boolean).join('\n\n');
   const thread_id = profile.mxc ? '' : binding.session_id || '';
   const input = `${JSON.stringify({ prompt: task.prompt, ...(task.on_followup && !profile.mxc ? { background: true } : {}), thread_id, cwd: launch_directory(config, task),
     model: config.model || '', effort: config.effort || '', service_tier: config.service_tier || '', full,
-    ...(profile.name ? { permissions: profile.name, ...(!profile.mxc && permission_level(policy) === 'auto' ? { auto: true } : {}) } : {}),
+    ...(profile.name ? { permissions: profile.name, ...(!profile.mxc && permission_level(policy) === 'auto' ? { auto: true } : {}),
+      ...(ask ? { ask: true, ...(protected_paths.length ? { protected_paths } : {}) } : {}) } : {}),
     ...(developer_instructions ? { developer_instructions } : {}),
     ...(!profile.mxc && task.images?.length ? { images: task.images.map(image => image.path) } : {}) })}\n`;
   return { executable: process.execPath, args: [CODEX_BRIDGE, config.executable, ...(full ? [] : profile.args)], input,
@@ -344,10 +372,116 @@ function background_event(state, event, task) {
   }
 }
 
+/** Never offer a truncated shell command; non-command previews trim to the room backend's character limit. */
+function approval_preview(tool, preview) {
+  const subject = String(preview || '');
+  if (subject.length <= APPROVAL_SUBJECT_LIMIT) return subject;
+  if (tool !== 'command_execution') return subject.slice(0, APPROVAL_SUBJECT_LIMIT - 1).toWellFormed() + '…';
+  return [...subject].length > APPROVAL_SUBJECT_LIMIT ? null : subject;
+}
+
+/** Track pending Codex app-server approval prompts for one bridge process, mirroring claude_approvals. */
+function codex_approvals(state, task, slot) {
+  const child = state.child;
+  const pending = new Map(), seen = new Set();
+  const max_run_ms = cli_max_run_ms();
+  const timeout_ms = Number(task.approval_timeout_ms) > 0 ? Number(task.approval_timeout_ms) : APPROVAL_TIMEOUT_MS;
+  let closed = false;
+  let limit_remaining = max_run_ms;
+  let limit_resumed_at = slot?.started_at || Date.now();
+  let paused = false;
+
+  function set_waiting(waiting) {
+    if (waiting === paused) return;
+    paused = waiting;
+    if (waiting) {
+      limit_remaining = Math.max(0, limit_remaining - (Date.now() - limit_resumed_at));
+      clearTimeout(state.limit_timer);
+      state.limit_timer = null;
+      return;
+    }
+    if (closed || state.stopped || state.completed || state.error) return;
+    limit_resumed_at = Date.now();
+    state.limit_timer = setTimeout(() => {
+      task.on_diagnostic?.({ timeout_kind: 'total' });
+      state.error = cli_timeout_reason(max_run_ms);
+      child.kill();
+    }, limit_remaining);
+  }
+
+  function send_decision(request_id, allow) {
+    if (child.stdin.destroyed || child.stdin.writableEnded || child.exitCode !== null) return false;
+    try { child.stdin.write(`${JSON.stringify({ approval: { request_id, allow } })}\n`); return true; }
+    catch { return false; }
+  }
+
+  function resolve_request(id, status, { send = true } = {}) {
+    const entry = pending.get(id);
+    if (!entry) return false;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    const sent = !send || status === 'closed' ? true : send_decision(id, status === 'allowed');
+    if (!pending.size) set_waiting(false);
+    task.on_approval?.({ kind: 'approval_resolved', request_id: id, status: sent ? status : 'closed' });
+    return sent;
+  }
+
+  function record(event) {
+    if (event.type === 'codiscuss.approval_resolved') {
+      resolve_request(event.request_id, 'closed', { send: false });
+      return true;
+    }
+    if (event.type !== 'codiscuss.approval_requested') return false;
+    const id = typeof event.request_id === 'string' ? event.request_id : '';
+    if (!id || closed || seen.has(id)) return true;
+    seen.add(id);
+    if (typeof task.on_approval !== 'function') {
+      send_decision(id, false);
+      return true;
+    }
+    const tool = typeof event.tool === 'string' && event.tool ? event.tool : 'command_execution';
+    const command = approval_preview(tool, event.preview);
+    if (command === null) {
+      send_decision(id, false);
+      return true;
+    }
+    const expires_at = Date.now() + timeout_ms;
+    pending.set(id, { expires_at, timer: setTimeout(() => resolve_request(id, 'expired'), timeout_ms) });
+    if (pending.size === 1) set_waiting(true);
+    task.on_approval({ kind: 'approval_requested', request_id: id, tool, command, expires_at });
+    return true;
+  }
+
+  function approve(id, decision) {
+    const entry = pending.get(id);
+    const allow = decision === 'allow' || decision === true;
+    const deny = decision === 'deny' || decision === false;
+    if (!entry || (!allow && !deny)) return false;
+    if (entry.expires_at <= Date.now()) { resolve_request(id, 'expired'); return false; }
+    return resolve_request(id, allow ? 'allowed' : 'denied');
+  }
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    for (const id of [...pending.keys()]) resolve_request(id, 'closed', { send: false });
+  }
+
+  child.once('close', close);
+  const controller = { record, approve, close };
+  if (slot) slot.current = controller;
+  return controller;
+}
+
 /** Consume only documented lifecycle events, not text produced by agent tools. */
 function lifecycle(state, event, task, bind) {
   const tree = windows_bridge_trees.get(state.child);
   if (event.type === 'codiscuss.app_server') tree?.app_server(event.pid);
+  if (event.type === 'codiscuss.approval_requested' || event.type === 'codiscuss.approval_resolved') {
+    state.approvals ??= codex_approvals(state, task, approval_slots.get(task));
+    state.approvals.record(event);
+    return;
+  }
   if (event.type?.startsWith('background.') && task.on_followup) {
     try { background_event(state, event, task); }
     finally { tree?.protect(Boolean(state.active_background?.size)); }
@@ -357,6 +491,7 @@ function lifecycle(state, event, task, bind) {
   if (event.type === 'codiscuss.turn') task.on_recovery?.({ kind: 'codex_turn',
     thread_id: event.thread_id, turn_id: event.turn_id, rollout_path: event.rollout_path });
   if (event.type === 'turn.completed') {
+    state.approvals?.close();
     state.completed = true;
     if (event.waiting) {
       state.followup_pending = true;
@@ -371,7 +506,7 @@ function lifecycle(state, event, task, bind) {
     }, CLI_EXIT_GRACE_MS);
   }
   if (event.type === 'item.completed' && event.item?.type === 'command_execution') sandbox_start_failure(state, event.item);
-  if (event.type === 'turn.failed') { state.error = event.error?.message || 'Codex CLI 执行失败'; state.failure_info = event.error; }
+  if (event.type === 'turn.failed') { state.approvals?.close(); state.error = event.error?.message || 'Codex CLI 执行失败'; state.failure_info = event.error; }
   if (event.type === 'error') { state.diagnostic = event.message || 'Codex CLI 返回错误'; if (!state.error) state.failure_info = event; }
   remember_writer_conflict(state, state.error || state.diagnostic);
 }
@@ -829,10 +964,24 @@ function windows_codex_spawn(spawn_process, executable, task) {
   };
 }
 
-function deliver(config, binding, task, spawn_process, user_home) {
+async function deliver(config, binding, task, spawn_process, user_home) {
   const launch = process.platform === 'win32' ? windows_codex_spawn(spawn_process, config.executable, task) : spawn_process;
-  if ((task.policy ?? delivery_policy(config, task)).workspace === 'draft') binding = { ...binding, session_id: '' };
-  return cli_delivery(codex_cli, config, binding, task, launch, user_home);
+  const policy = task.policy ?? delivery_policy(config, task);
+  if (policy.workspace === 'draft') binding = { ...binding, session_id: '' };
+  const approval_enabled = !runs_unsandboxed(policy) && policy.workspace !== 'draft' && policy.workspace !== 'isolated' && !task.chat
+    && policy.on_exceed === 'ask' && ['read', 'write'].includes(permission_level(policy))
+    && typeof task.on_approval === 'function';
+  let delivery_task = task;
+  let slot = null;
+  if (approval_enabled) {
+    slot = { current: null, started_at: Date.now() };
+    delivery_task = { ...task };
+    approval_slots.set(delivery_task, slot);
+  }
+  const result = await cli_delivery(codex_cli, config, binding, delivery_task, launch, user_home);
+  return approval_enabled
+    ? { ...result, approve: (request_id, decision) => slot.current ? slot.current.approve(request_id, decision) : false }
+    : result;
 }
 
 /** Recover only the recorded root turn in its thread. */

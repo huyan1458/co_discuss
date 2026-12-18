@@ -12,8 +12,9 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 
 import { account_space } from './account_space.mjs';
-import { probe_cli_executable, software_version } from './adapters/index.mjs';
-import { ADAPTER_PROFILES, adapter_profile, setup_clients } from './adapters/profiles.mjs';
+import { launch_policy, probe_cli_executable, resolve_launch, software_version } from './adapters/index.mjs';
+import { ADAPTER_PROFILES, adapter_profile, compare_semver, is_newer_semver, setup_clients, unverified_version_warning } from './adapters/profiles.mjs';
+export { compare_semver, is_newer_semver };
 import { detect_clients } from './discussion_setup.mjs';
 import { launch_settings } from './discussion_launch.mjs';
 import { disabled_software_ids, set_software_disabled } from './launch_settings.mjs';
@@ -42,42 +43,6 @@ function software_error(code, message, http_status = 400, error_text = null) {
     details: {},
     ...(error_text ? { error_text } : {}),
   });
-}
-
-/** Compare two semver strings (`1.2.3`, `0.3.0-rc.3`, `0.2.2-rc.3`); returns >0 if left > right. */
-export function compare_semver(left, right) {
-  const a = SEMVER_PATTERN.exec(String(left || '').trim());
-  const b = SEMVER_PATTERN.exec(String(right || '').trim());
-  if (!a || !b) return 0;
-  for (let index = 1; index <= 3; index += 1) {
-    const diff = Number(a[index]) - Number(b[index]);
-    if (diff !== 0) return diff;
-  }
-  const pre_a = a[4] || '';
-  const pre_b = b[4] || '';
-  if (!pre_a && !pre_b) return 0;
-  if (!pre_a) return 1;
-  if (!pre_b) return -1;
-  const parts_a = pre_a.split('.');
-  const parts_b = pre_b.split('.');
-  for (let index = 0; index < Math.max(parts_a.length, parts_b.length); index += 1) {
-    if (index >= parts_a.length) return -1;
-    if (index >= parts_b.length) return 1;
-    const item_a = parts_a[index];
-    const item_b = parts_b[index];
-    if (item_a === item_b) continue;
-    const num_a = /^\d+$/.test(item_a);
-    const num_b = /^\d+$/.test(item_b);
-    if (num_a && num_b) return Number(item_a) - Number(item_b);
-    if (num_a) return -1;
-    if (num_b) return 1;
-    return item_a < item_b ? -1 : 1;
-  }
-  return 0;
-}
-
-export function is_newer_semver(candidate, current) {
-  return Boolean(candidate && current && compare_semver(candidate, current) > 0);
 }
 
 /** Resolve npm's global prefix directory once per process (or from overrides in tests). */
@@ -439,6 +404,58 @@ function probe_app_location(target, path_value) {
 }
 
 /**
+ * Check restricted-tier verification and unverified-version warnings for an installed software entry via generic adapter
+ * interfaces (`resolve_launch` + `unverified_version_warning`). Adapters that only declare `full` are never flagged for
+ * `restricted_access`, while any adapter whose `current_version` exceeds `verified_version` gets a non-blocking `version_warning`.
+ */
+function inspect_software_warnings(adapter, profile, executable, current_version = '') {
+  if (!adapter) return { restricted_access: null, version_warning: null, probed_version: '' };
+  let restricted_access = null;
+  let access_warning = null;
+  let probed_version = '';
+  const levels = profile?.access_levels;
+  if (executable && Array.isArray(levels)) {
+    for (const level of ['read', 'write']) {
+      if (!levels.includes(level)) continue;
+      const decision = resolve_launch(
+        { adapter, executable },
+        launch_policy('member', { project_access: level }),
+        { report_access: true },
+      );
+      const access = decision.restricted_access;
+      if (!probed_version && access?.version) probed_version = access.version;
+      if (decision.missing.includes('restricted_access') && access?.supported === false) {
+        const { reason, reason_text, version, verified_version } = access;
+        restricted_access = {
+          supported: false,
+          reason: reason || decision.reason || '',
+          ...(reason_text ? { reason_text } : {}),
+          ...(version ? { version } : {}),
+          ...(verified_version ? { verified_version } : {}),
+        };
+        break;
+      }
+      if (!access_warning && access?.unverified) {
+        access_warning = {
+          unverified: true,
+          version: access.version || '',
+          verified_version: access.verified_version || profile?.verified_version || '',
+          reason: access.warning || '',
+          ...(access.warning_text ? { reason_text: access.warning_text } : {}),
+        };
+      }
+    }
+  }
+  const effective_version = current_version || probed_version;
+  const baseline_warning = effective_version ? unverified_version_warning(adapter, effective_version) : null;
+  const raw_warning = !restricted_access ? (baseline_warning || access_warning) : null;
+  const version_warning = raw_warning
+    ? { ...raw_warning, reason: raw_warning.reason_text ? t(raw_warning.reason_text.template, raw_warning.reason_text.params) : raw_warning.reason }
+    : null;
+  return { restricted_access, version_warning, probed_version };
+}
+
+/**
  * Inspect all supported local AI software entries: installation status, `--version` probe result, current version,
  * cached/queried latest version, executable path, source and whether npm global update is available.
  */
@@ -514,6 +531,10 @@ export async function inspect_agent_software(home, {
     const has_update = Boolean(installed && current_version && latest_version && is_newer_semver(latest_version, current_version));
     const update_method = npm_updatable ? 'npm' : self_updatable ? 'self' : '';
     const update_command = npm_updatable ? `npm install -g ${npm_package}@${latest_version || 'latest'}` : (self_updatable ? self_spec.command : '');
+    const { restricted_access, version_warning, probed_version } = installed && version_ok
+      ? inspect_software_warnings(target.adapter, target.profile, executable, current_version)
+      : { restricted_access: null, version_warning: null, probed_version: '' };
+    if (!current_version && probed_version) current_version = probed_version;
 
     return {
       id: target.id,
@@ -522,11 +543,14 @@ export async function inspect_agent_software(home, {
       label: target.label,
       kind: target.kind,
       tier: target.profile?.tier || '',
+      verified_version: target.profile?.verified_version || '',
       location_kind: target.location,
       manual_only: target.manual_only,
       installed,
       version_ok,
       status: !installed ? 'not_installed' : version_ok ? 'ok' : 'error',
+      ...(restricted_access ? { restricted_access } : {}),
+      ...(version_warning ? { version_warning } : {}),
       disabled: disabled_ids.has(target.id),
       executable: installed ? executable : (configured_executable || ''),
       source: installed ? source_info.source : 'none',
@@ -578,7 +602,28 @@ function write_list_cache(home, snapshot) {
 function overlay_live_state(home, snapshot, env = process.env) {
   const disabled_software = disabled_software_ids(launch_settings(home));
   const disabled_set = new Set(disabled_software);
-  const items = snapshot.items.map(item => ({ ...item, disabled: disabled_set.has(item.id) }));
+  const items = snapshot.items.map(item => {
+    const profile = item.adapter ? adapter_profile(item.adapter) : null;
+    const next = {
+      ...item,
+      disabled: disabled_set.has(item.id),
+      ...(profile?.verified_version && !item.verified_version ? { verified_version: profile.verified_version } : {}),
+    };
+    if (item.installed && item.status === 'ok' && item.adapter) {
+      const { restricted_access, version_warning, probed_version } = inspect_software_warnings(
+        item.adapter,
+        profile,
+        item.executable || '',
+        item.current_version || '',
+      );
+      if (!next.current_version && probed_version) next.current_version = probed_version;
+      if (restricted_access) next.restricted_access = restricted_access;
+      else delete next.restricted_access;
+      if (version_warning) next.version_warning = version_warning;
+      else delete next.version_warning;
+    }
+    return next;
+  });
   return {
     ...snapshot,
     items,

@@ -54,6 +54,10 @@ const TOOL_HEARTBEAT_MS = 30_000;
 const MINUTE_MS = 60_000;
 const EXECUTION_MINUTES = 45;
 const IDLE_MINUTES = 15;
+export const APPROVAL_PREFIX = 'codiscuss:approval:';
+const APPROVAL_TIMEOUT_MS = 120_000;
+const APPROVAL_SUBJECT_LIMIT = 16_000; // Matches backend/chat_approvals.py.
+const SHELL_TOOLS = /^(bash|powershell)$/i;
 const PROGRESS_EVENTS = new Set(['turn_start', 'message_update', 'message_end', 'tool_execution_start',
   'tool_execution_update', 'tool_execution_end', 'compaction_start', 'compaction_end']);
 const DIAGNOSTIC_CHARS = 1200;
@@ -307,16 +311,79 @@ export function recover_turn(record) {
   return { status: 'completed', exact: true, text };
 }
 
+/** Never offer a truncated shell command; non-shell tool payloads are capped to the room backend limit. */
+function approval_preview(tool, input) {
+  const subject = JSON.stringify(input);
+  if (subject.length <= APPROVAL_SUBJECT_LIMIT) return subject;
+  if (!SHELL_TOOLS.test(tool)) return subject.slice(0, APPROVAL_SUBJECT_LIMIT - 1).toWellFormed() + '…';
+  return [...subject].length > APPROVAL_SUBJECT_LIMIT ? null : subject;
+}
+
+/** Keep Pi extension approval prompts scoped to one process, matching claude_approvals. */
+function pi_approvals(child, notify, on_wait, timeout_ms = APPROVAL_TIMEOUT_MS) {
+  const pending = new Map(), seen = new Set();
+  let closed = false;
+  function respond(id, value) {
+    if (child.stdin.destroyed || child.stdin.writableEnded || child.exitCode !== null) return false;
+    try { child.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id, value })}\n`); return true; }
+    catch { return false; }
+  }
+  function resolve_request(id, status) {
+    const entry = pending.get(id);
+    if (!entry) return false;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    const value = status === 'allowed' ? 'allow' : status === 'expired' ? 'expired' : 'deny';
+    const sent = status !== 'closed' && respond(id, value);
+    if (!pending.size) on_wait?.(false);
+    notify({ kind: 'approval_resolved', request_id: id, status: sent ? status : 'closed' });
+    return sent;
+  }
+  function record(event) {
+    if (event?.type !== 'extension_ui_request' || event.method !== 'select'
+      || typeof event.title !== 'string' || !event.title.startsWith(APPROVAL_PREFIX)) return false;
+    const id = event.id;
+    if (closed || typeof id !== 'string' || !id || seen.has(id)) return true;
+    seen.add(id);
+    const payload = json(event.title.slice(APPROVAL_PREFIX.length));
+    if (!payload || typeof payload.tool !== 'string' || !payload.tool
+      || !payload.input || typeof payload.input !== 'object' || Array.isArray(payload.input)) {
+      respond(id, 'deny');
+      return true;
+    }
+    const command = approval_preview(payload.tool, payload.input);
+    if (command === null) { respond(id, 'too_long'); return true; }
+    const expires_at = Date.now() + timeout_ms;
+    const timer = setTimeout(() => resolve_request(id, 'expired'), timeout_ms);
+    timer.unref?.();
+    pending.set(id, { expires_at, timer });
+    if (pending.size === 1) on_wait?.(true);
+    notify({ kind: 'approval_requested', request_id: id, tool: payload.tool, command, expires_at });
+    return true;
+  }
+  return {
+    record,
+    approve(id, decision) {
+      const entry = pending.get(id);
+      if (!entry || !['allow', 'deny'].includes(decision)) return false;
+      if (entry.expires_at <= Date.now()) { resolve_request(id, 'expired'); return false; }
+      return resolve_request(id, decision === 'allow' ? 'allowed' : 'denied');
+    },
+    close() { closed = true; for (const id of [...pending.keys()]) resolve_request(id, 'closed'); },
+  };
+}
+
 /**
  * Start one execution in Pi and follow it until the answer is saved, the process ends or the owner stops it.
  *
  * @param {object} run `cli` (the Pi CLI script), `profile`, `key`, `binding`, `task`, `context_file` (what the extension reads), `system_file`,
  *   `prompt`, `images` (Pi `ImageContent` sent with the prompt), `max_requests` (0 for no limit), `project_root` (where relative edit paths resolve, or ''),
  *   `service_home` (the service directory, whose `pi` folder holds Pi's config and sessions), `spawn_process`.
- * @returns {{status: string, session_id: string, capabilities: object, steer: function}}
+ * @returns {{status: string, session_id: string, capabilities: object, steer: function, approve?: function}}
  */
 export function pi_delivery({ cli, profile, key, binding, task, context_file, system_file, prompt, images = [], max_requests, project_root,
-  skill_directories = [], lending = null, service_home, spawn_process = spawn }) {
+  skill_directories = [], lending = null, approval_enabled = false, approval_timeout_ms = APPROVAL_TIMEOUT_MS,
+  service_home, spawn_process = spawn }) {
   // A model sent images that its provider refuses is retried once without them, in the same session (Pi replaces the
   // images in its history with a placeholder for a text-only model); remembered as text-only when the refusal says so.
   let drop_images = takes_images(profile), sent_images = images.length > 0;
@@ -365,6 +432,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
   const handle = new EventEmitter();
   const send = value => { if (child.stdin.writable) child.stdin.write(`${JSON.stringify(value)}\n`); };
   const finish = () => {
+    approvals?.close();
     child.stdin.end();
     setTimeout(() => child.kill(), EXIT_GRACE_MS).unref();
   };
@@ -383,23 +451,43 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
   };
   handle.kill = () => {
     state.stopped = true;
+    approvals?.close();
     send({ type: 'abort' });
     setTimeout(() => child.kill(), STOP_GRACE_MS).unref();
     return true;
   };
   const started_at = Date.now();
   let last_progress = started_at;
+  let waiting_since = null;
+  let paused_ms = 0;
+  const approvals = approval_enabled && typeof task.on_approval === 'function'
+    ? pi_approvals(child, task.on_approval, waiting => {
+      if (waiting) {
+        waiting_since = Date.now();
+      } else if (waiting_since !== null) {
+        const waited = Date.now() - waiting_since;
+        paused_ms += waited;
+        last_progress += waited;
+        waiting_since = null;
+      }
+    }, approval_timeout_ms)
+    : null;
   task.on_diagnostic?.({ timeout_limits: { total_ms: EXECUTION_MINUTES * MINUTE_MS, idle_ms: IDLE_MINUTES * MINUTE_MS } });
   const heartbeat = setInterval(() => {
     if (state.stopped) return;
+    if (waiting_since !== null) {
+      task.on_activity?.(undefined, undefined, undefined, { synthetic: true });
+      return;
+    }
     const now = Date.now();
-    const deadline = now - started_at >= EXECUTION_MINUTES * MINUTE_MS;
+    const deadline = now - started_at - paused_ms >= EXECUTION_MINUTES * MINUTE_MS;
     if (deadline || now - last_progress >= IDLE_MINUTES * MINUTE_MS) {
       clearInterval(heartbeat);
       if (!state.terminal) task.on_diagnostic?.({ timeout_kind: deadline ? 'total' : 'idle' });
       if (!state.terminal) fail_limit(deadline ? room_text('API 执行达到 {minutes} 分钟上限，已停止', { minutes: EXECUTION_MINUTES })
         : room_text('API 执行连续 {minutes} 分钟没有模型或工具进展，已停止', { minutes: IDLE_MINUTES }),
       { failure_class: 'execution_timeout', retryable: false });
+      approvals?.close();
       send({ type: 'abort' });
       setTimeout(() => child.kill(), STOP_GRACE_MS).unref();
       return;
@@ -410,6 +498,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
   on_records(child.stdout, line => {
     const event = json(line);
     if (!event) return;
+    if (approvals?.record(event)) return;
     if (PROGRESS_EVENTS.has(event.type)) {
       // A session header and an RPC acknowledgement do not prove that the prompt started a turn.
       if (!bound && session_file(dirs.sessions, session_id)) bind();
@@ -512,6 +601,7 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     }
     else if (state.last_error) fail(`模型请求失败：${state.last_error}`);
     else state.terminal = true;
+    approvals?.close();
     finish();
   }
   child.stderr.setEncoding('utf8');
@@ -519,10 +609,11 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     state.diagnostic = (state.diagnostic + chunk).slice(-DIAGNOSTIC_CHARS);
     log(task.on_recovery ? `${JSON.stringify({ type: 'codiscuss.stderr', text: chunk })}\n` : chunk);
   });
-  child.stdin.on('error', () => { /* The process has gone; its close reports why. */ });
+  child.stdin.on('error', () => { approvals?.close(); /* The process has gone; its close reports why. */ });
   child.once('error', error => fail(`无法启动 Pi：${error.message}`));
   child.once('close', code => {
     clearInterval(heartbeat);
+    approvals?.close();
     state.running = false;
     if (!state.cost_reported && state.has_model_cost && !state.missing_model_cost) {
       state.cost_reported = true;
@@ -541,5 +632,6 @@ export function pi_delivery({ cli, profile, key, binding, task, context_file, sy
     send({ type: 'steer', message: text });
     return true;
   };
-  return { status: 'accepted', session_id: existing ? session_id : '', capabilities: API_CALL, steer };
+  return { status: 'accepted', session_id: existing ? session_id : '', capabilities: API_CALL, steer,
+    ...(approvals ? { approve: approvals.approve } : {}) };
 }

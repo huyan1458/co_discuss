@@ -7981,8 +7981,9 @@ test("project access options and rail submenu disable unsupported levels with a 
   for (const [adapter, levels] of [
     ["deepseek_harness", ["read", "write", "full"]],
     ["grok_cli", ["read", "write", "auto", "full"]],
-    ["doubao", ["full"]],
-    ["trae_cli", ["full"]],
+    ["doubao", ["read", "write", "full"]],
+    ["trae_cli", ["read", "write", "full"]],
+    ["trae_app", ["full"]],
   ]) {
     const options = access_options(adapter);
     assert.deepEqual(options.filter(item => !item.disabled).map(item => item.value), levels);
@@ -7997,7 +7998,7 @@ test("project access options and rail submenu disable unsupported levels with a 
   const context = vm.createContext({
     t, access_options, access_choices, access_choice_checked,
     view: { value: { access: { can_manage: true }, launch: { available: true, room_models: { room_id: "r1",
-      participants: { TRAE: { adapter: "trae_cli", project_access: "full" } } } } } },
+      participants: { TRAE: { adapter: "trae_app", project_access: "full" } } } } } },
     room: { value: { id: "r1" } },
     bridge: { full_only_hint: () => "", restricted_access_hint: () => "" },
     protection_of: () => null,
@@ -8018,10 +8019,10 @@ test("project access options and rail submenu disable unsupported levels with a 
   assert.equal(switched.length, 0, "disabled access choices never trigger switch_access");
   const f = theme_fixture();
   f.context.window.discuss_backup = { adapter_profile };
-  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="read"\s+disabled/);
-  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="write"\s+disabled/);
-  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="auto"\s+disabled/);
-  assert.doesNotMatch(f.context.access_options("full", "沿用本次设置", { adapter: "trae_cli" }), /value="full"[^>]*disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_app" }), /value="read"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_app" }), /value="write"\s+disabled/);
+  assert.match(f.context.access_options("full", "沿用本次设置", { adapter: "trae_app" }), /value="auto"\s+disabled/);
+  assert.doesNotMatch(f.context.access_options("full", "沿用本次设置", { adapter: "trae_app" }), /value="full"[^>]*disabled/);
 });
 
 test("auth failure advice uses generic credential guidance rather than assuming sign-in expiry", async () => {

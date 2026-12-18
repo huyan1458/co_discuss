@@ -99,7 +99,12 @@ const launch_ready = (name) => {
 // A card whose level its software cannot run at waits for the owner's choice instead of being raised.
 // The local service's check of the chosen entry and program; a path changed since is checked again at launch.
 const software_blocked = (name) => bridge.software_unavailable?.(view.value.launch.profiles[name]) || "";
-const access_pending = (name) => access_unoffered(view.value.launch.profiles[name], member_default_access(view.value.launch));
+const restricted_blocked = (name) => {
+  const profile = view.value.launch.profiles[name];
+  const level = profile?.project_access || member_default_access(view.value.launch);
+  return ["read", "write"].includes(level) ? (bridge.restricted_access_hint?.(profile) || "") : "";
+};
+const access_pending = (name) => Boolean(restricted_blocked(name)) || access_unoffered(view.value.launch.profiles[name], member_default_access(view.value.launch));
 const launching = computed(() => automatic.value && launchable.value);
 const room_ready = computed(() => selected_names.value.length > 0 && woken_names.value.every(launch_ready) && (!woken_names.value.length || launchable.value));
 // Smart scheduling runs in the local service, so it is offered whenever the service is connected.
@@ -199,6 +204,7 @@ function expert_status(name) {
   if (relay.value) return launch_ready(name) ? { text: t("由电脑「{computer}」唤醒", { computer: relay.value.name }), tone: "ready" } : { text: t("电脑上尚未配置此软件"), tone: "warn" };
   const api = view.value.launch.profiles[name]?.adapter === "api";
   if (launch_ready(name) && software_blocked(name)) return { text: software_blocked(name), tone: "warn" };
+  if (launch_ready(name) && restricted_blocked(name)) return { text: restricted_blocked(name), tone: "warn" };
   if (launch_ready(name) && access_pending(name)) return { text: t("待选择项目权限"), tone: "warn" };
   return launch_ready(name) ? { text: api ? t("已配置 API") : t("已配置本机软件"), tone: "ready" } : { text: api ? t("待补齐 API 配置") : t("待补齐接入配置"), tone: "warn" };
 }

@@ -238,3 +238,78 @@ test('preload_software_cache shares an in-flight read and populates both memory 
   assert.deepEqual(read_software_snapshot(scope, storage), payload);
   assert.deepEqual(read_software_cache(scope, storage), payload);
 });
+
+test('agent-software reports non-blocking version_warning across adapters and reserves restricted_access for unsupported installs', async t => {
+  const home = home_with_device(t);
+  const now = Date.now();
+  const windows = process.platform === 'win32';
+  const pkg = windows ? join(home, 'node_modules', '@deepseek-ai', 'dsh') : join(home, 'dsh');
+  const entry = join(pkg, 'lib', 'bin.js');
+  const manifest = join(pkg, 'package.json');
+  mkdirSync(join(pkg, 'lib'), { recursive: true });
+  writeFileSync(entry, '');
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.3' }));
+  const dsh_exec = windows ? join(home, 'dsh.cmd') : entry;
+  if (windows) writeFileSync(dsh_exec, '@echo off\r\n');
+  const doubao_exec = join(home, windows ? 'doubao.cmd' : 'doubao');
+  writeFileSync(doubao_exec, windows ? '@echo off\r\n' : '');
+  const codex_exec = join(home, windows ? 'codex.exe' : 'codex');
+  writeFileSync(codex_exec, '');
+
+  writeFileSync(join(home, 'software-list-cache.json'), JSON.stringify({
+    checked_at: now,
+    items: [
+      { id: 'deepseek_harness', adapter: 'deepseek_harness', label: 'DeepSeek Harness', installed: true, status: 'ok', executable: dsh_exec, current_version: '0.3.0-rc.3' },
+      { id: 'doubao', adapter: 'doubao', label: '豆包 CLI', installed: true, status: 'ok', executable: doubao_exec, current_version: '2.40.2' },
+      { id: 'codex_cli', adapter: 'codex_cli', label: 'Codex CLI', installed: true, status: 'ok', executable: codex_exec, current_version: '0.199.0' },
+    ],
+  }));
+
+  // Verified baseline versions have neither restricted_access nor version_warning; newer versions of any software get non-blocking version_warning.
+  const listed = await agent_software_command(home, {}, { browser: true, env: {}, now: now + 1000 });
+  const dsh_verified = listed.items.find(item => item.id === 'deepseek_harness');
+  assert.equal(dsh_verified.restricted_access, undefined);
+  assert.equal(dsh_verified.version_warning, undefined);
+  assert.equal(dsh_verified.verified_version, '0.3.0-rc.3');
+  const doubao_verified = listed.items.find(item => item.id === 'doubao');
+  assert.equal(doubao_verified.restricted_access, undefined);
+  assert.equal(doubao_verified.version_warning, undefined);
+  const codex_newer = listed.items.find(item => item.id === 'codex_cli');
+  assert.equal(codex_newer.restricted_access, undefined);
+  assert.equal(codex_newer.version_warning?.unverified, true);
+  assert.equal(codex_newer.version_warning?.version, '0.199.0');
+  assert.equal(codex_newer.version_warning?.verified_version, '0.177.4');
+  assert.equal(codex_newer.version_warning?.reason_text?.params?.version, '0.199.0');
+
+  // Newer DSH version (9.9.9 > 0.3.0-rc.3) gets non-blocking version_warning and NO restricted_access block.
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '9.9.9' }));
+  writeFileSync(join(home, 'software-list-cache.json'), JSON.stringify({
+    checked_at: now,
+    items: [
+      { id: 'deepseek_harness', adapter: 'deepseek_harness', label: 'DeepSeek Harness', installed: true, status: 'ok', executable: dsh_exec, current_version: '9.9.9' },
+      { id: 'doubao', adapter: 'doubao', label: '豆包 CLI', installed: true, status: 'ok', executable: doubao_exec, current_version: '2.99.0' },
+    ],
+  }));
+  const newer = await agent_software_command(home, {}, { browser: true, env: {}, now: now + 2000 });
+  const dsh_newer = newer.items.find(item => item.id === 'deepseek_harness');
+  assert.equal(dsh_newer.restricted_access, undefined);
+  assert.equal(dsh_newer.version_warning?.unverified, true);
+  assert.equal(dsh_newer.version_warning?.version, '9.9.9');
+  assert.equal(dsh_newer.version_warning?.verified_version, '0.3.0-rc.3');
+  const doubao_newer = newer.items.find(item => item.id === 'doubao');
+  assert.equal(doubao_newer.restricted_access, undefined);
+  assert.equal(doubao_newer.version_warning?.unverified, true);
+  assert.equal(doubao_newer.version_warning?.verified_version, '2.40.2');
+
+  // Below-minimum DSH (< 0.2.2-rc.3) still reports hard restricted_access.supported === false.
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.1' }));
+  writeFileSync(join(home, 'software-list-cache.json'), JSON.stringify({
+    checked_at: now,
+    items: [{ id: 'deepseek_harness', adapter: 'deepseek_harness', label: 'DeepSeek Harness', installed: true, status: 'ok', executable: dsh_exec, current_version: '0.2.1' }],
+  }));
+  const old = await agent_software_command(home, {}, { browser: true, env: {}, now: now + 3000 });
+  const dsh_old = old.items.find(item => item.id === 'deepseek_harness');
+  assert.equal(dsh_old.restricted_access?.supported, false);
+  assert.equal(dsh_old.restricted_access?.version, '0.2.1');
+  assert.equal(dsh_old.version_warning, undefined);
+});

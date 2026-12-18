@@ -106,7 +106,7 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
     throw new Error(t('DeepSeek Harness 需要显式选择受支持的项目权限'));
   if (level !== 'full') {
     const access = restricted_access(config);
-    if (!access.supported) throw new Error(access.reason);
+    if (!access.supported) throw Object.assign(new Error(access.reason), access.reason_text ? { error_text: access.reason_text } : {});
   }
   const mode = { read: 'read-only', write: 'workspace-write', full: 'danger-full-access' }[level];
   const guard = level === 'full' ? null : lockdown_patch(config, task, level, policy.extra_commands || []);

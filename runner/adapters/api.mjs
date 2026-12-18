@@ -875,18 +875,22 @@ function existing_skill_directories(paths) {
 /** Translate once for the native process and its serialized extension context. */
 function permissions(config, task, policy = delivery_policy(config, task)) {
   const { ceiling } = policy;
-  const relay = Boolean(task.api_context.external_access);
+  const relay = Boolean(task.api_context?.external_access);
+  const isolated = policy.workspace === 'draft' || policy.workspace === 'isolated';
+  const lending = Boolean(task.lending || task.api_context?.lending);
+  const ask = !isolated && !relay && !lending && !task.chat
+    && typeof task.on_approval === 'function' && policy.on_exceed === 'ask';
   const tools = {
     read_roots: policy.read_roots || [],
     no_web: Boolean(task.api_context.no_web || ceiling.web === 'off' || (relay && policy.workspace !== 'draft')),
   };
   const native = task.project_root === undefined ? { confine: null, skill_directories: [] }
-    : native_rules(permission_level(policy), task, task.project_root, task.user_home);
-  return { native, tools, extra_commands: policy.extra_commands || [] };
+    : native_rules(permission_level(policy), task, task.project_root, task.user_home, ask);
+  return { native, tools, extra_commands: policy.extra_commands || [], ask };
 }
 
 /** Build Pi's skill arguments and native file restrictions for a validated project root. */
-function native_rules(access, task, project_root, user_home = homedir()) {
+function native_rules(access, task, project_root, user_home = homedir(), ask = false) {
   const extras = task.extra_directories || [];
   const extra_paths = extras.map(item => item.path);
   const owned = [task.draft_directory, task.knowledge_directory].filter(Boolean);
@@ -904,7 +908,9 @@ function native_rules(access, task, project_root, user_home = homedir()) {
   const denied = [task.directory, task.member_directory, ...protected_local, ...(access === 'full' ? [] : global_skills), ...(task.protected_workspace_paths || []), ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path)].filter(Boolean);
   return { skill_directories, confine: {
-    full: access === 'full', service: task.api_context.home, owned, denied, task_skills,
+    full: access === 'full',
+    ...(ask && access !== 'full' ? { ask: true, ...(access === 'read' && project_root ? { read_only_project: project_root } : {}) } : {}),
+    service: task.api_context.home, owned, denied, task_skills,
     knowledge: task.knowledge_directory ? [task.knowledge_directory] : [],
     private_files: [task.access_path, join(task.directory, `${task.id}-pi-context.json`)].filter(Boolean),
     service_readable: [...owned, task.member_directory, ...resources].filter(Boolean),
@@ -969,6 +975,8 @@ async function native_delivery(profile, binding, task, spawn_process) {
   if (project_root) task.on_edits?.([]);
   return pi_delivery({ cli, profile, key, binding, task, context_file, system_file, prompt: task.prompt, images,
     max_requests: max_requests(task.api_context), project_root, skill_directories, lending,
+    approval_enabled: Boolean(confine?.ask && typeof task.on_approval === 'function'),
+    ...(Number.isFinite(task.approval_timeout_ms) && task.approval_timeout_ms > 0 ? { approval_timeout_ms: task.approval_timeout_ms } : {}),
     service_home: task.api_context.home, ...(spawn_process ? { spawn_process } : {}) });
 }
 

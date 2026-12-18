@@ -11,10 +11,11 @@
  * One process per execution: an app-server keeps the thread it loaded as its writer until it exits.
  */
 import { spawn } from 'node:child_process';
+import { resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { t } from '../i18n.mjs';
-import { tree_killable } from './common.mjs';
+import { shell_written_paths, tree_killable } from './common.mjs';
 import { effective_service_tier } from './profiles.mjs';
 
 /**
@@ -44,6 +45,13 @@ if (windows) {
 const queued_steers = [];
 const pending_steers = new Map();
 const completed_user_items = new Set();
+const pending_approvals = new Map();
+const file_changes = new Map();
+const APPROVAL_METHODS = new Set([
+  'item/commandExecution/requestApproval',
+  'item/fileChange/requestApproval',
+  'item/permissions/requestApproval',
+]);
 
 const server = spawn(executable, ['app-server', ...CONTEXT_OVERRIDES, ...server_args], { windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
 if (windows) server.once('spawn', () => emit({ type: 'codiscuss.app_server', pid: server.pid }));
@@ -212,6 +220,8 @@ function finish_bridge(code) {
   if (finished) return;
   finished = true;
   clearInterval(check_timer);
+  pending_approvals.clear();
+  file_changes.clear();
   // The runner treats bridge close as the point another execution can acquire this writer.
   const exit = () => process.stdout.write('', () => process.exit(code));
   if (server.exitCode != null || server.signalCode != null || !server.pid) { exit(); return; }
@@ -291,11 +301,158 @@ async function followup(accepted) {
   await start_turn([{ type: 'text', text: prompt }]);
 }
 
+/** Normalize a path for prefix comparison against protected read-only roots. */
+function normalized_path(candidate, cwd) {
+  const full = resolve(cwd || '.', candidate).replace(/[\\/]+$/, '');
+  return windows ? full.toLowerCase() : full;
+}
+
+/** Whether `candidate` falls inside (or, when `cover` is true, widens over) any protected path. */
+function hits_protected(candidate, cwd, protected_paths, cover = false) {
+  if (typeof candidate !== 'string' || !candidate.trim() || !protected_paths?.length) return false;
+  const target = normalized_path(candidate, cwd);
+  return protected_paths.some(raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    const root = normalized_path(raw, cwd);
+    if (target === root || target.startsWith(root + sep)) return true;
+    return cover && root.startsWith(target + sep);
+  });
+}
+
+/** Extract write target paths from a `item/permissions/requestApproval` payload. */
+function requested_write_paths(permissions) {
+  const fs_perm = permissions?.fileSystem;
+  if (!fs_perm || typeof fs_perm !== 'object') return [];
+  if (Array.isArray(fs_perm.write)) return fs_perm.write.filter(item => typeof item === 'string');
+  if (typeof fs_perm.write === 'string') return [fs_perm.write];
+  return Object.entries(fs_perm).filter(([, access]) => access === 'write').map(([path]) => path);
+}
+
+const SHELL_WRITE_HINT = /\b(?:set-content|add-content|out-file|clear-content|new-item|remove-item|move-item|copy-item|rename-item|writealltext|writeallbytes|writealllines|tee|rm|mv|cp|touch|truncate|sed\s+-i|perl\s+-i)\b|>>?/i;
+
+/** Whether an escalated commandExecution request targets any protected read-only path. */
+function command_targets_protected(params, cwd, protected_paths) {
+  if (!protected_paths?.length) return false;
+  if (requested_write_paths(params?.additionalPermissions).some(p => hits_protected(p, cwd, protected_paths, true))) return true;
+  const commands = [params?.command, ...(Array.isArray(params?.commandActions) ? params.commandActions.map(a => a?.command) : [])]
+    .filter(item => typeof item === 'string' && item.trim());
+  for (const cmd of commands) {
+    for (const target of shell_written_paths(cmd, cwd)) {
+      if (hits_protected(target, cwd, protected_paths)) return true;
+    }
+    if (!SHELL_WRITE_HINT.test(cmd)) continue;
+    const candidates = new Set();
+    for (const match of cmd.matchAll(/['"]([^'"\r\n]+)['"]/g)) candidates.add(match[1]);
+    for (const match of cmd.matchAll(/(?:^|[\s(,=])([A-Za-z]:[\\/][^\s'"`,;)]+)/g)) candidates.add(match[1]);
+    for (const candidate of candidates) {
+      if (/[\\/.]/.test(candidate) && hits_protected(candidate, cwd, protected_paths)) return true;
+    }
+  }
+  return false;
+}
+
+/** Build the JSON-RPC result expected by Codex app-server for one approval request. */
+function approval_result(method, params, allow) {
+  if (method === 'item/permissions/requestApproval') {
+    return allow ? { permissions: params?.permissions || {}, scope: 'turn' } : { permissions: {} };
+  }
+  return { decision: allow ? 'accept' : 'decline' };
+}
+
+/** Write one JSON-RPC response back to the app-server when stdin is still open. */
+function send_rpc_result(rpc_id, result) {
+  if (finished || server.stdin.destroyed || server.stdin.writableEnded || server.exitCode !== null) return false;
+  try { server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpc_id, result })}\n`); return true; }
+  catch { return false; }
+}
+
+/** Strip empty fields before serializing an approval preview for the room. */
+function compact_object(fields) {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== '' && (!Array.isArray(value) || value.length)));
+}
+
+/** Handle one Codex app-server ServerRequest: enforce protected paths and forward askable prompts. */
+function server_request(message) {
+  const { id: rpc_id, method, params = {} } = message;
+  if (!APPROVAL_METHODS.has(method)) return;
+  if (!task_options?.ask || finished) {
+    send_rpc_result(rpc_id, approval_result(method, params, false));
+    return;
+  }
+  const cwd = params.cwd || task_options.cwd || '';
+  const protected_paths = Array.isArray(task_options.protected_paths) ? task_options.protected_paths : [];
+  if (method === 'item/fileChange/requestApproval') {
+    const changes = file_changes.get(params.itemId) || [];
+    const paths = [params.grantRoot, ...changes.map(change => change?.path)].filter(Boolean);
+    if (paths.some(path => hits_protected(path, cwd, protected_paths))) {
+      send_rpc_result(rpc_id, approval_result(method, params, false));
+      return;
+    }
+    const request_id = String(rpc_id);
+    pending_approvals.set(request_id, { rpc_id, method, params });
+    const preview = JSON.stringify(compact_object({
+      files: changes.map(change => change?.path).filter(Boolean),
+      grantRoot: params.grantRoot,
+      reason: params.reason,
+    }));
+    emit({ type: 'codiscuss.approval_requested', request_id, method, tool: 'file_change', preview });
+    return;
+  }
+  if (method === 'item/permissions/requestApproval') {
+    const write_paths = requested_write_paths(params.permissions);
+    if (write_paths.some(path => hits_protected(path, cwd, protected_paths, true))) {
+      send_rpc_result(rpc_id, approval_result(method, params, false));
+      return;
+    }
+    const request_id = String(rpc_id);
+    pending_approvals.set(request_id, { rpc_id, method, params });
+    const preview = JSON.stringify(compact_object({
+      permissions: params.permissions,
+      cwd: params.cwd,
+      reason: params.reason,
+    }));
+    emit({ type: 'codiscuss.approval_requested', request_id, method, tool: 'permissions', preview });
+    return;
+  }
+  if (command_targets_protected(params, cwd, protected_paths)) {
+    send_rpc_result(rpc_id, approval_result(method, params, false));
+    return;
+  }
+  const request_id = String(rpc_id);
+  pending_approvals.set(request_id, { rpc_id, method, params });
+  const preview = JSON.stringify(compact_object({
+    command: params.command,
+    cwd: params.cwd,
+    reason: params.reason,
+    kind: params.kind,
+    commandActions: params.commandActions,
+    networkApprovalContext: params.networkApprovalContext,
+  }));
+  emit({ type: 'codiscuss.approval_requested', request_id, method, tool: 'command_execution', preview });
+}
+
+/** Deliver one room owner decision back to the app-server. */
+function respond_approval({ request_id, allow }) {
+  const entry = pending_approvals.get(request_id);
+  if (!entry) return;
+  pending_approvals.delete(request_id);
+  send_rpc_result(entry.rpc_id, approval_result(entry.method, entry.params, Boolean(allow)));
+}
+
 /** Translate one server notification; the turn's end ends this process. */
 function notification({ method, params = {} }) {
   if (params.threadId && params.threadId !== thread_id) return;
   if (method === 'turn/started') { turn_id = params.turn?.id || turn_id; emit({ type: 'turn.started' }); }
-  else if (method === 'item/started' || method === 'item/completed') {
+  else if (method === 'serverRequest/resolved') {
+    const request_id = params.requestId != null ? String(params.requestId) : '';
+    if (request_id && pending_approvals.delete(request_id)) {
+      emit({ type: 'codiscuss.approval_resolved', request_id });
+    }
+  } else if (method === 'item/started' || method === 'item/completed') {
+    if (params.item?.type === 'fileChange' && params.item.id) {
+      if (method === 'item/started') file_changes.set(params.item.id, params.item.changes || []);
+      else file_changes.delete(params.item.id);
+    }
     if (params.threadId === thread_id) observe_item(method, params);
     if (idle || (params.turnId && turn_id && params.turnId !== turn_id)) return;
     if (method === 'item/completed' && params.threadId === thread_id && params.turnId === turn_id) confirm_steer(params.item);
@@ -321,12 +478,13 @@ function confirm_steer(item) {
 createInterface({ input: server.stdout, crlfDelay: Infinity }).on('line', line => {
   let message;
   try { message = JSON.parse(line); } catch { return; }
-  if (message.id && pending.has(message.id) && !message.method) {
+  if (message.id !== undefined && pending.has(message.id) && !message.method) {
     const { resolve, reject, timer } = pending.get(message.id);
     clearTimeout(timer);
     pending.delete(message.id);
     message.error ? reject(new Error(message.error.message || 'Codex 请求失败')) : resolve(message.result);
-  } else if (message.method && message.id === undefined) notification(message);
+  } else if (message.id !== undefined && message.method) server_request(message);
+  else if (message.method && message.id === undefined) notification(message);
 });
 
 /** Pass an interjection into the running turn; before the turn exists it waits, after the turn it is refused. */
@@ -341,9 +499,10 @@ async function steer(text, id) {
 /** Use the current CLI config, not the saved model group or workspace settings of a cold-resumed thread. */
 async function open_thread(task) {
   const governed = task.full || task.permissions;
+  const reviewer = task.auto ? 'auto_review' : task.ask ? 'user' : '';
   const access = task.full ? { sandbox: 'danger-full-access', approvalPolicy: 'never' }
-    : task.permissions ? { permissions: task.permissions, approvalPolicy: task.auto ? 'on-request' : 'never',
-      ...(task.auto ? { approvalsReviewer: 'auto_review' } : {}) } : {};
+    : task.permissions ? { permissions: task.permissions, approvalPolicy: reviewer ? 'on-request' : 'never',
+      ...(reviewer ? { approvalsReviewer: reviewer } : {}) } : {};
   const settings = governed ? await current_thread_settings(task) : {};
   const params = { cwd: task.cwd, ...access, ...settings };
   // Codex keeps a thread's developer instructions from its start: a resumed thread ignores new ones (tested 0.169.1).
@@ -352,7 +511,7 @@ async function open_thread(task) {
   const wrong_sandbox = task.full ? opened.sandbox?.type !== 'dangerFullAccess'
     : opened.activePermissionProfile?.id !== task.permissions || opened.sandbox?.type === 'dangerFullAccess';
   if (governed && (wrong_sandbox || opened.approvalPolicy !== access.approvalPolicy
-    || (task.auto && opened.approvalsReviewer !== access.approvalsReviewer))) {
+    || (reviewer && opened.approvalsReviewer !== access.approvalsReviewer))) {
     throw new Error(t('Codex 会话未采用本次权限配置，未开始本轮；请更新 Codex CLI'));
   }
   return opened;
@@ -421,6 +580,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   if (windows && input.cancel === true) { void cancel_bridge(); return; }
   if (first) { first = false; start(input).catch(error => fail(error.message)); }
   else if (input.linger) residual = true;
+  else if (input.approval && typeof input.approval.request_id === 'string') respond_approval(input.approval);
   else if (typeof input.followup === 'boolean' || input.followup === 'keep') followup(input.followup).catch(error => fail(error.message));
   else if (typeof input.steer === 'string') steer(input.steer, input.interjection_id);
 }).on('close', () => { if (windows) void cancel_bridge(); else if (task_options?.background) close_bridge(); });

@@ -78,10 +78,33 @@ function source_text(item) {
 function item_disabled(item) {
   return Object.hasOwn(overrides.value, item.id) ? overrides.value[item.id] : Boolean(item.disabled);
 }
+function restricted_reason(item) {
+  if (!item || item_disabled(item) || item.status !== "ok") return "";
+  const access = item.restricted_access;
+  if (access?.supported !== false) return "";
+  return (bridge.server_text ? bridge.server_text(access.reason_text, access.reason) : access.reason) || t("当前版本未通过受限权限验证");
+}
+function unverified_reason(item) {
+  if (!item || item_disabled(item) || item.status !== "ok" || restricted_reason(item)) return "";
+  const warning = item.version_warning;
+  if (!warning?.unverified) return "";
+  return (bridge.server_text ? bridge.server_text(warning.reason_text, warning.reason) : warning.reason) || "";
+}
+function status_note(item) {
+  return restricted_reason(item) || unverified_reason(item);
+}
+function status_key(item) {
+  if (item_disabled(item)) return "disabled";
+  if (restricted_reason(item)) return "restricted";
+  if (unverified_reason(item)) return "unverified";
+  return item?.status || "";
+}
 function status_text(item) {
   if (item_disabled(item)) return t("已停用");
   if (item.status === "not_installed") return t("未安装");
   if (item.status === "error") return t("无法运行");
+  if (restricted_reason(item)) return t("权限受限");
+  if (unverified_reason(item)) return t("未验证");
   return t("正常");
 }
 function disable_blocker(item) {
@@ -106,6 +129,8 @@ const updatable = computed(() => items.value.filter((item) => item.status === "o
 function row_state(item) {
   if (updating.value.has(item.id)) return { key: "update", text: t("更新中…") };
   if (item_disabled(item)) return { key: "disabled", text: t("已停用") };
+  if (restricted_reason(item)) return { key: "restricted", text: t("权限受限") };
+  if (unverified_reason(item)) return { key: "unverified", text: t("未验证") };
   if (item.status === "ok" && !update_blocker(item)) return { key: "update", text: t("可更新") };
   return { key: item.status, text: status_text(item) };
 }
@@ -318,7 +343,7 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
           </div>
           <dl>
             <dt>{{ t("支持程度") }}</dt><dd><template v-if="selected.tier"><span class="agent-software-tier" :data-tier="selected.tier" :title="tier_summary(selected)">{{ tier_name(selected) }}</span><p class="agent-software-tier-note">{{ tier_summary(selected) }}</p></template><template v-else>—</template></dd>
-            <dt>{{ t("状态") }}</dt><dd>{{ status_text(selected) }}</dd>
+            <dt>{{ t("状态") }}</dt><dd><span class="agent-software-detail-state" :data-status="status_key(selected)">{{ status_text(selected) }}</span><p v-if="status_note(selected)" class="agent-software-tier-note is-warn">{{ status_note(selected) }}</p></dd>
             <dt>{{ t("版本") }}</dt><dd :title="selected.latest_version ? t('最新 {version}', { version: selected.latest_version }) : ''">{{ selected.current_version || "—" }}<span v-if="selected.has_update && selected.latest_version" class="agent-software-latest"> → {{ selected.latest_version }}</span></dd>
             <dt>{{ t("路径") }}</dt><dd class="is-path" :title="source_text(selected)">{{ selected.executable || "—" }}</dd>
           </dl>
@@ -365,6 +390,11 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 .agent-software-state[data-status="error"] { color: var(--ui-error); }
 .agent-software-state[data-status="update"] { color: var(--ui-primary); font-weight: 600; }
 .agent-software-state[data-status="disabled"] { color: var(--ui-warning, var(--ui-text-muted)); }
+.agent-software-state[data-status="restricted"], .agent-software-detail-state[data-status="restricted"],
+.agent-software-state[data-status="unverified"], .agent-software-detail-state[data-status="unverified"] { color: var(--ui-warning); font-weight: 600; }
+.agent-software-detail-state[data-status="ok"] { color: var(--ui-success); }
+.agent-software-detail-state[data-status="error"] { color: var(--ui-error); }
+.agent-software-tier-note.is-warn { color: var(--ui-warning); }
 .agent-software-detail { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .agent-software-detail-skeleton { display: flex; flex-direction: column; gap: 10px; }
 .agent-software-skeleton-line { height: 14px; border-radius: 4px; background: var(--ui-bg-elevated); opacity: 0.5; }

@@ -34,7 +34,7 @@ import { applied_here, inspect_room_patch, patch_error, patch_root, record_appli
 import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, resolve_launch, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
-import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, same_session_family } from './adapters/profiles.mjs';
+import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, resolved_access, same_session_family, unverified_version_warning } from './adapters/profiles.mjs';
 import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { account_fully_disabled, disabled_software_ids, launch_settings as read_launch_settings, software_is_disabled, with_launch_settings_lock } from './launch_settings.mjs';
@@ -347,9 +347,9 @@ ${t("host-control 主持人代房主控制房间，须房主已为本房间勾�
   ${t("推进：order 读取发言顺序，order --order 甲,乙 --revision REV 调整尚未发言的部分；")}
         ${t("discussion 读取讨论，discussion --do start --goal 目标 --revision REV 开启（上限用房间默认值），--do pause|resume|end --revision REV；")}
         ${t("goal 读取 Goal，goal --do start --goal 目标 --revision REV 开启（预算用房主默认值，默认不限时为 8 次续跑、90 分钟），--do pause|resume|end --revision REV。")}
-  ${t("房间：create-room --title 标题 [--goal 目标] [--members 甲,乙] [--host 平台] [--host-model 模型] [--host-effort 档位] [--host-service-tier T] [--cwd 子目录] [--access read|write|auto|full] [--text 首条消息 | --body-file FILE] [--submission-id ID]")}
-        ${t('MOSS 新建的房间自动放入 MOSS 委托文件夹。主理人和私信会忽略旧的 --folder 参数，群窗口不能选择其他文件夹。folders 可查看文件夹。')}
-        ${t('MOSS 专用：create-room --preset task 使用同款软件和模型，在草稿工作区新建单成员任务房间。')}
+  ${t("房间：create-room [--file JSON] --title 标题 [--goal 目标] [--template ID] [--workflow ID [--scope global|project] [--project-id ID]] [--members 甲,乙] [--host 平台] [--host-model 模型] [--host-effort 档位] [--host-service-tier T] [--observer 成员] [--order 甲,乙] [--drive free|discussion|goal] [--cwd 目录] [--access read|write|auto|full] [--folder 文件夹ID] [--text 首条消息 | --body-file FILE] [--attachment 附件ID（可重复）] [--submission-id ID]")}
+        ${t('房主侧 MOSS（主理人与私信）建房对齐网页手动建房：未指定 --folder 时默认归入 MOSS delegations，显式指定有效非系统文件夹时落入目标文件夹；群窗口不能选择其他文件夹。folders 可查看文件夹。')}
+        ${t('MOSS 专用：create-room --preset task 使用同款软件和模型，在草稿工作区新建单成员任务房间；按工作流执行时请用 create-room --workflow 建协作房，勿用 --preset task。')}
         ${t('群委托读取来源群资料时，在 create-room 上加 --project-access write。')}
         ${t("新建一个房间分担工作：成员用本机已配置的软件，项目权限默认只读，目录只能是本房间项目目录或其子目录；不填 --host 时由与你同款的专家主持；")}
         ${t("新房间复制本房间的智能调度、生图、API 上限、连续派活上限与主持人权限（不含新建房间），本房间可新建的数量有上限；两边各留一张链接卡片；重试沿用同一 --submission-id；")}
@@ -723,11 +723,15 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     // A changed model or effort not yet started with; while the member works in its own open window, that window's model runs.
     const model_pending = card_model && Number(profile.model_changed_at) > (applied[name] || 0);
     const in_window = model_pending && Boolean(adapter_of(profile.adapter)?.into_window?.(profile, { session_id: sessions[name] || profile.session_id }));
-    const access = resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
+    const decision = resolve_launch(profile, launch_policy('member', { project_access: 'read' }),
+      { report_access: true, report_version: true, service_home: home });
+    const access = decision.restricted_access;
+    const version_warning = profile_version_warning(home, profile, decision);
     const availability = software_availability(profile);
     return [name, { ...(pending ? { defaults_pending: true } : {}), ...(model_pending ? { model_pending: in_window ? 'window' : 'next' } : {}),
       ...api, adapter: profile.adapter, model: card_model ? profile.model || '' : '', system_prompt: profile.system_prompt || '',
       ...(access ? { restricted_access: access } : {}),
+      ...(version_warning ? { version_warning } : {}),
       ...(availability ? { software_availability: availability } : {}),
       effort: facts?.efforts ? profile.effort || '' : '', default_model: defaults.model, default_effort: defaults.effort,
       ...(facts?.service_tiers ? { service_tier: profile.service_tier || '', default_service_tier: defaults.service_tier || '',
@@ -2456,9 +2460,9 @@ async function site_request(site, path, token, body, headers = {}) {
 }
 
 /** Require an explicit website, launch entry and stable creation identity. */
-function launch_input(input) {
+function launch_input(input, options = {}) {
   const value = structuredClone(input);
-  if (Object.hasOwn(value, 'model_specialist') && (process.env.DISCUSS_ACCESS_FILE || Object.hasOwn(value, 'access_file')))
+  if (Object.hasOwn(value, 'model_specialist') && !options.steward_owner && (process.env.DISCUSS_ACCESS_FILE || Object.hasOwn(value, 'access_file')))
     throw new Error(t('仅房主可指定建模专家'));
   if (!value.room_id && value.model_specialist && !value.room?.members?.some(item => (item.name || item) === value.model_specialist)
       && !Object.hasOwn(value.room?.experts || {}, value.model_specialist))
@@ -2625,8 +2629,8 @@ export function participant_profile(name, defaults, input, current_host) {
   // A room default may fall back to the nearest offered level. Only installation constraints block it here.
   if (['read', 'write'].includes(level)) {
     const policy = launch_policy('member', { project_access: level });
-    const { restricted_access } = resolve_launch(profile, policy, { report_access: true });
-    if (restricted_access?.supported === false) throw new Error(restricted_access.reason);
+    const decision = resolve_launch(profile, policy, { report_access: true });
+    if (decision.restricted_access?.supported === false) throw launch_decision_error(decision);
   }
   const cwd = profile.cwd || input.cwd;
   if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
@@ -3070,12 +3074,46 @@ export async function room_member_access(home, raw) {
   } finally { release(); }
 }
 
+function read_cached_software_items(home) {
+  if (!home) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, 'software-list-cache.json'), 'utf8'));
+    return Array.isArray(parsed?.items) ? parsed.items : [];
+  } catch { return []; }
+}
+
+function profile_version_warning(home, profile, decision, cached_items = null) {
+  if (!profile?.adapter) return null;
+  const access = decision?.restricted_access;
+  if (access?.supported === false) return null;
+  if (access?.unverified) {
+    return {
+      unverified: true,
+      version: access.version || '',
+      verified_version: access.verified_version || adapter_profile(profile.adapter)?.verified_version || '',
+      reason: access.warning || '',
+      ...(access.warning_text ? { reason_text: access.warning_text } : {}),
+    };
+  }
+  const items = cached_items ?? read_cached_software_items(home);
+  const listed = items.find(item => item?.adapter === profile.adapter
+    && (!profile.executable || !item.executable || item.executable === profile.executable));
+  const version = decision?.version || access?.version || listed?.current_version || '';
+  const warning = version ? unverified_version_warning(profile.adapter, version) : null;
+  return warning ? { ...warning, reason: warning.reason_text ? t(warning.reason_text.template, warning.reason_text.params) : warning.reason } : null;
+}
+
+function launch_decision_error(decision, fallback = '') {
+  const error_text = decision?.restricted_access?.supported === false ? decision.restricted_access.reason_text : undefined;
+  return Object.assign(new Error(decision?.reason || fallback), error_text ? { error_text } : {});
+}
+
 /** Only an explicitly supported tier may be configured to ask the owner. */
 function assert_ask_supported(profile, project_access) {
   const policy = launch_policy('member', { project_access, ask: true });
-  const decision = resolve_launch(profile, policy);
+  const decision = resolve_launch(profile, policy, { report_access: true });
   if (policy.on_exceed !== 'ask' || !decision.allowed)
-    throw new Error(t(decision.reason || '这个软件还不能把超出档位的操作转给房主批准'));
+    throw launch_decision_error(decision, t('这个软件还不能把超出档位的操作转给房主批准'));
 }
 
 /** Check that a managed access change is meaningful for the selected software and session. */
@@ -3084,12 +3122,12 @@ function assert_member_project_access(config, profile, name, access) {
   if (profile.project_access === 'own') throw new Error(`${name} 是手动接入的成员，权限沿用它自己会话的软件设置`);
   const facts = adapter_profile(profile.adapter);
   if (!facts?.access_levels) throw new Error(!facts?.capabilities.project ? `${name} 没有本机文件工具，项目固定只读` : `${name} 的项目权限在 App 内设置`);
-  const decision = resolve_launch(profile, launch_policy('member', { project_access: access }));
+  const decision = resolve_launch(profile, launch_policy('member', { project_access: access }), { report_access: true });
   if (decision.missing.includes('level_unsupported')) {
     const hint = facts.unsupported_hints?.[access];
     throw new Error(hint ? t(hint) : t('{software} 不支持此档位', { software: facts.label }));
   }
-  if (!decision.allowed) throw new Error(decision.reason);
+  if (!decision.allowed) throw launch_decision_error(decision);
   if (facts.own_project_when_bound && profile.session_id) throw new Error(`${name} 续接的是它自己的 ${facts.label} 对话，项目权限沿用该对话所在项目，请在原软件中设置`);
   if (access === 'write' && !(profile.cwd || config.cwd)) throw new Error('本房间没有指定项目目录，可写没有作用；请在新建房间时选择项目目录');
 }
@@ -3847,7 +3885,7 @@ async function prepare_launch(home, input, directory, options = {}) {
 /** Launch a room through either entry, using a durable journal for safe retries. */
 export async function launch_discussion(home, raw, options = {}) {
   assert_shared_home(home);
-  const input = launch_input(raw);
+  const input = launch_input(raw, options);
   if (input.room?.system_kind === 'steward_bot' && !options.external_bot)
     throw new Error(t('请从 MOSS 的外部 Bot 设置创建窗口'));
   if ((input.room?.system_kind === 'steward_group' && !options.group_channel_label) ||
@@ -3940,7 +3978,11 @@ function create_launch_room(input, config, record, options) {
   const before = options.replace_window;
   if (before) return site_request(input.site, `/api/rooms/${before.room}/window-clear`, before.token,
     { submission_id: payload.submission_id, members: payload.members }, { 'X-Discussion-New-Token': config.token });
-  return site_request(input.site, '/api/rooms', config.token, payload, options.group_work?.headers);
+  const extra_headers = {
+    ...(options.group_work?.headers || {}),
+    ...(options.steward_source_token ? { 'X-CoDiscuss-Steward-Member': options.steward_source_token } : {}),
+  };
+  return site_request(input.site, '/api/rooms', config.token, payload, Object.keys(extra_headers).length ? extra_headers : undefined);
 }
 
 /** Resolve project roots from a registered room, saved project or the local creation form. */
@@ -4599,9 +4641,34 @@ async function host_room(home, access_file, allow_steward = false, action = '') 
   // How the room shows each member (the owner's label, else its platform nickname), so the host names them as it sees them.
   const labels = { ...Object.fromEntries((room.members || []).map(member => [member.name, member.label])), ...room.labels };
   const guest = await guest_state(config);
-  const restricted_report = config.steward_private && Number.isSafeInteger(access.execution_id)
-    && Boolean((await api(config, `/executions/${access.execution_id}`)).restricted_group_report);
-  return { path, config, roster, labels, host, execution_id: access.execution_id, restricted_report, folder_id: room.folder_id, max_rounds: room.free?.max_rounds,
+  const steward_owner = Boolean(config.steward || config.steward_private);
+  const has_execution_id = Number.isSafeInteger(access.execution_id) && access.execution_id > 0;
+  const execution = steward_owner && has_execution_id
+    ? await api(config, `/executions/${access.execution_id}`).catch(error => { if (error.status === 404) return null; throw error; })
+    : null;
+  const now = Math.floor(Date.now() / 1000);
+  const verified_execution = steward_owner && Boolean(execution
+    && execution.id === access.execution_id
+    && execution.member === host
+    && ['dispatched', 'started'].includes(execution.status)
+    && !execution.paused_at
+    && Number.isFinite(execution.lease_until) && execution.lease_until > now);
+  const restricted_report = steward_owner && Boolean(access.restricted_group_report || execution?.restricted_group_report);
+  const active_requests = steward_owner ? [
+    ...(execution?.requests || []),
+    ...(has_execution_id
+      ? (room.free?.requests || []).filter(item => item.execution_id === access.execution_id)
+      : []),
+  ] : [];
+  const external_origin = active_requests.some(item => item?.relay?.origin === 'external' || item?.origin === 'external'
+    || item?.relay?.group_report || item?.external_role === 'group_member'
+    || Boolean(item?.group_source && (item.group_source.owner === false || item.group_source.guest)));
+  const lower_window_tainted = steward_owner && Boolean(access.read_lower_window || execution?.read_lower_window
+    || active_requests.some(item => item?.relay?.window_read));
+  const restricted_origin = steward_owner && Boolean(restricted_report || access.restricted_origin || execution?.restricted_origin || external_origin);
+  return { path, config, roster, labels, host, execution_id: access.execution_id, has_execution_id,
+    verified_execution, lower_window_tainted, restricted_report, restricted_origin,
+    folder_id: room.folder_id, max_rounds: room.free?.max_rounds,
     guest, protection: guest_protection(guest), room };
 }
 
@@ -5857,73 +5924,602 @@ function host_spawn_members({ home, config, host }, o) {
   return { host_name, names, participants, access };
 }
 
-/** Only the owner's saved room choices determine who joins a MOSS-created room. */
-function steward_spawn_members(home, preferences) {
-  const names = preferences.members?.filter(name => card_platform_ready(home, name)) || [];
-  const host_name = card_platform_ready(home, preferences.host) ? preferences.host : names[0] || configured_platforms(home)[0];
-  if (!host_name) throw new Error(t('尚未配置可用于新房间的 AI 软件'));
-  if (!names.includes(host_name)) names.unshift(host_name);
-  const access = !preferences.host_project_access || preferences.host_project_access === 'read' ? 'read' : 'write';
-  const participants = Object.fromEntries(names.map(name => [name, { ...host_invite_profile(home, name, { access }),
-    cwd: '', session_id: '', source_thread_id: '', project_name: '', project_id: '' }]));
-  return { host_name, names, participants, access };
+const STEWARD_ONLY_CREATE_OPTIONS = ['file', 'template', 'workflow', 'scope', 'project_id', 'observer', 'order', 'drive',
+  'extra_directories', 'host_permissions', 'host_workflows', 'host_strategy', 'scheduler', 'image_generation', 'image_mode',
+  'video_generation', 'model_generation', 'chain_rounds', 'api_max_requests', 'max_rounds', 'max_minutes', 'named_followup',
+  'objective', 'goal_max_continues', 'goal_max_minutes', 'goal_idle_seconds', 'max_continues', 'idle_seconds'];
+
+function project_hash_id(path) {
+  return createHash('sha256').update(resolve(path).toLowerCase()).digest('hex').slice(0, 16);
 }
 
-/** Resolve saved template members against today's machine configuration, never a prior session. */
-function steward_template_members(home, template, preferences) {
-  if (!template.members.length) {
-    const roster = steward_spawn_members(home, preferences);
-    return { ...roster, members: roster.names.map(name => ({ name, access: 'runner' })) };
+function read_host_scoped_file(config, host, file_path, missing_error, outside_error) {
+  if (!existsSync(file_path)) throw new Error(missing_error);
+  const profile = config.participants[host];
+  const file = realpathSync(file_path);
+  const roots = [member_drafts(config, host), profile?.cwd || config.cwd, ...member_extra_directories(config, profile).map(item => item.path)];
+  if (!inside_room({ extra_directories: roots.filter(root => root && existsSync(root)).map(root => realpathSync(root)) }, file)) {
+    throw new Error(outside_error);
   }
-  const names = template.members.map(item => item.name);
-  const members = template.members.map(({ name, mode }) => ({ name, access: mode === 'cli' ? 'runner' : 'manual' }));
-  const roles = steward_template_roles(home, template.members);
-  const participants = Object.fromEntries(template.members.filter(item => item.mode === 'cli').map(item => {
-    const defaults = launch_settings(home).participants[platform_of(item.name)] || card_api_profile(home, platform_of(item.name));
-    if (!defaults) host_invite_profile(home, item.name, {});
-    const { adapter, model, effort, service_tier, project_access } = item;
-    const preset = roles[item.name];
-    const profile = { ...defaults, ...(preset?.system_prompt !== undefined ? { system_prompt: preset.system_prompt } : {}),
-      ...(preset ? { preset_scope: 'global' } : {}),
-      ...(preset?.builtin_role === SENIOR_DESIGNER_ROLE ? { preset_origin: SENIOR_DESIGNER_ROLE } : {}),
-      ...(adapter ? { adapter } : {}), ...(model !== undefined ? { model } : {}),
-      ...(effort !== undefined ? { effort } : {}), ...(service_tier !== undefined ? { service_tier } : {}), project_access: !project_access || project_access === 'read' ? 'read' : 'write',
-      cwd: '', session_id: '', source_thread_id: '', project_name: '', project_id: '' };
-    delete profile.allowed_tools;
-    return [item.name, profile];
-  }));
-  const host_name = template.host || '用户';
-  return { host_name, names, members, participants, access: participants[host_name]?.project_access || 'read',
-    labels: Object.fromEntries(Object.entries(roles).filter(([, preset]) => preset.label).map(([name, preset]) => [name, preset.label + name.slice(preset.name.length)])),
-    descriptions: Object.fromEntries(Object.entries(roles).filter(([, preset]) => preset.description).map(([name, preset]) => [name, preset.description])) };
+  return readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 }
 
-function steward_template_roles(home, members) {
-  if (members.some(item => item.preset_key?.startsWith('project:')))
-    throw new Error(t('MOSS 建房不支持模板中的项目预设，请改用全局预设或移除该预设后重试。'));
-  const references = members.filter(item => item.preset_key?.startsWith('global:'));
-  if (!references.length) return {};
-  const { presets, builtin_presets } = expert_presets(home);
-  return Object.fromEntries(references.map(({ name, preset_key }) => {
-    const preset = [...presets, ...builtin_presets].find(item => `global:${item.name}` === preset_key && platform_of(item.name) === platform_of(name));
-    if (!preset) throw new Error(t('房间模板引用的全局预设 {preset} 不存在，请更新模板后重试。', { preset: preset_key.slice(7) }));
-    return [name, preset];
-  }));
+function merge_steward_create_options(config, host, parsed, cli) {
+  const room_block = parsed.room && typeof parsed.room === 'object' && !Array.isArray(parsed.room) ? parsed.room : {};
+  const merged = { ...parsed };
+  delete merged.room;
+  delete merged.file;
+  delete merged.access_file;
+  for (const [from, to] of [['title', 'title'], ['goal', 'goal'], ['submission_id', 'submission_id'], ['host', 'host'],
+    ['members', 'members'], ['host_strategy', 'host_strategy'], ['folder_id', 'folder'], ['preset', 'preset']]) {
+    if (merged[to] === undefined && Object.hasOwn(room_block, from)) merged[to] = room_block[from];
+  }
+  if (merged.folder === undefined && Object.hasOwn(merged, 'folder_id')) merged.folder = merged.folder_id;
+  delete merged.folder_id;
+  if (merged.attachment_ids === undefined && Array.isArray(merged.attachments)) merged.attachment_ids = merged.attachments;
+  delete merged.attachments;
+  if (merged.text === undefined && typeof merged.first_message === 'string') merged.text = merged.first_message;
+  delete merged.first_message;
+  if (merged.body_file !== undefined && cli.text === undefined && cli.body_file === undefined) {
+    if (merged.text !== undefined) throw new Error(t('--body-file 与 --text 只能选一项'));
+    merged.text = read_host_scoped_file(config, host, String(merged.body_file),
+      t('找不到正文文件：{file}', { file: String(merged.body_file) }), t('正文文件须位于主持人的项目或草稿目录'));
+  }
+  delete merged.body_file;
+  const result = { ...merged, access_file: cli.access_file };
+  for (const [key, value] of Object.entries(cli)) {
+    if (key === 'file' || key === 'access_file') continue;
+    if (value !== undefined) result[key] = value;
+  }
+  return result;
 }
 
-function steward_template_workspace(home, requested, template) {
-  if (requested || !template?.include_directories) return { cwd: steward_spawn_directory(home, requested) };
-  const { cwd, extra_directories = [] } = template;
-  guard_remote_request('start', { cwd, extra_directories }, { projects: granted_projects(home), home });
-  return { cwd: cwd || undefined, extra_directories };
-}
-
-function template_drive_plan(template, text) {
-  if (template?.drive === 'discussion') return { drive: 'discussion', fields: { goal: text,
-    limits: { max_rounds: template.max_rounds, max_minutes: template.max_minutes }, named_followup: template.named_followup } };
-  if (template?.drive === 'goal') return { drive: 'goal', fields: { objective: [...text].slice(0, 2000).join(''),
-    max_continues: template.goal_max_continues, max_minutes: template.goal_max_minutes, idle_seconds: template.goal_idle_seconds } };
+function steward_saved_project_for_id(home, wanted_id) {
+  if (!wanted_id || typeof wanted_id !== 'string') return null;
+  for (const project of granted_projects(home)) {
+    if (!project?.path || !existsSync(project.path) || !statSync(project.path).isDirectory()) continue;
+    const real = realpathSync(project.path);
+    if (project.id === wanted_id || project_hash_id(project.path) === wanted_id || project_hash_id(real) === wanted_id) {
+      return { ...project, path: real, hash_id: project_hash_id(real) };
+    }
+  }
   return null;
+}
+
+function steward_mounted_roots(home, cwd, extra_directories = []) {
+  const saved_list = granted_projects(home);
+  const seen = new Set();
+  const key = path => process.platform === 'win32' ? path.toLowerCase() : path;
+  const entries = [];
+  for (const [index, item] of [cwd, ...extra_directories].entries()) {
+    const path = typeof item === 'string' ? item : item?.path;
+    if (!path || !isAbsolute(path) || !existsSync(path)) continue;
+    const real = realpathSync(path);
+    const saved = saved_list.find(project => project?.path && existsSync(project.path) && same_directory(project.path, real));
+    if (!seen.has(key(real))) {
+      seen.add(key(real));
+      entries.push({ id: project_hash_id(real), saved_id: saved?.id || null, raw_hash_id: saved?.path ? project_hash_id(saved.path) : null,
+        name: saved?.name || basename(real), readonly: item?.access === 'read', primary: index === 0, mounted: true, path: real });
+    }
+    if (!saved) {
+      for (const project of saved_list) {
+        if (!project?.path || !existsSync(project.path) || !statSync(project.path).isDirectory()) continue;
+        const proj_real = realpathSync(project.path);
+        const rel = relative(key(proj_real), key(real));
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel) && !seen.has(key(proj_real))) {
+          seen.add(key(proj_real));
+          entries.push({ id: project_hash_id(proj_real), saved_id: project.id || null, raw_hash_id: project_hash_id(project.path),
+            name: project.name || basename(proj_real), readonly: item?.access === 'read', primary: index === 0, mounted: false, path: proj_real });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function resolve_steward_preset_role(home, raw_item, mounted_roots) {
+  const raw_key = raw_item.preset_key ?? (raw_item.preset ? (raw_item.preset.startsWith('global:') || raw_item.preset.startsWith('project:')
+    ? raw_item.preset : `global:${raw_item.preset}`) : '');
+  if (!raw_key) return null;
+  if (raw_key.startsWith('global:')) {
+    const preset_name = raw_key.slice('global:'.length);
+    const { presets, builtin_presets = [] } = expert_presets(home);
+    const pool = [...presets, ...builtin_presets, ...BUILTIN_EXPERT_PRESETS];
+    const preset = ([SENIOR_DESIGNER_PRESET.name, LEGACY_SENIOR_DESIGNER].includes(preset_name)
+      ? pool.find(item => item.name === preset_name || item.builtin_role === SENIOR_DESIGNER_ROLE)
+      : pool.find(item => item.name === preset_name))
+      || null;
+    if (!preset || (raw_item.name && platform_of(preset.name) !== platform_of(raw_item.name))) {
+      throw new Error(t('房间模板引用的全局预设 {preset} 不存在，请更新模板后重试。', { preset: preset_name }));
+    }
+    return {
+      preset,
+      project_access: preset.builtin_role === SENIOR_DESIGNER_ROLE ? SENIOR_DESIGNER_PRESET.project_access : preset.project_access,
+      profile_fields: {
+        ...(preset.system_prompt !== undefined ? { system_prompt: preset.system_prompt } : {}),
+        preset_scope: 'global',
+        preset_source: preset.name,
+        ...(preset.builtin_role === SENIOR_DESIGNER_ROLE ? { preset_origin: SENIOR_DESIGNER_ROLE } : {}),
+      },
+    };
+  }
+  if (raw_key.startsWith('project:')) {
+    const rest = raw_key.slice('project:'.length);
+    const colon = rest.indexOf(':');
+    const wanted_project = colon >= 0 ? rest.slice(0, colon) : '';
+    const preset_name = colon >= 0 ? rest.slice(colon + 1) : rest;
+    const candidates = mounted_roots.filter(item => wanted_project
+      ? [item.id, item.saved_id, item.raw_hash_id].includes(wanted_project) : item.primary);
+    if (!candidates.length) throw new Error(t('引用的项目预设 {preset} 所属项目未挂载到本房间或不存在。', { preset: raw_key }));
+    let root = candidates[0], preset = null;
+    for (const item of candidates) {
+      let entries = [];
+      try { entries = project_experts(home, item, validate_preset); } catch { continue; }
+      const found = entries.find(entry => entry.name === preset_name && (!raw_item.name || platform_of(entry.name) === platform_of(raw_item.name)));
+      if (found) { root = item; preset = found; break; }
+    }
+    if (!preset) throw new Error(t('项目 {project} 中不存在专家预设 {preset}。', { project: root.name, preset: preset_name }));
+    return {
+      preset,
+      project_access: preset.project_access,
+      profile_fields: {
+        ...(preset.system_prompt !== undefined ? { system_prompt: preset.system_prompt } : {}),
+        preset_scope: 'project',
+        preset_project_id: root.id,
+        preset_source: preset.name,
+      },
+    };
+  }
+  throw new Error(t('专家预设键格式无效：{preset}', { preset: raw_key }));
+}
+
+function checked_range_int(value, min, max, field) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(t('建房参数 {field} 须为 {min}–{max} 的整数', { field, min, max }));
+  }
+  return value;
+}
+
+function resolve_steward_drive_plan(o, template, fallback_text) {
+  const raw_drive = o.drive;
+  const drive_obj = raw_drive && typeof raw_drive === 'object' && !Array.isArray(raw_drive) ? raw_drive : null;
+  const mode = drive_obj ? (drive_obj.mode || drive_obj.drive) : (typeof raw_drive === 'string' ? raw_drive.trim() : (template?.drive || 'free'));
+  if (!['free', 'discussion', 'goal'].includes(mode)) throw new Error(t('推进模式须为 free、discussion 或 goal'));
+  if (mode === 'free') return { mode, plan: null };
+  if (mode === 'discussion') {
+    const goal = String(drive_obj?.goal ?? o.discussion_goal ?? fallback_text ?? '');
+    const max_rounds = checked_range_int(drive_obj?.max_rounds ?? o.max_rounds ?? template?.max_rounds ?? 0, 0, 100, 'max_rounds');
+    const max_minutes = checked_range_int(drive_obj?.max_minutes ?? o.max_minutes ?? template?.max_minutes ?? 0, 0, 1440, 'max_minutes');
+    const named_followup = drive_obj?.named_followup ?? o.named_followup ?? template?.named_followup ?? false;
+    if (typeof named_followup !== 'boolean') throw new Error(t('named_followup 须为布尔值'));
+    return { mode, plan: { drive: 'discussion', fields: { goal, limits: { max_rounds, max_minutes }, named_followup } } };
+  }
+  const objective = [...String(drive_obj?.objective ?? o.objective ?? fallback_text ?? '')].slice(0, 2000).join('');
+  const max_continues = checked_range_int(
+    drive_obj?.max_continues ?? drive_obj?.goal_max_continues ?? o.goal_max_continues ?? o.max_continues ?? template?.goal_max_continues ?? 0,
+    0, 1000, 'goal_max_continues');
+  const max_minutes = checked_range_int(
+    drive_obj?.max_minutes ?? drive_obj?.goal_max_minutes ?? o.goal_max_minutes ?? o.max_minutes ?? template?.goal_max_minutes ?? 0,
+    0, 10080, 'goal_max_minutes');
+  const idle_seconds = checked_range_int(
+    drive_obj?.idle_seconds ?? drive_obj?.goal_idle_seconds ?? o.goal_idle_seconds ?? o.idle_seconds ?? template?.goal_idle_seconds ?? 120,
+    30, 1800, 'goal_idle_seconds');
+  return { mode, plan: { drive: 'goal', fields: { objective, max_continues, max_minutes, idle_seconds } } };
+}
+
+function resolve_steward_scheduler(home, requested, template, preferences) {
+  if (requested === false || requested === null) return null;
+  if (requested === true) {
+    const chosen = preferred_scheduler(home, template || preferences);
+    if (!chosen) throw new Error(t('尚未配置智能调度所需的 API 密钥。'));
+    return chosen;
+  }
+  if (requested && typeof requested === 'object' && !Array.isArray(requested)) {
+    if (requested.enabled === false) return null;
+    if (!requested.provider && !requested.model && requested.enabled === true) {
+      const chosen = preferred_scheduler(home, template || preferences);
+      if (!chosen) throw new Error(t('尚未配置智能调度所需的 API 密钥。'));
+      return chosen;
+    }
+    const base_url = SCHEDULER_PROVIDERS[requested.provider]?.base_url;
+    const api_key_ref = requested.api_key_ref || (base_url && saved_api_keys(home)[base_url]);
+    if (!base_url || typeof requested.model !== 'string' || !requested.model.trim() || !api_key_ref) {
+      throw new Error(t('智能调度配置无效或缺少对应的 API 密钥。'));
+    }
+    return { provider: requested.provider, model: requested.model.trim(), api_key_ref };
+  }
+  if (requested !== undefined) throw new Error(t('智能调度配置无效或缺少对应的 API 密钥。'));
+  return (template && !template.scheduler) ? null : preferred_scheduler(home, template || preferences);
+}
+
+function resolve_steward_full_plan(ctx, o, submission_id, settings) {
+  const { home, config } = ctx;
+  const prefs = settings.create_preferences || {};
+  let template;
+  if (o.template === null || o.template === '') template = null;
+  else if (o.template === undefined) template = default_room_template(home);
+  else if (o.template === 'default') template = read_room_templates(home).templates.find(item => item.id === 'default') || default_room_template(home);
+  else {
+    template = read_room_templates(home).templates.find(item => item.id === o.template);
+    if (!template) throw new Error(t('找不到房间模板 {id}', { id: String(o.template) }));
+  }
+
+  let workflow_req = null;
+  if (o.workflow !== undefined) {
+    if (o.workflow === null || o.workflow === '') workflow_req = null;
+    else if (typeof o.workflow === 'string') {
+      workflow_req = { id: o.workflow.trim(), scope: o.scope || 'global', ...(o.project_id ? { project_id: o.project_id } : {}) };
+    } else if (typeof o.workflow === 'object' && !Array.isArray(o.workflow)) {
+      workflow_req = { id: String(o.workflow.id || '').trim(), scope: o.scope || o.workflow.scope || 'global',
+        ...((o.project_id || o.workflow.project_id) ? { project_id: o.project_id || o.workflow.project_id } : {}),
+        ...(o.workflow.members ? { members: o.workflow.members } : {}) };
+    } else throw new Error(t('工作流配置格式无效'));
+  } else if (template?.workflow?.id) {
+    workflow_req = { id: template.workflow.id, scope: template.workflow.scope || 'global',
+      ...(template.workflow.project_id ? { project_id: template.workflow.project_id } : {}) };
+  }
+  if (workflow_req && !['global', 'project'].includes(workflow_req.scope)) throw new Error('工作流作用域无效');
+
+  const cwd_specified = o.cwd !== undefined;
+  let cwd;
+  if (cwd_specified) cwd = o.cwd ? steward_spawn_directory(home, o.cwd) : undefined;
+  else if (template?.include_directories && template.cwd) cwd = steward_spawn_directory(home, template.cwd);
+  else if (workflow_req?.scope === 'project' && workflow_req.project_id) {
+    const matched = steward_saved_project_for_id(home, workflow_req.project_id);
+    if (!matched) throw new Error('找不到已授权的项目目录');
+    cwd = steward_spawn_directory(home, matched.path);
+  }
+
+  const raw_extras = o.extra_directories !== undefined ? (o.extra_directories || [])
+    : (!cwd_specified && template?.include_directories ? (template.extra_directories || []) : []);
+  if (!Array.isArray(raw_extras)) throw new Error(t('附加目录须为数组'));
+  const extra_directories = raw_extras.map(entry => {
+    const raw_path = typeof entry === 'string' ? entry : entry?.path;
+    const access = typeof entry === 'string' ? 'read' : (entry?.access ?? 'read');
+    if (!['read', 'write'].includes(access)) throw new Error(t('附加目录权限只能为 read 或 write'));
+    if (!raw_path) throw new Error(t('附加目录须提供有效路径'));
+    return { path: steward_spawn_directory(home, raw_path), access };
+  });
+  if (extra_directories.length) check_extra_directories(cwd, extra_directories);
+
+  const mounted_roots = steward_mounted_roots(home, cwd, extra_directories);
+  let loaded_workflow = null;
+  let wf_project_id;
+  if (workflow_req) {
+    let wf_store = home;
+    if (workflow_req.scope === 'project') {
+      const candidates = mounted_roots.filter(root => root.mounted && (workflow_req.project_id
+        ? [root.id, root.saved_id, root.raw_hash_id].includes(workflow_req.project_id) : true));
+      if (!candidates.length) throw new Error('找不到已授权的项目目录');
+      const has_project_workflow = root => {
+        try { return Boolean(get_workflow(project_store(home, root), workflow_req.id)); }
+        catch { return false; }
+      };
+      const wf_root = candidates.find(has_project_workflow) || candidates[0];
+      wf_store = project_store(home, wf_root);
+      wf_project_id = wf_root.id;
+    }
+    assert_workflow_enabled(wf_store, workflow_req.id);
+    loaded_workflow = get_workflow(wf_store, workflow_req.id);
+    const disabled_cards = loaded_workflow.agents.filter(agent => {
+      const saved = settings.participants?.[platform_of(agent.name || '')];
+      return saved?.adapter && software_is_disabled(home, saved.adapter);
+    });
+    if (disabled_cards.length) throw new Error(t('该软件已在设置中停用'));
+    const missing = loaded_workflow.agents.filter(agent => !card_platform_ready(home, agent.name)).map(agent => agent.name || agent.card);
+    if (missing.length) {
+      const ready = configured_platforms(home);
+      throw new Error(`本机没有配置这些卡片的软件或 API Key：${missing.join('、')}；卡片的 platform 只能用本机已配置的平台 ID：${ready.join('、')}`);
+    }
+  }
+
+  if (o.access !== undefined && !PROJECT_ACCESS.includes(o.access)) throw new Error(t('项目权限须为 read、write、auto 或 full'));
+  const default_ask_raw = o.default_ask_on_exceed ?? o.ask_on_exceed;
+  if (default_ask_raw !== undefined && typeof default_ask_raw !== 'boolean') throw new Error(t('ask_on_exceed 必须为布尔值'));
+  const default_ask = default_ask_raw !== undefined ? default_ask_raw : Boolean(template?.default_ask_on_exceed);
+
+  const host_specified = o.host !== undefined;
+  const requested_host = host_specified ? ((!o.host || String(o.host).trim() === '' || String(o.host).trim() === '用户') ? '用户' : String(o.host).trim()) : undefined;
+  const members_specified = o.members !== undefined;
+  const extra_participants = o.participants && typeof o.participants === 'object' && !Array.isArray(o.participants) ? o.participants : {};
+
+  let raw_list = [];
+  let host_name = '用户';
+  if (members_specified) {
+    if (typeof o.members === 'string') {
+      raw_list = o.members.split(',').map(s => s.trim()).filter(Boolean).map(name => ({ name, mode: 'cli' }));
+    } else if (Array.isArray(o.members)) {
+      raw_list = o.members.map(item => {
+        if (typeof item === 'string') return { name: item.trim(), mode: 'cli' };
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(t('成员配置项须为文本或对象'));
+        return { ...item };
+      });
+    } else throw new Error(t('members 须为逗号分隔文本或成员数组'));
+    if (host_specified) {
+      host_name = requested_host;
+      if (host_name !== '用户' && !raw_list.some(item => item.name === host_name)) raw_list.unshift({ name: host_name, mode: 'cli' });
+    } else if (template?.host && raw_list.some(item => item.name === template.host && item.mode !== 'manual' && item.access !== 'manual')) {
+      host_name = template.host;
+    } else {
+      const first_woken = raw_list.find(item => item.mode !== 'manual' && item.access !== 'manual');
+      host_name = first_woken ? '__FIRST_WOKEN__' : '用户';
+    }
+  } else if (template?.members?.length) {
+    raw_list = template.members.map(item => {
+      const copy = { ...item, _from_template: true,
+        _template_access: item.project_access ?? (PROJECT_ACCESS.includes(item.access) ? item.access : undefined) };
+      delete copy.project_access;
+      if (PROJECT_ACCESS.includes(copy.access)) delete copy.access;
+      return copy;
+    });
+    if (host_specified) {
+      host_name = requested_host;
+      if (host_name !== '用户' && !raw_list.some(item => item.name === host_name))
+        raw_list.unshift({ name: host_name, mode: 'cli', _from_preferences: true });
+    } else host_name = template.host || '用户';
+  } else {
+    const pref_names = (prefs.members || []).filter(name => card_platform_ready(home, name));
+    if (host_specified) host_name = requested_host;
+    else {
+      host_name = (card_platform_ready(home, prefs.host) ? prefs.host : pref_names[0] || configured_platforms(home)[0]) || '用户';
+      if (host_name === '用户' && !loaded_workflow) throw new Error(t('尚未配置可用于新房间的 AI 软件'));
+    }
+    if (loaded_workflow) {
+      raw_list = host_name !== '用户' ? [{ name: host_name, mode: 'cli', _from_preferences: !host_specified }] : [];
+    } else {
+      const base_names = [...pref_names];
+      if (host_name !== '用户' && !base_names.includes(host_name)) base_names.unshift(host_name);
+      if (!base_names.length && Object.keys(extra_participants).length) base_names.push(...Object.keys(extra_participants));
+      raw_list = base_names.map(name => ({ name, mode: 'cli', _from_preferences: true }));
+    }
+  }
+
+  const taken = new Set();
+  const members = [];
+  const participants = {};
+  const labels = {};
+  const descriptions = {};
+  let first_woken_name = null;
+
+  for (const entry of raw_list) {
+    const merged_entry = entry.name && extra_participants[entry.name] ? { ...extra_participants[entry.name], ...entry } : { ...entry };
+    const preset_info = resolve_steward_preset_role(home, merged_entry, mounted_roots);
+    const wanted_name = merged_entry.name ? String(merged_entry.name).trim() : (preset_info?.preset.name || '');
+    if (!platform_of(wanted_name)) throw new Error(t('无效的成员名称：{name}', { name: wanted_name }));
+    const name = taken.has(wanted_name) ? free_instance(wanted_name, taken) : wanted_name;
+    taken.add(name);
+    const final_entry = name !== wanted_name && extra_participants[name] ? { ...extra_participants[name], ...merged_entry } : merged_entry;
+    if (final_entry.mode !== undefined && !['cli', 'runner', 'manual'].includes(final_entry.mode)) {
+      throw new Error(t('成员接入方式须为 cli 或 manual'));
+    }
+    const is_manual = final_entry.mode === 'manual' || final_entry.access === 'manual';
+    members.push({ name, access: is_manual ? 'manual' : 'runner' });
+    const resolved_label = final_entry.label !== undefined ? String(final_entry.label)
+      : (preset_info?.preset.label ? preset_info.preset.label + (name.startsWith(preset_info.preset.name) ? name.slice(preset_info.preset.name.length) : '') : '');
+    const resolved_description = final_entry.description !== undefined ? String(final_entry.description) : (preset_info?.preset.description || '');
+    if (resolved_label) labels[name] = resolved_label;
+    if (resolved_description) descriptions[name] = resolved_description;
+    if (is_manual) continue;
+    if (!first_woken_name) first_woken_name = name;
+
+    const platform = platform_of(name);
+    const defaults = settings.participants?.[platform] || card_api_profile(home, platform);
+    if (!defaults && !final_entry.adapter) host_invite_profile(home, name, {});
+    const chosen_adapter = final_entry.adapter || defaults?.adapter;
+    const explicit_member_access = final_entry.project_access ?? (PROJECT_ACCESS.includes(final_entry.access) ? final_entry.access : undefined);
+    if (explicit_member_access !== undefined && !PROJECT_ACCESS.includes(explicit_member_access)) {
+      throw new Error(t('项目权限须为 read、write、auto 或 full'));
+    }
+    if (final_entry._template_access !== undefined && !PROJECT_ACCESS.includes(final_entry._template_access)) {
+      throw new Error(t('项目权限须为 read、write、auto 或 full'));
+    }
+    const is_host_member = host_name === '__FIRST_WOKEN__' ? first_woken_name === name : name === host_name;
+    const pref_tier = is_host_member ? prefs.host_project_access : prefs.member_project_access;
+    const member_access = explicit_member_access
+      ?? o.access
+      ?? (final_entry._template_access ? resolved_access(chosen_adapter, final_entry._template_access) : undefined)
+      ?? (preset_info?.project_access ? resolved_access(chosen_adapter, preset_info.project_access) : undefined)
+      ?? (pref_tier ? resolved_access(chosen_adapter, pref_tier) : undefined)
+      ?? 'read';
+    const profile = {
+      ...defaults,
+      ...(preset_info?.profile_fields || {}),
+      ...(final_entry.adapter ? { adapter: final_entry.adapter } : {}),
+      ...(final_entry.model !== undefined ? { model: final_entry.model } : preset_info?.preset.model ? { model: preset_info.preset.model } : {}),
+      ...(final_entry.effort !== undefined ? { effort: final_entry.effort } : preset_info?.preset.effort ? { effort: preset_info.preset.effort } : {}),
+      ...(final_entry.service_tier !== undefined ? { service_tier: host_service_tier(final_entry.service_tier) }
+        : preset_info?.preset.service_tier ? { service_tier: host_service_tier(preset_info.preset.service_tier) } : {}),
+      ...(final_entry.system_prompt !== undefined ? { system_prompt: final_entry.system_prompt } : {}),
+      ...(final_entry.base_url !== undefined ? { base_url: final_entry.base_url } : {}),
+      ...(final_entry.api_protocol !== undefined ? { api_protocol: final_entry.api_protocol } : {}),
+      ...(final_entry.api_key_ref !== undefined ? { api_key_ref: final_entry.api_key_ref } : {}),
+      ...(final_entry.image_input !== undefined ? { image_input: final_entry.image_input } : {}),
+      project_access: member_access,
+      cwd: '', session_id: '', source_thread_id: '', project_name: '', project_id: '',
+    };
+    delete profile.allowed_tools;
+    const facts = adapter_profile(profile.adapter);
+    if (facts?.access_levels?.length && !facts.access_levels.includes(profile.project_access)) {
+      const hint = facts.unsupported_hints?.[profile.project_access];
+      throw new Error(hint ? t(hint) : t('{software} 不支持此档位', { software: facts.label }));
+    }
+    if (final_entry.ask_on_exceed !== undefined) {
+      if (typeof final_entry.ask_on_exceed !== 'boolean') throw new Error(t('ask_on_exceed 必须为布尔值'));
+      if (final_entry.ask_on_exceed) profile.ask_on_exceed = true;
+      else delete profile.ask_on_exceed;
+    } else if (default_ask && adapter_capabilities(profile.adapter).ask.includes(profile.project_access)) {
+      profile.ask_on_exceed = true;
+    }
+    participants[name] = profile;
+  }
+  if (host_name === '__FIRST_WOKEN__') host_name = first_woken_name || '用户';
+
+  let workflow_binding;
+  if (loaded_workflow) {
+    const workflow_members = {};
+    const requested_map = workflow_req.members && typeof workflow_req.members === 'object' ? workflow_req.members : {};
+    const known_cards = new Set(workflow_cards(loaded_workflow).map(item => item.card));
+    for (const [card, mapped_name] of Object.entries(requested_map)) {
+      if (!known_cards.has(card)) throw new Error(t('所选工作流没有这些卡片：{cards}', { cards: card }));
+      if (!participants[mapped_name]) throw new Error('工作流成员须在本次邀请的成员中');
+      workflow_members[card] = mapped_name;
+    }
+    for (const agent of loaded_workflow.agents) {
+      if (workflow_members[agent.card]) continue;
+      const name = taken.has(agent.name) ? free_instance(agent.name, taken) : agent.name;
+      taken.add(name);
+      members.push({ name, access: 'runner' });
+      const defaults = settings.participants?.[platform_of(name)] || card_api_profile(home, platform_of(name));
+      const card_fields = card_profile(home, agent);
+      const card_access = card_fields.project_access || 'read';
+      const facts = adapter_profile(defaults?.adapter);
+      const effective_access = facts?.access_levels?.length && !facts.access_levels.includes(card_access)
+        ? resolved_access(defaults.adapter, card_access) : card_access;
+      const profile = {
+        ...defaults,
+        ...card_fields,
+        project_access: effective_access,
+        ...(agent.system_prompt ? { system_prompt: agent.system_prompt } : {}),
+        cwd: '', session_id: '', source_thread_id: '', project_name: '', project_id: '',
+      };
+      delete profile.allowed_tools;
+      if (default_ask && adapter_capabilities(profile.adapter).ask.includes(profile.project_access)) {
+        profile.ask_on_exceed = true;
+      }
+      participants[name] = profile;
+      workflow_members[agent.card] = name;
+      if (agent.label) labels[name] = agent.label;
+      if (agent.description) descriptions[name] = agent.description;
+    }
+    workflow_binding = { id: loaded_workflow.id, scope: workflow_req.scope,
+      ...(wf_project_id ? { project_id: wf_project_id } : {}), members: workflow_members };
+  }
+
+  if (host_name !== '用户') {
+    if (!participants[host_name]) throw new Error(t('AI 主持人须为本房间本机唤醒的成员：{host}', { host: host_name }));
+    if (o.host_model !== undefined) participants[host_name] = { ...participants[host_name], model: o.host_model };
+    if (o.host_effort !== undefined) participants[host_name] = { ...participants[host_name], effort: o.host_effort };
+  } else if (o.host_model !== undefined || o.host_effort !== undefined) {
+    throw new Error(t('须有一位本机唤醒的主持人才能指定主持人模型或强度。'));
+  }
+  if (o.host_service_tier !== undefined) {
+    const profile = participants[host_name];
+    if (!profile) throw new Error(t('须有一位本机唤醒的主持人才能指定 --host-service-tier。'));
+    const defaults = settings.participants || {};
+    const effective = { ...defaults[platform_of(host_name)], ...defaults[host_name], ...profile, service_tier: o.host_service_tier };
+    assert_service_tier(adapter_profile(effective.adapter), effective.service_tier);
+    assert_model_speed(home, effective);
+    participants[host_name] = { ...profile, service_tier: effective.service_tier };
+  }
+
+  const resolve_member_ref = wanted => {
+    const direct = members.find(item => item.name === wanted);
+    if (direct) return direct.name;
+    const by_label = members.filter(item => labels[item.name] === wanted);
+    return by_label.length === 1 ? by_label[0].name : null;
+  };
+  if (o.order !== undefined) {
+    const order_items = Array.isArray(o.order)
+      ? o.order.map(item => String(item).trim()).filter(Boolean)
+      : String(o.order).split(',').map(item => item.trim()).filter(Boolean);
+    const ordered_names = [];
+    for (const item of order_items) {
+      const resolved = resolve_member_ref(item);
+      if (!resolved) throw new Error(t('发言顺序中的成员不在本房间名单中：{name}', { name: item }));
+      if (!ordered_names.includes(resolved)) ordered_names.push(resolved);
+    }
+    const rank = name => ordered_names.includes(name) ? ordered_names.indexOf(name) : ordered_names.length;
+    members.sort((left, right) => rank(left.name) - rank(right.name));
+  }
+  const names = members.map(item => item.name);
+
+  let observer_name = '';
+  if (o.observer !== undefined && o.observer !== null && String(o.observer).trim() !== '') {
+    const wanted_observer = String(o.observer).trim();
+    const resolved_observer = resolve_member_ref(wanted_observer);
+    if (!resolved_observer) throw new Error(t('旁观席成员 {name} 不在本房间成员名单中。', { name: wanted_observer }));
+    if (resolved_observer === host_name) throw new Error(t('主持人不能同时担任旁观席成员。'));
+    if (!participants[resolved_observer]) throw new Error(t('旁观席成员须为本机唤醒的只读成员。'));
+    const defaults = settings.participants || {};
+    const effective_observer = { ...defaults[platform_of(resolved_observer)], ...defaults[resolved_observer], ...participants[resolved_observer] };
+    if (!observer_read_only({ cwd, extra_directories }, effective_observer)) {
+      throw new Error(t('旁观席成员 {name} 须为只读档且房间不含可写附加目录。', { name: resolved_observer }));
+    }
+    observer_name = resolved_observer;
+  }
+
+  const { mode: drive_mode, plan: drive } = resolve_steward_drive_plan(o, template, o.goal || o.title);
+  if (['discussion', 'goal'].includes(drive_mode) && !participants[host_name]) {
+    throw new Error(t('房间模板开启讨论或 Goal 时须有一位本机唤醒的主持人。'));
+  }
+
+  let permissions;
+  if (o.host_permissions !== undefined || o.host_workflows !== undefined) {
+    if (o.host_permissions !== undefined) {
+      if (!o.host_permissions || typeof o.host_permissions !== 'object' || !Array.isArray(o.host_permissions.items)
+        || o.host_permissions.items.some(item => !HOST_ITEMS.includes(item))
+        || (o.host_permissions.room_limit !== undefined && (!Number.isSafeInteger(o.host_permissions.room_limit) || o.host_permissions.room_limit < 0))) {
+        throw new Error(t('主持人权限配置无效'));
+      }
+    }
+    permissions = normalize_host_permissions(o.host_permissions, o.host_workflows === true);
+  } else {
+    const source_prefs = template || prefs;
+    permissions = without_host_item(source_prefs
+      ? normalize_host_permissions(source_prefs.host_permissions, source_prefs.host_workflows === true)
+      : host_permissions(config), 'create_rooms');
+  }
+
+  const scheduler = resolve_steward_scheduler(home, o.scheduler, template, prefs);
+  const image_generation = o.image_generation !== undefined ? Boolean(o.image_generation)
+    : (template ? template.image_generation === true : prefs.image_generation === true);
+  if (o.image_mode !== undefined && !['api', 'codex', 'both'].includes(o.image_mode)) {
+    throw new Error(t('image_mode 须为 api、codex 或 both'));
+  }
+  const image_mode = o.image_mode ?? template?.image_mode ?? prefs.image_mode ?? config.image_mode ?? 'api';
+  const video_generation = o.video_generation !== undefined ? Boolean(o.video_generation)
+    : Boolean(template ? template.video_generation : prefs.video_generation);
+  const model_specialist = typeof o.model_specialist === 'string' && o.model_specialist.trim() ? o.model_specialist.trim() : undefined;
+  const model_generation = o.model_generation !== undefined ? Boolean(o.model_generation)
+    : Boolean(model_specialist || (template ? template.model_generation : prefs.model_generation));
+  const api_max_requests = o.api_max_requests !== undefined
+    ? checked_range_int(o.api_max_requests, 0, MAX_API_MAX_REQUESTS, 'api_max_requests')
+    : (template ? template.api_max_requests ?? DEFAULT_API_MAX_REQUESTS : prefs.api_max_requests ?? config.api_max_requests);
+  const max_rounds = o.chain_rounds !== undefined
+    ? checked_range_int(o.chain_rounds, 0, 100, 'chain_rounds')
+    : (template ? template.chain_rounds ?? 10 : prefs.chain_rounds ?? ctx.max_rounds);
+  const host_strategy = o.host_strategy !== undefined ? String(o.host_strategy) : (template?.host_strategy ?? '');
+  const folder_id = typeof o.folder === 'string' && o.folder.trim() ? o.folder.trim() : undefined;
+  if (o.attachment_ids?.length && !o.text) throw new Error(t('首条消息附带附件时须同时提供 --text 或 --body-file。'));
+  if (o.text && !participants[host_name]) throw new Error(t('新房间没有在场的 AI 主持人，不能在建房时发送首条消息。'));
+
+  const final_cwd = cwd || (!Object.keys(participants).length && !scheduler ? draft_folder(home, o.title, submission_id) : undefined);
+  const access = participants[host_name]?.project_access
+    || Object.values(participants)[0]?.project_access || o.access || 'read';
+  const input = {
+    site: config.site, entry: 'web', cwd: final_cwd, participants,
+    ...(scheduler ? { scheduler } : {}),
+    ...(image_generation ? { image_generation: true, image_mode } : {}),
+    ...(model_generation ? { model_generation: true } : {}),
+    ...(model_specialist !== undefined ? { model_specialist } : {}),
+    ...(video_generation ? { video_generation: true } : {}),
+    ...(workflow_binding ? { workflow: workflow_binding } : {}),
+    without_saved_tools: true,
+    ...(api_max_requests !== undefined ? { api_max_requests } : {}),
+    ...(extra_directories.length ? { extra_directories } : {}),
+    host_permissions: permissions,
+    room: {
+      title: o.title, goal: o.goal || '', host_strategy, mode: 'free', host: host_name, submission_id,
+      ...(folder_id ? { folder_id } : {}),
+      members,
+    },
+  };
+  const setup = {
+    request: spawned_request(o), text_signed: true, max_rounds, drive,
+    host_name, names, access, labels, descriptions,
+    ...(observer_name ? { observer: observer_name } : {}),
+  };
+  return { submission_id, input, setup, generate_manual_access: members.some(item => item.access === 'manual') || Boolean(template) };
 }
 
 async function start_template_drive(config, room_id, options) {
@@ -5949,8 +6545,9 @@ async function finish_spawned_room(ctx, o, tracked) {
   const registered = registered_room_config(home, config.site, room_id);
   const child = registered.config;
   const setup = child.spawn_setup;
-  if (setup?.request && setup.request !== spawned_request(o))
+  if (!matches_spawn_request(setup, o))
     throw new Error('启动配置与原请求不同；同一次重试须沿用原配置，新讨论请使用新提交编号');
+  if (o.attachment_ids?.length && !o.text) throw new Error(t('首条消息附带附件时须同时提供 --text 或 --body-file。'));
   const base = `/api/rooms/${room_id}`;
   const request = (tail, body, extra) => site_request(config.site, base + tail, child.token, body, { ...caller_only(headers), ...extra });
   const room = await request('');
@@ -5960,7 +6557,8 @@ async function finish_spawned_room(ctx, o, tracked) {
   if (child.spawned_from !== config.room) edit_room_config(registered.path, saved => ({ ...saved, spawned_from: config.room }));
   if (setup) await finish_spawn_setup(registered.path, room, setup, { config, headers, token: child.token, submission_id, request });
   await request('/room-link', { relation: 'parent', room_id: config.room, host: label }, { [ROOM_TOKENS_HEADER]: config.token });
-  const first = o.text ? await host_room_post(ctx, { room: room_id, text: o.text, submission_id: `${submission_id}-first` }) : null;
+  const first = o.text ? await host_room_post(ctx, { room: room_id, text: o.text,
+    ...(o.attachment_ids?.length ? { attachment_ids: o.attachment_ids } : {}), submission_id: `${submission_id}-first` }) : null;
   const names = setup?.names || room.free?.members?.map(item => item.name) || Object.keys(child.participants);
   return { room_id, title: room.title, url: `${config.site}/?room=${room_id}`, host: setup?.host_name || room.host,
     members: names, project_access: setup?.access || child.participants[room.host]?.project_access || 'read',
@@ -5968,9 +6566,28 @@ async function finish_spawned_room(ctx, o, tracked) {
     cwd: child.cwd || null, ...(first ? { message_id: first.message_id, ...(first.record_error ? { record_error: first.record_error } : {}) } : {}) };
 }
 
-function spawned_request(options) {
-  const fields = ['title', 'goal', 'preset', 'folder', 'cwd', 'host', 'members', 'access', 'host_model', 'host_effort', 'host_service_tier'];
-  return createHash('sha256').update(signature(Object.fromEntries(fields.map(key => [key, options[key]])))).digest('hex');
+function spawned_request(options, include_text = true) {
+  const base_fields = ['title', 'goal', 'preset', 'folder', 'cwd', 'host', 'members', 'access', 'host_model', 'host_effort', 'host_service_tier'];
+  const extra_fields = [
+    ...(include_text ? ['text'] : []),
+    'template', 'workflow', 'scope', 'project_id', 'observer', 'order', 'drive', 'attachment_ids',
+    'extra_directories', 'participants', 'default_ask_on_exceed', 'ask_on_exceed', 'host_permissions', 'host_workflows',
+    'host_strategy', 'scheduler', 'image_generation', 'image_mode', 'video_generation', 'model_generation', 'model_specialist',
+    'chain_rounds', 'api_max_requests', 'discussion_goal', 'max_rounds', 'max_minutes', 'named_followup',
+    'objective', 'goal_max_continues', 'goal_max_minutes', 'goal_idle_seconds', 'max_continues', 'idle_seconds',
+  ];
+  const payload = Object.fromEntries(base_fields.map(key => [key, options[key]]));
+  for (const key of extra_fields) {
+    if (options[key] !== undefined) payload[key] = options[key];
+  }
+  return createHash('sha256').update(signature(payload)).digest('hex');
+}
+
+function matches_spawn_request(setup, options) {
+  if (!setup?.request) return true;
+  return setup.text_signed
+    ? setup.request === spawned_request(options, true)
+    : [spawned_request(options, true), spawned_request(options, false)].includes(setup.request);
 }
 
 async function finish_spawn_setup(path, room, setup, options) {
@@ -5980,6 +6597,21 @@ async function finish_spawn_setup(path, room, setup, options) {
     if (Object.keys(setup.labels || {}).length) await request('/labels', { labels: setup.labels });
     if (Object.keys(setup.descriptions || {}).length) await request('/descriptions', { descriptions: setup.descriptions });
     checkpoint('roles_done');
+  }
+  if (!setup.observer_done) {
+    if (setup.observer) {
+      const saved = configuration_snapshot(path).config;
+      const eligible = (room.members || [])
+        .filter(member => member.status === 'active' && member.role !== 'host' && member.access !== 'manual'
+          && Number.isSafeInteger(member.id) && observer_read_only(saved, saved.participants?.[member.name]))
+        .map(member => member.id);
+      await request('/observer/eligibility', { members: eligible });
+      const current = await request('/observer');
+      if (current.seat?.name !== setup.observer) {
+        await request('/observer', { member: setup.observer, revision: current.revision });
+      }
+    }
+    checkpoint('observer_done');
   }
   if (!setup.budget_done) {
     if (typeof setup.max_rounds === 'number' && room.free?.max_rounds !== setup.max_rounds)
@@ -6003,12 +6635,21 @@ function steward_task_member(config, host, access = 'write') {
   return { host_name, names: [host_name], access, participants: { [host_name]: { ...profile, project_access: access } } };
 }
 
-/** An omitted directory selects the normal per-room scratch workspace. */
+/** An omitted directory selects the normal per-room scratch workspace; saved projects and their subdirectories are allowed. */
 function steward_spawn_directory(home, wanted) {
   if (!wanted) return undefined;
-  const saved = launch_projects(home).projects.find(({ path }) => isAbsolute(wanted) && same_directory(path, wanted));
-  if (!saved || !existsSync(saved.path) || !statSync(saved.path).isDirectory()) throw new Error(t('MOSS 只能使用已保存的项目目录，或省略 --cwd 使用草稿工作区'));
-  return realpathSync(saved.path);
+  if (typeof wanted !== 'string' || !isAbsolute(wanted) || !existsSync(wanted) || !statSync(wanted).isDirectory()) {
+    throw new Error(t('MOSS 只能使用已保存的项目目录或其子目录，或省略 --cwd 使用草稿工作区'));
+  }
+  const target = realpathSync(wanted);
+  const key = path => process.platform === 'win32' ? path.toLowerCase() : path;
+  const allowed = granted_projects(home).some(({ path }) => {
+    if (!path || !existsSync(path) || !statSync(path).isDirectory()) return false;
+    const rel = relative(key(realpathSync(path)), key(target));
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  });
+  if (!allowed) throw new Error(t('MOSS 只能使用已保存的项目目录或其子目录，或省略 --cwd 使用草稿工作区'));
+  return target;
 }
 
 /** Keep only known live children; MOSS retains entries it cannot currently verify. */
@@ -6059,16 +6700,11 @@ async function resolve_spawn_plan(ctx, o, submission_id, steward) {
   const { home, config, host } = ctx;
   const task = o.preset === 'task';
   const settings = steward ? launch_settings(home) : null;
-  const template = settings && !task ? default_room_template(home) : null;
-  const preferences = template || (task ? settings?.create_preferences : null);
-  const { host_name, names, members, participants, access, labels, descriptions } = task ? steward_task_member(config, host)
-    : template ? steward_template_members(home, template, settings.create_preferences || {})
-      : preferences ? steward_spawn_members(home, preferences) : host_spawn_members(ctx, o);
-  if (template?.default_ask_on_exceed) {
-    for (const profile of Object.values(participants)) {
-      if (adapter_capabilities(profile.adapter).ask.includes(profile.project_access)) profile.ask_on_exceed = true;
-    }
-  }
+  if (steward && !task) return resolve_steward_full_plan(ctx, o, submission_id, settings);
+  if (o.attachment_ids?.length && !o.text) throw new Error(t('首条消息附带附件时须同时提供 --text 或 --body-file。'));
+  const preferences = task ? settings?.create_preferences : null;
+  const { host_name, names, members, participants, access, labels, descriptions } = task
+    ? steward_task_member(config, host) : host_spawn_members(ctx, o);
   if (o.host_service_tier !== undefined) {
     const profile = participants[host_name];
     if (!profile) throw new Error(t('须有一位本机唤醒的主持人才能指定 --host-service-tier。'));
@@ -6078,43 +6714,61 @@ async function resolve_spawn_plan(ctx, o, submission_id, steward) {
     assert_model_speed(home, effective);
     participants[host_name] = { ...profile, service_tier: effective.service_tier };
   }
-  if (['discussion', 'goal'].includes(template?.drive) && !participants[host_name])
-    throw new Error(t('房间模板开启讨论或 Goal 时须有一位本机唤醒的主持人。'));
-  const permissions = task ? { items: [] } : without_host_item(preferences
-    ? normalize_host_permissions(preferences.host_permissions, preferences.host_workflows === true) : host_permissions(config), 'create_rooms');
-  const scheduler = task || (template && !template.scheduler) ? null : preferences ? preferred_scheduler(home, preferences) : config.scheduler;
-  const image_generation = task ? false : preferences ? preferences.image_generation === true : Boolean(config.image_generation);
-  const api_max_requests = template ? template.api_max_requests ?? DEFAULT_API_MAX_REQUESTS : preferences?.api_max_requests ?? config.api_max_requests;
-  const max_rounds = template ? template.chain_rounds ?? 10 : preferences?.chain_rounds ?? ctx.max_rounds;
-  const workspace = task ? {} : steward ? steward_template_workspace(home, o.cwd, template) : { cwd: spawned_directory(config.cwd, o.cwd) };
-  const cwd = workspace.cwd || (template && !Object.keys(participants).length && !scheduler ? draft_folder(home, o.title, submission_id) : undefined);
-  let { extra_directories } = workspace;
+  const permissions = task ? { items: [] } : without_host_item(host_permissions(config), 'create_rooms');
+  const scheduler = task ? null : config.scheduler;
+  const image_generation = task ? false : Boolean(config.image_generation);
+  const api_max_requests = preferences?.api_max_requests ?? config.api_max_requests;
+  const max_rounds = preferences?.chain_rounds ?? ctx.max_rounds;
+  const cwd = task ? undefined : spawned_directory(config.cwd, o.cwd);
+  let extra_directories;
   if (!steward && config.extra_directories?.length) {
     try { check_extra_directories(cwd, config.extra_directories); extra_directories = config.extra_directories; } catch {}
   }
+  const folder_id = steward && typeof o.folder === 'string' && o.folder.trim() ? o.folder.trim() : undefined;
   const input = { site: config.site, entry: 'web', cwd, participants,
     ...(scheduler ? { scheduler } : {}),
-    ...(image_generation ? { image_generation: true, image_mode: preferences?.image_mode ?? config.image_mode ?? 'api' } : {}),
-    ...(!task && (preferences ? preferences.model_generation : config.model_generation) ? { model_generation: true } : {}),
-    ...(!task && (preferences ? preferences.video_generation : config.video_generation) ? { video_generation: true } : {}),
-    ...(task ? { steward_task: true, spawned_from: config.room, without_saved_tools: true } : template ? { without_saved_tools: true } : {}),
+    ...(image_generation ? { image_generation: true, image_mode: config.image_mode ?? 'api' } : {}),
+    ...(!task && config.model_generation ? { model_generation: true } : {}),
+    ...(!task && config.video_generation ? { video_generation: true } : {}),
+    ...(task ? { steward_task: true, spawned_from: config.room, without_saved_tools: true } : {}),
     ...(api_max_requests !== undefined ? { api_max_requests } : {}),
     ...(extra_directories ? { extra_directories } : {}),
-    host_permissions: permissions, room: { title: o.title, goal: o.goal || '', host_strategy: template?.host_strategy ?? '', mode: 'free', host: host_name, submission_id,
-      ...(task ? { preset: 'task' } : {}), members: members || names.map(name => ({ name, access: 'runner' })) } };
-  const setup = { request: spawned_request(o), max_rounds, drive: template_drive_plan(template, o.goal || o.title),
-    host_name, names, access, labels, descriptions };
-  return { submission_id, input, setup, generate_manual_access: Boolean(template) };
+    host_permissions: permissions, room: { title: o.title, goal: o.goal || '', host_strategy: '', mode: 'free', host: host_name, submission_id,
+      ...(folder_id ? { folder_id } : {}), ...(task ? { preset: 'task' } : {}), members: members || names.map(name => ({ name, access: 'runner' })) } };
+  const setup = { request: spawned_request(o), text_signed: true, max_rounds, drive: null, host_name, names, access, labels, descriptions };
+  return { submission_id, input, setup, generate_manual_access: false };
+}
+
+function check_steward_full_authority(context, action, options) {
+  if (!(context.config.steward || context.config.steward_private)) return;
+  const requires_full = action === 'duty' || action === 'archive-room' || (action === 'create-room' && options.preset !== 'task');
+  const explicit_invalid_exec = context.execution_id !== undefined && !context.verified_execution;
+  if (requires_full && context.lower_window_tainted) {
+    throw new Error(t('读取过下级窗口或受下级窗口传话影响的执行不能使用房主侧完整建房或修改职责。'));
+  }
+  if ((requires_full && !context.verified_execution) || (!['windows', 'rooms', 'folders'].includes(action) && explicit_invalid_exec)) {
+    throw new Error(t('房主侧 MOSS 完整建房或职责管理须关联当前有效在跑执行。'));
+  }
 }
 
 async function host_create_room(ctx, o) {
-  const { home, config } = ctx;
-  if (Object.hasOwn(o, 'model_specialist')) throw new Error(t('仅房主可指定建模专家'));
+  const { home, config, host } = ctx;
+  const steward = Boolean(config.steward || config.steward_private);
+  check_steward_full_authority(ctx, 'create-room', o);
+  const steward_full = steward && ctx.verified_execution && !ctx.restricted_origin && !ctx.lower_window_tainted && o.preset !== 'task';
+  if (o.model_specialist !== undefined && !steward_full) throw new Error(t('仅房主可指定建模专家'));
   if (!o.title) throw new Error('须用 --title 写明新房间的标题');
   if (o.host_service_tier !== undefined) o = { ...o, host_service_tier: host_service_tier(o.host_service_tier) };
-  if (config.moss_window) return create_group_task_room(ctx, o);
+  if (config.moss_window) {
+    if (STEWARD_ONLY_CREATE_OPTIONS.some(key => key !== 'extra_directories' && o[key] !== undefined)) {
+      throw new Error(t('群窗口只能创建任务房间。成员由房主的建房设置决定，权限由委托来源决定。'));
+    }
+    return create_group_task_room(ctx, o);
+  }
+  if (!steward_full && STEWARD_ONLY_CREATE_OPTIONS.some(key => o[key] !== undefined)) {
+    throw new Error(t('只有房主侧 MOSS 建房支持模板、工作流、旁观席或完整房间配置参数。'));
+  }
   if (o.project_access !== undefined) throw new Error(t('--project-access write 仅用于群委托建房。'));
-  const steward = Boolean(config.steward || config.steward_private);
   if (o.preset !== undefined && (!steward || o.preset !== 'task')) throw new Error(t('只有 MOSS 建房时可以指定 --preset task。'));
   if (!steward && o.folder !== undefined) throw new Error(t('普通子房间继承父房间的文件夹，不能指定 --folder。'));
   const submission_id = o.submission_id || randomUUID();
@@ -6127,17 +6781,18 @@ async function host_create_room(ctx, o) {
     throw new Error(t('本房间有 {count} 个未存档的子房间，达到上限 {limit}。存档其中一个后可再建。', { count: created.length, limit: host_room_limit(config) }));
   }
   let plan = config.pending_spawn_launches?.find(item => item.submission_id === submission_id);
-  if (plan && plan.setup.request !== spawned_request(o))
+  if (plan && !matches_spawn_request(plan.setup, o))
     throw new Error('启动配置与原请求不同；同一次重试须沿用原配置，新讨论请使用新提交编号');
   if (!plan) {
     plan = await resolve_spawn_plan(ctx, o, submission_id, steward);
     // Pin MOSS's resolved template even if the website accepts the room but registration never returns.
     if (steward) edit_room_config(parent_path, saved => ({ ...saved, pending_spawn_launches: [...(saved.pending_spawn_launches || []), plan] }));
   }
-  // Keep any old pending plan's folder_id in its retry fingerprint; the server chooses the MOSS folder for new rooms.
   const input = steward ? { ...plan.input, room: { ...plan.input.room, moss_created: true } } : plan.input;
   const receipt = await launch_discussion(home, input,
-    { ...ctx.launch_options, inherited_folder: steward ? undefined : ctx.folder_id, generate_manual_access: plan.generate_manual_access });
+    { ...ctx.launch_options, steward_owner: steward_full,
+      ...(steward_full ? { steward_source_token: config.members[host].token } : {}),
+      inherited_folder: steward ? undefined : ctx.folder_id, generate_manual_access: plan.generate_manual_access });
   const room_id = receipt.room.id;
   if (receipt.room.archived) throw new Error(t('这次创建的子房间已存档。请使用新的提交编号创建其他房间。'));
   const tracked = { room: room_id, submission_id };
@@ -6469,7 +7124,7 @@ const HOST_CONTROLS = {
  * approvals, project directories, the owner's messages and private chats.
  */
 export async function host_control(home, action, options, launch_options = {}) {
-  if (Object.hasOwn(options, 'ask_on_exceed') || Object.hasOwn(options, 'default_ask_on_exceed'))
+  if ((options.ask_on_exceed !== undefined || options.default_ask_on_exceed !== undefined) && action !== 'create-room')
     throw new Error(t('只有房主可以更改超出档位时是否询问'));
   if (!Object.hasOwn(HOST_CONTROLS, action || '')) throw new Error(`操作须为 ${Object.keys(HOST_CONTROLS).join('、')} 之一`);
   const context = await host_room(home, options.access_file, true, action);
@@ -6482,6 +7137,12 @@ export async function host_control(home, action, options, launch_options = {}) {
   }
   if (context.restricted_report && !['windows', 'rooms', 'room-post'].includes(action))
     throw new Error(t('处理群上报时只能回报原群或向房主提问'));
+  if (steward && context.restricted_origin && !['windows', 'rooms', 'room-post'].includes(action))
+    throw new Error(t('外部群来源的请求不能由房主侧 MOSS 新建房间或修改职责。'));
+  check_steward_full_authority(context, action, options);
+  if ((options.ask_on_exceed !== undefined || options.default_ask_on_exceed !== undefined)
+    && !(steward && context.verified_execution && !context.restricted_origin && !context.lower_window_tainted && options.preset !== 'task'))
+    throw new Error(t('只有房主可以更改超出档位时是否询问'));
   const steward_write = steward && !['rooms', 'windows', 'folders'].includes(action);
   const lock = steward_write ? join(home, 'steward-command') : action === 'create-room' ? join(dirname(context.path), 'host-create') : null;
   const release = lock ? acquire_lock(lock) : null;
@@ -6491,27 +7152,52 @@ export async function host_control(home, action, options, launch_options = {}) {
 }
 
 async function run_host_control(home, action, options, launch_options, context) {
-  const { config, roster, labels, host, execution_id, folder_id, max_rounds, protection, guest, restricted_report } = context;
+  const { config, roster, labels, host, execution_id, has_execution_id, verified_execution, lower_window_tainted,
+    folder_id, max_rounds, protection, guest, restricted_report, restricted_origin } = context;
+  if (restricted_report && !['windows', 'rooms', 'room-post'].includes(action))
+    throw new Error(t('处理群上报时只能回报原群或向房主提问'));
+  if ((config.steward || config.steward_private) && restricted_origin && !['windows', 'rooms', 'room-post'].includes(action))
+    throw new Error(t('外部群来源的请求不能由房主侧 MOSS 新建房间或修改职责。'));
+  check_steward_full_authority(context, action, options);
   if (protection && guest_withheld(action, options)) throw new Error(guest_refusal(action, guest));
   const needed = (config.steward || config.steward_private || config.moss_window) && action === 'room-post' ? 'create_rooms' : HOST_ACTION_ITEMS[action];
   if (needed && !host_allowed(config, needed)) throw new Error(host_refusal(needed));
   if (options.body_file && ['create-room', 'room-post', 'channel-send'].includes(action)) {
     if (options.text !== undefined) throw new Error(t('--body-file 与 --text 只能选一项'));
-    const profile = config.participants[host];
-    const file = realpathSync(options.body_file);
-    const roots = [member_drafts(config, host), profile.cwd || config.cwd, ...member_extra_directories(config, profile).map(item => item.path)];
-    if (!inside_room({ extra_directories: roots.filter(root => root && existsSync(root)).map(root => realpathSync(root)) }, file)) {
-      throw new Error(t('正文文件须位于主持人的项目或草稿目录'));
+    const text = read_host_scoped_file(config, host, options.body_file,
+      t('找不到正文文件：{file}', { file: options.body_file }), t('正文文件须位于主持人的项目或草稿目录'));
+    options = { ...options, text };
+    delete options.body_file;
+  }
+  if (options.file !== undefined) {
+    if (action !== 'create-room' || !(config.steward || config.steward_private) || restricted_origin) {
+      throw new Error(t('只有房主侧 MOSS 建房支持 --file 配置。'));
     }
-    options = { ...options, text: readFileSync(file, 'utf8').replace(/^\uFEFF/, '') };
+    if (lower_window_tainted) {
+      throw new Error(t('读取过下级窗口或受下级窗口传话影响的执行不能使用房主侧完整建房或修改职责。'));
+    }
+    if (!verified_execution) {
+      throw new Error(t('房主侧 MOSS 完整建房或职责管理须关联当前有效在跑执行。'));
+    }
+    const raw = read_host_scoped_file(config, host, options.file,
+      t('找不到建房配置文件：{file}', { file: options.file }), t('建房配置文件须位于 MOSS 的工作目录或草稿目录'));
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new Error(t('建房配置文件不是有效的 JSON')); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(t('建房配置文件须为 JSON 对象'));
+    options = merge_steward_create_options(config, host, parsed, options);
+    if ((options.ask_on_exceed !== undefined || options.default_ask_on_exceed !== undefined) && options.preset === 'task') {
+      throw new Error(t('只有房主可以更改超出档位时是否询问'));
+    }
   }
   // The User-Agent names the caller in the event log; the host's own credential is what lets the site label what it
   // does as the host's (steer, stop) by its display name, since every write here carries the owner's credential.
   const headers = { 'User-Agent': `AI-CoDiscuss-host:${host}`, 'X-Acting-Member-Token': config.members[host].token };
   const owner = { site: config.site, room_id: config.room, token: config.token };
   const call = (path, body, extra) => site_request(config.site, `/api/rooms/${config.room}${path}`, config.token, body, { ...headers, ...extra });
-  const ctx = { home, path: context.path, config, roster, labels, host, execution_id, headers, owner, call, launch_options,
-    folder_id, max_rounds, guest, restricted_report, room: context.room };
+  const ctx = { home, path: context.path, config, roster, labels, host, execution_id, has_execution_id, verified_execution, lower_window_tainted,
+    headers, owner, call, launch_options,
+    folder_id, max_rounds, guest, restricted_report, restricted_origin, room: context.room };
   const result = await HOST_CONTROLS[action](ctx, options);
   if (!config.moss_window && !['away', 'remove', 'back', 'windows'].includes(action) && !(action === 'access' && result.results))
     await record_host_action(ctx, action, options, result);
@@ -7512,6 +8198,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     goal: { type: 'string' }, label: { type: 'string' }, description: { type: 'string' }, adapter: { type: 'string' }, 'submission-id': { type: 'string' },
     message: { type: 'string' }, minutes: { type: 'string' }, off: { type: 'boolean' }, list: { type: 'boolean' }, builtin: { type: 'boolean' }, new: { type: 'boolean' }, like: { type: 'string' },
     title: { type: 'string' }, members: { type: 'string' }, host: { type: 'string' }, cwd: { type: 'string' }, room: { type: 'string' }, folder: { type: 'string' },
+    template: { type: 'string' }, observer: { type: 'string' }, drive: { type: 'string' },
     guest: { type: 'string' }, account: { type: 'string' }, platform: { type: 'string' }, limit: { type: 'string' }, attachment: { type: 'string', multiple: true },
   } });
   if (values.help || !positionals.length) return process.stdout.write(command_help(positionals[0]));
@@ -7533,7 +8220,8 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   }
   if (positionals[0] === 'host-control') {
     const { member, order, revision, name, access, model, effort, execution, text, goal, label, description, adapter } = values;
-    const result = await host_control(service_home(), positionals[1], { member, order, revision, name, access, model, effort, service_tier: values['service-tier'], execution, text, goal,
+    const result = await host_control(service_home(), positionals[1], { file: values.file, template: values.template, workflow: values.workflow, scope: values.scope, project_id: values['project-id'], observer: values.observer, drive: values.drive,
+      member, order, revision, name, access, model, effort, service_tier: values['service-tier'], execution, text, goal,
       label, description, adapter, message: values.message, minutes: values.minutes, off: values.off, list: values.list, new: values.new, do: values.do, submission_id: values['submission-id'],
       title: values.title, members: values.members, host: values.host, cwd: values.cwd, room: values.room, guest: values.guest, expect: values.expect, reply_to: values['reply-to'], interrupt: values.interrupt, speak: values.speak, attachment_ids: values.attachment, body_file: values['body-file'], host_model: values['host-model'], host_effort: values['host-effort'], host_service_tier: values['host-service-tier'], access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE,
       folder: values.folder, preset: values.preset, project_access: values['project-access'], like: values.like, ...(positionals[1] === 'duty' ? { do: positionals[2], id: values.id, ...duty_schedule_options(values) } : {}) });
@@ -7674,10 +8362,20 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   if (positionals[0] === 'settings') {
     if (restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') delete result.clone_root;
     else result.clone_root = default_clone_root(home);
-    result.restricted_access = Object.values(result.participants || {}).flatMap(profile => {
-      const access = resolve_launch(profile, launch_policy('member', { project_access: 'read' }), { report_access: true }).restricted_access;
-      return access ? [{ adapter: profile.adapter, executable: profile.executable, access }] : [];
-    });
+    const cached_software = read_cached_software_items(home);
+    result.restricted_access = [];
+    result.version_warnings = [];
+    for (const profile of Object.values(result.participants || {})) {
+      const decision = resolve_launch(profile, launch_policy('member', { project_access: 'read' }),
+        { report_access: true, report_version: true, service_home: home });
+      if (decision.restricted_access) {
+        result.restricted_access.push({ adapter: profile.adapter, executable: profile.executable, access: decision.restricted_access });
+      }
+      const warning = profile_version_warning(home, profile, decision, cached_software);
+      if (warning) {
+        result.version_warnings.push({ adapter: profile.adapter, executable: profile.executable, warning });
+      }
+    }
     result.software_availability = Object.values(result.participants || {}).flatMap(profile => {
       const availability = software_availability(profile);
       return availability ? [{ adapter: profile.adapter, executable: profile.executable, availability }] : [];

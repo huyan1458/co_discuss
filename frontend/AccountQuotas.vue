@@ -18,11 +18,35 @@ import { cell_detail, cell_text, ordered_lines, pinned_lines, quota_lines, quota
 // The same table opens on a tap.
 const props = defineProps({ pill: Boolean, ring: Boolean, preview: Boolean, account: { type: String, default: "" } });
 const { open: quota_open, content: popover_content, remember_trigger } = use_detail_popover({ align: "end" });
-// Fill the phone viewport while keeping the shared vertical clearance above the composer.
+const trigger_el = shallowRef(null);
+const phone_inset = shallowRef(null);
+// Match the bottom composer's left and right edges on phones while keeping the shared vertical clearance above it.
+function measure_phone_inset() {
+  if (!window.matchMedia("(max-width: 700px)").matches) { phone_inset.value = null; return; }
+  const rect = trigger_el.value?.closest(".channel-composer")?.getBoundingClientRect();
+  phone_inset.value = rect && rect.width > 0
+    ? { left: Math.max(0, Math.round(rect.left)), right: Math.max(0, Math.round(window.innerWidth - rect.right)) }
+    : null;
+}
+function on_trigger(event) {
+  if (event?.currentTarget instanceof Element) trigger_el.value = event.currentTarget;
+  remember_trigger(event);
+  measure_phone_inset();
+}
 const quota_content = computed(() => {
   const content = popover_content.value;
-  if (!window.matchMedia("(max-width: 700px)").matches) return content;
-  return { ...content, collisionPadding: { ...content.collisionPadding, left: 0, right: 0 } };
+  if (!phone_inset.value) return content;
+  return { ...content, collisionPadding: { ...content.collisionPadding, left: phone_inset.value.left, right: phone_inset.value.right } };
+});
+watch(quota_open, (opened, _prev, on_cleanup) => {
+  if (!opened) return;
+  measure_phone_inset();
+  window.addEventListener("resize", measure_phone_inset, { passive: true });
+  window.visualViewport?.addEventListener("resize", measure_phone_inset, { passive: true });
+  on_cleanup(() => {
+    window.removeEventListener("resize", measure_phone_inset);
+    window.visualViewport?.removeEventListener("resize", measure_phone_inset);
+  });
 });
 const { view, bridge } = inject("discussion");
 const now_seconds = ref(Date.now() / 1000);
@@ -169,7 +193,7 @@ function move_by_key(line, step, event) {
 
 <template>
   <UPopover v-if="(pill || ring) && (lines.length || can_refresh || preview)" v-model:open="quota_open" :content="quota_content">
-    <button v-if="ring" type="button" :disabled="preview" class="account-quota-ring" :aria-label="ring_label" :title="ring_label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
+    <button v-if="ring" type="button" :disabled="preview" class="account-quota-ring" :aria-label="ring_label" :title="ring_label" @pointerdown="on_trigger" @focus="on_trigger" @click="on_trigger">
       <UIcon v-if="!ringed.length" name="i-lucide-gauge" aria-hidden="true" />
       <svg v-for="line in ringed" :key="line.key" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
         <template v-for="(window, place) in { outer: line.seven, inner: line.five }" :key="place">
@@ -179,7 +203,7 @@ function move_by_key(line, step, event) {
         </template>
       </svg>
     </button>
-    <button v-else type="button" :disabled="preview" class="account-quota-pill" :aria-label="label" :title="label" @pointerdown="remember_trigger" @focus="remember_trigger" @click="remember_trigger">
+    <button v-else type="button" :disabled="preview" class="account-quota-pill" :aria-label="label" :title="label" @pointerdown="on_trigger" @focus="on_trigger" @click="on_trigger">
       <UIcon name="i-lucide-gauge" aria-hidden="true" />
       <!-- Both windows, fixed (user #15954); their labels once at the end (#15913, #18041). -->
       <span v-for="line in pinned" :key="line.key" class="account-quota-item">
@@ -366,8 +390,7 @@ function move_by_key(line, step, event) {
 .account-quota-handle button:hover, .account-quota-handle button:focus-visible { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 .account-quota-handle .iconify { width: 12px; height: 12px; }
 @media (max-width: 700px) {
-  .account-quota-panel { width: var(--reka-popover-content-available-width, 100vw); }
-  .account-quota-panel:lang(en) { min-width: 0; overflow-x: auto; }
+  .account-quota-panel { width: var(--reka-popover-content-available-width, calc(100vw - 16px)); min-width: 0; overflow-x: auto; }
 }
 @media (pointer: coarse) {
   .account-quota-handle button, .account-quota-plan-cell button { width: 32px; height: 32px; }

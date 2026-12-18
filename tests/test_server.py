@@ -5595,6 +5595,87 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual([(folder["id"], folder["name"], folder["directories"]) for folder in moss],
                          [(third["folder_id"], "MOSS delegations", [])])
 
+    def test_moss_created_explicit_folder_placement(self):
+        if self.external:
+            self.skipTest("MOSS folder placement test uses a local SQLite site")
+        self.server.local_site = True
+        path = str(Path(self.database).resolve().parent)
+        custom = self.request("/api/folders", {"name": "热点资讯", "directories": [path]})[1]
+        self.assertEqual(custom["system_kind"], "")
+
+        # 1. Unspecified folder_id defaults to MOSS delegations.
+        default_room = self.request("/api/rooms", {"title": "Default MOSS", "moss_created": True, "submission_id": uuid.uuid4().hex})[1]
+        moss_folder_id = default_room["folder_id"]
+        self.assertNotEqual(moss_folder_id, custom["id"])
+
+        # 2. Explicit valid non-system folder_id places the room in that folder and stays idempotent on retry.
+        sub_id = uuid.uuid4().hex
+        status, placed = self.request("/api/rooms", {
+            "title": "Explicit Folder MOSS",
+            "moss_created": True,
+            "folder_id": custom["id"],
+            "submission_id": sub_id,
+        })
+        self.assertEqual(status, 201, placed)
+        self.assertEqual(placed["folder_id"], custom["id"])
+        dup_status, duplicate = self.request("/api/rooms", {
+            "title": "Explicit Folder MOSS",
+            "moss_created": True,
+            "folder_id": custom["id"],
+            "submission_id": sub_id,
+        })
+        self.assertEqual(dup_status, 200, duplicate)
+        self.assertTrue(duplicate.get("duplicate"))
+        self.assertEqual(duplicate["folder_id"], custom["id"])
+        conflict_status, _ = self.request("/api/rooms", {
+            "title": "Explicit Folder MOSS",
+            "moss_created": True,
+            "folder_id": None,
+            "submission_id": sub_id,
+        })
+        self.assertEqual(conflict_status, 409)
+
+        # 3. Missing folder_id and system folder_id are rejected with 400.
+        missing_status, missing_err = self.request("/api/rooms", {
+            "title": "Missing Folder MOSS",
+            "moss_created": True,
+            "folder_id": "missing-folder-id",
+            "submission_id": uuid.uuid4().hex,
+        })
+        self.assertEqual(missing_status, 400)
+        self.assertIn("文件夹不存在", missing_err["error"])
+
+        with closing(connect_db(self.database)) as connection:
+            orders_folder_id = service_topic_folder(connection)
+            connection.commit()
+        sys_status, sys_err = self.request("/api/rooms", {
+            "title": "System Folder MOSS",
+            "moss_created": True,
+            "folder_id": orders_folder_id,
+            "submission_id": uuid.uuid4().hex,
+        })
+        self.assertEqual(sys_status, 400)
+        self.assertIn("系统文件夹", sys_err["error"])
+
+        # 4. Group delegation remains restricted to MOSS delegations even when folder_id is passed.
+        with closing(connect_db(self.database)) as connection:
+            with self.assertRaisesRegex(ValueError, "专用工作区"):
+                create_room(
+                    connection,
+                    {
+                        "title": "Group Delegated Room",
+                        "mode": "free",
+                        "host": "Codex",
+                        "members": [{"name": "Codex", "access": "runner", "token": "t" * 32}],
+                        "preset": "task",
+                        "folder_id": custom["id"],
+                        "submission_id": uuid.uuid4().hex,
+                    },
+                    control_token="o" * 32,
+                    delegation={"window_id": self.room["id"], "source_message_id": 1, "execution_id": 1, "project_access": "write"},
+                    moss_created=True,
+                )
+
     def test_service_rooms_folder_default_and_migration(self):
         if self.external:
             self.skipTest("database migration test runs against local SQLite")
@@ -5956,6 +6037,38 @@ class DiscussionTests(unittest.TestCase):
         provenance = detail["requests"][0]["relay"]
         self.assertEqual((provenance["origin"], provenance["authority"]), ("report", ""))
         self.assertEqual(self.moss_test_full_group_delegation(group, detail, relay["message"]["id"])[0], 400)
+
+    def test_moss_private_window_read_relay_taints_steward_and_blocks_full_room_creation(self):
+        main = self.create_moss_test_window("steward")
+        private = self.create_moss_test_window("steward_private")
+        group = self.create_moss_test_window("steward_group")
+        create_payload = lambda: {"title": "MOSS Full", "moss_created": True, "submission_id": uuid.uuid4().hex,
+                                  "host": "Codex", "members": [{"name": "Codex", "token": uuid.uuid4().hex, "access": "runner"}]}
+        # Fail closed when steward has no live active execution.
+        self.assertEqual(self.moss_test_call("/api/rooms", create_payload(), uuid.uuid4().hex,
+                                             **{"X-CoDiscuss-Steward-Member": main[2]})[0], 403)
+        # Clean owner execution in steward is allowed.
+        self.moss_test_message(main)
+        clean_run = self.moss_test_claim(main)
+        self.assertEqual(self.moss_test_call("/api/rooms", create_payload(), uuid.uuid4().hex,
+                                             **{"X-CoDiscuss-Steward-Member": main[2]})[0], 201)
+        # Once that live execution reads a group window, full room creation is rejected.
+        self.assertEqual(self.moss_test_call(group[0] + "/messages", None, main[2], **{"X-Discussion-Read-Only": "1"})[0], 200)
+        self.assertEqual(self.moss_test_call("/api/rooms", create_payload(), uuid.uuid4().hex,
+                                             **{"X-CoDiscuss-Steward-Member": main[2]})[0], 403)
+        self.assertEqual(self.request(f"{main[0]}/messages", {"author": "Codex", "text": "完成",
+            "execution_id": clean_run["id"], "submission_id": uuid.uuid4().hex}, token=main[2])[0], 201)
+        # Private window reads group window and forwards a report relay to steward -> steward execution is tainted and blocked.
+        self.moss_test_message(private)
+        private_run = self.moss_test_claim(private)
+        self.assertEqual(self.moss_test_call(group[0] + "/messages", None, private[2], **{"X-Discussion-Read-Only": "1"})[0], 200)
+        status, relayed = self.moss_test_relay(private, main, private_run, expect="reply")
+        self.assertEqual(status, 200, relayed)
+        tainted_main = self.moss_test_claim(main)
+        self.assertTrue(tainted_main.get("read_lower_window"))
+        self.assertTrue(tainted_main["requests"][0]["relay"].get("window_read"))
+        self.assertEqual(self.moss_test_call("/api/rooms", create_payload(), uuid.uuid4().hex,
+                                             **{"X-CoDiscuss-Steward-Member": main[2]})[0], 403)
 
     def test_moss_safety_tables_upgrade_an_existing_database_idempotently(self):
         group = self.create_moss_test_window("steward_group")

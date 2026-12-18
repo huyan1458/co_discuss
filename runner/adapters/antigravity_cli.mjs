@@ -5,22 +5,30 @@
  */
 import { installed_program } from './common.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
+import { soffice_env } from '../soffice.mjs';
+import { AcpClient } from './acp.mjs';
 import { allowed_command } from './claude_lockdown_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { open_lender_roots } from './lending.mjs';
-import { BackgroundTasks, carve_protected, DENIAL_FIELD, EDIT_TOOLS, json_line, launch_directory, MAX_DENIALS, model_entry, MODEL_PATTERN, not_sent, page_sessions, project_directory, project_skill_directories,
-  prompt_title, query_catalog, read_json, remove_session_files, same_path, shell_written_paths, TASK_SUBCOMMANDS, delivery_policy, permission_level, trim_preview } from './common.mjs';
+import { BackgroundTasks, bind_access, carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, EDIT_TOOLS, json_line, launch_directory, MAX_DENIALS, model_entry, MODEL_PATTERN, not_sent, page_sessions, project_directory, project_skill_directories,
+  prompt_title, query_catalog, read_json, remove_session_files, same_path, shell_written_paths, TASK_SUBCOMMANDS, delivery_policy, permission_level, track_edits, trim_preview } from './common.mjs';
+import { adapter_capabilities } from './profiles.mjs';
 
 // agy stores its generation settings as protobuf; field 28 (tag bytes 0xe2 0x01) holds the model actually used.
 const AGY_MODEL_TAG = [0xe2, 0x01];
 const AGY_OUTSIDE_PROJECT = 'outside-of-project';
+const AGY_ACP_CLI_PREFIX = 'codiscuss-acp-';
+const AGY_APPROVAL_TIMEOUT_MS = 120_000;
+const AGY_APPROVAL_SUBJECT_LIMIT = 16_000; // Matches backend/execution_approvals.py.
+const AGY_ACP_SHELL_TOOLS = /^(?:bash|sh|powershell|pwsh|cmd|run_command|shell|terminal|execute)$/i;
+const AGY_POST_DENIAL_PROMPT = '刚才的工具权限请求未获房主允许（被拒绝或审批超时）。请不要重试该未获允许的操作，在此基础上继续完成并按任务要求提交本轮回答。';
 const SKILL_HEADER_BYTES = 64 * 1024;
 // A preview reads at most this many prompt and reply steps from the end of a conversation.
 const PREVIEW_STEP_LIMIT = 200;
@@ -324,12 +332,15 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
   const host_context = policy.workspace === 'isolated' ? 'inherit' : ceiling.host_context;
   const boundary = { host_context, web: ceiling.web };
   const strip_host = host_context === 'strip';
+  const isolated = strip_host || policy.workspace === 'draft' || policy.workspace === 'isolated';
   const level = permission_level(policy);
   const full = level === 'full' && !strip_host;
+  const approval_enabled = !isolated && !full && !config.session_id
+    && policy.on_exceed === 'ask' && typeof task.on_approval === 'function';
   const read_roots = policy.read_roots?.length ? open_lender_roots(policy.read_roots, {
     service_home: task.lending?.service_home || '', user_home: task.user_home,
   }).roots : [];
-  return { boundary, strip_host, read_roots, level, full, extra_commands: policy.extra_commands || [],
+  return { boundary, strip_host, read_roots, level, full, approval_enabled, extra_commands: policy.extra_commands || [],
     isolated_home: agy_isolated_home(task, boundary),
     flags: ['--mode', 'accept-edits', ...(full ? ['--dangerously-skip-permissions'] : [])] };
 }
@@ -376,12 +387,48 @@ function agy_folders(config, task, root, read_roots) {
   return unique_paths([...selected, ...read_roots, ...(task.extra_directories || []).map(item => item.path)]);
 }
 
+/** Service credential directories and task access files that must never be written or exposed through interactive approval. */
+function agy_service_credential_paths(task, user_home = homedir()) {
+  const homes = unique_paths([
+    task.api_context?.home,
+    task.service_home,
+    task.lending?.service_home,
+    process.env.DISCUSS_SERVICE_HOME,
+    user_home ? join(user_home, '.codiscuss') : '',
+  ]);
+  return unique_paths([
+    task.access_path,
+    ...homes.flatMap(home => [
+      join(home, 'api-keys'),
+      join(home, 'service'),
+      join(home, 'owner.key'),
+      join(home, 'entry.key'),
+    ]),
+  ]);
+}
+
+/** Resolve the physical target path of a file or its nearest existing ancestor so junctions cannot disguise a protected target. */
+function canonical_target_path(raw_path, cwd) {
+  const cleaned = String(raw_path || '').trim().replace(/^file:\/\/\/?(?=[A-Za-z]:)/i, '').replace(/^file:\/\//i, '');
+  if (!cleaned) return '';
+  let current = isAbsolute(cleaned) ? resolve(cleaned) : resolve(cwd || process.cwd(), cleaned);
+  const tail = [];
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    tail.unshift(basename(current));
+    current = parent;
+  }
+  try { current = realpathSync.native(current); } catch { /* Keep lexical resolution if parent is unreadable. */ }
+  return resolve(current, ...tail);
+}
+
 /**
  * Build native deny rules for protected directories, with separate writable answer storage. The room's project
  * directories this member may only read are protected whatever its own access.
  */
 function agy_project_grants(config, task, folders, user_home, permission) {
-  const { boundary, strip_host, read_roots, level, full, isolated_home, extra_commands, extra_protected } = permission;
+  const { boundary, strip_host, read_roots, level, full, approval_enabled, isolated_home, extra_commands, extra_protected } = permission;
   const web_off = boundary.web === 'off';
   const read_only = [...(task.extra_directories || []).filter(item => item.access === 'read').map(item => item.path),
     ...read_roots];
@@ -398,8 +445,9 @@ function agy_project_grants(config, task, folders, user_home, permission) {
     join(user_home, '.gemini'),
     ...(isolated_home ? [join(isolated_home, '.gemini')] : []),
   ];
-  const protected_paths = [task.directory, ...(task.skill_directories || []), ...user_owned, ...extra_protected,
-    ...project_skills, ...(task.protected_workspace_paths || []), ...(read_only_project ? projects : []), ...read_only].filter(Boolean);
+  const credential_paths = approval_enabled ? agy_service_credential_paths(task, user_home) : [];
+  const protected_paths = [task.directory, ...(task.skill_directories || []), ...user_owned, ...(extra_protected || []),
+    ...credential_paths, ...project_skills, ...(task.protected_workspace_paths || []), ...(read_only_project ? projects : []), ...read_only].filter(Boolean);
   if (task.draft_directory && [...protected_paths, ...attachments].some(directory => within_directory(directory, task.draft_directory))) {
     throw new Error('agy 草稿目录不能位于只读项目、运行目录、技能或 .gemini 配置目录中，未交付讨论任务');
   }
@@ -419,7 +467,8 @@ function agy_project_grants(config, task, folders, user_home, permission) {
     knowledge_directory: task.knowledge_directory, extra_commands });
   const web_denials = web_off ? AGY_WEB_DENY_RULES : [];
   return { allow: [agy_rule(full ? [] : extra_commands), ...writable.map(write_rule), ...(full ? ['command(*)', 'unsandboxed_command(*)'] : [])],
-    deny: [...new Set([...denied.map(write_rule), ...(full ? [] : ['mcp(*)']), ...web_denials, ...saved_denials])] };
+    deny: [...new Set([...denied.map(write_rule), ...(full ? [] : ['mcp(*)']), ...web_denials, ...saved_denials])],
+    denied_paths: denied };
 }
 
 /** Whether two agy conversations start with the same step, as a `branch` copy of a conversation does. */
@@ -466,10 +515,11 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   const cwd = launch_directory(config, task);
   const hook_agents_dir = boundary.web === 'off' ? ensure_agy_web_off_hooks(cwd, task) : '';
   const directories = agy_folders(config, task, config_root, read_roots);
-  const grants = agy_project_grants(config, task, directories, user_home, {
+  const { allow, deny, denied_paths = [] } = agy_project_grants(config, task, directories, user_home, {
     ...permission,
     extra_protected: hook_agents_dir ? [hook_agents_dir] : [],
   });
+  const grants = { allow, deny };
   if (record.project_id && record.project_id !== AGY_OUTSIDE_PROJECT && !/^[a-f0-9-]{36}$/.test(record.project_id)) {
     throw new Error('agy 项目记录无效，未交付讨论任务');
   }
@@ -481,7 +531,7 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   atomic_json(settings_path, { permissions: grants });
   const saved = { project_id: AGY_OUTSIDE_PROJECT, session_id: binding.session_id || record.session_id || '' };
   atomic_json(record_path, saved);
-  return { project_id: AGY_OUTSIDE_PROJECT, settings_path, directories, isolated_home,
+  return { project_id: AGY_OUTSIDE_PROJECT, key, grants, denied_paths, settings_path, directories, isolated_home,
     bind: session_id => atomic_json(record_path, { ...saved, session_id }) };
 }
 
@@ -506,12 +556,26 @@ export function remove_agy_projects(directory, user_home = homedir()) {
     const { project_id } = read_json(join(directory, file));
     const path = join(user_home, '.gemini', 'config', 'projects', `${project_id}.json`);
     if (/^[a-f0-9-]{36}$/.test(project_id || '') && read_json(path).id === project_id) rmSync(path, { force: true });
+    const key = /^agy-project-([a-f0-9]{64})\.json$/.exec(file)?.[1];
+    if (key) {
+      try {
+        rmSync(join(user_home, '.gemini', 'antigravity-cli', agy_acp_cli_dir(directory, key)), {
+          recursive: true, force: true, maxRetries: 5, retryDelay: 50,
+        });
+      } catch { /* Best-effort cleanup if a dying Windows child still holds a log handle. */ }
+    }
     rmSync(join(directory, file), { force: true });
   }
   for (const file of files.filter(name => /^agy-settings-[a-f0-9]{64}\.json$/.test(name))) {
     rmSync(join(directory, file), { force: true });
   }
   return records.length;
+}
+
+/** Relative subdirectory name under `~/.gemini/antigravity-cli` for an ACP member's isolated settings. */
+function agy_acp_cli_dir(directory, key) {
+  const room_hash = createHash('sha256').update(resolve(directory)).digest('hex').slice(0, 16);
+  return `${AGY_ACP_CLI_PREFIX}${room_hash}-${key.slice(0, 16)}`;
 }
 
 /** Native agy arguments; an expert the owner chose to host keeps its own conversation's project and permissions. */
@@ -1037,9 +1101,9 @@ function log_usage(log_path) {
     }
     if (entry.event === 'result' && entry.result?.usage) {
       const u = entry.result.usage;
-      const input = Number(u.input_tokens) || 0;
-      const cache_read = Number(u.cache_read_tokens) || 0;
-      const output = Number(u.output_tokens) || 0;
+      const input = Number(u.input_tokens ?? u.inputTokens) || 0;
+      const cache_read = Number(u.cache_read_tokens ?? u.cachedReadTokens) || 0;
+      const output = Number(u.output_tokens ?? u.outputTokens) || 0;
       if (input + cache_read + output > 0) {
         result_turn = { input, cache_read, cache_write: 0, output };
       }
@@ -1171,6 +1235,332 @@ export function conversation_open_elsewhere(session_id, user_home = homedir()) {
   finally { closeSync(descriptor); }
 }
 
+/** Count only running time, pausing while an owner approval prompt is pending. */
+function active_timeout(callback, remaining, paused = false) {
+  let timer, started;
+  function resume() {
+    if (timer != null) return;
+    started = Date.now();
+    timer = setTimeout(callback, remaining);
+  }
+  function pause() {
+    if (timer == null) return;
+    clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(0, remaining - (Date.now() - started));
+  }
+  if (!paused) resume();
+  return { pause, resume };
+}
+
+/** Extract the raw tool input object from an ACP `session/request_permission` toolCall payload. */
+function acp_permission_input(call) {
+  const raw = call?.rawInput ?? call?.args ?? call?.input;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  return typeof call?.title === 'string' && call.title ? { title: call.title } : {};
+}
+
+/** Format an ACP permission request for the room approval card; never offer a truncated shell command. */
+function acp_approval_preview(tool, call) {
+  const serialized = JSON.stringify(acp_permission_input(call));
+  if ([...serialized].length <= AGY_APPROVAL_SUBJECT_LIMIT) return serialized;
+  const is_command = call?.kind === 'execute' || AGY_ACP_SHELL_TOOLS.test(String(tool || ''));
+  if (is_command) return null;
+  return `${[...serialized].slice(0, AGY_APPROVAL_SUBJECT_LIMIT - 1).join('')}…`;
+}
+
+/** Extract file targets referenced by an ACP `session/request_permission` toolCall, including shell write targets. */
+function acp_permission_targets(tool, call) {
+  const targets = new Set();
+  const add = value => {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text) targets.add(text);
+  };
+  for (const loc of Array.isArray(call?.locations) ? call.locations : []) {
+    add(loc?.path || loc?.uri);
+  }
+  for (const item of Array.isArray(call?.content) ? call.content : []) {
+    if (item?.type === 'diff') add(item.path);
+  }
+  const input = acp_permission_input(call);
+  for (const key of ['Path', 'AbsolutePath', 'TargetFile', 'file_path', 'filePath', 'path', 'notebook_path', 'destination', 'dest']) {
+    add(input[key]);
+  }
+  const is_command = call?.kind === 'execute' || AGY_ACP_SHELL_TOOLS.test(String(tool || ''));
+  if (is_command) {
+    const command = String(input.CommandLine ?? input.command ?? input.cmd ?? '');
+    if (command) {
+      for (const path of shell_written_paths(command)) add(path);
+      const normalized = command.replace(/"([A-Za-z]:\\[^"]*)"/g, (_, path) => `"${path.replaceAll('\\', '/')}"`);
+      if (normalized !== command) {
+        for (const path of shell_written_paths(normalized)) add(path);
+      }
+    }
+  }
+  return [...targets];
+}
+
+/** Whether an ACP permission request touches a hard-protected credential or read-only ceiling path that must never prompt. */
+function acp_hits_protected_path(tool, call, cwd, credential_roots, denied_write_roots) {
+  const targets = acp_permission_targets(tool, call).map(raw => canonical_target_path(raw, cwd)).filter(Boolean);
+  if (!targets.length) return false;
+  const is_read = (call?.kind === 'read' || call?.kind === 'search' || /^(?:read_file|view_file|grep_search|find_by_name|list_dir)$/i.test(String(tool || '')))
+    && !EDIT_TOOLS.test(String(tool || '')) && call?.kind !== 'edit' && call?.kind !== 'delete';
+  for (const target of targets) {
+    const base = basename(target).toLowerCase();
+    if (base.endsWith('.access.json') || base === 'access.json' && credential_roots.some(root => within_directory(root, target))) {
+      return true;
+    }
+    if (credential_roots.some(root => within_directory(root, target))) return true;
+    if (!is_read && denied_write_roots.some(root => within_directory(root, target))) return true;
+  }
+  return false;
+}
+
+/** Deliver one `agy acp` turn when `on_exceed === 'ask'`, bridging `session/request_permission` to the room owner. */
+async function deliver_acp(config, binding, task, spawn_process, user_home, permission) {
+  if (binding.session_id) {
+    try { bind_access(task.access_path, binding.session_id); }
+    catch (error) { throw not_sent(error); }
+  }
+  let project, cwd, added, cli_dir_name;
+  try {
+    project = prepare_agy_project(config, binding, task, user_home, permission);
+    cwd = launch_directory(config, task);
+    const extra = project.directories.filter(directory => !same_path(directory, cwd));
+    added = unique_paths([task.member_directory, task.draft_directory, ...(task.skill_directories || []), ...extra,
+      task.knowledge_directory, ...agy_skill_directories(user_home), ...(task.attachment_directories || [])]);
+    cli_dir_name = agy_acp_cli_dir(task.directory, project.key);
+    const cli_dir_path = join(user_home, '.gemini', 'antigravity-cli', cli_dir_name);
+    mkdirSync(cli_dir_path, { recursive: true });
+    atomic_json(join(cli_dir_path, 'settings.json'), {
+      permissions: project.grants,
+      trustedWorkspaces: unique_paths([cwd, ...added]),
+    });
+  } catch (error) { throw not_sent(error); }
+
+  if (task.before_model_start) {
+    try { await task.before_model_start(); }
+    catch (error) { throw not_sent(error); }
+  }
+
+  const log_path = resolve(task.directory, `${antigravity_cli.id}-${task.id}.log`);
+  const approval_timeout_ms = Number(task.approval_timeout_ms) > 0 ? Number(task.approval_timeout_ms) : AGY_APPROVAL_TIMEOUT_MS;
+  const max_run_ms = cli_max_run_ms();
+  track_edits(antigravity_cli, task);
+  task.on_diagnostic?.({ timeout_limits: { total_ms: max_run_ms } });
+
+  let client, timed_out = false, stopped = false, settled = false, sign_in_abandoned = false;
+  let denial_settled_in_turn = false;
+  const pending_ids = new Set();
+  const raw_inputs = new Map();
+
+  const finish_failure = (reason, details = {}) => {
+    if (settled) return;
+    settled = true;
+    limit_timer.pause();
+    void client?.close();
+    task.on_failure(reason, details);
+  };
+
+  const limit_timer = active_timeout(() => {
+    timed_out = true;
+    task.on_diagnostic?.({ timeout_kind: 'total' });
+    finish_failure(cli_timeout_reason(max_run_ms), { retryable: false });
+  }, max_run_ms);
+
+  const set_waiting = waiting => {
+    if (waiting) limit_timer.pause();
+    else if (!settled) limit_timer.resume();
+  };
+
+  const watch_sign_in = text => {
+    if (settled || sign_in_abandoned || !AGY_SIGN_IN_PROMPT.test(String(text || ''))) return;
+    sign_in_abandoned = true;
+    const classified = agy_failure_class(AGY_SIGN_IN_STOPPED);
+    finish_failure(AGY_SIGN_IN_STOPPED, {
+      not_started: !client?.session_id,
+      ...(classified.failure_class ? { retryable: false } : {}),
+      ...classified,
+    });
+  };
+
+  const acp_args = ['acp', `--cli_dir_name=${cli_dir_name}`, ...added.flatMap(directory => ['--add-dir', directory])];
+  const acp_env = { ...soffice_env(agy_environment(process.env)), DISCUSS_ACCESS_FILE: task.access_path };
+
+  const credential_roots = unique_paths([
+    ...agy_service_credential_paths(task, user_home),
+    task.directory,
+  ]).map(path => canonical_target_path(path, cwd)).filter(Boolean);
+  const denied_write_roots = unique_paths(project.denied_paths || [])
+    .map(path => canonical_target_path(path, cwd)).filter(Boolean);
+
+  client = new AcpClient({
+    executable: config.executable,
+    args: acp_args,
+    cwd,
+    env: acp_env,
+    spawn_process,
+    log_path,
+    approval_timeout_ms,
+    on_process: child => {
+      const kill = child.kill.bind(child);
+      child.kill = (...kill_args) => {
+        if (!settled) stopped = true;
+        limit_timer.pause();
+        return kill(...kill_args);
+      };
+      task.on_process(child);
+    },
+    on_binding: session_id => {
+      project.bind(session_id);
+      bind_access(task.access_path, session_id);
+      task.on_binding(session_id);
+    },
+    on_output: (path, chunk) => task.on_output(path, chunk),
+    on_activity: (phase, tool, call) => task.on_activity?.(phase, tool, call),
+    on_note: text => task.on_note?.(text),
+    on_edits: edits => task.on_edits?.(edits),
+    on_stderr: text => {
+      task.on_output(log_path, `${JSON.stringify({ type: 'codiscuss.stderr', text })}\n`);
+      watch_sign_in(text);
+    },
+    on_stdout_line: line => {
+      task.on_output(log_path, `${line}\n`);
+      watch_sign_in(line);
+    },
+    on_approval: event => {
+      if (event.kind === 'approval_requested') {
+        const meta = raw_inputs.get(event.request_id) || {};
+        raw_inputs.delete(event.request_id);
+        if (acp_hits_protected_path(event.tool, meta.toolCall, cwd, credential_roots, denied_write_roots)) {
+          denial_settled_in_turn = true;
+          client.approve(event.request_id, 'deny');
+          return;
+        }
+        const command = acp_approval_preview(event.tool, meta.toolCall);
+        if (command === null) {
+          denial_settled_in_turn = true;
+          client.approve(event.request_id, 'deny');
+          return;
+        }
+        pending_ids.add(event.request_id);
+        if (pending_ids.size === 1) set_waiting(true);
+        task.on_approval({
+          kind: 'approval_requested',
+          request_id: event.request_id,
+          tool: event.tool,
+          command,
+          expires_at: event.expires_at,
+        });
+        return;
+      }
+      if (event.kind === 'approval_resolved') {
+        if (!pending_ids.delete(event.request_id)) return;
+        if (!pending_ids.size) set_waiting(false);
+        if (event.status === 'denied' || event.status === 'expired') denial_settled_in_turn = true;
+        task.on_approval({
+          kind: 'approval_resolved',
+          request_id: event.request_id,
+          status: event.status,
+        });
+      }
+    },
+  });
+
+  // Capture raw `toolCall` arguments before AcpInteractionManager summarizes them, keyed to the next allocated request_id.
+  const orig_handle_permission = client.interactions.handle_permission.bind(client.interactions);
+  client.interactions.handle_permission = (rpc_id, params) => {
+    const before = new Set(client.interactions.pending.keys());
+    const orig_notify = client.interactions.on_approval;
+    client.interactions.on_approval = ev => {
+      if (ev.kind === 'approval_requested' && !before.has(ev.request_id)) {
+        raw_inputs.set(ev.request_id, { toolCall: params?.toolCall });
+      }
+      return orig_notify?.(ev);
+    };
+    try { return orig_handle_permission(rpc_id, params); }
+    finally { client.interactions.on_approval = orig_notify; }
+  };
+
+  let opened;
+  try {
+    await client.initialize();
+    opened = await client.open_session({
+      kind: binding.session_id ? 'resume' : 'new',
+      ...(binding.session_id ? { session_id: binding.session_id } : {}),
+      cwd,
+      additional_directories: added.filter(directory => !same_path(directory, cwd)),
+    });
+    await client.set_mode('accept-edits');
+    if (config.model) {
+      await client.send_request('session/set_model', { sessionId: opened.session_id, modelId: config.model });
+    }
+  } catch (error) {
+    limit_timer.pause();
+    await client.close();
+    if (sign_in_abandoned || timed_out) return { session_id: binding.session_id || '', status: 'accepted', capabilities: adapter_capabilities(antigravity_cli.id).delivery };
+    const reason = `Antigravity CLI ERROR：${error.message}`;
+    const classified = agy_failure_class(`${reason} ${error.diagnostic || ''}`);
+    const failure = Object.assign(new Error(reason), classified.failure_class ? { failure_class: classified.failure_class } : {});
+    throw not_sent(failure);
+  }
+
+  const accumulate_usage = (totals, usage) => {
+    if (!usage) return;
+    totals.input_tokens += Number(usage.inputTokens ?? usage.input_tokens) || 0;
+    totals.output_tokens += Number(usage.outputTokens ?? usage.output_tokens) || 0;
+    totals.cache_read_tokens += Number(usage.cachedReadTokens ?? usage.cache_read_tokens) || 0;
+    totals.thinking_tokens += Number(usage.thoughtTokens ?? usage.thinking_tokens) || 0;
+    totals.total_tokens += Number(usage.totalTokens ?? usage.total_tokens) || 0;
+  };
+
+  void (async () => {
+    const usage_totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, thinking_tokens: 0, total_tokens: 0 };
+    try {
+      denial_settled_in_turn = false;
+      let turn = await client.prompt(task.prompt, { images: task.images });
+      accumulate_usage(usage_totals, turn.usage);
+      // agy acp 1.6.0 ends the active `session/prompt` immediately with empty text after a `reject_once` tool denial;
+      // send one continuation prompt in the same live ACP session so the model receives the refusal and completes the turn.
+      if (!stopped && !timed_out && !settled && denial_settled_in_turn && !turn.text) {
+        denial_settled_in_turn = false;
+        turn = await client.prompt(AGY_POST_DENIAL_PROMPT);
+        accumulate_usage(usage_totals, turn.usage);
+      }
+      if (settled || timed_out) return;
+      settled = true;
+      limit_timer.pause();
+      if (usage_totals.input_tokens + usage_totals.cache_read_tokens + usage_totals.output_tokens > 0) {
+        task.on_output(log_path, `${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conversation_id: opened.session_id, usage: usage_totals } })}\n`);
+      }
+      try { await client.close_session(); } catch { /* Best-effort session teardown before transport close. */ }
+      await client.close();
+      if (!stopped) task.on_exit?.();
+    } catch (error) {
+      if (settled || timed_out || sign_in_abandoned) return;
+      settled = true;
+      limit_timer.pause();
+      await client.close();
+      if (stopped) {
+        task.on_failure(`Antigravity CLI 被停止：${error.message}`);
+        return;
+      }
+      const raw_reason = error.diagnostic ? `${error.message} (${error.diagnostic.trim()})` : error.message;
+      const reason = `Antigravity CLI ERROR：${raw_reason}`;
+      const classified = agy_failure_class(raw_reason);
+      task.on_failure(reason, { ...(classified.failure_class ? { retryable: false } : {}), ...classified });
+    }
+  })();
+
+  return {
+    session_id: opened.session_id,
+    status: 'accepted',
+    capabilities: adapter_capabilities(antigravity_cli.id).delivery,
+    approve: (request_id, decision) => client.approve(request_id, decision),
+  };
+}
+
 /**
  * Deliver one turn, except into a conversation the user has open in an agy terminal: that window keeps its own copy
  * and its next write drops a turn run from outside, so a room task or a private chat line is refused before anything
@@ -1181,6 +1571,9 @@ function deliver(config, binding, task, spawn_process, user_home = homedir()) {
     throw not_sent(new Error('这个会话正在你的 agy 终端里打开，外部写入会被终端覆盖；请先关闭终端，或直接在终端里继续'));
   }
   const agy_permission = task.translate_permissions?.() ?? permissions(config, { ...task, user_home });
+  if (agy_permission.approval_enabled) {
+    return deliver_acp(config, binding, task, spawn_process, user_home, agy_permission);
+  }
   const { isolated_home } = agy_permission;
   if (isolated_home && task.lending && !task.lending.home_dir) {
     // Mutate the lending reference read by deliver_task's with_lending_environment closure so USERPROFILE/HOME are redirected.

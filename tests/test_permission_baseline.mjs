@@ -19,7 +19,7 @@ import { adapter_of, launch_policy, resolve_launch } from '../runner/adapters/in
 
 const TEST_ROOT = fileURLToPath(new URL('../.test-tmp', import.meta.url));
 const ADAPTER_DIR = fileURLToPath(new URL('../runner/adapters', import.meta.url));
-const DSH_VERSION = '0.2.2-rc.3';
+const DSH_VERSION = '0.3.0-rc.3';
 const SESSION = '00000000-0000-4000-8000-000000000000';
 const GROUP_COMMANDS = ['channel send', 'launch host-control create-room', 'launch host-control room-post',
   'launch host-control windows', 'attachment list', 'attachment download', 'memory view', 'memory append', 'memory replace'];
@@ -27,7 +27,7 @@ const SCENES = ['member', 'chat', 'group', 'external_off', 'external_on', 'lease
 const FOUR = ['read', 'write', 'auto', 'full'], THREE = ['read', 'write', 'full'];
 const LEVELS = {
   claude: FOUR, codex_cli: FOUR, antigravity_cli: THREE, codebuddy: FOUR, api: THREE,
-  grok_cli: FOUR, deepseek_harness: THREE, doubao: ['full'], trae_cli: ['full'],
+  grok_cli: FOUR, deepseek_harness: THREE, doubao: THREE, trae_cli: THREE,
 };
 
 const ENVIRONMENT = { CODISCUSS_LANG: 'zh-CN', CODISCUSS_NO_DESKTOP: '0' };
@@ -460,9 +460,14 @@ function dsh_expected(level, scene) {
 const EXPECTED = {
   claude: claude_expected, codex_cli: codex_expected, antigravity_cli: agy_expected, codebuddy: buddy_expected,
   api: pi_expected, grok_cli: grok_expected, deepseek_harness: dsh_expected,
-  doubao: (_, { cwd }) => ({ args: ['-C', cwd, '-p', '-', '--output-format', 'stream-json', '--dangerously-bypass-approvals-and-sandbox'] }),
-  trae_cli: () => ({ args: ['exec', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
-    '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '-'] }),
+  doubao: (level, { cwd }) => ({ args: level === 'full'
+    ? ['-C', cwd, '-p', '-', '--output-format', 'stream-json', '--dangerously-bypass-approvals-and-sandbox']
+    : ['-C', cwd, '-p', '-', '--output-format', 'stream-json', 'acp', 'serve', '--permission-mode', 'default'] }),
+  trae_cli: level => ({ args: level === 'full'
+    ? ['exec', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '-']
+    : ['exec', 'acp', 'serve', '-c', 'approval_policy="on-request"',
+      '-c', `sandbox_mode="${level === 'write' ? 'workspace-write' : 'read-only'}"`, '-'] }),
 };
 
 // Complete declaration results. A warning in guarantees need not be a missing requirement.
@@ -512,10 +517,8 @@ const DECLARED = {
     reason: 'DeepSeek Harness 的工具规则无法隔离本机文件读取',
     restricted: { supported: true, version: DSH_VERSION, verified_version: DSH_VERSION },
   },
-  doubao: { ...FULL_ONLY, reason: '豆包 CLI 无头模式无法强制只读',
-    restricted: { supported: false, reason: '豆包 CLI 无头模式无法强制只读，请显式选择全放开' } },
-  trae_cli: { ...FULL_ONLY, reason: '权限由 App 决定，接入程序无法逐次收窄',
-    restricted: { supported: false, reason: 'TRAE CLI 不支持此档位' } },
+  doubao: { ...FULL_ONLY, reason: '豆包 CLI 无法隔离本机文件读取' },
+  trae_cli: { ...FULL_ONLY, reason: 'TRAE CLI 无法隔离本机文件读取' },
 };
 
 function read_support(adapter, config = {}) {
@@ -636,16 +639,29 @@ test('restricted runs with an existing session, a separate Windows account or no
   });
 });
 
-test('DeepSeek Harness restricted access with an unknown or different version', () => {
+test('DeepSeek Harness restricted access with an unknown, older or newer unverified version', () => {
   const { executable, base } = fixture('deepseek_harness', 'dsh-version');
-  for (const version of ['', '0.2.1']) {
-    writeFileSync(join(base, 'dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version }));
-    const template = (version ? '本机 DeepSeek Harness 为 {version}' : '无法识别本机 DeepSeek Harness 版本')
-      + '，共议已验证 {verified} 的只读和可写档。请手动切到全放开档或更新共议。';
-    assert.deepEqual(installation_access({ adapter: 'deepseek_harness', executable }), {
-      supported: false, version, verified_version: DSH_VERSION,
-      reason: template.replace('{version}', version).replace('{verified}', DSH_VERSION),
-      reason_text: { template, params: { version, verified: DSH_VERSION } },
-    });
-  }
+  writeFileSync(join(base, 'dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '' }));
+  const unknown_tpl = '无法识别本机 DeepSeek Harness 版本，共议已验证 {verified} 的只读和可写档。请手动切到全放开档或更新共议。';
+  assert.deepEqual(installation_access({ adapter: 'deepseek_harness', executable }), {
+    supported: false, version: '', verified_version: DSH_VERSION,
+    reason: unknown_tpl.replace('{verified}', DSH_VERSION),
+    reason_text: { template: unknown_tpl, params: { version: '', verified: DSH_VERSION } },
+  });
+
+  writeFileSync(join(base, 'dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.1' }));
+  const old_tpl = '本机 DeepSeek Harness 版本 {version} 低于最低支持版本 {minimum}（已验证 {verified}），只读和可写档不可用。请升级软件或手动切到全放开档。';
+  assert.deepEqual(installation_access({ adapter: 'deepseek_harness', executable }), {
+    supported: false, version: '0.2.1', verified_version: DSH_VERSION,
+    reason: old_tpl.replace('{version}', '0.2.1').replace('{minimum}', '0.2.2-rc.3').replace('{verified}', DSH_VERSION),
+    reason_text: { template: old_tpl, params: { version: '0.2.1', minimum: '0.2.2-rc.3', verified: DSH_VERSION } },
+  });
+
+  writeFileSync(join(base, 'dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0' }));
+  const newer_tpl = '当前 {software} 版本 {version} 高于共议已验证版本 {verified}，可继续使用但不保证功能完整。';
+  assert.deepEqual(installation_access({ adapter: 'deepseek_harness', executable }), {
+    supported: true, unverified: true, version: '0.4.0', verified_version: DSH_VERSION,
+    warning: newer_tpl.replace('{software}', 'DeepSeek Harness').replace('{version}', '0.4.0').replace('{verified}', DSH_VERSION),
+    warning_text: { template: newer_tpl, params: { software: 'DeepSeek Harness', version: '0.4.0', verified: DSH_VERSION } },
+  });
 });

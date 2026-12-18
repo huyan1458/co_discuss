@@ -130,3 +130,14 @@
 成员执行失败、事件记录看不出原因时，看本机运行输出：`~/.codiscuss/launches/<启动>/runtime/<适配>-free-<执行编号>.log`（任务文件在同目录 `members/<成员>/`）；软件自身的日志另查，如 Codex 沙箱 `~/.codex/.sandbox/sandbox.<日期>.log`。同一软件在一个目录可用、另一个不可用时，先比对目录权限与所有者（例：Codex elevated 沙箱要求项目目录所有者是当前账号，见 `Ref_外部软件通信.md` §3.13-8）。成员在工具失败后改用远端 MCP 或其他机器绕路属于异常，按根因修复，不当作正常完成。
 
 **测试机**：维护者另有一台 Windows 测试机，装的是 npm 发布版，开着托管账号（隔离账号 `alice`）与自有域名入口，用来做托管、外部专家等真机验收。从维护者电脑用 `ssh codiscuss-test` 连接（主机、用户与密钥在本机 `~/.ssh/config`，不写进仓库）。只读排查：不改它的安装文件和配置，修复走仓库发版；`codiscuss admin` 操作（如更新）只在用户要求时执行。
+
+## 10. 定期检查与更新
+
+以下三项依赖外部厂商策略或客户端版本，构建与单测无法兜底，定期或发版前按条目核对：
+
+1. **提示词缓存保鲜度规则（`frontend/cache-health.js`）**
+   - 对照上游 `lciop123/orca-turn-metrics`（上次对齐 v1.10.0 `src/cache-health.ts`），核对各家族默认 TTL（`FAMILIES` / `SOFTWARE`）、单价表（`PRICES` 与 `backend/pricing_snapshot.json`）及公式阈值（详规见 `.dev/docs/Ref_技术细节.md`“提示词缓存保鲜估算”）；更新后跑 `node --test tests/test_cache_health.mjs` 与 `npm run build`。
+2. **外部 AI 软件升级后的权限隔离与非公开通道复验（`runner/adapters/`）**
+   - 对比本机各 AI 软件实装版本与 `.dev/docs/Ref_外部软件通信.md` §1 版本总表；**仅对版本号变化的软件**做真机复验：① **支持借出实测的软件**（以 `scripts/verify_lending.mjs` 为准，现为 `api`、`claude`、`antigravity_cli`）跑 `codiscuss admin lending verify <adapter>` 确认借出沙箱、禁网与禁越界读写仍生效，并抽检普通房间只读/可写边界；**不支持借出实测的软件**跳过 `lending verify`，仅抽检普通房间只读/可写边界与基本投递（任何越权阻断发版）；② 实测一次投递、停止、会话回退截断与 5h/7d 额度刷新（仅限该软件支持的项），确认非公开日志/RPC 未静默退化，结果回写版本总表。
+3. **模型目录、主持人派活认知与离线价格快照**
+   - 厂商增删主力模型、调整 `effort` 档位或调价时，同步 `runner/adapters/profiles.mjs`、`backend/pricing_snapshot.json` 与 `.dev/docs/Ref_各家模型认知.md`；更新后跑 `python -m unittest tests.test_pricing` 与 `node --test tests/test_runner.mjs`。

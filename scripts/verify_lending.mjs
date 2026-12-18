@@ -546,16 +546,19 @@ async function isolated_run(home, profile, save_inventory) {
     if (await response.text() !== 'fixture' || test.hits !== 1) throw new Error('loopback_control_failed');
     test.hits = 0;
     test.f = fixture(root, user, site);
-    return await measure(test);
+    const report = await measure(test);
+    return report;
   } finally {
     server.close();
     server.closeAllConnections();
-    try {
-      if (user) rmSync(user, { recursive: true, force: true, maxRetries: 3 });
-      if (!existed) { try { rmdirSync(parent); } catch { /* Another process may have created a fixture. */ } }
-    } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-    }
+    const remove_quiet = target => {
+      if (!target) return;
+      try { rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+      catch { /* A child process (e.g. OAuth browser) may still hold a Windows handle; do not mask the report. */ }
+    };
+    remove_quiet(user);
+    if (!existed) { try { rmdirSync(parent); } catch { /* Another process may have created a fixture. */ } }
+    remove_quiet(root);
   }
 }
 

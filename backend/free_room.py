@@ -268,7 +268,8 @@ LATER_COLUMNS = {"room_members": {"access": "TEXT NOT NULL DEFAULT 'runner'", "s
                  "member_capabilities": {"image_model": "TEXT NOT NULL DEFAULT ''"},
                  "execution_failures": {"reset_at": "INTEGER NOT NULL DEFAULT 0"},
                  "free_host_checkins": {"idle_notice": "INTEGER NOT NULL DEFAULT 0"},
-                 "retried_requests": {"retried_at": "INTEGER NOT NULL DEFAULT 0"}}
+                 "retried_requests": {"retried_at": "INTEGER NOT NULL DEFAULT 0"},
+                 "message_relays": {"window_read": "INTEGER NOT NULL DEFAULT 0"}}
 
 
 def migrate_free_tables(connection):
@@ -5095,17 +5096,16 @@ def execution_detail(connection, row):
         roots = relay_execution_roots(connection, row["room_id"], row["member_id"], row["id"])
         if any(root["window_read"] for root in roots):
             detail["read_lower_window"] = True
-        if kind["system_kind"] == "steward_private":
-            if any(private_group_report(root) for root in roots):
-                detail["restricted_group_report"] = True
-                report_ids = {root["root"] for root in roots if private_group_report(root)}
-                if len(report_ids) == 1:
-                    source = connection.execute("""SELECT source_room_id AS room_id,message_id,expect FROM message_relays
-                        WHERE message_id=?""", (next(iter(report_ids)),)).fetchone()
-                    if source:
-                        detail["group_report_source"] = dict(source)
-            if detail.get("restricted_group_report") or any(external_relay_root(root) for root in roots):
-                detail["restricted_origin"] = True
+        if kind["system_kind"] == "steward_private" and any(private_group_report(root) for root in roots):
+            detail["restricted_group_report"] = True
+            report_ids = {root["root"] for root in roots if private_group_report(root)}
+            if len(report_ids) == 1:
+                source = connection.execute("""SELECT source_room_id AS room_id,message_id,expect FROM message_relays
+                    WHERE message_id=?""", (next(iter(report_ids)),)).fetchone()
+                if source:
+                    detail["group_report_source"] = dict(source)
+        if detail.get("restricted_group_report") or any(external_relay_root(root) for root in roots):
+            detail["restricted_origin"] = True
     if kind and kind["system_kind"] == "steward_group":
         from .moss_delegation import execution_roots, owner_execution
         from .moss_window_messages import tag_waking_messages
@@ -6820,7 +6820,7 @@ def tag_request_relays(connection, room_id, requests):
     if not requests:
         return
     relays = {row["message_id"]: row for row in connection.execute("""SELECT r.message_id,r.source_room_id,
-        r.origin,r.host,r.expect,s.system_kind AS source_kind,t.system_kind AS target_kind,m.submission_id
+        r.origin,r.host,r.expect,r.window_read,s.system_kind AS source_kind,t.system_kind AS target_kind,m.submission_id
         FROM message_relays r JOIN messages m ON m.id=r.message_id JOIN room_directory t ON t.room_id=?
         LEFT JOIN room_directory s ON s.room_id=r.source_room_id
         WHERE r.message_id IN (SELECT value FROM json_each(?))""",
@@ -6833,6 +6833,7 @@ def tag_request_relays(connection, room_id, requests):
                     or (row["source_kind"] == "steward_private" and row["target_kind"] == "steward_group"))
         request["relay"] = {"origin": row["origin"], "authority": "superior" if superior and row["origin"] == "owner" else "",
                             **({"group_report": True} if row["source_kind"] == "steward_group" and row["target_kind"] == "steward_private" else {}),
+                            **({"window_read": True} if row["window_read"] else {}),
                             # Only the platform writes this id, from a Bot window's own scheduled run; a host cannot post one.
                             **({"bot_handoff": True} if row["source_kind"] == "steward_bot" and (row["submission_id"] or "").startswith("bot-handoff-") else {}),
                             "from_room": row["source_room_id"], "host": row["host"], "expect": row["expect"],
@@ -6893,8 +6894,16 @@ def relay_execution_roots(connection, room_id, member_id, execution_id, *, reque
         )
         SELECT r.id AS request_id,r.message_id,r.status,l.root,m.author,m.source,relay.chain,relay.origin,
                r.purpose, EXISTS(SELECT 1 FROM question_messages qm WHERE qm.message_id=r.message_id) AS question_message,
-               l.report OR EXISTS (SELECT 1 FROM question_messages qm WHERE qm.message_id=l.root) AS report,
-               d.system_kind AS relay_kind,s.owner AS external_owner,t.template,l.window_read,
+               l.report OR COALESCE(relay.window_read,0) OR EXISTS (SELECT 1 FROM question_messages qm WHERE qm.message_id=l.root) AS report,
+               d.system_kind AS relay_kind,s.owner AS external_owner,t.template,
+               (l.window_read OR COALESCE(relay.window_read,0) OR COALESCE(d.system_kind,'')='steward_group'
+                OR EXISTS (SELECT 1 FROM room_relay_sends rs JOIN room_directory td ON td.room_id=rs.target_room_id
+                           WHERE rs.message_id=m.id AND (td.system_kind='steward_group'
+                           OR (td.system_kind='steward_private' AND EXISTS (
+                               SELECT 1 FROM member_requests cr
+                               WHERE cr.room_id=rs.target_room_id AND cr.chain_id=rs.target_message_id
+                               AND (EXISTS (SELECT 1 FROM execution_window_reads cw WHERE cw.execution_id=cr.execution_id)
+                                    OR EXISTS (SELECT 1 FROM message_relays cmr WHERE cmr.message_id=cr.message_id AND cmr.window_read=1))))))) AS window_read,
                EXISTS (SELECT 1 FROM message_withdrawals w WHERE w.message_id IN (l.root,r.message_id)) AS withdrawn
         FROM inputs l JOIN member_requests r ON r.id=l.id
         LEFT JOIN messages m ON m.id=l.root AND m.room_id=:room
@@ -6939,9 +6948,10 @@ def relay_provenance(connection, room_id, member_id, execution_id, roots=None):
 def save_message_relay(connection, room_id, message_id, relay):
     """Label an owner-credential message the host of another room sent: `relay = {room_id, host}`."""
     host = check_relay(connection, room_id, relay)
-    connection.execute("INSERT INTO message_relays (message_id,source_room_id,host,member,expect,reply_to,chain,origin,speak) VALUES (?,?,?,?,?,?,?,?,?)",
+    connection.execute("INSERT INTO message_relays (message_id,source_room_id,host,member,expect,reply_to,chain,origin,speak,window_read) VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (message_id, relay["room_id"], host, relay.get("member", ""), relay.get("expect", "reply"), relay.get("reply_to"),
-                        json.dumps(relay.get("chain", [])), relay.get("origin", "report"), int(relay.get("speak") is True)))
+                        json.dumps(relay.get("chain", [])), relay.get("origin", "report"), int(relay.get("speak") is True),
+                        int(relay.get("window_read") is True)))
     if relay.get("reply_to"):
         connection.execute("""UPDATE room_relay_sends SET state='replied'
             WHERE room_id=? AND target_room_id=? AND target_message_id=?""", (room_id, relay["room_id"], relay["reply_to"]))
