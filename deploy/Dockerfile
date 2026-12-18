@@ -31,7 +31,7 @@ COPY package.json ./package.json
 COPY backend ./backend
 COPY deploy/entry ./deploy/entry
 RUN npm exec --yes --package=esbuild@0.28.2 -- esbuild deploy/entry/entry.mjs --bundle --platform=neutral --format=esm --define:__ENTRY_BUILD_VERSION__=\"$(node -p "require('./package.json').version")\" --outfile=relay.mjs
-COPY scripts/build_pages.mjs ./scripts/
+COPY scripts/build_pages.mjs scripts/build_web_manifest.mjs ./scripts/
 COPY LICENSE ./
 COPY docs/THIRD_PARTY_NOTICES.md ./docs/
 COPY pages/public ./pages/public
