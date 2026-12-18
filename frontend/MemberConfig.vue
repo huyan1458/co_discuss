@@ -27,13 +27,35 @@ const emit = defineEmits(["field", "model", "reset", "mode", "platform"]);
 const { view, bridge } = inject("discussion");
 const platform = computed(() => bridge.platform_of(props.name));
 const entries = computed(() => bridge.launch_clients[platform.value] || []);
+const cross_platform = computed(() => props.platforms.length > 0);
+// When a preset/advisor/new expert may switch platforms, fold every configured platform's entries into the single 接入 picker.
+const access_entries = computed(() => {
+  if (!cross_platform.value) return entries.value;
+  return props.platforms.flatMap((item) => (bridge.launch_clients[item.value] || []).map((client) => ({
+    value: `${item.value}:${client.value}`,
+    label: client.label,
+  })));
+});
+const selected_entry = computed(() => {
+  const adapter = props.profile.adapter || (cross_platform.value ? entries.value[0]?.value || "" : "");
+  if (!cross_platform.value) return adapter;
+  return platform.value && adapter ? `${platform.value}:${adapter}` : "";
+});
+function choose_entry(value) {
+  if (!cross_platform.value) return emit("field", "adapter", value);
+  const split = String(value || "").indexOf(":");
+  if (split <= 0) return;
+  const next_platform = value.slice(0, split), next_adapter = value.slice(split + 1);
+  if (next_platform === platform.value) emit("field", "adapter", next_adapter);
+  else emit("platform", next_platform, next_adapter);
+}
 const restricted = computed(() => view.value.launch.projects_restricted === true);
 const automatic = computed(() => props.mode === "cli");
 const relay_only = computed(() => !view.value.launch.available && Boolean(view.value.launch.relay));
 // A member's own entry is chosen here only while the local service wakes it and the account may pick software.
-const entry_locked = computed(() => !automatic.value || restricted.value || relay_only.value || entries.value.length < 2);
+const entry_locked = computed(() => !automatic.value || restricted.value || relay_only.value || access_entries.value.length < 2);
 const entry_title = computed(() => !automatic.value ? t("手动启动时由你打开的软件决定") : restricted.value ? t("托管账号按电脑主人的设置接入")
-  : relay_only.value ? t("由电脑上配置的软件唤醒") : entries.value.length < 2 ? t("此平台只有这一种接入方式") : "");
+  : relay_only.value ? t("由电脑上配置的软件唤醒") : access_entries.value.length < 2 ? t("此平台只有这一种接入方式") : "");
 const api_member = computed(() => props.member && automatic.value && props.profile.adapter === "api");
 
 // Project access: the level asked for, raised to the nearest its software offers (the same rule as the member card).
@@ -102,15 +124,9 @@ watch(() => props.profile.adapter, (next, previous) => {
 
 <template>
   <div class="member-config">
-    <div class="member-config-pair">
-      <div class="member-config-row">
-        <span>{{ t("接入") }}</span>
-        <USelect :model-value="profile.adapter || ''" :items="entries" :placeholder="t('选择 CLI / App')" :disabled="entry_locked" :title="entry_title" :aria-label="t('{value1} 软件入口', { value1: name })" size="sm" class="w-full" @update:model-value="emit('field', 'adapter', $event)" />
-      </div>
-      <div v-if="platforms.length" class="member-config-row">
-        <span>{{ t("平台") }}</span>
-        <USelect :model-value="platform" :items="platforms" :aria-label="t('平台')" size="sm" class="w-full" @update:model-value="emit('platform', $event)" />
-      </div>
+    <div class="member-config-row">
+      <span>{{ t("接入") }}</span>
+      <USelect :model-value="selected_entry" :items="access_entries" :placeholder="t('选择 CLI / App')" :disabled="entry_locked" :title="entry_title" :aria-label="t('{value1} 软件入口', { value1: name })" size="sm" class="w-full" @update:model-value="choose_entry" />
     </div>
     <div v-for="item in connection" :key="item.field" class="member-config-row">
       <span>{{ item.label }}</span>
@@ -139,7 +155,6 @@ watch(() => props.profile.adapter, (next, previous) => {
 
 <style scoped>
 .member-config { position: relative; display: grid; gap: 9px; min-width: 0; color: var(--ui-text-muted); font-size: 12px; }
-.member-config-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 9px 16px; }
 .member-config-row, .member-config :deep(.expert-card-field), .member-config :deep(.api-field) { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 10px; min-width: 0; }
 .member-config-row > span:first-child, .member-config :deep(.expert-card-field > span:first-child), .member-config :deep(.api-field > span:first-child) { color: var(--ui-text-dimmed); font-size: 12px; }
 .member-config-row.is-tall { align-items: start; }

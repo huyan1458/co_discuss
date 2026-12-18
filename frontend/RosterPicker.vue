@@ -22,7 +22,6 @@ import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actio
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, platform_pet } from "../runner/adapters/profiles.mjs";
-import { cache_scope, read_software_snapshot } from "./latest-guard.js";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -161,17 +160,6 @@ const entry_platform = (entry) => drafts[entry.key]?.platform || entry.platform;
 const entry_locked = (entry) => Boolean(entry.unconfigured && !entry.preset);
 const entry_needs_platform = (entry) => Boolean(entry.unconfigured && !drafts[entry.key]?.platform);
 const restricted_hint = (target) => target && target.mode !== "manual" ? (bridge.restricted_access_hint?.(target.profile) || "") : "";
-function unverified_hint(target) {
-  if (!target || target.mode === "manual" || restricted_hint(target)) return "";
-  const direct = bridge.unverified_version_hint?.(target.profile) || "";
-  if (direct) return direct;
-  const adapter = target.profile?.adapter;
-  if (!adapter) return "";
-  const cached = read_software_snapshot(cache_scope(view.value))?.items?.find((item) => item.adapter === adapter);
-  const warning = cached?.version_warning;
-  if (!warning?.unverified) return "";
-  return (bridge.server_text ? bridge.server_text(warning.reason_text, warning.reason) : warning.reason) || "";
-}
 function slot_warning(name) {
   const status = props.api.status(name);
   if (status.tone === "warn") return status.text;
@@ -339,25 +327,32 @@ async function switch_member(name, platform) {
   const replacement = props.members[index];
   return replacement && bridge.platform_of(replacement) === platform ? replacement : "";
 }
-async function change_platform(platform) {
+async function change_platform(platform, adapter = "") {
   const target = focused.value;
   if (!target) return;
   if (target.key === NEW_KEY) {
     const saved = view.value.launch.saved_profiles?.[platform] || view.value.launch.profiles[platform] || {};
     fresh_entry.value = { ...fresh_entry.value, platform, name: platform };
-    Object.assign(drafts[NEW_KEY], { adapter: saved.adapter || "", model: "", effort: "", service_tier: "" });
+    Object.assign(drafts[NEW_KEY], { adapter: adapter || saved.adapter || "", model: "", effort: "", service_tier: "" });
     return;
   }
   if (!target.member) {
-    if (platform === target.platform) return;
+    if (platform === target.platform) {
+      if (adapter && adapter !== target.profile.adapter) write("adapter", adapter);
+      return;
+    }
     const draft = drafts[target.key] ||= { ...source_values(target.entry) };
     draft.platform = platform === target.entry.platform ? "" : platform;
     const defaults = draft.platform ? bridge.preset_platform_profile(platform) : source_values(target.entry);
     for (const field of PLATFORM_FIELDS) draft[field] = defaults[field] || "";
+    if (adapter) draft.adapter = adapter;
     return;
   }
   const added = await switch_member(target.name, platform);
-  if (added) select_member(added);
+  if (added) {
+    if (adapter && view.value.launch.profiles[added]?.adapter !== adapter) write_member(added, "adapter", adapter);
+    select_member(added);
+  }
 }
 
 // ---- prompt ----
@@ -693,10 +688,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <p v-if="shown.member && api.status(shown.name).tone === 'warn'" class="roster-warning"><UIcon name="i-lucide-triangle-alert" />{{ api.status(shown.name).text }}</p>
             <p v-else-if="!shown.member && entry_needs_platform(shown.entry)" class="roster-warning">
               <UIcon name="i-lucide-triangle-alert" />
-              <span>{{ t("本机未配置 {platform}，可切换为其他已配置平台", { platform: bridge.default_name(shown.entry.platform) }) }} <button type="button" class="roster-warning-action" @click="api.configure(shown.entry.key)">{{ t("去配置") }}</button></span>
+              <span>{{ t("本机未配置 {platform}，可切换为其他已配置平台", { platform: bridge.default_name(shown.entry.platform) }) }}</span>
             </p>
             <p v-else-if="restricted_hint(shown)" class="roster-warning"><UIcon name="i-lucide-triangle-alert" /><span>{{ restricted_hint(shown) }}</span></p>
-            <p v-else-if="unverified_hint(shown)" class="roster-warning"><UIcon name="i-lucide-triangle-alert" /><span>{{ unverified_hint(shown) }}</span></p>
             <dl class="roster-spec">
               <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.platform) }}</dd></div>
               <div><dt>{{ t("模型") }}</dt><dd>{{ shown.profile.model || t("默认") }}</dd></div>
@@ -887,8 +881,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-description { display: block; width: 100%; margin: 10px 0 0; padding: 0 20px 0 0; border: 0; border-radius: 6px; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--ui-text-muted); font: inherit; font-size: 13.5px; line-height: 1.6; }
 .roster-warning { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; color: light-dark(#a96a0c, #f3b94e); font-size: 12.5px; line-height: 1.45; }
 .roster-warning .iconify { flex-shrink: 0; width: 13px; height: 13px; margin-top: 2px; }
-.roster-warning-action { margin-left: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.roster-warning-action:hover { opacity: .85; }
 .roster-spec { display: none; }
 .roster-config { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .roster-actions { display: flex; flex-wrap: wrap; align-items: center; margin-top: 16px; }
