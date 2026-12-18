@@ -17,7 +17,8 @@ import { launch_projects, launch_settings, paired_media_payload } from './discus
 import { t } from './i18n.mjs';
 import { service_home } from './discussion_service.mjs';
 import { claim_relayed_command } from './remote_policy.mjs';
-import { audit, DEVICE_ACTIONS, device_command, open_signed_request, signed_device_list } from './device_auth.mjs';
+import { audit, DEVICE_ACTIONS, device_command, open_signed_request, signed_device_list, WEB_ASSET_ACTIONS } from './device_auth.mjs';
+import { answer_web_asset, answer_web_manifest } from './web_assets.mjs';
 import { answer_external, external_entries, external_listing, is_external_request } from './external_gateway.mjs';
 
 const MACHINE_TOKEN_BYTES = 32;
@@ -472,9 +473,11 @@ async function answer_command(home, site, link, { id, envelope, external }, { ru
     else {
       const { request, device_id } = await open_relay_request(home, id, sealed, link.id);
       claim_relayed_command(home, id, request.sent_at);
-      response = DEVICE_ACTIONS.has(request.action) ? await device_command(home, { site, machine_id: link.id, link, device_id, on_change: () => sync_remote_launches(home) }, request.action, request.payload)
+      response = request.action === 'web-manifest' ? answer_web_manifest()
+        : request.action === 'web-asset' ? answer_web_asset(request.payload)
+        : DEVICE_ACTIONS.has(request.action) ? await device_command(home, { site, machine_id: link.id, link, device_id, on_change: () => sync_remote_launches(home) }, request.action, request.payload)
         : await run({ ...relayed_command(site, request.action, request.payload), device: device_id });
-      if (!DEVICE_ACTIONS.has(request.action)) audit(home, { event: 'command', action: request.action, route: '', device: device_id, status: response.status });
+      if (!DEVICE_ACTIONS.has(request.action) && !WEB_ASSET_ACTIONS.has(request.action)) audit(home, { event: 'command', action: request.action, route: '', device: device_id, status: response.status });
     }
   }
   catch (error) { response = error.media_refusal || { status: 400, body: { error: error.message, ...(error.need ? { need: error.need } : {}) } }; }

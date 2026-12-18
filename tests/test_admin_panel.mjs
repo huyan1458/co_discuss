@@ -1836,6 +1836,19 @@ test('switching the entry binds the new site before leaving the old one; refused
   assert.equal(after_switch.online_site, new_site);
   assert.deepEqual(after_switch.remote, { kind: 'docker', devices: 0, accounts: [] }, 'devices of the old entry do not carry over');
   assert.ok(JSON.parse(readFileSync(join(data, 'devices.json'), 'utf8')).devices.legacy, 'a device without a recorded site is kept');
+
+  // Protocol compatibility check only warns when relay_protocol or shell_version lags, not merely entry_build.
+  let health_payload = { ok: true, relay_protocol: 1, shell_version: 1, entry_build: '0.6.79' };
+  globalThis.fetch = ((inner) => async (url, init) => (String(url) === `${new_site}/api/health`
+    ? Response.json(health_payload)
+    : inner(url, init)))(globalThis.fetch);
+  const compat = await (await request('/api/site/protocol', { cookie })).json();
+  assert.equal(compat.compatible, true);
+  assert.equal(compat.upgrade_command, undefined);
+  health_payload = { ok: true };
+  const outdated = await (await request('/api/site/protocol', { cookie })).json();
+  assert.equal(outdated.compatible, false);
+  assert.match(outdated.upgrade_command, /docker pull/);
 });
 
 test('a relay entry bound from the command line survives the panel starting; only the entry a cut-short switch was leaving goes', async () => {

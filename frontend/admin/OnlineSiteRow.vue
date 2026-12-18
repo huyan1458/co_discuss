@@ -6,7 +6,7 @@
  * way cards below (#36925); here are the region, reconnect, other addresses, access codes for others and unbinding, kept
  * in place and greyed while nothing is bound.
  */
-import { computed, inject, ref } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { call } from "./api.js";
 import RelayRegion from "./RelayRegion.vue";
 import RelayReconnect from "./RelayReconnect.vue";
@@ -27,6 +27,23 @@ const usage = computed(() => !state.value.hosting ? t('在外面用其他设备�
     : t('你在外面使用这台电脑，以及托管账号的登录和邀请外部专家，都经过它'));
 // The dialog open: "unbind", "make" or "origins".
 const dialog = ref(""), busy = ref("");
+const entry_protocol = ref(null);
+let protocol_seq = 0;
+
+watch(site, async (current) => {
+  const seq = ++protocol_seq;
+  entry_protocol.value = null;
+  if (!current) return;
+  try {
+    const checked = await call("site/protocol");
+    if (seq === protocol_seq && checked?.site === current) entry_protocol.value = checked;
+  } catch { /* Non-blocking background check */ }
+}, { immediate: true });
+
+const protocol_outdated = computed(() => Boolean(site.value && entry_protocol.value?.reachable && entry_protocol.value.compatible === false));
+const protocol_warning = computed(() => protocol_outdated.value
+  ? t('入口协议或引导壳过旧，请更新入口以启用网页自动跟版（点更多复制升级命令）')
+  : "");
 // Set once unbinding failed to release a hosted account on an entry that cannot be reached: it may then be forced.
 const forceable = ref(false);
 const rules = ref([]), new_origin = ref(""), subdomains = ref(false);
@@ -91,6 +108,11 @@ async function copy(text) {
 const close = (open) => { if (!open) dialog.value = ""; };
 // The row keeps what is read or used often (region, reconnect); setup and unbinding wait behind "⋯".
 const more_items = computed(() => [
+  ...(protocol_outdated.value && entry_protocol.value?.upgrade_command ? [[{
+    label: t('复制入口升级命令'),
+    icon: "i-lucide-terminal",
+    onSelect: () => copy(entry_protocol.value.upgrade_command),
+  }]] : []),
   [{ label: t('其他访问地址'), icon: "i-lucide-globe", onSelect: show_origins },
     { label: t('生成接入码'), icon: "i-lucide-ticket", description: t('在部署线上网站的电脑上，为其他电脑生成绑定用的接入码'), disabled: Boolean(busy.value), onSelect: start_making }],
   [{ label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { forceable.value = false; dialog.value = "unbind"; } }],
@@ -104,8 +126,8 @@ const more_items = computed(() => [
       <div class="panel-title">{{ title }} <span class="panel-tag" :class="relay.tone">{{ relay.label }}</span></div>
       <!-- One line in every state, so the way cards below keep their place (#37028): a state worth reading takes the place
            of the explanation, in its colour; connected says nothing. The full text is in the tooltip. -->
-      <span class="panel-sub site-sub" :class="relay.detail ? relay.tone : ''" :role="relay.detail ? 'status' : undefined"
-        :title="site ? `${site} · ${relay.detail || usage}` : usage"><template v-if="site">{{ site }} · </template>{{ relay.detail || usage }}</span>
+      <span class="panel-sub site-sub" :class="(relay.detail || protocol_warning) ? (relay.detail ? relay.tone : 'is-amber') : ''" :role="(relay.detail || protocol_warning) ? 'status' : undefined"
+        :title="site ? `${site} · ${relay.detail || protocol_warning || usage}` : usage"><template v-if="site">{{ site }} · </template>{{ relay.detail || protocol_warning || usage }}</span>
     </div>
     <!-- The same controls in the same places bound or not: unbound they are greyed, and binding is in the cards below. -->
     <div class="panel-side" :title="site ? undefined : t('未启用')">

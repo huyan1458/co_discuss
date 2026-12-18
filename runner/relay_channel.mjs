@@ -20,7 +20,8 @@ import { acquire_lock } from './discussion_runner.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { machine_links, open_relay_request, relay_cipher, save_machine_links, relayed_command, ROOM_ACTIONS, run_launch_command, synced_relay_region, sync_remote_launches, unseal } from './remote_launch.mjs';
 import { claim_relayed_command, guard_remote_directories } from './remote_policy.mjs';
-import { audit, DEVICE_ACTIONS, device_command } from './device_auth.mjs';
+import { audit, DEVICE_ACTIONS, device_command, WEB_ASSET_ACTIONS } from './device_auth.mjs';
+import { answer_web_asset, answer_web_manifest } from './web_assets.mjs';
 import { answer_external, INVITE_COMMANDS, is_external_request, refresh_guest_entries } from './external_gateway.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { entry_settings } from '../gateway/gateway.mjs';
@@ -399,7 +400,7 @@ async function run_command(home, command, run) {
 }
 
 /** Answer one relayed request: room routes and uploads go to the local website, everything else to the local entrypoint as before. */
-export async function answer_request(home, site, link, frame, { run = run_launch_command, fetcher, report, timing } = {}) {
+export async function answer_request(home, site, link, frame, { run = run_launch_command, fetcher, report, timing, web_assets } = {}) {
   const started = timing?.received_at ?? performance.now();
   const { id, envelope } = frame;
   const key = await relay_cipher(link.private_key, envelope.key);
@@ -420,7 +421,7 @@ export async function answer_request(home, site, link, frame, { run = run_launch
     const elapsed = Math.round(performance.now() - started);
     const action = request.action;
     const category = action === 'room-api' ? relay_read_route(request.payload) || 'room-api'
-      : ROOM_ACTIONS.has(action) || DEVICE_ACTIONS.has(action) || ['computer-site', 'room-upload', 'room-media'].includes(action) ? action : 'other';
+      : ROOM_ACTIONS.has(action) || DEVICE_ACTIONS.has(action) || WEB_ASSET_ACTIONS.has(action) || ['computer-site', 'room-upload', 'room-media'].includes(action) ? action : 'other';
     if (request.timing_version === 1 && action !== 'timing-report') {
       // Seal the small measurement separately, after the business response has been compressed and encrypted.
       try {
@@ -462,7 +463,10 @@ export async function answer_request(home, site, link, frame, { run = run_launch
       guard_remote_directories(payload.hire.lender_read_roots, { projects: granted_projects(home), home });
     device_feedback(home, site, device, request.timing_reports);
     accept_timing(home, site, device, request.timing_reports);
-    response = action === 'timing-report' && device ? { status: 200, body: {} } : DEVICE_ACTIONS.has(action) ? await device_command(home, { site, machine_id: link.id, link, device_id: device, on_change: () => sync_remote_launches(home) }, action, payload)
+    response = action === 'timing-report' && device ? { status: 200, body: {} }
+      : action === 'web-manifest' ? answer_web_manifest(web_assets)
+      : action === 'web-asset' ? answer_web_asset(payload, RESPONSE_MAX_BYTES, web_assets)
+      : DEVICE_ACTIONS.has(action) ? await device_command(home, { site, machine_id: link.id, link, device_id: device, on_change: () => sync_remote_launches(home) }, action, payload)
       : action === 'computer-site' ? { status: 200, body: { site: local_origin(home) } }
       : cloud_method ? await room_api(home, site, { method: cloud_method, path: `/api/local/${cloud_action}`, ...(cloud_method === 'POST' ? { body: payload } : {}) }, { fetcher, device })
       : action === 'room-api' ? await room_api(home, site, payload, { fetcher, device, timing })
@@ -473,7 +477,7 @@ export async function answer_request(home, site, link, frame, { run = run_launch
     if (timing && (error.cause || error.name === 'TimeoutError')) timing.transport = network_code(error);
     response = error.media_refusal || { status: 400, body: { error: error.message, ...(error.need ? { need: error.need } : {}), ...(error.error_text ? { error_text: error.error_text } : {}) } }; }
   // Remote writes go to this computer's audit log: kind, route, device and outcome, never content. Reads are not logged.
-  if (request.action && request.action !== 'timing-report' && request.action !== 'project-cloud-status' && project_cloud_method(request.action) !== 'GET' && !(request.action === 'room-api' && (request.payload?.method || 'GET') === 'GET') && !DEVICE_ACTIONS.has(request.action) && request.action !== 'computer-site') {
+  if (request.action && request.action !== 'timing-report' && !WEB_ASSET_ACTIONS.has(request.action) && request.action !== 'project-cloud-status' && project_cloud_method(request.action) !== 'GET' && !(request.action === 'room-api' && (request.payload?.method || 'GET') === 'GET') && !DEVICE_ACTIONS.has(request.action) && request.action !== 'computer-site') {
     audit(home, { event: 'command', action: request.action, route: typeof request.payload?.path === 'string' ? request.payload.path.split('?')[0] : '',
       device: sealed.device_id || null, status: response.status });
   }

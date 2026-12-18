@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="channel">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>共议 · CoDiscuss</title>
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgcng9IjIyIiBmaWxsPSIjMTUxOTFhIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTQgMTQpIHNjYWxlKC43MikiPjxsaW5lIHgxPSIxMiIgeTE9IjY0IiB4Mj0iODgiIHkyPSI2NCIgc3Ryb2tlPSIjYjRiOWJlIiBzdHJva2Utd2lkdGg9IjE1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMTYiIHkxPSIzNiIgeDI9Ijg0IiB5Mj0iMzYiIHN0cm9rZT0iIzg3OGJmZiIgc3Ryb2tlLXdpZHRoPSIxNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGxpbmUgeDE9IjI5IiB5MT0iODgiIHgyPSIzOSIgeTI9IjEyIiBzdHJva2U9IiNlODkzN2EiIHN0cm9rZS13aWR0aD0iMTUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxsaW5lIHgxPSI3MSIgeTE9Ijg4IiB4Mj0iNjEiIHkyPSIxMiIgc3Ryb2tlPSIjN2Y4NmZmIiBzdHJva2Utd2lkdGg9IjE1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L2c+PC9zdmc+">
+  <style>
+    :root { --bg: #121416; --card: #1b1e22; --text: #d8dce3; --strong: #f2f3f5; --muted: #98a1ad; --border: #2e333a; --primary: #10b981; --primary-hover: #059669; --danger: #f87171; color-scheme: dark; }
+    :root[data-theme="channel-light"] { --bg: #f6f7f8; --card: #ffffff; --text: #24272b; --strong: #111315; --muted: #646d78; --border: #dfe3e8; --primary: #059669; --primary-hover: #047857; --danger: #dc2626; color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+    .shell-card { width: 100%; max-width: 440px; padding: 28px 24px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
+    .shell-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+    .shell-head strong { font-size: 16px; color: var(--strong); }
+    .shell-head span { font-size: 12px; color: var(--muted); }
+    h1 { margin: 0 0 8px; font-size: 18px; line-height: 1.4; color: var(--strong); font-weight: 600; }
+    p { margin: 0 0 14px; color: var(--muted); }
+    .shell-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin: 16px 0 8px; }
+    .shell-bar > i { display: block; height: 100%; width: 18%; border-radius: 999px; background: var(--primary); transition: width 0.2s ease; }
+    .shell-error { color: var(--danger); font-size: 13px; margin: 10px 0; word-break: break-word; }
+    .shell-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+    .shell-field label { font-size: 12px; color: var(--muted); }
+    .shell-input, .shell-select { width: 100%; height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--strong); font: inherit; }
+    .shell-input.is-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0.08em; text-transform: uppercase; }
+    .shell-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .shell-btn { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid transparent; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+    .shell-btn.primary { background: var(--primary); color: #fff; }
+    .shell-btn.primary:hover { background: var(--primary-hover); }
+    .shell-btn.secondary { border-color: var(--border); background: transparent; color: var(--text); }
+    .shell-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  </style>
+  <script>
+    try {
+      var saved = localStorage.getItem("ai-codiscuss-theme");
+      if (saved === "channel-light") document.documentElement.dataset.theme = "channel-light";
+    } catch (e) {}
+  </script>
+</head>
+<body>
+  <main id="codiscuss-shell-root" class="shell-card" aria-live="polite">
+    <div class="shell-head"><strong>共议</strong><span>AI CoDiscuss</span></div>
+    <h1 id="shell-title">正在连接你的电脑…</h1>
+    <p id="shell-detail">正在核对设备配对与网页版本</p>
+    <div class="shell-bar" id="shell-progress"><i id="shell-progress-fill"></i></div>
+  </main>
+  <script type="module" src="/boot.js"></script>
+</body>
+</html>

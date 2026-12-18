@@ -38,8 +38,9 @@ const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CODE_LENGTH = 12;
 const PAIR_CONTEXT = 'codiscuss-pair-v1';
 const PAIRED_CONTEXT = 'codiscuss-paired-v1';
-// What a locked device may still ask for: only to unlock (or renew) itself with its passkey.
-const LOCKED_ACTIONS = new Set(['passkey-challenge', 'device-unlock', 'device-renew']);
+// What a locked device may still ask for: only to unlock (or renew) itself with its passkey, plus loading the static public web bundle so the unlock/renew UI can render on a cold cache.
+export const WEB_ASSET_ACTIONS = new Set(['web-manifest', 'web-asset']);
+const LOCKED_ACTIONS = new Set(['passkey-challenge', 'device-unlock', 'device-renew', ...WEB_ASSET_ACTIONS]);
 // The one action an unpaired browser may send, unsigned: proving it holds a pairing code.
 export const UNSIGNED_ACTIONS = new Set(['device-pair']);
 // Device actions answered by this module rather than the launch entrypoint.
@@ -244,7 +245,9 @@ export async function open_signed_request(home, id, sealed, machine_id) {
   // limit is checked again here rather than trusted.
   if (device.expires_at <= Date.now()) {
     if (!renewable(device)) throw Object.assign(new Error('设备授权已到期，请在电脑前重新配对'), { need: 'pairing' });
-    const renewing = request.action === 'device-renew' || (request.action === 'passkey-challenge' && request.payload?.purpose === 'renew');
+    const renewing = request.action === 'device-renew'
+      || (request.action === 'passkey-challenge' && request.payload?.purpose === 'renew')
+      || WEB_ASSET_ACTIONS.has(request.action);
     if (!renewing) throw Object.assign(new Error('设备授权已到期，请用通行密钥续期'), { need: 'renew' });
   }
   // A device without a passkey has nothing to unlock with, so it skips the daily confirmation.

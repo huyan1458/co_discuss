@@ -27,13 +27,15 @@ for (const [name, url] of [
 }
 JS
 RUN tar xzf WORKERD.tgz --strip-components=2 package/bin/workerd && tar xzf CADDY.tgz caddy
+COPY package.json ./package.json
 COPY backend ./backend
 COPY deploy/entry ./deploy/entry
-RUN npm exec --yes --package=esbuild@0.28.2 -- esbuild deploy/entry/entry.mjs --bundle --platform=neutral --format=esm --outfile=relay.mjs
+RUN npm exec --yes --package=esbuild@0.28.2 -- esbuild deploy/entry/entry.mjs --bundle --platform=neutral --format=esm --define:__ENTRY_BUILD_VERSION__=\"$(node -p "require('./package.json').version")\" --outfile=relay.mjs
 COPY scripts/build_pages.mjs ./scripts/
 COPY LICENSE ./
 COPY docs/THIRD_PARTY_NOTICES.md ./docs/
 COPY pages/public ./pages/public
+COPY frontend/shell ./frontend/shell
 COPY web ./web
 RUN node scripts/build_pages.mjs && rm dist/pages/_worker.js dist/pages/_routes.json dist/pages/_headers
 

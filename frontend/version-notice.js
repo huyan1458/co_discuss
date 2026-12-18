@@ -25,8 +25,8 @@ export function compare_versions(left, right) {
  * @param {boolean} relay Whether this page is served by a relay.
  * @returns {string} The reminder, or "" when the versions match or either one is unknown.
  */
-export function version_mismatch_notice(site_version, computer_version, relay = false) {
-  if (!site_version || !computer_version) return "";
+export function version_mismatch_notice(site_version, computer_version, relay = false, shell_loaded = false) {
+  if (!site_version || !computer_version || shell_loaded) return "";
   const order = compare_versions(site_version, computer_version);
   if (relay && order < 0) return t("入口网页版本 {site} 低于电脑 {computer}，请按部署文档更新入口", { site: site_version, computer: computer_version });
   if (relay && order > 0) return t("电脑上的共议 {computer} 低于入口网页版本 {site}，请更新电脑上的共议", { site: site_version, computer: computer_version });

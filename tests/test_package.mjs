@@ -49,6 +49,12 @@ test('bundled catalog matches the skill sources, packaging and the fixed host di
   }
   assert.deepEqual(skills.filter(skill => skill.host_digest).map(skill => skill.id).sort(),
     ['discuss-goal', 'discuss-host', 'discuss-participant', 'discuss-session']);
+  for (const required of ['scripts/build_web_manifest.mjs', 'frontend/shell/index.html', 'frontend/shell/boot.js',
+    'frontend/shell/sw.js', 'runner/web_assets.mjs', 'web/web-manifest.json']) {
+    assert(files.has(required), required);
+  }
+  assert(![...files].filter(path => !/^frontend\/(?:locales\/en\/[^/]+\.json|shell\/[^/]+)$/.test(path))
+    .some(path => /(^|\/)(data|node_modules|__pycache__|\.wrangler|\.dev|tests|frontend)(\/|$)|\.sqlite3$|\.pyc$/.test(path)));
 });
 
 /** Start the installed package, including Python backend and built assets, outside the checkout. */
@@ -235,7 +241,8 @@ test('npm tarball installs outside the checkout and launches both entries with p
     const files = tarball.files.map(item => item.path);
     for (const required of ['server.py', 'backend/server.py', 'backend/runtime.py', 'backend/schema.sql', 'backend/migrations/drop_legacy_discussion.sql', 'web/modern.js',
       'package.json', 'deploy/Dockerfile', 'deploy/Dockerfile.dockerignore', 'backend/attachment_policy.json', 'backend/pricing_snapshot.json', 'LICENSE', 'docs/THIRD_PARTY_NOTICES.md',
-      'backend/worker.mjs', 'backend/updates.mjs', 'backend/cloud_share_routes.mjs', 'scripts/build_pages.mjs', 'pages/public/_routes.json',
+      'backend/worker.mjs', 'backend/updates.mjs', 'backend/cloud_share_routes.mjs', 'scripts/build_pages.mjs', 'scripts/build_web_manifest.mjs', 'pages/public/_routes.json',
+      'frontend/shell/index.html', 'frontend/shell/boot.js', 'frontend/shell/sw.js', 'runner/web_assets.mjs', 'web/web-manifest.json',
       'deploy/entry/start.sh', 'deploy/entry/codiscuss-entry', 'deploy/entry/entry.mjs', 'deploy/entry/workerd.capnp',
       'deploy/entry/Caddyfile.domain', 'deploy/entry/Caddyfile.ip', 'deploy/entry/Caddyfile.proxy', 'deploy/entry/Caddyfile.common',
       'runner/discuss.py', 'runner/discussion_setup.mjs', 'runner/i18n.mjs', 'runner/i18n_en.mjs', `${BUNDLED_SKILLS_DIR}/discuss-host/references/manual.md`,
@@ -263,7 +270,7 @@ test('npm tarball installs outside the checkout and launches both entries with p
       assert(files.includes(`${source}/SKILL.md`), id);
       assert(!files.some(path => path.startsWith(`${BUNDLED_SKILLS_DIR}/${id}/`)), id);
     }
-    assert(!files.filter(path => !/^frontend\/locales\/en\/[^/]+\.json$/.test(path)).some(path => /(^|\/)(data|node_modules|__pycache__|\.wrangler|\.dev|tests|frontend)(\/|$)|\.sqlite3$|\.pyc$/.test(path)));
+    assert(!files.filter(path => !/^frontend\/(?:locales\/en\/[^/]+\.json|shell\/[^/]+)$/.test(path)).some(path => /(^|\/)(data|node_modules|__pycache__|\.wrangler|\.dev|tests|frontend)(\/|$)|\.sqlite3$|\.pyc$/.test(path)));
     env.npm_config_offline = 'true';
     env.npm_config_cache = join(temporary, 'npm-cache');
     const installed = execute(NPM, ['exec', '--offline', '--yes',

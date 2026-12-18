@@ -34,3 +34,5 @@ frontend/**
 !frontend/locales/
 !frontend/locales/en/
 !frontend/locales/en/**
+!frontend/shell/
+!frontend/shell/**

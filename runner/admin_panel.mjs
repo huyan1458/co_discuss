@@ -78,6 +78,8 @@ const PACKAGE_URL = `https://registry.npmjs.org/${NPM_PACKAGE}`;
 const INSTALLABLE_VERSIONS = 10;
 const OUTSIDE_TIMEOUT_MS = 8000, OUTSIDE_ATTEMPTS = 2;
 const SITE_VERSION_TIMEOUT_MS = 3000;
+export const MIN_RELAY_PROTOCOL = 1;
+export const MIN_SHELL_VERSION = 1;
 const PRODUCT_VERSION = /^\d+\.\d+\.\d+$/;
 // Node 24 (OpenSSL 3.5) offers a post-quantum key share first, which makes its TLS greeting span several packets; behind
 // a Clash (Mihomo) TUN such connections were reset more than half the time, while curl and browsers got through (seen
@@ -1321,6 +1323,11 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
       if (method === 'POST' && action === 'remove') { remove_library_skill(data, name); return { ok: true }; }
     }
     // The owner's own online site: bound, checked and left here whether or not this computer hosts accounts.
+    if (method === 'GET' && section === 'site' && name === 'protocol') {
+      const bound = bound_site(data);
+      if (!bound) return { bound: false, compatible: true };
+      return check_entry_protocol(bound.site, remote_kind(data, bound));
+    }
     if (method === 'POST' && section === 'site' && name === 'connect') { const bound = await bind_online_site(data, body, op.connect_site); after_change(); return bound; }
     if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data, { force: body?.force === true }); after_change(); return left; }
     if (method === 'POST' && section === 'site' && name === 'pair') return pair_remote_device(data, body || {});
@@ -1663,6 +1670,38 @@ function pair_remote_device(data, { temporary, without_passkey }) {
   const link = keyed_links(data).sites[bound.site];
   return start_pairing(data, { site: bound.site, machine: link.id, fingerprint: machine_fingerprint(link),
     temporary: temporary === true, without_passkey: without_passkey === true });
+}
+
+/** Probe the bound online entry's `/api/health` for protocol and web-shell compatibility. */
+export async function check_entry_protocol(site, kind = 'cloudflare', fetcher = fetch_outside) {
+  if (!site) return null;
+  try {
+    const response = await fetcher(`${site}/api/health`, SITE_VERSION_TIMEOUT_MS);
+    if (!response.ok) return { site, kind, reachable: false, compatible: true };
+    const health = await response.json().catch(() => ({}));
+    if (health?.ok !== true) return { site, kind, reachable: false, compatible: true };
+    const relay_protocol = Number.isInteger(health.relay_protocol) ? health.relay_protocol : 0;
+    const shell_version = Number.isInteger(health.shell_version) ? health.shell_version : 0;
+    const entry_build = typeof health.entry_build === 'string' ? health.entry_build : '';
+    const compatible = relay_protocol >= MIN_RELAY_PROTOCOL && shell_version >= MIN_SHELL_VERSION;
+    const upgrade_command = kind === 'docker'
+      ? 'docker pull ghcr.io/huyan1458/codiscuss:latest'
+      : 'npm run deploy';
+    return {
+      site,
+      kind,
+      reachable: true,
+      relay_protocol,
+      shell_version,
+      entry_build,
+      min_relay_protocol: MIN_RELAY_PROTOCOL,
+      min_shell_version: MIN_SHELL_VERSION,
+      compatible,
+      ...(!compatible ? { upgrade_command } : {}),
+    };
+  } catch {
+    return { site, kind, reachable: false, compatible: true };
+  }
 }
 
 /** Read and compare the public version only, without sending any local credentials. */

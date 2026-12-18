@@ -438,10 +438,12 @@ async function entry_command(call, [action, first, second], values) {
 /** The owner's own ways in: the local page and the online site this computer is bound to. */
 async function site_command(call, [action, first, second], values) {
   if (!action || action === 'status') {
-    const state = await call('state');
+    const [state, protocol] = await Promise.all([call('state'), call('site/protocol').catch(() => null)]);
     return { local: state.service.url || null, online: state.online_site || null,
-      kind: state.remote?.kind || null, devices: state.remote?.devices ?? 0 };
+      kind: state.remote?.kind || null, devices: state.remote?.devices ?? 0,
+      ...(protocol && state.online_site ? { protocol } : {}) };
   }
+  if (action === 'protocol') return call('site/protocol');
   if (action === 'connect') {
     if ((values.kind !== undefined && !['docker', 'cloudflare'].includes(values.kind)) || (values.force && !values.switch)) throw new Error(HELP);
     return call('site/connect', { site: need(first, t('站点')), setup_key: second || '',

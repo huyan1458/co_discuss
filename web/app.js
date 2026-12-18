@@ -1043,7 +1043,7 @@ function apply_theme(theme) {
     const script = document.createElement("script");
     script.id = "modern-script";
     script.type = "module";
-    script.src = "/modern.js";
+    script.src = window.__CODISCUSS_MODERN_SRC__ || "/modern.js";
     document.head.append(script);
   }
   publish_view();
@@ -5568,7 +5568,7 @@ function wants_compression(file) {
 
 /** The compression module, loaded only when a video needs it. */
 function load_video_compressor() {
-  return import("/video-compress.js");
+  return window.__CODISCUSS_IMPORT_ASSET__ ? window.__CODISCUSS_IMPORT_ASSET__("/video-compress.js") : import("/video-compress.js");
 }
 
 /**
@@ -7214,9 +7214,11 @@ async function preview_attachment(input) {
   if (!element("attachment-dialog").open) element("attachment-dialog").showModal();
   if (!is_pdf) { element("attachment-image").src = file.url; return; }
   try {
-    const pdf = await import("/pdfjs/pdf.min.mjs");
+    const pdf = await (window.__CODISCUSS_IMPORT_ASSET__ ? window.__CODISCUSS_IMPORT_ASSET__("/pdfjs/pdf.min.mjs") : import("/pdfjs/pdf.min.mjs"));
     if (state.attachment_preview !== preview) return;
-    pdf.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+    pdf.GlobalWorkerOptions.workerSrc = window.__CODISCUSS_RESOLVE_ASSET_URL__
+      ? await window.__CODISCUSS_RESOLVE_ASSET_URL__("/pdfjs/pdf.worker.min.mjs")
+      : "/pdfjs/pdf.worker.min.mjs";
     preview.task = pdf.getDocument({ url: file.url, cMapUrl: "/pdfjs/cmaps/", cMapPacked: true,
       standardFontDataUrl: "/pdfjs/standard_fonts/", wasmUrl: "/pdfjs/wasm/", iccUrl: "/pdfjs/iccs/",
       isEvalSupported: false, enableXfa: false, disableRange: true, disableStream: true });
@@ -10215,6 +10217,7 @@ function discard_launch(id) {
  * An SSH tunnel may use a loopback hostname, so rely on the server's local flag.
  */
 function self_hosted_computer_version(settings) {
+  if (window.__CODISCUSS_SHELL_LOADED__ === "sw" || window.__CODISCUSS_SHELL_LOADED__ === "memory") return "";
   const connected = local_connection || (state.admin.pairing || computer_rooms_only()) && relay_machine;
   return connected && !state.admin.local ? String(settings.version || "") : "";
 }
@@ -14184,7 +14187,7 @@ async function share_page_html(share) {
     if (!response.ok) throw new Error(t('读取网页文件 {path} 失败', { path }));
     return response.text();
   };
-  const page = await read("/");
+  const page = await read(window.__CODISCUSS_SHELL_LOADED__ ? "/index.app.html" : "/");
   const icon_paths = new Set();
   const sources = {};
   for (const name of ["i18n.js", "markdown.js", "backup.js", "app.js", "modern.js", "modern.css", "markdown.css", "katex/katex.min.css"]) {

@@ -5,6 +5,8 @@ import { cp, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { OFFICIAL_WEB_PUBLIC_JWK, resolve_public_jwk } from "./build_web_manifest.mjs";
+
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUTPUT_PARTS = ["dist", "pages"];
 
@@ -33,9 +35,10 @@ async function prepare_output(output_root) {
 }
 
 /** Copy one backend source and prebuilt assets; an optional snapshot pins a release. */
-export async function build_pages(source_root = PROJECT_ROOT, output_root = PROJECT_ROOT) {
+export async function build_pages(source_root = PROJECT_ROOT, output_root = PROJECT_ROOT, options = {}) {
   const source = resolve(source_root);
   const web_root = join(source, "web");
+  const public_jwk = resolve_public_jwk(options.public_key, options.env);
   // Older pinned releases keep these two files at the repository root.
   const worker = join(source, existsSync(join(source, "backend", "worker.mjs")) ? "backend/worker.mjs" : "worker.mjs");
   const notices = join(source, existsSync(join(source, "docs", "THIRD_PARTY_NOTICES.md")) ? "docs/THIRD_PARTY_NOTICES.md" : "THIRD_PARTY_NOTICES.md");
@@ -45,8 +48,35 @@ export async function build_pages(source_root = PROJECT_ROOT, output_root = PROJ
   await cp(join(source, "pages", "public"), output, { recursive: true });
   await cp(join(source, "LICENSE"), join(output, "LICENSE"));
   await cp(notices, join(output, "THIRD_PARTY_NOTICES.md"));
-  await cp(worker, join(output, "_worker.js"));
-  await stamp_asset_versions(output);
+  let worker_text = await readFile(worker, "utf8");
+  const pkg_file = join(source, "package.json");
+  if (existsSync(pkg_file)) {
+    const pkg_version = JSON.parse(await readFile(pkg_file, "utf8")).version;
+    if (pkg_version) {
+      worker_text = worker_text.replace('const ENTRY_BUILD_VERSION = "0.0.0";', `const ENTRY_BUILD_VERSION = ${JSON.stringify(pkg_version)};`);
+    }
+  }
+  await writeFile(join(output, "_worker.js"), worker_text);
+  const shell_dir = join(source, "frontend", "shell");
+  const has_shell = existsSync(join(shell_dir, "index.html")) && existsSync(join(shell_dir, "boot.js")) && existsSync(join(shell_dir, "sw.js"));
+  if (has_shell) {
+    await cp(join(output, "index.html"), join(output, "index.app.html"));
+  }
+  await stamp_asset_versions(output, has_shell);
+  if (has_shell) {
+    await cp(join(shell_dir, "index.html"), join(output, "index.html"));
+    for (const name of ["boot.js", "sw.js"]) {
+      let script_text = await readFile(join(shell_dir, name), "utf8");
+      if (public_jwk.x !== OFFICIAL_WEB_PUBLIC_JWK.x) {
+        const pattern = new RegExp(`x:\\s*${JSON.stringify(OFFICIAL_WEB_PUBLIC_JWK.x)}`);
+        if (!pattern.test(script_text)) {
+          throw new Error(`Failed to inject custom Ed25519 public key into ${name}`);
+        }
+        script_text = script_text.replace(pattern, `x: ${JSON.stringify(public_jwk.x)}`);
+      }
+      await writeFile(join(output, name), script_text, "utf8");
+    }
+  }
   return output;
 }
 
@@ -57,7 +87,7 @@ const VERSIONED_ASSETS = ["modern.css", "modern.js", "markdown.css", "markdown.j
  * Append a content hash to each fixed asset URL so a browser never pairs a cached stylesheet or script
  * from an older deployment with the current one (iOS Safari did, dropping every changed component's styles).
  */
-async function stamp_asset_versions(output) {
+async function stamp_asset_versions(output, has_shell = false) {
   const versions = new Map();
   for (const name of VERSIONED_ASSETS) {
     const content = await readFile(join(output, name)).catch(() => null);
@@ -65,10 +95,11 @@ async function stamp_asset_versions(output) {
   }
   if (!versions.size) return;
   const pattern = new RegExp(`(["'])/(${[...versions.keys()].map((name) => name.replace(".", "\\.")).join("|")})\\1`, "g");
-  // app.js is stamped first so index.html points at its final content; app.js itself loads modern.js. The external
-  // user's page loads i18n.js and its own bundle, which the rules below cache for good, so it is stamped too, as is the
-  // order link's page (served by the Worker at /o/<computer>/<token>).
-  for (const name of ["app.js", "index.html", "guest/index.html", "order/index.html"]) {
+  // app.js is stamped first so index.html / index.app.html points at its final content; app.js itself loads modern.js.
+  // The external user's page loads i18n.js and its own bundle, which the rules below cache for good, so it is stamped too,
+  // as is the order link's page (served by the Worker at /o/<computer>/<token>).
+  const html_targets = has_shell ? ["app.js", "index.app.html", "guest/index.html", "order/index.html"] : ["app.js", "index.html", "guest/index.html", "order/index.html"];
+  for (const name of html_targets) {
     const path = join(output, name);
     const text = await readFile(path, "utf8").catch(() => null);
     if (text === null) continue;

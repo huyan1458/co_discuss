@@ -30,6 +30,8 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').dependencies['codiscuss-assets']")
           test "$(npm view "codiscuss-assets@$version" version)" = "$version"
+      - name: Verify signed web manifest
+        run: node scripts/build_web_manifest.mjs --verify --match-package
       # web/ build output is committed by the release skill, so publish the tagged tree as is.
       # A version published by hand already (the first release under the new name) is left as it is.
       - name: Publish

@@ -928,3 +928,20 @@ test('only a signed relay location moves both entrypoints, with APAC for legacy 
   assert.equal(await read_relay_region(f.env, link.id), 'apac');
   await assert.rejects(read_relay_region({ DB: { prepare() { throw new Error('unavailable'); } } }, link.id), { status: 503 });
 });
+
+test('Pages build emits the thin shell as index.html, stamps index.app.html and exposes /api/health protocol fields', async (test_case) => {
+  const { root, source } = await release_fixture(test_case);
+  await cp(join(PROJECT_ROOT, 'frontend', 'shell'), join(source, 'frontend', 'shell'), { recursive: true });
+  await writeFile(join(source, 'package.json'), JSON.stringify({ name: 'codiscuss', version: '0.6.86' }));
+  await cp(join(PROJECT_ROOT, 'backend', 'worker.mjs'), join(source, 'backend', 'worker.mjs'));
+  const output = await build_pages(source, root);
+  assert.match(await readFile(join(output, 'index.html'), 'utf8'), /codiscuss-shell-root/);
+  assert.match(await readFile(join(output, 'index.app.html'), 'utf8'), /<h1>已验收版本<\/h1>/);
+  assert.match(await readFile(join(output, '_worker.js'), 'utf8'), /ENTRY_BUILD_VERSION = "0\.6\.86"/);
+  const f = await worker_fixture(test_case);
+  const health = await call(f, '/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.body.ok, true);
+  assert.equal(health.body.relay_protocol, 1);
+  assert.equal(health.body.shell_version, 1);
+});

@@ -6,6 +6,12 @@
 // One base64-encoded 3 MiB Bot upload plus JSON-RPC metadata (backend/bot_mcp.py).
 const BOT_MCP_BODY_BYTES = 4 * 1024 * 1024 + 16 * 1024;
 const MAX_BODY_BYTES = 512 * 1024;
+export const RELAY_PROTOCOL_VERSION = 1;
+export const SHELL_VERSION = 1;
+const ENTRY_BUILD_VERSION = "0.0.0";
+const RESOLVED_ENTRY_BUILD = typeof __ENTRY_BUILD_VERSION__ === "string" && __ENTRY_BUILD_VERSION__
+  ? __ENTRY_BUILD_VERSION__
+  : ENTRY_BUILD_VERSION;
 
 class HttpError extends Error {
   constructor(status, template, params = {}) {
@@ -691,7 +697,14 @@ async function handle_api(database, request, parts, setup_key = "", relay = null
     if (!row) throw new HttpError(404, "地址不存在");
     return respond({ id: parts[2], public_key: JSON.parse(row.public_key), sign_key: JSON.parse(row.sign_key) });
   }
-  if (route === "api/health" && request.method === "GET") return respond({ ok: true });
+  if (route === "api/health" && request.method === "GET") {
+    return respond({
+      ok: true,
+      relay_protocol: RELAY_PROTOCOL_VERSION,
+      shell_version: SHELL_VERSION,
+      entry_build: RESOLVED_ENTRY_BUILD,
+    });
+  }
   if (parts[1] === "admin") return handle_admin_api(database, request, parts, setup_key);
   if (parts[1] === "machines") return handle_remote_launch_api(database, request, parts, setup_key, relay);
   throw new HttpError(404, "地址不存在");
