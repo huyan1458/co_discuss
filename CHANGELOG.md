@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.87 (2026-12-18 06:12)
+
+- New: Remote web pages now follow your computer’s version automatically after upgrading or rolling back, without updating the entry site each time.
+- Changed: Preset connection and platform selection are combined when creating rooms or inviting members, with a lighter prompt when a platform is not configured.
+
 ## 0.6.86 (2026-12-18 04:41)
 
 - New: Codex, Antigravity, CodeBuddy, Model API, Doubao, and TRAE now support read-only and writable approval modes for out-of-tier actions.
