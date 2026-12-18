@@ -18,7 +18,7 @@ import { gunzipSync } from 'node:zlib';
 import worker, { ORDER_LINK_CSP, RELAY_PROTOCOL_VERSION, SHELL_VERSION } from '../backend/worker.mjs';
 import { build_pages } from '../scripts/build_pages.mjs';
 import { build_web_manifest, OFFICIAL_WEB_PUBLIC_JWK, resolve_public_jwk, sign_manifest, verify_manifest } from '../scripts/build_web_manifest.mjs';
-import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, pull_chunked_relay_asset, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
+import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, parse_scanned_text, pull_chunked_relay_asset, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
 import { create_sw_runtime, verify_manifest_sw } from '../frontend/shell/sw.js';
 import { create_web_asset_store } from '../runner/web_assets.mjs';
 import { check_entry_protocol } from '../runner/admin_panel.mjs';
@@ -391,15 +391,25 @@ test('protocol health check, admin panel upgrade prompt, shell packaging and pub
   assert.equal(version_mismatch_notice('0.6.79', '0.6.86', true, false) !== '', true);
   assert.equal(version_mismatch_notice('0.6.79', '0.6.86', true, true), '');
 
-  // 4. `build_pages` produces thin shell `index.html` (<=30 KB), `boot.js`, `sw.js`, `index.app.html`,
-  //    and preserves `/join.html`, `/guest/index.html`, and `/o/<machine>/<token>` with strict `ORDER_LINK_CSP`.
+  // 4. `build_pages` produces thin shell `index.html` (reusing `gateway/login_page.mjs`, <=60 KB), `boot.js`, `sw.js`,
+  //    `qr-decode.js`, `index.app.html`, and preserves `/join.html`, `/guest/index.html`, and `/o/<machine>/<token>` with strict `ORDER_LINK_CSP`.
   const out_root = make_temp(t, 'codiscuss-pages-out-');
   const pages_dir = await build_pages(PROJECT_ROOT, out_root);
   const shell_stat = statSync(join(pages_dir, 'index.html'));
-  assert.ok(shell_stat.size > 0 && shell_stat.size <= 30 * 1024, `thin shell size ${shell_stat.size} must be <= 30 KB`);
-  assert.match(readFileSync(join(pages_dir, 'index.html'), 'utf8'), /codiscuss-shell-root/);
+  assert.ok(shell_stat.size > 0 && shell_stat.size <= 60 * 1024, `thin shell size ${shell_stat.size} must be <= 60 KB`);
+  const shell_html = readFileSync(join(pages_dir, 'index.html'), 'utf8');
+  assert.match(shell_html, /codiscuss-shell-root/);
+  assert.match(shell_html, /class="entry"/);
+  assert.match(shell_html, /id="settings-menu"/);
   assert.ok(existsSync(join(pages_dir, 'boot.js')));
   assert.ok(existsSync(join(pages_dir, 'sw.js')));
+  assert.ok(existsSync(join(pages_dir, 'qr-decode.js')));
+  assert.deepEqual(
+    parse_scanned_text(`https://docker.codiscuss.com/#pair=ABCD-EFGH-JKLM&machine=${'a'.repeat(32)}&fp=${'b'.repeat(32)}&nopk=1`),
+    { code: 'ABCD-EFGH-JKLM', machine: 'a'.repeat(32), fp: 'b'.repeat(32) },
+  );
+  assert.deepEqual(parse_scanned_text('abcd-efgh-jklm'), { code: 'ABCD-EFGH-JKLM', machine: '', fp: '' });
+  assert.equal(parse_scanned_text('https://example.com/unrelated'), null);
   assert.match(readFileSync(join(pages_dir, 'index.app.html'), 'utf8'), /modern-root/);
   assert.ok(existsSync(join(pages_dir, 'join.html')));
   assert.ok(existsSync(join(pages_dir, 'guest', 'index.html')));

@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { OFFICIAL_WEB_PUBLIC_JWK, resolve_public_jwk } from "./build_web_manifest.mjs";
+import { shell_page } from "../gateway/login_page.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUTPUT_PARTS = ["dist", "pages"];
@@ -64,7 +65,7 @@ export async function build_pages(source_root = PROJECT_ROOT, output_root = PROJ
   }
   await stamp_asset_versions(output, has_shell);
   if (has_shell) {
-    await cp(join(shell_dir, "index.html"), join(output, "index.html"));
+    await writeFile(join(output, "index.html"), shell_page(), "utf8");
     for (const name of ["boot.js", "sw.js"]) {
       let script_text = await readFile(join(shell_dir, name), "utf8");
       if (public_jwk.x !== OFFICIAL_WEB_PUBLIC_JWK.x) {

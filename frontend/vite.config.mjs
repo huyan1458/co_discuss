@@ -212,6 +212,13 @@ export default defineConfig(({ mode }) => mode === "markdown" ? {
     outDir: "web", emptyOutDir: false,
     lib: { entry: "frontend/backup.mjs", name: "discuss_backup", formats: ["iife"], fileName: () => "backup.js" },
   },
+} : mode === "qr" ? {
+  // Standalone QR decoder for the thin web shell (lazy-imported only when scanning without native BarcodeDetector).
+  build: {
+    outDir: "web", emptyOutDir: false,
+    lib: { entry: "node_modules/jsqr/dist/jsQR.js", formats: ["es"], fileName: () => "qr-decode.js" },
+    rolldownOptions: { output: { codeSplitting: false, minify: true, comments: false } },
+  },
 } : mode === "i18n" ? {
   // A classic script every page loads first, so web/app.js and the Vue bundles share one copy of the dictionaries.
   build: {

@@ -166,7 +166,7 @@ export function start_pairing(home, { site, origin = site, machine = '', fingerp
     require_origin(registry, site, origin);
     registry.pairings[id] = { site, origin, code, temporary: Boolean(temporary), without_passkey: Boolean(without_passkey), by, expires_at: now + PAIRING_MS, failures: 0 };
     return { code: `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}`, expires_at: now + PAIRING_MS, temporary: Boolean(temporary),
-      without_passkey: Boolean(without_passkey), machine, ...(site ? { url: `${origin}/#pair=${code}${machine ? `&machine=${machine}` : ''}${fingerprint ? `&fp=${fingerprint}` : ''}` } : {}) };
+      without_passkey: Boolean(without_passkey), machine, ...(site ? { url: `${origin}/#pair=${code}${machine ? `&machine=${machine}` : ''}${fingerprint ? `&fp=${fingerprint}` : ''}${without_passkey ? '&nopk=1' : ''}` } : {}) };
   });
 }
 

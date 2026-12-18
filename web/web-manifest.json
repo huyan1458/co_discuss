@@ -5,8 +5,8 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "f5d2e877c8d2fa6222ca82c4bbe8af0798c2e04a52a90ce8c9c25cff321d45c5",
-      "size": 885146,
+      "sha256": "630c47d6a5a48f5a8a52f974d189756b9d0fd71fa6e4294e8930273f5d189350",
+      "size": 885829,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "db713afb071fe4e1bde6037c494cd6aa0dfd6d6e893c673bf6b77b8324da27c0",
-      "size": 834650,
+      "sha256": "e99bc7118c51c4dde18bb70acf6d1416d7ae9396b3e97f50f37733a358be5e30",
+      "size": 835126,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "2d6819bc035774210bbf6b1a558fa5a879a306a3c4348524cc0bf2de0fd31bfc",
+      "sha256": "b466d811b46ab0f099fb2303028a44f6390a87fc546312a11b92540247e545e8",
       "size": 1109348,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "52e73d7e51a680db35122a6aceef4e7209b021c8d6cbbc5573d4791e11181914",
-      "size": 4910082,
+      "sha256": "e187a312ec2cf0907ee516faa9fbcd1589e59491575c9f039fe708d103a0a144",
+      "size": 4910104,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1529,11 +1529,16 @@
       "size": 96589,
       "type": "application/wasm"
     },
+    "/qr-decode.js": {
+      "sha256": "9bc9001a27c290fded82e49937be4088637cd30d3bead0718fba53a0f2edaa59",
+      "size": 130012,
+      "type": "text/javascript; charset=utf-8"
+    },
     "/video-compress.js": {
       "sha256": "aee6bc763b8a89982f5356224669ae4ba71034ca0d5c946dbd1390f3310181ef",
       "size": 577889,
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "eYqnLePEnzGXyHxoWtYw4eVTI-LGYJHJ2a22VtyJcRzTq3a1CugT6KI6O8Y6F_eHzWwGGdBzcYeKIfwr2CvwAw"
+  "signature": "0arzhHe2QGPLODPH2bca6N3KrAbQXLdGJdM4fPbqDGKSJnexdetHFahzaxC74Hpc8HPaR-hDeOtCUQQWpgVyDA"
 }

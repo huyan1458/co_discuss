@@ -191,6 +191,54 @@ const ICON = {
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>',
 };
 
+const SHELL_FAVICON = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgcng9IjIyIiBmaWxsPSIjMTUxOTFhIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTQgMTQpIHNjYWxlKC43MikiPjxsaW5lIHgxPSIxMiIgeTE9IjY0IiB4Mj0iODgiIHkyPSI2NCIgc3Ryb2tlPSIjYjRiOWJlIiBzdHJva2Utd2lkdGg9IjE1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMTYiIHkxPSIzNiIgeDI9Ijg0IiB5Mj0iMzYiIHN0cm9rZT0iIzg3OGJmZiIgc3Ryb2tlLXdpZHRoPSIxNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGxpbmUgeDE9IjI5IiB5MT0iODgiIHgyPSIzOSIgeTI9IjEyIiBzdHJva2U9IiNlODkzN2EiIHN0cm9rZS13aWR0aD0iMTUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxsaW5lIHgxPSI3MSIgeTE9Ijg4IiB4Mj0iNjEiIHkyPSIxMiIgc3Ryb2tlPSIjN2Y4NmZmIiBzdHJva2Utd2lkdGg9IjE1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L2c+PC9zdmc+';
+
+const SHELL_EXTRA_STYLE = `
+input.is-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase}
+.shell-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.shell-bar{width:100%;height:6px;border-radius:999px;background:var(--line);overflow:hidden;margin:18px 0 8px}
+.shell-bar>i{display:block;height:100%;width:18%;border-radius:999px;background:var(--accent);transition:width .2s ease}
+.shell-actions{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.shell-secondary{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:100%;height:42px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:none;color:var(--text);font-weight:550;cursor:pointer;transition:background .15s,border-color .15s}
+.shell-secondary:hover{border-color:var(--line-strong);background:color-mix(in srgb,var(--text) 6%,transparent)}
+.shell-secondary:disabled{opacity:.5;cursor:not-allowed}
+.shell-scan-btn{width:auto;height:34px;padding:0 12px;font-size:13px;border-radius:8px;flex:none}
+.shell-scan-btn svg{width:16px;height:16px;flex:none}
+.shell-scan{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);display:flex;flex-direction:column;gap:10px}
+.shell-scan video{width:100%;max-height:240px;border-radius:8px;background:#000;object-fit:cover;display:block}
+.shell-scan-status{margin:0;color:var(--muted);font-size:13px;text-align:center}
+`;
+
+const SHELL_CHROME_SCRIPT = `(function(){var T=__TEXTS__,LOCALE="codiscuss.locale",THEME="ai-codiscuss-theme",d=document.documentElement,$=function(s){return document.querySelector(s)},$$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
+function get(k){try{return localStorage.getItem(k)||""}catch(e){return""}}function put(k,v){try{v?localStorage.setItem(k,v):localStorage.removeItem(k)}catch(e){}}
+var dark=matchMedia("(prefers-color-scheme: dark)"),menu=$("#settings-menu"),gear=$("#settings-button");
+function say(){var t=T[d.lang]||T["zh-CN"];$$("[data-text]").forEach(function(n){if(t[n.dataset.text])n.textContent=t[n.dataset.text]});$$("[data-label]").forEach(function(n){if(t[n.dataset.label]){n.setAttribute("aria-label",t[n.dataset.label]);n.title=t[n.dataset.label]}});$$("[data-locale]").forEach(function(n){n.setAttribute("aria-pressed",String(n.dataset.locale===d.lang))})}
+function paint(){var saved=get(THEME),mode=saved?(/light$/.test(saved)?"light":"dark"):(dark.matches?"dark":"light");d.dataset.mode=mode;$$("[data-theme-choice]").forEach(function(n){n.setAttribute("aria-pressed",String(n.dataset.themeChoice===mode))})}
+function show_menu(show){menu.hidden=!show;gear.setAttribute("aria-expanded",String(show))}
+gear.addEventListener("click",function(e){e.stopPropagation();show_menu(menu.hidden)});menu.addEventListener("click",function(e){e.stopPropagation()});document.addEventListener("click",function(){show_menu(false)});document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!menu.hidden){show_menu(false);gear.focus()}});
+$$("[data-locale]").forEach(function(n){n.addEventListener("click",function(){d.lang=n.dataset.locale;put(LOCALE,d.lang);say();window.dispatchEvent(new CustomEvent("codiscuss-locale-change",{detail:d.lang}))})});
+$$("[data-theme-choice]").forEach(function(n){n.addEventListener("click",function(){put(THEME,n.dataset.themeChoice==="light"?"channel-light":"channel");paint()})});
+dark.addEventListener("change",paint);say();paint()})()`;
+
+/**
+ * Shared entry page frame used by both the hosted sign-in page and the thin web shell.
+ */
+function render_entry_page({ title, card_html, extra_head = '', extra_style = '', script = '' }) {
+  const zh = TEXTS['zh-CN'];
+  const text = key => `data-text="${key}">${zh[key]}`;
+  const logos = `<svg class="logo-dark" viewBox="0 0 100 100" aria-hidden="true">${LOGO_DARK}</svg><svg class="logo-light" viewBox="0 0 100 100" aria-hidden="true">${LOGO_LIGHT}</svg>`;
+  const small_logos = logos.replaceAll('brand-d', 'small-d').replaceAll('brand-l', 'small-l');
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">${extra_head}
+<title>${title}</title><script>${EARLY_SCRIPT}</script><style>${STYLE}${extra_style}</style></head><body><main class="entry">
+<section class="stage"><svg class="threads" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${threads_svg()}</svg>${STAR_PAL}${KNOT_PAL}<div class="emblem" aria-hidden="true">${CLAWD}${logos}</div>
+<div class="pitch"><h2 ${text('tagline')}</h2><p ${text('tagline_detail')}</p></div></section>
+<section class="side"><div class="settings"><button id="settings-button" class="icon-button" type="button" aria-expanded="false" aria-controls="settings-menu" data-label="settings" aria-label="${zh.settings}" title="${zh.settings}">${ICON.settings}</button>
+<div id="settings-menu" class="menu" hidden><fieldset><legend ${text('language')}</legend><div class="choices"><button type="button" data-locale="zh-CN">简体中文</button><button type="button" data-locale="en">English</button></div></fieldset>
+<fieldset><legend ${text('appearance')}</legend><div class="choices"><button type="button" data-theme-choice="light" ${text('theme_light')}</button><button type="button" data-theme-choice="dark" ${text('theme_dark')}</button></div></fieldset></div></div>
+<div class="card"><div class="wordmark">${small_logos}<span>AI CoDiscuss</span></div>${card_html}</div></section></main>
+${script}</body></html>`;
+}
+
 /**
  * The sign-in page.
  * @param {object} options
@@ -202,19 +250,41 @@ const ICON = {
 export function login_page({ action, refusal = '', name = '' }) {
   const zh = TEXTS['zh-CN'];
   const text = key => `data-text="${key}">${zh[key]}`;
-  const logos = `<svg class="logo-dark" viewBox="0 0 100 100" aria-hidden="true">${LOGO_DARK}</svg><svg class="logo-light" viewBox="0 0 100 100" aria-hidden="true">${LOGO_LIGHT}</svg>`;
-  const small_logos = logos.replaceAll('brand-d', 'small-d').replaceAll('brand-l', 'small-l');
   const notice = refusal ? `<p class="notice" role="alert">${ICON.alert}<span ${text(refusal)}</span></p>` : '';
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>${zh.page_title}</title><script>${EARLY_SCRIPT}</script><style>${STYLE}</style></head><body><main class="entry">
-<section class="stage"><svg class="threads" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${threads_svg()}</svg>${STAR_PAL}${KNOT_PAL}<div class="emblem" aria-hidden="true">${CLAWD}${logos}</div>
-<div class="pitch"><h2 ${text('tagline')}</h2><p ${text('tagline_detail')}</p></div></section>
-<section class="side"><div class="settings"><button id="settings-button" class="icon-button" type="button" aria-expanded="false" aria-controls="settings-menu" data-label="settings" aria-label="${zh.settings}" title="${zh.settings}">${ICON.settings}</button>
-<div id="settings-menu" class="menu" hidden><fieldset><legend ${text('language')}</legend><div class="choices"><button type="button" data-locale="zh-CN">简体中文</button><button type="button" data-locale="en">English</button></div></fieldset>
-<fieldset><legend ${text('appearance')}</legend><div class="choices"><button type="button" data-theme-choice="light" ${text('theme_light')}</button><button type="button" data-theme-choice="dark" ${text('theme_dark')}</button></div></fieldset></div></div>
-<div class="card"><div class="wordmark">${small_logos}<span>AI CoDiscuss</span></div><h1 ${text('heading')}</h1><p class="sub" ${text('subheading')}</p>${notice}
+  const card_html = `<h1 ${text('heading')}</h1><p class="sub" ${text('subheading')}</p>${notice}
 <form id="login" method="post" action="${action}"><label><span ${text('name')}</span><span class="field"><input id="name" name="name" value="${escape_html(name)}" autocomplete="username" autocapitalize="none" spellcheck="false" required></span></label>
 <label><span ${text('password')}</span><span class="field has-toggle"><input id="password" name="password" type="password" autocomplete="current-password" required><button id="reveal" class="icon-button reveal" type="button" aria-pressed="false" aria-label="${zh.show_password}" title="${zh.show_password}">${ICON.eye}${ICON.eye_off}</button></span></label>
-<button id="submit" class="submit" type="submit"><i class="spinner" aria-hidden="true"></i><span id="submit-label" ${text('submit')}</span></button></form><p class="help" ${text('help')}</p></div></section></main>
-<script>${PAGE_SCRIPT.replace('__TEXTS__', () => JSON.stringify(TEXTS))}</script></body></html>`;
+<button id="submit" class="submit" type="submit"><i class="spinner" aria-hidden="true"></i><span id="submit-label" ${text('submit')}</span></button></form><p class="help" ${text('help')}</p>`;
+  return render_entry_page({
+    title: zh.page_title,
+    card_html,
+    script: `<script>${PAGE_SCRIPT.replace('__TEXTS__', () => JSON.stringify(TEXTS))}</script>`,
+  });
+}
+
+/**
+ * The thin web shell entry page (`dist/pages/index.html`), reusing the exact same visual frame and settings menu.
+ * @returns {string} The whole HTML document.
+ */
+export function shell_page() {
+  const chrome_texts = {
+    'zh-CN': {
+      tagline: TEXTS['zh-CN'].tagline, tagline_detail: TEXTS['zh-CN'].tagline_detail,
+      settings: TEXTS['zh-CN'].settings, language: TEXTS['zh-CN'].language,
+      appearance: TEXTS['zh-CN'].appearance, theme_light: TEXTS['zh-CN'].theme_light, theme_dark: TEXTS['zh-CN'].theme_dark,
+    },
+    en: {
+      tagline: TEXTS.en.tagline, tagline_detail: TEXTS.en.tagline_detail,
+      settings: TEXTS.en.settings, language: TEXTS.en.language,
+      appearance: TEXTS.en.appearance, theme_light: TEXTS.en.theme_light, theme_dark: TEXTS.en.theme_dark,
+    },
+  };
+  const card_html = `<div id="codiscuss-shell-root" aria-live="polite"><h1 id="shell-title">正在连接你的电脑…</h1><p class="sub" id="shell-detail">正在核对设备配对与网页版本</p><div class="shell-bar" id="shell-progress"><i id="shell-progress-fill"></i></div></div>`;
+  return render_entry_page({
+    title: '共议 · AI CoDiscuss',
+    extra_head: `<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><link rel="icon" href="${SHELL_FAVICON}">`,
+    extra_style: SHELL_EXTRA_STYLE,
+    card_html,
+    script: `<script>${SHELL_CHROME_SCRIPT.replace('__TEXTS__', () => JSON.stringify(chrome_texts))}</script><script type="module" src="/boot.js"></script>`,
+  });
 }

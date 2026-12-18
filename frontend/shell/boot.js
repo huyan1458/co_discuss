@@ -49,9 +49,20 @@ const EN_STRINGS = {
   "正在同步网页资源（{done}/{total}）…": "Syncing web assets ({done}/{total})…",
   "配对这台设备": "Pair this device",
   "在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。": "Scan the QR code from your computer's management panel (Remote access -> Add device), or enter the 12-character pairing code below.",
+  "在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。": "Open Remote access -> Add device in your computer's management panel to scan or view the computer ID and pairing code.",
   "电脑": "Computer",
+  "电脑编号": "Computer ID",
+  "32 位电脑编号": "32-hex computer ID",
   "12 位配对码": "12-character pairing code",
   "配对": "Pair",
+  "配对中…": "Pairing…",
+  "扫码": "Scan QR",
+  "取消": "Cancel",
+  "正在打开相机…": "Opening camera…",
+  "将二维码放入画面中": "Point the camera at the QR code",
+  "相机画面": "Camera preview",
+  "无法打开相机：请允许本网站使用相机，或用系统相机扫码": "Could not open camera. Allow camera access for this site or scan with your system camera.",
+  "这台设备没有相机，请输入配对码": "No camera detected on this device. Enter the pairing code instead.",
   "重新连接": "Reconnect",
   "使用入口内置网页打开": "Open with built-in fallback page",
   "这台电脑当前不在线": "This computer is offline",
@@ -561,56 +572,65 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`codiscuss-pair-v1\n${machine.id}\n${device.raw}`)));
   const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`codiscuss-pair-passkey\n${normal}\n${device.raw}`)));
 
-  let refused = null;
-  const created = await (typeof navigator.credentials?.create === "function"
-    ? navigator.credentials.create({
-      publicKey: {
-        challenge,
-        rp: { id: location.hostname, name: "AI CoDiscuss" },
-        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `codiscuss · ${device_label()}`, displayName: `AI CoDiscuss · ${device_label()}` },
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
-        authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
-        attestation: "none",
-        timeout: PASSKEY_TIMEOUT_MS,
-      },
-    })
-    : Promise.reject(Object.assign(new Error("passkeys unavailable"), { name: "NotSupportedError" }))
-  ).catch((error) => {
-    if (PASSKEY_UNAVAILABLE.has(error?.name)) return null;
-    if (error?.name === "SecurityError" && /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(location.hostname)) {
+  async function send_pair(passkey) {
+    const req_id = crypto.randomUUID();
+    const { key, envelope } = await seal_relay_request(machine, req_id, {
+      action: "device-pair",
+      payload: { public_key: device.public_jwk, label: device_label(), proof, passkey, origin: location.origin },
+    });
+    const pair_res = await fetch(`/api/machines/${encodeURIComponent(machine.id)}/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: req_id, envelope, wait: PAIR_WAIT_MS }),
+    });
+    const pair_json = await pair_res.json().catch(() => ({}));
+    if (!pair_res.ok) throw new Error(pair_json.error || tr("配对失败"));
+    if (pair_json.status === "offline") throw Object.assign(new Error(tr("这台电脑当前不在线")), { offline: true });
+    if (pair_json.status !== "done") throw new Error(tr("配对失败"));
+    return open_relay_response(key, req_id, pair_json.response);
+  }
+
+  // Try without passkey first: when the computer allowed "without passkey", pairing succeeds without prompting.
+  let answer = await send_pair(null);
+  if (answer.status >= 400 && answer.body?.need === "passkey") {
+    let refused = null;
+    const created = await (typeof navigator.credentials?.create === "function"
+      ? navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { id: location.hostname, name: "AI CoDiscuss" },
+          user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `codiscuss · ${device_label()}`, displayName: `AI CoDiscuss · ${device_label()}` },
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+          authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+          attestation: "none",
+          timeout: PASSKEY_TIMEOUT_MS,
+        },
+      })
+      : Promise.reject(Object.assign(new Error("passkeys unavailable"), { name: "NotSupportedError" }))
+    ).catch((error) => {
+      if (PASSKEY_UNAVAILABLE.has(error?.name)) return null;
+      if (error?.name === "SecurityError" && /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(location.hostname)) {
+        refused = error;
+        return null;
+      }
+      if (error?.name !== "NotAllowedError") throw error;
       refused = error;
       return null;
+    });
+    if (!created) {
+      if (refused?.name === "SecurityError") {
+        throw new Error(tr("IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。"));
+      }
+      throw new Error(answer.body?.error || tr("配对失败"));
     }
-    if (error?.name !== "NotAllowedError") throw error;
-    refused = error;
-    return null;
-  });
-
-  const passkey = created && {
-    id: bytes_to_b64url(created.rawId),
-    client_data_json: bytes_to_b64url(created.response.clientDataJSON),
-    attestation_object: bytes_to_b64url(created.response.attestationObject),
-  };
-
-  const req_id = crypto.randomUUID();
-  const { key, envelope } = await seal_relay_request(machine, req_id, {
-    action: "device-pair",
-    payload: { public_key: device.public_jwk, label: device_label(), proof, passkey, origin: location.origin },
-  });
-  const pair_res = await fetch(`/api/machines/${encodeURIComponent(machine.id)}/pair`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: req_id, envelope, wait: PAIR_WAIT_MS }),
-  });
-  const pair_json = await pair_res.json().catch(() => ({}));
-  if (!pair_res.ok) throw new Error(pair_json.error || tr("配对失败"));
-  if (pair_json.status === "offline") throw Object.assign(new Error(tr("这台电脑当前不在线")), { offline: true });
-  if (pair_json.status !== "done") throw new Error(tr("配对失败"));
-  const answer = await open_relay_response(key, req_id, pair_json.response);
+    const passkey = {
+      id: bytes_to_b64url(created.rawId),
+      client_data_json: bytes_to_b64url(created.response.clientDataJSON),
+      attestation_object: bytes_to_b64url(created.response.attestationObject),
+    };
+    answer = await send_pair(passkey);
+  }
   if (answer.status >= 400) {
-    if (refused && answer.body?.need === "passkey" && refused.name === "SecurityError") {
-      throw new Error(tr("IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。"));
-    }
     throw new Error(answer.body?.error || tr("配对失败"));
   }
   const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fp}\n${device.raw}`)));
@@ -621,15 +641,30 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   return machine;
 }
 
+export function parse_scanned_text(text) {
+  const input = String(text || "").trim();
+  if (!input) return null;
+  let fragment = "";
+  const hash_idx = input.indexOf("#");
+  if (hash_idx >= 0) fragment = input.slice(hash_idx + 1);
+  else if (/(?:^|&)pair=/.test(input)) fragment = input;
+  if (fragment) {
+    const code = (fragment.match(/(?:^|&)pair=([0-9A-Za-z-]{12,16})/) || [])[1];
+    if (!code) return null;
+    const params = new URLSearchParams(fragment);
+    const machine = (params.get("machine") || "").trim();
+    const fp = (fragment.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
+    return { code: code.toUpperCase(), machine, fp };
+  }
+  const plain = input.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (plain.length === 12 && /^[0-9A-Za-z-]+$/.test(input)) {
+    return { code: input.toUpperCase(), machine: "", fp: "" };
+  }
+  return null;
+}
+
 function parse_scanned_hash() {
-  const raw = (location.hash || "").slice(1);
-  if (!raw) return null;
-  const code = (raw.match(/(?:^|&)pair=([0-9A-Za-z-]{12,16})/) || [])[1];
-  if (!code) return null;
-  const params = new URLSearchParams(raw);
-  const machine = params.get("machine") || "";
-  const fp = (raw.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
-  return { code: code.toUpperCase(), machine, fp };
+  return parse_scanned_text(location.hash || "");
 }
 
 async function ensure_service_worker() {
@@ -711,9 +746,12 @@ function strip_query(url_attr) {
  * When `blob_map` is provided (no-SW fallback mode), asset URLs are mapped to verified in-memory Blob URLs.
  */
 function mount_workspace_html(html_text, blob_map) {
+  stop_active_scan();
+  last_shell_render = null;
   window.__CODISCUSS_SHELL_LOADED__ = blob_map !== undefined && blob_map !== null ? "memory" : (blob_map === null ? "builtin" : "sw");
   const parsed = new DOMParser().parseFromString(html_text, "text/html");
 
+  document.documentElement.removeAttribute("data-mode");
   for (const attr of parsed.documentElement.attributes) {
     if (attr.name !== "data-theme") document.documentElement.setAttribute(attr.name, attr.value);
   }
@@ -779,104 +817,287 @@ function mount_workspace_html(html_text, blob_map) {
   })();
 }
 
+const ALERT_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>';
+const SCAN_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></svg>';
+
+let active_scan_stop = null;
+let last_shell_render = null;
+
+function stop_active_scan() {
+  if (active_scan_stop) {
+    const fn = active_scan_stop;
+    active_scan_stop = null;
+    fn();
+  }
+}
+
+async function create_qr_decoder() {
+  if (typeof BarcodeDetector === "function") {
+    try {
+      const supported = typeof BarcodeDetector.getSupportedFormats === "function"
+        ? await BarcodeDetector.getSupportedFormats()
+        : ["qr_code"];
+      if (supported.includes("qr_code")) {
+        const detector = new BarcodeDetector({ formats: ["qr_code"] });
+        return async (video) => {
+          const hits = await detector.detect(video).catch(() => []);
+          return hits?.[0]?.rawValue || "";
+        };
+      }
+    } catch { /* fall through to jsQR */ }
+  }
+  const mod = await import("/qr-decode.js");
+  const jsQR = mod.default || mod;
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  return async (video) => {
+    const width = video.videoWidth, height = video.videoHeight;
+    if (!width || !height) return "";
+    canvas.width = width;
+    canvas.height = height;
+    context.drawImage(video, 0, 0, width, height);
+    const found = jsQR(context.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: "dontInvert" });
+    return found?.data || "";
+  };
+}
+
 function render_pairing_screen(root, scanned, on_paired) {
+  stop_active_scan();
+  last_shell_render = () => render_pairing_screen(root, scanned, on_paired);
   root.innerHTML = "";
-  const head = document.createElement("div");
-  head.className = "shell-head";
-  head.innerHTML = "<strong>共议</strong><span>AI CoDiscuss</span>";
+
+  let current_scanned = scanned ? { ...scanned } : null;
+  const has_camera = Boolean(typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia);
+
+  const head_row = document.createElement("div");
+  head_row.className = "shell-head-row";
   const h1 = document.createElement("h1");
   h1.textContent = tr("配对这台设备");
+  const scan_btn = document.createElement("button");
+  scan_btn.type = "button";
+  scan_btn.className = "shell-secondary shell-scan-btn";
+  scan_btn.innerHTML = `${SCAN_ICON_SVG}<span>${tr("扫码")}</span>`;
+  scan_btn.disabled = !has_camera;
+  scan_btn.title = has_camera ? tr("扫码") : tr("这台设备没有相机，请输入配对码");
+  head_row.append(h1, scan_btn);
+
   const desc = document.createElement("p");
+  desc.className = "sub";
   desc.textContent = tr("在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。");
 
-  const form = document.createElement("form");
-  const machine_field = document.createElement("div");
-  machine_field.className = "shell-field";
-  const machine_label = document.createElement("label");
-  machine_label.textContent = tr("电脑");
-  const machine_input = document.createElement("input");
-  machine_input.className = "shell-input";
-  machine_input.placeholder = "32-hex computer ID";
-  machine_input.value = scanned?.machine || "";
-  machine_field.append(machine_label, machine_input);
+  const notice = document.createElement("p");
+  notice.className = "notice";
+  notice.setAttribute("role", "alert");
+  notice.hidden = true;
+  const notice_text = document.createElement("span");
+  notice.innerHTML = ALERT_ICON_SVG;
+  notice.append(notice_text);
+  const show_error = (msg) => {
+    notice_text.textContent = msg;
+    notice.hidden = !msg;
+  };
 
-  const code_field = document.createElement("div");
-  code_field.className = "shell-field";
+  const scan_box = document.createElement("div");
+  scan_box.className = "shell-scan";
+  scan_box.hidden = true;
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute("aria-label", tr("相机画面"));
+  const scan_status = document.createElement("p");
+  scan_status.className = "shell-scan-status";
+  scan_status.setAttribute("role", "status");
+  scan_status.textContent = tr("正在打开相机…");
+  const cancel_scan_btn = document.createElement("button");
+  cancel_scan_btn.type = "button";
+  cancel_scan_btn.className = "shell-secondary";
+  cancel_scan_btn.textContent = tr("取消");
+  scan_box.append(video, scan_status, cancel_scan_btn);
+
+  const form = document.createElement("form");
+  const machine_label = document.createElement("label");
+  const machine_title = document.createElement("span");
+  machine_title.textContent = tr("电脑编号");
+  const machine_wrap = document.createElement("span");
+  machine_wrap.className = "field";
+  const machine_input = document.createElement("input");
+  machine_input.placeholder = tr("32 位电脑编号");
+  machine_input.autocomplete = "off";
+  machine_input.autocapitalize = "none";
+  machine_input.spellcheck = false;
+  machine_input.value = current_scanned?.machine || "";
+  machine_wrap.append(machine_input);
+  machine_label.append(machine_title, machine_wrap);
+
   const code_label = document.createElement("label");
-  code_label.textContent = tr("12 位配对码");
+  const code_title = document.createElement("span");
+  code_title.textContent = tr("12 位配对码");
+  const code_wrap = document.createElement("span");
+  code_wrap.className = "field";
   const code_input = document.createElement("input");
-  code_input.className = "shell-input is-code";
+  code_input.className = "is-code";
   code_input.maxLength = 16;
   code_input.placeholder = "XXXX-XXXX-XXXX";
-  code_input.value = scanned?.code || "";
-  code_field.append(code_label, code_input);
+  code_input.autocomplete = "one-time-code";
+  code_input.spellcheck = false;
+  code_input.value = current_scanned?.code || "";
+  code_wrap.append(code_input);
+  code_label.append(code_title, code_wrap);
 
-  const err_box = document.createElement("div");
-  err_box.className = "shell-error";
-  err_box.hidden = true;
-
-  const actions = document.createElement("div");
-  actions.className = "shell-actions";
   const submit = document.createElement("button");
   submit.type = "submit";
-  submit.className = "shell-btn primary";
-  submit.textContent = tr("配对");
-  actions.append(submit);
+  submit.className = "submit";
+  const spinner = document.createElement("i");
+  spinner.className = "spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const submit_label = document.createElement("span");
+  submit_label.textContent = tr("配对");
+  submit.append(spinner, submit_label);
 
-  form.append(machine_field, code_field, err_box, actions);
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    err_box.hidden = true;
+  const help = document.createElement("p");
+  help.className = "help";
+  help.textContent = tr("在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。");
+
+  form.append(machine_label, code_label, submit);
+
+  async function do_pair() {
+    show_error("");
     submit.disabled = true;
+    submit_label.textContent = tr("配对中…");
     try {
       const machine = await pair_in_shell({
         machine_id: machine_input.value,
         code: code_input.value,
-        expected_fp: scanned?.machine === machine_input.value.trim() ? scanned?.fp : "",
+        expected_fp: current_scanned?.machine === machine_input.value.trim() ? current_scanned?.fp : "",
       });
       if (scanned) history.replaceState(null, "", `${location.pathname}${location.search}`);
       await on_paired(machine);
     } catch (err) {
-      err_box.textContent = err.message || tr("配对失败");
-      err_box.hidden = false;
+      show_error(err.message || tr("配对失败"));
       submit.disabled = false;
+      submit_label.textContent = tr("配对");
     }
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    do_pair();
   });
 
-  root.append(head, h1, desc, form);
+  async function start_scan() {
+    if (!has_camera) return;
+    stop_active_scan();
+    show_error("");
+    scan_btn.disabled = true;
+    scan_box.hidden = false;
+    scan_status.textContent = tr("正在打开相机…");
+    let stopped = false;
+    let stream = null;
+    let raf_id = 0;
+
+    const cleanup = () => {
+      stopped = true;
+      if (raf_id) cancelAnimationFrame(raf_id);
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = null;
+      video.srcObject = null;
+      scan_box.hidden = true;
+      scan_btn.disabled = !has_camera;
+    };
+    active_scan_stop = cleanup;
+
+    try {
+      const [opened, decode] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }),
+        create_qr_decoder(),
+      ]);
+      if (stopped) {
+        opened.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream = opened;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      if (stopped) return;
+      scan_status.textContent = tr("将二维码放入画面中");
+
+      const tick = async () => {
+        if (stopped) return;
+        try {
+          const text = await decode(video);
+          const parsed = parse_scanned_text(text);
+          if (parsed) {
+            stop_active_scan();
+            current_scanned = parsed;
+            if (parsed.machine) machine_input.value = parsed.machine;
+            code_input.value = parsed.code;
+            do_pair();
+            return;
+          }
+        } catch { /* keep scanning */ }
+        if (!stopped) raf_id = requestAnimationFrame(tick);
+      };
+      raf_id = requestAnimationFrame(tick);
+    } catch {
+      if (stopped) return;
+      stop_active_scan();
+      show_error(tr("无法打开相机：请允许本网站使用相机，或用系统相机扫码"));
+    }
+  }
+
+  scan_btn.addEventListener("click", () => start_scan());
+  cancel_scan_btn.addEventListener("click", () => stop_active_scan());
+
+  if (has_camera && navigator.mediaDevices?.enumerateDevices) {
+    navigator.mediaDevices.enumerateDevices().then((devices) => {
+      if (!devices.some((d) => d.kind === "videoinput")) {
+        scan_btn.disabled = true;
+        scan_btn.title = tr("这台设备没有相机，请输入配对码");
+      }
+    }).catch(() => {});
+  }
+
+  root.append(head_row, desc, notice, scan_box, form, help);
 }
 
 function render_offline_or_error(root, title, detail, { on_retry, allow_builtin = false }) {
+  stop_active_scan();
+  last_shell_render = () => render_offline_or_error(root, title, detail, { on_retry, allow_builtin });
   root.innerHTML = "";
-  const head = document.createElement("div");
-  head.className = "shell-head";
-  head.innerHTML = "<strong>共议</strong><span>AI CoDiscuss</span>";
   const h1 = document.createElement("h1");
   h1.textContent = title;
   const p = document.createElement("p");
+  p.className = "sub";
   p.textContent = detail;
   const actions = document.createElement("div");
   actions.className = "shell-actions";
   const retry = document.createElement("button");
   retry.type = "button";
-  retry.className = "shell-btn primary";
+  retry.className = "submit";
   retry.textContent = tr("重新连接");
   retry.onclick = on_retry;
   actions.append(retry);
   if (allow_builtin) {
     const builtin = document.createElement("button");
     builtin.type = "button";
-    builtin.className = "shell-btn secondary";
+    builtin.className = "shell-secondary";
     builtin.textContent = tr("使用入口内置网页打开");
     builtin.onclick = () => fallback_to_builtin_page();
     actions.append(builtin);
   }
-  root.append(head, h1, p, actions);
+  root.append(h1, p, actions);
 }
 
 async function boot_browser() {
   const root = document.getElementById("codiscuss-shell-root");
   if (!root) return;
+  stop_active_scan();
+  last_shell_render = null;
+
+  const init_title = document.getElementById("shell-title");
+  const init_detail = document.getElementById("shell-detail");
+  if (init_title) init_title.textContent = tr("正在连接你的电脑…");
+  if (init_detail) init_detail.textContent = tr("正在核对设备配对与网页版本");
 
   // Bind tokens (#codiscuss-bind=...) or legacy connect links use the built-in workspace controller directly.
   if ((location.hash || "").includes("codiscuss-bind=") || (location.hash || "").includes("codiscuss-connect=")) {
@@ -1071,5 +1292,8 @@ async function boot_browser() {
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined" && document.getElementById("codiscuss-shell-root")) {
+  window.addEventListener("codiscuss-locale-change", () => {
+    if (last_shell_render) last_shell_render();
+  });
   boot_browser();
 }

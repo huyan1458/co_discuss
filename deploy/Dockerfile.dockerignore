@@ -15,6 +15,9 @@ deploy/**
 scripts/**
 !scripts/build_pages.mjs
 !scripts/build_web_manifest.mjs
+!gateway/
+gateway/**
+!gateway/login_page.mjs
 !pages/
 pages/**
 !pages/public/

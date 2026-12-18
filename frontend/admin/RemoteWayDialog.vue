@@ -85,6 +85,15 @@ watch([temporary, without_passkey], () => { if (step.value === "pair") invite.va
 
 const close = (open) => { if (!open && !busy.value) emit("update:open", false); };
 const date = (time) => format_datetime(time, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+async function copy_machine() {
+  if (!invite.value?.machine) return;
+  try {
+    await navigator.clipboard.writeText(invite.value.machine);
+    notify("info", t("已复制电脑编号"));
+  } catch {
+    notify("error", t("复制失败"));
+  }
+}
 </script>
 
 <template>
@@ -115,10 +124,20 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
         <div class="way-pair">
           <!-- The QR box keeps its size while there is no code yet, so the text beside it does not move. -->
           <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
-          <div class="way-qr" :aria-label="t('配对二维码')" v-html="invite?.svg || ''" />
+          <div v-if="invite?.svg" class="way-qr" :aria-label="t('配对二维码')" v-html="invite.svg" />
+          <div v-else class="way-qr is-empty" :aria-label="t('配对二维码')">
+            <span>{{ inviting ? t('正在生成…') : !can_pair ? t('请先勾选“免通行密钥”') : t('选项已变更，请点击“生成”') }}</span>
+          </div>
           <div class="way-pair-text">
-            <p>{{ t('用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入配对码：') }}</p>
+            <p>{{ t('用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入电脑编号和配对码：') }}</p>
             <p class="way-pair-code" :class="{ invisible: !invite }">{{ invite?.code || 'XXXX-XXXX-XXXX' }}</p>
+            <div class="way-pair-machine" :class="{ invisible: !invite?.machine }">
+              <span class="fine-print">{{ t('电脑编号') }}</span>
+              <div class="way-pair-machine-row">
+                <code>{{ invite?.machine || '00000000000000000000000000000000' }}</code>
+                <button type="button" class="panel-button is-plain is-small" :disabled="!invite?.machine" @click="copy_machine">{{ t('复制') }}</button>
+              </div>
+            </div>
             <p class="fine-print" :class="{ invisible: !invite }">{{ invite ? t('{value1} 前有效（2 分钟），只能用一次{value2}{value3}。', { value1: date(invite.expires_at), value2: invite.temporary ? t('；临时设备只授权 1 天') : '', value3: invite.without_passkey ? t('；允许不用通行密钥') : '' }) : '—' }}</p>
           </div>
         </div>
@@ -145,10 +164,14 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .way-warning ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
 .way-pair { display: flex; gap: 16px; align-items: flex-start; }
 .way-qr { flex: none; width: 168px; height: 168px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--panel-tint); overflow: hidden; }
+.way-qr.is-empty { display: flex; align-items: center; justify-content: center; padding: 14px; text-align: center; color: var(--panel-faint); font-size: 12px; line-height: 1.5; }
 .way-qr :deep(svg) { display: block; width: 100%; height: 100%; background: #fff; }
 .way-pair-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
 .way-pair-text p { margin: 0; }
 .way-pair-code { font: 600 18px ui-monospace, Consolas, monospace; letter-spacing: 1px; }
+.way-pair-machine { display: flex; flex-direction: column; gap: 2px; }
+.way-pair-machine-row { display: flex; align-items: center; gap: 8px; }
+.way-pair-machine-row code { font: 500 12px ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
 .way-pair-options { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .way-pair-options > button { margin-left: auto; }
 .fine-print { color: var(--panel-faint); font-size: 12px; line-height: 1.6; }

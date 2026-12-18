@@ -774,5 +774,12 @@
   "旧入口连不上，托管账号没能释放。强制切换时本机照常移除这些账号的绑定，旧入口服务器上它们的记录会残留。": "The old entry cannot be reached, so the hosted accounts were not released. Forcing the switch removes their bindings on this computer as usual, and their records stay behind on the old entry's server.",
   "强制切换": "Force switch",
   "{name} 没能在新入口重新开启外部专家（{reason}），稍后会自动重试。": "{name} could not turn external experts back on under the new entry ({reason}); it will be retried automatically.",
-  "这些托管账号的外部专家已在新入口重新开启，地址变了，请把新地址重新发给外部专家：{value1}": "External experts are turned back on under the new entry for these hosted accounts. Their addresses changed; send the new ones to the experts: {value1}"
+  "这些托管账号的外部专家已在新入口重新开启，地址变了，请把新地址重新发给外部专家：{value1}": "External experts are turned back on under the new entry for these hosted accounts. Their addresses changed; send the new ones to the experts: {value1}",
+  "正在生成…": "Generating…",
+  "选项已变更，请点击“生成”": "Options changed. Click “Generate” to refresh.",
+  "用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入电脑编号和配对码：": "Scan the QR code with the new device's camera. Without a camera, open the site on it and enter the computer ID and pairing code:",
+  "电脑编号": "Computer ID",
+  "复制": "Copy",
+  "已复制电脑编号": "Computer ID copied",
+  "复制失败": "Copy failed"
 }

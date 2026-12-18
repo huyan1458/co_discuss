@@ -299,7 +299,7 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <select v-model="origin" @change="invite = null"><option v-for="url in origins" :key="url">{{ url }}</option><option v-if="has_suffix" value="custom">{{ t('填写地址') }}</option></select>
           <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com" @input="invite = null">
         </label>
-        <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" size="sm" :loading="busy === 'invite'"
+        <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" data-tone="primary" size="sm" :loading="busy === 'invite'"
           :disabled="Boolean(busy) || (origin === 'custom' && !pairing_address) || (ip_address && !without_passkey)" @click="add_device" />
         <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
         <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />

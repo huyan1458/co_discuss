@@ -7636,6 +7636,7 @@ function take_pairing_code() {
   state.device.pairing_code = match[1].toUpperCase();
   state.device.pairing_machine = new URLSearchParams(location.hash.slice(1)).get("machine") || "";
   state.device.pairing_fp = (location.hash.match(/(?:^#|&)fp=([0-9a-f]{32})/) || [])[1] || "";
+  state.device.pairing_nopk = new URLSearchParams(location.hash.slice(1)).get("nopk") === "1";
   history.replaceState(null, "", `${location.pathname}${location.search}`);
   notify("info", t('已读取配对码：打开 设置 → 账号与设备，点“配对”'));
 }
@@ -7648,6 +7649,7 @@ function take_scanned_pairing(text) {
   state.device.pairing_code = code.toUpperCase();
   state.device.pairing_machine = new URLSearchParams(hash).get("machine") || "";
   state.device.pairing_fp = (hash.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
+  state.device.pairing_nopk = new URLSearchParams(hash).get("nopk") === "1";
   return state.device.pairing_code;
 }
 
@@ -7992,6 +7994,32 @@ async function pair_this_device(code, machine_id) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(normal), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-pair-v1\n${machine.id}\n${device.raw}`)));
   const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`codiscuss-pair-passkey\n${normal}\n${device.raw}`)));
+  const finish_pair = async (answer, passkey) => {
+    if (answer.status >= 400) throw new Error(server_text(answer.body?.error_text, answer.body?.error) || t('配对失败'));
+    // The website chose which keys this browser talks to; only the computer showing the code can vouch for them.
+    if (!answer.body?.proof) throw new Error(t('电脑没有证明自己的身份，已停止配对；请把电脑上的 codiscuss 更新到最新版，再重新配对'));
+    const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fingerprint}\n${device.raw}`)));
+    if (answer.body.proof !== vouched) throw new Error(t('回应配对的不是显示这个配对码的电脑，已停止配对；请检查网站上绑定的是不是你自己的电脑'));
+    const old_scope = pairing_scope();
+    if (old_scope !== pairing_scope({ machine_id: machine.id, fingerprint })) {
+      clear_relay_memory();
+      purge_cached_attachments(old_scope);
+    }
+    localStorage.setItem(PAIRED_KEY, JSON.stringify({ machine_id: machine.id, fingerprint }));
+    Object.assign(state.device, { needs: "", pairing_code: "", pairing_fp: "", pairing_machine: "", pairing_nopk: false });
+    state.admin.paired = state.admin.logged_in = true;
+    publish_view();
+    notify(passkey ? "info" : "warning", passkey ? t('这台设备已与电脑配对') : t('这台设备已与电脑配对（经电脑允许不用通行密钥）：不需要每天确认，也不能续期，到期须回电脑前重新配对'));
+    // The owner's profile, settings and the computer's rooms load now that the computer accepts this device.
+    await load_admin_state();
+    await load_launch_settings();
+    if (computer_rooms_only()) connect_computer_rooms();
+  };
+  if (state.device.pairing_nopk) {
+    const first_answer = await pair_exchange(machine, { public_key: device.public_jwk, label: device_label(), proof, passkey: null, origin: location.origin });
+    if (first_answer.status < 400) return finish_pair(first_answer, null);
+    if (first_answer.body?.need !== "passkey") throw new Error(server_text(first_answer.body?.error_text, first_answer.body?.error) || t('配对失败'));
+  }
   // WebAuthn must run on the user's tap, so everything above is ready before the dialog asks for it.
   return passkey_prompt({ title: t('配对这台设备'), description: t('用这台设备的面容、指纹或设备密码确认，完成与电脑的配对。之后打开网页即可使用，无需账号和密码。'), confirm_label: t('继续'),
     run: async () => {
@@ -8021,25 +8049,7 @@ async function pair_this_device(code, machine_id) {
         if (refused.name === "SecurityError") throw new Error(t('IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。'));
         throw passkey_error(refused);
       }
-      if (answer.status >= 400) throw new Error(server_text(answer.body?.error_text, answer.body?.error) || t('配对失败'));
-      // The website chose which keys this browser talks to; only the computer showing the code can vouch for them.
-      if (!answer.body?.proof) throw new Error(t('电脑没有证明自己的身份，已停止配对；请把电脑上的 codiscuss 更新到最新版，再重新配对'));
-      const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fingerprint}\n${device.raw}`)));
-      if (answer.body.proof !== vouched) throw new Error(t('回应配对的不是显示这个配对码的电脑，已停止配对；请检查网站上绑定的是不是你自己的电脑'));
-      const old_scope = pairing_scope();
-      if (old_scope !== pairing_scope({ machine_id: machine.id, fingerprint })) {
-        clear_relay_memory();
-        purge_cached_attachments(old_scope);
-      }
-      localStorage.setItem(PAIRED_KEY, JSON.stringify({ machine_id: machine.id, fingerprint }));
-      Object.assign(state.device, { needs: "", pairing_code: "", pairing_fp: "", pairing_machine: "" });
-      state.admin.paired = state.admin.logged_in = true;
-      publish_view();
-      notify(passkey ? "info" : "warning", passkey ? t('这台设备已与电脑配对') : t('这台设备已与电脑配对（经电脑允许不用通行密钥）：不需要每天确认，也不能续期，到期须回电脑前重新配对'));
-      // The owner's profile, settings and the computer's rooms load now that the computer accepts this device.
-      await load_admin_state();
-      await load_launch_settings();
-      if (computer_rooms_only()) connect_computer_rooms();
+      return finish_pair(answer, passkey);
     } });
 }
 
