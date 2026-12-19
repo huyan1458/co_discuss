@@ -57,6 +57,6 @@ COPY --chmod=755 deploy/entry/codiscuss-entry /usr/local/bin/
 RUN useradd --create-home discuss && mkdir /data && chown discuss:discuss /data
 USER discuss
 ENV HOST=0.0.0.0 PORT=8765 DATABASE_PATH=/data/discuss.sqlite3 PYTHONUNBUFFERED=1
-EXPOSE 8080 8443 8765
+EXPOSE 8080 8081 8443 8765
 VOLUME ["/data"]
 CMD ["sh", "entry/start.sh"]

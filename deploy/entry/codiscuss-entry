@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Start the Docker relay or issue a replacement access code from inside it."""
+"""Start the Docker relay, or manage bound machines and access codes from inside it."""
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -20,10 +21,50 @@ ADMIN_PORT = 8788
 START_TIMEOUT = 30
 STOP_TIMEOUT = 5
 POLL_SECONDS = 0.2
-ADDRESS_HELP = ("Choose one / 请选择一种配置\n"
-                "Domain / 域名  DOMAIN=relay.example.com\n"
-                "Reverse proxy / 已有反代  PUBLIC_URL=https://relay.example.com\n"
-                "Public IP / 公网 IP  PUBLIC_IP=192.0.2.1 [HTTPS_PORT=9443]")
+MACHINE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+ADDRESS_HELP = (
+    "Choose one / 请选择一种配置\n"
+    "Domain / 域名  DOMAIN=relay.example.com\n"
+    "Reverse proxy / 已有反代  PUBLIC_URL=https://relay.example.com\n"
+    "Public IP / 公网 IP  PUBLIC_IP=192.0.2.1 [HTTPS_PORT=9443]"
+)
+CLI_USAGE = (
+    "Usage / 用法:\n"
+    "  codiscuss-entry link\n"
+    "  codiscuss-entry list\n"
+    "  codiscuss-entry revoke <32-hex-machine-id>\n"
+    "  codiscuss-entry pause\n"
+    "  codiscuss-entry resume"
+)
+
+
+def parse_https_origin(raw_url, require_domain=False):
+    """Validate and normalize an HTTPS origin without path, query, fragment or credentials."""
+    parsed = urlsplit(raw_url)
+    host = parsed.hostname or ""
+    if (
+        parsed.scheme != "https"
+        or not host
+        or parsed.username is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", parsed.netloc)
+        or parsed.port == 0
+    ):
+        return None, None
+    if require_domain:
+        if parsed.port:
+            return None, None
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            return None, None
+    fmt_host = f"[{host}]" if ":" in host else host
+    suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
+    return fmt_host, f"https://{fmt_host}{suffix}"
 
 
 def address():
@@ -38,24 +79,61 @@ def address():
         port = int(os.environ.get("HTTPS_PORT", "443"))
         url = f"https://{host}:{port}"
     if domain:
-        url = f"https://{domain}"
-    parsed = urlsplit(url)
-    host = parsed.hostname or ""
-    if (parsed.scheme != "https" or not host or parsed.username is not None
-            or parsed.path not in ("", "/") or parsed.query or parsed.fragment
-            or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", parsed.netloc)
-            or parsed.port == 0 or (domain and (parsed.port or ":" in domain))):
-        raise SystemExit(ADDRESS_HELP)
-    if domain:
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            pass
-        else:
+        if ":" in domain:
             raise SystemExit(ADDRESS_HELP)
-    host = f"[{host}]" if ":" in host else host
-    suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
-    return "domain" if domain else "ip" if ip else "proxy", host, f"https://{host}{suffix}"
+        url = f"https://{domain}"
+    host, origin = parse_https_origin(url, require_domain=bool(domain))
+    if not host:
+        raise SystemExit(ADDRESS_HELP)
+    return ("domain" if domain else "ip" if ip else "proxy"), host, origin
+
+
+def hosted_caddy_setup(mode, primary_origin):
+    """Validate optional hosted sign-in origin/allowlist and emit Caddy snippet into /data/caddy/."""
+    hosted_raw = os.environ.get("HOSTED_ENTRY_URL", "").strip()
+    origins_raw = os.environ.get("HOSTED_PUBLIC_ORIGINS", "").strip()
+    hosted_host, hosted_origin = "", ""
+    if hosted_raw:
+        hosted_host, hosted_origin = parse_https_origin(hosted_raw, require_domain=(mode == "domain"))
+        if not hosted_host:
+            raise SystemExit("Invalid HOSTED_ENTRY_URL (must be HTTPS origin) / HOSTED_ENTRY_URL 须为有效的 HTTPS 根地址")
+        if hosted_origin.lower() == primary_origin.lower():
+            raise SystemExit(
+                "HOSTED_ENTRY_URL must not share the same origin as PUBLIC_URL / "
+                "托管账号登录入口不能与主入口使用同一域名"
+            )
+
+    caddy_dir = DATA / "caddy"
+    caddy_dir.mkdir(parents=True, exist_ok=True)
+    snippet_path = caddy_dir / "hosted.caddy"
+
+    if mode == "domain" and hosted_host:
+        snippet_text = (
+            f"https://{hosted_host} {{\n"
+            "    reverse_proxy 127.0.0.1:8789 {\n"
+            "        header_up -Forwarded\n"
+            "        header_up -X-Real-IP\n"
+            "        header_up -X-CoDiscuss-Hosted-Machine\n"
+            "        header_up -X-CoDiscuss-Public-Origin\n"
+            "        header_up CF-Connecting-IP {client_ip}\n"
+            "    }\n"
+            "}\n"
+        )
+    elif mode == "proxy" and (hosted_origin or origins_raw):
+        snippet_text = (
+            ":8081 {\n"
+            "    reverse_proxy 127.0.0.1:8789 {\n"
+            "        header_up -Forwarded\n"
+            "        header_up -X-Real-IP\n"
+            "        header_up CF-Connecting-IP {client_ip}\n"
+            "    }\n"
+            "}\n"
+        )
+    else:
+        snippet_text = "# Hosted account sign-in socket is inactive.\n"
+
+    snippet_path.write_text(snippet_text, encoding="utf-8")
+    return hosted_host, hosted_origin, str(snippet_path)
 
 
 def statements(schema):
@@ -70,26 +148,83 @@ def statements(schema):
         raise SystemExit("Incomplete schema / 数据库脚本不完整")
 
 
-def admin(path, body=None):
+def admin(path, body=None, method=None, allow_error=False):
     """Call only the unpublished management socket, without proxy environment variables."""
     connection = HTTPConnection("127.0.0.1", ADMIN_PORT, timeout=START_TIMEOUT)
     try:
-        connection.request("GET" if path == "/status" else "POST", path, body)
+        verb = method or ("GET" if path in ("/status", "/machines") else "POST")
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        connection.request(verb, path, body, headers)
         response = connection.getresponse()
-        if response.status != 200:
-            raise SystemExit(f"Relay setup failed / 入口初始化失败 {path} HTTP {response.status}")
-        return json.load(response)
+        raw = response.read()
+        payload = json.loads(raw.decode("utf-8")) if raw else {}
+        if response.status != 200 and not allow_error:
+            detail = payload.get("message") or payload.get("error") or f"HTTP {response.status}"
+            raise SystemExit(f"Management request failed / 管理接口请求失败 {path}: {detail}")
+        return (response.status, payload) if allow_error else payload
     finally:
         connection.close()
 
 
 def link():
-    """Print the single-use code only when unbound or explicitly requested."""
+    """Print a single-use binding code (concurrent codes remain valid for one hour)."""
     code = admin("/link")["code"]
     print("On your computer, run / 在电脑上运行")
     print(f'codiscuss local connect "{code}"')
-    print("Or paste the quoted URL into Self-hosted relay. Single use, valid for one hour.")
-    print("也可将引号内的完整接入码粘贴到管理面板的“自建中转”。一小时内有效，只能用一次。")
+    print("Or paste the quoted URL into Remote Access. Single use, valid for one hour.")
+    print("也可将引号内的完整接入码粘贴到管理面板“远程访问”。一小时内有效，只能用一次。")
+
+
+def fmt_ts(epoch):
+    if not epoch:
+        return "-"
+    return datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+
+
+def list_machines():
+    """List bound computers and registration status."""
+    res = admin("/machines")
+    machines = res.get("machines") or []
+    paused = bool(res.get("registration_paused"))
+    state_label = "PAUSED / 已暂停新注册" if paused else "OPEN / 正常"
+    print(f"Machines: {len(machines)}   Registration: {state_label}")
+    for item in machines:
+        mid = item.get("id", "")
+        name = item.get("name", "")
+        parent = item.get("parent_id")
+        role = f"child of {parent}" if parent else "primary"
+        print(f"  {mid}  {name:<24}  created={fmt_ts(item.get('created_at'))}  seen={fmt_ts(item.get('seen_at'))}  ({role})")
+
+
+def revoke_cmd(machine_id):
+    """Revoke one bound computer (and any hosted child machines under it) and disconnect its relay."""
+    target = machine_id.strip().lower()
+    if not MACHINE_ID_RE.fullmatch(target):
+        raise SystemExit("Machine ID must be 32 lowercase hex characters / 电脑编号须为 32 位小写十六进制字符")
+    status_code, res = admin("/revoke", json.dumps({"machine_id": target}).encode("utf-8"), allow_error=True)
+    if status_code == 200 and res.get("ok"):
+        revoked = ", ".join(res.get("revoked_ids") or [target])
+        status = "removed and disconnected / 已撤销凭据并断开连接" if res.get("removed") else "not bound (relay disconnected) / 未找到记录（已确认断开）"
+        print(f"Revoked {revoked}: {status}")
+        return
+    if res.get("error") == "disconnect_incomplete":
+        revoked = ", ".join(res.get("revoked_ids") or [target])
+        print(f"Credentials revoked for {revoked}, but relay disconnect failed on: / 凭据已撤销，但以下机器断连未确认（可重试本命令）：", file=sys.stderr)
+        for item in res.get("disconnect_failed") or []:
+            regions = ",".join(item.get("regions") or [])
+            print(f"  - {item.get('machine_id')} (regions: {regions})", file=sys.stderr)
+        raise SystemExit(1)
+    detail = res.get("message") or res.get("error") or f"HTTP {status_code}"
+    raise SystemExit(f"Revoke failed / 撤销失败: {detail}")
+
+
+def pause_cmd(paused):
+    """Pause or resume public /api/entry/claim registration in SHARED_RELAY mode."""
+    res = admin("/pause" if paused else "/resume")
+    if res.get("registration_paused"):
+        print("Public registration PAUSED / 已暂停公开领码注册")
+    else:
+        print("Public registration RESUMED / 已恢复公开领码注册")
 
 
 def initialize(worker):
@@ -111,12 +246,38 @@ def terminate(_signum, _frame):
     raise SystemExit(0)
 
 
+def build_workerd_env(origin, host, hosted_host, hosted_origin, snippet_path):
+    """Ensure all optional workerd fromEnvironment bindings exist in os.environ."""
+    defaults = {
+        "SHARED_RELAY": "",
+        "MAX_MACHINES": "",
+        "HOSTED_ENTRY_URL": "",
+        "HOSTED_ALLOWED_MACHINES": "",
+        "HOSTED_PUBLIC_ORIGINS": "",
+        "RATE_LIMIT_PER_MACHINE_RPM": "",
+        "RATE_LIMIT_GLOBAL_RPM": "",
+        "RATE_LIMIT_CLAIM_PER_IP_RPH": "",
+    }
+    for key, val in defaults.items():
+        os.environ.setdefault(key, val)
+    if hosted_origin:
+        os.environ["HOSTED_ENTRY_URL"] = hosted_origin
+    os.environ.update(
+        PUBLIC_URL=origin,
+        ENTRY_HOST=host,
+        HOSTED_ENTRY_HOST=hosted_host,
+        HOSTED_CADDY_SNIPPET=snippet_path,
+        XDG_DATA_HOME=str(DATA),
+        XDG_CONFIG_HOME=str(DATA / "caddy/config"),
+    )
+
+
 def start():
     """Manage the two foreground processes and propagate unexpected exits to Docker."""
     mode, host, origin = address()
     (DATA / "entry").mkdir(exist_ok=True)
-    os.environ.update(PUBLIC_URL=origin, ENTRY_HOST=host, XDG_DATA_HOME=str(DATA),
-                      XDG_CONFIG_HOME=str(DATA / "caddy/config"))
+    hosted_host, hosted_origin, snippet_path = hosted_caddy_setup(mode, origin)
+    build_workerd_env(origin, host, hosted_host, hosted_origin, snippet_path)
     signal.signal(signal.SIGTERM, terminate)
     children = []
     try:
@@ -126,6 +287,10 @@ def start():
         children.append(subprocess.Popen(["caddy", "run", "--adapter", "caddyfile",
                                           "--config", f"Caddyfile.{mode}"], cwd=CONFIG))
         print(f"Relay / 入口 {origin}")
+        if hosted_origin:
+            print(f"Hosted sign-in / 托管登录入口 {hosted_origin}")
+        elif os.environ.get("HOSTED_PUBLIC_ORIGINS", "").strip():
+            print(f"Hosted sign-in / 托管登录白名单 {os.environ['HOSTED_PUBLIC_ORIGINS'].strip()} (:8081)")
         if not admin("/status")["computers"]:
             link()
         print("New access code / 重新生成接入码   docker exec <container> codiscuss-entry link")
@@ -144,9 +309,18 @@ def start():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["link"]:
+    args = sys.argv[1:]
+    if args == ["link"]:
         link()
-    elif sys.argv[1:] == ["start"]:
+    elif args == ["list"]:
+        list_machines()
+    elif len(args) == 2 and args[0] == "revoke":
+        revoke_cmd(args[1])
+    elif args == ["pause"]:
+        pause_cmd(True)
+    elif args == ["resume"]:
+        pause_cmd(False)
+    elif args == ["start"]:
         start()
     else:
-        raise SystemExit("Usage / 用法   codiscuss-entry link")
+        raise SystemExit(CLI_USAGE)

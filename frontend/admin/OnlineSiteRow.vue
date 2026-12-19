@@ -15,12 +15,17 @@ import { relay_health_text } from '../../runner/relay_health_text.mjs';
 
 const { state, reload, notify } = inject("panel");
 const site = computed(() => state.value.online_site || "");
-const KIND_TITLES = { docker: t('Docker 入口'), cloudflare: t('Cloudflare 入口') };
-const title = computed(() => (site.value ? KIND_TITLES[state.value.remote?.kind] || KIND_TITLES.cloudflare : t('未启用')));
+const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
+const is_official = computed(() => kind.value === "official");
+const KIND_TITLES = { official: t('官方中转'), docker: t('Docker 入口'), cloudflare: t('Cloudflare 入口') };
+const title = computed(() => (site.value ? KIND_TITLES[kind.value] || KIND_TITLES.cloudflare : t('未启用')));
 const relay = computed(() => relay_health_text(site.value, state.value.relay_health, t));
 // The own domain counts as on as the hosted accounts' entry cards judge it (HostingCards.vue): set up and switched on.
 const own_domain = computed(() => Boolean(state.value.entry?.tunnel_enabled && state.value.entry?.tunnel));
 const usage = computed(() => !state.value.hosting ? t('在外面用其他设备使用这台电脑、邀请外部专家时需要')
+  : is_official.value ? (own_domain.value
+    ? t('供你在外面使用这台电脑、邀请外部专家及接单；托管账号走 Cloudflare 隧道')
+    : t('供你在外面使用这台电脑、邀请外部专家及接单；未开放这台电脑的托管账号登录'))
   // With the relay on beside the domain, accounts get the domain's address yet the relay's still signs them in (#5789).
   : own_domain.value ? (state.value.entry?.relay_enabled ? t('你在外面使用这台电脑、邀请外部专家时经过它；托管账号默认走 Cloudflare 隧道，也可以经它登录')
     : t('只供你自己在外面使用这台电脑、邀请外部专家；托管账号走 Cloudflare 隧道，不经过它'))
@@ -40,9 +45,15 @@ watch(site, async (current) => {
   } catch { /* Non-blocking background check */ }
 }, { immediate: true });
 
-const protocol_outdated = computed(() => Boolean(site.value && entry_protocol.value?.reachable && entry_protocol.value.compatible === false));
+const upgrade_command = computed(() => {
+  if (is_official.value) return "";
+  return state.value.remote?.upgrade_command || entry_protocol.value?.upgrade_command || "";
+});
+const protocol_outdated = computed(() => Boolean(
+  site.value && !is_official.value && entry_protocol.value?.reachable && entry_protocol.value.compatible === false,
+));
 const protocol_warning = computed(() => protocol_outdated.value
-  ? t('入口协议或引导壳过旧，请更新入口以启用网页自动跟版（点更多复制升级命令）')
+  ? t('入口协议或引导壳过旧，请更新入口以启用网页自动跟版')
   : "");
 // Set once unbinding failed to release a hosted account on an entry that cannot be reached: it may then be forced.
 const forceable = ref(false);
@@ -108,13 +119,13 @@ async function copy(text) {
 const close = (open) => { if (!open) dialog.value = ""; };
 // The row keeps what is read or used often (region, reconnect); setup and unbinding wait behind "⋯".
 const more_items = computed(() => [
-  ...(protocol_outdated.value && entry_protocol.value?.upgrade_command ? [[{
+  ...(protocol_outdated.value && upgrade_command.value ? [[{
     label: t('复制入口升级命令'),
     icon: "i-lucide-terminal",
-    onSelect: () => copy(entry_protocol.value.upgrade_command),
+    onSelect: () => copy(upgrade_command.value),
   }]] : []),
   [{ label: t('其他访问地址'), icon: "i-lucide-globe", onSelect: show_origins },
-    { label: t('生成接入码'), icon: "i-lucide-ticket", description: t('在部署线上网站的电脑上，为其他电脑生成绑定用的接入码'), disabled: Boolean(busy.value), onSelect: start_making }],
+    ...(is_official.value ? [] : [{ label: t('生成接入码'), icon: "i-lucide-ticket", description: t('在部署线上网站的电脑上，为其他电脑生成绑定用的接入码'), disabled: Boolean(busy.value), onSelect: start_making }])],
   [{ label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { forceable.value = false; dialog.value = "unbind"; } }],
 ]);
 </script>
@@ -131,7 +142,9 @@ const more_items = computed(() => [
     </div>
     <!-- The same controls in the same places bound or not: unbound they are greyed, and binding is in the cards below. -->
     <div class="panel-side" :title="site ? undefined : t('未启用')">
-      <RelayRegion :disabled="!site" />
+      <button v-if="protocol_outdated && upgrade_command" type="button" class="panel-button is-outline is-small"
+        :title="upgrade_command" @click="copy(upgrade_command)"><UIcon name="i-lucide-copy" />{{ t('复制升级命令') }}</button>
+      <RelayRegion :disabled="!site || kind !== 'cloudflare'" :title="site && kind !== 'cloudflare' ? t('Docker 与官方中转使用服务器所在地区') : undefined" />
       <RelayReconnect :disabled="Boolean(busy)" />
       <UDropdownMenu :items="more_items" :content="{ align: 'end' }" :disabled="!site">
         <button type="button" class="panel-icon-button" :disabled="!site" :title="site ? t('更多操作') : t('未启用')" :aria-label="t('更多操作')"><UIcon name="i-lucide-ellipsis" /></button>
@@ -153,13 +166,13 @@ const more_items = computed(() => [
     </template>
   </UModal>
 
-  <UModal :open="dialog === 'unbind'" :title="t('解绑自建中转')" @update:open="close">
+  <UModal :open="dialog === 'unbind'" :title="t('解绑当前入口')" @update:open="close">
     <template #body>
-      <p class="panel-note"><UIcon name="i-lucide-triangle-alert" />{{ t('解绑后，已配对的设备不能再从 {value1} 连到这台电脑；之后重新绑定需要新的绑定令牌。', { value1: site }) }}</p>
+      <p class="panel-note"><UIcon name="i-lucide-triangle-alert" />{{ t('解绑后，已配对的设备不能再从 {value1} 连到这台电脑；之后重新绑定需要重新启用或使用新的绑定令牌。', { value1: site }) }}</p>
       <p v-if="forceable" class="panel-note is-amber"><UIcon name="i-lucide-triangle-alert" />{{ t('入口连不上，托管账号没能释放。强制解绑时本机照常移除这些账号的绑定，入口服务器上它们的记录会残留。') }}</p>
       <div class="panel-form-foot">
         <button type="button" class="panel-button is-plain" @click="dialog = ''">{{ t('取消') }}</button>
-        <button type="button" class="panel-button is-primary" :disabled="Boolean(busy)" @click="change('disconnect', forceable ? { force: true } : {}, t('已解绑自建中转'))"><UIcon v-if="busy === 'disconnect'" name="i-lucide-loader" class="animate-spin" />{{ forceable ? t('强制解绑') : t('解绑') }}</button>
+        <button type="button" class="panel-button is-primary" :disabled="Boolean(busy)" @click="change('disconnect', forceable ? { force: true } : {}, t('已解绑当前入口'))"><UIcon v-if="busy === 'disconnect'" name="i-lucide-loader" class="animate-spin" />{{ forceable ? t('强制解绑') : t('解绑') }}</button>
       </div>
     </template>
   </UModal>

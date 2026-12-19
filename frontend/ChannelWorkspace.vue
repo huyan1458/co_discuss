@@ -395,6 +395,7 @@ const services_page = ref(false);
 const experience_page = ref(false);
 // The strategy branch the experience page opens (`{ branch }` on discuss:experience, from a room's 经验页); "" for the default one.
 const experience_branch = ref("");
+const experience_target = ref(null);
 const can_open_experience = computed(() => !share.value && !order_mode && !view.value.guest
   && Boolean(view.value.admin?.local || view.value.admin?.logged_in));
 let experience_jump = 0;
@@ -409,6 +410,9 @@ function open_experience(event) {
   }
   experience_jump += 1;
   experience_branch.value = typeof event?.detail?.branch === "string" ? event.detail.branch : "";
+  experience_target.value = typeof event?.detail?.id === "string" && event.detail.id
+    ? { id: event.detail.id, seq: experience_jump }
+    : null;
   workflow_library.close_page(() => {
     nav_open.value = false;
     modal.value = "";
@@ -1133,7 +1137,7 @@ function resize_nav_by_key(event) {
       <div v-else-if="workflow_page" class="channel-body channel-workflow-body"><WorkflowLibrary /></div>
       <div v-else-if="invited_page" class="channel-body"><div class="channel-content"><InvitedRoomPage /></div></div>
       <div v-else-if="services_page" class="channel-body"><ServicesPage :key="view.file_cache_scope" @settings="order_settings" @watch-room="choose_room" /></div>
-      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="`${view.file_cache_scope}:${experience_branch}`" :branch="experience_branch" @open-message="open_room_message" /></div></div>
+      <div v-else-if="experience_page" class="channel-body"><div class="channel-content"><ExperienceDocsPage :key="`${view.file_cache_scope}:${experience_branch}`" :branch="experience_branch" :target="experience_target" @open-message="open_room_message" /></div></div>
       <div v-else-if="analytics_page" class="channel-body"><div class="channel-content"><AnalyticsPage @open-room="choose_room" @open-message="open_room_message" /></div></div>
       <!-- MOSS's first page, in the look of its conversation: its picture and one line in the middle, then the choice (#15610). -->
       <div v-if="steward_setup" class="channel-body"><div class="channel-content"><div class="steward-setup-page">

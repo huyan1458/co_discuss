@@ -57,6 +57,7 @@ export const HELP = t(`用法：codiscuss admin <命令> [参数]（与管理面
 管理员入口
   site status                              本地网页地址、线上网站地址、当前接法与已配对设备数
   site connect <接入码|线上网站地址> [绑定令牌] [--kind docker|cloudflare] [--switch [--force]]  绑定自建中转（管理员外出、邀请外部专家用）；在部署该网站的电脑上只填线上网站地址即可；已绑定别的入口时加 --switch 切换，旧入口下已配对的设备要在新入口重新扫码；旧入口连不上、释放托管账号失败时再加 --force，旧入口服务器上这些账号的记录会残留
+  site official [--switch [--force]]       启用官方中转并自动绑定。切换入口须加 --switch，切换后需重新配对设备并重发邀请和接单链接
   site disconnect [--force]                解绑自建中转，已配对的设备不能再连到这台电脑；入口连不上、释放托管账号失败时加 --force
   site pair [--temporary] [--without-passkey]  在当前入口添加设备：输出配对链接、配对码与到期时间
   site origins [list|add <url> [--subdomains]|remove <url>] 管理其他访问地址；仅撤销失去覆盖的设备
@@ -444,6 +445,10 @@ async function site_command(call, [action, first, second], values) {
       ...(protocol && state.online_site ? { protocol } : {}) };
   }
   if (action === 'protocol') return call('site/protocol');
+  if (action === 'official') {
+    if (first || values.kind !== undefined || (values.force && !values.switch)) throw new Error(HELP);
+    return call('site/official', { ...(values.switch ? { switch: true } : {}), ...(values.force ? { force: true } : {}) });
+  }
   if (action === 'connect') {
     if ((values.kind !== undefined && !['docker', 'cloudflare'].includes(values.kind)) || (values.force && !values.switch)) throw new Error(HELP);
     return call('site/connect', { site: need(first, t('站点')), setup_key: second || '',

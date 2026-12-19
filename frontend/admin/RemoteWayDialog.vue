@@ -28,8 +28,10 @@ const forceable = ref(false);
 const reenabled = ref([]);
 const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
 const site = computed(() => state.value.online_site || "");
+const official_url = computed(() => state.value.remote?.official_url || "https://docker.codiscuss.com");
 const switching = computed(() => Boolean(site.value) && props.start === "code");
-const TITLES = { docker: t("Docker 入口"), cloudflare: t("Cloudflare 入口") };
+const is_official = computed(() => props.way === "official");
+const TITLES = { official: t("官方中转"), docker: t("Docker 入口"), cloudflare: t("Cloudflare 入口") };
 const title = computed(() => (step.value === "pair" ? t("添加设备") : switching.value ? t("切换到{value1}", { value1: TITLES[props.way] }) : t("启用{value1}", { value1: TITLES[props.way] })));
 const HOW = {
   docker: t("在服务器上运行 docker exec 容器名 codiscuss-entry link，复制引号里的整段。"),
@@ -52,12 +54,14 @@ watch(() => props.open, (open) => {
   if (step.value === "pair") make_invite();
 }, { immediate: true });
 
-/** Bind the pasted code, or switch to it when another entry is bound; then go on to pairing. */
+/** Bind the pasted code (or claim one automatically for the official relay), then go on to pairing. */
 async function bind() {
   busy.value = true;
   try {
-    const result = await call("site/connect", { site: code.value.trim(), kind: props.way, ...(switching.value ? { switch: true } : {}), ...(forceable.value ? { force: true } : {}) });
-    notify("info", result.replaced ? t("已切换到 {value1}", { value1: result.site }) : t("已启用 {value1}", { value1: result.site }));
+    const result = is_official.value
+      ? await call("site/official", { ...(switching.value ? { switch: true } : {}), ...(forceable.value ? { force: true } : {}) })
+      : await call("site/connect", { site: code.value.trim(), kind: props.way, ...(switching.value ? { switch: true } : {}), ...(forceable.value ? { force: true } : {}) });
+    notify("info", (result.replaced || switching.value) ? t("已切换到 {value1}", { value1: result.site || official_url.value }) : t("已启用 {value1}", { value1: result.site || official_url.value }));
     reenabled.value = result.reenabled_accounts || [];
     for (const failed of result.reenable_failed || []) notify("error", t("{name} 没能在新入口重新开启外部专家（{reason}），稍后会自动重试。", failed));
     await reload();
@@ -104,18 +108,19 @@ async function copy_machine() {
           <UIcon name="i-lucide-triangle-alert" />
           <ul>
             <li>{{ t('{value1} 台已配对设备不能再连到这台电脑，要在新入口重新扫码。', { value1: state.remote?.devices || 0 }) }}</li>
-            <li>{{ t('已发出的外部专家邀请链接和接单链接指向旧入口，要重新生成。') }}</li>
+            <li>{{ t('已发出的外部专家邀请链接和接单链接指向旧入口，要重新生成并重发。') }}</li>
             <li v-if="inviting_accounts.length">{{ t('这些托管账号的外部专家地址会换成新入口的，切换后需把新地址重新发给他们：{value1}', { value1: inviting_accounts.join('、') }) }}</li>
             <li v-if="forceable">{{ t('旧入口连不上，托管账号没能释放。强制切换时本机照常移除这些账号的绑定，旧入口服务器上它们的记录会残留。') }}</li>
           </ul>
         </div>
-        <label class="panel-field">{{ t('接入码') }}
+        <p v-if="is_official" class="panel-note"><UIcon name="i-lucide-info" />{{ t('将自动向官方共享中转（{value1}）申请一次性接入码并绑定这台电脑。中转不保存房间正文；授权外部专家读取的文件会传到对方电脑与模型服务商。', { value1: official_url }) }}</p>
+        <label v-else class="panel-field">{{ t('接入码') }}
           <textarea v-model="code" class="panel-input way-code" rows="3" :readonly="busy" placeholder="https://relay.example.com/#codiscuss-bind=…" autocomplete="off" spellcheck="false"></textarea>
           <small>{{ HOW[way] }}</small>
         </label>
         <div class="panel-form-foot">
           <button type="button" class="panel-button is-plain" :disabled="busy" @click="close(false)">{{ t('取消') }}</button>
-          <button type="submit" class="panel-button is-primary" :disabled="!code.trim() || busy">
+          <button type="submit" class="panel-button is-primary" :disabled="(!is_official && !code.trim()) || busy">
             <UIcon v-if="busy" name="i-lucide-loader" class="animate-spin" />{{ forceable ? t('强制切换') : switching ? t('切换') : t('启用') }}</button>
         </div>
       </form>

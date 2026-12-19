@@ -936,9 +936,12 @@ watch(() => [room.value.id, is_bot_window.value], () => {
           </div>
           <div>
             <dt>{{ t("MCP 地址") }}</dt>
-            <dd class="overview-address">
-              <code class="notranslate" translate="no">{{ bot_entry?.mcp_url || "—" }}</code>
-              <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!bot_entry?.mcp_url" :aria-label="t('复制 MCP 地址')" @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)" />
+            <dd class="overview-destroy">
+              <div class="overview-address">
+                <code class="notranslate" translate="no">{{ bot_entry?.mcp_url || "—" }}</code>
+                <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!bot_entry?.mcp_url" :aria-label="t('复制 MCP 地址')" @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)" />
+              </div>
+              <span v-if="bot_entry?.mcp_url_changed" class="overview-muted" role="status">{{ t("中转已变更，请将上方最新 MCP 地址更新到 {platform} 后再测试连接。", { platform: bot_platform_label || t("外部 Bot") }) }}</span>
             </dd>
           </div>
           <div>

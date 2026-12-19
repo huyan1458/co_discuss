@@ -4,9 +4,9 @@ Away from home, open the online site on a phone, tablet, or another computer. En
 
 ## Is there an online site ready to use?
 
-Installing from npm gives you a local site. For remote access, ask an existing relay's operator for a single-use access code or deploy your own [Docker relay](../deployment.md#docker) or free Cloudflare Pages, D1 and relay Worker.
+Installing from npm gives you a local site. For remote access, turn on **Official relay (Recommended)** in one click under **Remote access** in the management panel, or deploy your own [Docker relay](../deployment.md#docker) or free Cloudflare Pages, D1 and relay Worker.
 
-The online site does not store rooms or messages and has no account passwords. It stores the computers you link and their signed device lists. Room data stays on your computer.
+The relay does not store room messages and has no account passwords. It stores only the computers you link and their signed device lists, while room data is stored on your computer (files authorized for external experts are transmitted to the expert's computer and model provider).
 
 For help deploying or updating your Cloudflare site, select “Ask the platform steward to deploy” in the device pairing area of Settings. The steward verifies the resources and asks before each Cloudflare write. The deployment conversation stays on your computer. If you switch AI apps, use “Past conversations” under “Steward configuration” on the [Platform steward page](steward.md).
 
@@ -24,6 +24,8 @@ If you installed with npm install --global codiscuss, you need the source reposi
 
 ### 1. Link your computer to the online site
 
+**Official relay (Recommended)**. Open **Remote access** in the management panel on your computer and click **Turn on** on the **Official relay** card. The panel requests a single-use access code from the official shared relay (`https://docker.codiscuss.com`), binds your computer automatically, and immediately shows the pairing QR code (step 2). The official shared relay supports your paired phones and tablets, temporary guests, external experts, and order links; it does not offer hosted-account sign-in.
+
 **Docker**. On your server, run `docker logs codiscuss-entry`. Run the complete `codiscuss local connect "access-code"` command on your AI computer, or open **Remote access** in its management panel, click **Turn on** on the **Docker entry** card and paste the entire quoted value. The code works once for one hour. When it expires or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Continue to step 2.
 
 **Cloudflare**. Choose either method below on your AI computer.
@@ -35,7 +37,7 @@ If you installed with npm install --global codiscuss, you need the source reposi
 
 Once the panel has bound the entry, the same dialog goes on to show the pairing QR code, so you can do step 2 right away. To add more devices later, click **Add device** in the **Devices** row of **Remote access**.
 
-**Switching to another entry** (for example from Cloudflare to Docker): click **Switch** on the other card in **Remote access** and paste the new entry's access code. A computer uses one entry at a time. Before switching, the dialog lists what happens: paired devices must scan again on the new entry; external expert invite links and order links already sent point to the old entry and must be made again; hosted accounts inviting external experts through the old entry are turned back on under the new entry once the switch succeeds, so their external expert addresses change and must be sent to the experts again (if an account cannot be turned back on, a notice appears at the bottom right and it is retried automatically). If the new entry cannot be bound (the code expired or was used, or the network is down), the computer stays on the old one. While the hosted accounts' **Self-hosted relay** is on, switching is refused; turn it off first. On the command line, use `codiscuss admin site connect <access-code> --switch`. `codiscuss local connect` does not switch: while the computer is connected to another entry, it refuses and points you to that command.
+**Switching to another entry** (for example from the official relay or Cloudflare to your own Docker entry): click **Switch** on the target card in **Remote access** (switching to the official relay needs no code; switching to a self-hosted entry asks for its access code). A computer uses one entry at a time. Before switching, the dialog lists what happens: paired devices must scan again on the new entry; external expert invite links and order links already sent point to the old entry and must be made and sent again; hosted accounts inviting external experts through the old entry are turned back on under the new entry once the switch succeeds, so their external expert addresses change and must be sent to the experts again (if an account cannot be turned back on, a notice appears at the bottom right and it is retried automatically). If the new entry cannot be bound (the code expired or was used, or the network is down), the computer stays on the old one. While **Use current entry** under **Hosted access** is on, switching is refused; turn it off first. On the command line, use `codiscuss admin site connect <access-code> --switch`. `codiscuss local connect` does not switch: while the computer is connected to another entry, it refuses and points you to that command.
 
 If the old entry can no longer be reached (its server is off, for example), the switch stops at releasing the hosted accounts and the computer stays on the old entry. The dialog's button then becomes **Force switch**: the accounts' bindings on this computer are removed as usual, and their records stay behind on the old entry's server. On the command line, add `--force` after `--switch`. Unlinking meets the same case with **Force unbind** in its confirmation, or `codiscuss admin site disconnect --force`.
 

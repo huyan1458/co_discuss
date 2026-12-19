@@ -107,7 +107,7 @@ The [User Guide](docs/en/guide/README.md) covers each of these in full.
 ### Away from your desk
 
 - **Decide from a chat app** — With the local service online and notifications enabled, a question left unanswered for three minutes goes to the primary channel first. If delivery fails, the service tries the next enabled channel. Reply with the option number. Your computer connects directly to Telegram, Discord, Lark/Feishu, QQ or WeChat. [Voice and notifications](docs/en/guide/voice.md)
-- **Open the whole room on your phone**: link your computer to a self-hosted relay (Docker or free Cloudflare), then scan to pair a phone or tablet. Your computer must be online. For Cloudflare in mainland China, choose a relay region that suits your network and try a proxy if evening traffic is slow. [Phone and remote use](docs/en/guide/remote.md)
+- **Open the whole room on your phone**: turn on the official relay in one click from the admin panel, or link your computer to a self-hosted relay (Docker or free Cloudflare), then scan to pair a phone or tablet. Your computer must be online. For Cloudflare in mainland China, choose a relay region that suits your network and try a proxy if evening traffic is slow. [Phone and remote use](docs/en/guide/remote.md)
 - **Voice**: read-aloud and voice input, which can run locally. [Voice and notifications](docs/en/guide/voice.md)
 
 ### Records and administration
@@ -164,9 +164,10 @@ By default, `codiscuss setup` installs the room site on your computer. For remot
 
 | Way | For | Where rooms live | Requires |
 |---|---|---|---|
-| **[Docker relay](docs/en/deployment.md#docker)** | Accessing your computer through your own server | Your computer | Docker server and HTTPS, preferably a domain. IP-only access requires No passkey and skips daily confirmation and renewal |
-| **Self-hosted relay** (Cloudflare Pages + D1 + Durable Object) | Using your own phone or tablet away from your desk | Your computer | A free Cloudflare account; devices paired at the computer |
-| **Cloudflare Tunnel** | Hosted-account users signing in from the internet | Your computer (hosted instances) | A domain on Cloudflare; Windows |
+| **[Official relay (Recommended)](docs/en/guide/remote.md)** | Zero-setup remote access from your phone or tablet, guests and external experts | Your computer | Turn on in one click in the admin panel and pair at the computer (relay stores no room messages; hosted-account sign-in not offered) |
+| **[Docker relay](docs/en/deployment.md#docker)** | Accessing your computer through your own server (optional `HOSTED_ENTRY_URL` for hosted sign-in) | Your computer | Docker server and HTTPS, preferably a domain. IP-only access requires No passkey and skips daily confirmation and renewal |
+| **Self-hosted relay** (Cloudflare Pages + D1 + Durable Object) | Using your own phone or tablet away from your desk, or hosted sign-in without your own domain | Your computer | A free Cloudflare account; devices paired at the computer |
+| **Cloudflare Tunnel** | Hosted-account users signing in directly on your own domain | Your computer (hosted instances) | A domain on Cloudflare; Windows |
 | **Advanced · self-hosted Python site (Docker `site`)** | Keeping rooms on a server | The server | A server; you run HTTPS and access control |
 
 The two kinds of user are protected differently:

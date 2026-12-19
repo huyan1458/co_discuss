@@ -598,8 +598,11 @@ export function entry_settings(data) {
   const known_mode = ['local', 'relay', 'tunnel'].includes(saved.mode);
   const relay_enabled = typeof saved.relay_enabled === 'boolean' ? saved.relay_enabled : saved.mode === 'relay';
   const tunnel_enabled = typeof saved.tunnel_enabled === 'boolean' ? saved.tunnel_enabled : known_mode ? saved.mode === 'tunnel' : Boolean(tunnel);
-  return { port: Number.isInteger(saved.port) ? saved.port : DEFAULT_ENTRY_PORT, public_url: typeof saved.public_url === 'string' ? saved.public_url : '',
+  const result = { port: Number.isInteger(saved.port) ? saved.port : DEFAULT_ENTRY_PORT, public_url: typeof saved.public_url === 'string' ? saved.public_url : '',
     running: saved.running === true, tunnel, relay_enabled, tunnel_enabled, relay_url: typeof saved.relay_url === 'string' ? saved.relay_url : '' };
+  if (typeof saved.relay_site === 'string' && saved.relay_site) result.relay_site = saved.relay_site;
+  if (typeof saved.relay_machine === 'string' && saved.relay_machine) result.relay_machine = saved.relay_machine;
+  return result;
 }
 
 /**
@@ -619,6 +622,15 @@ export function save_entry_settings(data, changes) {
   if (changes.relay_enabled !== undefined) next.relay_enabled = Boolean(changes.relay_enabled);
   if (changes.tunnel_enabled !== undefined) next.tunnel_enabled = Boolean(changes.tunnel_enabled);
   if (changes.relay_url !== undefined) next.relay_url = public_origin(changes.relay_url);
+  if (changes.relay_site !== undefined) {
+    if (changes.relay_site) next.relay_site = public_origin(changes.relay_site);
+    else delete next.relay_site;
+  }
+  if (changes.relay_machine !== undefined) {
+    const machine = typeof changes.relay_machine === 'string' ? changes.relay_machine.trim() : '';
+    if (machine) next.relay_machine = machine;
+    else delete next.relay_machine;
+  }
   if (changes.port !== undefined) {
     const port = Number(changes.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('入口端口须为 1–65535 的整数');

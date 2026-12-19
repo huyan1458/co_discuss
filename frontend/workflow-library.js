@@ -38,14 +38,90 @@ function parse_key(key) {
 }
 
 /**
- * Why a listed workflow cannot be used on this computer now, or "": it cannot be read, or some cards name software
- * this computer has not set up (their members could not join). A paused workflow is the user's choice, not a fault.
+ * Why a listed workflow has unavailable cards or cannot be read, or "".
+ * Differentiates user-disabled software (`software_disabled`), missing setup (`unconfigured`),
+ * unavailable model (`model_unavailable`), and exhausted quota (`quota_exhausted`).
  */
 export function workflow_problem(item) {
   if (item.error) return t("无法读取：{value1}", { value1: item.error });
   if (!item.unavailable?.length) return "";
-  const cards = item.unavailable.map((card) => `${card.label}（${card.platform}）`).join("、");
-  return t("本机未配置这些卡片的软件：{value1}。可在工作流页的“专家配置”里换用本机已有的软件", { value1: cards });
+  const fmt = (cards) => cards.map((card) => card.model ? `${card.label}（${card.platform} / ${card.model}）` : `${card.label}（${card.platform}）`).join("、");
+  const groups = { software_disabled: [], unconfigured: [], model_unavailable: [], quota_exhausted: [] };
+  for (const card of item.unavailable) {
+    const key = Object.hasOwn(groups, card.reason) ? card.reason : "unconfigured";
+    groups[key].push(card);
+  }
+  const parts = [];
+  if (groups.software_disabled.length) {
+    parts.push(t("以下卡片的软件已停用：{value1}。可前往「设置 → AI 软件」重新启用，或在工作流页的“专家配置”里更换软件", { value1: fmt(groups.software_disabled) }));
+  }
+  if (groups.unconfigured.length) {
+    parts.push(t("本机未配置这些卡片的软件：{value1}。请先配置软件，或在工作流页的“专家配置”里换用本机已有的软件", { value1: fmt(groups.unconfigured) }));
+  }
+  if (groups.model_unavailable.length) {
+    parts.push(t("以下卡片的模型不可用：{value1}。可在工作流页的“专家配置”里更换模型或软件", { value1: fmt(groups.model_unavailable) }));
+  }
+  if (groups.quota_exhausted.length) {
+    parts.push(t("以下卡片的软件额度已用完：{value1}。可在工作流页的“专家配置”里更换软件", { value1: fmt(groups.quota_exhausted) }));
+  }
+  return parts.join("；");
+}
+
+const SIDEBAR_ALERT_REASONS = new Set(["unconfigured", "model_unavailable"]);
+
+/**
+ * Whether an enabled workflow should light the sidebar fault dot: unreadable (`error`) or missing setup/model.
+ * Manually disabled software (`software_disabled`) is a user choice and does not trigger a fault alert.
+ */
+export function workflow_needs_care(item) {
+  if (!item || item.disabled) return false;
+  if (item.error) return true;
+  return Boolean(item.unavailable?.some((card) => SIDEBAR_ALERT_REASONS.has(card.reason || "unconfigured")));
+}
+
+/**
+ * If a workflow card cannot start on this computer right now, return its `unresolved_cards` entry; otherwise null.
+ * Checks the runner-reported `unavailable` list first (includes quota/model/disabled/unconfigured), then live local state.
+ */
+export function workflow_card_unavailable(agent, unavailable_list, view, bridge, relay = null) {
+  const platform = bridge.platform_of(agent.name) || agent.name;
+  const listed = (Array.isArray(unavailable_list) ? unavailable_list : []).find(
+    (item) => item.card === agent.card && (!item.sub_workflow || item.sub_workflow === agent.sub_workflow),
+  );
+  if (listed) {
+    return {
+      card: agent.card,
+      label: agent.label || listed.label || agent.card,
+      platform: listed.platform || platform,
+      reason: listed.reason || "unconfigured",
+      ...(listed.model || agent.model ? { model: listed.model || agent.model } : {}),
+      ...(agent.sub_workflow ? { sub_workflow: agent.sub_workflow } : {}),
+    };
+  }
+  const make = (reason, model = agent.model) => ({
+    card: agent.card,
+    label: agent.label || agent.card,
+    platform,
+    reason,
+    ...(model ? { model } : {}),
+    ...(agent.sub_workflow ? { sub_workflow: agent.sub_workflow } : {}),
+  });
+  if (relay) return relay.clients?.[platform] ? null : make("unconfigured");
+  if (!view?.launch?.available) return null;
+  if (bridge.platform_disabled?.(platform)) return make("software_disabled");
+  if (!bridge.platform_configured?.(platform)) return make("unconfigured");
+  const profile = view.launch.profiles?.[platform] || {};
+  if (profile.adapter === "api") {
+    if (!(profile.base_url && profile.api_protocol && profile.api_key_ref && (agent.model || profile.model))) return make("unconfigured");
+  } else if (!profile.adapter || !(profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable)) {
+    return make("unconfigured");
+  }
+  if (bridge.software_unavailable?.(profile)) return make("unconfigured");
+  if (agent.model) {
+    const model_state = bridge.launch_model_state?.(agent.name, view.launch, { ...profile, model: agent.model }, true);
+    if (model_state?.unknown) return make("model_unavailable", agent.model);
+  }
+  return null;
 }
 
 /**
@@ -501,7 +577,7 @@ function create_library({ view, bridge }) {
     }
   });
   watch(available, (value) => { if (value) refresh_list({ force: true }); }, { immediate: true });
-  watch([global_workflows, project_workflows], () => { if (page_open.value) load_all(); });
+  watch([global_workflows, project_workflows], () => { if (page_open.value || all_list.value) load_all(); });
   watch(page_open, (open) => { if (open) refresh_list(); });
   // Reload workflows whenever the open room or its project directories change.
   watch(() => [current_room_id.value, view.value.launch.room_models?.project_directory || "",
@@ -748,11 +824,12 @@ function create_library({ view, bridge }) {
     finally { pending_items.value.delete(key); }
   }
 
-  /** Why a workflow cannot start a room now, or "": paused, unreadable, or some cards' software is not set up here. */
+  /** Why a workflow cannot start a room now, or "": paused or unreadable. Unavailable cards still allow starting. */
   function start_problem(item) {
     if (!item) return t("工作流已不在库里");
     if (item.disabled) return t("工作流已停用，启用后才能用它建房");
-    return workflow_problem(item);
+    if (item.error) return t("无法读取：{value1}", { value1: item.error });
+    return "";
   }
 
   /** 新建房间并启用: open the new-room panel with this workflow chosen (a project workflow also chooses its project). */
@@ -760,6 +837,7 @@ function create_library({ view, bridge }) {
     const problem = start_problem(item);
     if (problem) { bridge.notify("warning", problem); return; }
     start_request.value = { scope: item.scope || "global", id: item.id, label: item.label || item.id,
+      ...(Array.isArray(item.unavailable) && item.unavailable.length ? { unavailable: item.unavailable } : {}),
       ...(item.scope === "project" ? { project_id: item.project_id, project_name: item.project_name || "", ...(item.saved_project_id ? { saved_project_id: item.saved_project_id } : {}) } : {}), at: Date.now() };
   }
 

@@ -10,3 +10,4 @@ import Caddyfile.common
 :8080 {
     import entry
 }
+import {$HOSTED_CADDY_SNIPPET}

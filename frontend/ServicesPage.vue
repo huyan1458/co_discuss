@@ -1,5 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 import { check_problem_text as problem_text, code_state, drop_link, hire_draft, hire_expert_name, hire_isolation, hire_member, keep_link, load_order_detail, load_order_links, order_command, order_links_state } from "./order-links.js";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -49,8 +50,11 @@ const CHECK_DELAY_MS = 400;
 const CHECKS = {
   template: { label: t("模板里的成员都能由本机直接启动"), target: "create" },
   workflow: { label: t("工作流已启用，每张卡片的成员都能用"), target: "workflows" },
+  host_candidates: { label: t("主持人候选列表可用"), target: "create" },
   site: { label: t("电脑已接入线上站点"), target: "remote" },
 };
+const HOST_CANDIDATES_MAX = 10;
+const DEFAULT_MODEL = "__default__";
 const CHANNELS = [{ value: "site", label: t("网站"), icon: "i-lucide-globe" },
   { value: "hire", label: t("借出专家"), icon: "i-lucide-log-in" },
   { value: "api", label: t("接口"), icon: "i-lucide-plug", reason: t("还不支持，下一批再做") },
@@ -62,7 +66,7 @@ const loading = ref(false);
 const creating = ref(false);
 const service_list = ref(null);
 const blank_form = () => ({ title: "", intro: "", contact: "", template_id: "", brief: "", service_note: "", expert: "", member: null, channel: "site", mode: "time",
-  timeout_minutes: TIMEOUT_DEFAULT, hire: { capacity: 2, minutes: 60, answers: 30, public_web: false, lender_read_roots: [] } });
+  timeout_minutes: TIMEOUT_DEFAULT, host_candidates: [], hire: { capacity: 2, minutes: 60, answers: 30, public_web: false, lender_read_roots: [] } });
 const form = ref(blank_form());
 const deleting_link = ref(null);
 
@@ -109,12 +113,81 @@ function settle_spans() {
   for (const picker of Object.values(span_pickers)) picker?.settle();
 }
 // What the check and the listing are made of; the revision binds the two (red line 1).
+function clean_host_candidates(list) {
+  return (Array.isArray(list) ? list : []).filter((item) => item?.platform && item?.adapter).map((item) => ({
+    platform: item.platform,
+    adapter: item.adapter,
+    ...(item.model ? { model: item.model } : {}),
+    ...(item.effort ? { effort: item.effort } : {}),
+    ...(item.service_tier ? { service_tier: item.service_tier } : {}),
+  }));
+}
+const candidate_platforms = computed(() => {
+  const profiles = view.value.launch.profiles || {};
+  return Object.keys(bridge.launch_clients).filter((platform) => {
+    if (!bridge.platform_configured(platform)) return false;
+    const adapter = profiles[platform]?.adapter;
+    const facts = adapter_profile(adapter);
+    return Boolean(facts && ["cli", "api"].includes(facts.kind));
+  }).map((platform) => ({ label: bridge.default_name(platform), value: platform, adapter: profiles[platform]?.adapter || "" }));
+});
+function candidate_platform_items(current_platform) {
+  const list = [...candidate_platforms.value];
+  if (current_platform && !list.some((item) => item.value === current_platform)) {
+    list.push({ label: `${bridge.default_name(current_platform)}${bridge.platform_disabled?.(current_platform) ? t("（已停用）") : t("（本机未配置）")}`, value: current_platform, disabled: true });
+  }
+  return list;
+}
+function candidate_models(item) {
+  const profile = { ...view.value.launch.profiles?.[item.platform], adapter: item.adapter, model: item.model || "", effort: item.effort || "", service_tier: item.service_tier || "" };
+  return bridge.launch_model_state(item.platform, view.value.launch, profile, true);
+}
+function candidate_typed_model(item) { return !adapter_profile(item.adapter)?.models; }
+function add_host_candidate() {
+  if (form.value.host_candidates.length >= HOST_CANDIDATES_MAX || !candidate_platforms.value.length) return;
+  const used = new Set(form.value.host_candidates.map((item) => item.platform));
+  const pick = candidate_platforms.value.find((item) => !used.has(item.value)) || candidate_platforms.value[0];
+  form.value.host_candidates = [...form.value.host_candidates, { platform: pick.value, adapter: pick.adapter, model: "", effort: "", service_tier: "" }];
+  bridge.load_launch_models?.(pick.value);
+}
+function update_host_candidate_platform(index, platform) {
+  const adapter = view.value.launch.profiles?.[platform]?.adapter || "";
+  form.value.host_candidates = form.value.host_candidates.map((item, i) => i === index ? { platform, adapter, model: "", effort: "", service_tier: "" } : item);
+  bridge.load_launch_models?.(platform);
+}
+function update_host_candidate_model(index, value) {
+  const model = value === DEFAULT_MODEL ? "" : String(value || "").trim();
+  form.value.host_candidates = form.value.host_candidates.map((item, i) => i === index ? { ...item, model } : item);
+}
+function move_host_candidate(index, step) {
+  const target = index + step;
+  if (target < 0 || target >= form.value.host_candidates.length) return;
+  const list = [...form.value.host_candidates];
+  list.splice(target, 0, ...list.splice(index, 1));
+  form.value.host_candidates = list;
+}
+function remove_host_candidate(index) {
+  form.value.host_candidates = form.value.host_candidates.filter((_, i) => i !== index);
+}
+function health_reason_text(item) {
+  const who = item.member || item.adapter || "";
+  const reason = {
+    software_disabled: t("软件已停用"),
+    unconfigured: t("软件未配置"),
+    model_unavailable: item.model ? t("模型 {model} 不可用", { model: item.model }) : t("模型不可用"),
+    quota_exhausted: t("额度已用完"),
+  }[item.reason] || item.reason || t("不可用");
+  return who ? `${who}：${reason}` : reason;
+}
+const health_summary = (link) => (link?.health?.reasons || []).map(health_reason_text).join("；");
 const setup = computed(() => {
-  const { template_id, brief, channel, mode, timeout_minutes, hire, member, service_note } = form.value;
+  const { template_id, brief, channel, mode, timeout_minutes, hire, member, service_note, host_candidates } = form.value;
   if (channel === "hire") return { channel, member: hire_member(member), service_note,
     hire: { ...hire, lender_read_roots: hire.lender_read_roots.map((root) => root.trim()).filter(Boolean) } };
+  const cleaned = clean_host_candidates(host_candidates);
   // A template's workflow can change while the form is open; naming the template in the setup re-runs the check then.
-  return { ...(template_id ? { template_id } : {}), template_workflow: template_workflow.value?.id || null, brief, channel, delivery: { mode, timeout_minutes } };
+  return { ...(template_id ? { template_id } : {}), template_workflow: template_workflow.value?.id || null, brief, channel, delivery: { mode, timeout_minutes },
+    ...(cleaned.length ? { host_candidates: cleaned } : {}) };
 });
 const hiring = computed(() => form.value.channel === "hire");
 const configuring = ref("");
@@ -151,7 +224,8 @@ function set_limit(key, value) {
 const check = ref(null);
 const checking = ref(false);
 const checks = computed(() => {
-  const rows = (hiring.value ? ["template", "site"] : Object.keys(CHECKS)).map(id => ({
+  const ids = hiring.value ? ["template", "site"] : ["template", "workflow", ...(form.value.host_candidates.length ? ["host_candidates"] : []), "site"];
+  const rows = ids.map(id => ({
     id, ...CHECKS[id], ...(hiring.value && id === "template" ? { label: t("本机能直接启动这位专家") } : {}),
     ...(check.value?.checks || []).find(item => item.item === id),
   }));
@@ -257,8 +331,11 @@ async function delete_link(link) {
             @click="open_service(link)" @keydown.space.self.prevent="open_service(link)" @keydown.enter.self="open_service(link)">
             <div class="order-manage-card-head">
               <strong class="order-manage-name">{{ link.title }}</strong>
+              <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary(link)">{{ t("降级运行中") }}</UBadge>
+              <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary(link)">{{ t("无法接单（无可用模型）") }}</UBadge>
               <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
             </div>
+            <small v-if="link.health?.status && link.health.status !== 'ok' && health_summary(link)" class="order-health-reason" :class="`is-${link.health.status}`">{{ health_summary(link) }}</small>
             <small class="order-manage-meta">{{ link.channel === "hire" ? t("{codes} 个可用码 · 借出 {busy}/{capacity}", { codes: usable_count(link), busy: lent_count(link), capacity: link.hire?.capacity ?? 0 })
               : t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
             <small v-if="!link.intro?.trim()" class="order-manage-missing">{{ t("没写对外简介") }}</small>
@@ -325,7 +402,25 @@ async function delete_link(link) {
           <small class="order-new-hint">{{ t("访客新建的房间按此模板配置成员与主持人。") }}</small>
           <small class="order-new-hint">{{ template_workflow ? t("工作流：{name}（随模板，按卡片加入成员；内容对成员可见，存在被访客获取的风险）", { name: template_workflow.label || template_workflow.id })
             : t("工作流：不用（通用房间）。要用工作流，请在新建房间里选好工作流后存为模板。") }}</small>
-          <small v-for="hint in new Set([...isolation_hints('template'), ...isolation_hints('workflow')])" :key="hint" class="order-new-hint">{{ hint }}</small>
+          <small v-for="hint in new Set([...isolation_hints('template'), ...isolation_hints('workflow'), ...isolation_hints('host_candidates')])" :key="hint" class="order-new-hint">{{ hint }}</small>
+          <div class="order-candidates">
+            <div class="order-candidates-head">
+              <span>{{ t("主持人候选列表（可选）") }}</span>
+              <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-plus" :label="t('添加候选')" :disabled="form.host_candidates.length >= HOST_CANDIDATES_MAX || !candidate_platforms.length" @click="add_host_candidate" />
+            </div>
+            <small class="order-new-hint">{{ t("主主持人不可用或额度耗尽时，按顺序自动切换备用主持人（最多 10 个）。") }}</small>
+            <ol v-if="form.host_candidates.length" class="order-candidates-list">
+              <li v-for="(cand, index) in form.host_candidates" :key="index" class="order-candidate-row">
+                <span class="order-candidate-index">{{ index + 1 }}</span>
+                <USelect :model-value="cand.platform" :items="candidate_platform_items(cand.platform)" size="xs" :aria-label="t('候选平台')" class="order-candidate-platform" @update:model-value="update_host_candidate_platform(index, $event)" />
+                <UInput v-if="candidate_typed_model(cand)" :model-value="cand.model || ''" size="xs" :placeholder="t('默认模型')" :aria-label="t('候选模型')" class="order-candidate-model" @update:model-value="update_host_candidate_model(index, $event)" />
+                <USelectMenu v-else value-key="value" :model-value="cand.model || DEFAULT_MODEL" :items="candidate_models(cand).items" :loading="candidate_models(cand).loading" size="xs" :aria-label="t('候选模型')" class="order-candidate-model" @update:model-value="update_host_candidate_model(index, $event)" />
+                <UButton icon="i-lucide-chevron-up" size="xs" color="neutral" variant="ghost" :disabled="index === 0" :aria-label="t('上移')" @click="move_host_candidate(index, -1)" />
+                <UButton icon="i-lucide-chevron-down" size="xs" color="neutral" variant="ghost" :disabled="index === form.host_candidates.length - 1" :aria-label="t('下移')" @click="move_host_candidate(index, 1)" />
+                <UButton icon="i-lucide-trash-2" size="xs" color="neutral" variant="ghost" :aria-label="t('删除候选')" @click="remove_host_candidate(index)" />
+              </li>
+            </ol>
+          </div>
         </fieldset>
         <fieldset class="order-new-step">
           <legend><span class="order-new-num">3</span>{{ hiring ? t("给这位专家的说明") : t("给主持人的服务说明") }}</legend>
@@ -473,6 +568,16 @@ async function delete_link(link) {
 .order-link-field.is-key > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 650; }
 .order-link-field-note { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
 .order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
+.order-health-reason { display: block; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.order-health-reason.is-degraded { color: var(--ui-warning, #e0a33a); }
+.order-health-reason.is-unavailable { color: var(--ui-error, #e5534b); }
+.order-candidates { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--ui-border); }
+.order-candidates-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ui-text-toned); font-weight: 500; }
+.order-candidates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.order-candidate-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.order-candidate-index { flex: none; width: 18px; color: var(--ui-text-dimmed); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.order-candidate-platform { width: 140px; flex-shrink: 0; }
+.order-candidate-model { flex: 1; min-width: 110px; }
 .order-link-note, .order-link-empty { margin: 0; }
 .order-link-room-go { flex-shrink: 0; color: var(--ui-text-dimmed); }
 .order-hire-card { width: min(228px, 100%); }

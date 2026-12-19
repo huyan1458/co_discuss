@@ -1,4 +1,4 @@
-import { read_relay_region, relay_in_region } from "./worker.mjs";
+import { hosting_allowed, read_relay_region, relay_in_region, relay_limited } from "./worker.mjs";
 import { RELAY_HOSTED_CLOUD_SHARE, cloud_share_not_found } from "./cloud_share_routes.mjs";
 /**
  * The hosted accounts' sign-in entry over the online relay: a Worker on a workers.dev address of its own that hands each
@@ -40,7 +40,8 @@ const MACHINE_COOKIE_SECONDS = 365 * 24 * 3600;
 import policy from './attachment_policy.json' with { type: 'json' };
 // Headers the relay sets itself or that describe only this hop.
 const DROPPED_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "te", "trailer", "content-length",
-  "x-forwarded-proto", "x-forwarded-for", "x-forwarded-host", "x-real-ip"]);
+  "x-forwarded-proto", "x-forwarded-for", "x-forwarded-host", "x-real-ip",
+  "x-codiscuss-hosted-machine", "x-codiscuss-public-origin"]);
 
 const PAGE_ENGLISH = {
   "链接不完整": "Incomplete link",
@@ -67,11 +68,14 @@ function machine_cookie(request) {
 }
 
 /** A hosted file share selects its account and computer without a sign-in or tracking cookie. */
-async function fetch_cloud_share(request, env, path) {
+async function fetch_cloud_share(request, env, path, fixed) {
   const match = RELAY_HOSTED_CLOUD_SHARE.exec(path);
   if (request.method !== "GET" || request.body || (request.headers.get("Content-Length") ?? "0") !== "0" ||
       request.headers.has("Transfer-Encoding") || !match || !env.RELAY) return cloud_share_not_found();
   const [, machine, account, token, code] = match;
+  if (fixed && fixed !== machine) return cloud_share_not_found();
+  const denied = check_host(env, machine);
+  if (denied) return denied;
   const relay = await entry_relay(env, machine);
   const language = request.headers.get("Accept-Language") || "zh";
   const path_on_computer = "/cloud-share/" + account + "/" + token + (code ? "/" + code : "");
@@ -92,26 +96,43 @@ export default {
   }
 };
 
+function check_host(env, machine) {
+  if (!hosting_allowed(env, machine)) return new Response("未开放托管。 Hosting unavailable.", { status: 403 });
+  if (env.SHARED_RELAY === "1" && relay_limited(env, machine)) {
+    return new Response("请求过于频繁。 Too many requests.", { status: 429 });
+  }
+  return null;
+}
+
 async function forward_entry(request, env) {
     const url = new URL(request.url);
+    // The Docker loopback proxy replaces this header. Never trust it on the public Pages Worker.
+    const fixed = env.HOSTED_ENTRY_URL || env.HOSTED_PUBLIC_ORIGINS || env.SHARED_RELAY === "1"
+      ? request.headers.get("X-CoDiscuss-Hosted-Machine") : null;
+    if (fixed !== null && !MACHINE_PATTERN.test(fixed)) return new Response(null, { status: 403 });
     if (url.pathname === "/cloud-share" || url.pathname.startsWith("/cloud-share/"))
-      return fetch_cloud_share(request, env, url.pathname);
+      return fetch_cloud_share(request, env, url.pathname, fixed);
     // Whether a computer is connected, for its owner's panel: `/_codiscuss/status?machine=<id>`.
     if (url.pathname === "/_codiscuss/status") {
-      const machine = url.searchParams.get("machine") || "";
+      const machine = fixed || url.searchParams.get("machine") || "";
       if (!MACHINE_PATTERN.test(machine)) return Response.json(entry_error("电脑编号无效"), { status: 400 });
+      const denied = check_host(env, machine);
+      if (denied) return denied;
       const answer = await (await entry_relay(env, machine)).fetch("https://relay.internal/", { headers: { "X-Relay-Role": "entry-status" } });
       return Response.json({ service: "codiscuss-entry", online: (await answer.json()).online }, { headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
     }
     // The link handed out: keep its computer and continue without it in the address.
+    if (fixed) url.searchParams.delete("m");
     const asked = url.searchParams.get("m");
+    const machine = fixed || asked || machine_cookie(request);
+    const denied = machine && check_host(env, machine);
+    if (denied) return denied;
     if (asked !== null) {
       if (!MACHINE_PATTERN.test(asked)) return page(request, 404, "链接不完整", "请使用为你开通服务的人发给你的完整链接。");
       url.searchParams.delete("m");
       return new Response(null, { status: 302, headers: { Location: `${url.pathname}${url.search}`,
         "Set-Cookie": `${MACHINE_COOKIE}=${asked}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${MACHINE_COOKIE_SECONDS}`, "Cache-Control": "no-store" } });
     }
-    const machine = machine_cookie(request);
     if (!machine) return page(request, 404, "链接不完整", "请使用为你开通服务的人发给你的完整链接。");
     const relay = await entry_relay(env, machine);
     const length = Number(request.headers.get("Content-Length") || 0);

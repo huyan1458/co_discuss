@@ -614,7 +614,9 @@ export function launch_policy(scene, { project_access, ask, widen = {} } = {}) {
   if (allowed('lender_read_roots') && Array.isArray(widen.lender_read_roots) && widen.lender_read_roots.length) {
     paths.read_roots = [...widen.lender_read_roots];
   }
-  const level = unconfined ? 'full' : rule.project_access ?? project_access;
+  const level = unconfined ? 'full'
+    : scene === 'service_room' && project_access === 'read' ? 'read'
+    : rule.project_access ?? project_access;
   if (level === 'own') return { ceiling, workspace, grant: 'own', on_exceed: 'deny' };
   const { grant, on_exceed } = access_policy(level, ask);
   return { ceiling, workspace, ...paths, grant, on_exceed: rule.on_exceed.includes(on_exceed) ? on_exceed : 'deny' };

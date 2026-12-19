@@ -182,13 +182,18 @@ function profile(agent) {
   return { ...view.value.launch.profiles[platform(agent)], model: "", effort: "", service_tier: "", project_access: "read", ...agent };
 }
 
-function missing(agent) { return ready.value.length > 0 && !ready.value.includes(platform(agent)); }
+function disabled_platform(agent) { return Boolean(bridge.platform_disabled?.(platform(agent))); }
+function missing(agent) { return !disabled_platform(agent) && ready.value.length > 0 && !ready.value.includes(platform(agent)); }
 /** The card's model is known not to run here: its software's list was read and lacks it (see launch_model_state). */
-function model_missing(agent) { return !missing(agent) && Boolean(models(agent).unknown); }
+function model_missing(agent) { return !disabled_platform(agent) && !missing(agent) && Boolean(models(agent).unknown); }
 
 function platform_items(agent) {
   const names = [...new Set([...ready.value, platform(agent)])];
-  return names.map((name) => ({ label: `${bridge.default_name(name)}${ready.value.includes(name) ? "" : t('（本机未配置）')}`, value: name, disabled: !ready.value.includes(name) }));
+  return names.map((name) => {
+    const is_ready = ready.value.includes(name);
+    const suffix = is_ready ? "" : bridge.platform_disabled?.(name) ? t('（已停用）') : t('（本机未配置）');
+    return { label: `${bridge.default_name(name)}${suffix}`, value: name, disabled: !is_ready };
+  });
 }
 
 /** A software without a model list (a model API) takes a typed model ID. */
@@ -281,7 +286,8 @@ watch([open, () => entries.value.map((entry) => entry.agent.name).join()], ([sho
                 :aria-current="current?.agent.card === agent.card ? 'true' : undefined" @click="pick_card(agent.card)">
                 <UAvatar :src="identity(agent).icon" :text="identity(agent).initials || '?'" size="sm" class="channel-avatar" :class="identity(agent).style" />
                 <span class="workflow-experts-item-text"><strong>{{ title_of(agent) }}</strong><small>{{ [bridge.default_name(platform(agent)), agent.model, where].filter(Boolean).join(' · ') }}</small></span>
-                <UIcon v-if="missing(agent)" name="i-lucide-triangle-alert" class="workflow-experts-warn" :aria-label="t('本机未配置 {value1}', { value1: bridge.default_name(platform(agent)) })" />
+                <UIcon v-if="disabled_platform(agent)" name="i-lucide-triangle-alert" class="workflow-experts-warn" :aria-label="t('{value1} 已停用', { value1: bridge.default_name(platform(agent)) })" />
+                <UIcon v-else-if="missing(agent)" name="i-lucide-triangle-alert" class="workflow-experts-warn" :aria-label="t('本机未配置 {value1}', { value1: bridge.default_name(platform(agent)) })" />
                 <UIcon v-else-if="model_missing(agent)" name="i-lucide-triangle-alert" class="workflow-experts-warn" :aria-label="t('本机没有模型 {value1}', { value1: agent.model })" />
                 <UIcon name="i-lucide-chevron-right" class="workflow-experts-more" />
               </button>
@@ -318,7 +324,8 @@ watch([open, () => entries.value.map((entry) => entry.agent.name).join()], ([sho
               </span>
             </header>
             <div class="workflow-experts-alert" role="status">
-              <p v-if="missing(current.agent)" class="workflow-experts-missing" :title="t('本机未配置 {value1}，换一个本机已配置的软件才能运行', { value1: bridge.default_name(platform(current.agent)) })"><UIcon name="i-lucide-triangle-alert" /><span>{{ t('本机未配置 {value1}，换一个本机已配置的软件才能运行', { value1: bridge.default_name(platform(current.agent)) }) }}</span></p>
+              <p v-if="disabled_platform(current.agent)" class="workflow-experts-missing" :title="t('{value1} 已停用，可在「设置 → AI 软件」重新启用，或在下方更换软件', { value1: bridge.default_name(platform(current.agent)) })"><UIcon name="i-lucide-triangle-alert" /><span>{{ t('{value1} 已停用，可在「设置 → AI 软件」启用或更换软件', { value1: bridge.default_name(platform(current.agent)) }) }}</span></p>
+              <p v-else-if="missing(current.agent)" class="workflow-experts-missing" :title="t('本机未配置 {value1}，换一个本机已配置的软件才能运行', { value1: bridge.default_name(platform(current.agent)) })"><UIcon name="i-lucide-triangle-alert" /><span>{{ t('本机未配置 {value1}，换一个本机已配置的软件才能运行', { value1: bridge.default_name(platform(current.agent)) }) }}</span></p>
               <p v-else-if="model_missing(current.agent)" class="workflow-experts-missing" :title="t('本机的 {value1} 没有模型 {value2}，不能调用：在下面“模型”里改成列表里的（或用软件默认），改完保存', { value1: bridge.default_name(platform(current.agent)), value2: current.agent.model })"><UIcon name="i-lucide-triangle-alert" /><span>{{ t('本机没有模型 {value1}，不能调用', { value1: current.agent.model }) }}</span></p>
             </div>
             <UTabs v-model="tab" :items="tabs" :content="false" variant="link" size="sm" class="workflow-experts-tabs" :aria-label="t('专家配置分区')" />

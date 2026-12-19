@@ -2,7 +2,7 @@
 
 [English](en/deployment.md) | 简体中文
 
-运行 AI 的电脑用 Python 和 SQLite 保存房间。外出访问可部署 Docker 入口或 Cloudflare Pages + D1，两者只保存电脑绑定和签名设备名单，房间和 AI 留在电脑上。若要把独立房间存到服务器，可选自托管 Python 站点或 Docker 进阶站点模式。见[手机与外出](guide/remote.md)。
+运行 AI 的电脑用 Python 和 SQLite 保存房间。外出访问可在管理面板一键启用官方共享中转，也可自行部署 Docker 入口或 Cloudflare Pages + D1；中转不保存房间正文，只保存电脑绑定和签名设备名单，房间和 AI 留在电脑上（授权外部专家读取的文件会传到对方电脑与模型服务商）。若要把独立房间存到服务器，可选自托管 Python 站点或 Docker 进阶站点模式。见[手机与外出](guide/remote.md)。
 
 > [!WARNING]
 > 自托管 Python 站点只有一个管理员账号，没有按用户的房间隔离：登录者能读全部房间。公开部署前请阅读 [安全说明](../.github/SECURITY.md)。
@@ -66,13 +66,47 @@ docker pull $IMAGE
    docker logs codiscuss-entry
    ```
 
-2. 等 HTTPS 证书生效，在运行 AI 的电脑上执行日志里的整条 `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"`。也可以在管理面板“远程访问”页的“Docker 入口”卡片点“启用”，粘贴引号里的完整接入码。接入码一小时内有效，只能使用一次。保护容器日志和终端历史。接入码过期、泄露或要绑定下一台电脑时，在服务器运行 `docker exec codiscuss-entry codiscuss-entry link`，旧码随即作废。已有电脑绑定时，重启不会打印新码。
-3. 在电脑本机网页“设置 → 账号与设备”选入口地址，点“添加设备”。用手机扫码，在浏览器中完成[设备配对](guide/remote.md)。电脑须保持在线。入口只负责绑定和中转，不提供托管账号登录。
+2. 等 HTTPS 证书生效，在运行 AI 的电脑上执行日志里的整条 `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"`。也可以在管理面板“远程访问”页的“Docker 入口”卡片点“启用”，粘贴引号里的完整接入码。接入码一小时内有效，只能使用一次，多条未过期的接入码可并发有效。保护容器日志和终端历史。接入码过期、泄露或要绑定下一台电脑时，在服务器运行 `docker exec codiscuss-entry codiscuss-entry link`。已有电脑绑定时，重启不会打印新码。日常查看与撤销已绑定电脑可运行 `docker exec codiscuss-entry codiscuss-entry list` 与 `docker exec codiscuss-entry codiscuss-entry revoke <电脑编号>`。
+3. 在电脑本机网页“设置 → 账号与设备”选入口地址，点“添加设备”。用手机扫码，在浏览器中完成[设备配对](guide/remote.md)。电脑须保持在线。默认配置下入口只负责绑定和中转；如需对外提供托管账号登录，见下文“托管账号独立登录域名”。
+
+### 使用 `docker-compose.yml` 部署（推荐）
+
+把下面的 `VERSION` 换成与电脑上 `codiscuss` 一致的版本号，将 `relay.example.com` 换成你的域名，保存为 `docker-compose.yml` 后运行 `docker compose up -d`：
+
+```yaml
+services:
+  codiscuss-entry:
+    image: ghcr.io/huyan1458/codiscuss:0.6.90
+    container_name: codiscuss-entry
+    restart: unless-stopped
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - codiscuss-entry:/data
+    environment:
+      DOMAIN: relay.example.com
+      # 可选：为托管账号提供独立登录域名（必须与 DOMAIN 不同源，且同样解析到本服务器）
+      # HOSTED_ENTRY_URL: https://login.example.com
+
+volumes:
+  codiscuss-entry:
+```
+
+### 托管账号独立登录域名
+
+托管账号的网页运行其他用户和 AI 生成的内容，浏览器同源策略要求它**绝不能与你配对手机的主入口共用同一个域名**（否则托管页脚本可访问配对设备存放在主域名下的密钥）。
+
+当你的 Windows 电脑开启了多账号托管、且希望使用者通过这台自建 Docker 服务器免梯登录时：
+
+1. 再准备一个解析到同一台服务器的子域名（例如主入口用 `relay.example.com`，托管登录用 `login.example.com`）。
+2. 启动容器时增加环境变量 `-e HOSTED_ENTRY_URL=https://login.example.com`（若使用“已有反向代理”模式，须同时增加端口映射 `-p 127.0.0.1:8081:8081` 并保留 `-p 127.0.0.1:8080:8080`，将 `login.example.com` 反向代理到 `127.0.0.1:8081`，主域名仍反向代理到 `127.0.0.1:8080`）。
+3. 在托管电脑的管理面板“概览 → 登录入口 → 托管账号入口”中，打开“使用当前入口”开关，面板会自动获取并校验该登录地址，点击“复制登录链接”发给使用者即可。
 
 ### 三种地址选一种
 
 - **域名**。按上例配置 `DOMAIN`，Caddy 负责申请和续期证书。
-- **已有反向代理**。`PUBLIC_URL` 模式只能放在可信反向代理后面，不能把入口的 8080 端口发布到公网。将上例的两个端口映射换成 `-p 127.0.0.1:8080:8080`，用 `-e PUBLIC_URL=https://relay.example.com` 替换 `DOMAIN`。填写浏览器访问的 HTTPS 地址，含非默认端口，不带路径。让同机代理处理证书、转发 WebSocket 到 `http://127.0.0.1:8080`、覆盖客户端的 X-Forwarded-For 并允许长连接。入口仅采信私网代理转交的来源地址。
+- **已有反向代理**。`PUBLIC_URL` 模式只能放在可信反向代理后面，不能把入口的 8080 或 8081 端口发布到公网。将上例的两个端口映射换成 `-p 127.0.0.1:8080:8080`（若同时配置了 `HOSTED_ENTRY_URL`，另加 `-p 127.0.0.1:8081:8081`），用 `-e PUBLIC_URL=https://relay.example.com` 替换 `DOMAIN`。填写浏览器访问的 HTTPS 地址，含非默认端口，不带路径。让同机代理处理证书、转发 WebSocket 到 `http://127.0.0.1:8080`、覆盖客户端的 X-Forwarded-For 并允许长连接。入口仅采信私网代理转交的来源地址。
 - **只有公网 IP**。用 `-e PUBLIC_IP=你的公网IP` 替换 `DOMAIN`。如用 9443，将 `-p 443:8443` 换成 `-p 9443:8443 -e HTTPS_PORT=9443`。保留公网 80 端口用于验证。入口请求 [Let's Encrypt 短期 IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)，请检查签发与续期日志，证书不受信任时不要继续。纯 IP 必须在电脑上主动勾选“免通行密钥”，没有每日确认，普通设备 30 天、临时设备 1 天后须重新配对。持有已解锁手机的人可以控制电脑。
 
 ### 升级与恢复
@@ -335,7 +369,7 @@ npx wrangler deploy --config .wrangler/entry.json
 
 旧版还提供推送对象 `DiscussionUpdates`（绑定名 `UPDATES`），新版已删除：私有配置里有 `UPDATES` 绑定时，先删掉它并重新部署 Pages，再部署中转 Worker，否则 Worker 删除该对象时 Pages 会失去绑定。
 
-接入一台托管电脑：在你（部署线上站点的电脑）的管理面板“远程访问 → 当前入口 → ⋯”点“生成接入码”，填部署配置路径与线上网站地址后生成（需已登录 wrangler；一次性，再生成会让未用过的作废）；把接入码发给托管电脑，在它的“远程访问”页“Cloudflare 入口”卡片点“启用”粘贴，再到“登录入口 → 托管账号入口”打开“自建中转”的开关，它会取得入口地址并启动所需服务（已开启的 Cloudflare 隧道不受影响，两者可同时使用；命令行 `codiscuss admin entry join 接入码` 一步完成这些）。托管账号默认就能邀请外部专家：开启 Cloudflare 隧道时经你的域名直连，否则由面板自动替账号绑定自建中转，都不需要接入码。面板给出的链接带电脑编号（`?m=…`），发给使用者即可。使用者的请求经入口 Worker 和中转到达这台电脑的登录入口，登录、会话与入口保护都在电脑上；Cloudflare 能看到这些往来内容（与 Cloudflare 隧道相同），每个页面的请求都计入 Workers 免费额度。
+接入一台托管电脑：在你（部署线上站点的电脑）的管理面板“远程访问 → 当前入口 → ⋯”点“生成接入码”，填部署配置路径与线上网站地址后生成（需已登录 wrangler；一次性）；把接入码发给托管电脑，在它的“远程访问”页“Cloudflare 入口”卡片点“启用”粘贴，再到“概览 → 登录入口 → 托管账号入口”打开“使用当前入口”的开关，它会取得入口地址并启动所需服务（已开启的 Cloudflare 隧道不受影响，两者可同时使用；命令行 `codiscuss admin entry join 接入码` 一步完成这些）。托管账号默认就能邀请外部专家：开启 Cloudflare 隧道时经你的域名直连，否则由面板自动替账号绑定当前自建入口，都不需要接入码。面板给出的链接带电脑编号（`?m=…`），发给使用者即可。使用者的请求经入口 Worker 和中转到达这台电脑的登录入口，登录、会话与入口保护都在电脑上；Cloudflare 能看到这些往来内容（与 Cloudflare 隧道相同），每个页面的请求都计入 Workers 免费额度。
 
 ## 常见问题
 

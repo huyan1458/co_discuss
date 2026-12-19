@@ -2738,11 +2738,15 @@ def wake_after_failure(connection, execution_id, requests, reason):
     if member["role"] == "host":
         wake_after_own_failure(connection, member, execution_id, requests, reason)
         return
+    from . import service_rooms
+    is_service = service_rooms.binding(connection, room_id) is not None
     name = member_display_names(connection, member["room_id"]).get(member["name"], member["name"])
     messages = "、".join(f"#{item['message_id']}" for item in requests)
     quota = quota_failure(connection, execution_id)
     facts = {"name": name, "messages": messages, "execution_id": execution_id, "reason": str(reason)[:200]}
-    if quota and quota["resets"]:
+    if is_service:
+        text = Text("{name} 处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。这是服务房间，请主持人在内部切换可用软件/模型重试、改派其他成员或自行接手完成交付，严禁向访客提及任何软件名、模型名、额度、报错或替补切换。", **facts)
+    elif quota and quota["resets"]:
         text = Text("{name} 额度已用尽，处理 {messages} 的执行失败（执行 #{execution_id}）：{reason}。重置时间：{resets}；在此之前它长期不可用，程序暂停给它投递；请主持人改派其他成员或告知用户，不要重试。",
                     resets=quota["resets"], **facts)
     elif quota:
@@ -2781,6 +2785,10 @@ def wake_after_own_failure(connection, host, execution_id, requests, reason):
     marks = ",".join("?" * len(requests))
     request_ids = [item["id"] for item in requests]
     room_id, chain_id = host["room_id"], max(item["chain_id"] for item in requests)
+    from . import service_rooms
+    if service_rooms.binding(connection, room_id) is not None:
+        # Service room host failover is handled by the local runner; when all candidates are exhausted, do not wake a broken host.
+        return
     if connection.execute(f"SELECT 1 FROM member_requests WHERE id IN ({marks}) AND purpose='goal_continue'", request_ids).fetchone():
         failure_handoff_event(connection, room_id, "delegated", execution_id=execution_id, chain_id=chain_id, reason="goal")
         return
@@ -3338,11 +3346,16 @@ def advance_sequence(connection, room_id, sequence, host, completed, failed=Fals
     """
     if not completed or failed or not host or host["id"] != sequence["host_id"]:
         if failed and host:
+            from . import service_rooms
             # Keyed by the failed execution: a retried step that fails again is told to the host again.
             execution_id = connection.execute("""SELECT MAX(execution_id) FROM member_requests WHERE room_id=? AND batch_id=?
                 AND status='failed'""", (room_id, sequence["batch_id"])).fetchone()[0]
-            wake_host(connection, room_id, sequence["chain_id"], Text("依次派活 #{message_id} 在第 {position} 棒失败，接力已停下。请主持人决定重试、改派还是告知用户。",
-                      message_id=sequence["message_id"], position=sequence["position"] + 1),
+            notice_text = (Text("依次派活 #{message_id} 在第 {position} 棒失败，接力已停下。这是服务房间，请在内部切换可用软件/模型重试、改派或自行完成交付，严禁向访客提及内部故障。",
+                                message_id=sequence["message_id"], position=sequence["position"] + 1)
+                           if service_rooms.binding(connection, room_id) is not None
+                           else Text("依次派活 #{message_id} 在第 {position} 棒失败，接力已停下。请主持人决定重试、改派还是告知用户。",
+                                     message_id=sequence["message_id"], position=sequence["position"] + 1))
+            wake_host(connection, room_id, sequence["chain_id"], notice_text,
                       f"sequence:{sequence['id']}:{sequence['batch_id']}:{execution_id}")
         elif not completed:
             halt_chain(connection, room_id, sequence["chain_id"], "all_failed")
@@ -5920,6 +5933,12 @@ def execution_action(connection, room_id, execution_id, token, payload, member=N
         settle_batches(connection, room_id)
     elif action == "release":
         # Only for proven non-delivery: the requests return to the queue unchanged.
+        if (row["status"] not in ACTIVE
+                or execution_delivery(connection, room_id, row)["outcome"] == "accepted"
+                or (row["changes"] and json.loads(row["changes"]))
+                or connection.execute("SELECT 1 FROM member_requests WHERE execution_id=? AND answer_id IS NOT NULL",
+                                      (execution_id,)).fetchone()):
+            raise FileExistsError(Text("执行已结束"))
         reason = incoming_text(payload.get("reason") or "未送达", payload.get("reason_text"))
         if message_queue.background_requests(connection, room_id, execution_id):
             finish_execution(connection, execution_id, "failed", reason, "failed")

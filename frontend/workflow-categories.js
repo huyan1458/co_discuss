@@ -37,9 +37,9 @@ export function group_by_category(items, order = []) {
     .filter((group) => group.items.length);
 }
 
-/** Whether a workflow can be started now: not paused, readable, and every card's software set up here. */
+/** Whether a workflow can be started now: not paused and readable (unavailable cards show a warning instead of hiding). */
 export function workflow_startable(item) {
-  return Boolean(item) && !item.disabled && !item.error && !item.unavailable?.length;
+  return Boolean(item) && !item.disabled && !item.error;
 }
 
 /**

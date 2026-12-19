@@ -49,7 +49,7 @@ import { BUNDLED_CATALOG_PATH } from './bundled_catalog.mjs';
 import { list_workflows, workflows_home } from './workflows.mjs';
 import { launch_settings, order_command, owner_documents, save_launch_settings, save_managed_prompt } from './discussion_launch.mjs';
 import { hosted_prompt, import_skill, library_root, list_library, remove_library_skill, save_hosted_prompt } from './skill_library.mjs';
-import { local_status, read_remote_entry, save_remote_entry, save_site_connection, REMOTE_KINDS } from './discussion_local.mjs';
+import { connection_site, local_status, parse_access_code, read_remote_entry, save_remote_entry, save_site_connection, REMOTE_KINDS } from './discussion_local.mjs';
 import { local_settings } from './discussion_setup.mjs';
 import { pricing_status, refresh_pricing_cache, set_pricing_auto_refresh } from './pricing.mjs';
 import { atomic_json } from './files.mjs';
@@ -78,6 +78,11 @@ const PACKAGE_URL = `https://registry.npmjs.org/${NPM_PACKAGE}`;
 const INSTALLABLE_VERSIONS = 10;
 const OUTSIDE_TIMEOUT_MS = 8000, OUTSIDE_ATTEMPTS = 2;
 const SITE_VERSION_TIMEOUT_MS = 3000;
+const OFFICIAL_RELAY_URL = connection_site(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://docker.codiscuss.com');
+const DOCKER_IMAGE = `ghcr.io/huyan1458/codiscuss:${VERSION}`;
+// The documented Compose file pins the previous image. Override it for this update without editing the user's file.
+const DOCKER_UPDATE = `docker pull ${DOCKER_IMAGE} && echo 'services: {codiscuss-entry: {image: "${DOCKER_IMAGE}"}}' | docker compose -f docker-compose.yml -f - up -d codiscuss-entry`;
+const entry_checks = new Map();
 export const MIN_RELAY_PROTOCOL = 1;
 export const MIN_SHELL_VERSION = 1;
 const PRODUCT_VERSION = /^\d+\.\d+\.\d+$/;
@@ -1234,12 +1239,13 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'GET' && section === 'state') {
       const service = op.service_overview(data), bound = bound_site(data);
       const restarts = hosting ? recovery.status() : {};
+      const [remote, entry] = await Promise.all([remote_overview(data, bound), hosting ? op.entry_overview(data, { reach: false }) : null]);
       return { libreoffice: soffice_status(), hosting, hosting_available: windows, version: VERSION, service, online_site: bound?.site || '', relay_region: bound?.region ?? 'apac', platform: process.platform,
-        remote: remote_overview(data, bound),
+        remote, entry,
         relay_health: read_relay_health(data, bound, service.running && service.pid),
         launcher: windows && existsSync(launcher_path(data)), autostart: windows && op.autostart_enabled(), login_methods: LOGIN_METHODS, login_programs: cli_login_programs(), providers: API_PROVIDERS,
-        ...(hosting ? { accounts: (await op.list_accounts(data)).map(item => ({ ...item, last_restart: restarts[item.name] })), clis: op.shared_cli_state(), entry: await op.entry_overview(data, { reach: false }) }
-          : { accounts: [], clis: {}, entry: null }) };
+        ...(hosting ? { accounts: (await op.list_accounts(data)).map(item => ({ ...item, last_restart: restarts[item.name] })), clis: op.shared_cli_state() }
+          : { accounts: [], clis: {} }) };
     }
     // The entry with what needs the network (the relay's reach, the tunnel's connection), asked apart so the state is quick.
     if (method === 'GET' && section === 'entry' && !name) return hosting ? op.entry_overview(data) : null;
@@ -1326,7 +1332,12 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'GET' && section === 'site' && name === 'protocol') {
       const bound = bound_site(data);
       if (!bound) return { bound: false, compatible: true };
-      return check_entry_protocol(bound.site, remote_kind(data, bound));
+      return refresh_protocol(data, bound, remote_kind(data, bound));
+    }
+    if (method === 'POST' && section === 'site' && name === 'official') {
+      const result = await connect_official(data, body, op.connect_site);
+      after_change();
+      return result;
     }
     if (method === 'POST' && section === 'site' && name === 'connect') { const bound = await bind_online_site(data, body, op.connect_site); after_change(); return bound; }
     if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data, { force: body?.force === true }); after_change(); return left; }
@@ -1622,6 +1633,7 @@ const remote_settings = read_remote_entry;
 
 /** The way of the current entry; a binding made before the panel recorded one was a Cloudflare entry. */
 function remote_kind(data, bound) {
+  if (bound?.site === OFFICIAL_RELAY_URL) return 'official';
   const saved = remote_settings(data);
   return bound && saved.site === bound.site && REMOTE_KINDS.includes(saved.kind) ? saved.kind : 'cloudflare';
 }
@@ -1632,6 +1644,11 @@ function remote_kind(data, bound) {
  */
 function leave_relay(data, site) {
   save_site_connection(data, site);
+  const current = entry_settings(data);
+  if (current.relay_url || current.relay_site || current.relay_machine) {
+    save_entry_settings(data, { relay_url: '', relay_site: '', relay_machine: '' });
+  }
+  entry_checks.delete(data);
   return revoke_site_devices(data, site);
 }
 
@@ -1652,10 +1669,31 @@ function finish_switch(data) {
  * The current entry for the "远程访问" page: its way, how many devices are paired through it, and the hosted accounts
  * that invite external experts through it (they stop on a switch; those on the owner's domain do not use it).
  */
-function remote_overview(data, bound) {
-  if (!bound) return { kind: '', devices: 0, accounts: [] };
+async function remote_overview(data, bound) {
+  const defaults = { official_url: OFFICIAL_RELAY_URL, upgrade_command: '' };
+  if (!bound) return { ...defaults, kind: '', devices: 0, accounts: [] };
   const accounts = Object.entries(read_account_sites(data)).filter(([, record]) => !record.direct).map(([name]) => name);
-  return { kind: remote_kind(data, bound), devices: site_device_count(data, bound.site), accounts };
+  const kind = remote_kind(data, bound);
+  const checks = relay_checks(data, bound);
+  if (kind === 'docker' && checks.upgrade_command === undefined) await refresh_protocol(data, bound, kind);
+  return { ...defaults, kind, devices: site_device_count(data, bound.site), accounts,
+    upgrade_command: kind === 'docker' ? checks.upgrade_command : '' };
+}
+
+async function refresh_protocol(data, bound, kind) {
+  const checks = relay_checks(data, bound);
+  const protocol = await check_entry_protocol(bound.site, kind);
+  if (protocol.reachable || checks.upgrade_command === undefined) checks.upgrade_command = protocol.upgrade_command || '';
+  return protocol;
+}
+
+/** Keep the last network checks separate from the fast local state snapshot. */
+function relay_checks(data, bound) {
+  const previous = entry_checks.get(data);
+  if (previous?.site === bound.site && previous.machine === bound.machine) return previous;
+  const checks = { site: bound.site, machine: bound.machine };
+  entry_checks.set(data, checks);
+  return checks;
 }
 
 /**
@@ -1684,9 +1722,7 @@ export async function check_entry_protocol(site, kind = 'cloudflare', fetcher = 
     const shell_version = Number.isInteger(health.shell_version) ? health.shell_version : 0;
     const entry_build = typeof health.entry_build === 'string' ? health.entry_build : '';
     const compatible = relay_protocol >= MIN_RELAY_PROTOCOL && shell_version >= MIN_SHELL_VERSION;
-    const upgrade_command = kind === 'docker'
-      ? 'docker pull ghcr.io/huyan1458/codiscuss:latest'
-      : 'npm run deploy';
+    const upgrade_command = kind === 'official' ? '' : kind === 'docker' ? DOCKER_UPDATE : 'npm run deploy';
     return {
       site,
       kind,
@@ -1741,9 +1777,9 @@ async function relay_status(relay_url, machine) {
 
 /** What stands between people outside and this computer over the relay, in the order to look at it; '' when nothing. */
 function relay_problem(relay, entry_running, service_running) {
-  if (!relay.reachable) return t('入口地址连不上：检查网络与代理是否放行 *.workers.dev');
+  if (!relay.reachable) return t('登录入口连不上，请检查入口地址、网络与代理设置。');
   if (!service_running) return t('本机服务没有在运行，电脑连不上线上站点：在上面“本机”里启动共议服务');
-  if (!relay.online) return t('电脑还没连上线上站点：本机服务刚启动时稍等几秒；持续如此，可能这台电脑绑定的站点与入口不属于同一个 Cloudflare 账号，重新用接入码接入');
+  if (!relay.online) return t('电脑尚未连接中转，请稍等几秒。若仍未连接，请检查当前入口与登录地址是否匹配。');
   if (!entry_running) return t('登录入口没有在运行：点上面的“启动”');
   return '';
 }
@@ -1753,10 +1789,18 @@ function relay_problem(relay, entry_running, service_running) {
  * cloudflared (`checked: false`), so the panel's state answers at once; the page then asks `GET entry` for the rest.
  */
 async function entry_overview(data, { reach = true } = {}) {
-  const { port, public_url, tunnel, relay_enabled, tunnel_enabled, relay_url } = entry_settings(data), status = await entry_status(data);
+  const { port, public_url, tunnel, relay_enabled, tunnel_enabled, relay_url, relay_site, relay_machine } = entry_settings(data), status = await entry_status(data);
   const bound = bound_site(data);
-  const relay = { url: relay_url, site: bound?.site || '', link: relay_url && bound ? `${relay_url}/?m=${bound.machine}` : '',
-    ...(reach && relay_enabled && relay_url && bound ? await relay_status(relay_url, bound.machine) : {}) };
+  const checks = bound && relay_checks(data, bound);
+  const saved_matches = Boolean(bound && relay_url && (!relay_site || relay_site === bound.site) && (!relay_machine || relay_machine === bound.machine));
+  if (bound && (reach || checks.hosted === undefined)) {
+    await site_entry_url(data, bound).catch(() => { checks.hosted ??= Boolean(bound.site !== OFFICIAL_RELAY_URL && saved_matches); });
+  }
+  const supported = Boolean(bound && (checks.hosted ?? (bound.site !== OFFICIAL_RELAY_URL && saved_matches)));
+  const active_relay_url = supported && saved_matches ? relay_url : '';
+  const reason = !bound ? 'not_bound' : supported ? '' : bound.site === OFFICIAL_RELAY_URL ? 'official_unsupported' : 'missing_hosted_url';
+  const relay = { supported, reason, url: active_relay_url, site: bound?.site || '', link: active_relay_url && bound ? `${active_relay_url}/?m=${bound.machine}` : '',
+    ...(reach && relay_enabled && active_relay_url && bound ? await relay_status(active_relay_url, bound.machine) : {}) };
   if (reach && relay_enabled) relay.problem = relay_problem(relay, status.running, Boolean(local_status(data).running));
   // The address handed to people: the owner's domain when it is on (direct, and outside the Workers quota), else the relay.
   const address = tunnel_enabled && public_url ? public_url : relay_enabled ? relay.link : '';
@@ -1771,7 +1815,9 @@ async function prepare_entry_way(data, way) {
     const bound = bound_site(data);
     if (!bound) throw panel_error('这台电脑还没有接入线上站点：先用接入码接入');
     // Bound without an access code (`codiscuss local connect`): the site it is bound to gives the entry address.
-    if (!settings.relay_url) await set_relay_url(data, await site_entry_url(bound.site));
+    const url = await site_entry_url(data, bound);
+    if (!url) throw panel_error('当前入口未为这台电脑提供托管登录地址。请使用自建托管入口或 Cloudflare 隧道。');
+    await save_checked_relay(data, url, bound);
   }
   if (way === 'tunnel' && !settings.tunnel) throw panel_error('还没有设好 Cloudflare 隧道：先点“设置”填写你的域名');
   if (process.platform === 'win32') {
@@ -1850,35 +1896,46 @@ function make_access_code(data, { config, site }) {
  * already), take the entry address the site gives, then turn the relay on, which starts what it needs.
  */
 async function join_relay(data, text, { switch: switching = false, force = false, kind } = {}, connect = connect_site) {
-  const { parse_access_code } = await import('./discussion_local.mjs');
   const code = parse_access_code(text);
   if (!code) throw panel_error('接入码不对，请粘贴 Docker 容器日志或 Cloudflare 部署电脑生成的完整接入码。');
   const { site } = code;
   const steps = [];
   if (bound_site(data)?.site === site) steps.push(t('已接入 {value1}', { value1: site }));
   else { await bind_online_site(data, { site: text, switch: switching, force, kind }, connect); steps.push(t('已接入 {value1}', { value1: site })); }
-  const entry_url = await site_entry_url(site);
-  await set_relay_url(data, entry_url);
-  steps.push(t('入口地址 {value1}', { value1: entry_url }));
   const overview = await set_entry_way(data, 'relay', true);
+  steps.push(t('入口地址 {value1}', { value1: overview.relay.url }));
   steps.push(t('已开启自建中转'));
   return { steps, entry: overview };
 }
 
 /** The entry Worker address an online site gives (`GET /api/entry`). */
-async function site_entry_url(site) {
-  const answer = await fetch_outside(`${site}/api/entry`, OUTSIDE_TIMEOUT_MS);
-  const given = await answer.json().catch(() => ({}));
-  if (!given.entry_url) throw panel_error('{value1} 没有提供入口地址：请部署线上站点的人在部署配置里设置 ENTRY_URL 并重新发布', { value1: site });
-  return given.entry_url;
+async function site_entry_url(data, bound) {
+  const { site, machine } = bound;
+  const checks = relay_checks(data, bound);
+  const link = machine_links(data).sites[site];
+  if (!link?.token || link.id !== machine) return '';
+  const answer = await fetch(`${site}/api/entry?machine=${encodeURIComponent(machine)}`, {
+    headers: { 'X-Machine-Token': link.token }, redirect: 'error', signal: AbortSignal.timeout(SITE_VERSION_TIMEOUT_MS),
+  });
+  if (!answer.ok && ![403, 404].includes(answer.status)) throw panel_error('{value1} 不是共议的入口 Worker，或现在连不上', { value1: site });
+  const given = answer.ok ? await answer.json() : {};
+  const url = given.entry_url ? connection_site(given.entry_url) : '';
+  checks.hosted = Boolean(url && url !== site && url.startsWith('https://'));
+  return checks.hosted ? url : '';
 }
 
 /** Save the relay's entry address after checking that it answers as one. */
-async function set_relay_url(data, url) {
+async function save_checked_relay(data, url, bound) {
   const origin = String(url || '').trim().replace(/\/+$/, '');
-  const checked = await relay_status(origin, bound_site(data)?.machine);
+  const checked = await relay_status(origin, bound?.machine);
   if (!checked.reachable) throw panel_error('{value1} 不是共议的入口 Worker，或现在连不上', { value1: origin });
-  save_entry_settings(data, { relay_url: origin });
+  const current = bound_site(data);
+  if (current?.site !== bound?.site || current?.machine !== bound?.machine) throw panel_error('这台电脑还没有接入线上站点：先用接入码接入');
+  save_entry_settings(data, { relay_url: origin, relay_site: bound?.site || '', relay_machine: bound?.machine || '' });
+}
+
+async function set_relay_url(data, url) {
+  await save_checked_relay(data, url, bound_site(data));
   return entry_overview(data);
 }
 
@@ -1921,16 +1978,38 @@ async function check_entry_site(origin) {
   if (!answer.devices) throw panel_error('这个地址不是共议线上站点：{value1}', { value1: origin });
 }
 
+async function claim_official_code() {
+  const response = await fetch_outside(`${OFFICIAL_RELAY_URL}/api/entry/claim`, OUTSIDE_TIMEOUT_MS,
+    { method: 'POST', redirect: 'error' });
+  const result = await response.json().catch(() => ({}));
+  if (response.status === 429) throw Object.assign(panel_error('官方中转申请过于频繁，请稍后重试。'), { status: 429 });
+  if (response.status === 503) {
+    const error = result?.error === 'capacity_reached'
+      ? panel_error('官方中转名额已满，请稍后重试或使用自建入口。')
+      : panel_error('官方中转暂时无法接入，请稍后重试或使用自建入口。');
+    throw Object.assign(error, { status: 503 });
+  }
+  const code = response.ok && parse_access_code(result?.code);
+  if (code?.site !== OFFICIAL_RELAY_URL) throw panel_error('官方中转未返回有效接入码，请稍后重试。');
+  return code.setup_key;
+}
+
+async function connect_official(data, body, connect) {
+  if (bound_site(data)?.site === OFFICIAL_RELAY_URL) return { ok: true, site: OFFICIAL_RELAY_URL, kind: 'official' };
+  const result = await bind_online_site(data, { site: OFFICIAL_RELAY_URL, kind: 'docker',
+    switch: body?.switch, force: body?.force }, connect, claim_official_code);
+  return { ...result, ok: true };
+}
+
 /**
  * Bind this computer to the owner's online site; it has one at a time, and the address must be such a site. Bound to
  * another one already, it is refused unless `switch` is asked: then the new site is bound first and the old one left only
  * once that worked, since an access code works once and a failed switch must not leave the computer with neither (#36925).
  */
-async function bind_online_site(data, { site, setup_key, kind, switch: switching, force }, connect) {
+async function bind_online_site(data, { site, setup_key, kind, switch: switching, force }, connect, claim) {
   const bound = bound_site(data);
   if (kind !== undefined && kind !== '' && !REMOTE_KINDS.includes(kind)) throw panel_error('接法只能是 docker 或 cloudflare');
   // An access code (`站点/#codiscuss-bind=令牌`) carries both, so one paste binds (user 2026-11-19, #5469).
-  const { parse_access_code } = await import('./discussion_local.mjs');
   const code = parse_access_code(site);
   if (code) ({ site, setup_key } = code);
   let origin;
@@ -1941,8 +2020,9 @@ async function bind_online_site(data, { site, setup_key, kind, switch: switching
     if (switching !== true) throw Object.assign(panel_error('这台电脑已绑定 {value1}。要换用新入口，请在“远程访问”页点“切换”，或在命令行加 --switch（已配对的设备要在新入口重新扫码）', { value1: replacing.site }), { status: 409 });
     if (entry_settings(data).relay_enabled) throw panel_error('托管账号入口的自建中转还开着，请先关闭它');
     await check_entry_site(origin);
-    released = await release_site_accounts(data, { force: force === true, leaving: replacing.site });
   }
+  if (claim) setup_key = await claim();
+  if (replacing) released = await release_site_accounts(data, { force: force === true, leaving: replacing.site });
   const keep = remote_settings(data);
   const way = REMOTE_KINDS.includes(kind) ? kind : keep.site === origin && REMOTE_KINDS.includes(keep.kind) ? keep.kind : 'cloudflare';
   // Recorded before binding: should the panel stop between binding the new site and leaving the old, the next start

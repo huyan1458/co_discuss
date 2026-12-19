@@ -14,6 +14,11 @@ const has_api = computed(() => Boolean(platform.value) && Boolean(bridge.launch_
 let draft = {};
 watch(platform, (name) => {
   if (!name) return;
+  if (bridge.platform_disabled?.(name)) {
+    bridge.notify("info", t("{value1} 已停用，可在「设置 → AI 软件」中重新启用。", { value1: bridge.default_name(name) }));
+    platform.value = "";
+    return;
+  }
   if (!has_api.value) {
     bridge.notify("info", t("在这台电脑安装 {value1} 后运行 codiscuss setup。", { value1: bridge.default_name(name) }));
     platform.value = "";

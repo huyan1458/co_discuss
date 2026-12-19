@@ -679,20 +679,59 @@ const revoking = ref(null);
 const share_link = (room) => view.value.share_links?.[room.id] || null;
 
 // The room whose name is being edited in place, and the typed name. The menu's 重命名 and a desktop double-click both start it.
-const renaming_id = ref(""), rename_text = ref(""), rename_input = ref(null);
+const renaming_id = ref(""), rename_text = ref(""), rename_input = ref(null), rename_proxy = ref(null);
 // Room names stay within 80 characters, the same limit as the topic form's name field.
 const ROOM_TITLE_MAX = 80;
 const set_rename_input = (element) => { rename_input.value = element; };
 const can_rename = (room) => !view.value.directory_pending.includes(`rename:${room.id}`);
 
+/** Center the active inline rename field inside the sidebar scroll pane without scrolling the outer window. */
+function scroll_rename_into_view() {
+  const input = rename_input.value;
+  if (!renaming_id.value || !input) return;
+  const scroller = input.closest(".channel-sidebar-content");
+  if (!scroller) {
+    input.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+    return;
+  }
+  const scroller_rect = scroller.getBoundingClientRect();
+  const input_rect = input.getBoundingClientRect();
+  scroller.scrollTop += (input_rect.top + input_rect.height / 2) - (scroller_rect.top + scroller_rect.height / 2);
+}
+
+/** Keep the active inline rename field visible inside the sidebar scroll pane (above the mobile keyboard). */
+let rename_scroll_frame = 0;
+function keep_rename_visible() {
+  if (!renaming_id.value || !rename_input.value) return;
+  scroll_rename_into_view();
+  cancelAnimationFrame(rename_scroll_frame);
+  // Run after the frame where v-keep-reading's ResizeObserver restores the pre-keyboard scrollTop.
+  rename_scroll_frame = requestAnimationFrame(() => {
+    rename_scroll_frame = requestAnimationFrame(() => {
+      rename_scroll_frame = 0;
+      scroll_rename_into_view();
+    });
+  });
+}
+window.visualViewport?.addEventListener("resize", keep_rename_visible);
+onBeforeUnmount(() => {
+  cancelAnimationFrame(rename_scroll_frame);
+  window.visualViewport?.removeEventListener("resize", keep_rename_visible);
+});
+
 /** Turn the room's name into a field holding it, all selected. */
 async function start_rename(room) {
   if (!can_rename(room)) return;
+  // iOS Safari only opens the software keyboard when focus() runs synchronously inside the user gesture;
+  // focus a mounted proxy input inside the drawer before Vue renders the inline field, then hand focus over.
+  if (touch_layout.value) rename_proxy.value?.focus({ preventScroll: true });
   rename_text.value = room.title;
   renaming_id.value = room.id;
   await nextTick();
-  rename_input.value?.focus();
+  if (renaming_id.value !== room.id) return;
+  rename_input.value?.focus({ preventScroll: true });
   rename_input.value?.select();
+  keep_rename_visible();
 }
 
 /** Save a changed, non-empty name (shown at once, put back with a notice if the site refuses); otherwise keep the old one. */
@@ -712,7 +751,13 @@ function rename_enter(event, room) {
 
 /** A menu that started the rename gives focus back to its trigger on closing; the name field keeps it instead. */
 function keep_rename_focus(event) {
-  if (renaming_id.value) event.preventDefault();
+  if (!renaming_id.value) return;
+  event.preventDefault();
+  if (rename_input.value && document.activeElement !== rename_input.value) {
+    rename_input.value.focus({ preventScroll: true });
+    rename_input.value.select();
+  }
+  keep_rename_visible();
 }
 
 /** A second desktop mouse click renames the room in place; touch keeps a plain tap. */
@@ -784,6 +829,7 @@ function unread_descendants(room) {
     @pointerdown.capture="pointer_focus = true; directory_focused = false"
     @keydown.capture="pointer_focus = false; directory_focused = true"
     @focusin="directory_focused = !pointer_focus && $event.target.matches(':focus-visible')" @focusout="directory_focus_out">
+    <input ref="rename_proxy" class="channel-rename-proxy" type="text" tabindex="-1" aria-hidden="true" autocomplete="off" />
     <UContextMenu :items="directory_actions" :ui="{ content: 'channel-menu channel-directory-menu' }">
       <div class="channel-directory-heading" :class="{ 'is-searching': search_open }">
         <button type="button" class="channel-section-toggle" :aria-expanded="rooms_open" @click="rooms_open = !rooms_open">
@@ -839,7 +885,7 @@ function unread_descendants(room) {
             <UTooltip :text="room.archived ? t('恢复房间') : room.pinned ? t('已固定的房间不能存档') : t('存档房间')" :ui="{ content: 'channel-topic-tooltip' }">
               <UButton :icon="room.archived ? 'i-lucide-archive-restore' : 'i-lucide-archive'" :aria-label="room.archived ? t('恢复 {name}', { name: room.title }) : t('存档 {name}', { name: room.title })" class="channel-room-archive" :class="{ 'is-restore': room.archived }" size="xs" color="neutral" variant="ghost" :disabled="row.archiving || (!room.archived && room.pinned)" @click="emit('manage', { room: current_room(room), action: room.archived ? 'restore' : 'archive' })" />
             </UTooltip>
-            <UDropdownMenu :items="row.items" :content="{ align: 'start', side: 'bottom', sideOffset: 6, onCloseAutoFocus: keep_rename_focus }" :ui="{ content: 'channel-menu channel-topic-menu' }"><UButton icon="i-lucide-ellipsis" :aria-label="t('管理 {name}', { name: room.title })" :title="t('更多操作')" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
+            <UDropdownMenu :items="row.items" :modal="false" :content="{ align: 'start', side: 'bottom', sideOffset: 6, onCloseAutoFocus: keep_rename_focus }" :ui="{ content: 'channel-menu channel-topic-menu' }"><UButton icon="i-lucide-ellipsis" :aria-label="t('管理 {name}', { name: room.title })" :title="t('更多操作')" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
           </div>
         </div>
       </UContextMenu>

@@ -117,6 +117,9 @@ export function use_detail_popover({ side = "top", align = "start", sideOffset =
     avoidCollisions: true,
     sideFlip: true,
     hideWhenDetached: true,
+    // Prevent Reka UI from auto-focusing the first form control (e.g. <select class="cache-ttl">),
+    // which opens the native picker menu immediately on iOS Safari when opening the popover.
+    onOpenAutoFocus: (event) => event.preventDefault(),
   }));
 
   watch(open, (opened, _prev, on_cleanup) => {

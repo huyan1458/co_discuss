@@ -23,7 +23,7 @@ import HostWorkflowSwitch from "./HostWorkflowSwitch.vue";
 import HostStrategySettings from "./HostStrategySettings.vue";
 import WorkflowSelect from "./WorkflowSelect.vue";
 import { picker_candidates } from "./workflow-categories.js";
-import { use_workflow_library, workflow_key } from "./workflow-library.js";
+import { use_workflow_library, workflow_card_unavailable, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
 import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
@@ -92,6 +92,7 @@ const launchable = computed(() => view.value.launch.available || Boolean(relay.v
 const cwd_preset = computed(() => view.value.launch.available ? Boolean(view.value.launch.workspace.cwd) : Boolean(relay.value && view.value.launch.workspace.local_project));
 const launch_ready = (name) => {
   if (relay.value) return Boolean(relay.value.clients[bridge.platform_of(name)]);
+  if (bridge.platform_disabled?.(name)) return false;
   const profile = view.value.launch.profiles[name] || {};
   if (profile.adapter === "api") return Boolean(profile.base_url && profile.api_protocol && profile.api_key_ref && profile.model);
   return Boolean(profile.adapter && (profile.adapter === "antigravity" ? profile.ipc_directory : profile.executable));
@@ -372,8 +373,11 @@ const BUNDLED_EXPERTS = new Set((catalog.experts || []).map((item) => item.id));
 // A saved preset is named platform-id (Claude-khazix); the bundled ones keep their catalog id after the platform.
 const bundled = (name) => BUNDLED_EXPERTS.has(String(name).replace(/^[A-Za-z]+-/, ""));
 const roster_entries = computed(() => [
-  ...experts.value.map((name) => ({ key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
-    unconfigured: !bridge.platform_configured(name), sortable: true })),
+  ...experts.value.map((name) => {
+    const disabled = Boolean(bridge.platform_disabled?.(name));
+    return { key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
+      disabled, unconfigured: !disabled && !bridge.platform_configured(name), sortable: true };
+  }),
   ...(view.value ? bridge.expert_presets() : []).map((preset) => preset_entry(PRESET_PREFIX + preset.name, preset, { removable: true })),
   ...project_presets.value.map((preset) => preset_entry(PROJECT_PRESET_PREFIX + bridge.preset_key(preset), preset, {
     tag: multi_project_roots.value && preset.project_name ? preset.project_name : preset.readonly ? t("只读") : t("项目"), readonly: Boolean(preset.readonly), removable: !preset.readonly })),
@@ -381,8 +385,9 @@ const roster_entries = computed(() => [
 /** One preset as a roster entry; an advisor is a preset with skills of its own, a bundled one cannot be overwritten. */
 function preset_entry(key, preset, extra) {
   const platform = bridge.platform_of(preset.name);
+  const disabled = Boolean(bridge.platform_disabled?.(platform));
   return { key, kind: bridge.preset_skilled(preset) ? "advisor" : "preset", group: "preset", name: preset.name, platform, label: preset.label || preset.name, preset,
-    unconfigured: !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
+    disabled, unconfigured: !disabled && !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
 }
 /** Save a dragged order: platforms keep their own order, presets (global and project together) theirs. */
 function reorder_roster(group, keys) {
@@ -568,14 +573,22 @@ async function choose_workflow(target) {
     const host_name = experts.value.find((item) => bridge.launch_clients[item] && (bridge.default_launch_entry(item), bridge.launch_ready(item)));
     if (host_name) { add_expert(host_name); auto.push(host_name); }
   }
-  const members = {};
+  const listed = workflow_candidates.value.find((item) => workflow_key(item) === workflow_key(target));
+  const unavailable_list = target.unavailable || listed?.unavailable || [];
+  const members = {}, unresolved_cards = [];
   for (const agent of workflow.agents || []) {
+    const skipped = workflow_card_unavailable(agent, unavailable_list, view.value, bridge, relay.value);
+    if (skipped) { unresolved_cards.push(skipped); continue; }
     const name = bridge.add_preset(EXPERT_CONTAINER, bridge.workflow_preset(agent), "cli");
     members[agent.card] = name;
     auto.push(name);
   }
+  if (unresolved_cards.length) {
+    bridge.notify("warning", t("已跳过不可用的工作流卡片：{cards}，建房后将交由主持人处理", { cards: unresolved_cards.map((item) => item.label || item.card).join(t("、")) }));
+  }
   bridge.write_create_workflow({ scope: target.scope || "global", id: target.id, label: workflow.label || target.label || target.id,
-    ...(project ? { project_id: target.project_id, saved_project_id: project.id, project_name: project.name } : {}), members, auto });
+    ...(project ? { project_id: target.project_id, saved_project_id: project.id, project_name: project.name } : {}),
+    members, ...(unresolved_cards.length ? { unresolved_cards } : {}), auto });
   nextTick(ensure_host);
   return true;
 }
@@ -788,7 +801,7 @@ const summary = computed(() => {
       <template #actions>
         <!-- No 取消 and no "← 成员" here: the header's ✕ closes the panel and the tabs switch pages (room #37344). Both tabs show
              快速创建 and the create button. -->
-        <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" :aria-label="t('快速创建')" color="neutral" variant="outline" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
+        <UButton class="create-quick" icon="i-lucide-zap" :label="t('快速创建')" :aria-label="t('快速创建')" color="warning" variant="soft" :title="t('自动填房间名、加入第一位官方专家并直接创建；房间 1 天没有新消息就自动存档')" :disabled="is_running('create')" @click="quick_create" />
         <template v-if="step === 1">
           <UButton class="channel-primary-button create-submit" :icon="launching ? 'i-lucide-play' : 'i-lucide-plus'" :label="create_label" :disabled="submit_disabled" :loading="is_running('create')" @click="submit()" />
         </template>
@@ -937,6 +950,16 @@ const summary = computed(() => {
 .create-discussion :is(.create-quick, .create-submit) {
   width: var(--create-action-width, 148px); height: 40px; justify-content: center; gap: 7px; padding: 0 10px;
   border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 18px; white-space: nowrap;
+}
+.create-discussion .create-quick {
+  --quick-accent: light-dark(#9a5d00, #f3b94e);
+  color: var(--quick-accent);
+  background: color-mix(in srgb, var(--quick-accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--quick-accent) 40%, transparent);
+}
+.create-discussion .create-quick:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--quick-accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--quick-accent) 58%, transparent);
 }
 .create-discussion:lang(en) { --create-action-width: 164px; }
 .create-discussion :deep(.roster-dock-actions) { margin-inline-end: 8px; }

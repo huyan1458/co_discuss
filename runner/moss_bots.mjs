@@ -92,12 +92,22 @@ function custom_prompt(value) {
   return value;
 }
 
-function bot_view(home, bot) {
-  const { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url } = bot;
+function build_mcp_url(connection, bot_id) {
+  const origin = https_url(connection?.site)?.origin;
+  const machine_id = connection?.machine_id;
+  if (machine_id && !MACHINE_ID.test(machine_id)) throw new Error('invalid_bot_machine');
+  return origin ? `${origin}/api/bot-mcp/${machine_id ? `${machine_id}/` : ''}${bot_id}` : '';
+}
+
+function bot_view(home, bot, connection = null) {
+  const { bot_id, room_id, adapter, display_name, external_url, enabled } = bot;
+  const live_mcp_url = connection ? build_mcp_url(connection, bot_id) : '';
+  const mcp_url = live_mcp_url || bot.mcp_url;
+  const mcp_url_changed = Boolean(live_mcp_url && bot.mcp_url && live_mcp_url !== bot.mcp_url);
   const { last_test_at, last_test_ok, last_error } = bot_health(home, bot);
   const mcp_name = `codiscuss_${bot_id}`;
   const prompts = bot_adapter(adapter);
-  return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url,
+  return { bot_id, room_id, adapter, display_name, external_url, enabled, mcp_url, mcp_url_changed,
     mcp_name, routine_prompt: prompts.routine_prompt(mcp_name),
     routine_update_prompt: prompts.routine_update_prompt(mcp_name),
     custom_prompt: bot.custom_prompt ?? '', prompt_version: PROMPT_VERSION, prompt_outdated: prompt_outdated(home, bot_id),
@@ -115,8 +125,8 @@ function https_url(value) {
 }
 
 /** Return only persisted Bot metadata, with no usable token or Webhook URL. */
-export function list_moss_bots(home) {
-  return Object.values(read_bots(home)).filter(bot => bot.room_id).map(bot => bot_view(home, bot));
+export function list_moss_bots(home, connection = null) {
+  return Object.values(read_bots(home)).filter(bot => bot.room_id).map(bot => bot_view(home, bot, connection));
 }
 
 /** Read a single active Bot for the runner's already verified room, never for a browser response. */
@@ -129,18 +139,15 @@ export function moss_bot_delivery(home, bot_id, room_id, adapter) {
 /** Save a draft token locally and expose it only in the authorized setup response. */
 export function prepare_moss_bot(home, input, connection) {
   const adapter = bot_adapter(input.adapter);
-  const origin = https_url(connection?.site)?.origin;
-  const machine_id = connection?.machine_id;
-  if (machine_id && !MACHINE_ID.test(machine_id)) throw new Error('invalid_bot_machine');
   const bot_id = `bot_${randomBytes(12).toString('hex')}`, mcp_name = `codiscuss_${bot_id}`;
   const mcp_token = randomBytes(32).toString('base64url');
-  const mcp_url = origin ? `${origin}/api/bot-mcp/${machine_id ? `${machine_id}/` : ''}${bot_id}` : '';
+  const mcp_url = build_mcp_url(connection, bot_id);
   save_bot(home, bot_id, { bot_id, adapter: adapter.id, room_id: '', custom_prompt: custom_prompt(input.custom_prompt === undefined ? '' : input.custom_prompt), display_name: display_name(input, adapter.label),
     // The draft can complete the MCP handshake, but has no room or execution access.
     external_url: adapter.external_url, enabled: true, mcp_url, mcp_token, last_test_at: null, last_test_ok: false });
   return { ok: true, bot_id, mcp_name, mcp_url, mcp_header_key: 'Authorization',
     mcp_header_value: `Bearer ${mcp_token}`, routine_prompt: adapter.routine_prompt(mcp_name),
-    desktop_download_url: adapter.desktop_download_url, relay_ready: Boolean(origin && connection.ready) };
+    desktop_download_url: adapter.desktop_download_url, relay_ready: Boolean(mcp_url && connection?.ready) };
 }
 
 /** Register an expiring, roomless probe for the local MCP handler; only its hash is kept on disk. */
@@ -161,7 +168,7 @@ export function begin_moss_bot_probe(home, bot_id) {
 }
 
 /** Verify both the Webhook response and the ticket-matched MCP return before reporting success. */
-export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout_ms = PROBE_TIMEOUT_MS }) {
+export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout_ms = PROBE_TIMEOUT_MS, connection = null }) {
   const bot = get_bot(home, input.bot_id), adapter = bot_adapter(bot.adapter);
   const settings = adapter.webhook_settings(webhook_values(bot, input));
   const started = Date.now(), signal = AbortSignal.timeout(timeout_ms);
@@ -179,6 +186,12 @@ export async function test_moss_bot(home, input, { begin_probe, fetcher, timeout
   const ok = accepted && mcp_received;
   const error = ok ? '' : accepted ? 'mcp_callback_timeout' : adapter.webhook_failure(status).code;
   record_moss_bot_health(home, bot.bot_id, error);
+  if (ok && connection) {
+    const live_url = build_mcp_url(connection, bot.bot_id);
+    if (live_url && live_url !== bot.mcp_url) {
+      save_bot(home, bot.bot_id, current => (current ? { ...current, mcp_url: live_url } : current));
+    }
+  }
   return { ok, webhook_accepted: accepted, webhook_status: status, mcp_received, elapsed_ms: Date.now() - started,
     error };
 }

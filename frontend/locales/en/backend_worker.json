@@ -1,4 +1,9 @@
 {
+  "官方中转申请过于频繁，请稍后重试。": "Too many official relay requests. Try again later.",
+  "官方中转名额已满，请稍后重试或使用自建入口。": "The official relay is at capacity. Try again later or use a self-hosted entry.",
+  "官方中转暂时无法接入，请稍后重试或使用自建入口。": "The official relay is temporarily unavailable. Try again later or use a self-hosted entry.",
+  "官方中转未返回有效接入码，请稍后重试。": "The official relay did not return a valid access code. Try again later.",
+  "当前入口未为这台电脑提供托管登录地址。请使用自建托管入口或 Cloudflare 隧道。": "This entry does not provide a hosted sign-in URL for this computer. Use a self-hosted sign-in entry or Cloudflare Tunnel.",
   "外网访问已开启，{value1} 未隔离（以你的身份运行），不能启动：请先隔离该账号，或关闭登录入口的自建中转和 Cloudflare 隧道": "Remote access is enabled, but {value1} is not isolated (runs as you) and cannot start. Isolate it first, or turn off the sign-in entry’s self-hosted relay and Cloudflare Tunnel.",
   "未隔离的账号正在运行（{value1}），它们以你的身份运行，开启自建中转或 Cloudflare 隧道前请先停止或隔离": "Accounts without isolation are running ({value1}). They run as you; stop or isolate them before turning on the self-hosted relay or the Cloudflare Tunnel.",
   "线上网站地址格式不对，例如 https://xxx.pages.dev": "Invalid online site address, e.g. https://xxx.pages.dev",
@@ -96,5 +101,6 @@
   "托管账号的电脑不能再签发绑定令牌": "A hosted account's computer cannot issue binding tokens",
   "未使用的绑定令牌过多，请稍后再试": "Too many unused binding tokens; try again later",
   "这台电脑绑定的托管账号已达上限 {max} 个": "This computer has reached its limit of {max} bound hosted accounts",
-  "这台电脑名下没有这个托管账号": "This computer has no such hosted account"
+  "这台电脑名下没有这个托管账号": "This computer has no such hosted account",
+  "capacity_reached": "This entry has reached its computer capacity. Try again later."
 }

@@ -3,8 +3,10 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 
 import { create_lease_limiter, launch_policy, member_default_label, open_lender_roots, resolve_launch } from './adapters/index.mjs';
-import { API_PROVIDERS, adapter_capabilities, adapter_profile } from './adapters/profiles.mjs';
-import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, participant_profile } from './discussion_launch.mjs';
+import { API_PROVIDERS, adapter_capabilities, adapter_profile, quota_account } from './adapters/profiles.mjs';
+import { saved_api_keys } from './discussion_api.mjs';
+import { card_platform_ready, card_profile, free_instance, launch_settings, library_projects, load_cached_account_quotas, participant_profile, platform_of, read_cached_account_quotas, unknown_model } from './discussion_launch.mjs';
+import { account_fully_disabled, software_is_disabled } from './launch_settings.mjs';
 import { MAX_EXPERT_PROMPT } from './expert_prompts.mjs';
 import { t } from './i18n.mjs';
 import { canonical_json } from './order_fields.mjs';
@@ -73,8 +75,148 @@ function member_problem(defaults, name, choice) {
   const safe_fields = ['adapter', 'model', 'effort', 'service_tier', 'executable', 'base_url', 'api_protocol', 'api_key_ref', 'image_input'];
   const capabilities = adapter_capabilities(profile.adapter);
   const warnings = [!capabilities.service_room && 'global_context', !capabilities.write_confines_reads && 'outside_reads'].filter(Boolean);
-  return { profile: Object.fromEntries(safe_fields.filter(key => profile[key] !== undefined).map(key => [key, profile[key]])),
+  const pinned = Object.fromEntries(safe_fields.filter(key => profile[key] !== undefined).map(key => [key, profile[key]]));
+  if (choice?.project_access === 'read') pinned.project_access = 'read';
+  return { profile: pinned,
     ...(warnings.length ? { unisolated: { member: name, warnings } } : {}) };
+}
+
+const HOST_CANDIDATE_FIELDS = ['platform', 'adapter', 'model', 'effort', 'service_tier'];
+const HOST_CANDIDATES_MAX = 10;
+
+function candidate_fingerprint(profile) {
+  return `${profile?.adapter || ''}:${profile?.model || ''}:${profile?.effort || ''}:${profile?.service_tier || ''}`;
+}
+
+function public_host_candidate(profile) {
+  return Object.fromEntries(HOST_CANDIDATE_FIELDS
+    .filter(key => profile?.[key] !== undefined && profile[key] !== '')
+    .map(key => [key, profile[key]]));
+}
+
+export function service_profile_status(home, profile, options = {}) {
+  if (!profile?.adapter) return { ready: false, reason: 'unconfigured' };
+  const facts = adapter_profile(profile.adapter);
+  if (!facts) return { ready: false, reason: 'unconfigured', adapter: profile.adapter };
+  if (software_is_disabled(home, profile.adapter)) return { ready: false, reason: 'software_disabled', adapter: profile.adapter };
+  if (facts.kind === 'api') {
+    const keys = saved_api_keys(home);
+    const has_key = profile.api_key_ref && Object.values(keys).includes(profile.api_key_ref);
+    if (!profile.base_url || !has_key) return { ready: false, reason: 'unconfigured', adapter: profile.adapter };
+  } else if (facts.location) {
+    const loc = profile[facts.location];
+    if (!loc || !existsSync(loc)) return { ready: false, reason: 'unconfigured', adapter: profile.adapter };
+  }
+  const bad_model = unknown_model(home, profile, options.catalog);
+  if (bad_model) return { ready: false, reason: 'model_unavailable', adapter: profile.adapter, model: bad_model };
+  const quotas = options.quotas ?? read_cached_account_quotas(home);
+  if (quotas && facts.kind !== 'api') {
+    const account = quota_account(profile);
+    if (account && account_fully_disabled(home, account)) return { ready: false, reason: 'software_disabled', adapter: profile.adapter };
+    const reading = account && quotas[account];
+    const now_sec = options.now_sec ?? Math.floor(Date.now() / 1000);
+    if (reading?.windows?.length && reading.updated_at && reading.windows.some(w => Number(w.used) >= 1
+        && !(w.resets_at > 0 && w.resets_at <= now_sec)
+        && (!Array.isArray(w.models) || !w.models.length || (profile.model && w.models.includes(profile.model))))) {
+      return { ready: false, reason: 'quota_exhausted', adapter: profile.adapter };
+    }
+  }
+  return { ready: true, reason: '', adapter: profile.adapter };
+}
+
+function resolve_host_candidates(home, raw_candidates, primary_host_profile, hire, options = {}) {
+  if (raw_candidates === undefined || raw_candidates === null) return { candidates: [], problems: [], unisolated: [] };
+  if (hire) throw order_error('invalid_request', 400, '进房服务不支持配置主持人候选列表');
+  if (!Array.isArray(raw_candidates) || raw_candidates.length > HOST_CANDIDATES_MAX) {
+    throw order_error('invalid_request', 400, '主持人候选配置无效');
+  }
+  const saved = { ...(launch_settings(home).participants || {}) };
+  const defaults = Object.fromEntries(Object.entries(saved)
+    .map(([name, profile]) => { const { session_id: _s, source_thread_id: _t, ...rest } = profile || {}; return [name, rest]; }));
+  const candidates = [], problems = [], unisolated = [];
+  const seen = new Set(primary_host_profile ? [candidate_fingerprint(primary_host_profile)] : []);
+  raw_candidates.forEach((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !item.adapter
+        || Object.entries(item).some(([key, value]) => !HOST_CANDIDATE_FIELDS.includes(key) || (value !== undefined && typeof value !== 'string'))) {
+      throw order_error('invalid_request', 400, '主持人候选配置无效');
+    }
+    const facts = adapter_profile(item.adapter);
+    const name = (item.platform && item.platform.trim()) || facts?.platform || '';
+    if (!facts || !['cli', 'api'].includes(facts.kind)) {
+      problems.push({ index, adapter: item.adapter, rule: 'unsupported_adapter', message: t('服务房间主持人候选仅支持无人值守的 CLI 或 API 接入') });
+      return;
+    }
+    const valid_platform = facts.kind === 'api' ? Object.hasOwn(API_PROVIDERS, name) : name === facts.platform;
+    if (valid_platform && facts.kind === 'api' && !Object.hasOwn(defaults, name)) {
+      const api_card = card_profile(home, { name });
+      if (api_card?.api_key_ref) defaults[name] = api_card;
+    }
+    if (!name || !valid_platform || !Object.hasOwn(defaults, name) || defaults[name]?.adapter !== item.adapter) {
+      problems.push({ index, member: name || item.adapter, rule: 'unconfigured', message: t('本机尚未配置平台 {platform}', { platform: name || item.adapter }) });
+      return;
+    }
+    const choice = { adapter: item.adapter,
+      ...(item.model ? { model: item.model.trim() } : {}),
+      ...(item.effort ? { effort: item.effort.trim() } : {}),
+      ...(item.service_tier ? { service_tier: item.service_tier.trim() } : {}) };
+    const checked = member_problem(defaults, name, choice);
+    if (checked.problem) {
+      problems.push({ index, member: name, ...checked.problem });
+      return;
+    }
+    const status = service_profile_status(home, checked.profile, options);
+    if (!status.ready) {
+      problems.push({ index, member: name, rule: status.reason, ...(status.model ? { model: status.model } : {}) });
+      return;
+    }
+    const candidate = { platform: name, ...checked.profile };
+    const fp = candidate_fingerprint(candidate);
+    if (seen.has(fp)) return;
+    seen.add(fp);
+    candidates.push(candidate);
+    if (checked.unisolated) unisolated.push({ member: `${name}#${index + 1}`, warnings: checked.unisolated.warnings });
+  });
+  return { candidates, problems, unisolated };
+}
+
+export function service_link_health(home, snapshot, options = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return { status: 'ok', reasons: [] };
+  const status_opts = { ...options, quotas: options.quotas ?? read_cached_account_quotas(home) };
+  if (snapshot.hire) {
+    const { name, profile } = hire_expert(snapshot.participants);
+    const status = service_profile_status(home, profile, status_opts);
+    return status.ready ? { status: 'ok', reasons: [] }
+      : { status: 'unavailable', reasons: [{ role: 'expert', member: name, adapter: profile?.adapter || '', reason: status.reason,
+        ...(status.model ? { model: status.model } : {}) }] };
+  }
+  if (!snapshot.service_room) return { status: 'ok', reasons: [] };
+  const reasons = [];
+  const primary = snapshot.participants?.[snapshot.host];
+  const primary_status = service_profile_status(home, primary, status_opts);
+  if (!primary_status.ready) {
+    reasons.push({ role: 'host', member: snapshot.host, adapter: primary?.adapter || '', reason: primary_status.reason,
+      ...(primary_status.model ? { model: primary_status.model } : {}) });
+  }
+  const candidates = Array.isArray(snapshot.host_candidates) ? snapshot.host_candidates : [];
+  let runnable_backup = false;
+  candidates.forEach((cand, index) => {
+    const st = service_profile_status(home, cand, status_opts);
+    if (st.ready) runnable_backup = true;
+    else reasons.push({ role: 'host_candidate', index, member: cand.platform || cand.adapter || '', adapter: cand.adapter || '',
+      reason: st.reason, ...(st.model ? { model: st.model } : {}) });
+  });
+  const card_by_member = Object.fromEntries(Object.entries(snapshot.workflow?.members || {}).map(([card, name]) => [name, card]));
+  for (const [name, profile] of Object.entries(snapshot.participants || {})) {
+    if (name === snapshot.host) continue;
+    const st = service_profile_status(home, profile, status_opts);
+    if (!st.ready) {
+      reasons.push({ role: card_by_member[name] ? 'card' : 'member', ...(card_by_member[name] ? { card: card_by_member[name] } : {}),
+        member: name, adapter: profile?.adapter || '', reason: st.reason, ...(st.model ? { model: st.model } : {}) });
+    }
+  }
+  if (!primary_status.ready && !runnable_backup) return { status: 'unavailable', reasons };
+  if (reasons.length) return { status: 'degraded', reasons };
+  return { status: 'ok', reasons: [] };
 }
 
 /**
@@ -254,13 +396,17 @@ export async function link_check(home, ctx, body = {}) {
   const people = direct ? direct_expert(home, body.member)
     : template ? service_members(home, template, flow.workflow)
     : { people: [{ rule: 'not_found' }], card_problems: [], participants: {}, cards: {}, unisolated: { template: [], workflow: [] } };
+  const primary_host = !direct && people.host ? people.participants[people.host] : null;
+  const quotas = await load_cached_account_quotas(home, ctx?.site);
+  const host_cands = resolve_host_candidates(home, body.host_candidates, primary_host, Boolean(hire), { quotas });
   const base = link_base(home);
   const workflow_problems = [...flow.problems, ...people.card_problems];
   const checks = [
     // `unisolated` lists advisory warnings. Only `problems` affect whether a service can be listed.
-    { item: 'template', ok: !people.people.length, problems: people.people, unisolated: people.unisolated.template },
+    { item: 'template', ok: !people.people.length, problems: people.people, unisolated: [...people.unisolated.template, ...host_cands.unisolated] },
     { item: 'workflow', ok: !workflow_problems.length, problems: workflow_problems, unisolated: people.unisolated.workflow },
     { item: 'site', ok: Boolean(base), problems: base ? [] : [{ rule: 'site_unbound' }] },
+    ...(body.host_candidates !== undefined ? [{ item: 'host_candidates', ok: !host_cands.problems.length, problems: host_cands.problems, unisolated: host_cands.unisolated }] : []),
   ];
   if (hire && !direct && (template?.members.length !== 1 || Object.keys(people.participants).length !== 1))
     throw order_error('invalid_request', 400, '进房服务须选择单成员模板且不带工作流');
@@ -274,13 +420,17 @@ export async function link_check(home, ctx, body = {}) {
   const snapshot = direct ? { service_room: false, hire, template_id: null, template_name: null, service_note: brief,
     participants: Object.values(people.participants), timeout_minutes: delivery.timeout_minutes }
     : template ? { service_room: !hire, ...(hire ? { hire } : {}), template_id, template_name: template.name,
-    host: people.host, participants: people.participants, host_strategy: service_strategy(brief),
+    host: people.host, participants: people.participants,
+    ...(host_cands.candidates.length ? { host_candidates: host_cands.candidates } : {}),
+    host_strategy: service_strategy(brief),
     ...(flow.workflow ? { workflow: { id: flow.workflow.id, label: flow.workflow.label || flow.workflow.id, description: flow.workflow.description || '',
       revision: folder_revision(flow.workflow.directory, true), members: people.cards } } : {}),
     timeout_minutes: delivery.timeout_minutes } : null;
-  const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || template?.workflow || null, brief, channel, delivery, snapshot })).slice(0, 16);
+  const revision = sha256(canonical_json({ template: template || null, workflow: body.workflow || template?.workflow || null, brief, channel, delivery,
+    ...(body.host_candidates !== undefined ? { host_candidates: host_cands.candidates } : {}), snapshot })).slice(0, 16);
   return { ready: checks.every(item => item.ok), checks, revision,
     setup: { host: people.host || '', members: direct ? [snapshot.participants[0].label] : Object.keys(people.participants), cards: people.cards,
+      ...(body.host_candidates !== undefined || host_cands.candidates.length ? { host_candidates: host_cands.candidates.map(public_host_candidate) } : {}),
       ...(hire ? { guarantees: isolation.guarantees } : {}) },
     _snapshot: snapshot, _base: base, _store: flow.store, _delivery: delivery, _brief: brief };
 }
@@ -295,8 +445,9 @@ function delivery_view(row) {
 }
 
 /** What the owner sees of a link, with its address: the token is kept so the owner can copy the address again. */
-async function link_view(home, row, base) {
+async function link_view(home, row, base, quotas) {
   base ??= link_base(home);
+  quotas ??= await load_cached_account_quotas(home, row.source_site);
   const counts = with_ledger(home, db => ({
     codes: db.prepare('SELECT COUNT(*) AS n FROM order_codes WHERE link_id=? AND revoked_at IS NULL').get(row.link_id).n,
     orders: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE link_id=?').get(row.link_id).n,
@@ -311,8 +462,11 @@ async function link_view(home, row, base) {
   // The name the service was listed (or last changed) with: the library's template may since be renamed or gone.
   const template_name = snapshot.template_name
     || (snapshot.template_id ? read_room_templates(home).templates.find(item => item.id === snapshot.template_id)?.name : null) || null;
+  const health = service_link_health(home, snapshot, { quotas });
+  const host_candidates = Array.isArray(snapshot.host_candidates) ? snapshot.host_candidates.map(public_host_candidate) : [];
   return { link_id: row.link_id, room_id: row.room_id || null, title: row.title, intro: row.intro, state, delivery, channel: hire_view ? 'hire' : 'site',
-    ...(hire_view ? { hire: hire_view, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id), jev_logs: hire_jev_logs(home, row.link_id) } : {}),
+    ...(hire_view ? { hire: hire_view, ...hire_details(snapshot, row), leases: lease_list(home, row.link_id), jev_logs: hire_jev_logs(home, row.link_id) } : { host_candidates }),
+    health,
     followups: delivery.mode === 'count' ? delivery.followups : null, template_id: snapshot.template_id || null, template_name,
     brief: row.brief || '', contact: row.contact || '', url: base && row.token && !row.revoked_at ? `${base.base}/o/${base.machine}/${row.token}` : null,
     workflow: snapshot.workflow?.label || null, ...counts,
@@ -356,7 +510,9 @@ export async function link_list(home, ctx) {
     ? db.prepare('SELECT * FROM order_links WHERE room_id=? AND snapshot IS NOT NULL ORDER BY created_at DESC').all(ctx.room_id)
     : db.prepare('SELECT * FROM order_links WHERE snapshot IS NOT NULL ORDER BY created_at DESC').all());
   const base = link_base(home);
-  return { links: await Promise.all(rows.map(row => link_view(home, row, base))) };
+  const sample_site = ctx?.site || rows.find(row => row.source_site)?.source_site || '';
+  const quotas = await load_cached_account_quotas(home, sample_site);
+  return { links: await Promise.all(rows.map(row => link_view(home, row, base, quotas))) };
 }
 
 /** The link named in `body`, refused unless it was listed from the room the caller speaks for. */
@@ -392,10 +548,44 @@ function updatable_link(db, ctx, body) {
 }
 
 /** The template check a change of template is made with: the service's own billing and note, the new template's members and workflow. */
-async function update_template_check(home, ctx, link, template_id) {
-  if (JSON.parse(link.snapshot).hire) throw order_error('field_locked', 400, '借出专家的服务只能改名称、简介和联系方式');
+async function update_template_check(home, ctx, link, template_id, host_candidates) {
+  const current_snapshot = JSON.parse(link.snapshot);
+  if (current_snapshot.hire) throw order_error('field_locked', 400, '借出专家的服务只能改名称、简介和联系方式');
+  if (!template_id && host_candidates !== undefined) {
+    const quotas = await load_cached_account_quotas(home, ctx?.site || link.source_site);
+    const primary_host = current_snapshot.host ? current_snapshot.participants?.[current_snapshot.host] : null;
+    const host_cands = resolve_host_candidates(home, host_candidates, primary_host, false, { quotas });
+    const base = link_base(home);
+    const checks = [
+      { item: 'site', ok: Boolean(base), problems: base ? [] : [{ rule: 'site_unbound' }] },
+      { item: 'host_candidates', ok: !host_cands.problems.length, problems: host_cands.problems, unisolated: host_cands.unisolated },
+    ];
+    const { host_candidates: _old, ...frozen } = current_snapshot;
+    const next_snapshot = {
+      ...frozen,
+      ...(host_cands.candidates.length ? { host_candidates: host_cands.candidates } : {}),
+    };
+    const target = sha256(canonical_json({ candidates_only: true, host_candidates: host_cands.candidates, snapshot: next_snapshot })).slice(0, 16);
+    return {
+      ready: checks.every(item => item.ok),
+      checks,
+      revision: update_revision(link, target),
+      setup: {
+        host: current_snapshot.host || '',
+        members: Object.keys(current_snapshot.participants || {}),
+        cards: current_snapshot.workflow?.members || {},
+        host_candidates: host_cands.candidates.map(public_host_candidate),
+      },
+      _snapshot: next_snapshot,
+      _base: base,
+    };
+  }
   const { mode, timeout_minutes } = delivery_view(link);
-  const checked = await link_check(home, ctx, { channel: 'site', delivery: { mode, timeout_minutes }, brief: link.brief || '', template_id });
+  const candidates_arg = host_candidates !== undefined ? host_candidates
+    : (Array.isArray(current_snapshot.host_candidates) ? current_snapshot.host_candidates.map(public_host_candidate) : undefined);
+  const checked = await link_check(home, ctx, { channel: 'site', delivery: { mode, timeout_minutes }, brief: link.brief || '',
+    template_id: template_id ?? current_snapshot.template_id,
+    ...(candidates_arg !== undefined ? { host_candidates: candidates_arg } : {}) });
   // Bound to the service as it is now too: once anyone else changes it, a revision read before is stale (#35218 item 2).
   return { ...checked, revision: update_revision(link, checked.revision) };
 }
@@ -408,9 +598,10 @@ const update_revision = (link, target) => sha256(canonical_json({ link_id: link.
  * must carry. The link, its address and its codes stay; only rooms opened afterwards start from the new template.
  */
 export async function link_update_check(home, ctx, body = {}) {
-  if (typeof body.template_id !== 'string' || !body.template_id) throw order_error('invalid_request', 400, '请指定房间模板');
+  if ((typeof body.template_id !== 'string' || !body.template_id) && body.host_candidates === undefined)
+    throw order_error('invalid_request', 400, '请指定房间模板');
   const link = with_ledger(home, db => updatable_link(db, ctx, body));
-  const { _snapshot, _base, _store, _delivery, _brief, ...checked } = await update_template_check(home, ctx, link, body.template_id);
+  const { _snapshot, _base, _store, _delivery, _brief, ...checked } = await update_template_check(home, ctx, link, body.template_id, body.host_candidates);
   return checked;
 }
 
@@ -423,19 +614,19 @@ export async function link_update(home, ctx, body = {}, now = Date.now()) {
   if (locked) throw order_error('field_locked', 400, '计费方式和上架方式不能修改，请下架后重新上架');
   const current = with_ledger(home, db => updatable_link(db, ctx, body));
   const hire = Boolean(JSON.parse(current.snapshot).hire);
-  if (hire && ['brief', 'timeout_minutes', 'template_id'].some(key => body[key] !== undefined))
+  if (hire && ['brief', 'timeout_minutes', 'template_id', 'host_candidates'].some(key => body[key] !== undefined))
     throw order_error('field_locked', 400, '借出专家的服务只能改名称、简介和联系方式');
   let checked = null;
-  if (body.template_id !== undefined) {
+  if (body.template_id !== undefined || body.host_candidates !== undefined) {
     if (typeof body.revision !== 'string' || !body.revision) throw order_error('missing_revision', 400, '更换模板须带前置检查返回的 revision');
-    checked = await update_template_check(home, ctx, current, body.template_id);
+    checked = await update_template_check(home, ctx, current, body.template_id, body.host_candidates);
     if (checked.revision !== body.revision) throw order_error('setup_changed', 409, '模板、工作流、服务说明或交付方式在检查后变了，请重新检查');
     if (!checked.ready) throw order_error('not_ready', 409, '前置检查没有全部通过', {}, { checks: checked.checks });
   }
   // A new template's workflow goes into a folder of its own (#35218 item 1): the copies earlier rooms read are never touched,
   // and the new one is removed again unless the change is written.
   let copy = null;
-  if (checked?._snapshot.workflow) {
+  if (checked?._snapshot.workflow && body.template_id !== undefined) {
     const workflow = { ...checked._snapshot.workflow, store: `${checked._snapshot.workflow.revision}-${randomBytes(4).toString('hex')}` };
     copy = service_workflow_store(home, current.link_id, workflow);
     transfer_workflow(checked._store, copy, workflow.id, { move: false, overwrite: false });
@@ -462,7 +653,18 @@ async function write_update(home, ctx, body, current, checked, hire) {
     const link = updatable_link(db, ctx, body);
     if (link.snapshot !== current.snapshot || link.brief !== current.brief || link.delivery !== current.delivery)
       throw order_error('setup_changed', 409, '服务在检查后被改过，请重新检查');
-    const snapshot = checked ? { ...checked._snapshot, link_id: link.link_id } : JSON.parse(link.snapshot);
+    const prev_snapshot = JSON.parse(link.snapshot);
+    let snapshot = prev_snapshot;
+    if (checked && body.template_id === undefined) {
+      const { host_candidates: _old_cands, ...frozen_prev } = prev_snapshot;
+      snapshot = {
+        ...frozen_prev,
+        ...(checked._snapshot.host_candidates?.length ? { host_candidates: checked._snapshot.host_candidates } : {}),
+        link_id: link.link_id,
+      };
+    } else if (checked) {
+      snapshot = { ...checked._snapshot, link_id: link.link_id };
+    }
     const delivery = delivery_view(link);
     const brief = body.brief !== undefined ? text_field(body, 'brief') : link.brief || '';
     if (!hire) snapshot.host_strategy = service_strategy(brief);
@@ -967,7 +1169,7 @@ function relay_ticket(link, role, id, until) {
 }
 
 function reserve(db, link, code, payload, options) {
-  const { now, site, link: machine } = options, nonce = payload.client_nonce;
+  const { now, site, link: machine, home } = options, nonce = payload.client_nonce;
   if (!machine?.token || !site) return reply(503, { error: 'computer_offline' });
   if (typeof nonce !== 'string' || !/^[\w-]{16,100}$/.test(nonce)) return reply(400, { error: 'invalid_request' });
   const prior = db.prepare('SELECT * FROM order_leases WHERE code_id=? AND nonce=?').get(code.code_id, nonce);
@@ -975,6 +1177,10 @@ function reserve(db, link, code, payload, options) {
   if (prior || code.used || db.prepare("SELECT 1 FROM order_leases WHERE code_id=? AND state IN ('reserved','active')").get(code.code_id))
     return reply(409, { error: 'code_busy_or_used' });
   const snapshot = JSON.parse(link.snapshot), { hire, participants } = snapshot;
+  const { name, profile } = hire_expert(participants);
+  if (home && !service_profile_status(home, profile, { quotas: options.quotas, now_sec: Math.floor(now / 1000) }).ready) {
+    return reply(503, { error: 'service_maintenance' });
+  }
   if (daily_remaining(db, link.link_id, hire, now) <= 0)
     return reply(429, { error: 'daily_limit', reason: t('今日额度已用完') });
   const slots = db.prepare("SELECT count(*) AS n, min(deadline) AS first FROM order_leases WHERE link_id=? AND state IN ('reserved','active')").get(link.link_id);
@@ -982,7 +1188,6 @@ function reserve(db, link, code, payload, options) {
   const lease_id = machine.id + '_' + randomBytes(16).toString('hex'), keys = command_keys();
   const deadline = Math.min(now + RESERVE_MS, code.expires_at);
   const until = Math.ceil((deadline + hire.minutes * 60000) / 1000);
-  const { name, profile } = hire_expert(participants);
   const ticket = { lease_id, client_nonce: nonce, deadline, relay_url: site, expected_pubkey: keys.sign_public_key,
     enc_pubkey: keys.public_key, relay_token: relay_ticket(machine, 'machine', lease_id, until),
     expert: { name, model: profile.model || '', minutes: hire.minutes } };
@@ -996,14 +1201,17 @@ function reserve(db, link, code, payload, options) {
  * What a personal code would borrow, read before reserving (plan §3 step 2 `lease-preview`): no place is held and the code
  * is not charged. A full service still answers, with when to retry; a code that could not reserve now says why.
  */
-function preview(db, link, code, now) {
+function preview(db, link, code, now, home, quotas) {
   if (link.paused_at || code.expires_at <= now) return reply(403, { error: link.paused_at ? 'paused' : 'code_expired' });
   if (code.used || db.prepare("SELECT 1 FROM order_leases WHERE code_id=? AND state IN ('reserved','active')").get(code.code_id))
     return reply(409, { error: 'code_busy_or_used' });
   const { hire, participants } = JSON.parse(link.snapshot);
+  const { name, profile } = hire_expert(participants);
+  if (home && !service_profile_status(home, profile, { quotas, now_sec: Math.floor(now / 1000) }).ready) {
+    return reply(503, { error: 'service_maintenance' });
+  }
   if (daily_remaining(db, link.link_id, hire, now) <= 0) return reply(429, { error: 'daily_limit', reason: t('今日额度已用完') });
   const slots = db.prepare("SELECT count(*) AS n, min(deadline) AS first FROM order_leases WHERE link_id=? AND state IN ('reserved','active')").get(link.link_id);
-  const { name, profile } = hire_expert(participants);
   return reply(200, { expert: { name, model: profile.model || '', minutes: hire.minutes },
     ...(slots.n >= hire.capacity ? { full: true, retry_after_sec: Math.max(1, Math.ceil((slots.first - now) / 1000)) } : {}) });
 }
@@ -1033,7 +1241,7 @@ function check_hire(db, link_id, payload, options) {
   if (!code.code_id.startsWith('hire_') || (code.credits === 0) !== (action === 'code-issue'))
     return reply(403, { error: 'wrong_purpose' });
   expire_leases(db, now);
-  if (action === 'lease-preview') return preview(db, link, code, now);
+  if (action === 'lease-preview') return preview(db, link, code, now, options.home, options.quotas);
   if (['code-issue','lease-reserve'].includes(action)) {
     if (link.paused_at || code.expires_at <= now) return reply(403, { error: link.paused_at ? 'paused' : 'code_expired' });
     return action === 'code-issue' ? distribute(db, link, code, payload, now) : reserve(db, link, code, payload, options);
@@ -1097,7 +1305,9 @@ async function activate_lease(home, row, pending, payload, options) {
 
 async function hire_call(home, link, payload, options) {
   if (!HIRE_ACTIONS.has(payload?.action)) return reply(403, { error: 'wrong_channel' });
-  const checked = hire_transaction(home, db => check_hire(db, link.link_id, payload, { ...options, now: options.now ?? Date.now() }));
+  const quotas = ['lease-preview', 'lease-reserve'].includes(payload?.action)
+    ? await load_cached_account_quotas(home, options?.site || link.source_site) : undefined;
+  const checked = hire_transaction(home, db => check_hire(db, link.link_id, payload, { ...options, home, quotas, now: options.now ?? Date.now() }));
   if (checked.status) {
     if (payload.action === 'lease-release' && checked.status === 200)
       await (await import('./external_client.mjs')).cleanup_lease(home, payload.lease_id);

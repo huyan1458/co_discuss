@@ -335,8 +335,8 @@ function revision_of(text) {
 
 /** Check one card against the preset rule and the member name it implies; returns it with only known, filled fields. */
 function normalize_card(agent, validate_card) {
-  // needs_platform is an import preview's note for the page, not a card field.
-  const { card, sub_workflow: ignored_sub, needs_platform: ignored_platform, skills, knowledge, ...preset } = agent || {};
+  // needs_platform and unavailable_reason are import preview notes for the page, not card fields.
+  const { card, sub_workflow: ignored_sub, needs_platform: ignored_platform, unavailable_reason: ignored_reason, skills, knowledge, ...preset } = agent || {};
   if (!CARD_ID_PATTERN.test(card || '')) throw new Error(`卡片 ID 只能用小写英文、数字和下划线，1—16 位：${card || '（空）'}`);
   // Empty fields are dropped; unknown ones stay so the preset check refuses them.
   const kept = Object.fromEntries(Object.entries(preset).filter(([, value]) => value !== undefined && value !== ''));
@@ -714,11 +714,16 @@ export function list_workflows(home, card_ready = null) {
       const flag = disabled.includes(disabled_key(home, id)) ? { disabled: true } : {};
       try {
         const workflow = read_saved_workflow(home, id);
-        // Cards whose software this computer has not set up: the workflow cannot bring them until they change platform.
+        // Cards whose software or model cannot start here: each carries why (`reason`) and whether it sits in a sub-workflow.
         const all_cards = workflow_cards(workflow);
-        const unavailable = card_ready ? all_cards.filter(agent => !card_ready(agent.name)).map(agent => ({
-          card: agent.card, label: agent.label || agent.card, platform: card_platform(agent),
-          ...(agent.sub_workflow ? { sub_workflow: agent.sub_workflow } : {}) })) : [];
+        const unavailable = card_ready ? all_cards.flatMap(agent => {
+          const check = card_ready(agent.name, agent);
+          if (check === true || check?.ready === true) return [];
+          const reason = typeof check === 'object' && check?.reason ? check.reason : 'unconfigured';
+          return [{ card: agent.card, label: agent.label || agent.card, platform: card_platform(agent), reason,
+            ...(typeof check === 'object' && check?.model ? { model: check.model } : agent.model ? { model: agent.model } : {}),
+            ...(agent.sub_workflow ? { sub_workflow: agent.sub_workflow } : {}) }];
+        }) : [];
         return { id, label: workflow.label || id, description: workflow.description,
           ...(workflow.author ? { author: workflow.author } : {}),
           ...(workflow.source ? { source: workflow.source } : {}),
@@ -1117,7 +1122,12 @@ export function preview_workflow(input, validate_card, known_platform) {
   else if (typeof input.folder === 'string' && input.folder) source = read_workflow_folder(resolve(input.folder));
   else source = { workflow: parse_workflow_draft(input.parts), ignored: [] };
   const workflow = validate_workflow(source.workflow, validate_card);
-  const mark = agent => ({ ...agent, ...(known_platform(agent.name) ? {} : { needs_platform: true }) });
+  const mark = agent => {
+    const check = known_platform(agent.name, agent);
+    if (check === true || check?.ready === true) return { ...agent };
+    const reason = typeof check === 'object' && check?.reason ? check.reason : undefined;
+    return { ...agent, needs_platform: true, ...(reason ? { unavailable_reason: reason } : {}) };
+  };
   const agents = workflow.agents.map(mark);
   // A sub-workflow's cards are offered the same way, card by card, when the page shows that sub-workflow.
   // A draft carries none, which keeps the saved ones; a folder or files carry them all.
@@ -1173,7 +1183,9 @@ export function load_room_workflow(config) {
     // The canvas is for the user to see; the host works from SKILL.md alone, plus the steps' names its sub-workflows attach to.
     const stages = (workflow.flow?.stages || []).map(stage => ({ id: stage.id, label: stage.label || stage.id }));
     return { ...(binding.scope === 'project' ? { readonly: room_workflow_store(config.api_home, config).readonly } : {}), id: binding.id, label: workflow.label || binding.id, description: workflow.description || '', directory, skill_path: join(directory, 'SKILL.md'), skill: workflow.skill,
-      revision: revision_of(workflow.skill), members: binding.members || {}, extra_members: binding.extra_members || {}, cards, sub_workflows, stages,
+      revision: revision_of(workflow.skill), members: binding.members || {}, extra_members: binding.extra_members || {},
+      ...(Array.isArray(binding.unresolved_cards) && binding.unresolved_cards.length ? { unresolved_cards: binding.unresolved_cards } : {}),
+      cards, sub_workflows, stages,
       commands: workflow.commands, content_revision: workflow.revision };
   } catch (error) { return { id: binding.id, error: error.message }; }
 }
@@ -1321,7 +1333,17 @@ export function workflow_task_field(workflow, room_members, participants) {
       ...(source.skills ? { skills: source.skills } : {}) };
   }).filter(Boolean);
   // A sub-workflow's cards join only when it is used, so only the main flow's cards count as missing.
-  const missing = Object.values(workflow.cards).filter(card => !card.sub_workflow && !workflow.members[card.card])
+  const unresolved_ids = new Set((workflow.unresolved_cards || []).map(item => item.card));
+  const unresolved_cards = (workflow.unresolved_cards || []).filter(item => !workflow.members[item.card] && workflow.cards[item.card])
+    .map(item => {
+      const source = workflow.cards[item.card];
+      return { card: item.card, label: source.label || item.label || item.card, description: source.description || '',
+        platform: item.platform || card_platform(source), ...(item.model || source.model ? { model: item.model || source.model } : {}),
+        ...(source.project_access ? { project_access: source.project_access } : {}),
+        reason: item.reason || 'unconfigured', ...(source.sub_workflow ? { sub_workflow: source.sub_workflow } : {}),
+        ...(source.skills ? { skills: source.skills } : {}) };
+    });
+  const missing = Object.values(workflow.cards).filter(card => !card.sub_workflow && !workflow.members[card.card] && !unresolved_ids.has(card.card))
     .map(card => ({ card: card.card, label: card.label || '', description: card.description || '', ...(card.skills ? { skills: card.skills } : {}) }));
   // Like the main SKILL.md, a sub-workflow is read only when a request fits its description and its revision is new.
   const sub_workflows = (workflow.sub_workflows || []).map(sub => ({ id: sub.id, label: sub.label, description: sub.description,
@@ -1330,7 +1352,8 @@ export function workflow_task_field(workflow, room_members, participants) {
       ...(workflow.cards[card]?.skills ? { skills: workflow.cards[card].skills } : {}) })) }));
   // The host reads SKILL.md only when a request fits the description and its revision is one it has not read.
   return { id: workflow.id, label: workflow.label, description: workflow.description || '', revision: workflow.revision || '', members,
-    ...(workflow.stages?.length ? { stages: workflow.stages } : {}), ...(missing.length ? { missing } : {}), ...(sub_workflows.length ? { sub_workflows } : {}) };
+    ...(workflow.stages?.length ? { stages: workflow.stages } : {}), ...(missing.length ? { missing } : {}),
+    ...(unresolved_cards.length ? { unresolved_cards } : {}), ...(sub_workflows.length ? { sub_workflows } : {}) };
 }
 
 /**
@@ -1344,7 +1367,7 @@ export function workflow_in_use(workflow, room_members) {
 }
 
 /** Write a room's workflow binding into its configuration object (the caller saves it). */
-export function bind_room_workflow(config, { id, enabled, members, extra_members, scope, project_id }) {
+export function bind_room_workflow(config, { id, enabled, members, extra_members, unresolved_cards, scope, project_id }) {
   workflow_directory('.', id);
   if (scope !== undefined && !['global', 'project'].includes(scope))
     throw workflow_failure('invalid_workflow_scope', '工作流作用域无效');
@@ -1360,6 +1383,10 @@ export function bind_room_workflow(config, { id, enabled, members, extra_members
   // rebinding the same workflow keeps them.
   const same = config.workflow?.id === id && (config.workflow.scope || 'global') === (scope || 'global') && config.workflow.project_id === project_id;
   const extra = extra_members ?? (same ? config.workflow.extra_members : undefined);
-  return { ...config, workflow: { id, ...(scope === 'project' ? { scope, project_id } : {}), enabled: Boolean(enabled), members: { ...(same ? config.workflow.members : {}), ...(members || {}) },
-    ...(extra && Object.keys(extra).length ? { extra_members: { ...extra } } : {}) } };
+  const merged_members = { ...(same ? config.workflow.members : {}), ...(members || {}) };
+  const raw_unresolved = unresolved_cards ?? (same ? config.workflow.unresolved_cards : undefined);
+  const kept_unresolved = Array.isArray(raw_unresolved) ? raw_unresolved.filter(item => item?.card && !merged_members[item.card]) : [];
+  return { ...config, workflow: { id, ...(scope === 'project' ? { scope, project_id } : {}), enabled: Boolean(enabled), members: merged_members,
+    ...(extra && Object.keys(extra).length ? { extra_members: { ...extra } } : {}),
+    ...(kept_unresolved.length ? { unresolved_cards: kept_unresolved } : {}) } };
 }

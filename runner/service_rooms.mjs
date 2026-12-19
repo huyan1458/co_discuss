@@ -4,12 +4,13 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { attachment_limit } from './attachment_policy.mjs';
-import { launch_discussion } from './discussion_launch.mjs';
+import { launch_discussion, load_cached_account_quotas, platform_of } from './discussion_launch.mjs';
 import { site_fetch } from './entry_client.mjs';
 import { t, with_channel_locale } from './i18n.mjs';
+import { service_profile_status } from './order_links.mjs';
 import { link_store, local_site, sha256, with_ledger, write_transaction } from './orders.mjs';
 import { collect_upload_parts, sweep_uploads, UPLOAD_GRID_BYTES, upload_store } from './relay_channel.mjs';
-import { folder_revision, workflow_directory } from './workflows.mjs';
+import { folder_revision, get_workflow, workflow_cards, workflow_directory } from './workflows.mjs';
 
 export const SERVICE_ACTIONS = new Set(['redeem', 'rooms', 'room-create', 'room', 'message', 'upload']);
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,40}$/;
@@ -123,6 +124,9 @@ async function make_room(home, row, link, code, options) {
     label: t('访客'), activates_by: code.expires_at, minutes: code.minutes,
     credits: code.credits, timeout_minutes: snapshot.timeout_minutes } });
   mark_bound(home, row.launch_id);
+  if (row.pending_failover) {
+    await site_call(row, 'failover', { ...options, body: row.pending_failover }).catch(() => {});
+  }
   return state.connected ? reply(200, { room: state.room, quota: state.quota, paused: Boolean(link.paused_at) })
     : reply(404, { error: 'room_not_found' });
 }
@@ -139,23 +143,80 @@ export function service_workflow_store(home, link_id, workflow) {
 }
 
 async function launch_room(home, row, link, snapshot, options) {
-  const cwd = join(home, 'orders', 'service-rooms', row.launch_id);
-  mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const store = snapshot.workflow ? service_workflow_store(home, link.link_id, snapshot.workflow) : null;
   if (store && folder_revision(workflow_directory(store, snapshot.workflow.id), true) !== snapshot.workflow.revision)
     throw new Error('The pinned service workflow changed');
-  const names = Object.keys(snapshot.participants);
-  const room = { title: link.title, mode: 'free', host: snapshot.host, members: names,
+  const host_name = snapshot.host;
+  const primary_host = snapshot.participants?.[host_name];
+  const all_candidates = [primary_host, ...(Array.isArray(snapshot.host_candidates) ? snapshot.host_candidates : [])].filter(Boolean);
+  let chosen_host = primary_host;
+  let chosen_index = 0;
+  let primary_reason = '';
+  const quotas = !options.launch ? await load_cached_account_quotas(home, row.site) : undefined;
+  if (!options.launch && all_candidates.length) {
+    const statuses = all_candidates.map(cand => service_profile_status(home, cand, { quotas }));
+    primary_reason = statuses[0]?.reason || 'unavailable';
+    const index = statuses.findIndex(st => st.ready);
+    if (index < 0) {
+      with_ledger(home, db => db.prepare('DELETE FROM order_service_rooms WHERE launch_id=? AND room_id IS NULL').run(row.launch_id));
+      throw Object.assign(new Error('service_busy'), {
+        service_response: reply(503, { error: 'service_busy', ...(options.quota ? { quota: options.quota } : {}) }),
+      });
+    }
+    chosen_index = index;
+    const { platform: _ignored_platform, ...picked } = all_candidates[index];
+    chosen_host = picked;
+  }
+  const participants = { ...snapshot.participants, ...(chosen_host ? { [host_name]: chosen_host } : {}) };
+  const workflow_members = { ...(snapshot.workflow?.members || {}) };
+  const unresolved_cards = [];
+  if (!options.launch) {
+    const loaded_wf = store && snapshot.workflow?.id ? get_workflow(store, snapshot.workflow.id) : null;
+    const cards_by_id = new Map((loaded_wf ? workflow_cards(loaded_wf) : []).map(item => [item.card, item]));
+    const card_by_member = new Map(Object.entries(workflow_members).map(([card, member]) => [member, card]));
+    for (const [name, profile] of Object.entries(participants)) {
+      if (name === host_name) continue;
+      const st = service_profile_status(home, profile, { quotas });
+      if (!st.ready) {
+        delete participants[name];
+        const card_id = card_by_member.get(name);
+        if (card_id) {
+          delete workflow_members[card_id];
+          const agent = cards_by_id.get(card_id);
+          unresolved_cards.push({
+            card: card_id,
+            label: agent?.label || card_id,
+            platform: platform_of(agent?.name || name) || name,
+            reason: st.reason || 'unconfigured',
+            ...(st.model || profile?.model ? { model: st.model || profile?.model } : {}),
+            ...(agent?.sub_workflow ? { sub_workflow: agent.sub_workflow } : {}),
+          });
+        }
+      }
+    }
+  }
+  const cwd = join(home, 'orders', 'service-rooms', row.launch_id);
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const names = Object.keys(participants);
+  const room = { title: link.title, mode: 'free', host: host_name, members: names,
     experts: Object.fromEntries(names.map(name => [name, 'cli'])), submission_id: `service-${row.launch_id}`,
     host_strategy: snapshot.host_strategy, service_folder: true };
-  const workflow = store ? { id: snapshot.workflow.id, scope: 'project', project_id: store.project_id, members: snapshot.workflow.members } : undefined;
+  const workflow = store ? { id: snapshot.workflow.id, scope: 'project', project_id: store.project_id, members: workflow_members,
+    ...(unresolved_cards.length ? { unresolved_cards } : {}) } : undefined;
+  const service_host_candidates = all_candidates.map(({ platform, ...rest }) => ({ ...(platform ? { platform } : {}), ...rest }));
   const launched = await (options.launch || launch_discussion)(home, { site: row.site, entry: 'web', cwd, token: row.owner_token,
-    participants: snapshot.participants, project_access: 'write', room, workflow }, { ...options.launch_options,
-    service_room: true, service_workflow_project: store?.project_dir });
+    participants, project_access: 'write', room, workflow }, { ...options.launch_options,
+    service_room: true, service_workflow_project: store?.project_dir, service_host_candidates });
   const room_id = launched.room?.id || launched.room_id;
   if (!room_id) throw new Error('Service room launch did not return a room ID');
   with_ledger(home, db => db.prepare('UPDATE order_service_rooms SET room_id=? WHERE launch_id=?').run(room_id, row.launch_id));
-  return { ...row, room_id };
+  const pending_failover = chosen_index > 0 && primary_host ? {
+    role: 'host', member: host_name, reason: primary_reason || 'pre_launch_failover',
+    from_adapter: primary_host.adapter || '', from_model: primary_host.model || '',
+    to_adapter: chosen_host.adapter || '', to_model: chosen_host.model || '',
+    attempt: chosen_index,
+  } : null;
+  return { ...row, room_id, ...(pending_failover ? { pending_failover } : {}) };
 }
 
 async function open_room(home, link, code, request_id, options) {
@@ -177,7 +238,7 @@ async function open_room(home, link, code, request_id, options) {
   if (link.paused_at) return reply(403, { error: 'paused', quota });
   if (quota.state === 'read_only') return reply(403, { error: quota.reason, quota });
   if (rooms.filter(room => !room.archived).length >= ROOMS_PER_CODE) return reply(403, { error: 'room_limit', quota });
-  return make_room(home, existing || reserve_room(home, link, code, request_id), link, code, options);
+  return make_room(home, existing || reserve_room(home, link, code, request_id), link, code, { ...options, quota });
 }
 
 function mark_bound(home, launch_id) {

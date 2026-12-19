@@ -585,3 +585,22 @@ test('Shanghai schedules follow the configured weekday and civil time', async t 
     assert.equal(scheduled_duties(home, { duties: legacy }, new Date(+local - 1000)).duties[0].next_run, local.toISOString());
   }
 });
+
+test('list_moss_bots reflects a new relay URL and test_moss_bot persists it once verified', async t => {
+  const home = temp_home(t), { bot_id } = prepare(home);
+  const rooms = { create: async () => 'room-id', update: async () => {} };
+  await change_moss_bot(home, 'create', { ...webhook, bot_id, adapter: 'grok_bot' }, rooms);
+  const same = { site: 'https://relay.example.test', machine_id: machine, ready: true };
+  assert.equal(list_moss_bots(home, same)[0].mcp_url_changed, false);
+  const next_machine = 'b'.repeat(32);
+  const next = { site: 'https://docker.example.test', machine_id: next_machine, ready: true };
+  const updated = list_moss_bots(home, next)[0];
+  assert.equal(updated.mcp_url, `https://docker.example.test/api/bot-mcp/${next_machine}/${bot_id}`);
+  assert.equal(updated.mcp_url_changed, true);
+  const probe = async () => ({ ticket: 'probe-1', wait: async () => true, close: async () => {} });
+  const ok_fetch = async () => new Response('', { status: 202 });
+  const checked = await test_moss_bot(home, { bot_id }, { begin_probe: probe, fetcher: ok_fetch, connection: next });
+  assert.equal(checked.ok, true);
+  assert.equal(list_moss_bots(home, next)[0].mcp_url_changed, false);
+  assert.equal(list_moss_bots(home)[0].mcp_url, `https://docker.example.test/api/bot-mcp/${next_machine}/${bot_id}`);
+});

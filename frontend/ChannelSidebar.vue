@@ -4,7 +4,7 @@ import ChangelogDialog from "./ChangelogDialog.vue";
 import { services_title } from "./order-links.js";
 import ChannelDirectory from "./ChannelDirectory.vue";
 import InvitedRooms from "./InvitedRooms.vue";
-import { use_workflow_library, workflow_key, workflow_problem } from "./workflow-library.js";
+import { use_workflow_library, workflow_key, workflow_needs_care, workflow_problem } from "./workflow-library.js";
 import { use_analytics_page } from "./analytics-state.js";
 import { is_moss_room, last_moss_window, moss_avatar as moss_picture, moss_window_state } from "./moss.js";
 import { is_unread, mark_read } from "./room-seen.js";
@@ -68,7 +68,7 @@ const { workflows, page_open } = library;
 const WORKFLOWS_SEEN_KEY = "ai-codiscuss-workflows-care-seen";
 const workflows_care_seen = ref((() => { try { return localStorage.getItem(WORKFLOWS_SEEN_KEY) || ""; } catch { return ""; } })());
 const workflows_problem_signature = computed(() => workflows.value
-  .filter((item) => !item.disabled && workflow_problem(item))
+  .filter((item) => workflow_needs_care(item))
   .map((item) => `${workflow_key(item)}:${workflow_problem(item)}`)
   .sort()
   .join("\n"));

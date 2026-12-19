@@ -1,5 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import ServiceRooms from "./ServiceRooms.vue";
 import { renderSVG } from "uqr";
 import { t } from "./i18n.js";
@@ -19,6 +20,8 @@ const TIMEOUT_DEFAULT = 30;
 const TIMEOUT_MAX = 1440;
 const CHECK_DELAY_MS = 400;
 const FRESH_MS = 4000;
+const HOST_CANDIDATES_MAX = 10;
+const DEFAULT_MODEL = "__default__";
 const PHONE_QUERY = "(max-width: 640px)";
 // How long a time code lasts from its first order (§0 "按时间的填写位置"): presets, or custom wheels; the last choice is kept here.
 const SPAN_PRESETS = [{ value: 60, label: t("1 小时") }, { value: 180, label: t("3 小时") }, { value: 1440, label: t("1 天") },
@@ -109,20 +112,101 @@ let saved = null;
 const template_check = ref(null);
 const template_checking = ref(false);
 let template_timer = null, template_serial = 0;
+function clean_host_candidates(list) {
+  return (Array.isArray(list) ? list : []).filter((item) => item?.platform && item?.adapter).map((item) => ({
+    platform: item.platform,
+    adapter: item.adapter,
+    ...(item.model ? { model: item.model } : {}),
+    ...(item.effort ? { effort: item.effort } : {}),
+    ...(item.service_tier ? { service_tier: item.service_tier } : {}),
+  }));
+}
+function health_reason_text(item) {
+  const who = item.member || item.adapter || "";
+  const reason = {
+    software_disabled: t("软件已停用"),
+    unconfigured: t("软件未配置"),
+    model_unavailable: item.model ? t("模型 {model} 不可用", { model: item.model }) : t("模型不可用"),
+    quota_exhausted: t("额度已用完"),
+  }[item.reason] || item.reason || t("不可用");
+  return who ? `${who}：${reason}` : reason;
+}
+const health_summary = computed(() => (link.value?.health?.reasons || []).map(health_reason_text).join("；"));
+const candidate_platforms = computed(() => {
+  const profiles = view.value.launch.profiles || {};
+  return Object.keys(bridge.launch_clients).filter((platform) => {
+    if (!bridge.platform_configured(platform)) return false;
+    const adapter = profiles[platform]?.adapter;
+    const facts = adapter_profile(adapter);
+    return Boolean(facts && ["cli", "api"].includes(facts.kind));
+  }).map((platform) => ({ label: bridge.default_name(platform), value: platform, adapter: profiles[platform]?.adapter || "" }));
+});
+function candidate_platform_items(current_platform) {
+  const list = [...candidate_platforms.value];
+  if (current_platform && !list.some((item) => item.value === current_platform)) {
+    list.push({ label: `${bridge.default_name(current_platform)}${bridge.platform_disabled?.(current_platform) ? t("（已停用）") : t("（本机未配置）")}`, value: current_platform, disabled: true });
+  }
+  return list;
+}
+function candidate_models(item) {
+  const profile = { ...view.value.launch.profiles?.[item.platform], adapter: item.adapter, model: item.model || "", effort: item.effort || "", service_tier: item.service_tier || "" };
+  return bridge.launch_model_state(item.platform, view.value.launch, profile, true);
+}
+function candidate_typed_model(item) { return !adapter_profile(item.adapter)?.models; }
+function add_host_candidate() {
+  if (!draft.value || draft.value.host_candidates.length >= HOST_CANDIDATES_MAX || !candidate_platforms.value.length) return;
+  const used = new Set(draft.value.host_candidates.map((item) => item.platform));
+  const pick = candidate_platforms.value.find((item) => !used.has(item.value)) || candidate_platforms.value[0];
+  draft.value.host_candidates = [...draft.value.host_candidates, { platform: pick.value, adapter: pick.adapter, model: "", effort: "", service_tier: "" }];
+  bridge.load_launch_models?.(pick.value);
+}
+function update_host_candidate_platform(index, platform) {
+  if (!draft.value) return;
+  const adapter = view.value.launch.profiles?.[platform]?.adapter || "";
+  draft.value.host_candidates = draft.value.host_candidates.map((item, i) => i === index ? { platform, adapter, model: "", effort: "", service_tier: "" } : item);
+  bridge.load_launch_models?.(platform);
+}
+function update_host_candidate_model(index, value) {
+  if (!draft.value) return;
+  const model = value === DEFAULT_MODEL ? "" : String(value || "").trim();
+  draft.value.host_candidates = draft.value.host_candidates.map((item, i) => i === index ? { ...item, model } : item);
+}
+function move_host_candidate(index, step) {
+  if (!draft.value) return;
+  const target = index + step;
+  if (target < 0 || target >= draft.value.host_candidates.length) return;
+  const list = [...draft.value.host_candidates];
+  list.splice(target, 0, ...list.splice(index, 1));
+  draft.value.host_candidates = list;
+}
+function remove_host_candidate(index) {
+  if (!draft.value) return;
+  draft.value.host_candidates = draft.value.host_candidates.filter((_, i) => i !== index);
+}
 function saved_values(current) {
   if (!current) return null;
-  const { title, intro, contact, brief, template_id, delivery } = current;
-  return { title: title || "", intro: intro || "", contact: contact || "", brief: brief || "", template_id: template_id || "", timeout_minutes: delivery?.timeout_minutes || TIMEOUT_DEFAULT };
+  const { title, intro, contact, brief, template_id, delivery, host_candidates } = current;
+  return { title: title || "", intro: intro || "", contact: contact || "", brief: brief || "", template_id: template_id || "",
+    timeout_minutes: delivery?.timeout_minutes || TIMEOUT_DEFAULT,
+    host_candidates: clean_host_candidates(host_candidates) };
 }
 // A refresh or a save updates only the fields the owner is not in the middle of changing.
 watch(link, (current) => {
   const next = saved_values(current);
   if (!next) return;
-  if (!draft.value || draft.value.link_id !== current.link_id) draft.value = { link_id: current.link_id, ...next };
-  else for (const key of Object.keys(next)) if (String(draft.value[key]) === String(saved[key])) draft.value[key] = next[key];
+  if (!draft.value || draft.value.link_id !== current.link_id) draft.value = { link_id: current.link_id, ...next, host_candidates: next.host_candidates.map((item) => ({ ...item })) };
+  else for (const key of Object.keys(next)) {
+    if (key === "host_candidates") {
+      if (JSON.stringify(clean_host_candidates(draft.value.host_candidates)) === JSON.stringify(saved.host_candidates)) {
+        draft.value.host_candidates = next.host_candidates.map((item) => ({ ...item }));
+      }
+    } else if (String(draft.value[key]) === String(saved[key])) draft.value[key] = next[key];
+  }
   saved = next;
 }, { immediate: true });
 const template_changed = computed(() => Boolean(draft.value?.template_id) && draft.value.template_id !== link.value?.template_id);
+const candidates_changed = computed(() => !hiring.value && Boolean(draft.value) && JSON.stringify(clean_host_candidates(draft.value.host_candidates)) !== JSON.stringify(saved?.host_candidates || []));
+const setup_changed = computed(() => template_changed.value || candidates_changed.value);
 // While a new template is picked, the workflow row shows what that template brings; otherwise the service's own.
 const shown_workflow = computed(() => {
   if (!template_changed.value) return link.value?.workflow || t("不用");
@@ -135,19 +219,24 @@ async function check_template() {
   const serial = ++template_serial;
   template_checking.value = true;
   try {
-    const result = await order_command(bridge, "order-link-update-check", "", { link_id: props.linkId, template_id: draft.value.template_id });
+    const payload = {
+      link_id: props.linkId,
+      ...(template_changed.value ? { template_id: draft.value.template_id } : {}),
+      ...(candidates_changed.value ? { host_candidates: clean_host_candidates(draft.value.host_candidates) } : {}),
+    };
+    const result = await order_command(bridge, "order-link-update-check", "", payload);
     if (serial !== template_serial) return;
     template_check.value = result;
     if (result.ready) save_field("template_id");
   } catch (failure) { if (serial === template_serial) { template_check.value = null; bridge.notify("error", failure.message); } }
   finally { if (serial === template_serial) template_checking.value = false; }
 }
-watch(() => draft.value?.template_id, () => {
+watch(() => [draft.value?.template_id, JSON.stringify(clean_host_candidates(draft.value?.host_candidates))], () => {
   template_serial++;
   clearTimeout(template_timer);
   template_check.value = null;
   template_checking.value = false;
-  if (!template_changed.value) return;
+  if (!setup_changed.value) return;
   template_checking.value = true;
   template_timer = setTimeout(check_template, CHECK_DELAY_MS);
 });
@@ -168,8 +257,12 @@ function save_field(key) {
     if (minutes === saved.timeout_minutes) return;
     changes = { timeout_minutes: minutes };
   } else {
-    if (!template_changed.value || !template_check.value?.ready) return;
-    changes = { template_id: next.template_id, revision: template_check.value.revision };
+    if (!setup_changed.value || !template_check.value?.ready) return;
+    changes = {
+      ...(template_changed.value ? { template_id: next.template_id } : {}),
+      ...(candidates_changed.value ? { host_candidates: clean_host_candidates(next.host_candidates) } : {}),
+      revision: template_check.value.revision,
+    };
   }
   return run(`edit:${key}`, async () => {
     try {
@@ -192,7 +285,7 @@ async function run(key, work) {
     bridge.notify("error", failure.message);
     if (["setup_changed", "not_ready", "turn_changed"].includes(failure.code)) {
       emit("refresh");
-      if (key === "edit:template_id" && template_changed.value) check_template();
+      if (key === "edit:template_id" && setup_changed.value) check_template();
     }
   } finally { busy.value.delete(key); }
 }
@@ -322,6 +415,8 @@ function lease_text(lease) {
     <div class="order-detail-bar">
       <UButton class="service-back" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="t('返回服务列表')" @click="emit('back')" />
       <h2 class="order-detail-name" :title="link.title">{{ link.title }}</h2>
+      <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary">{{ t("降级运行中") }}</UBadge>
+      <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary">{{ t("无法接单（无可用模型）") }}</UBadge>
       <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
       <div class="order-detail-tools">
         <UButton size="sm" color="neutral" variant="soft" :icon="link.state === 'paused' ? 'i-lucide-play' : 'i-lucide-pause'" :label="phone ? undefined : link.state === 'paused' ? t('恢复') : t('暂停')"
@@ -353,6 +448,9 @@ function lease_text(lease) {
       <button v-for="(label, id) in tabs" :key="id" type="button" :aria-pressed="tab === id" @click="tab = id">{{ label }}</button>
     </nav>
     <div :key="tab" ref="page" class="order-detail-panel">
+      <p v-if="link.health?.status && link.health.status !== 'ok' && health_summary" class="order-health-banner" :class="`is-${link.health.status}`" role="status">
+        <UIcon name="i-lucide-triangle-alert" /><span>{{ health_summary }}</span>
+      </p>
       <template v-if="tab === 'codes'">
         <div class="order-key-bar">
           <UButton size="sm" color="primary" variant="soft" :icon="key_open ? 'i-lucide-minus' : 'i-lucide-plus'" :label="t('生成使用码')"
@@ -496,7 +594,26 @@ function lease_text(lease) {
           <div class="config-row config-row-stack">
             <span>{{ t("房间模板") }}</span>
             <RoomTemplateBar v-model="draft.template_id" />
-            <small v-if="template_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
+            <small v-if="template_changed && !candidates_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
+          </div>
+          <div class="config-row config-row-stack">
+            <div class="order-candidates-head">
+              <span>{{ t("主持人候选列表") }}</span>
+              <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-plus" :label="t('添加候选')" :disabled="draft.host_candidates.length >= HOST_CANDIDATES_MAX || !candidate_platforms.length" @click="add_host_candidate" />
+            </div>
+            <small class="order-new-hint">{{ t("主主持人不可用或额度耗尽时，按顺序自动切换备用主持人（最多 10 个）。") }}</small>
+            <ol v-if="draft.host_candidates.length" class="order-candidates-list">
+              <li v-for="(cand, index) in draft.host_candidates" :key="index" class="order-candidate-row">
+                <span class="order-candidate-index">{{ index + 1 }}</span>
+                <USelect :model-value="cand.platform" :items="candidate_platform_items(cand.platform)" size="xs" :aria-label="t('候选平台')" class="order-candidate-platform" @update:model-value="update_host_candidate_platform(index, $event)" />
+                <UInput v-if="candidate_typed_model(cand)" :model-value="cand.model || ''" size="xs" :placeholder="t('默认模型')" :aria-label="t('候选模型')" class="order-candidate-model" @update:model-value="update_host_candidate_model(index, $event)" />
+                <USelectMenu v-else value-key="value" :model-value="cand.model || DEFAULT_MODEL" :items="candidate_models(cand).items" :loading="candidate_models(cand).loading" size="xs" :aria-label="t('候选模型')" class="order-candidate-model" @update:model-value="update_host_candidate_model(index, $event)" />
+                <UButton icon="i-lucide-chevron-up" size="xs" color="neutral" variant="ghost" :disabled="index === 0" :aria-label="t('上移')" @click="move_host_candidate(index, -1)" />
+                <UButton icon="i-lucide-chevron-down" size="xs" color="neutral" variant="ghost" :disabled="index === draft.host_candidates.length - 1" :aria-label="t('下移')" @click="move_host_candidate(index, 1)" />
+                <UButton icon="i-lucide-trash-2" size="xs" color="neutral" variant="ghost" :aria-label="t('删除候选')" @click="remove_host_candidate(index)" />
+              </li>
+            </ol>
+            <small v-if="setup_changed" class="order-new-hint">{{ template_checking ? t("正在检查…") : template_problems.length ? template_problems.join("；") : t("检查通过，正在保存…") }}</small>
           </div>
           <div class="config-row" :title="t('工作流随房间模板，换模板即可更换')">
             <span>{{ t("工作流") }}</span>
@@ -631,6 +748,16 @@ function lease_text(lease) {
 .order-link-row-main strong { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
 .order-link-row-main small, .order-link-empty { color: var(--ui-text-muted); font-size: 12px; }
 .order-link-empty { margin: 0; }
+.order-health-banner { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 12px; line-height: 1.45; }
+.order-health-banner > :first-child { flex: none; width: 15px; height: 15px; }
+.order-health-banner.is-degraded { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 12%, transparent); color: var(--ui-warning, #e0a33a); }
+.order-health-banner.is-unavailable { background: color-mix(in srgb, var(--ui-error, #e5534b) 12%, transparent); color: var(--ui-error, #e5534b); }
+.order-candidates-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ui-text-muted); }
+.order-candidates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.order-candidate-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.order-candidate-index { flex: none; width: 18px; color: var(--ui-text-dimmed); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.order-candidate-platform { width: 140px; flex-shrink: 0; }
+.order-candidate-model { flex: 1; min-width: 110px; }
 .order-link-copy { display: inline-flex; }
 .order-link-code { position: relative; color: var(--channel-accent); font: inherit; cursor: pointer; user-select: all; text-underline-offset: 3px; }
 .order-link-code:hover, .order-link-code:focus-visible { text-decoration: underline; }

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -1290,4 +1290,528 @@ test('a personal code previews its expert without holding a place or charging, a
   assert.deepEqual([full.status, full.body.full], [200, true]);
   assert.ok(full.body.retry_after_sec > 0);
   assert.equal((await call('lease-preview', { code: personal.code })).body.error, 'code_busy_or_used');
+});
+
+test('hire returns service_maintenance when expert software is disabled without reserving a slot or charging', async t => {
+  const { set_software_disabled } = await import('../runner/launch_settings.mjs');
+  const { issue, call, codes, home, link } = await hire_fixture(t);
+  const personal = issue('personal');
+  set_software_disabled(home, 'claude', true);
+  const listed = (await link_list(home, {})).links.find(item => item.link_id === link.link_id);
+  assert.equal(listed.health.status, 'unavailable');
+  assert.equal(listed.health.reasons[0].reason, 'software_disabled');
+  const preview = await call('lease-preview', { code: personal.code });
+  assert.deepEqual([preview.status, preview.body], [503, { error: 'service_maintenance' }]);
+  const reserved = await call('lease-reserve', { code: personal.code, client_nonce: 'disabled-hire-reserve-01' });
+  assert.deepEqual([reserved.status, reserved.body], [503, { error: 'service_maintenance' }]);
+  assert.equal(codes()[0].used, 0);
+  assert.equal(with_ledger(home, db => db.prepare('SELECT COUNT(*) AS n FROM order_leases').get().n), 0);
+  set_software_disabled(home, 'claude', false);
+  const recovered = await call('lease-reserve', { code: personal.code, client_nonce: 'disabled-hire-reserve-02' });
+  assert.equal(recovered.status, 200);
+});
+
+test('service room restricted host-control allows only whitelisted member/card recovery and blocks privilege escalation', async t => {
+  const { host_control, join_workflow, leave_sub_workflow } = await import('../runner/discussion_launch.mjs');
+  const { set_software_disabled } = await import('../runner/launch_settings.mjs');
+  const { read_registry, configuration_snapshot } = await import('../runner/discussion_service.mjs');
+  const { free_task_files } = await import('../runner/free_runner.mjs');
+  const { load_config } = await import('../runner/discussion_runner.mjs');
+  const { delivery_policy } = await import('../runner/adapters/common.mjs');
+  const f = await live_fixture(t, { mode: 'count' }, true, ({ home, template }) => {
+    const base_url = 'http://127.0.0.1:9/v1';
+    const key = save_api_key(home, { base_url, api_key: 'paid-third-party' });
+    save_api_key(home, { base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_key: 'paid-qwen-key' });
+    save_launch_settings(home, {
+      participants: {
+        Claude: { adapter: 'claude', executable: process.execPath },
+        Codex: { adapter: 'codex_cli', executable: process.execPath },
+        CodeBuddy: { adapter: 'codebuddy', executable: process.execPath },
+        DSH: { adapter: 'deepseek_harness', executable: process.execPath },
+        DeepSeek: { adapter: 'api', base_url, api_protocol: 'chat', model: 'deepseek-chat', ...key },
+      },
+    });
+    const with_api = room_templates_command(home, {
+      action: 'save',
+      name: '带API成员模板',
+      template: {
+        host: template.host,
+        host_strategy: template.host_strategy,
+        members: [...template.members, { name: 'DeepSeek', mode: 'cli', adapter: 'api', model: 'deepseek-chat' }],
+      },
+    }).template;
+    const contrarian = join(home, 'workflows', 'decision-council', 'agents', 'contrarian.md');
+    writeFileSync(contrarian, readFileSync(contrarian, 'utf8').replace(/^platform: .+$/m, 'platform: CodeBuddy'));
+    const unmapped_api = join(home, 'workflows', 'decision-council', 'agents', 'paidcard.md');
+    writeFileSync(unmapped_api, '---\nname: Qwen-paidcard\nlabel: 付费卡\nproject_access: read\n---\n只读付费卡\n');
+    return { template_id: with_api.id };
+  });
+  // Disable CodeBuddy and temporarily invalidate Qwen in snapshot so both contrarian and paidcard enter unresolved_cards at room launch,
+  // while DeepSeek (template API member) joins the room and Qwen remains configured locally as a paid API to test no-override workflow-join rejection!
+  set_software_disabled(f.home, 'codebuddy', true);
+  with_ledger(f.home, db => {
+    const snap = JSON.parse(db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(f.link.link_id).snapshot);
+    snap.participants['Qwen-paidcard'] = { ...snap.participants['Qwen-paidcard'], api_key_ref: 'revoked-key-ref' };
+    db.prepare('UPDATE order_links SET snapshot=? WHERE link_id=?').run(JSON.stringify(snap), f.link.link_id);
+  });
+  const code = f.new_code({ credits: 4 });
+  const redeemed = await f.call(code, 'redeem');
+  assert.equal(redeemed.status, 200, JSON.stringify(redeemed));
+  const room_id = redeemed.body.rooms[0].id;
+  const config_path = read_registry(f.home).find(path => configuration_snapshot(path).config.room === room_id);
+  const initial_cfg = configuration_snapshot(config_path).config;
+  assert.equal(initial_cfg.workflow.members.contrarian, undefined);
+  assert.ok(initial_cfg.workflow.unresolved_cards.some(item => item.card === 'contrarian' && item.reason === 'software_disabled'));
+
+  const access_file = join(dirname(config_path), 'host-test.access.json');
+  writeFileSync(access_file, JSON.stringify({ site: initial_cfg.site, room: room_id, member: 'Claude', token: initial_cfg.members.Claude.token }));
+
+  // 1. invite --list returns ONLY enabled subscription CLI platforms (no disabled codebuddy, no paid 3rd-party API DeepSeek),
+  // and attaches sanitized model catalogs (`models`) without exposing executable paths or keys.
+  const { model_catalog_key } = await import('../runner/model_catalog.mjs');
+  writeFileSync(join(f.home, 'model-catalogs.json'), JSON.stringify({
+    [model_catalog_key({ adapter: 'codex_cli', executable: process.execPath })]: {
+      at: Date.now(),
+      result: { models: [{ id: 'gpt-5.4', service_tiers: ['default', 'priority'] }, { id: 'gpt-5.4-mini', service_tiers: ['default'] }] },
+    },
+    [model_catalog_key({ adapter: 'claude', executable: process.execPath })]: {
+      at: Date.now(),
+      result: { models: [{ id: 'claude-sonnet-4-6' }, { id: 'claude-opus-4-6' }] },
+    },
+  }));
+  const listed = await host_control(f.home, 'invite', { access_file, list: true });
+  assert.ok(!listed.platforms.some(item => item.name === 'DeepSeek' || item.name === 'CodeBuddy'));
+  assert.ok(listed.platforms.every(item => item.kind === 'cli' && ['read', 'write'].includes(item.max_grantable_access) && Array.isArray(item.models)));
+  assert.deepEqual(listed.platforms.find(item => item.name === 'Codex').models, ['gpt-5.4', 'gpt-5.4-mini']);
+  assert.deepEqual(listed.platforms.find(item => item.name === 'Claude').models, ['claude-sonnet-4-6', 'claude-opus-4-6']);
+  assert.ok(!JSON.stringify(listed).includes(process.execPath));
+
+  // 2. Blocked actions: arbitrary invite, rooms, create-room, access escalation, host self-modification, switching to 3rd-party API,
+  // changing an existing paid API member's model, workflow-join --label / --sub, workflow-join without overrides onto an API card,
+  // and switching a read-only card/member to full-only software (Doubao) that cannot enforce read-only!
+  const denied = /(?:服务房间的主持人无权执行此控制操作|The service room host is not permitted to run this control action)/;
+  const cli_only = /(?:服务房间仅允许切换到本机已启用的订阅 CLI 软件|Service rooms can only switch to enabled subscription CLI software)/;
+  await assert.rejects(host_control(f.home, 'invite', { access_file, name: 'Codex' }), denied);
+  await assert.rejects(host_control(f.home, 'rooms', { access_file }), denied);
+  await assert.rejects(host_control(f.home, 'create-room', { access_file, title: 'escape' }), denied);
+  await assert.rejects(host_control(f.home, 'access', { access_file, member: 'Claude-alternatives', access: 'full' }), denied);
+  await assert.rejects(host_control(f.home, 'configure', { access_file, member: 'Claude-alternatives', access: 'full' }), denied);
+  await assert.rejects(host_control(f.home, 'configure', { access_file, member: 'Claude-alternatives', label: '改名' }), denied);
+  await assert.rejects(host_control(f.home, 'model', { access_file, member: 'Claude', model: 'sonnet' }), /主持人不能对自己执行此操作/);
+  await assert.rejects(host_control(f.home, 'configure', { access_file, member: 'Claude-alternatives', adapter: 'api' }), cli_only);
+  // Existing paid API member cannot have its model changed or listed by the service-room host:
+  await assert.rejects(host_control(f.home, 'model', { access_file, member: 'DeepSeek', model: 'deepseek-reasoner' }), cli_only);
+  await assert.rejects(host_control(f.home, 'model', { access_file, member: 'DeepSeek', list: true }), cli_only);
+  await assert.rejects(host_control(f.home, 'configure', { access_file, member: 'DeepSeek', model: 'deepseek-reasoner' }), cli_only);
+  // workflow-join --label, --sub, leave_sub_workflow, and no-override API card join are all blocked:
+  await assert.rejects(join_workflow(f.home, { access_file, cards: ['alternatives'], label: '额外分身' }), denied);
+  await assert.rejects(join_workflow(f.home, { access_file, sub: 'audit' }), denied);
+  await assert.rejects(leave_sub_workflow(f.home, { access_file, sub: 'audit' }), denied);
+  await assert.rejects(join_workflow(f.home, { access_file, cards: ['paidcard'] }), cli_only);
+  // Software whose local installation cannot enforce restricted read-only access (unverified DSH binary) is rejected for read-only card replacement:
+  await assert.rejects(join_workflow(f.home, { access_file, cards: ['contrarian'], platform: 'DSH' }), /(?:只读|可写|全放开|DeepSeek Harness|tier|supported)/i);
+
+  // 3. Allowed actions: cross-CLI configure on non-host member + workflow-join replacement for unresolved card.
+  const configured = await host_control(f.home, 'configure',
+    { access_file, member: 'Claude-alternatives', adapter: 'codex_cli', model: 'gpt-5.4', effort: 'medium' });
+  assert.equal(configured.ok, true);
+  assert.equal(configured.adapter, 'codex_cli');
+  const joined = await join_workflow(f.home, { access_file, cards: ['contrarian'], platform: 'Codex', model: 'gpt-5.4' });
+  assert.equal(joined.members.contrarian, 'Codex-contrarian');
+  // Switching the now-joined read-only member to software that cannot keep read-only (unverified DSH) is also rejected:
+  await assert.rejects(host_control(f.home, 'configure', { access_file, member: 'Codex-contrarian', adapter: 'deepseek_harness' }), /(?:只读|可写|全放开|DeepSeek Harness|tier|supported)/i);
+
+  // Verify ACTUAL delivery permission (not just config.json): both read-only card switch & replacement run with grant='read' in service_room, while writable host stays 'write'!
+  const loaded_runtime_cfg = load_config(config_path);
+  assert.equal(loaded_runtime_cfg.participants['Claude-alternatives'].project_access, 'read');
+  assert.equal(loaded_runtime_cfg.participants['Codex-contrarian'].project_access, 'read');
+  const contrarian_task = free_task_files(loaded_runtime_cfg, { name: 'Codex-contrarian', role: 'member' },
+    { id: 9901, read_until: 0, requests: [] }, {});
+  assert.equal(contrarian_task.project_access, 'read');
+  assert.equal(contrarian_task.profile.project_access, 'read');
+  assert.equal(delivery_policy(contrarian_task.profile, contrarian_task).grant, 'read');
+  const switched_task = free_task_files(loaded_runtime_cfg, { name: 'Claude-alternatives', role: 'member' },
+    { id: 9902, read_until: 0, requests: [] }, {});
+  assert.equal(switched_task.project_access, 'read');
+  assert.equal(delivery_policy(switched_task.profile, switched_task).grant, 'read');
+  const host_task = free_task_files(loaded_runtime_cfg, { name: 'Claude', role: 'host' },
+    { id: 9903, read_until: 0, requests: [] }, {});
+  assert.equal(host_task.project_access, 'write');
+  assert.equal(delivery_policy(host_task.profile, host_task).grant, 'write');
+
+  const failover_events = f.site_db(db => db.prepare("SELECT data FROM room_events WHERE room_id=? AND kind='service.failover' ORDER BY id").all(room_id));
+  assert.equal(failover_events.length, 2);
+  assert.equal(JSON.parse(failover_events[0].data).reason, 'member_switch');
+  assert.equal(JSON.parse(failover_events[1].data).reason, 'unresolved_card');
+});
+
+test('host_candidates pre-launch and runtime failover switch in order, cap at 2 switches, and return service_busy when exhausted', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { set_software_disabled } = await import('../runner/launch_settings.mjs');
+  const { FreeRoomRunner } = await import('../runner/free_runner.mjs');
+  const { DiscussionStore, load_config } = await import('../runner/discussion_runner.mjs');
+  const { read_registry, configuration_snapshot } = await import('../runner/discussion_service.mjs');
+  const f = await live_fixture(t, { mode: 'count' }, false, ({ home, template }) => {
+    const base_url = 'http://127.0.0.1:9/v1';
+    const key = save_api_key(home, { base_url, api_key: 'backup-api-key' });
+    save_launch_settings(home, {
+      participants: {
+        Claude: { adapter: 'claude', executable: process.execPath },
+        Codex: { adapter: 'codex_cli', executable: process.execPath },
+        CodeBuddy: { adapter: 'codebuddy', executable: process.execPath },
+        DeepSeek: { adapter: 'api', base_url, api_protocol: 'chat', model: 'deepseek-chat', ...key },
+      },
+    });
+    return {
+      template_id: template.id,
+      host_candidates: [
+        { adapter: 'codex_cli', model: 'gpt-5.4', effort: 'high' },
+        { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+        { platform: 'DeepSeek', adapter: 'api', model: 'deepseek-chat' },
+      ],
+    };
+  });
+
+  // Merchant health reflects ok -> degraded -> unavailable without leaking software/models to guest info.
+  let view = (await link_list(f.home, {})).links.find(item => item.link_id === f.link.link_id);
+  assert.equal(view.health.status, 'ok');
+  assert.equal(view.host_candidates.length, 3);
+  const info = await f.call(null, 'info');
+  assert.equal(info.body.health, undefined);
+  assert.equal(info.body.host_candidates, undefined);
+
+  const upd_check = await owner_action(f.home, 'order-link-update-check', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+      { platform: 'DeepSeek', adapter: 'api', model: 'deepseek-chat' },
+    ],
+  }, f.ctx);
+  assert.equal(upd_check.ready, true);
+  await owner_action(f.home, 'order-link-update', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+      { platform: 'DeepSeek', adapter: 'api', model: 'deepseek-chat' },
+    ],
+    revision: upd_check.revision,
+  }, f.ctx);
+
+  // Pre-launch failover: primary (claude) disabled -> opens room with 1st candidate (codex_cli) and records service.failover.
+  set_software_disabled(f.home, 'claude', true);
+  view = (await link_list(f.home, {})).links.find(item => item.link_id === f.link.link_id);
+  assert.equal(view.health.status, 'degraded');
+  const code1 = f.new_code({ credits: 3 });
+  const pre_redeem = await f.call(code1, 'redeem');
+  assert.equal(pre_redeem.status, 200);
+  const pre_room = pre_redeem.body.rooms[0].id;
+  const pre_cfg_path = read_registry(f.home).find(path => configuration_snapshot(path).config.room === pre_room);
+  assert.equal(configuration_snapshot(pre_cfg_path).config.participants.Claude.adapter, 'codex_cli');
+  const pre_events = f.site_db(db => db.prepare("SELECT data FROM room_events WHERE room_id=? AND kind='service.failover'").all(pre_room));
+  assert.equal(pre_events.length, 1);
+  assert.equal(JSON.parse(pre_events[0].data).to_adapter, 'codex_cli');
+
+  // All candidates disabled (replace candidates with CLI-only so disabling all CLIs exhausts all candidates):
+  set_software_disabled(f.home, 'claude', false);
+  const cli_only_check = await owner_action(f.home, 'order-link-update-check', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+    ],
+  }, f.ctx);
+  await owner_action(f.home, 'order-link-update', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+    ],
+    revision: cli_only_check.revision,
+  }, f.ctx);
+  for (const id of ['claude', 'codex_cli', 'codebuddy']) set_software_disabled(f.home, id, true);
+  view = (await link_list(f.home, {})).links.find(item => item.link_id === f.link.link_id);
+  assert.equal(view.health.status, 'unavailable');
+  const busy_code = f.new_code({ credits: 2 });
+  const busy_res = await f.call(busy_code, 'redeem');
+  assert.deepEqual([busy_res.status, busy_res.body.error], [503, 'service_busy']);
+  assert.equal(with_ledger(f.home, db => db.prepare('SELECT COUNT(*) AS n FROM order_service_rooms WHERE code_id=?').get(busy_code.code_id).n), 0);
+
+  // Runtime failover & 2-switch cap: re-enable all 3 CLIs + 1 API candidate (total 3 backup candidates, max 2 runtime switches).
+  for (const id of ['claude', 'codex_cli', 'codebuddy']) set_software_disabled(f.home, id, false);
+  const four_check = await owner_action(f.home, 'order-link-update-check', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+      { platform: 'DeepSeek', adapter: 'api', model: 'deepseek-chat' },
+    ],
+  }, f.ctx);
+  await owner_action(f.home, 'order-link-update', {
+    link_id: f.link.link_id,
+    host_candidates: [
+      { adapter: 'codex_cli', model: 'gpt-5.4' },
+      { adapter: 'codebuddy', model: 'gemini-2.5-pro' },
+      { platform: 'DeepSeek', adapter: 'api', model: 'deepseek-chat' },
+    ],
+    revision: four_check.revision,
+  }, f.ctx);
+
+  const rt_code = f.new_code({ credits: 3 });
+  const rt_redeem = await f.call(rt_code, 'redeem');
+  assert.equal(rt_redeem.status, 200);
+  const rt_room = rt_redeem.body.rooms[0].id;
+  const rt_cfg_path = read_registry(f.home).find(path => configuration_snapshot(path).config.room === rt_room);
+  const rt_config = load_config(rt_cfg_path);
+  const store = new DiscussionStore(rt_config.directory);
+
+  // Message 1: claude fails with quota -> switches to codex_cli -> codex_cli answers and completes!
+  await f.call(rt_code, 'message', { room_id: rt_room, request_id: 'rt-msg-0001', text: '第一条请求' });
+  const seen_adapters = [];
+  const runner = new FreeRoomRunner(rt_config, store, async (profile, _binding, task) => {
+    seen_adapters.push(profile.adapter);
+    const proc = new EventEmitter();
+    proc.kill = () => proc.emit('close');
+    task.on_process(proc);
+    queueMicrotask(async () => {
+      if (profile.adapter === 'claude') {
+        task.on_failure('Claude quota 100%', { not_started: true, retryable: false, failure_class: 'quota' });
+        proc.emit('close');
+        return;
+      }
+      if (seen_adapters.length === 2 && profile.adapter === 'codex_cli') {
+        await fetch(`${rt_config.site}/api/rooms/${rt_room}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': rt_config.members.Claude.token },
+          body: JSON.stringify({ author: 'Claude', submitted_by: 'Claude', kind: 'chat', text: '正常交付结果',
+            execution_id: Number(task.id.replace('free-', '')), submission_id: `ans-${task.id}` }),
+        });
+        task.on_exit('');
+        proc.emit('close');
+        return;
+      }
+      // For message 2: every candidate fails with quota to verify the 2-switch loop cap & exhausted handling!
+      task.on_failure(`${profile.adapter} quota exhausted`, { not_started: true, retryable: false, failure_class: 'quota' });
+      proc.emit('close');
+    });
+    return { session_id: `sess-${profile.adapter}` };
+  });
+
+  await runner.tick();
+  await new Promise(r => setTimeout(r, 40));
+  await runner.tick(); // Processes claude failure -> switches to codex_cli & releases execution
+  await runner.tick(); // Reserves & delivers on codex_cli
+  await new Promise(r => setTimeout(r, 60));
+  await runner.tick(); // Reconciles completed execution
+  assert.deepEqual(seen_adapters, ['claude', 'codex_cli']);
+
+  // Message 2: host is currently codex_cli; fails on codex_cli -> switch 1 to codebuddy -> fails on codebuddy -> switch 2 to DeepSeek (api) -> fails on DeepSeek -> hits MAX_SERVICE_HOST_SWITCHES=2 -> records exhausted=1 and fails cleanly without 3rd switch!
+  seen_adapters.length = 0;
+  const msg2 = await f.call(rt_code, 'message', { room_id: rt_room, request_id: 'rt-msg-0002', text: '第二条请求触发上限' });
+  assert.equal(msg2.status, 200);
+  for (let step = 0; step < 8; step++) {
+    await runner.tick();
+    await new Promise(r => setTimeout(r, 30));
+  }
+  assert.deepEqual(seen_adapters, ['codex_cli', 'codebuddy', 'api']);
+  const rt_events = f.site_db(db => db.prepare("SELECT data FROM room_events WHERE room_id=? AND kind='service.failover' ORDER BY id").all(rt_room))
+    .map(row => JSON.parse(row.data));
+  assert.equal(rt_events.at(-1).exhausted, 1);
+  assert.equal(rt_events.at(-1).attempt, 2);
+  // Message 1 charged 1 credit (3 -> 2); Message 2 failed via exhausted failover so remaining stays 2 and room state is idle (slot released)!
+  const after_room = await f.call(rt_code, 'room', { room_id: rt_room, resource: 'room' });
+  assert.equal(after_room.body.quota.remaining, 2);
+  assert.notEqual(after_room.body.room.state, 'running');
+  await runner.stop_children();
+  await Promise.all([...runner.workspace_activity]);
+  await runner.workspace?.close?.();
+  store.close();
+});
+
+test('candidate-only update keeps frozen setup, live quota readings gate hire & room launch, recovered candidates re-enter, and side-effect turns are not replayed', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { FreeRoomRunner } = await import('../runner/free_runner.mjs');
+  const { DiscussionStore, load_config } = await import('../runner/discussion_runner.mjs');
+  const { read_registry, configuration_snapshot } = await import('../runner/discussion_service.mjs');
+
+  // (#7a) Hire service checks live local quota readings during health, lease-preview, and lease-reserve:
+  const hf = await hire_fixture(t);
+  const hire_personal = hf.issue('personal');
+  mkdirSync(join(hf.home, 'local'), { recursive: true });
+  const hire_db = new DatabaseSync(join(hf.home, 'local', 'discuss.sqlite3'));
+  hire_db.exec('CREATE TABLE account_quotas (account TEXT PRIMARY KEY, quota TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  const future_sec = Math.floor(Date.now() / 1000) + 3600;
+  hire_db.prepare('INSERT INTO account_quotas VALUES (?, ?, ?)').run('Claude',
+    JSON.stringify({ windows: [{ kind: 'five_hour', minutes: 300, group: '', models: [], used: 1, resets_at: future_sec }] }),
+    future_sec - 10);
+  hire_db.close();
+  const hire_listed = (await link_list(hf.home, {})).links.find(item => item.link_id === hf.link.link_id);
+  assert.equal(hire_listed.health.status, 'unavailable');
+  assert.equal(hire_listed.health.reasons[0].reason, 'quota_exhausted');
+  assert.equal((await hf.call('lease-preview', { code: hire_personal.code })).status, 503);
+  assert.deepEqual((await hf.call('lease-reserve', { code: hire_personal.code, client_nonce: 'quota-exhausted-hire-01' })).body,
+    { error: 'service_maintenance' });
+
+  // (#4) Candidate-only update preserves frozen host, participants, and workflow even if the original template was modified or deleted:
+  let original_template_id = '';
+  const f = await live_fixture(t, { mode: 'count' }, true, ({ home, template }) => {
+    save_launch_settings(home, {
+      participants: {
+        Claude: { adapter: 'claude', executable: process.execPath },
+        Codex: { adapter: 'codex_cli', executable: process.execPath },
+      },
+    });
+    const dedicated = room_templates_command(home, {
+      action: 'save',
+      name: '上架后将被删改的模板',
+      template: { host: template.host, host_strategy: template.host_strategy, members: template.members },
+    }).template;
+    original_template_id = dedicated.id;
+    return { template_id: dedicated.id };
+  });
+  const frozen_before = JSON.parse(with_ledger(f.home, db => db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(f.link.link_id)).snapshot);
+  // Mutate and then delete the template after listing:
+  room_templates_command(f.home, {
+    action: 'save',
+    id: original_template_id,
+    name: '面目全非',
+    template: { host: 'Codex', members: [{ name: 'Codex', mode: 'cli' }] },
+  });
+  room_templates_command(f.home, { action: 'delete', id: original_template_id });
+
+  const cand_check = await owner_action(f.home, 'order-link-update-check', {
+    link_id: f.link.link_id,
+    host_candidates: [{ adapter: 'codex_cli', model: 'gpt-5.4' }],
+  }, f.ctx);
+  assert.equal(cand_check.ready, true);
+  await owner_action(f.home, 'order-link-update', {
+    link_id: f.link.link_id,
+    host_candidates: [{ adapter: 'codex_cli', model: 'gpt-5.4' }],
+    revision: cand_check.revision,
+  }, f.ctx);
+  const frozen_after = JSON.parse(with_ledger(f.home, db => db.prepare('SELECT snapshot FROM order_links WHERE link_id=?').get(f.link.link_id)).snapshot);
+  assert.equal(frozen_after.host, frozen_before.host);
+  assert.deepEqual(frozen_after.participants, frozen_before.participants);
+  assert.deepEqual(frozen_after.workflow, frozen_before.workflow);
+  assert.equal(frozen_after.host_candidates.length, 1);
+  assert.equal(frozen_after.host_candidates[0].adapter, 'codex_cli');
+
+  // (#7b) Pre-launch quota check: exhausting Claude in site DB causes health='degraded' and pre-launch failover to codex_cli!
+  const now_sec = Math.floor(Date.now() / 1000);
+  f.site_db(db => db.prepare('INSERT OR REPLACE INTO account_quotas (account, quota, updated_at) VALUES (?, ?, ?)').run(
+    'Claude',
+    JSON.stringify({ windows: [{ kind: 'five_hour', minutes: 300, group: '', models: [], used: 1, resets_at: now_sec + 3600 }] }),
+    now_sec,
+  ));
+  const degraded_view = (await link_list(f.home, f.ctx)).links.find(item => item.link_id === f.link.link_id);
+  assert.equal(degraded_view.health.status, 'degraded');
+  assert.equal(degraded_view.health.reasons.find(r => r.role === 'host').reason, 'quota_exhausted');
+  const q_code = f.new_code({ credits: 2 });
+  const q_redeem = await f.call(q_code, 'redeem');
+  assert.equal(q_redeem.status, 200);
+  const q_room = q_redeem.body.rooms[0].id;
+  const q_cfg_path = read_registry(f.home).find(path => configuration_snapshot(path).config.room === q_room);
+  assert.equal(configuration_snapshot(q_cfg_path).config.participants.Claude.adapter, 'codex_cli');
+
+  // Clear site quota exhaustion so a fresh room opens on primary 'claude' for (#5) and (#3):
+  f.site_db(db => db.prepare('DELETE FROM account_quotas').run());
+  const code = f.new_code({ credits: 5 });
+  const redeemed = await f.call(code, 'redeem');
+  assert.equal(redeemed.status, 200);
+  const room_id = redeemed.body.rooms[0].id;
+  const cfg_path = read_registry(f.home).find(path => configuration_snapshot(path).config.room === room_id);
+  const rt_config = load_config(cfg_path);
+  assert.equal(rt_config.participants.Claude.adapter, 'claude');
+  const store = new DiscussionStore(rt_config.directory);
+
+  let mode = 'q1';
+  const attempts = [];
+  const deliver_mock = async (profile, _binding, task) => {
+    attempts.push(`${mode}:${profile.adapter}`);
+    const proc = new EventEmitter();
+    proc.kill = () => proc.emit('close');
+    task.on_process(proc);
+    queueMicrotask(async () => {
+      if (mode === 'q1' && profile.adapter === 'claude') {
+        task.on_failure('Claude quota 100%', { not_started: true, retryable: false, failure_class: 'quota', reset_at: Math.floor(Date.now() / 1000) + 1800 });
+        proc.emit('close');
+        return;
+      }
+      if (mode === 'q2' && profile.adapter === 'codex_cli') {
+        task.on_failure('Codex quota 100%', { not_started: true, retryable: false, failure_class: 'quota', reset_at: Math.floor(Date.now() / 1000) + 1800 });
+        proc.emit('close');
+        return;
+      }
+      if (mode === 'q3_side_effect' || mode === 'q4_restart_side_effect') {
+        // Turn started, wrote a file in the service workspace, and reported tool edit BEFORE hitting quota: MUST NOT replay!
+        const file_name = `${mode}.txt`;
+        writeFileSync(join(rt_config.cwd, file_name), 'already mutated workspace');
+        task.on_edits([file_name]);
+        task.on_failure('Claude quota mid-turn', { not_started: false, retryable: false, failure_class: 'quota' });
+        proc.emit('close');
+        return;
+      }
+      await fetch(`${rt_config.site}/api/rooms/${room_id}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': rt_config.members.Claude.token },
+        body: JSON.stringify({ author: 'Claude', submitted_by: 'Claude', kind: 'chat', text: `答复 ${mode} via ${profile.adapter}`,
+          execution_id: Number(task.id.replace('free-', '')), submission_id: `ans-${mode}-${task.id}` }),
+      });
+      task.on_exit('');
+      proc.emit('close');
+    });
+    return { session_id: `sess-${profile.adapter}` };
+  };
+  const runner = new FreeRoomRunner(rt_config, store, deliver_mock);
+
+  // (#5) Question 1: claude fails -> switches to codex_cli -> succeeds.
+  await f.call(code, 'message', { room_id, request_id: 'recov-msg-0001', text: '第一问' });
+  for (let i = 0; i < 6; i++) { await runner.tick(); await new Promise(r => setTimeout(r, 35)); }
+  assert.deepEqual(attempts, ['q1:claude', 'q1:codex_cli']);
+
+  // Claude quota recovers (fresh quota reading with used=0.1 > failed_at); Question 2 fails on codex_cli -> switches BACK to recovered claude!
+  const recovered_at = Math.floor(Date.now() / 1000) + 5;
+  f.site_db(db => db.prepare('INSERT OR REPLACE INTO account_quotas (account, quota, updated_at) VALUES (?, ?, ?)').run(
+    'Claude',
+    JSON.stringify({ windows: [{ kind: 'five_hour', minutes: 300, group: '', models: [], used: 0.1, resets_at: recovered_at + 3600 }] }),
+    recovered_at,
+  ));
+  mode = 'q2';
+  attempts.length = 0;
+  await f.call(code, 'message', { room_id, request_id: 'recov-msg-0002', text: '第二问验证恢复候选' });
+  for (let i = 0; i < 6; i++) { await runner.tick(); await new Promise(r => setTimeout(r, 35)); }
+  assert.deepEqual(attempts, ['q2:codex_cli', 'q2:claude']);
+
+  // (#3a) Question 3 (in-process): claude mutates workspace file before quota failure -> side-effect check blocks replay onto codex_cli!
+  f.site_db(db => db.prepare('DELETE FROM account_quotas').run());
+  store.db.prepare("DELETE FROM metadata WHERE key LIKE 'service-%health:%'").run();
+  mode = 'q3_side_effect';
+  attempts.length = 0;
+  await f.call(code, 'message', { room_id, request_id: 'recov-msg-0003', text: '第三问同进程有副作用不重放' });
+  for (let i = 0; i < 6; i++) { await runner.tick(); await new Promise(r => setTimeout(r, 35)); }
+  assert.deepEqual(attempts, ['q3_side_effect:claude']);
+
+  // (#3b) Question 4 (runner restart recovery variant from review #38426):
+  // First tick delivers on claude -> writes file, calls on_edits, records quota failure, and closes process;
+  // before a 2nd tick reconciles it, rebuild FreeRoomRunner with the same config, DiscussionStore, and mock delivery: MUST NOT replay onto codex_cli!
+  f.site_db(db => db.prepare('DELETE FROM execution_failures').run());
+  store.db.prepare("DELETE FROM metadata WHERE key LIKE 'service-%health:%'").run();
+  mode = 'q4_restart_side_effect';
+  attempts.length = 0;
+  await f.call(code, 'message', { room_id, request_id: 'recov-msg-0004', text: '第四问重启恢复后有副作用不重放' });
+  await runner.tick();
+  await new Promise(r => setTimeout(r, 35));
+  await Promise.all([...runner.workspace_activity]);
+  await runner.workspace?.close?.();
+
+  const runner2 = new FreeRoomRunner(rt_config, store, deliver_mock);
+  for (let i = 0; i < 6; i++) { await runner2.tick(); await new Promise(r => setTimeout(r, 35)); }
+  assert.deepEqual(attempts, ['q4_restart_side_effect:claude']);
+
+  await runner.stop_children();
+  await runner2.stop_children();
+  await Promise.all([...runner.workspace_activity, ...runner2.workspace_activity]);
+  await runner2.workspace?.close?.();
+  store.close();
 });

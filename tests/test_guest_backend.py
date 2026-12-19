@@ -173,6 +173,126 @@ class GuestBackendTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM member_executions WHERE id=?", (execution["id"],)).fetchone()[0],
                              "dispatched")
 
+    def test_service_room_guest_isolation_and_exhausted_failover_quota(self):
+        """Filter internal notices from guest messages, isolate service failure wake prompts, and ignore exhausted failover."""
+        from backend import service_rooms
+        with closing(connect_db(self.database)) as db, db:
+            db.execute("INSERT OR IGNORE INTO room_directory(room_id,archived) VALUES (?,0)", (self.room,))
+            db.execute("INSERT OR IGNORE INTO room_restrictions(room_id,kind,created_at) VALUES (?,'service_room',1000)", (self.room,))
+            db.execute("""INSERT INTO room_members(room_id,name,role,token_hash,created_at)
+                VALUES (?,'Claude-worker','member',?,'2026-01-01')""", (self.room, token_hash("worker-token-0000000000000000")))
+        bind = self.request(self.owner_route + "/service-bind", {
+            "code_id": "key_0123456789abcdef",
+            "token_hash": token_hash(self.guest),
+            "label": "访客",
+            "activates_by": 9_999_999_999_000,
+            "credits": 5,
+            "timeout_minutes": 30,
+        }, self.owner)
+        self.assertEqual(bind[0], 200, bind)
+        sent = self.request(self.owner_route + "/service-message", {
+            "text": "请帮我写方案",
+            "mentions": [],
+            "submission_id": "guest-req-isolation-1",
+            "paused": False,
+            "limited": False,
+            "unlisted": False,
+        }, self.owner)
+        self.assertEqual(sent[0], 200, sent)
+        msg_id = sent[1]["data"]["message"]["id"]
+
+        # Host execution fails after all candidates are exhausted: no own-failure re-wake, no credit deducted, not counted in free_today.
+        exec_res = self.request(f"/api/rooms/{self.room}/executions",
+                                {"member_id": self.member_id, "client_id": "host-exhausted-1"}, self.owner)
+        self.assertEqual(exec_res[0], 200, exec_res)
+        req_ids = [item["id"] for item in exec_res[1]["requests"]]
+        failover_res = self.request(self.owner_route + "/service-failover", {
+            "role": "host",
+            "member": "Codex",
+            "reason": "quota",
+            "from_adapter": "codex_cli",
+            "attempt": 2,
+            "exhausted": 1,
+            "execution_id": exec_res[1]["id"],
+            "request_ids": req_ids,
+        }, self.owner)
+        self.assertEqual(failover_res[0], 200, failover_res)
+        failed = self.request(f"/api/rooms/{self.room}/executions/{exec_res[1]['id']}",
+                              {"action": "fail", "reason": "All host models exhausted", "failure_class": "quota"}, self.owner)
+        self.assertEqual(failed[0], 200, failed)
+
+        # Member failure in service room creates an internal notice for host without leaking software names to guest,
+        # and GUEST_MESSAGE_SQL hides all notice/host_action messages from the guest message list.
+        with closing(connect_db(self.database)) as db, db:
+            worker_id = db.execute("SELECT id FROM room_members WHERE room_id=? AND name='Claude-worker'", (self.room,)).fetchone()[0]
+            req_cur = db.execute("""INSERT INTO member_requests(room_id,message_id,chain_id,member_id,status,purpose,created_by,created_at)
+                VALUES (?,?,?,?,'pending','ask','user',1000)""", (self.room, msg_id, msg_id, worker_id))
+            worker_req_id = req_cur.lastrowid
+        worker_exec = self.request(f"/api/rooms/{self.room}/executions",
+                                   {"member_id": worker_id, "client_id": "worker-fail-1"}, self.owner)
+        self.assertEqual(worker_exec[0], 200, worker_exec)
+        self.assertEqual(worker_exec[1]["requests"][0]["id"], worker_req_id)
+        self.request(f"/api/rooms/{self.room}/executions/{worker_exec[1]['id']}",
+                     {"action": "fail", "reason": "claude-opus quota 429"}, self.owner)
+        self.request(f"/api/rooms/{self.room}/host-actions",
+                     {"action": "adapter", "member": "Claude-worker", "detail": "codex_cli", "submission_id": "ha-isolation-001"},
+                     self.owner)
+
+        with closing(connect_db(self.database)) as db:
+            notices = [row[0] for row in db.execute("SELECT text FROM messages WHERE room_id=? AND source='notice'", (self.room,)).fetchall()]
+            self.assertTrue(any("严禁向访客提及" in text for text in notices), notices)
+            self.assertFalse(any("自动唤醒主持人" in text for text in notices), notices)
+            self.assertEqual(service_rooms.free_messages(db, "key_0123456789abcdef", 0), 0)
+
+        guest_msgs = self.request(self.guest_route + "/messages", token=self.guest)
+        self.assertEqual(guest_msgs[0], 200, guest_msgs)
+        items = guest_msgs[1]["data"]["items"]
+        texts = [m["text"] for m in items]
+        self.assertEqual(texts, ["请帮我写方案"])
+        state = self.request(self.owner_route + "/service-state", {"since": 0}, self.owner)
+        self.assertEqual(state[1]["data"]["quota"]["remaining"], 5)
+        self.assertEqual(state[1]["data"]["usage"]["free_today"], 0)
+
+        # Server-side release guard refuses executions that already reported workspace file changes or ended:
+        self.assertEqual(self.request(f"/api/rooms/{self.room}/executions/{worker_exec[1]['id']}",
+                                      {"action": "release", "reason": "late"}, self.owner)[0], 409)
+        guest_room = self.request(self.guest_route + "/room", token=self.guest)
+        self.assertEqual(guest_room[0], 200, guest_room)
+        seat_ids = [m["id"] for m in guest_room[1]["data"]["members"]]
+        self.assertEqual(seat_ids, ["member_1", "member_2"])
+        self.assertFalse(any("Codex" in m["id"] or "Claude" in m["id"] for m in guest_room[1]["data"]["members"]))
+
+        # Mentioning via opaque public seat ID ("member_2") resolves to Claude-worker, and /guest/executions hides failed
+        # history, normalizes live status to "started", uses opaque seat IDs, and omits internal request_message_id:
+        sent2 = self.request(self.owner_route + "/service-message", {
+            "text": "第二问",
+            "mentions": ["member_2"],
+            "submission_id": "guest-req-isolation-2",
+            "paused": False,
+            "limited": False,
+            "unlisted": False,
+        }, self.owner)
+        self.assertEqual(sent2[0], 200, sent2)
+        mutated_exec = self.request(f"/api/rooms/{self.room}/executions",
+                                    {"member_id": worker_id, "client_id": "worker-mutated-1"}, self.owner)
+        self.assertEqual(mutated_exec[0], 200, mutated_exec)
+        guest_execs = self.request(self.guest_route + "/executions", token=self.guest)
+        self.assertEqual(guest_execs[0], 200, guest_execs)
+        exec_items = guest_execs[1]["data"]["items"]
+        self.assertEqual(len(exec_items), 1, exec_items)
+        self.assertEqual(exec_items[0]["id"], mutated_exec[1]["id"])
+        self.assertEqual(exec_items[0]["status"], "started")
+        self.assertEqual(exec_items[0]["member_id"], "member_2")
+        self.assertNotIn("request_message_id", exec_items[0])
+        self.assertNotIn("ended_at", exec_items[0])
+
+        reported = self.request(f"/api/rooms/{self.room}/executions/{mutated_exec[1]['id']}",
+                                {"action": "report", "provisional": True, "changes": ["out.md"]}, self.owner)
+        self.assertEqual(reported[0], 200, reported)
+        refused_release = self.request(f"/api/rooms/{self.room}/executions/{mutated_exec[1]['id']}",
+                                       {"action": "release", "reason": "failover"}, self.owner)
+        self.assertEqual(refused_release[0], 409, refused_release)
+
 
 if __name__ == "__main__":
     unittest.main()

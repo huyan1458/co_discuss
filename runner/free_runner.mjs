@@ -115,6 +115,8 @@ const NETWORK_RETRY_SECONDS = [10, 30, 60];
 const UNSTOPPABLE_FOLLOW_MS = 15 * 60_000;
 // The failure classes an adapter may report (adapter contract `on_failure(reason, {failure_class, ...})`).
 const FAILURE_CLASSES = ['quota', 'auth', 'output_truncated', 'compaction_failed', 'policy_blocked', 'region_blocked'];
+const MAX_SERVICE_HOST_SWITCHES = 2;
+const SERVICE_HOST_CONTROLS = ['invite --list', 'configure', 'model', 'adapter', 'retry', 'workflow-join'];
 const RESTART_REASON = room_text("重启后无法确认上次执行结果；本机服务重启打断了这次执行，也没能在原会话续跑，请核对原会话后再决定是否重试");
 // Recognize older versions' pending restart retries so upgrading cannot redeliver them.
 const RESTART_REASON_CODE = 'runner_restarted';
@@ -855,6 +857,19 @@ function group_task_profile(config, execution, profile) {
   return { ...profile, cwd, project_access: moss_group_access(profile.adapter, settings.project_access, owner) };
 }
 
+function service_room_access(profile) {
+  return profile?.project_access === 'read' ? 'read' : 'write';
+}
+
+function runner_quota_exhausted(reading, model = '', now_sec = Math.floor(Date.now() / 1000)) {
+  if (!reading?.windows?.length || !reading.updated_at) return false;
+  return reading.windows.some(window => {
+    if (!(Number(window.used) >= 1) || (window.resets_at > 0 && window.resets_at <= now_sec)) return false;
+    if (!Array.isArray(window.models) || !window.models.length || !model) return !Array.isArray(window.models) || !window.models.length;
+    return window.models.includes(model);
+  });
+}
+
 export function free_task_files(config, member, execution, binding, { session = null, suggestions = [], reviews = [], stopped = [], process_access = true,
   workflow = null, room_members = [], goal = null, attachments = [], room = null, model_change = null, request_texts = [], linked_rooms = null,
   prompt_record = null, prompt_layers = {}, host_strategy = room?.host_strategy || '', host_strategy_record = null, protection = '', attachment_cache_lease = undefined,
@@ -872,8 +887,8 @@ export function free_task_files(config, member, execution, binding, { session = 
   // A workflow member's prompt is read from its card for this execution; everything else stays the room's setting.
   // While an external user is in a conservative room the run goes into the protected level, without rewriting the setting.
   const effective = effective_profile(config.participants[member.name], member.name, workflow);
-  // A service room's own folder starts empty, so its members may write there; nothing else is in reach (B2 §0.5).
-  const profile = service_room ? { ...effective, cwd: config.cwd, project_access: 'write', service_room: true }
+  // A service room's own folder starts empty, so writable members may write there while read-only cards stay read-only.
+  const profile = service_room ? { ...effective, cwd: config.cwd, project_access: service_room_access(effective), service_room: true }
     : execution.restricted_group_report ? { ...effective, cwd: scratch_directory, project_access: 'read' }
     : protected_profile(config.moss_window ? group_task_profile(config, execution, effective) : effective, protection);
   const moss_source_window = room?.project_access === 'write' ? room.source_window_id : '';
@@ -1042,7 +1057,8 @@ export function free_task_files(config, member, execution, binding, { session = 
   if (member.role === 'host') {
     if (requests.some(item => item.sequence || item.question?.task || item.question_needed)) skills.push('discuss-host/references/relay.md');
     // A notice, or a hand-back where someone failed or was cancelled, is what calls for diagnosing and recovering.
-    if (requests.some(item => item.purpose === 'notice' || (item.outcome || []).some(entry => ['failed', 'cancelled'].includes(entry.status)))) {
+    if (workflow_field?.unresolved_cards?.length
+        || requests.some(item => item.purpose === 'notice' || (item.outcome || []).some(entry => ['failed', 'cancelled'].includes(entry.status)))) {
       skills.push('discuss-host/references/control.md');
     }
     // Creating rooms and messaging them is needed only where rooms are linked or another room's host is asking.
@@ -1097,7 +1113,8 @@ export function free_task_files(config, member, execution, binding, { session = 
     skills: selected_skills,
     // The workflow's SKILL.md is not a skill read on every task: the host opens it when a request fits its description.
     ...(workflow_field ? { workflow: { ...workflow_field, skill_path: host_workflow.skill_path } } : {}),
-    ...(member.role === 'host' && config.host_workflows ? { host_workflows: true, host_permissions: host_permissions(config).items } : {}),
+    ...(member.role === 'host' && config.host_workflows && !service_room ? { host_workflows: true, host_permissions: host_permissions(config).items } : {}),
+    ...(member.role === 'host' && service_room ? { service_host_controls: SERVICE_HOST_CONTROLS } : {}),
     ...(member.role === 'host' ? { model: { specialist_members: model_member ? [model_member.label || model_member.name] : [],
       tripo_configured: Boolean(config.model_generation && model_configured(config.api_home)) } } : {}),
     ...(image ? { image } : {}),
@@ -1549,11 +1566,11 @@ export class FreeRoomRunner {
       const key = `member-context:${name}`;
       const previous = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value;
       if (previous && !this.same_context(name, previous, context)) {
-        if (!config.steward) {
+        if (!config.steward && !config.service_room) {
           this.context_errors.set(name, `${name} 已绑定会话的项目、cwd 或接入方式发生变化；请移除后重新邀请`);
           continue;
         }
-        // A steward stays in the same room, but incompatible software/directory changes start a fresh software session.
+        // A steward or service-room member stays in the same room, starting a fresh software session on adapter change.
         if (LIVE.includes(this.row(name)?.status)) {
           participants[name] = this.config.participants[name];
           this.config_dirty = true;
@@ -2402,9 +2419,13 @@ export class FreeRoomRunner {
         return this.reject_review(member, execution, error.message);
       }
     }
-    if (!adapter) return this.fail(member.name, execution.id, room_text("未配置 {value1} 的本机接入", { value1: member.name }));
+    if (!adapter) return this.fail(member.name, execution.id, room_text("未配置 {value1} 的本机接入", { value1: member.name }), false, { proven_not_started: true, execution });
     const blocked = member_delivery_block(this.config.api_home, adapter);
-    if (blocked) return this.fail(member.name, execution.id, blocked);
+    if (blocked) return this.fail(member.name, execution.id, blocked, false, { proven_not_started: true, execution });
+    if (this.config.service_room) {
+      const bad_model = unknown_model(this.config.api_home, adapter);
+      if (bad_model) return this.fail(member.name, execution.id, `model_unavailable:${bad_model}`, false, { proven_not_started: true, execution });
+    }
     if ((observer_execution(execution) || member.observer || this.room?.members?.some(item => item.id === member.id && item.observer))
       && !observer_read_only(this.config, saved)) {
       return this.fail(member.name, execution.id, t('旁观执行要求项目和附加目录均为只读，且接入方式能强制只读。'));
@@ -2438,7 +2459,7 @@ export class FreeRoomRunner {
     }
     if (reason) return this.fail(member.name, execution.id, reason);
     if (this.context_errors.has(member.name)) return this.fail(member.name, execution.id, this.context_errors.get(member.name));
-    const profile = service_room ? { ...adapter, cwd: this.config.cwd, project_access: 'write' }
+    const profile = service_room ? { ...adapter, cwd: this.config.cwd, project_access: service_room_access(adapter) }
       : protected_profile(group ? group_task_profile(this.config, execution, adapter) : adapter, protection);
     const directory = capabilities_of(profile.adapter).project ? (service_room ? this.config.cwd : profile.cwd ?? this.config.cwd) : undefined;
     let captured;
@@ -2785,8 +2806,13 @@ export class FreeRoomRunner {
       if (invoked && error.delivery_status !== 'not_sent') return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }));
       if (adapter.project_access === 'own') return this.retry_or_fail(member.name, execution, `投递失败：${error.message}`);
       const attempts = (this.row(member.name)?.attempts || 0) + 1;
+      if (this.config.service_room && member.role === 'host') {
+        return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }), false,
+          { proven_not_started: true, execution });
+      }
       if (attempts >= MAX_DELIVERY_ATTEMPTS) {
-        return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }));
+        return this.fail(member.name, execution.id, room_text("投递失败：{value1}", { value1: error.message }), false,
+          { proven_not_started: true, execution });
       }
       await this.timed_delivery_step(execution.id, 'release', () =>
         api(this.config, `/executions/${execution.id}`, { action: 'release', reason: room_text("确认未送达：{value1}", { value1: error.message }) }));
@@ -2940,6 +2966,8 @@ export class FreeRoomRunner {
         // Only refines a failure the site already recorded, so it must not keep the member from going idle.
         try { await this.confirm_ended_failure(member.name, await api(this.config, `/executions/${row.execution_id}`)); }
         catch (error) { this.log(`失败原因未补报：${error.message}`); }
+      } else if (this.config.service_room && !row.error && this.is_host_member(member.name)) {
+        this.clear_service_candidate_health(this.config.participants[member.name]);
       }
       this.forget_failure(row.execution_id);
       this.forget_owner(row.execution_id);
@@ -2981,7 +3009,7 @@ export class FreeRoomRunner {
     } else if (row.status === 'delivering') {
       // A restart between persisting and invoking cannot prove non-delivery, so it never resends.
       if (this.failure_evidence(execution.id) || this.execution_record(`recovery:${execution.id}`)) return this.recover_orphan(member, row, execution);
-      return this.fail(member.name, execution.id, room_text("上次投递结果不明，未自动重发；请核对原会话后重新发送"));
+      return this.fail(member.name, execution.id, room_text("上次投递结果不明，未自动重发；请核对原会话后重新发送"), false, { from_recovery: true });
     } else if (execution.paused_at) {
       // A paused turn ending is not a failure: the execution waits, renewed, for the owner's words.
       if (await this.hold_paused(member, row, execution)) return;
@@ -3252,7 +3280,10 @@ export class FreeRoomRunner {
   /** Watch the member's project for a follow-up as a delivery does, unless the execution it follows was still watched. */
   watch_workspace(name, execution_id) {
     const protection = guest_protection(this.guest_state);
-    const profile = protected_profile(this.config.participants[name], protection);
+    const base_profile = this.config.participants[name];
+    const profile = this.config.service_room && base_profile
+      ? { ...base_profile, cwd: this.config.cwd, project_access: service_room_access(base_profile) }
+      : protected_profile(base_profile, protection);
     if (!profile || this.snapshots.has(execution_id)) return;
     const directory = capabilities_of(profile.adapter).project ? profile.cwd ?? this.config.cwd : undefined;
     const extras = member_extra_directories(this.config, profile, protection)
@@ -3960,19 +3991,19 @@ export class FreeRoomRunner {
       return this.save(member.name, { status: 'idle', error: '' });
     }
     const observed = this.failure_evidence(execution.id);
-    if (observed) return this.fail(member.name, execution.id, observed.reason);
+    if (observed) return this.fail(member.name, execution.id, observed.reason, false, { from_recovery: true });
     const submitted = ['accepted', 'rejected'].includes(latest.delivery?.last_submission?.outcome);
     // A follow-up the program opened is not resumed or failed across a restart: nothing it lost was asked for by anyone.
     if (!submitted && latest.requests?.length && latest.requests.every(item => PROGRAM_OPENED.includes(item.purpose))) {
       this.forget_owner(execution.id);
       return this.end_quiet(member.name, execution.id);
     }
-    if (submitted) return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }));
+    if (submitted) return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }), false, { from_recovery: true });
     const result = await this.recovered_turn(member.name, execution.id);
     if (result.status === 'pending' && result.exact) return;
     if (result.status === 'failed' && result.exact && result.reason) {
       this.remember_failure(execution.id, result.reason, result);
-      return this.fail(member.name, execution.id, result.reason);
+      return this.fail(member.name, execution.id, result.reason, false, { from_recovery: true });
     }
     if (!row.error && result.status === 'completed' && result.exact) {
       this.replies.set(execution.id, result.text || '');
@@ -3986,10 +4017,10 @@ export class FreeRoomRunner {
         this.forget_owner(execution.id);
         return this.save(member.name, { status: 'idle', error: '' });
       }
-      return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }));
+      return this.fail(member.name, execution.id, room_text("{value1} 会话已结束，但未提交本次回答；请核对原会话确认是否已有内容", { value1: member.name }), false, { from_recovery: true });
     }
     if (!row.error && result.status !== 'failed' && await this.resume_after_restart(member, latest)) return;
-    return this.fail(member.name, execution.id, RESTART_REASON);
+    return this.fail(member.name, execution.id, RESTART_REASON, false, { from_recovery: true });
   }
   /** Read only the adapter record tied to this delivery. */
   async recovered_turn(name, execution_id) {
@@ -4053,11 +4084,16 @@ export class FreeRoomRunner {
     if (execution.retry?.retry_at) return this.save(name, { status: 'retry_wait', error: '' });
     const attempt = (execution.retry?.attempt || 0) + 1;
     const not_started = this.not_started.delete(execution.id);
-    if (this.not_retryable.delete(execution.id)) return this.fail(name, execution.id, reason);
+    if (this.not_retryable.delete(execution.id)) return this.fail(name, execution.id, reason, false, { proven_not_started: not_started, execution });
     const retry_reason = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(`retry-reason:${execution.id}`)?.value;
     const network = retry_reason?.startsWith('network:');
-    if (!network && this.config.participants[name]?.project_access !== 'own' && !not_started) return this.fail(name, execution.id, reason);
-    if (attempt > MAX_DELIVERY_RETRIES) return this.fail(name, execution.id, room_text("{value1}（已自动重试 {value2} 次）", { value1: reason, value2: MAX_DELIVERY_RETRIES }));
+    if (!network && this.config.participants[name]?.project_access !== 'own' && !not_started) {
+      return this.fail(name, execution.id, reason, false, { proven_not_started: false, execution });
+    }
+    if (this.config.service_room && this.is_host_member(name) && not_started && !network) {
+      return this.fail(name, execution.id, reason, false, { proven_not_started: true, execution });
+    }
+    if (attempt > MAX_DELIVERY_RETRIES) return this.fail(name, execution.id, room_text("{value1}（已自动重试 {value2} 次）", { value1: reason, value2: MAX_DELIVERY_RETRIES }), false, { proven_not_started: not_started, execution });
     this.stop_member(name);
     this.exited.delete(execution.id);
     this.replies.delete(execution.id);
@@ -4162,13 +4198,227 @@ export class FreeRoomRunner {
     return reclaim_failed_scratch(this.store.db, this.config);
   }
 
-  async fail(name, execution_id, reason, locally_stopped = false) {
+  is_host_member(name) {
+    if (this.room?.host && this.room.host === name) return true;
+    return Boolean(this.inbox?.members?.some(item => item.name === name && item.role === 'host')
+      || this.room?.members?.some(item => item.name === name && item.role === 'host'));
+  }
+
+  candidate_fingerprint(item) {
+    return `${item?.adapter || ''}:${item?.model || ''}:${item?.effort || ''}:${item?.service_tier || ''}`;
+  }
+
+  clear_service_candidate_health(profile) {
+    if (!profile?.adapter) return;
+    try {
+      this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(`service-candidate-health:${this.candidate_fingerprint(profile)}`);
+      const account = adapter_profile(profile.adapter)?.kind !== 'api' ? quota_account(profile) : '';
+      if (account) this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(`service-account-health:${account}`);
+    } catch { /* Ignore if store is already closed. */ }
+  }
+
+  note_service_candidate_failure(profile, evidence, now_sec) {
+    if (!profile?.adapter || !['quota', 'auth'].includes(evidence?.failure_class)) return;
+    const until = evidence.failure_class === 'quota' && Number.isInteger(evidence.reset_at) && evidence.reset_at > now_sec
+      ? evidence.reset_at : now_sec + 300;
+    const payload = JSON.stringify({ failure_class: evidence.failure_class, failed_at: now_sec, until });
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)')
+      .run(`service-candidate-health:${this.candidate_fingerprint(profile)}`, payload);
+    const account = adapter_profile(profile.adapter)?.kind !== 'api' ? quota_account(profile) : '';
+    if (account) this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`service-account-health:${account}`, payload);
+  }
+
+  service_candidate_healthy(cand, quotas, now_sec) {
+    const facts = adapter_profile(cand?.adapter);
+    if (!facts) return false;
+    const account = facts.kind !== 'api' ? quota_account(cand) : '';
+    if (account) {
+      if (account_fully_disabled(this.config.api_home, account)) return false;
+      if (runner_quota_exhausted(quotas?.[account], cand.model || '', now_sec)) return false;
+    }
+    const keys = [`service-candidate-health:${this.candidate_fingerprint(cand)}`, ...(account ? [`service-account-health:${account}`] : [])];
+    for (const health_key of keys) {
+      const record = this.execution_record(health_key);
+      if (!record) continue;
+      const reading = account ? quotas?.[account] : null;
+      const recovered_by_quota = Boolean(reading?.updated_at && reading.updated_at > (record.failed_at || 0)
+        && !reading.signed_out && !runner_quota_exhausted(reading, cand.model || '', now_sec));
+      if (now_sec >= (record.until || 0) || recovered_by_quota) {
+        this.store.db.prepare('DELETE FROM metadata WHERE key=?').run(health_key);
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  async read_local_quotas() {
+    if (!this.config.site) return {};
+    try {
+      const response = await site_fetch(`${this.config.site.replace(/\/+$/, '')}/api/rooms`, {
+        headers: { 'X-CoDiscuss-Local': '1' },
+      });
+      if (!response.ok) return {};
+      const body = await response.json();
+      return (body?.data?.quotas || body?.quotas) || {};
+    } catch { return {}; }
+  }
+
+  async ensure_service_host_stopped(name, execution_id) {
+    if (this.orphan(execution_id)?.alive) return false;
+    const live_handles = () => [
+      ...(this.members.get(name) || []),
+      ...(this.execution_processes.get(execution_id) || []),
+      ...(this.lingering.get(name) || []),
+    ];
+    const initial = [...new Set(live_handles())];
+    if (!initial.length) return true;
+    this.stop_member(name);
+    this.stop_lingering(name);
+    for (const child of initial) this.request_stop(child);
+    await Promise.race([
+      Promise.all(initial.map(child => new Promise(resolve_close => {
+        if (!live_handles().includes(child)) return resolve_close();
+        child.once('close', resolve_close);
+      }))),
+      new Promise(resolve_timeout => setTimeout(resolve_timeout, 2000)),
+    ]);
+    return live_handles().length === 0 && !this.orphan(execution_id)?.alive;
+  }
+
+  async record_service_failover_event(payload) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await api(this.config, '/guest/service-failover', payload);
+        return true;
+      } catch (error) {
+        if (attempt === 1) this.log(`service-failover event write failed: ${error.message}`);
+      }
+    }
+    return false;
+  }
+
+  async try_service_host_failover(name, execution_id, reason, { proven_not_started = false, from_recovery = false, evidence = null, execution = null } = {}) {
+    if (!this.config.service_room || !this.is_host_member(name) || from_recovery) return false;
+    if (this.denied.has(execution_id) || evidence?.failure_class === 'policy_blocked') return false;
+    const classified = ['quota', 'auth', 'region_blocked'].includes(evidence?.failure_class);
+    if (!proven_not_started && !classified) return false;
+    if (!(await this.ensure_service_host_stopped(name, execution_id))) return false;
+    if (!proven_not_started) {
+      const owner_rec = this.execution_record(`owner:${execution_id}`);
+      if (!owner_rec || owner_rec.instance !== this.instance) return false;
+      const segs = this.segments.executions.get(execution_id)?.segments || [];
+      if (segs.some(seg => seg.tool || (seg.phase && seg.phase !== 'thinking'))) return false;
+      const snapshot = this.snapshots.get(execution_id);
+      if (!snapshot || snapshot.edited?.size) return false;
+      const writable_roots = [snapshot, ...(snapshot.extras || [])].filter(root => root.directory && root.writable);
+      if (writable_roots.length) {
+        await snapshot.capture;
+        if (!snapshot.handle) return false;
+        const diff = await this.workspace_changes(execution_id, snapshot, true);
+        if (!diff || diff.changes?.length || diff.edited?.length
+            || diff.diagnostics?.workspace_issues?.some(issue => issue.operation === 'diff')) {
+          return false;
+        }
+      }
+    }
+    const latest = await api(this.config, `/executions/${execution_id}`).catch(() => execution);
+    if (!latest || !['dispatched', 'started'].includes(latest.status)) return false;
+    if (['accepted', 'rejected'].includes(latest.delivery?.last_submission?.outcome)) return false;
+    if (Array.isArray(latest.changes) && latest.changes.length > 0) return false;
+    const req_ids = (latest.requests || []).map(item => item.id).filter(Number.isInteger).sort((a, b) => a - b);
+    const key = `host-failover:${req_ids.join(',') || execution_id}`;
+    const state = this.execution_record(key) || { switches: 0, tried: [] };
+    const current = this.config.participants[name] || {};
+    const now_sec = Math.floor(Date.now() / 1000);
+    this.note_service_candidate_failure(current, evidence, now_sec);
+    const fp = item => this.candidate_fingerprint(item);
+    const tried = [...new Set([...(Array.isArray(state.tried) ? state.tried : []), fp(current)])];
+    const current_account = ['quota', 'auth'].includes(evidence?.failure_class) ? quota_account(current) : '';
+    const quotas = await this.read_local_quotas();
+    const candidates = Array.isArray(this.config.service_host_candidates) ? this.config.service_host_candidates : [];
+    const next_cand = state.switches < MAX_SERVICE_HOST_SWITCHES ? candidates.find(cand => {
+      if (!cand?.adapter || tried.includes(fp(cand))) return false;
+      if (software_is_disabled(this.config.api_home, cand.adapter)) return false;
+      const facts = adapter_profile(cand.adapter);
+      if (!facts) return false;
+      if (facts.kind === 'api' && (!cand.base_url || !cand.api_key_ref)) return false;
+      if (facts.location && (!cand[facts.location] || !existsSync(cand[facts.location]))) return false;
+      if (unknown_model(this.config.api_home, cand)) return false;
+      if (current_account && facts.kind !== 'api' && quota_account(cand) === current_account) return false;
+      if (!this.service_candidate_healthy(cand, quotas, now_sec)) return false;
+      return true;
+    }) : null;
+    if (!next_cand) {
+      await this.record_service_failover_event({
+        role: 'host', member: name, reason: String(reason || '').slice(0, 200),
+        from_adapter: current.adapter || '', from_model: current.model || '',
+        attempt: state.switches, exhausted: 1, execution_id, request_ids: req_ids,
+      });
+      return false;
+    }
+    const { platform: _ignored_platform, ...next_fields } = next_cand;
+    const next_profile = { ...next_fields, cwd: this.config.cwd, project_access: 'write' };
+    try {
+      await api(this.config, `/executions/${execution_id}`, {
+        action: 'release',
+        reason: `service_host_failover:${next_profile.adapter}`,
+      });
+    } catch {
+      return false;
+    }
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(key, JSON.stringify({
+      switches: state.switches + 1,
+      tried: [...tried, fp(next_cand)],
+    }));
+    this.config.participants[name] = next_profile;
+    this.context_errors.delete(name);
+    this.store.bind(name, '');
+    const context = JSON.stringify([next_profile.adapter, next_profile.project_id || '', next_profile.project_name || '',
+      cwd_key(next_profile.cwd), cwd_key(next_profile.workdir), next_profile.session_id || '']);
+    this.store.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?,?)').run(`member-context:${name}`, context);
+    const config_file = this.config.directory ? join(dirname(this.config.directory), 'config.json') : '';
+    if (config_file && existsSync(config_file)) {
+      try {
+        const saved = JSON.parse(readFileSync(config_file, 'utf8'));
+        atomic_json(config_file, { ...saved, participants: { ...saved.participants, [name]: next_profile } });
+      } catch { /* In-memory switch still proceeds if config.json cannot be persisted. */ }
+    }
+    await this.record_service_failover_event({
+      role: 'host', member: name, reason: String(reason || '').slice(0, 200),
+      from_adapter: current.adapter || '', from_model: current.model || '',
+      to_adapter: next_profile.adapter || '', to_model: next_profile.model || '',
+      attempt: state.switches + 1, execution_id, request_ids: req_ids,
+    });
+    this.forget_failure(execution_id);
+    this.exited.delete(execution_id);
+    this.replies.delete(execution_id);
+    this.denied.delete(execution_id);
+    this.forget_owner(execution_id);
+    await this.drop_workspace(execution_id).catch(() => {});
+    this.save(name, { status: 'idle', attempts: 0, error: '' });
+    this.on_decided?.();
+    return true;
+  }
+
+  async fail(name, execution_id, reason, locally_stopped = false, failover_opts = {}) {
     const diagnostics = this.diagnostics.get(execution_id);
+    const had_not_started = failover_opts.proven_not_started || this.not_started.has(execution_id);
+    const evidence = this.failure_evidence(execution_id);
     this.activity.delete(execution_id);
     this.not_started.delete(execution_id);
     this.not_retryable.delete(execution_id);
+    if (!locally_stopped && this.config.service_room) {
+      const switched = await this.try_service_host_failover(name, execution_id, reason, {
+        proven_not_started: had_not_started,
+        from_recovery: Boolean(failover_opts.from_recovery),
+        evidence,
+        execution: failover_opts.execution,
+      });
+      if (switched) return;
+    }
     await this.report_segments(execution_id, true);
-    const recorded = await this.send_failure_report(execution_id, reason, this.failure_evidence(execution_id), diagnostics);
+    const recorded = await this.send_failure_report(execution_id, reason, evidence, diagnostics);
     this.forget_failure(execution_id);
     if (recorded && this.on_failed) {
       try { this.on_failed({ member: name, execution_id, reason, room: this.config.room, title: this.room_title || '' }); }

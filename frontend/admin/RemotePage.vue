@@ -11,20 +11,47 @@ import OnlineSiteRow from "./OnlineSiteRow.vue";
 import RemoteWayDialog from "./RemoteWayDialog.vue";
 import { locale, t } from "../i18n.js";
 
-const { state, notify } = inject("panel");
+const { state, reload: inject_reload, notify } = inject("panel");
 const site = computed(() => state.value.online_site || "");
 const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
+const official_url = computed(() => state.value.remote?.official_url || "https://docker.codiscuss.com");
 const devices = computed(() => state.value.remote?.devices || 0);
 const DOCS = locale === "en" ? "https://github.com/huyan1458/co_discuss/blob/main/docs/en/deployment.md" : "https://github.com/huyan1458/co_discuss/blob/main/docs/deployment.md";
 const WAYS = [
-  { key: "docker", icon: "i-lucide-container", title: t("Docker 入口"), note: t("有一台服务器即可，不依赖 Cloudflare"), docs: `${DOCS}#docker` },
-  { key: "cloudflare", icon: "i-lucide-cloud", title: t("Cloudflare 入口"), note: t("不用服务器，用免费的 Cloudflare 账号部署"),
+  { key: "official", icon: "i-lucide-radio", title: t("官方中转"), mark: t("推荐"),
+    note: t("无需服务器与配置，一键启用；中转不保存房间正文，仅转发端到端加密请求"), docs: "" },
+  { key: "docker", icon: "i-lucide-container", title: t("Docker 入口"), mark: "",
+    note: t("有一台服务器即可，不依赖 Cloudflare"), docs: `${DOCS}#docker` },
+  { key: "cloudflare", icon: "i-lucide-cloud", title: t("Cloudflare 入口"), mark: "",
+    note: t("不用服务器，用免费的 Cloudflare 账号部署"),
     docs: locale === "en" ? `${DOCS}#relay-and-entry` : `${DOCS}#中转与入口` },
 ];
 const button = (key) => (!site.value ? t("启用") : kind.value === key ? t("使用中") : t("切换"));
 
 const dialog = ref({ open: false, way: "", start: "code" });
-const choose_way = (way) => { dialog.value = { open: true, way, start: "code" }; };
+const official_busy = ref(false);
+
+async function enable_official_now() {
+  official_busy.value = true;
+  try {
+    const result = await call("site/official", {});
+    notify("info", t("已启用 {value1}", { value1: result?.site || official_url.value }));
+    await inject_reload();
+    dialog.value = { open: true, way: "official", start: "pair" };
+  } catch (failure) {
+    notify("error", failure.message);
+  } finally {
+    official_busy.value = false;
+  }
+}
+
+const choose_way = (way) => {
+  if (way === "official" && !site.value) {
+    enable_official_now();
+    return;
+  }
+  dialog.value = { open: true, way, start: "code" };
+};
 const add_device = () => { dialog.value = { open: true, way: "", start: "pair" }; };
 
 /** The local page's device list stays the one place to list, revoke and renew devices. */
@@ -40,17 +67,17 @@ async function manage_devices() {
 
     <h3 class="panel-section-title"><UIcon name="i-lucide-route" />{{ t('接法') }}</h3>
     <div class="entry-grid">
-      <EntryWayCard v-for="way in WAYS" :key="way.key" :icon="way.icon" :title="way.title" :note="way.note"
+      <EntryWayCard v-for="way in WAYS" :key="way.key" :icon="way.icon" :title="way.title" :mark="way.mark" :note="way.note"
         :active="kind === way.key" :tag="kind === way.key ? t('使用中') : t('未使用')" :tone="kind === way.key ? 'is-green' : 'is-gray'"
-        :value="kind === way.key ? site : ''">
+        :value="kind === way.key ? site : way.key === 'official' ? official_url : ''">
         <template #actions>
-          <a class="panel-button is-plain is-small" :href="way.docs" target="_blank" rel="noopener"><UIcon name="i-lucide-book-open" />{{ t('部署说明') }}</a>
-          <button type="button" class="panel-button is-small" :class="site ? 'is-outline' : 'is-primary'" :disabled="kind === way.key"
+          <a v-if="way.docs" class="panel-button is-plain is-small" :href="way.docs" target="_blank" rel="noopener"><UIcon name="i-lucide-book-open" />{{ t('部署说明') }}</a>
+          <button type="button" class="panel-button is-small" :class="site ? 'is-outline' : 'is-primary'" :disabled="kind === way.key || official_busy"
             :title="kind === way.key ? t('正在使用这个入口') : undefined" @click="choose_way(way.key)">
-            <UIcon :name="kind === way.key ? 'i-lucide-check' : site ? 'i-lucide-arrow-left-right' : 'i-lucide-power'" />{{ button(way.key) }}</button>
+            <UIcon :name="way.key === 'official' && official_busy ? 'i-lucide-loader' : kind === way.key ? 'i-lucide-check' : site ? 'i-lucide-arrow-left-right' : 'i-lucide-power'"
+              :class="{ 'animate-spin': way.key === 'official' && official_busy }" />{{ button(way.key) }}</button>
         </template>
       </EntryWayCard>
-      <EntryWayCard icon="i-lucide-radio" :title="t('官方中转')" :tag="t('即将提供')" unsupported :note="t('无需部署')" />
     </div>
 
     <h3 class="panel-section-title"><UIcon name="i-lucide-smartphone" />{{ t('设备') }}</h3>

@@ -4204,11 +4204,16 @@ test('only the host of a room whose owner allowed it adopts a workflow, inviting
   const switched = load_config(launched.config_path);
   assert.equal(switched.workflow.id, 'review');
   assert.equal(switched.participants['Claude-checker'].project_access, 'full');
-  // A card on a platform without local software joins on its official API once a key for that root is saved here.
+  // A card on a platform without local software does not block adopting the workflow: it is recorded in unresolved_cards
+  // and can either be joined on a replacement platform via workflow-join or joined on its official API once a key is saved.
   save_workflow(f.home, { id: 'ledger', label: '记账', skill: '定稿后记账。', agents: [{ card: 'inventory', name: 'DeepSeek-inventory', project_access: 'full', effort: 'high' }] }, validate_preset, REPLACE);
-  await assert.rejects(adopt_workflow(f.home, { access_file: host_access, workflow_id: 'ledger' }), /DeepSeek-inventory/);
+  const partial = await adopt_workflow(f.home, { access_file: host_access, workflow_id: 'ledger' });
+  assert.deepEqual(partial.members, {});
+  assert.deepEqual(partial.unresolved_cards, [{ card: 'inventory', label: 'inventory', platform: 'DeepSeek', reason: 'unconfigured' }]);
   const { api_key_ref } = save_api_key(f.home, { base_url: API_PROVIDERS.DeepSeek.base_url, api_key: 'test-key' });
-  assert.deepEqual((await adopt_workflow(f.home, { access_file: host_access, workflow_id: 'ledger' })).members, { inventory: 'DeepSeek-inventory' });
+  const completed = await adopt_workflow(f.home, { access_file: host_access, workflow_id: 'ledger' });
+  assert.deepEqual(completed.members, { inventory: 'DeepSeek-inventory' });
+  assert.equal(completed.unresolved_cards, undefined);
   const ledger = load_config(launched.config_path).participants['DeepSeek-inventory'];
   const pick = ({ adapter, base_url, api_protocol, model, api_key_ref: ref, project_access, effort }) => JSON.parse(JSON.stringify({ adapter, base_url, api_protocol, model, api_key_ref: ref, project_access, effort }));
   assert.deepEqual(pick(ledger), { adapter: 'api', base_url: API_PROVIDERS.DeepSeek.base_url, api_protocol: 'chat', model: API_PROVIDERS.DeepSeek.models[0], api_key_ref, project_access: 'full', effort: 'high' });

@@ -2,7 +2,7 @@
 
 English | [简体中文](../deployment.md)
 
-Run the local site on your AI computer with Python and SQLite. For remote access, deploy a Docker relay or Cloudflare Pages + D1. Both keep computer bindings and signed device lists, with rooms and AI on your computer. To store separate rooms on a server, use the standalone Python site or advanced Docker site mode. See [remote access](guide/remote.md).
+Run the local site on your AI computer with Python and SQLite. For remote access, turn on the official shared relay in one click from the management panel, or deploy your own Docker relay or Cloudflare Pages + D1. Relays store no room messages — only computer bindings and signed device lists — while rooms and AI stay on your computer (files authorized for external experts are transmitted to the expert's computer and model provider). To store separate rooms on a server, use the standalone Python site or advanced Docker site mode. See [remote access](guide/remote.md).
 
 > [!WARNING]
 > A self-hosted Python site has a single administrator account and no per-user room isolation: whoever signs in can read every room. Read the [security policy](../../.github/SECURITY.md) before exposing a site publicly.
@@ -66,13 +66,47 @@ Use the version tag rather than `latest`, so the site matches your AI computer a
    docker logs codiscuss-entry
    ```
 
-2. Once HTTPS is ready, run the complete `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"` command from the log on your AI computer. Alternatively, click **Turn on** on the **Docker entry** card under **Remote access** in the management panel and paste the entire quoted access code. The code works once for one hour. Protect container logs and shell history. If the code expires, leaks or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. This invalidates the previous code. Restarts issue no code if a computer is already bound.
-3. On your computer's local page, select the relay address under **Settings → Account & devices** and click **Add device**. Scan the QR code with your phone and complete [device pairing](guide/remote.md). Keep the computer online. The relay supports binding and forwarding. Hosted-account sign-in is unavailable.
+2. Once HTTPS is ready, run the complete `codiscuss local connect "https://relay.example.com/#codiscuss-bind=…"` command from the log on your AI computer. Alternatively, click **Turn on** on the **Docker entry** card under **Remote access** in the management panel and paste the entire quoted access code. Each code works once for one hour, and multiple unexpired codes remain valid concurrently. Protect container logs and shell history. If a code expires, leaks or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Restarts issue no code if a computer is already bound. To inspect or revoke bound computers, run `docker exec codiscuss-entry codiscuss-entry list` and `docker exec codiscuss-entry codiscuss-entry revoke <machine-id>`.
+3. On your computer's local page, select the relay address under **Settings → Account & devices** and click **Add device**. Scan the QR code with your phone and complete [device pairing](guide/remote.md). Keep the computer online. By default the relay handles binding and forwarding only; to enable hosted-account sign-in on your own Docker entry, see **Hosted account sign-in domain** below.
+
+### Deploy with `docker-compose.yml` (recommended)
+
+Replace the image tag with the version installed on your AI computer and `relay.example.com` with your domain, save as `docker-compose.yml`, and run `docker compose up -d`:
+
+```yaml
+services:
+  codiscuss-entry:
+    image: ghcr.io/huyan1458/codiscuss:0.6.90
+    container_name: codiscuss-entry
+    restart: unless-stopped
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - codiscuss-entry:/data
+    environment:
+      DOMAIN: relay.example.com
+      # Optional: separate sign-in origin for hosted accounts (must differ from DOMAIN and point to this server)
+      # HOSTED_ENTRY_URL: https://login.example.com
+
+volumes:
+  codiscuss-entry:
+```
+
+### Hosted account sign-in domain
+
+Pages inside hosted accounts run content from other users and AI agents, so browser same-origin rules require that **hosted sign-in must never share the same origin as the primary relay** where your paired devices keep their keys.
+
+If your Windows computer runs multi-account hosting and you want users to sign in through your self-hosted Docker server:
+
+1. Point a second subdomain to the same server (for example `relay.example.com` for your paired devices and `login.example.com` for hosted sign-in).
+2. Pass `-e HOSTED_ENTRY_URL=https://login.example.com` when starting the container (in **Existing reverse proxy** mode, also add `-p 127.0.0.1:8081:8081` alongside `-p 127.0.0.1:8080:8080`, proxy `login.example.com` to `127.0.0.1:8081`, and keep the primary domain on `127.0.0.1:8080`).
+3. In the management panel on the hosting computer, go to **Overview → Sign-in entry → Hosted access** and turn on **Use current entry**. The panel fetches and verifies the sign-in URL automatically; click **Copy sign-in link** to share it with users.
 
 ### Choose one public address
 
 - **Domain**. With `DOMAIN` as above, Caddy obtains and renews the certificate.
-- **Existing reverse proxy**. Use `PUBLIC_URL` only behind a trusted reverse proxy. Never publish the relay's port 8080 to the internet. Replace both port mappings with `-p 127.0.0.1:8080:8080` and replace `DOMAIN` with `-e PUBLIC_URL=https://relay.example.com`. Use the public HTTPS origin, including any custom port and no path. Have the host proxy handle TLS, forward WebSockets to `http://127.0.0.1:8080`, overwrite incoming X-Forwarded-For and allow long-lived connections. The relay trusts forwarded addresses only from private networks.
+- **Existing reverse proxy**. Use `PUBLIC_URL` only behind a trusted reverse proxy. Never publish the relay's port 8080 or 8081 to the internet. Replace both port mappings with `-p 127.0.0.1:8080:8080` (and add `-p 127.0.0.1:8081:8081` when `HOSTED_ENTRY_URL` is enabled) and replace `DOMAIN` with `-e PUBLIC_URL=https://relay.example.com`. Use the public HTTPS origin, including any custom port and no path. Have the host proxy handle TLS, forward WebSockets to `http://127.0.0.1:8080`, overwrite incoming X-Forwarded-For and allow long-lived connections. The relay trusts forwarded addresses only from private networks.
 - **Public IP only**. Replace `DOMAIN` with `-e PUBLIC_IP=your-public-IP`. For port 9443, replace `-p 443:8443` with `-p 9443:8443 -e HTTPS_PORT=9443`. Keep public port 80 open for validation. The relay requests a [short-lived IP certificate from Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability). Check the issuance and renewal logs and stop if your browser does not trust the certificate. IP addresses require you to select **No passkey** on the computer. Anyone holding the unlocked phone can control the computer without daily confirmation. Pair again after 30 days for regular devices or one day for temporary ones.
 
 ### Upgrade and recovery
@@ -333,7 +367,7 @@ The generator copies the Pages DB binding, including its required database_id, f
 
 The old version also provided a push object `DiscussionUpdates` (binding `UPDATES`), which is removed. If your private configuration still has an `UPDATES` binding, delete it and redeploy Pages first, then deploy the relay Worker; otherwise Pages loses the binding when the Worker drops the object.
 
-To connect a hosted computer: in the admin panel of your computer (the one that deployed the online site), go to **Remote access → Current entry → ⋯**, choose **Generate access code**, fill in the deployment config path and online site address, and generate it (wrangler must be signed in; the code is single-use, and generating a new one voids unused ones). Send it to the hosted computer, paste it after clicking **Turn on** on the **Cloudflare entry** card under **Remote access** there, then turn on **Self-hosted relay** under **Sign-in entry → Hosted access**; it fetches the entry address and starts what it needs (an enabled Cloudflare Tunnel is unaffected and both can be on; `codiscuss admin entry join <code>` does all of this in one step). Hosted accounts can invite external experts by default: through your own domain when it is on, otherwise the panel binds each account to the online site for you; no access code is needed. The link the panel shows carries the computer's ID (`?m=…`); send it to the users. Their requests reach this computer's sign-in entry through the entry Worker and the relay, while sign-in, sessions and entry protection all stay on the computer. Cloudflare can see this traffic (as with a tunnel on your own domain), and every page request counts against the free Workers quota.
+To connect a hosted computer: in the admin panel of your computer (the one that deployed the online site), go to **Remote access → Current entry → ⋯**, choose **Generate access code**, fill in the deployment config path and online site address, and generate it (wrangler must be signed in; each code is single-use). Send it to the hosted computer, paste it after clicking **Turn on** on the **Cloudflare entry** card under **Remote access** there, then turn on **Use current entry** under **Overview → Sign-in entry → Hosted access**; it fetches the entry address and starts what it needs (an enabled Cloudflare Tunnel is unaffected and both can be on; `codiscuss admin entry join <code>` does all of this in one step). Hosted accounts can invite external experts by default: through your own domain when it is on, otherwise the panel binds each account to the current self-hosted entry for you; no access code is needed. The link the panel shows carries the computer's ID (`?m=…`); send it to the users. Their requests reach this computer's sign-in entry through the entry Worker and the relay, while sign-in, sessions and entry protection all stay on the computer. Cloudflare can see this traffic (as with a tunnel on your own domain), and every page request counts against the free Workers quota.
 
 ## Troubleshooting
 

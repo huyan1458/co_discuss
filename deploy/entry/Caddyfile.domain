@@ -6,8 +6,13 @@ import Caddyfile.common
     auto_https disable_redirects
 }
 http:// {
+    @hosted_http expression `{env.HOSTED_ENTRY_HOST} != "" && {http.request.host} == {env.HOSTED_ENTRY_HOST}`
+    handle @hosted_http {
+        redir {$HOSTED_ENTRY_URL}{uri} 308
+    }
     redir {$PUBLIC_URL}{uri} 308
 }
 https://{$ENTRY_HOST} {
     import entry
 }
+import {$HOSTED_CADDY_SNIPPET}

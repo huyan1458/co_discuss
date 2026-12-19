@@ -1653,7 +1653,7 @@ test('the admin command line works the panel with the owner key only, and does w
   assert.equal((await run(['status'])).hosting, true);
   assert.deepEqual(await run(['account', 'migration-backups', 'demo']), []);
   await assert.rejects(run(['account', 'release-backup', 'demo', 'unknown', 'drafts']), /confirm/);
-  assert.deepEqual(await run(['site', 'status']), { local: null, online: null });
+  assert.deepEqual(await run(['site', 'status']), { local: null, online: null, kind: null, devices: 0 });
   const site = 'https://site.example', proxy = 'https://proxy.example';
   writeFileSync(join(data, 'machine-links.json'), JSON.stringify({ sites: { [site]: { id: 'machine', private_key: {} } } }));
   assert.deepEqual((await run(['site', 'origins'])).origins, [site]);
@@ -1737,6 +1737,70 @@ test('every hosted account can invite external experts: the panel binds its own 
   assert.equal(machine_links(instance_home(data, 'demo')).sites[site], undefined);
 });
 
+const official_site = new URL(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://docker.codiscuss.com').origin;
+
+test('official relay claims once, rejects foreign codes and queries hosting with the bound credential', async context => {
+  const { data, ops } = fixture();
+  const { save_machine_links } = await import('../runner/remote_launch.mjs');
+  const { entry_settings } = await import('../gateway/gateway.mjs');
+  const real = globalThis.fetch, id = 'a'.repeat(32), key = 'c'.repeat(64);
+  let status = 429, origin = 'https://foreign.example', hosted = false, claims = 0;
+  const queries = [];
+  context.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async (url, init = {}) => {
+    if (!String(url).startsWith(official_site + '/')) return real(url, init);
+    if (url === official_site + '/api/entry/claim') {
+      assert.equal(init.method, 'POST');
+      claims++;
+      return Response.json({ code: origin + '/#codiscuss-bind=' + key, error: 'capacity_reached' }, { status });
+    }
+    if (url === official_site + '/api/health') return Response.json({ ok: true });
+    queries.push([url, new Headers(init.headers).get('X-Machine-Token'), init.redirect]);
+    return hosted ? Response.json({ entry_url: 'https://login.example' }) : Response.json({}, { status: 403 });
+  };
+  ops.reconcile_external = async () => {};
+  ops.connect_site = async (home, site, setup) => {
+    assert.equal(setup, key);
+    save_machine_links(home, { sites: { [site]: { id, private_key: 'key', token: 'test' } } });
+    return {};
+  };
+  const { request } = await serve(data, ops);
+  const cookie = (await request('/enter?key=owner-key')).headers.get('set-cookie').split(';')[0];
+  const connect = () => request('/api/site/official', { cookie, body: {} });
+  const state = async () => (await request('/api/state', { cookie })).json();
+  assert.equal((await state()).entry.relay.reason, 'not_bound');
+  assert.equal((await connect()).status, 429);
+  status = 503;
+  assert.equal((await connect()).status, 503);
+  status = 200;
+  assert.equal((await connect()).status, 400);
+  origin = official_site;
+  assert.equal((await (await connect()).json()).kind, 'official');
+  assert.deepEqual(await (await connect()).json(), { ok: true, site: official_site, kind: 'official' });
+  assert.equal(claims, 4);
+  const snapshot = await state();
+  assert.equal(snapshot.remote.kind, 'official');
+  assert.equal(snapshot.remote.upgrade_command, '');
+  assert.equal(snapshot.entry.relay.reason, 'official_unsupported');
+  assert.equal(snapshot.entry.relay.supported, false);
+  assert.deepEqual(queries, [[official_site + '/api/entry?machine=' + id, 'test', 'error']]);
+  hosted = true;
+  assert.equal((await (await request('/api/entry', { cookie })).json()).relay.supported, true);
+  assert.equal((await state()).entry.relay.reason, '');
+  save_entry_settings(data, { relay_url: 'https://login.example' });
+  assert.equal((await request('/api/site/disconnect', { cookie, body: {} })).status, 200);
+  assert.equal(entry_settings(data).relay_url, '');
+});
+
+test('official CLI forwards explicit switch consent only', async () => {
+  const run = (...args) => admin_cli(['site', 'official', ...args], {
+    print() {}, client: async () => async (path, body) => ({ path, body }),
+  });
+  assert.deepEqual(await run(), { path: 'site/official', body: {} });
+  assert.deepEqual(await run('--switch', '--force'), { path: 'site/official', body: { switch: true, force: true } });
+  await assert.rejects(run('--force'));
+});
+
 test('switching the entry binds the new site before leaving the old one; refused or failed switches keep the old entry', async () => {
   const { data, ops } = fixture();
   const old_site = 'https://old-entry.example', new_site = 'https://new-entry.example', code = `${new_site}/#codiscuss-bind=${'d'.repeat(64)}`;
@@ -1753,6 +1817,7 @@ test('switching the entry binds the new site before leaving the old one; refused
   const new_calls = [];
   globalThis.fetch = async (url, init = {}) => {
     const address = String(url);
+    if (address.startsWith(old_site + '/api/entry?')) return Response.json({ entry_url: 'https://old-login.example' });
     if (address === `${new_site}/api/admin`) return Response.json({ devices: true });
     if (address.startsWith(`${old_site}/api/machines/`)) return old_down ? new Response('{}', { status: 502 }) : Response.json({ released: true });
     if (address.startsWith(`${new_site}/`)) {
@@ -1774,7 +1839,8 @@ test('switching the entry binds the new site before leaving the old one; refused
   const cookie = (await request('/enter?key=owner-key')).headers.get('set-cookie').split(';')[0];
   const connect = body => request('/api/site/connect', { cookie, body });
   const state = async () => (await request('/api/state', { cookie })).json();
-  assert.deepEqual((await state()).remote, { kind: 'cloudflare', devices: 1, accounts: [] }, 'a binding from before the panel recorded its way is a Cloudflare entry');
+  save_entry_settings(data, { relay_url: 'https://old-login.example' });
+  assert.deepEqual((await state()).remote, { official_url: official_site, upgrade_command: '', kind: 'cloudflare', devices: 1, accounts: [] }, 'a binding from before the panel recorded its way is a Cloudflare entry');
 
   assert.equal((await connect({ site: code, kind: 'docker' })).status, 409, 'bound elsewhere, binding without switch is refused');
   save_entry_settings(data, { relay_enabled: true });
@@ -1784,6 +1850,7 @@ test('switching the entry binds the new site before leaving the old one; refused
   fail = '接入码已用过';
   assert.match((await (await connect({ site: code, kind: 'docker', switch: true })).json()).error, /接入码已用过/);
   assert.deepEqual(Object.keys(links()), [old_site], 'a failed switch keeps the old entry');
+  assert.equal((await state()).entry.relay.url, 'https://old-login.example');
   assert.equal((await state()).remote.devices, 1);
 
   fail = '';
@@ -1834,7 +1901,9 @@ test('switching the entry binds the new site before leaving the old one; refused
   assert.deepEqual(Object.keys(links()), [new_site], 'the old binding is left once the new one works');
   const after_switch = await state();
   assert.equal(after_switch.online_site, new_site);
-  assert.deepEqual(after_switch.remote, { kind: 'docker', devices: 0, accounts: [] }, 'devices of the old entry do not carry over');
+  assert.deepEqual(after_switch.remote, { official_url: official_site, upgrade_command: '', kind: 'docker', devices: 0, accounts: [] }, 'devices of the old entry do not carry over');
+  assert.equal(after_switch.entry.relay.url, '');
+  assert.equal(after_switch.entry.relay.reason, 'missing_hosted_url');
   assert.ok(JSON.parse(readFileSync(join(data, 'devices.json'), 'utf8')).devices.legacy, 'a device without a recorded site is kept');
 
   // Protocol compatibility check only warns when relay_protocol or shell_version lags, not merely entry_build.
@@ -1849,6 +1918,7 @@ test('switching the entry binds the new site before leaving the old one; refused
   const outdated = await (await request('/api/site/protocol', { cookie })).json();
   assert.equal(outdated.compatible, false);
   assert.match(outdated.upgrade_command, /docker pull/);
+  assert.equal((await state()).remote.upgrade_command, outdated.upgrade_command);
 });
 
 test('a relay entry bound from the command line survives the panel starting; only the entry a cut-short switch was leaving goes', async () => {

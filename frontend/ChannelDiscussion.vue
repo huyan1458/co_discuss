@@ -69,6 +69,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, 
 import ScheduleCard from "./ScheduleCard.vue";
 import SchedulerDecision from "./SchedulerDecision.vue";
 function open_experience(id) { document.dispatchEvent(new CustomEvent("discuss:experience", { detail: { id } })); }
+const expanded_basis = reactive(new Set());
+function toggle_basis(id) { if (expanded_basis.has(id)) expanded_basis.delete(id); else expanded_basis.add(id); }
 import DispatchFeedback from "./DispatchFeedback.vue";
 import TopicCard from "./TopicCard.vue";
 import DiscussionEndCard from "./DiscussionEndCard.vue";
@@ -2084,9 +2086,10 @@ const workflow_options = computed(() => {
   const global_list = global_workflows.value.map((item) => ({ scope: "global", ...item }));
   const multi_roots = (room_models.value?.project_roots?.length || view.value.launch.project_roots?.length || 0) > 1;
   const matches = (item) => !item.disabled && `${item.id} ${item.label} ${item.description || ""} ${item.project_name || ""}`.toLocaleLowerCase().includes(query);
-  // A workflow that cannot run here stays listed with its reason, but cannot be picked.
+  // Workflows with unavailable cards stay selectable with a warning; only unreadable or permission-blocked ones disable picking.
   return [...project_list, ...global_list].filter(matches).map((item) => {
     const problem = workflow_problem(item);
+    const hard_error = item.error ? t("无法读取：{value1}", { value1: item.error }) : "";
     const key = item.scope === "project" ? `workflow:project:${item.project_id || ""}:${item.id}` : `workflow:global:${item.id}`;
     return {
       key,
@@ -2094,7 +2097,8 @@ const workflow_options = computed(() => {
       group: t('工作流'),
       project_badge: item.scope === "global" ? t('全局') : (multi_roots && item.project_name || t('本项目')),
       broken: Boolean(problem),
-      disabled: problem || workflow_blocked.value,
+      notice: problem,
+      disabled: hard_error || workflow_blocked.value,
     };
   });
 });
@@ -5090,6 +5094,7 @@ function message_card(message) {
     armed: armed_cards.has(message.id), menu_open: menu_open_id.value === message.id, locate: view_source_filter.value,
     // Only the owner rates a host dispatch.
     rate_dispatch: Boolean(message.host_dispatch && view.value.access?.can_manage && !is_share.value),
+    basis_expanded: expanded_basis.has(message.id),
     intervention_note: intervention_note(message),
     mute: mute_state(message), scheduled_duty: scheduled_duty(message),
     document_cards: (!message.withdrawn && document_proposals.value.by_message.get(message.id)) || NO_ITEMS,
@@ -5666,7 +5671,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -6078,10 +6083,11 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             </div>
             <DispatchFeedback v-if="card.rate_dispatch && !card.notes_count && !card.steps && card.elapsed === null" :message="message" />
             <p v-if="card.intervention_note" class="channel-intervention-note">{{ t('介入原因：{reason}', { reason: card.intervention_note }) }}</p>
-            <div v-if="card.rate_dispatch && message.experience" class="channel-answer-summary channel-dispatch-basis">
+            <div v-if="card.rate_dispatch && message.experience" class="channel-answer-summary channel-dispatch-basis" :class="{ 'is-expanded': card.basis_expanded }">
               <small>{{ t("派活依据") }}</small>
               <div class="channel-message-text">
-                <button type="button" class="channel-dispatch-basis-text" :title="message.experience.text" @click="open_experience(message.experience.id)">{{ message.experience.text }}</button>
+                <button type="button" class="channel-dispatch-basis-text" :aria-expanded="card.basis_expanded" :title="card.basis_expanded ? t('点击收起') : t('点击展开全文')" @click="toggle_basis(message.id)">{{ message.experience.text }}</button>
+                <button v-if="card.basis_expanded" type="button" class="channel-dispatch-basis-link" @click="open_experience(message.experience.id)"><span>{{ t("在经验页查看") }}</span><UIcon name="i-lucide-arrow-up-right" /></button>
               </div>
             </div>
             <div v-if="card.recommendation" class="channel-recommendation" :class="`is-${card.recommendation.status}`" :aria-label="t('智能调度推荐')" aria-live="polite">
@@ -6242,7 +6248,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                 <UIcon :name="option.broken ? 'i-lucide-triangle-alert' : 'i-lucide-network'" class="channel-mention-file-icon" :class="{ 'channel-mention-broken': option.broken }" />
                 <span :class="{ 'channel-mention-disabled': option.disabled }">{{ option.workflow.label }}</span>
                 <b v-if="option.project_badge" class="channel-mention-tag is-project">{{ option.project_badge }}</b>
-                <small class="channel-mention-brief" :class="{ 'channel-mention-broken': option.broken }" :title="option.disabled || option.workflow.description">{{ option.disabled || option.workflow.description }}</small>
+                <small class="channel-mention-brief" :class="{ 'channel-mention-broken': option.broken }" :title="option.disabled || option.notice || option.workflow.description">{{ option.disabled || option.notice || option.workflow.description }}</small>
               </template>
               <template v-else-if="option.skill">
                 <UIcon name="i-lucide-sparkles" class="channel-mention-file-icon" />

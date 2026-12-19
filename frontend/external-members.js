@@ -220,6 +220,7 @@ export function parse_hire_text(text) {
 
 /** Why borrowing failed, in the page language: today's budget used up, full (with the earliest retry when the lender said), timed out, refused. */
 export function hire_error(error) {
+  if (error?.code === "service_maintenance") return t("服务维护中，暂不可借用");
   if (error?.code === "daily_limit") return t("今日额度已用完，明天再试");
   if (error?.status === 429 || error?.code === "full") return full_text(error?.retry_after_sec);
   if (error?.status === 504) return t("上架方电脑没有及时响应，请稍后再试");

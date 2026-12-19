@@ -67,7 +67,8 @@ test('a workflow saves as plain files, reads back the same, and refuses unsafe o
   assert.equal(get_workflow(home, 'novel-serial').agents.find(agent => agent.card === 'writer').system_prompt, '更克制。');
   assert.deepEqual(list_workflows(home).map(item => [item.id, item.cards]), [['novel-serial', 2]]);
   // The list names the cards whose software this computer has not set up.
-  assert.deepEqual(list_workflows(home, name => name.startsWith('Antigravity-'))[0].unavailable, [{ card: 'science', label: '科学顾问', platform: 'DeepSeek' }]);
+  assert.deepEqual(list_workflows(home, name => name.startsWith('Antigravity-'))[0].unavailable,
+    [{ card: 'science', label: '科学顾问', platform: 'DeepSeek', reason: 'unconfigured' }]);
   assert.equal(list_workflows(home, () => true)[0].unavailable, undefined);
   for (const [change, pattern] of [
     [{ id: '../x' }, /工作流 ID/],
@@ -1367,4 +1368,80 @@ test('interrupted publication and failed atomic writes leave no temporary entrie
   assert.equal(get_workflow(home, NOVEL.id).id, NOVEL.id);
   assert.equal(expert_presets(home).presets.find(item => item.name === preset).label, 'before');
   assert.ok(skill('new', first.digest).digest);
+});
+
+test('card_platform_status diagnoses five states and project workflows report unavailable reasons via room_models', async t => {
+  const { card_platform_status, save_launch_settings, room_models } = await import('../runner/discussion_launch.mjs');
+  const { set_software_disabled } = await import('../runner/launch_settings.mjs');
+  const { model_catalog_key } = await import('../runner/model_catalog.mjs');
+  const home = home_fixture(t), project = home_fixture(t);
+  assert.deepEqual(card_platform_status(home, 'DeepSeek-science'), { ready: false, reason: 'unconfigured' });
+  const codex = { adapter: 'codex_cli', executable: process.execPath };
+  save_launch_settings(home, { participants: { Codex: codex } });
+  assert.equal(card_platform_status(home, 'Codex-writer').ready, true);
+  set_software_disabled(home, 'codex_cli', true);
+  assert.deepEqual(card_platform_status(home, 'Codex-writer'), { ready: false, reason: 'software_disabled', adapter: 'codex_cli' });
+  set_software_disabled(home, 'codex_cli', false);
+  const key = model_catalog_key(codex);
+  writeFileSync(join(home, 'model-catalogs.json'), JSON.stringify({ [key]: { at: Date.now(), result: { models: [{ id: 'gpt-5.4' }] } } }));
+  assert.deepEqual(card_platform_status(home, 'Codex-writer', { model: 'retired-model' }),
+    { ready: false, reason: 'model_unavailable', adapter: 'codex_cli', model: 'retired-model' });
+  const now_sec = Math.floor(Date.now() / 1000);
+  const quotas = { Codex: { updated_at: now_sec, windows: [{ kind: 'rolling', minutes: 300, used: 1, resets_at: now_sec + 600 }] } };
+  assert.deepEqual(card_platform_status(home, 'Codex-writer', { quotas, now_sec }),
+    { ready: false, reason: 'quota_exhausted', adapter: 'codex_cli' });
+
+  const project_store = { service_home: home, project_dir: project, project_id: '0123456789abcdef' };
+  save_workflow(project_store, {
+    id: 'proj-flow', label: '项目流', skill: '按步骤执行',
+    agents: [
+      { card: 'ready', name: 'Codex-ready', label: '就绪', model: 'gpt-5.4' },
+      { card: 'badmodel', name: 'Codex-badmodel', label: '缺模型', model: 'retired-model' },
+      { card: 'missing', name: 'DeepSeek-missing', label: '未配置' },
+    ],
+    sub_workflows: [{
+      id: 'audit', label: '审计', description: '按需审计输出', skill: '审计子流',
+      agents: [{ card: 'auditor', name: 'Qwen-auditor', label: '审计员' }],
+    }],
+  }, validate_preset, REPLACE);
+  set_software_disabled(home, 'codex_cli', true);
+  const listed = workflows_command(home, { action: 'list', cwd: project }).project_workflows[0];
+  assert.deepEqual(listed.unavailable, [
+    { card: 'badmodel', label: '缺模型', platform: 'Codex', reason: 'software_disabled', model: 'retired-model' },
+    { card: 'missing', label: '未配置', platform: 'DeepSeek', reason: 'unconfigured' },
+    { card: 'ready', label: '就绪', platform: 'Codex', reason: 'software_disabled', model: 'gpt-5.4' },
+    { card: 'auditor', label: '审计员', platform: 'Qwen', reason: 'unconfigured', sub_workflow: 'audit' },
+  ]);
+  set_software_disabled(home, 'codex_cli', false);
+  const models_view = await room_models(home, { site: 'http://127.0.0.1:1', room_id: 'preview00001' },
+    { read_defaults: () => ({}), read_session: () => ({}) });
+  assert.equal(models_view.room_id, 'preview00001');
+  const listed_after = workflows_command(home, { action: 'list', cwd: project }).project_workflows[0];
+  assert.deepEqual(listed_after.unavailable, [
+    { card: 'badmodel', label: '缺模型', platform: 'Codex', reason: 'model_unavailable', model: 'retired-model' },
+    { card: 'missing', label: '未配置', platform: 'DeepSeek', reason: 'unconfigured' },
+    { card: 'auditor', label: '审计员', platform: 'Qwen', reason: 'unconfigured', sub_workflow: 'audit' },
+  ]);
+
+  // Wire local cached account_quotas database without passing options.quotas: exhausted account reports quota_exhausted while unknown account stays ready.
+  const { DatabaseSync } = await import('node:sqlite');
+  mkdirSync(join(home, 'local'), { recursive: true });
+  const local_db = new DatabaseSync(join(home, 'local', 'discuss.sqlite3'));
+  local_db.exec('CREATE TABLE account_quotas (account TEXT PRIMARY KEY, quota TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  const future_reset = Math.floor(Date.now() / 1000) + 3600;
+  local_db.prepare('INSERT INTO account_quotas VALUES (?, ?, ?)').run('Codex',
+    JSON.stringify({ windows: [{ kind: 'five_hour', minutes: 300, group: '', models: [], used: 1, resets_at: future_reset }] }),
+    future_reset - 60);
+  local_db.close();
+  const listed_exhausted = workflows_command(home, { action: 'list', cwd: project }).project_workflows[0];
+  assert.deepEqual(listed_exhausted.unavailable.find(item => item.card === 'ready'),
+    { card: 'ready', label: '就绪', platform: 'Codex', reason: 'quota_exhausted', model: 'gpt-5.4' });
+  const exported = workflows_command(home, { action: 'export', scope: 'project', cwd: project, id: 'proj-flow' });
+  const previewed_exhausted = workflows_command(home, {
+    action: 'preview',
+    files: exported.files,
+  });
+  const ready_preview = previewed_exhausted.agents.find(item => item.card === 'ready');
+  assert.equal(ready_preview.needs_platform, true);
+  assert.equal(ready_preview.unavailable_reason, 'quota_exhausted');
 });

@@ -128,7 +128,12 @@ function remembered_layout() {
 function state_label(item) {
   if (item.error) return t("无法读取");
   if (item.disabled) return t("已停用");
-  if (item.unavailable?.length) return t("{count} 张卡片不可用", { count: item.unavailable.length });
+  if (item.unavailable?.length) {
+    const reasons = new Set(item.unavailable.map((card) => card.reason || "unconfigured"));
+    if (reasons.size === 1 && reasons.has("software_disabled")) return t("{count} 张卡片已停用", { count: item.unavailable.length });
+    if (reasons.size === 1 && reasons.has("unconfigured")) return t("{count} 张卡片未配置", { count: item.unavailable.length });
+    return t("{count} 张卡片需处理", { count: item.unavailable.length });
+  }
   if (item.readonly) return t("只读");
   return "";
 }
@@ -206,7 +211,7 @@ function lineup(item) {
             </span>
             <span v-else>{{ t("{count} 位专家", { count: expert_count(item) }) }}</span>
             <span v-if="sub_count(item)">{{ t("{count} 个子工作流", { count: sub_count(item) }) }}</span>
-            <span v-if="state_label(item)" class="workflow-overview-state" :data-tone="state_tone(item)">{{ state_label(item) }}</span>
+            <span v-if="state_label(item)" class="workflow-overview-state" :data-tone="state_tone(item)" :title="workflow_problem(item) || undefined">{{ state_label(item) }}</span>
             <span v-if="home" class="workflow-overview-home">{{ home }}</span>
           </p>
           <UDropdownMenu v-if="renaming !== workflow_key(item)" :disabled="pending_items.has(workflow_key(item))" :items="library.item_menu(item)" :content="{ align: 'end', sideOffset: 4 }" :ui="{ content: 'channel-menu channel-topic-menu' }">

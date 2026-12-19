@@ -15,6 +15,7 @@ import { access_unoffered, member_default_access, ordered_roster_platforms, reor
 import { HIRE_STEPS, accept_hire_preview, copy_seat_link, external_of, hire_error, hire_preview_ready, hire_step, room_operations, runner_text, seat_options, time_ms } from "./external-members.js";
 import { guest_error, use_guest_state } from "./external-guests.js";
 import { t } from "./i18n.js";
+import { workflow_card_unavailable, workflow_key } from "./workflow-library.js";
 import catalog from "../bundled/catalog.json";
 
 const props = defineProps({ description: { type: String, default: () => t("新成员由程序按本机软件配置启动，或由你手动启动。") }, workflowId: { type: String, default: "" } });
@@ -127,7 +128,7 @@ function invite_status(name) {
 // Woken picks need the local service and a runnable entry; manual ones need neither.
 const needs_service = computed(() => invite_picks.value.some((pick) => pick.mode === "cli") && !view.value.launch.available
   || Boolean(guest_card.value || hire_card.value) && !view.value.launch.available && !view.value.launch.remote);
-const invite_blocked = computed(() => submitting.value || (!invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value && !invite_workflow.value?.existing.length && !Object.keys(invite_workflow.value?.members || {}).length)
+const invite_blocked = computed(() => submitting.value || (!invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value && !invite_workflow.value?.existing.length && !Object.keys(invite_workflow.value?.members || {}).length && !invite_workflow.value?.unresolved_cards?.length)
   || Boolean(hire_card.value) && (!hire_ready.value || !view.value.launch.available && !view.value.launch.remote)
   || Boolean(guest_card.value) && (guest_occupied.value || !view.value.launch.available && !view.value.launch.remote)
   || invite_picks.value.some((pick) => pick.mode === "cli" && (!view.value.launch.available || invite_status(pick.name).tone === "warn")));
@@ -189,12 +190,16 @@ const bundled = (name) => BUNDLED_EXPERTS.has(String(name).replace(/^[A-Za-z]+-/
 /** One preset as a roster entry; an advisor is a preset with skills of its own, a bundled one cannot be overwritten. */
 function preset_entry(key, preset, extra) {
   const platform = bridge.platform_of(preset.name);
+  const disabled = Boolean(bridge.platform_disabled?.(platform));
   return { key, kind: bridge.preset_skilled(preset) ? "advisor" : "preset", group: "preset", name: preset.name, platform, label: preset.label || preset.name, preset,
-    unconfigured: !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
+    disabled, unconfigured: !disabled && !bridge.platform_configured(platform), bundled: bundled(preset.name), sortable: true, ...extra };
 }
 const roster_entries = computed(() => [
-  ...invite_choices.value.map((name) => ({ key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
-    unconfigured: !bridge.platform_configured(name), sortable: true, tag: invite_count(name) ? t("已在场 {count} 位", { count: invite_count(name) }) : "" })),
+  ...invite_choices.value.map((name) => {
+    const disabled = Boolean(bridge.platform_disabled?.(name));
+    return { key: name, kind: "platform", group: roster_platform_group(name) === "api" ? "api" : "platform", name, platform: name, label: bridge.default_name(name), preset: null,
+      disabled, unconfigured: !disabled && !bridge.platform_configured(name), sortable: true, tag: invite_count(name) ? t("已在场 {count} 位", { count: invite_count(name) }) : "" };
+  }),
   ...invite_presets.value.map((preset) => preset_entry(PRESET_PREFIX + preset.name, preset, { removable: true })),
   ...project_presets.value.map((preset) => preset_entry(PROJECT_PRESET_PREFIX + bridge.preset_key(preset), preset, {
     tag: preset.project_name || (preset.readonly ? t("只读") : t("项目")), readonly: Boolean(preset.readonly), removable: !preset.readonly })),
@@ -292,13 +297,27 @@ async function choose_workflow(id) {
   invite_picks.value = invite_picks.value.filter(pick => !pick.card);
   const binding = view.value.launch.room_models?.workflow;
   const same = binding?.id === target.id && (binding.scope || "global") === target.scope && (target.scope !== "project" || binding.project_id === target.project_id);
-  const existing = workflow.agents.map(agent => ({ ...record(same ? binding.members?.[agent.card] : ""), card: agent.card }))
-    .filter(member => ["active", "away"].includes(member.status));
-  invite_workflow.value = { ...target, label: workflow.label || target.id, existing, members: {} };
-  for (const agent of workflow.agents) {
-    if (existing.some(member => member.card === agent.card)) continue;
+  const relay = view.value.launch.available ? null : view.value.launch.relay;
+  const all_workflows = [
+    ...(view.value.launch.room_models?.project_workflows || []).map((item) => ({ scope: "project", ...item })),
+    ...(view.value.launch.project_workflows || []).map((item) => ({ scope: "project", ...item })),
+    ...(view.value.launch.workflows || []).map((item) => ({ scope: "global", ...item })),
+  ];
+  const listed = all_workflows.find((item) => workflow_key(item) === workflow_key(target));
+  const unavailable_list = listed?.unavailable || [];
+  const existing = [], unresolved_cards = [];
+  for (const agent of workflow.agents || []) {
+    const current = record(same ? binding.members?.[agent.card] : "");
+    const skipped = workflow_card_unavailable(agent, unavailable_list, view.value, bridge, relay);
+    if (current?.status === "active") { existing.push({ ...current, card: agent.card }); continue; }
+    if (current?.status === "away" && !skipped) { existing.push({ ...current, card: agent.card }); continue; }
+    if (skipped) { unresolved_cards.push(skipped); continue; }
     add_invite_preset(bridge.workflow_preset(agent));
     invite_picks.value.at(-1).card = agent.card;
+  }
+  invite_workflow.value = { ...target, label: workflow.label || target.id, existing, members: {}, unresolved_cards };
+  if (unresolved_cards.length) {
+    bridge.notify("warning", t("已跳过不可用的工作流卡片：{cards}，启用后将交由主持人处理", { cards: unresolved_cards.map((item) => item.label || item.card).join(t("、")) }));
   }
 }
 
@@ -345,9 +364,9 @@ async function submit_invitation() {
     if (!hire_preview_ready(hire_card.value)) { await preview_hire(); return await refresh_after(invited_any); }
     invited_any = await add_hire() || invited_any;
   }
-  // The workflow is bound once all its cards joined; a failure leaves the rest picked for a retry.
-  if (workflow && Object.keys(workflow.members).length && !invite_picks.value.some((pick) => pick.card)) {
-    if (!await act("enable_room_workflow", { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}), members: workflow.members })) return await refresh_after(invited_any);
+  // The workflow is bound once all its runnable cards joined; skipped unavailable cards travel in unresolved_cards for the host.
+  if (workflow && (Object.keys(workflow.members).length || workflow.unresolved_cards?.length) && !invite_picks.value.some((pick) => pick.card)) {
+    if (!await act("enable_room_workflow", { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}), members: workflow.members, ...(workflow.unresolved_cards?.length ? { unresolved_cards: workflow.unresolved_cards } : {}) })) return await refresh_after(invited_any);
     invite_workflow.value = null;
   }
   // A seat that failed keeps its card here for a retry instead of closing the dialog on it.
@@ -521,6 +540,7 @@ async function refresh_after(invited_any) {
           <div v-if="invite_workflow" class="pb-invite-workflow">
             <p class="fine-print">{{ t("工作流「{name}」：卡片成员已加入阵容，全部加入后启用。", { name: invite_workflow.label }) }}</p>
             <p v-for="member in invite_workflow.existing" :key="member.card" class="fine-print">{{ bridge.display_name(member.name) }}{{ t('：') }}{{ record(member.name)?.status === 'away' ? t('确认后请回，保留原会话') : t('已在场，沿用原成员') }}</p>
+            <p v-if="invite_workflow.unresolved_cards?.length" class="fine-print">{{ t("已跳过不可用的卡片：{cards}，启用后将交由主持人处理", { cards: invite_workflow.unresolved_cards.map((item) => item.label || item.card).join(t("、")) }) }}</p>
           </div>
           <!-- The outside entries: other people's AIs and browsers join through a link or a code, not a local card. -->
           <section class="pb-outside" :aria-label="t('外部')">

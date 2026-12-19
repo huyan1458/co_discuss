@@ -11639,6 +11639,14 @@ function provider_api_key(name) {
   try { return state.launch.api_keys?.[new URL(base_url).href.replace(/\/+$/, "")] || ""; } catch { return ""; }
 }
 
+/** Whether a platform's local software has been manually disabled by the user in Settings → AI 软件. */
+function platform_disabled(name) {
+  const platform = platform_of(name);
+  if (!state.launch.available) return false;
+  const profile = state.launch.profiles[platform];
+  return software_entry_disabled(profile?.adapter);
+}
+
 /**
  * Whether a platform can join a room: its local software is set up or its API has a key. While this page cannot read the
  * computer's settings nothing can be known, and members can still be started by hand, so every platform stays available.
@@ -11774,8 +11782,9 @@ function template_default_ask() {
 }
 
 /** The workflow binding a new room is launched with: its source (scope, project) and which member plays each card. */
-function create_workflow_binding({ scope, project_id, id, members }) {
-  return { id, scope, ...(scope === "project" && project_id ? { project_id } : {}), members };
+function create_workflow_binding({ scope, project_id, id, members, unresolved_cards }) {
+  return { id, scope, ...(scope === "project" && project_id ? { project_id } : {}), members,
+    ...(Array.isArray(unresolved_cards) && unresolved_cards.length ? { unresolved_cards } : {}) };
 }
 
 /** Choose (or clear, with null) the workflow the new room starts with; the panel adds and removes its cards' members. */
@@ -12057,10 +12066,11 @@ function workflow_preset({ card, needs_platform, ...preset }) {
 }
 
 /** Bind a workflow to this room after its cards were invited (or brought back); the host reads it from the next task. */
-async function enable_room_workflow({ id, scope = "", project_id = "", members }) {
+async function enable_room_workflow({ id, scope = "", project_id = "", members, unresolved_cards }) {
   const room_id = state.room.id;
   const token = localStorage.getItem(`discuss-access:${room_id}`) || "";
-  const wf = { id, ...(scope ? { scope } : {}), ...(project_id ? { project_id } : {}), members };
+  const wf = { id, ...(scope ? { scope } : {}), ...(project_id ? { project_id } : {}), members,
+    ...(Array.isArray(unresolved_cards) && unresolved_cards.length ? { unresolved_cards } : {}) };
   await write_room_configuration("room-workflow", { room_id, token, action: "enable", workflow: wf });
   notify("info", t('工作流已启用，主持人下一次任务起按它组织工作'));
   await reload_room_models();
@@ -15106,7 +15116,7 @@ function change_view_theme(theme) {
 
 window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, write_create_preferences, notify, server_text, load_decision_input, load_decision_page, rate_dispatch, load_dispatch_case, feedback_software, send_feedback, upload_feedback_file, upload_progress,
   apply_room_template, capture_create_template_draft, capture_room_template_draft, save_room_template, rename_room_template, delete_room_template, set_default_room_template,
-  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, preset_platform_profile, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
+  write_launch: write_launch_field, default_launch_entry, launch_ready, software_unavailable, platform_configured, platform_disabled, description_template, save_description_template, description_draft, write_description_draft, portrait_draft, write_portrait_draft, clear_card_drafts, preset_origin, preset_origin_info, preset_skilled, describe_member, set_chain_rounds, continue_chain, expert_presets, project_presets, reorder_expert_presets, load_project_presets, clear_project_presets, apply_expert_preset, preset_platform_profile, switch_preset_platform, unique_instance, member_label, default_name, label_draft, write_label_draft, preset_identity, save_expert_preset, save_preset_values, delete_expert_preset, workflow_key, preset_key, write_room_connection, write_room_adapter, launch_clients: LAUNCH_CLIENTS,
   save_quota_pins, save_quota_plan, refresh_account_quotas, launch_model_state, sort_model_items, load_launch_models, write_launch_model, save_launch_api_key, create_launch_project, remove_launch_projects, display_path, write_scheduler, save_scheduler_api_key, save_search_api_key, check_scheduler, write_named_followup, write_create_discussion, write_create_goal, write_create_chain_rounds, write_create_relay_rounds, check_launch_api, launch_summary, launch_can_set_access, supported_access, full_only_hint, restricted_access_hint, unverified_version_hint, pick_launch_directory, browse_local_directory, list_remote_directories, save_launch_projects, restore_launch_profile, reset_create_form, empty_discussion_message,
   start_drag: start_directory_drag, reconnect: reconnect_live_updates, stop_label, local_request: local_launch_request, apply_disabled_software, open_steward, show_steward_room, request_steward, ensure_steward_configured,
   attachment_markup, link_attachment_placeholders, attachment_download_link, attachment_size, attachment_file_icon, add_attachments, drop_attachments, paste_attachments, visible_attachment_drafts, set_text_preview: (open) => { state.text_preview = open; }, set_image_viewer: (open) => { state.image_viewer = open; }, attachment_cloud_block,

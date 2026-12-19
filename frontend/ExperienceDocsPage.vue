@@ -17,7 +17,11 @@ import { is_moss_room } from "./moss.js";
 import { load_prompts } from "./system-prompts-store.js";
 
 // `branch` opens that branch (a room's 经验页 opens the branch the room reads); "" opens the default branch.
-const props = defineProps({ branch: { type: String, default: "" } });
+// `target` jumps to a cited entry `{ id: "v4:memory:1", seq }` once the document is ready.
+const props = defineProps({
+  branch: { type: String, default: "" },
+  target: { type: Object, default: null },
+});
 // `{ room_id, message_id }`: a line's source message, opened in its room.
 const emit = defineEmits(["open-message"]);
 const { view, bridge } = inject("discussion");
@@ -203,6 +207,53 @@ function spy() {
   }
   current_section.value = found;
 }
+const TARGET_REF = /^v([1-9]\d*):(strategy|memory):([1-9]\d*)(?:-([1-9]\d*))?$/;
+const target_lines = ref(null);
+let target_timer = 0, applied_target_seq = 0;
+function parse_target(id) {
+  const match = typeof id === "string" ? TARGET_REF.exec(id.trim()) : null;
+  if (!match) return null;
+  const start = Number(match[3]), end = Number(match[4] || match[3]);
+  return { version: Number(match[1]), tab: match[2], start, end: Math.max(start, end) };
+}
+function map_target_range(parsed) {
+  const total = lines.value.length;
+  if (!total) return null;
+  let { start, end } = parsed;
+  if (docs.value?.version === parsed.version) {
+    const to_current = new Map();
+    for (const row of line_diff(committed_of(parsed.tab), text_of(parsed.tab)))
+      if (row.kind === "same") to_current.set(row.before, row.after);
+    const mapped = [];
+    for (let no = start; no <= end; no++) {
+      const cur = to_current.get(no);
+      if (cur) mapped.push(cur);
+    }
+    if (mapped.length) { start = mapped[0]; end = mapped.at(-1); }
+  }
+  start = Math.max(1, Math.min(start, total));
+  end = Math.max(start, Math.min(end, total));
+  return { tab: parsed.tab, start, end };
+}
+async function apply_target() {
+  const target = props.target;
+  if (!target?.id || !ready.value || target.seq === applied_target_seq) return;
+  const parsed = parse_target(target.id);
+  applied_target_seq = target.seq;
+  if (!parsed) return;
+  draft.value = null;
+  tab.value = parsed.tab;
+  await nextTick();
+  const range = map_target_range(parsed);
+  if (!range) return;
+  target_lines.value = range;
+  clearTimeout(target_timer);
+  target_timer = setTimeout(() => { target_lines.value = null; }, 3500);
+  await nextTick();
+  document.getElementById(`docs-line-${range.start}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+watch([() => props.target, ready], () => { apply_target(); }, { immediate: true });
+
 const outline_open = ref(false);
 onMounted(() => page.value?.addEventListener("scroll", spy, { passive: true }));
 onBeforeUnmount(() => page.value?.removeEventListener("scroll", spy));
@@ -314,6 +365,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", press, true);
   document.removeEventListener("pointerup", release, true);
   clearTimeout(settle_timer);
+  clearTimeout(target_timer);
   hold_selection(null);
 });
 watch([tab, () => docs.value?.branch, () => docs.value?.version, draft], () => { offer.value = null; cancel_comment(); editing.value = null; });
@@ -574,7 +626,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
         <ol v-else ref="lines_list" class="docs-lines" :class="{ 'is-saving': saving?.document === tab }">
           <template v-for="row in rows" :key="row.key">
             <li v-if="row.type === 'line'" :id="`docs-line-${row.line.no}`" class="docs-line"
-              :class="{ 'is-heading': row.line.heading, 'is-title': row.line.heading && row.line.heading <= 2, 'is-changed': row.official, 'is-pending': row.pending, 'is-expired': row.line.expired, 'is-expandable': row.hunks.length, 'is-note-hover': hovered && noted_lines.get(row.line.no)?.id === hovered }"
+              :class="{ 'is-heading': row.line.heading, 'is-title': row.line.heading && row.line.heading <= 2, 'is-changed': row.official, 'is-pending': row.pending, 'is-target': target_lines && target_lines.tab === tab && row.line.no >= target_lines.start && row.line.no <= target_lines.end, 'is-expired': row.line.expired, 'is-expandable': row.hunks.length, 'is-note-hover': hovered && noted_lines.get(row.line.no)?.id === hovered }"
               :tabindex="row.hunks.length ? 0 : undefined" :aria-expanded="row.hunks.length ? row.hunks.some(mark => opened.has(mark.hunk.id)) : undefined"
               :title="line_title(row)" @click="toggle_line(row)" @keydown.enter.self="toggle_line(row)">
               <span class="docs-no">{{ row.line.no }}</span>
@@ -761,6 +813,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-line { display: flex; align-items: flex-start; gap: 10px; min-height: 24px; padding: 1px 12px 1px 0; border-left: 3px solid transparent; font-size: 14px; line-height: 1.55; }
 .docs-line.is-changed { border-left-color: var(--channel-accent); background: color-mix(in srgb, var(--channel-accent) 5%, transparent); }
 .docs-line.is-pending { border-left-color: var(--ui-warning); background: color-mix(in srgb, var(--ui-warning) 6%, transparent); }
+.docs-line.is-target { border-left-color: var(--channel-accent); background: color-mix(in srgb, var(--channel-accent) 18%, transparent); transition: background .3s ease; }
 .experience-tag.is-pending { background: color-mix(in srgb, var(--ui-warning) 16%, transparent); color: var(--ui-warning); }
 .docs-line.is-heading { padding-top: 6px; color: var(--ui-text-highlighted); font-weight: 600; }
 .docs-line.is-title { font-size: 15px; }

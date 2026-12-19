@@ -32,11 +32,17 @@ def used_messages(connection, code_id):
         WHERE r.code_id=? AND NOT ({FREE_MESSAGE})""", (code_id,)).fetchone()[0]
 
 
+SERVICE_EXHAUSTED_MESSAGE = """EXISTS(SELECT 1 FROM room_events ev WHERE ev.room_id=r.room_id
+    AND ev.kind='service.failover' AND json_extract(ev.data,'$.exhausted')=1
+    AND EXISTS(SELECT 1 FROM member_requests q, json_each(ev.data,'$.request_ids') rid
+        WHERE q.message_id=s.message_id AND q.id=rid.value))"""
+
+
 def free_messages(connection, code_id, since):
     """Count this code's uncharged guest messages sent since `since` (Unix ms), which count toward its daily limit."""
     return connection.execute(f"""SELECT COUNT(*) FROM guest_message_sources s JOIN service_guest_rooms r ON r.guest_id=s.guest_id
         JOIN messages m ON m.id=s.message_id WHERE r.code_id=? AND (julianday(m.created_at)-2440587.5)*86400000>=?
-        AND {FREE_MESSAGE}""", (code_id, since)).fetchone()[0]
+        AND {FREE_MESSAGE} AND NOT ({SERVICE_EXHAUSTED_MESSAGE})""", (code_id, since)).fetchone()[0]
 
 
 def queued_ms(code, now):

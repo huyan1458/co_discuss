@@ -107,7 +107,7 @@ codiscuss setup
 ### 离开电脑
 
 - **在聊天软件里拍板**：本机服务在线且通知已启用时，答题卡三分钟未答会先尝试主要渠道，发送失败再按配置顺序尝试其他渠道。收到题目后可回选项编号。微信、飞书、Telegram、Discord、QQ 均由本机直连。 [语音与通知](docs/guide/voice.md)
-- **手机打开整个房间**：电脑绑定自建中转（Docker 或免费 Cloudflare）后，手机或平板扫码配对即可远程使用，电脑需在线。使用 Cloudflare 时，在中国大陆按网络情况选择中转地区，晚高峰较慢时可开代理。[手机与外出](docs/guide/remote.md)
+- **手机打开整个房间**：电脑在管理面板一键启用官方中转，或绑定自建中转（Docker 或免费 Cloudflare）后，手机或平板扫码配对即可远程使用，电脑需在线。使用 Cloudflare 时，在中国大陆按网络情况选择中转地区，晚高峰较慢时可开代理。[手机与外出](docs/guide/remote.md)
 - **语音**：朗读与语音输入，可在本机运行。[语音与通知](docs/guide/voice.md)
 
 ### 记录与管理
@@ -164,9 +164,10 @@ flowchart LR
 
 | 方式 | 适合 | 房间存在哪 | 前提 |
 |---|---|---|---|
-| **[Docker 入口](docs/deployment.md#docker)** | 经自己的服务器从手机或平板访问电脑 | 你的电脑 | 有 Docker 的服务器和 HTTPS，推荐域名。纯 IP 须勾选免通行密钥，不能每日确认或续期 |
-| **自建中转**（Cloudflare Pages + D1 + Durable Object） | 自己用手机、平板远程访问电脑 | 你的电脑 | 免费 Cloudflare 账号；设备在电脑前扫码配对 |
-| **Cloudflare 隧道** | 托管账号的使用者从外网登录 | 你的电脑（托管实例） | 托管在 Cloudflare 上的域名；Windows |
+| **[官方中转（推荐）](docs/guide/remote.md)** | 零配置从手机、平板远程访问电脑，或邀请访客与外部专家 | 你的电脑 | 在管理面板一键启用并在电脑前扫码配对（中转不保存房间正文；不开放托管账号登录） |
+| **[Docker 入口](docs/deployment.md#docker)** | 经自己的服务器从手机或平板访问电脑（可选配 `HOSTED_ENTRY_URL` 支持托管账号登录） | 你的电脑 | 有 Docker 的服务器和 HTTPS，推荐域名。纯 IP 须勾选免通行密钥，不能每日确认或续期 |
+| **自建中转**（Cloudflare Pages + D1 + Durable Object） | 自己用手机、平板远程访问电脑，或无自有域名开放托管登录 | 你的电脑 | 免费 Cloudflare 账号；设备在电脑前扫码配对 |
+| **Cloudflare 隧道** | 托管账号的使用者经自有域名从外网直连登录 | 你的电脑（托管实例） | 托管在 Cloudflare 上的域名；Windows |
 | **进阶 · 自托管 Python 站点（Docker `site`）** | 想把房间放在服务器上 | 服务器 | 一台服务器；自己维护 HTTPS 与访问控制 |
 
 两类使用者的安全设计不同：

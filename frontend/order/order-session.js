@@ -67,6 +67,8 @@ const REFUSALS = {
   too_many_uploads: () => t("同时上传的文件太多，等前面的传完再试。"),
   storage_full: () => t("对方电脑空间不足，暂时不能上传。"),
   invalid_input: () => t("附件没能随消息发出，请移除后重新添加。"),
+  service_busy: () => t("服务当前繁忙，本次未扣减额度，请稍后再试"),
+  service_maintenance: () => t("服务维护中，暂不可借用"),
 };
 
 /** A part of a file as base64, built in slices so a 64 KiB part never meets the argument limit of a call. */
@@ -142,7 +144,12 @@ export function create_order_session(address, { prefill = "" } = {}) {
   }
   /** Note a refusal: an unreachable computer, a link or code no longer valid, or a reason shown under the box. */
   function refused(answer) {
-    const error = answer.body.error;
+    const error = answer.body?.error;
+    if (error === "service_busy" || error === "service_maintenance") {
+      if (answer.body?.quota) quota.value = answer.body.quota;
+      notice.value = refusal_text(error);
+      return;
+    }
     if (answer.status === 0 || answer.status === 503) { link.online = false; return; }
     if (answer.status === 404 && !error) { link.invalid = true; return; }
     if (error === "code_invalid") { forget(); code_error.value = t("使用码不对，或已作废。"); return; }

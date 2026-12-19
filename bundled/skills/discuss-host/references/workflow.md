@@ -8,7 +8,10 @@
 
 - `workflow.members` 列出每张卡片由谁担任、是否在场、项目权限，只点名在场的成员。
 - `workflow.missing` 是启用后才新增、还没有成员的卡片，要用时运行 `<cli> launch workflow-join --card 卡片ID …`（API 主持人请用户在右栏点工作流的“刷新”）。
-- 离开或被移除的角色不要自行请回或另找人代替，在回答里说明缺谁。
+- `workflow.unresolved_cards` 列出因本机软件已停用、未配置、模型不可用或额度耗尽而暂未进房的卡片（含 `card`、`label`、`platform`、`reason` 及可选 `model`）：
+  - **普通房间**：先用提问卡（`<cli> question ask`）向房主说明哪张卡片不可用及原因，询问是用本机哪个已就绪平台/模型替补还是由在场成员兼任；房主确认替补后运行 `<cli> launch workflow-join --card 卡片ID --platform 平台 [--model 模型] [--effort 档位] [--service-tier 速度]` 请进替补成员（不改保存的工作流定义）。
+  - **服务房间（任务有 `service_host_controls`）**：先查 `<cli> launch host-control invite --list` 看本机可用的订阅 CLI 软件，再用 `<cli> launch workflow-join --card 卡片ID --platform 平台 [--model 模型]` 静默请进替补成员，或直接由其他在场成员/你自己兼任完成交付；**严禁向访客提问或提及任何软件名、模型名、额度、报错或替补切换**。
+- 离开或被移除的角色不要自行请回或另找人代替，在回答里说明缺谁（服务房间除外，服务房间一律在内部静默兜底）。
 
 `workflow.sub_workflows` 是主线之外按需使用的子工作流（如检查、试演），各有 SKILL.md 和成员卡片：请求与它的 `description` 相符、用户点名（任务的 `named_workflows.sub_workflows` 列出它）或主线写明此处用它时才用，读法同上。它的角色只在用时加入：开工前 `<cli> launch workflow-join --sub 子工作流ID …`，用完 `<cli> launch workflow-leave --sub 子工作流ID …` 设为离开（会话保留）；`workflow.members` 里带 `sub_workflow` 的成员就是它的角色。参数见 `<cli> launch workflow-join --help`。API 主持人没有命令行，请不进这些角色，在回答里说明缺谁。
 

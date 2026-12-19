@@ -891,7 +891,7 @@ SERVICE_UPLOAD_DAILY_BYTES = 100 * 1024 * 1024
 SERVICE_MESSAGE_FILES = 5
 GUEST_ATTACHMENT_ID = re.compile(r"[0-9a-f]{32}")
 GUEST_MODES = ("conservative", "trust")
-SERVICE_ROOM_ACTIONS = frozenset(("service-bind", "service-state", "service-message"))
+SERVICE_ROOM_ACTIONS = frozenset(("service-bind", "service-state", "service-message", "service-failover"))
 GUEST_SERVICE_ACTIONS = frozenset(("redeem", "activate", "expire", "file-read")) | SERVICE_ROOM_ACTIONS
 GUEST_DISCONNECT_REASONS = {"owner": "disconnected", "host": "disconnected_by_host"}
 
@@ -1310,6 +1310,17 @@ def service_room_action(connection, room_id, action, payload, now):
     """Use an owner-only service ingress, with guest visibility and provenance."""
     if not isinstance(payload, dict):
         raise guest_error(ValueError, "invalid_input")
+    if action == "service-failover":
+        if not service_rooms.binding(connection, room_id) and not connection.execute(
+                "SELECT 1 FROM room_restrictions WHERE room_id=? AND kind='service_room'", (room_id,)).fetchone():
+            raise guest_error(LookupError, "room_not_found")
+        event = {key: payload.get(key) for key in ("role", "member", "card", "reason", "from_adapter", "from_model",
+                                                   "to_adapter", "to_model", "attempt", "exhausted", "execution_id",
+                                                   "request_ids") if payload.get(key) is not None}
+        if event.get("role") not in ("host", "member", "card") or not isinstance(event.get("member"), str):
+            raise guest_error(ValueError, "invalid_input")
+        guest_event(connection, room_id, "service.failover", event)
+        return {"recorded": True}
     if action == "service-bind":
         bind_service_guest(connection, room_id, payload, now)
     binding = service_rooms.binding(connection, room_id)
@@ -1497,7 +1508,8 @@ def guest_page(connection, sql, room_id, params, *, limit_default=50):
 
 GUEST_MESSAGE_SQL = """SELECT item.id,item.author,item.text,item.created_at,item.source,
     (w.message_id IS NOT NULL) AS withdrawn FROM messages item LEFT JOIN message_withdrawals w ON w.message_id=item.id
-    WHERE item.room_id=? AND NOT EXISTS(SELECT 1 FROM internal_task_messages t WHERE t.message_id=item.id)"""
+    WHERE item.room_id=? AND item.source NOT IN ('notice','host_action','room_link','room_relay_sent')
+    AND NOT EXISTS(SELECT 1 FROM internal_task_messages t WHERE t.message_id=item.id)"""
 
 
 def guest_withdrawable(connection, message_id):
@@ -1508,20 +1520,31 @@ def guest_withdrawable(connection, message_id):
         (message_id,)).fetchone()
 
 
+def guest_public_member_ids(connection, room_id):
+    """Map internal member slot names to opaque seat IDs (`member_1`, ...) so software identifiers stay internal."""
+    rows = connection.execute("SELECT name FROM room_members WHERE room_id=? ORDER BY id", (room_id,)).fetchall()
+    return {row["name"]: f"member_{index}" for index, row in enumerate(rows, 1)}
+
+
 def guest_message_view(connection, room_id, row, visit):
     """Project one public message, including server-computed withdrawal rights."""
+    is_service = service_rooms.binding(connection, room_id) is not None
     origin = guest_origin(connection, row["id"])
     author = origin["label"] if origin else free_room.member_display_names(connection, room_id).get(row["author"], row["author"])
     kind = "guest" if origin else "owner" if row["author"] == "用户" else "system" if row["source"] == "system" else "member"
     withdrawn = bool(row["withdrawn"])
-    return {"id": row["id"], "author_label": author, "author_kind": kind, **({"member_id": row["author"]} if kind == "member" else {}),
+    member_field = {}
+    if kind == "member":
+        public_id = guest_public_member_ids(connection, room_id).get(row["author"], "member") if is_service else row["author"]
+        member_field = {"member_id": public_id}
+    return {"id": row["id"], "author_label": author, "author_kind": kind, **member_field,
             "text": "" if withdrawn else row["text"],
             "attachments": [] if withdrawn else [dict(item) for item in connection.execute(
                 """SELECT id,file_name,size,content_type FROM attachments WHERE message_id=? AND cleared_at IS NULL
                 ORDER BY position""", (row["id"],))],
             "created_at": int(datetime.fromisoformat(row["created_at"]).timestamp() * 1000), "withdrawn": withdrawn,
             "can_withdraw": bool(origin and origin["guest_id"] == visit["guest_id"] and not withdrawn
-                                 and not service_rooms.binding(connection, room_id)
+                                 and not is_service
                                  and guest_withdrawable(connection, row["id"])), "origin": origin}
 
 
@@ -1571,7 +1594,11 @@ def guest_post(connection, room_id, visit, payload, *, service=False, refusal=No
     archived = connection.execute("SELECT archived FROM room_directory WHERE room_id=?", (room_id,)).fetchone()
     if archived and archived[0]:
         raise guest_error()
-    pairs = free_room.recipients(connection, room_id, {"to": mentions} if mentions else {})
+    resolved_mentions = mentions
+    if service and mentions:
+        reverse_ids = {public_id: name for name, public_id in guest_public_member_ids(connection, room_id).items()}
+        resolved_mentions = [reverse_ids.get(name, name) for name in mentions]
+    pairs = free_room.recipients(connection, room_id, {"to": resolved_mentions} if resolved_mentions else {})
     now = datetime.now(timezone.utc).isoformat()
     author = f'guest:{visit["guest_id"]}'
     message_id = connection.execute("""INSERT INTO messages(room_id,author,text,source,submission_id,created_at)
@@ -1614,23 +1641,36 @@ def guest_withdraw(connection, room_id, visit, message_id, payload):
 def guest_members(connection, room_id):
     """Expose public member handles needed for display and mentions."""
     labels = free_room.member_display_names(connection, room_id)
-    return [{"id": row["name"], "label": labels[row["name"]], "role": row["role"], "status": row["status"]}
+    is_service = service_rooms.binding(connection, room_id) is not None
+    public_ids = guest_public_member_ids(connection, room_id) if is_service else {}
+    return [{"id": public_ids.get(row["name"], row["name"]), "label": labels[row["name"]], "role": row["role"], "status": row["status"]}
             for row in connection.execute("SELECT name,role,status FROM room_members WHERE room_id=? AND status<>'removed' ORDER BY id",
                                           (room_id,))]
 
 
 def guest_executions(connection, room_id, params):
-    """Expose execution status, excluding logs, paths and command output."""
-    rows, more = guest_page(connection, """SELECT item.id,item.status,item.created_at,item.finished_at,
-        m.name,(SELECT MIN(r.message_id) FROM member_requests r WHERE r.execution_id=item.id
-        AND NOT EXISTS(SELECT 1 FROM internal_task_messages t WHERE t.message_id=r.message_id)) AS request_message_id
-        FROM member_executions item JOIN room_members m ON m.id=item.member_id WHERE item.room_id=?""", room_id, params)
+    """Expose sanitized working status without failed/cancelled history, raw software member IDs, or internal links."""
+    is_service = service_rooms.binding(connection, room_id) is not None
+    allowed_statuses = "('dispatched','started')" if is_service else "('dispatched','started','completed')"
+    rows, more = guest_page(connection, f"""SELECT item.id,item.status,item.created_at,item.finished_at,m.name
+        FROM member_executions item JOIN room_members m ON m.id=item.member_id
+        WHERE item.room_id=? AND item.status IN {allowed_statuses}""", room_id, params)
     labels = free_room.member_display_names(connection, room_id)
-    return {"items": [{"id": row["id"], "status": row["status"], "member_id": row["name"],
-                       "member_label": labels.get(row["name"], row["name"]),
-                       "started_at": row["created_at"] * 1000,
-                       "ended_at": row["finished_at"] * 1000 if row["finished_at"] else None,
-                       "request_message_id": row["request_message_id"]} for row in rows], "has_more": more}
+    public_ids = guest_public_member_ids(connection, room_id)
+    items = []
+    for row in rows:
+        public_status = "completed" if row["status"] == "completed" else "started"
+        entry = {
+            "id": row["id"],
+            "status": public_status,
+            "member_id": public_ids.get(row["name"], "member"),
+            "member_label": labels.get(row["name"], row["name"]),
+            "started_at": row["created_at"] * 1000,
+        }
+        if not is_service:
+            entry["ended_at"] = row["finished_at"] * 1000 if row["finished_at"] else None
+        items.append(entry)
+    return {"items": items, "has_more": more}
 
 
 def guest_private(connection, room_id, params):

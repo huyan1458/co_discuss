@@ -115,6 +115,7 @@
     "backend/attachment_policy.json",
     "backend/pricing_snapshot.json",
     "backend/cloud_share_routes.mjs",
+    "backend/entry_worker.mjs",
     "backend/worker.mjs",
     "backend/updates.mjs",
     "backend/migrations/*.sql",

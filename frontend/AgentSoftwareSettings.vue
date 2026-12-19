@@ -223,6 +223,7 @@ async function toggle_disabled(item) {
     overrides.value = rest;
     apply(result);
     publish_disabled(result.disabled_software || []);
+    bridge.reload_workflows?.().catch(() => {});
   } catch (error) {
     const rest = { ...overrides.value };
     delete rest[item.id];

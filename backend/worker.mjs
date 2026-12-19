@@ -230,7 +230,7 @@ async function limit_pairing(database, request) {
 async function admin_state(database, request, setup_key) {
   const admin = await database.prepare("SELECT * FROM site_admin WHERE id=1").first();
   const bound = await database.prepare("SELECT 1 AS found FROM local_machines LIMIT 1").first();
-  const setup = !setup_key && await database.prepare("SELECT 1 FROM admin_setup WHERE id=1").first();
+  const setup = !setup_key && await database.prepare("SELECT 1 FROM admin_setup LIMIT 1").first();
   // This website keeps no rooms and no accounts; pages list the paired computer's rooms through the relay instead.
   // The owner's name and avatar are shown only to devices paired with the computer.
   const paired = await device_identity(database, request.headers.get("X-CoDiscuss-Device"), request.method, new URL(request.url).pathname);
@@ -278,6 +278,75 @@ const MACHINE_SELECT = "SELECT m.*, k.public_key, s.sign_key, p.parent_id FROM l
 const CHILD_SETUP_SECONDS = 600;
 const CHILD_SETUP_PENDING_MAX = 5;
 const CHILD_MACHINES_MAX = 50;
+const SHARED_BIND_SECONDS = 3600;
+const DEFAULT_MACHINE_LIMIT = 200;
+const DEFAULT_MACHINE_RPM = 600;
+const DEFAULT_GLOBAL_RPM = 12000;
+const MINUTE_MS = 60000;
+const request_windows = new WeakMap();
+
+/** Check the host allowlist both when issuing a child code and when redeeming it. */
+export function hosting_allowed(env, machine) {
+  return env.SHARED_RELAY !== "1" || (/^[0-9a-f]{32}$/.test(machine) &&
+    (env.HOSTED_ALLOWED_MACHINES || "").split(",").some(value => value.trim() === machine));
+}
+
+/** Count HTTP requests per database within this isolate, including WebSocket upgrades. */
+export function relay_limited(env, machine) {
+  const key = env.DB || env;
+  const minute = Math.floor(Date.now() / MINUTE_MS);
+  let window = request_windows.get(key);
+  if (window?.minute !== minute) {
+    window = { minute, total: 0, machines: new Map() };
+    request_windows.set(key, window);
+  }
+  if (window.total >= (Number(env.RATE_LIMIT_GLOBAL_RPM) || DEFAULT_GLOBAL_RPM)) return true;
+  if (/^[0-9a-f]{32}$/.test(machine)) {
+    const count = window.machines.get(machine) || 0;
+    if (count >= (Number(env.RATE_LIMIT_PER_MACHINE_RPM) || DEFAULT_MACHINE_RPM)) return true;
+    window.machines.set(machine, count + 1);
+  }
+  window.total++;
+  return false;
+}
+
+/** Only the request that deletes the live code may proceed. Failed writes require a fresh code. */
+async function bind_shared(env, binding, child, supplied, now) {
+  const { id, name, hashed, original } = binding;
+  const db = env.DB;
+  const parent = child?.parent_id;
+  if (parent && !hosting_allowed(env, parent)) throw new HttpError(403, "无权执行此后台服务操作");
+  const current = await db.prepare(`SELECT m.token_hash,p.parent_id FROM local_machines m
+    LEFT JOIN machine_parents p ON p.machine_id=m.id WHERE m.id=?`).bind(id).first();
+  if (current && (!constant_time_equal(current.token_hash, original) || current.parent_id !== (parent ?? null))) {
+    throw new HttpError(409, "电脑编号或凭据无效");
+  }
+  // Bind before allowlisting. A public code cannot claim a reserved id, even after revocation.
+  if (!current && hosting_allowed(env, id)) throw new HttpError(409, "电脑编号或凭据无效");
+  const table = parent ? "machine_setup" : "admin_setup";
+  const cutoff = now - (parent ? CHILD_SETUP_SECONDS : SHARED_BIND_SECONDS);
+  const consumed = await db.prepare(`DELETE FROM ${table} WHERE token_hash=? AND created_at>=?`)
+    .bind(supplied, cutoff).run();
+  if (consumed.meta.changes !== 1) throw new HttpError(403, "绑定令牌错误或已用过：请在部署网站的电脑上运行 codiscuss token 重新生成");
+  const maximum = Number(env.MAX_MACHINES) || DEFAULT_MACHINE_LIMIT;
+  const write = current
+    ? db.prepare("UPDATE local_machines SET name=?,token_hash=? WHERE id=? AND token_hash=?")
+      .bind(name, hashed, id, original)
+    : db.prepare(`INSERT INTO local_machines (id,name,token_hash,created_at)
+        SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM local_machines) < ?
+        AND (SELECT COUNT(*) FROM machine_parents WHERE parent_id=?) < ? ON CONFLICT(id) DO NOTHING`)
+      .bind(id, name, hashed, now, maximum, parent ?? null, CHILD_MACHINES_MAX);
+  const statements = [write];
+  if (parent && !current) statements.push(db.prepare(
+    "INSERT INTO machine_parents (machine_id,parent_id) SELECT id,? FROM local_machines WHERE id=? AND token_hash=?")
+    .bind(parent, id, hashed));
+  const [result] = await db.batch(statements);
+  if (result.meta.changes) return;
+  if (!current && await db.prepare("SELECT COUNT(*) AS total FROM local_machines").first("total") >= maximum) {
+    throw new HttpError(503, "capacity_reached");
+  }
+  throw new HttpError(409, "电脑编号或凭据无效");
+}
 
 /** Hash a machine token; malformed values hash to an empty string and never match. */
 async function machine_token_digest(token) {
@@ -298,10 +367,15 @@ function machine_view(row, now, paired = false) {
  * Bind a computer to this website, or replace its token, with the one-time setup token only the deployer can create
  * (`codiscuss token` writes its hash to D1). There is no account to sign in with.
  */
-async function pair_machine(database, payload, now, setup_key) {
+async function pair_machine(env, payload, now, credential) {
+  const { DB: database, ADMIN_SETUP_KEY: setup_key } = env;
+  const shared = env.SHARED_RELAY === "1";
   const supplied = await digest_hex(typeof payload.setup_key === "string" ? payload.setup_key.trim() : "");
-  const setup = await database.prepare("SELECT token_hash FROM admin_setup WHERE id=1").first();
-  const matches = (setup_key && constant_time_equal(supplied, await digest_hex(String(setup_key)))) || (setup && constant_time_equal(supplied, setup.token_hash));
+  const setup = shared
+    ? await database.prepare("SELECT token_hash FROM admin_setup WHERE token_hash=? AND created_at>=?")
+      .bind(supplied, now - SHARED_BIND_SECONDS).first()
+    : await database.prepare("SELECT token_hash FROM admin_setup WHERE token_hash=?").bind(supplied).first();
+  const matches = setup || (!shared && setup_key && constant_time_equal(supplied, await digest_hex(String(setup_key))));
   // A child token from a bound computer binds one hosted account under it; the deployer's token stays untouched.
   const child = matches ? null : await database.prepare("SELECT parent_id FROM machine_setup WHERE token_hash=? AND created_at>=?")
     .bind(supplied, now - CHILD_SETUP_SECONDS).first();
@@ -311,6 +385,11 @@ async function pair_machine(database, payload, now, setup_key) {
   const hashed = await machine_token_digest(token);
   if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) || !hashed) throw new HttpError(400, "电脑编号或凭据无效");
   if (name.length < 1 || name.length > MACHINE_NAME_MAX) throw new HttpError(400, "电脑名称需为 1–{max} 个字符", { max: MACHINE_NAME_MAX });
+  if (shared) {
+    const original = credential ? await machine_token_digest(credential) : hashed;
+    await bind_shared(env, { id, name, hashed, original }, child, supplied, now);
+    return machine_view(await database.prepare(`${MACHINE_SELECT} WHERE m.id=?`).bind(id).first(), now);
+  }
   const upsert = database.prepare("INSERT INTO local_machines (id,name,token_hash,created_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, token_hash=excluded.token_hash")
     .bind(id, name, hashed, now);
   if (child) {
@@ -321,7 +400,7 @@ async function pair_machine(database, payload, now, setup_key) {
       database.prepare("INSERT INTO machine_parents (machine_id,parent_id) VALUES (?,?) ON CONFLICT(machine_id) DO UPDATE SET parent_id=excluded.parent_id").bind(id, child.parent_id),
       database.prepare("DELETE FROM machine_setup WHERE token_hash=?").bind(supplied)]);
   } else {
-    await database.batch([upsert, database.prepare("DELETE FROM admin_setup")]);
+    await database.batch([upsert, database.prepare("DELETE FROM admin_setup WHERE token_hash=?").bind(supplied)]);
   }
   return machine_view(await database.prepare(`${MACHINE_SELECT} WHERE m.id=?`).bind(id).first(), now);
 }
@@ -656,12 +735,14 @@ async function require_paired_machine(database, machine_id) {
 }
 
 /** Pair computers and queue their commands; a computer authenticates with its own token, everything else as the administrator. */
-async function handle_remote_launch_api(database, request, parts, setup_key, relay) {
+async function handle_remote_launch_api(env, request, parts) {
+  const { DB: database, RELAY: relay } = env;
   const now = now_seconds(), method = request.method;
   if (parts.length === 4 && parts[1] === "machines" && parts[3] === "release" && method === "POST") {
     return respond(await release_child(database, parts[2], request.headers.get("X-Machine-Token") ?? "", await read_payload(request)));
   }
   if (parts.length === 4 && parts[1] === "machines" && parts[3] === "setup" && method === "POST") {
+    if (!hosting_allowed(env, parts[2])) throw new HttpError(403, "无权执行此后台服务操作");
     return respond(await issue_child_setup(database, parts[2], request.headers.get("X-Machine-Token") ?? "", now));
   }
   if (parts.length === 4 && parts[1] === "machines" && parts[3] === "sync" && method === "POST") {
@@ -681,7 +762,7 @@ async function handle_remote_launch_api(database, request, parts, setup_key, rel
     const row = await database.prepare(`${MACHINE_SELECT} WHERE m.id=?`).bind(signed.machine_id).first();
     return respond({ machines: row ? [machine_view(row, now, signed.expires_at > Date.now())] : [] });
   }
-  if (parts.length === 2 && method === "POST") return respond(await pair_machine(database, await read_payload(request), now, setup_key));
+  if (parts.length === 2 && method === "POST") return respond(await pair_machine(env, await read_payload(request), now, request.headers.get("X-Machine-Token")));
   const identity = await require_device(database, request);
   if (parts.length === 4 && parts[3] === "commands" && method === "POST") {
     if (identity.machine_id !== parts[2]) throw new HttpError(403, "这台设备配对的是另一台电脑");
@@ -690,7 +771,8 @@ async function handle_remote_launch_api(database, request, parts, setup_key, rel
   throw new HttpError(404, "地址不存在");
 }
 
-async function handle_api(database, request, parts, setup_key = "", relay = null) {
+async function handle_api(env, request, parts) {
+  const { DB: database, ADMIN_SETUP_KEY: setup_key } = env;
   const route = parts.join("/");
   if (request.method === "GET" && parts.length === 4 && parts[1] === "guest" && parts[3] === "key" && /^[0-9a-f]{32}$/.test(parts[2])) {
     const row = await database.prepare("SELECT k.public_key,s.sign_key FROM machine_keys k JOIN machine_sign_keys s ON k.machine_id=s.machine_id WHERE k.machine_id=?").bind(parts[2]).first();
@@ -705,8 +787,12 @@ async function handle_api(database, request, parts, setup_key = "", relay = null
       entry_build: RESOLVED_ENTRY_BUILD,
     });
   }
+  if (parts[1] === "admin" && env.SHARED_RELAY === "1") {
+    if (parts.length !== 2 || request.method !== "GET") throw new HttpError(403, "无权执行此后台服务操作");
+    return respond({ computer_rooms: true, devices: true, registered: true, setup_available: false, profile: null });
+  }
   if (parts[1] === "admin") return handle_admin_api(database, request, parts, setup_key);
-  if (parts[1] === "machines") return handle_remote_launch_api(database, request, parts, setup_key, relay);
+  if (parts[1] === "machines") return handle_remote_launch_api(env, request, parts);
   throw new HttpError(404, "地址不存在");
 }
 
@@ -785,10 +871,20 @@ async function handle_order_link(request, env, url) {
   return new Response(answer.body, { status: answer.status, headers: { ...ORDER_LINK_HEADERS, "Content-Type": "application/json" } });
 }
 
+function request_machine(parts, url) {
+  if (parts[0] === "o") return parts[1];
+  if (parts[1] === "entry") return url.searchParams.get("machine");
+  if (parts[1] === "external_only") return parts[2]?.split("_", 1)[0];
+  return parts[2];
+}
+
 async function fetch_request(request, env) {
   const url = new URL(request.url);
   const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
   try {
+    if (env.SHARED_RELAY === "1" && (parts[0] === "api" || parts[0] === "o")) {
+      if (relay_limited(env, request_machine(parts, url))) return respond({ error: "请求过于频繁，请稍后再试。 Too many requests. Try again later." }, 429);
+    }
     if (parts[0] === "api" && parts[1] === "cloud-share") return await handle_public_cloud_share(request, env, url.pathname);
     if (parts[0] === "api" && parts[1] === "bot-mcp") return await handle_bot_mcp(request, env, url.pathname);
     if (parts[0] === "o") return await handle_order_link(request, env, url);
@@ -798,10 +894,16 @@ async function fetch_request(request, env) {
     if (parts.length === 3 && parts[1] === "external_only") return await handle_external_only(env, request, parts[2]);
     if (parts.length === 4 && parts[1] === "machines" && parts[3] === "relay") return await handle_relay(env, request, parts[2]);
     if (parts.length === 4 && parts[1] === "machines" && parts[3] === "pair") return await handle_pairing(env, request, parts[2]);
-    // Where the hosted accounts' entry Worker of this site is (deployed with it, `ENTRY_URL` in the private config), so a
-    // hosting computer that binds itself here needs no second address typed in. Public: it is the address users open.
-    if (url.pathname === "/api/entry" && request.method === "GET") return respond({ entry_url: typeof env.ENTRY_URL === "string" ? env.ENTRY_URL : "" });
-    return await handle_api(env.DB, request, parts, env.ADMIN_SETUP_KEY, env.RELAY ?? null);
+    // Private sites advertise their login URL publicly. Shared sites require the allowed host's credential.
+    if (url.pathname === "/api/entry" && request.method === "GET") {
+      if (env.SHARED_RELAY === "1") {
+        const machine = url.searchParams.get("machine");
+        if (!hosting_allowed(env, machine)) return respond({ error: "当前入口未为这台电脑开启托管。 Hosting is not enabled for this computer." }, 403);
+        await require_machine(env.DB, machine, request.headers.get("X-Machine-Token"));
+      }
+      return respond({ entry_url: env.HOSTED_ENTRY_URL || env.ENTRY_URL || "" });
+    }
+    return await handle_api(env, request, parts);
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 500;
     const failure = status === 500 ? new HttpError(500, "服务器内部错误") : error;

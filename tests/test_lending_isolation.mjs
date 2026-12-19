@@ -422,7 +422,8 @@ for (const [scene, ceiling] of Object.entries(FIXED_SCENES)) {
     assert.deepEqual(launch_policy(scene), expected);
     const widen = { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', host_context: 'inherit', web: 'uncontrolled' };
     for (const project_access of ['read', 'write', 'auto', 'full']) {
-      assert.deepEqual(launch_policy(scene, { project_access, ask: true, widen }), expected);
+      const target_expected = scene === 'service_room' && project_access === 'read' ? { ...expected, grant: 'read' } : expected;
+      assert.deepEqual(launch_policy(scene, { project_access, ask: true, widen }), target_expected);
     }
   });
 }

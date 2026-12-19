@@ -24,11 +24,11 @@ async function worker_fixture(test_case) {
   sql.exec(await readFile(join(PROJECT_ROOT, 'backend', 'schema.sql'), 'utf8'));
   test_case.after(() => sql.close());
   function prepare(query, values = []) {
-    const statement = sql.prepare(query);
-    const execute = () => ({ results: statement.all(...values), meta: sql.prepare('SELECT changes() AS changes').get() });
+    // A migration batch may create a table used by a later statement in the same batch.
+    const execute = () => ({ results: sql.prepare(query).all(...values), meta: sql.prepare('SELECT changes() AS changes').get() });
     return { bind: (...args) => prepare(query, args), execute,
       all: async () => execute(), run: async () => execute(),
-      first: async column => { const row = statement.get(...values); return column ? row?.[column] ?? null : row ?? null; } };
+      first: async column => { const row = sql.prepare(query).get(...values); return column ? row?.[column] ?? null : row ?? null; } };
   }
   const database = { prepare, batch: async statements => {
     sql.exec('BEGIN IMMEDIATE');
@@ -149,6 +149,27 @@ test('Docker relay binds a computer, accepts its signed device and rejects it on
   revoke_device(f.home, f.device.id);
   await f.sync();
   assert.equal((await f.signed('/api/machines')).status, 401);
+});
+
+test('switching a private Docker entry to shared mode hides the former owner even from signed devices', async t => {
+  const f = await bound_fixture(t, { docker: true });
+  assert.equal((await f.signed('/api/admin/profile', { username: 'Owner' })).status, 200);
+  f.env.SHARED_RELAY = '1';
+  assert.equal((await f.signed('/api/admin')).body.profile, null);
+  assert.equal((await f.signed('/api/admin/profile', { username: 'Other' })).status, 403);
+});
+
+test('a live legacy code and a new public Docker claim survive migration and redeem independently', async t => {
+  const f = await worker_fixture(t);
+  f.handler = entry;
+  Object.assign(f.env, { PUBLIC_URL: 'https://discussion.test', SHARED_RELAY: '1' });
+  const legacy = 'f'.repeat(64);
+  f.sql.prepare('INSERT INTO admin_setup VALUES (1,?,unixepoch())').run(createHash('sha256').update(legacy).digest('hex'));
+  const claim = await call(f, '/api/entry/claim', {});
+  assert.equal(claim.status, 200);
+  const bind = (id, setup_key) => call(f, '/api/machines', { id, setup_key, token: 'c'.repeat(64), name: 'computer' });
+  assert.equal((await bind('a'.repeat(32), legacy)).status, 200);
+  assert.equal((await bind('b'.repeat(32), parse_access_code(claim.body.code).setup_key)).status, 200);
 });
 
 test('Docker access codes expire, work once under contention and cannot be issued publicly', async t => {

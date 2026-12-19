@@ -83,6 +83,7 @@ const bot_subtitle = computed(() => {
 });
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
 const bot_prompt_outdated = computed(() => Boolean(bot_entry.value?.prompt_outdated));
+const bot_mcp_outdated = computed(() => Boolean(bot_entry.value?.mcp_url_changed));
 const bot_editing = ref(false);
 const bot_delete_open = ref(false);
 const bot_deleting = ref(false);
@@ -566,8 +567,8 @@ const loaded_work = computed(() => {
         </UDropdownMenu>
       </div>
       </UContextMenu>
-      <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test or an outdated prompt. -->
-      <div v-if="bot_test || bot_conn_error || bot_prompt_outdated" class="moss-bot-conn">
+      <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test, an outdated prompt, or a changed relay MCP URL. -->
+      <div v-if="bot_test || bot_conn_error || bot_prompt_outdated || bot_mcp_outdated" class="moss-bot-conn">
         <p v-if="!bot_test && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
         <template v-if="bot_test">
           <ul class="moss-bot-lights" role="status">
@@ -576,6 +577,13 @@ const loaded_work = computed(() => {
           </ul>
           <p v-if="bot_test.detail" class="moss-bot-conn-error">{{ bot_test.detail }}</p>
         </template>
+        <button v-if="bot_mcp_outdated" type="button" class="moss-bot-outdated" :disabled="!bot_entry?.mcp_url"
+          :title="t('复制最新 MCP 地址，到 {platform} 更新后点「测试连接」确认', { platform: bot_platform || t('外部 Bot') })"
+          @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)">
+          <UIcon name="i-lucide-link" aria-hidden="true" />
+          <span>{{ t("中转已变更，复制最新 MCP 地址") }}</span>
+          <UIcon name="i-lucide-copy" class="moss-bot-outdated-arrow" aria-hidden="true" />
+        </button>
         <button v-if="bot_prompt_outdated" type="button" class="moss-bot-outdated" :disabled="Boolean(bot_reason)"
           :title="bot_reason || t('打开编辑配置复制最新指令')" @click="bot_editing = true">
           <UIcon name="i-lucide-arrow-up-circle" aria-hidden="true" />
