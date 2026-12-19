@@ -28,7 +28,7 @@ const WAYS = [
 ];
 const button = (key) => (!site.value ? t("启用") : kind.value === key ? t("使用中") : t("切换"));
 
-const dialog = ref({ open: false, way: "", start: "code" });
+const dialog = ref({ open: false, way: "", start: "code", justEnabled: false });
 const official_busy = ref(false);
 
 async function enable_official_now() {
@@ -37,7 +37,7 @@ async function enable_official_now() {
     const result = await call("site/official", {});
     notify("info", t("已启用 {value1}", { value1: result?.site || official_url.value }));
     await inject_reload();
-    dialog.value = { open: true, way: "official", start: "pair" };
+    dialog.value = { open: true, way: "official", start: "pair", justEnabled: true };
   } catch (failure) {
     notify("error", failure.message);
   } finally {
@@ -50,13 +50,13 @@ const choose_way = (way) => {
     enable_official_now();
     return;
   }
-  dialog.value = { open: true, way, start: "code" };
+  dialog.value = { open: true, way, start: "code", justEnabled: false };
 };
 const replace_current = () => {
   if (!site.value) return;
-  dialog.value = { open: true, way: kind.value, start: "code" };
+  dialog.value = { open: true, way: kind.value, start: "code", justEnabled: false };
 };
-const add_device = () => { dialog.value = { open: true, way: "", start: "pair" }; };
+const add_device = () => { dialog.value = { open: true, way: "", start: "pair", justEnabled: false }; };
 
 /** The local page's device list stays the one place to list, revoke and renew devices. */
 async function manage_devices() {
@@ -79,7 +79,7 @@ async function manage_devices() {
           <button type="button" class="panel-button is-small" :class="site ? 'is-outline' : 'is-primary'" :disabled="kind === way.key || official_busy"
             :title="kind === way.key ? t('正在使用这个入口') : undefined" @click="choose_way(way.key)">
             <UIcon :name="way.key === 'official' && official_busy ? 'i-lucide-loader' : kind === way.key ? 'i-lucide-check' : site ? 'i-lucide-arrow-left-right' : 'i-lucide-power'"
-              :class="{ 'animate-spin': way.key === 'official' && official_busy }" />{{ button(way.key) }}</button>
+              :class="{ 'animate-spin': way.key === 'official' && official_busy }" />{{ way.key === 'official' && official_busy ? t('启用中…') : button(way.key) }}</button>
         </template>
       </EntryWayCard>
     </div>
@@ -101,7 +101,7 @@ async function manage_devices() {
       </div>
     </div>
 
-    <RemoteWayDialog v-model:open="dialog.open" :way="dialog.way" :start="dialog.start" />
+    <RemoteWayDialog v-model:open="dialog.open" :way="dialog.way" :start="dialog.start" :just-enabled="dialog.justEnabled" />
   </section>
 </template>
 

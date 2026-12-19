@@ -5,7 +5,7 @@
  * the third step alone by "添加设备". The QR code is drawn here from the computer's own pairing link, as the local page's
  * device settings draw it.
  */
-import { computed, inject, ref, watch } from "vue";
+import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { renderSVG } from "uqr";
 import { call } from "./api.js";
 import { t } from "../i18n.js";
@@ -17,6 +17,8 @@ const props = defineProps({
   way: { type: String, default: "" },
   // "code" to bind (or switch) first, "pair" to pair only.
   start: { type: String, default: "code" },
+  // True when opened right after one-click official relay activation.
+  justEnabled: { type: Boolean, default: false },
 });
 const emit = defineEmits(["update:open"]);
 const { state, reload, notify } = inject("panel");
@@ -27,7 +29,11 @@ const forceable = ref(false);
 // Hosted accounts whose external experts were turned back on under the new entry: their new addresses must be sent on.
 const reenabled = ref([]);
 const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
+const just_bound = ref(false);
+let connect_poll = null;
 const site = computed(() => state.value.online_site || "");
+const relay_connected = computed(() => state.value.relay_health?.state === "connected");
+const show_ready_banner = computed(() => Boolean(site.value) && (props.justEnabled || just_bound.value));
 const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
 const official_url = computed(() => state.value.remote?.official_url || "https://app.codiscuss.com");
 const switching = computed(() => Boolean(site.value) && props.start === "code");
@@ -35,8 +41,9 @@ const replacing_same = computed(() => switching.value && props.way === kind.valu
 const is_official = computed(() => props.way === "official");
 const TITLES = { official: t("官方中转"), docker: t("Docker 入口"), cloudflare: t("Cloudflare 入口") };
 const title = computed(() => (step.value === "pair" ? t("添加设备") : replacing_same.value ? (is_official.value ? t("重新绑定{value1}", { value1: TITLES[props.way] }) : t("更换{value1}", { value1: TITLES[props.way] })) : switching.value ? t("切换到{value1}", { value1: TITLES[props.way] }) : t("启用{value1}", { value1: TITLES[props.way] })));
+const DOCKER_LINK_COMMAND = "docker exec codiscuss-entry codiscuss-entry link";
 const HOW = {
-  docker: t("在服务器上运行 docker exec 容器名 codiscuss-entry link，复制引号里的整段。"),
+  docker: t("在服务器上运行后复制引号里的整段；首次启动也可在 docker logs codiscuss-entry 里查看（若改过容器名，替换第一个 codiscuss-entry）。"),
   cloudflare: t("在部署它的电脑上生成接入码；这台电脑就是部署电脑时，只填网站地址即可。"),
 };
 const ip_address = computed(() => {
@@ -46,15 +53,36 @@ const can_pair = computed(() => !ip_address.value || without_passkey.value);
 // Hosted accounts that invite external experts through the old entry stop when this computer leaves it.
 const inviting_accounts = computed(() => state.value.remote?.accounts || []);
 
+function stop_connect_poll() {
+  if (connect_poll) { clearInterval(connect_poll); connect_poll = null; }
+}
+function ensure_connect_poll() {
+  stop_connect_poll();
+  if (!props.open || step.value !== "pair" || !show_ready_banner.value || relay_connected.value) return;
+  let attempts = 0;
+  connect_poll = setInterval(async () => {
+    attempts++;
+    if (!props.open || relay_connected.value || attempts > 12) { stop_connect_poll(); return; }
+    try { await reload(); } catch { /* Retry on next tick */ }
+  }, 1500);
+}
+onUnmounted(stop_connect_poll);
+
 watch(() => props.open, (open) => {
+  stop_connect_poll();
   if (!open) return;
   step.value = props.start === "pair" ? "pair" : "code";
+  just_bound.value = false;
   code.value = "";
   forceable.value = false;
   reenabled.value = [];
   invite.value = null;
-  if (step.value === "pair") make_invite();
+  if (step.value === "pair") {
+    make_invite();
+    ensure_connect_poll();
+  }
 }, { immediate: true });
+watch(relay_connected, (ok) => { if (ok) stop_connect_poll(); });
 
 /** Bind the pasted code (or claim one automatically for the official relay), then go on to pairing. */
 async function bind() {
@@ -67,8 +95,10 @@ async function bind() {
     reenabled.value = result.reenabled_accounts || [];
     for (const failed of result.reenable_failed || []) notify("error", t("{name} 没能在新入口重新开启外部专家（{reason}），稍后会自动重试。", failed));
     await reload();
+    just_bound.value = true;
     step.value = "pair";
     make_invite();
+    ensure_connect_poll();
   } catch (failure) {
     if (switching.value && failure.code === "release_failed") forceable.value = true;
     notify("error", failure.message);
@@ -100,6 +130,14 @@ async function copy_machine() {
     notify("error", t("复制失败"));
   }
 }
+async function copy_docker_command() {
+  try {
+    await navigator.clipboard.writeText(DOCKER_LINK_COMMAND);
+    notify("info", t("已复制命令"));
+  } catch {
+    notify("error", t("复制失败"));
+  }
+}
 </script>
 
 <template>
@@ -118,6 +156,10 @@ async function copy_machine() {
         <p v-if="is_official" class="panel-note"><UIcon name="i-lucide-info" />{{ t('将自动向官方共享中转（{value1}）申请一次性接入码并绑定这台电脑。中转不保存房间正文；授权外部专家读取的文件会传到对方电脑与模型服务商。', { value1: official_url }) }}</p>
         <label v-else class="panel-field">{{ t('接入码') }}
           <textarea v-model="code" class="panel-input way-code" rows="3" :readonly="busy" placeholder="https://relay.example.com/#codiscuss-bind=…" autocomplete="off" spellcheck="false"></textarea>
+          <div v-if="way === 'docker'" class="panel-secret way-cmd">
+            <code>{{ DOCKER_LINK_COMMAND }}</code>
+            <button type="button" class="panel-icon-button" :aria-label="t('复制命令')" :title="t('复制命令')" @click="copy_docker_command"><UIcon name="i-lucide-copy" /></button>
+          </div>
           <small>{{ HOW[way] }}</small>
         </label>
         <div class="panel-form-foot">
@@ -128,6 +170,12 @@ async function copy_machine() {
       </form>
 
       <div v-else class="way-form">
+        <p v-if="show_ready_banner" class="panel-note" :class="relay_connected ? '' : 'is-amber'" role="status">
+          <UIcon :name="relay_connected ? 'i-lucide-circle-check' : 'i-lucide-loader'" :class="{ 'animate-spin': !relay_connected }" />
+          {{ relay_connected
+            ? t('已连接到 {value1}，现在用手机扫描下方二维码即可完成配对。', { value1: site })
+            : t('已启用 {value1}，正在建立中转连接… 稍候片刻即可扫码。', { value1: site }) }}
+        </p>
         <div class="way-pair">
           <!-- The QR box keeps its size while there is no code yet, so the text beside it does not move. -->
           <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
@@ -167,6 +215,8 @@ async function copy_machine() {
 <style scoped>
 .way-form { display: flex; flex-direction: column; gap: 12px; }
 .way-code { height: 72px; padding: 10px 14px; resize: none; font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.way-cmd { font-size: 12px; letter-spacing: 0; }
+.way-cmd code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 .way-warning { align-items: flex-start; }
 .way-warning ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
 .way-pair { display: flex; gap: 16px; align-items: flex-start; }

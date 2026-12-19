@@ -8911,7 +8911,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     // With several websites bound, the chosen pairing address says which one the new device joins.
     const bound = Object.entries(keyed_links(home).sites).filter(([origin, item]) => item.id && item.private_key && (!input?.site || origin === input.site));
     const [site, link] = bound.find(([origin]) => input?.origin && pairs_from(home, origin, input.origin)) || bound[0] || [];
-    if (!link) throw new Error('这台电脑未绑定自建中转，请在管理面板“远程访问”页启用');
+    if (!link) throw new Error('这台电脑尚未开启远程访问，请在管理面板“远程访问”页启用官方中转或自建入口');
     result = start_pairing(home, { site, origin: input?.origin || site, machine: link.id, fingerprint: machine_fingerprint(link), temporary: input?.temporary === true, without_passkey: input?.without_passkey === true });
   }
   else if (positionals[0] === 'devices' && !values.remote) {

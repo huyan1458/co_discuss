@@ -216,6 +216,8 @@
   "用通行密钥续期": "Renew with passkey",
   "续期这台设备": "Renew this device",
   "添加设备": "Add device",
+  "请先在管理面板“远程访问”启用官方中转或自建入口": "Turn on the official relay or a self-hosted entry under Remote access in the management panel first",
+  "尚未开启远程访问。打开电脑管理面板“远程访问”，点“官方中转 → 启用”即可一键开通并扫码配对（也可接入自建 Docker 或 Cloudflare 入口）。": "Remote access is not enabled yet. Open Remote access in your computer's management panel and click Official relay → Turn on to connect and scan in one click (or bind a self-hosted Docker or Cloudflare entry).",
   "免通行密钥": "No passkey",
   "当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。": "The current remote entry {site} cannot be reached, so new devices will see this computer as offline. Change or rebind the entry under Remote access in the management panel first.",
   "临时设备": "Temporary device",

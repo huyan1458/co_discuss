@@ -261,7 +261,7 @@ async function invite_site(home, site_url, guest = false, room = null) {
   const found = site_url ? sites.find(([origin]) => origin === site_url) : sites.length === 1 ? sites[0] : null;
   if (guest && !found && !sites.length && !direct) throw new GatewayError(400, '访客邀请需要已绑定的线上站点。托管账号也可由管理员开启自有域名隧道，并为该账号开通直连。', {}, 'site_missing');
   if (!found) throw sites.length ? new GatewayError(400, '这台电脑绑定了多个自建中转，请指定邀请使用的网站', {}, 'site_required')
-    : new GatewayError(400, '这台电脑未绑定自建中转，请在管理面板“远程访问”页启用', {}, 'site_missing');
+    : new GatewayError(400, '这台电脑尚未开启远程访问，请在管理面板“远程访问”页启用官方中转或自建入口', {}, 'site_missing');
   return { site: found[0], link: found[1] };
 }
 

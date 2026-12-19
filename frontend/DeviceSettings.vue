@@ -307,10 +307,12 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com" @input="invite = null">
         </label>
         <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" data-tone="primary" size="sm" :loading="busy === 'invite'"
-          :disabled="Boolean(busy) || (origin === 'custom' && !pairing_address) || (ip_address && !without_passkey)" @click="add_device" />
+          :disabled="Boolean(busy) || (devices !== null && !origins.length) || (origin === 'custom' && !pairing_address) || (ip_address && !without_passkey)"
+          :title="devices !== null && !origins.length ? t('请先在管理面板“远程访问”启用官方中转或自建入口') : undefined" @click="add_device" />
         <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
         <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />
       </div>
+      <p v-if="local && devices !== null && !origins.length" class="fine-print" role="status">{{ t('尚未开启远程访问。打开电脑管理面板“远程访问”，点“官方中转 → 启用”即可一键开通并扫码配对（也可接入自建 Docker 或 Cloudflare 入口）。') }}</p>
       <p v-if="local && relay_offline" class="account-message is-error" role="status">{{ t('当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。', { site: relay_site }) }}</p>
       <p v-if="local && ip_address" class="fine-print">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
       <div v-if="invite" class="device-invite" role="status">

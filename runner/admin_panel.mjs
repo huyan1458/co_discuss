@@ -1344,13 +1344,13 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'POST' && section === 'site' && name === 'pair') return pair_remote_device(data, body || {});
     if (section === 'site' && name === 'origins' && ['GET', 'POST'].includes(method)) {
       const bound = bound_site(data);
-      if (!bound) throw panel_error('尚未绑定自建中转');
+      if (!bound) throw panel_error('尚未启用远程入口');
       return method === 'GET' ? pairing_origins(data, bound.site)
         : update_pairing_origins(data, bound.site, body.action, body.origin, body.subdomains);
     }
     if (section === 'site' && name === 'region' && ['GET', 'POST'].includes(method)) {
       const bound = bound_site(data);
-      if (!bound) throw panel_error('尚未绑定自建中转');
+      if (!bound) throw panel_error('尚未启用远程入口');
       if (method === 'GET') return { region: bound.region };
       if (!RELAY_REGIONS.includes(body.region)) throw panel_error('中转地区无效');
       if (bound.region === body.region) return { region: bound.region };
@@ -1366,7 +1366,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'POST' && section === 'site' && name === 'quota-usage') return panel_quota_usage(data, body);
     if (method === 'POST' && section === 'site' && name === 'reconnect') {
       const bound = bound_site(data), service = op.service_overview(data);
-      if (!bound) throw panel_error('尚未绑定自建中转');
+      if (!bound) throw panel_error('尚未启用远程入口');
       if (!service.pid) throw panel_error('请先启动共议服务，再重连中转');
       request_relay_reconnect(data, bound, service.pid);
       return { requested: true, site: bound.site };
@@ -1702,7 +1702,7 @@ function relay_checks(data, bound) {
  */
 function pair_remote_device(data, { temporary, without_passkey }) {
   const bound = bound_site(data);
-  if (!bound) throw panel_error('尚未绑定自建中转');
+  if (!bound) throw panel_error('尚未启用远程入口');
   if (/^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(bound.site).hostname) && without_passkey !== true)
     throw panel_error('入口地址是 IP，不支持通行密钥：请勾选“免通行密钥”后再添加设备');
   const link = keyed_links(data).sites[bound.site];
@@ -2127,7 +2127,7 @@ async function set_account_external(data, name, on, bind = bind_account_site, { 
     return { external: true, site };
   }
   const bound = bound_site(data);
-  if (!bound) throw panel_error('这台电脑未绑定自建中转，请在管理面板“远程访问”页启用');
+  if (!bound) throw panel_error('这台电脑尚未开启远程访问，请在管理面板“远程访问”页启用官方中转或自建入口');
   const answer = await fetch_outside(`${bound.site}/api/machines/${bound.machine}/setup`, OUTSIDE_TIMEOUT_MS,
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Machine-Token': machine_links(data).sites[bound.site].token }, body: '{}' });
   const given = await answer.json().catch(() => ({}));

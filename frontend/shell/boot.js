@@ -55,7 +55,10 @@ const EN_STRINGS = {
   "32 位电脑编号": "32-hex computer ID",
   "12 位配对码": "12-character pairing code",
   "配对": "Pair",
+  "确认配对": "Confirm pairing",
   "配对中…": "Pairing…",
+  "已读取配对二维码，点击下方按钮并完成面容或指纹验证即可连接你的电脑。": "QR code loaded. Tap below and confirm with Face ID, Touch ID, or device lock to connect your computer.",
+  "查看或手动修改配对码": "View or edit pairing code manually",
   "扫码": "Scan QR",
   "取消": "Cancel",
   "正在打开相机…": "Opening camera…",
@@ -879,17 +882,20 @@ function render_pairing_screen(root, scanned, on_paired) {
   head_row.className = "shell-head-row";
   const h1 = document.createElement("h1");
   h1.textContent = tr("配对这台设备");
+  const has_scanned_pair = Boolean(current_scanned?.machine && current_scanned?.code);
   const scan_btn = document.createElement("button");
   scan_btn.type = "button";
   scan_btn.className = "shell-secondary shell-scan-btn";
   scan_btn.innerHTML = `${SCAN_ICON_SVG}<span>${tr("扫码")}</span>`;
-  scan_btn.hidden = !show_scan;
+  scan_btn.hidden = !show_scan || has_scanned_pair;
   scan_btn.title = tr("扫码");
   head_row.append(h1, scan_btn);
 
   const desc = document.createElement("p");
   desc.className = "sub";
-  desc.textContent = tr("在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。");
+  desc.textContent = has_scanned_pair
+    ? tr("已读取配对二维码，点击下方按钮并完成面容或指纹验证即可连接你的电脑。")
+    : tr("在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。");
 
   const notice = document.createElement("p");
   notice.className = "notice";
@@ -957,14 +963,29 @@ function render_pairing_screen(root, scanned, on_paired) {
   spinner.className = "spinner";
   spinner.setAttribute("aria-hidden", "true");
   const submit_label = document.createElement("span");
-  submit_label.textContent = tr("配对");
+  submit_label.textContent = has_scanned_pair ? tr("确认配对") : tr("配对");
   submit.append(spinner, submit_label);
+
+  const manual_toggle = document.createElement("button");
+  manual_toggle.type = "button";
+  manual_toggle.className = "shell-secondary";
+  manual_toggle.textContent = tr("查看或手动修改配对码");
+  manual_toggle.hidden = !has_scanned_pair;
+  if (has_scanned_pair) {
+    machine_label.hidden = true;
+    code_label.hidden = true;
+  }
+  manual_toggle.addEventListener("click", () => {
+    machine_label.hidden = false;
+    code_label.hidden = false;
+    manual_toggle.hidden = true;
+  });
 
   const help = document.createElement("p");
   help.className = "help";
   help.textContent = tr("在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。");
 
-  form.append(machine_label, code_label, submit);
+  form.append(machine_label, code_label, submit, manual_toggle);
 
   async function do_pair() {
     show_error("");
@@ -981,7 +1002,7 @@ function render_pairing_screen(root, scanned, on_paired) {
     } catch (err) {
       show_error(err.message || tr("配对失败"));
       submit.disabled = false;
-      submit_label.textContent = tr("配对");
+      submit_label.textContent = has_scanned_pair ? tr("确认配对") : tr("配对");
     }
   }
 
