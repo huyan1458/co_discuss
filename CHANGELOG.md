@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.90 (2026-12-18 23:00)
+
+- Changed: Workflows with disabled or unconfigured software now show a warning instead of being blocked; the host asks you to confirm replacements.
+- New: Listed services support ordered fallback hosts that switch silently when software is disabled or out of quota, without exposing errors to guests.
+- Fixed: Disabling an AI app no longer mislabels it as unconfigured or triggers workflow warning badges across menus and pickers.
+
 ## 0.6.87 (2026-12-18 06:12)
 
 - New: Remote web pages now follow your computer’s version automatically after upgrading or rolling back, without updating the entry site each time.
