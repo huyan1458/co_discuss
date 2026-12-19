@@ -237,7 +237,7 @@ const search_kept = computed(() => {
 });
 const shown_folders = computed(() => (search_query.value
   ? folders.value.filter(folder => folder.rooms.some(room => search_kept.value.has(room.id))) : folders.value));
-const manual_order = computed(() => view.value.directory_sort !== "recent");
+const manual_order = computed(() => view.value.directory_sort === "manual");
 const source = computed(() => view.value.room_source || {});
 // A website that keeps no rooms of its own lists the paired computer's, and says why while it cannot.
 const directory_title = computed(() => {
@@ -271,7 +271,7 @@ const directory_actions = computed(() => [
   ] : []),
   { label: t("对话排列方式"), type: "label" },
   ...[{ value: "manual", label: t("手动排序") }, { value: "recent", label: t("最近发言") }].map((item) => ({
-    label: item.label, type: "checkbox", checked: (view.value.directory_sort || "manual") === item.value,
+    label: item.label, type: "checkbox", checked: (view.value.directory_sort || "recent") === item.value,
     onSelect: () => act("sort_directory", item.value),
   })),
   { type: "separator" },

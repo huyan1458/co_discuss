@@ -8182,3 +8182,21 @@ test("load_relay_machine clears expired pairing on 401 for device-authenticated 
   assert.equal(notices.length, 1);
   assert.equal(notices[0].level, "warning");
 });
+
+test("directory sort defaults to recent activity and still honors a saved manual preference", () => {
+  const { context, storage } = theme_fixture();
+  const state = context.test_state;
+  assert.equal(state.directory_sort, "recent");
+
+  storage.set("ai-codiscuss-directory-sort", "manual");
+  context.restore_directory_sort();
+  assert.equal(state.directory_sort, "manual");
+
+  storage.set("ai-codiscuss-directory-sort", "unknown");
+  context.restore_directory_sort();
+  assert.equal(state.directory_sort, "recent");
+
+  storage.delete("ai-codiscuss-directory-sort");
+  context.restore_directory_sort();
+  assert.equal(state.directory_sort, "recent");
+});

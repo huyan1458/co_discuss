@@ -84,6 +84,17 @@ const bot_subtitle = computed(() => {
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
 const bot_prompt_outdated = computed(() => Boolean(bot_entry.value?.prompt_outdated));
 const bot_mcp_outdated = computed(() => Boolean(bot_entry.value?.mcp_url_changed));
+const bot_mcp_copied = ref(false);
+let bot_mcp_copy_timer = 0;
+function copy_bot_mcp_url() {
+  const url = bot_entry.value?.mcp_url;
+  if (!url) return;
+  act("copy", url);
+  bot_mcp_copied.value = true;
+  clearTimeout(bot_mcp_copy_timer);
+  bot_mcp_copy_timer = setTimeout(() => { bot_mcp_copied.value = false; }, 2000);
+}
+onUnmounted(() => clearTimeout(bot_mcp_copy_timer));
 const bot_editing = ref(false);
 const bot_delete_open = ref(false);
 const bot_deleting = ref(false);
@@ -569,7 +580,7 @@ const loaded_work = computed(() => {
       </UContextMenu>
       <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test, an outdated prompt, or a changed relay MCP URL. -->
       <div v-if="bot_test || bot_conn_error || bot_prompt_outdated || bot_mcp_outdated" class="moss-bot-conn">
-        <p v-if="!bot_test && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
+        <p v-if="!bot_test && !bot_mcp_outdated && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
         <template v-if="bot_test">
           <ul class="moss-bot-lights" role="status">
             <li :data-state="bot_test.webhook"><UIcon :name="BOT_LIGHTS[bot_test.webhook]" /><span>{{ t("Webhook 已受理") }}</span></li>
@@ -577,13 +588,18 @@ const loaded_work = computed(() => {
           </ul>
           <p v-if="bot_test.detail" class="moss-bot-conn-error">{{ bot_test.detail }}</p>
         </template>
-        <button v-if="bot_mcp_outdated" type="button" class="moss-bot-outdated" :disabled="!bot_entry?.mcp_url"
-          :title="t('复制最新 MCP 地址，到 {platform} 更新后点「测试连接」确认', { platform: bot_platform || t('外部 Bot') })"
-          @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)">
-          <UIcon name="i-lucide-link" aria-hidden="true" />
-          <span>{{ t("中转已变更，复制最新 MCP 地址") }}</span>
-          <UIcon name="i-lucide-copy" class="moss-bot-outdated-arrow" aria-hidden="true" />
-        </button>
+        <div v-if="bot_mcp_outdated" class="moss-bot-notice" role="status">
+          <div class="moss-bot-notice-head">
+            <UIcon name="i-lucide-alert-circle" class="moss-bot-notice-icon" aria-hidden="true" />
+            <span>{{ t("中转地址已变更") }}</span>
+            <UButton size="xs" color="neutral" variant="ghost" :label="t('测试连接')" :loading="bot_testing" :disabled="Boolean(bot_reason) || bot_testing" @click="run_bot_test" />
+          </div>
+          <p class="moss-bot-notice-desc">{{ t("请将下方 MCP 地址更新到 {platform} 后测试连接。", { platform: bot_platform || t("外部 Bot") }) }}</p>
+          <div class="moss-bot-copy-row">
+            <code class="notranslate" translate="no" :title="bot_entry?.mcp_url || undefined">{{ bot_entry?.mcp_url || "—" }}</code>
+            <UButton size="xs" color="neutral" variant="soft" :icon="bot_mcp_copied ? 'i-lucide-check' : 'i-lucide-copy'" :disabled="!bot_entry?.mcp_url" :aria-label="t('复制 MCP 地址')" @click="copy_bot_mcp_url" />
+          </div>
+        </div>
         <button v-if="bot_prompt_outdated" type="button" class="moss-bot-outdated" :disabled="Boolean(bot_reason)"
           :title="bot_reason || t('打开编辑配置复制最新指令')" @click="bot_editing = true">
           <UIcon name="i-lucide-arrow-up-circle" aria-hidden="true" />
@@ -774,8 +790,15 @@ const loaded_work = computed(() => {
 .moss-bot-wait-sep { flex-shrink: 0; color: var(--ui-text-dimmed); }
 .moss-bot-wait-link { flex-shrink: 0; color: var(--ui-text-muted); font-size: 12px; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
 .moss-bot-wait-link:hover { color: var(--ui-text-highlighted); }
-.moss-bot-conn { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
-.moss-bot-conn-error { margin: 0; color: var(--ui-warning); font-size: 12px; line-height: 1.5; }
+.moss-bot-conn { display: grid; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
+.moss-bot-conn-error { margin: 0; padding: 6px 8px; border-left: 2px solid color-mix(in srgb, var(--ui-warning) 65%, transparent); border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--ui-text) 4%, transparent); color: var(--ui-text-toned); font-size: 12px; line-height: 1.5; }
+.moss-bot-notice { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); }
+.moss-bot-notice-head { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ui-text-highlighted); font-size: 12px; font-weight: 500; }
+.moss-bot-notice-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-bot-notice-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-warning); }
+.moss-bot-notice-desc { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.5; }
+.moss-bot-copy-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 4px 4px 8px; border: 1px solid var(--ui-border-muted); border-radius: 6px; background: color-mix(in srgb, var(--ui-bg) 70%, transparent); }
+.moss-bot-copy-row > code { flex: 1; min-width: 0; overflow: hidden; color: var(--ui-text-toned); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .moss-bot-lights { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
 .moss-bot-lights > li { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); }
 .moss-bot-lights > li > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-text-dimmed); }
@@ -783,12 +806,12 @@ const loaded_work = computed(() => {
 .moss-bot-lights > li[data-state="ok"] { color: var(--ui-text-highlighted); }
 .moss-bot-lights > li[data-state="ok"] > :deep(svg) { color: var(--ui-success); }
 .moss-bot-lights > li[data-state="failed"] > :deep(svg) { color: var(--ui-error); }
-.moss-bot-outdated { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--ui-warning) 35%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--ui-warning) 9%, transparent); color: var(--ui-warning); font-size: 12px; line-height: 1.4; text-align: left; transition: background .12s, border-color .12s; }
-@media (hover: hover) { .moss-bot-outdated:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ui-warning) 55%, transparent); background: color-mix(in srgb, var(--ui-warning) 14%, transparent); } }
+.moss-bot-outdated { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 5px 8px; border: 1px solid var(--ui-border-muted); border-radius: 8px; background: color-mix(in srgb, var(--ui-text) 3%, transparent); color: var(--ui-text-toned); font-size: 12px; line-height: 1.4; text-align: left; transition: background .12s, border-color .12s, color .12s; }
+@media (hover: hover) { .moss-bot-outdated:hover:not(:disabled) { border-color: var(--ui-border-accented); background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-highlighted); } }
 .moss-bot-outdated:disabled { opacity: .6; cursor: not-allowed; }
 .moss-bot-outdated > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.moss-bot-outdated > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; }
-.moss-bot-outdated-arrow { opacity: .75; }
+.moss-bot-outdated > :deep(svg) { flex-shrink: 0; width: 14px; height: 14px; color: var(--ui-warning); }
+.moss-bot-outdated-arrow { color: var(--ui-text-dimmed) !important; }
 .moss-bot-schedules { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); }
 .moss-bot-schedules-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .moss-bot-schedules-head > .moss-heading { margin: 0; }

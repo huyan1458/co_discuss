@@ -828,7 +828,7 @@ function external_identity(name) {
 }
 const state = { attachment_limit_mib: 20, object_storage: false, rooms: [], folders: [], room: null, page: 1, pages: 1, query: "", query_options: null, mention_only: false, host_only: false, authors: [], card_kinds: [],
   named_followup: false, create_discussion: false, create_goal: null,
-  archive_view: false, directory_sort: "manual", management: null, dragged_room: null, folder_moves: new Map(), folder_version: 0,
+  archive_view: false, directory_sort: "recent", management: null, dragged_room: null, folder_moves: new Map(), folder_version: 0,
   // `split`: the tab shown in the right pane of a desktop split view ("" while single), set by the room view.
   reply_to: null, tab: "discussion", split: "", refresh_version: 0, context_dirty: false, topic_dirty: false,
   context_edit_version: 0, topic_edit_version: 0,
@@ -1645,8 +1645,8 @@ function room_activity_time(room) {
 
 /** Restore a supported local directory preference before rendering. */
 function restore_directory_sort() {
-  try { state.directory_sort = localStorage.getItem(DIRECTORY_SORT_KEY) === "recent" ? "recent" : "manual"; }
-  catch { state.directory_sort = "manual"; }
+  try { state.directory_sort = localStorage.getItem(DIRECTORY_SORT_KEY) === "manual" ? "manual" : "recent"; }
+  catch { state.directory_sort = "recent"; }
 }
 
 /** Change presentation order while preserving the current conversation and draft. */
