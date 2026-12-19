@@ -217,6 +217,7 @@
   "续期这台设备": "Renew this device",
   "添加设备": "Add device",
   "免通行密钥": "No passkey",
+  "当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。": "The current remote entry {site} cannot be reached, so new devices will see this computer as offline. Change or rebind the entry under Remote access in the management panel first.",
   "临时设备": "Temporary device",
   "配对二维码": "Pairing QR code",
   "用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入配对码：": "Scan this QR code with the new device. If it has no camera, open the site on it and enter this pairing code:",

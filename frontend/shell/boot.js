@@ -66,7 +66,8 @@ const EN_STRINGS = {
   "重新连接": "Reconnect",
   "使用入口内置网页打开": "Open with built-in fallback page",
   "这台电脑当前不在线": "This computer is offline",
-  "请确认电脑已开机并运行共议服务，随后点“重新连接”。": "Make sure your computer is turned on and running CoDiscuss, then click Reconnect.",
+  "这台电脑当前不在线（请确认电脑已开机运行，且绑定的是当前网址）": "This computer is offline (make sure it is running and bound to this address)",
+  "请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。": "Make sure your computer is turned on, running CoDiscuss, and bound to this address, then click Reconnect.",
   "入口上还没有绑定电脑": "No computer bound to this entry yet",
   "请先在运行 AI 的电脑上粘贴接入码完成绑定，再来配对手机。": "Paste the access code on your AI computer to bind it first, then pair this device.",
   "网页签名校验未通过，已拒绝执行以保护设备密钥。": "Web bundle signature verification failed; execution refused to protect your device key.",
@@ -585,7 +586,7 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
     });
     const pair_json = await pair_res.json().catch(() => ({}));
     if (!pair_res.ok) throw new Error(pair_json.error || tr("配对失败"));
-    if (pair_json.status === "offline") throw Object.assign(new Error(tr("这台电脑当前不在线")), { offline: true });
+    if (pair_json.status === "offline") throw Object.assign(new Error(tr("这台电脑当前不在线（请确认电脑已开机运行，且绑定的是当前网址）")), { offline: true });
     if (pair_json.status !== "done") throw new Error(tr("配对失败"));
     return open_relay_response(key, req_id, pair_json.response);
   }
@@ -1144,7 +1145,7 @@ async function boot_browser() {
   }
   const machine = await key_res.json().catch(() => null);
   if (!machine?.public_key || !machine?.sign_key) {
-    render_offline_or_error(root, tr("这台电脑当前不在线"), tr("请确认电脑已开机并运行共议服务，随后点“重新连接”。"), {
+    render_offline_or_error(root, tr("这台电脑当前不在线"), tr("请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。"), {
       on_retry: () => boot_browser(),
     });
     return;
@@ -1175,7 +1176,7 @@ async function boot_browser() {
       render_offline_or_error(
         root,
         tr("这台电脑当前不在线"),
-        tr("请确认电脑已开机并运行共议服务，随后点“重新连接”。"),
+        tr("请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。"),
         { on_retry: () => boot_browser(), allow_builtin: true },
       );
       return;

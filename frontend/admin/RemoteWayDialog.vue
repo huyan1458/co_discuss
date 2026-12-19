@@ -28,11 +28,13 @@ const forceable = ref(false);
 const reenabled = ref([]);
 const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
 const site = computed(() => state.value.online_site || "");
+const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
 const official_url = computed(() => state.value.remote?.official_url || "https://app.codiscuss.com");
 const switching = computed(() => Boolean(site.value) && props.start === "code");
+const replacing_same = computed(() => switching.value && props.way === kind.value);
 const is_official = computed(() => props.way === "official");
 const TITLES = { official: t("官方中转"), docker: t("Docker 入口"), cloudflare: t("Cloudflare 入口") };
-const title = computed(() => (step.value === "pair" ? t("添加设备") : switching.value ? t("切换到{value1}", { value1: TITLES[props.way] }) : t("启用{value1}", { value1: TITLES[props.way] })));
+const title = computed(() => (step.value === "pair" ? t("添加设备") : replacing_same.value ? (is_official.value ? t("重新绑定{value1}", { value1: TITLES[props.way] }) : t("更换{value1}", { value1: TITLES[props.way] })) : switching.value ? t("切换到{value1}", { value1: TITLES[props.way] }) : t("启用{value1}", { value1: TITLES[props.way] })));
 const HOW = {
   docker: t("在服务器上运行 docker exec 容器名 codiscuss-entry link，复制引号里的整段。"),
   cloudflare: t("在部署它的电脑上生成接入码；这台电脑就是部署电脑时，只填网站地址即可。"),

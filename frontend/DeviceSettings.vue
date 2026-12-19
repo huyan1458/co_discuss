@@ -44,6 +44,8 @@ function normalize_device_snapshot(result, at = Date.now()) {
     audit: Array.isArray(result.audit) ? result.audit : [],
     origins: Array.isArray(result.origins) ? result.origins : [],
     has_suffix: Boolean(result.rules ? result.rules.some(rule => rule.subdomains) : result.has_suffix),
+    relay_offline: Boolean(result.relay_offline),
+    relay_site: String(result.relay_site || ""),
     at,
   };
 }
@@ -78,6 +80,7 @@ const temporary = ref(false);
 // Lets the next code pair a browser that cannot create passkeys; such a device skips the daily confirmation.
 const without_passkey = ref(false);
 const origins = ref([]), origin = ref(''), custom_origin = ref(''), has_suffix = ref(false);
+const relay_offline = ref(false), relay_site = ref('');
 const pairing_address = computed(() => origin.value === 'custom' ? custom_origin.value.trim() : origin.value);
 const ip_address = computed(() => {
   try { return /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(pairing_address.value).hostname); }
@@ -98,6 +101,8 @@ function apply_snapshot(snapshot, persist = false, scope = source.value) {
   audit.value = snapshot.audit;
   origins.value = snapshot.origins;
   has_suffix.value = snapshot.has_suffix;
+  relay_offline.value = Boolean(snapshot.relay_offline);
+  relay_site.value = snapshot.relay_site || '';
   if (!(has_suffix.value && origin.value === 'custom') && !origins.value.includes(origin.value)) origin.value = origins.value[0] || '';
   if (persist) write_cached_devices(scope, snapshot);
 }
@@ -120,6 +125,8 @@ function restore_cached(scope) {
     audit.value = [];
     origins.value = [];
     has_suffix.value = false;
+    relay_offline.value = false;
+    relay_site.value = '';
   }
 }
 
@@ -304,6 +311,7 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
         <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
         <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />
       </div>
+      <p v-if="local && relay_offline" class="account-message is-error" role="status">{{ t('当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。', { site: relay_site }) }}</p>
       <p v-if="local && ip_address" class="fine-print">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
       <div v-if="invite" class="device-invite" role="status">
         <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->

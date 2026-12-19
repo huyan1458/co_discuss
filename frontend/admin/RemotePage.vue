@@ -52,6 +52,10 @@ const choose_way = (way) => {
   }
   dialog.value = { open: true, way, start: "code" };
 };
+const replace_current = () => {
+  if (!site.value) return;
+  dialog.value = { open: true, way: kind.value, start: "code" };
+};
 const add_device = () => { dialog.value = { open: true, way: "", start: "pair" }; };
 
 /** The local page's device list stays the one place to list, revoke and renew devices. */
@@ -63,7 +67,7 @@ async function manage_devices() {
 <template>
   <section class="remote-page">
     <h3 class="panel-section-title"><UIcon name="i-lucide-radio-tower" />{{ t('当前入口') }}</h3>
-    <div class="panel-rows"><OnlineSiteRow /></div>
+    <div class="panel-rows"><OnlineSiteRow @replace="replace_current" /></div>
 
     <h3 class="panel-section-title"><UIcon name="i-lucide-route" />{{ t('接法') }}</h3>
     <div class="entry-grid">

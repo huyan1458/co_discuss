@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "b24b7fd7f74f6166380f1b8a00a38d06c22d94ee408a0be1c34f6eb2f59ad358",
-      "size": 850916,
+      "sha256": "1e5c5c5c48d3d3eb6b7e01ae05727997705ab87ca455cecaf218b470fd5aee13",
+      "size": 851381,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "ba43691f4f7087f260ea87cc8e35374a820098c6a06aef44c7ef5bbf5f44d5da",
+      "sha256": "ead65a984ba1db251afeec42bed8bf2e3af7a79a9a4aabb75d637307e717edee",
       "size": 1112380,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "8aaa54f8fed98073870999b183e71cc78ceee1dd1333d9b814ec0ab18759baec",
-      "size": 4938121,
+      "sha256": "ced08d7125f85a444fe736e604b6a30816fe041d12a34cfb4edc274e4536727b",
+      "size": 4938569,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1540,5 +1540,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "SEoHbQtN4I5d7Siq4tk9htyCjQHcFkGURqrHalhywxjc9rhwKYncVKH0Yu5yRTGAJJWY7IJoyTCcYDtXZszXDQ"
+  "signature": "CdaekO6h0YKkcKu8qvtcbZhHXuvkdVJb74Z644eEG5z_dm9Dv8kPANNMaG_yXsHUf2C59mIsBmTgjWFJixeBBw"
 }

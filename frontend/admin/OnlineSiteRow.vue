@@ -13,10 +13,12 @@ import RelayReconnect from "./RelayReconnect.vue";
 import { t } from '../i18n.js';
 import { relay_health_text } from '../../runner/relay_health_text.mjs';
 
+const emit = defineEmits(["replace"]);
 const { state, reload, notify } = inject("panel");
 const site = computed(() => state.value.online_site || "");
 const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
 const is_official = computed(() => kind.value === "official");
+const relay_broken = computed(() => Boolean(site.value && ["failed", "reconnecting"].includes(state.value.relay_health?.state)));
 const KIND_TITLES = { official: t('官方中转'), docker: t('Docker 入口'), cloudflare: t('Cloudflare 入口') };
 const title = computed(() => (site.value ? KIND_TITLES[kind.value] || KIND_TITLES.cloudflare : t('未启用')));
 const relay = computed(() => relay_health_text(site.value, state.value.relay_health, t));
@@ -126,7 +128,8 @@ const more_items = computed(() => [
   }]] : []),
   [{ label: t('其他访问地址'), icon: "i-lucide-globe", onSelect: show_origins },
     ...(is_official.value ? [] : [{ label: t('生成接入码'), icon: "i-lucide-ticket", description: t('在部署线上网站的电脑上，为其他电脑生成绑定用的接入码'), disabled: Boolean(busy.value), onSelect: start_making }])],
-  [{ label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { forceable.value = false; dialog.value = "unbind"; } }],
+  [{ label: is_official.value ? t('重新绑定') : t('更换入口'), icon: "i-lucide-arrow-left-right", disabled: Boolean(busy.value), onSelect: () => emit("replace") },
+    { label: t('解绑'), icon: "i-lucide-unlink", color: "error", disabled: Boolean(busy.value), onSelect: () => { forceable.value = false; dialog.value = "unbind"; } }],
 ]);
 </script>
 
@@ -142,6 +145,8 @@ const more_items = computed(() => [
     </div>
     <!-- The same controls in the same places bound or not: unbound they are greyed, and binding is in the cards below. -->
     <div class="panel-side" :title="site ? undefined : t('未启用')">
+      <button v-if="relay_broken" type="button" class="panel-button is-outline is-small" :disabled="Boolean(busy)"
+        @click="emit('replace')"><UIcon name="i-lucide-arrow-left-right" />{{ is_official ? t('重新绑定') : t('更换入口') }}</button>
       <button v-if="protocol_outdated && upgrade_command" type="button" class="panel-button is-outline is-small"
         :title="upgrade_command" @click="copy(upgrade_command)"><UIcon name="i-lucide-copy" />{{ t('复制升级命令') }}</button>
       <RelayRegion :disabled="!site || kind !== 'cloudflare'" :title="site && kind !== 'cloudflare' ? t('Docker 与官方中转使用服务器所在地区') : undefined" />

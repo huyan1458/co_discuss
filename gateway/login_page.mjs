@@ -123,7 +123,6 @@ ${leg_keyframes('clawd-legs-a', true)}${leg_keyframes('clawd-legs-b', false)}
 .entry:has(#password:focus) .pal,.entry:has(#password:focus) .pal *{animation-play-state:paused}
 .entry:has(#password[type=password]:focus) .pal-eye,.entry:has(#password[type=text]:focus) .pal-eye-left{animation:none;transform:scaleY(.15)}
 .entry:has(#password[type=password]:focus) .pal-arm{animation:none;transform:translateY(-1px)}
-@media (prefers-reduced-motion:reduce){.pulse,.pal,.pal *,.emblem,.emblem::before,.emblem::after{animation:none!important}}
 .emblem::before,.emblem::after{content:"";position:absolute;inset:0;border-radius:32px;border:1.5px solid var(--accent);opacity:0;animation:ring 4.5s ease-out infinite}
 .emblem::after{animation-delay:2.25s}
 .emblem>svg:not(.pal){width:88px;height:88px}

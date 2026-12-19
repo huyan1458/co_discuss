@@ -8918,9 +8918,23 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     result = input?.revoke ? revoke_device(home, String(input.revoke)) : list_devices(home);
     if (!input?.revoke) {
       const { machine_links } = await import('./remote_launch.mjs');
-      const sites = Object.entries(machine_links(home).sites).filter(([, link]) => link.id && link.private_key)
-        .map(([site]) => pairing_origins(home, site));
-      Object.assign(result, { origins: sites.flatMap(item => item.origins), rules: sites.flatMap(item => item.rules) });
+      const bound_entries = Object.entries(machine_links(home).sites).filter(([, link]) => link.id && link.private_key);
+      const sites = bound_entries.map(([site]) => pairing_origins(home, site));
+      let relay_offline = false, relay_site = '';
+      try {
+        const snap = JSON.parse(readFileSync(join(home, 'relay-health.json'), 'utf8'));
+        const now = Date.now();
+        for (const [site, link] of bound_entries) {
+          const row = snap.sites?.[site];
+          if (row?.machine === link.id && row.updated_at > 0 && now - row.updated_at <= 60_000
+              && (row.state === 'failed' || row.state === 'reconnecting')) {
+            relay_offline = true;
+            relay_site = site;
+            break;
+          }
+        }
+      } catch { /* No fresh relay health snapshot */ }
+      Object.assign(result, { origins: sites.flatMap(item => item.origins), rules: sites.flatMap(item => item.rules), relay_offline, relay_site });
     }
     // The website takes devices only from the list this computer signs, so a revocation is sent at once.
     if (input?.revoke) await (await import('./remote_launch.mjs')).sync_remote_launches(home).catch(() => {});
