@@ -207,6 +207,7 @@ input.is-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-
 .shell-scan{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);display:flex;flex-direction:column;gap:10px}
 .shell-scan video{width:100%;max-height:240px;border-radius:8px;background:#000;object-fit:cover;display:block}
 .shell-scan-status{margin:0;color:var(--muted);font-size:13px;text-align:center}
+[hidden]{display:none!important}
 `;
 
 const SHELL_CHROME_SCRIPT = `(function(){var T=__TEXTS__,LOCALE="codiscuss.locale",THEME="ai-codiscuss-theme",d=document.documentElement,$=function(s){return document.querySelector(s)},$$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};

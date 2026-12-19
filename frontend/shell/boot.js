@@ -868,6 +868,11 @@ function render_pairing_screen(root, scanned, on_paired) {
 
   let current_scanned = scanned ? { ...scanned } : null;
   const has_camera = Boolean(typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia);
+  const is_touch_device = Boolean(
+    typeof window !== "undefined"
+    && (window.matchMedia?.("(pointer: coarse)")?.matches || window.matchMedia?.("(hover: none)")?.matches)
+  );
+  const show_scan = has_camera && is_touch_device;
 
   const head_row = document.createElement("div");
   head_row.className = "shell-head-row";
@@ -877,8 +882,8 @@ function render_pairing_screen(root, scanned, on_paired) {
   scan_btn.type = "button";
   scan_btn.className = "shell-secondary shell-scan-btn";
   scan_btn.innerHTML = `${SCAN_ICON_SVG}<span>${tr("扫码")}</span>`;
-  scan_btn.disabled = !has_camera;
-  scan_btn.title = has_camera ? tr("扫码") : tr("这台设备没有相机，请输入配对码");
+  scan_btn.hidden = !show_scan;
+  scan_btn.title = tr("扫码");
   head_row.append(h1, scan_btn);
 
   const desc = document.createElement("p");
@@ -1048,11 +1053,10 @@ function render_pairing_screen(root, scanned, on_paired) {
   scan_btn.addEventListener("click", () => start_scan());
   cancel_scan_btn.addEventListener("click", () => stop_active_scan());
 
-  if (has_camera && navigator.mediaDevices?.enumerateDevices) {
+  if (show_scan && navigator.mediaDevices?.enumerateDevices) {
     navigator.mediaDevices.enumerateDevices().then((devices) => {
       if (!devices.some((d) => d.kind === "videoinput")) {
-        scan_btn.disabled = true;
-        scan_btn.title = tr("这台设备没有相机，请输入配对码");
+        scan_btn.hidden = true;
       }
     }).catch(() => {});
   }
