@@ -14,7 +14,7 @@ import { locale, t } from "../i18n.js";
 const { state, reload: inject_reload, notify } = inject("panel");
 const site = computed(() => state.value.online_site || "");
 const kind = computed(() => (site.value ? state.value.remote?.kind || "cloudflare" : ""));
-const official_url = computed(() => state.value.remote?.official_url || "https://docker.codiscuss.com");
+const official_url = computed(() => state.value.remote?.official_url || "https://app.codiscuss.com");
 const devices = computed(() => state.value.remote?.devices || 0);
 const DOCS = locale === "en" ? "https://github.com/huyan1458/co_discuss/blob/main/docs/en/deployment.md" : "https://github.com/huyan1458/co_discuss/blob/main/docs/deployment.md";
 const WAYS = [

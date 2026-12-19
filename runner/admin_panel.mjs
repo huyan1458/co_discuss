@@ -78,7 +78,7 @@ const PACKAGE_URL = `https://registry.npmjs.org/${NPM_PACKAGE}`;
 const INSTALLABLE_VERSIONS = 10;
 const OUTSIDE_TIMEOUT_MS = 8000, OUTSIDE_ATTEMPTS = 2;
 const SITE_VERSION_TIMEOUT_MS = 3000;
-const OFFICIAL_RELAY_URL = connection_site(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://docker.codiscuss.com');
+const OFFICIAL_RELAY_URL = connection_site(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://app.codiscuss.com');
 const DOCKER_IMAGE = `ghcr.io/huyan1458/codiscuss:${VERSION}`;
 // The documented Compose file pins the previous image. Override it for this update without editing the user's file.
 const DOCKER_UPDATE = `docker pull ${DOCKER_IMAGE} && echo 'services: {codiscuss-entry: {image: "${DOCKER_IMAGE}"}}' | docker compose -f docker-compose.yml -f - up -d codiscuss-entry`;

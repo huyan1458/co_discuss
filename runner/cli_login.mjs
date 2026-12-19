@@ -237,7 +237,7 @@ export function cancel_login(id) {
 
 // The pseudo-console host: runs the command line in command.txt under ConPTY as the user it runs as, appends its screen
 // to screen.txt, types new text from input.txt, stops on cancel.txt or after LOGIN_TIMEOUT_S, writes exit.txt, and
-// writes done.txt and stops once Antigravity's sign-in is stored (Credential Manager entry gemini:antigravity).
+// writes done.txt and stops once Antigravity's sign-in is stored (Credential Manager entry gemini:antigravity-unified or gemini:antigravity).
 const CONSOLE_HOST = `param([string]$Job)
 $ErrorActionPreference = 'Stop'
 $CommandLine = (Get-Content (Join-Path $Job 'command.txt') -Raw).Trim()
@@ -264,7 +264,8 @@ public static class ConsoleHost {
   [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CredReadW(string target, uint type, uint flags, out IntPtr credential);
   [DllImport("advapi32.dll")] static extern void CredFree(IntPtr buffer);
 
-  static bool SignedIn() { IntPtr pointer; if (!CredReadW("gemini:antigravity", 1, 0, out pointer)) return false; CredFree(pointer); return true; }
+  static bool HasCred(string target) { IntPtr pointer; if (!CredReadW(target, 1, 0, out pointer)) return false; CredFree(pointer); return true; }
+  static bool SignedIn() { return HasCred("gemini:antigravity-unified") || HasCred("gemini:antigravity"); }
 
   static byte[] ReadShared(string path) {
     using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {

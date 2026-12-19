@@ -19,8 +19,8 @@ import { dirname, join } from 'node:path';
 const HOME = homedir();
 const CLAUDE_SETTINGS = join(HOME, '.claude', 'settings.json');
 const CODEX_CONFIG = join(HOME, '.codex', 'config.toml');
-const AGY_FILES = [join(HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), join(HOME, '.gemini', 'jetski-standalone-oauth-token')];
-const AGY_CREDENTIAL = 'gemini:antigravity';
+const AGY_FILES = [join(HOME, '.gemini', 'antigravity-unified-session'), join(HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), join(HOME, '.gemini', 'jetski-standalone-oauth-token')];
+const AGY_CREDENTIALS = ['gemini:antigravity-unified', 'gemini:antigravity'];
 // The sign-in keys a Claude Code provider owns in settings.json env; switching providers clears them all first, so one
 // left behind cannot outrank the new one. Every other key is the user's and is left alone.
 const CLAUDE_KEYS = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK$|CLOUD_ML_REGION$)/;
@@ -48,7 +48,7 @@ function write_kept(path, text) {
 }
 
 function run(file, args, input) {
-  const result = spawnSync(file, args, { input, encoding: 'utf8', windowsHide: true, timeout: COMMAND_TIMEOUT_MS });
+  const result = spawnSync(file, args, { input, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(file), timeout: COMMAND_TIMEOUT_MS });
   return { code: result.status, text: `${result.stdout || ''}${result.stderr || ''}`.trim() };
 }
 
@@ -168,14 +168,26 @@ function apply_codex(exe, request) {
 
 // ---- Antigravity ----
 
-function agy_signed_in() {
-  // Credential Manager's entry is where agy keeps its Google sign-in; cmdkey lists it by name.
-  const listed = run('cmdkey', [`/list:${AGY_CREDENTIAL}`]).text;
-  return listed.includes(AGY_CREDENTIAL) && !/\*\s*NONE\s*\*/i.test(listed) && /(Target|目标)/i.test(listed);
+function agy_credential_present() {
+  // Credential Manager's entry is where agy keeps its Google sign-in; 1.6.0 moved from gemini:antigravity to gemini:antigravity-unified.
+  return AGY_CREDENTIALS.some((target) => {
+    const listed = run('cmdkey', [`/list:${target}`]).text;
+    return listed.includes(target) && !/\*\s*NONE\s*\*/i.test(listed) && /(Target|目标)/i.test(listed);
+  });
 }
 
-function agy_status() {
-  return { installed: true, signed_in: agy_signed_in(), method: agy_signed_in() ? 'google' : 'none', detail: '' };
+function agy_status(exe) {
+  // agy 1.6.0+ provides `agy login --status` (exits 0 if signed in, 1 otherwise); older versions fall back to Credential Manager.
+  const { code, text } = run(exe, ['login', '--status']);
+  if (code === 0) {
+    const email = text.match(/Signed in as\s+([^\s(]+)/i)?.[1] || '';
+    return { installed: true, signed_in: true, method: 'google', detail: email };
+  }
+  if (code === 1 && !/unknown (?:flag|command)|flag provided but not defined|usage:/i.test(text)) {
+    return { installed: true, signed_in: false, method: 'none', detail: '' };
+  }
+  const signed_in = agy_credential_present();
+  return { installed: true, signed_in, method: signed_in ? 'google' : 'none', detail: '' };
 }
 
 // ---- Shared ----
@@ -217,7 +229,11 @@ function logout(request) {
   if (request.cli === 'claude') { run(exe, ['auth', 'logout']); set_claude(); }
   // The official form stays under the same id, so its conversations keep showing; no third-party key is left behind.
   if (request.cli === 'codex') { run(exe, ['logout']); use_codex_official(); }
-  if (request.cli === 'agy') { run('cmdkey', [`/delete:${AGY_CREDENTIAL}`]); for (const path of AGY_FILES) rmSync(path, { force: true }); }
+  if (request.cli === 'agy') {
+    if (existsSync(exe)) run(exe, ['logout']);
+    for (const target of AGY_CREDENTIALS) run('cmdkey', [`/delete:${target}`]);
+    for (const path of AGY_FILES) rmSync(path, { force: true });
+  }
   return { ok: true };
 }
 

@@ -24,7 +24,7 @@ If you installed with npm install --global codiscuss, you need the source reposi
 
 ### 1. Link your computer to the online site
 
-**Official relay (Recommended)**. Open **Remote access** in the management panel on your computer and click **Turn on** on the **Official relay** card. The panel requests a single-use access code from the official shared relay (`https://docker.codiscuss.com`), binds your computer automatically, and immediately shows the pairing QR code (step 2). The official shared relay supports your paired phones and tablets, temporary guests, external experts, and order links; it does not offer hosted-account sign-in.
+**Official relay (Recommended)**. Open **Remote access** in the management panel on your computer and click **Turn on** on the **Official relay** card. The panel requests a single-use access code from the official shared relay (`https://app.codiscuss.com`), binds your computer automatically, and immediately shows the pairing QR code (step 2). The official shared relay supports your paired phones and tablets, temporary guests, external experts, and order links; it does not offer hosted-account sign-in.
 
 **Docker**. On your server, run `docker logs codiscuss-entry`. Run the complete `codiscuss local connect "access-code"` command on your AI computer, or open **Remote access** in its management panel, click **Turn on** on the **Docker entry** card and paste the entire quoted value. The code works once for one hour. When it expires or you need another computer, run `docker exec codiscuss-entry codiscuss-entry link` on the server. Continue to step 2.
 

@@ -121,17 +121,61 @@ function clean_host_candidates(list) {
     ...(item.service_tier ? { service_tier: item.service_tier } : {}),
   }));
 }
-function health_reason_text(item) {
-  const who = item.member || item.adapter || "";
-  const reason = {
-    software_disabled: t("软件已停用"),
-    unconfigured: t("软件未配置"),
+function health_platform_label(item) {
+  const raw = item.member || item.adapter || "";
+  const platform = bridge.platform_of?.(raw) || raw;
+  return bridge.default_name?.(platform) || platform;
+}
+function health_reason_label(item) {
+  return {
+    software_disabled: t("已停用"),
+    unconfigured: t("未配置"),
     model_unavailable: item.model ? t("模型 {model} 不可用", { model: item.model }) : t("模型不可用"),
     quota_exhausted: t("额度已用完"),
   }[item.reason] || item.reason || t("不可用");
-  return who ? `${who}：${reason}` : reason;
 }
-const health_summary = computed(() => (link.value?.health?.reasons || []).map(health_reason_text).join("；"));
+const health_summary = computed(() => {
+  const current = link.value;
+  const health = current?.health;
+  const reasons = health?.reasons || [];
+  if (!reasons.length) return "";
+  if (current.channel === "hire") {
+    const first = reasons[0];
+    return t("专家（{platform}）{reason}，暂不可借用。", { platform: health_platform_label(first), reason: health_reason_label(first) });
+  }
+  const host_item = reasons.find((item) => item.role === "host");
+  const cand_items = reasons.filter((item) => item.role === "host_candidate");
+  const other_items = reasons.filter((item) => item.role !== "host" && item.role !== "host_candidate");
+  const grouped = new Map();
+  for (const item of other_items) {
+    const platform = health_platform_label(item);
+    const reason = health_reason_label(item);
+    const key = `${platform}\0${reason}`;
+    grouped.set(key, { platform, reason, count: (grouped.get(key)?.count || 0) + 1 });
+  }
+  const other_parts = [...grouped.values()].map(({ platform, reason, count }) => count > 1
+    ? t("{platform}（{count} 席）{reason}", { platform, count, reason })
+    : t("{platform}{reason}", { platform, reason }));
+  const clauses = [];
+  if (host_item) {
+    const host_params = { platform: health_platform_label(host_item), reason: health_reason_label(host_item) };
+    clauses.push(health.status === "unavailable"
+      ? t("主持人（{platform}）{reason}且暂无可用备选", host_params)
+      : t("主主持人（{platform}）{reason}，已自动使用备选主持", host_params));
+  }
+  if (other_parts.length) {
+    const items = other_parts.join(t("、"));
+    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员异常：{items}", { items }));
+  }
+  if (cand_items.length && health.status !== "unavailable") {
+    clauses.push(t("另有 {count} 个备选主持不可用", { count: cand_items.length }));
+  }
+  const main = clauses.join(t("；"));
+  const tip = (host_item || health.status === "unavailable")
+    ? t("可在下方“主持人候选列表”点“+ 添加候选”补充备选。")
+    : "";
+  return tip ? t("{summary}。{tip}", { summary: main, tip }) : main;
+});
 const candidate_platforms = computed(() => {
   const profiles = view.value.launch.profiles || {};
   return Object.keys(bridge.launch_clients).filter((platform) => {
@@ -415,8 +459,8 @@ function lease_text(lease) {
     <div class="order-detail-bar">
       <UButton class="service-back" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="t('返回服务列表')" @click="emit('back')" />
       <h2 class="order-detail-name" :title="link.title">{{ link.title }}</h2>
-      <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary">{{ t("降级运行中") }}</UBadge>
-      <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary">{{ t("无法接单（无可用模型）") }}</UBadge>
+      <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary">{{ t("降级运行") }}</UBadge>
+      <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary">{{ t("异常需处理") }}</UBadge>
       <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
       <div class="order-detail-tools">
         <UButton size="sm" color="neutral" variant="soft" :icon="link.state === 'paused' ? 'i-lucide-play' : 'i-lucide-pause'" :label="phone ? undefined : link.state === 'paused' ? t('恢复') : t('暂停')"

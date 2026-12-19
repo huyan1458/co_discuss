@@ -169,17 +169,62 @@ function move_host_candidate(index, step) {
 function remove_host_candidate(index) {
   form.value.host_candidates = form.value.host_candidates.filter((_, i) => i !== index);
 }
-function health_reason_text(item) {
-  const who = item.member || item.adapter || "";
-  const reason = {
-    software_disabled: t("软件已停用"),
-    unconfigured: t("软件未配置"),
+function health_platform_label(item) {
+  const raw = item.member || item.adapter || "";
+  const platform = bridge.platform_of?.(raw) || raw;
+  return bridge.default_name?.(platform) || platform;
+}
+function health_reason_label(item) {
+  return {
+    software_disabled: t("已停用"),
+    unconfigured: t("未配置"),
     model_unavailable: item.model ? t("模型 {model} 不可用", { model: item.model }) : t("模型不可用"),
     quota_exhausted: t("额度已用完"),
   }[item.reason] || item.reason || t("不可用");
-  return who ? `${who}：${reason}` : reason;
 }
-const health_summary = (link) => (link?.health?.reasons || []).map(health_reason_text).join("；");
+function health_summary(link) {
+  const health = link?.health;
+  const reasons = health?.reasons || [];
+  if (!reasons.length) return "";
+  if (link.channel === "hire") {
+    const first = reasons[0];
+    return t("专家（{platform}）{reason}，暂不可借用。", { platform: health_platform_label(first), reason: health_reason_label(first) });
+  }
+  const host_item = reasons.find((item) => item.role === "host");
+  const cand_items = reasons.filter((item) => item.role === "host_candidate");
+  const other_items = reasons.filter((item) => item.role !== "host" && item.role !== "host_candidate");
+  const grouped = new Map();
+  for (const item of other_items) {
+    const platform = health_platform_label(item);
+    const reason = health_reason_label(item);
+    const key = `${platform}\0${reason}`;
+    grouped.set(key, { platform, reason, count: (grouped.get(key)?.count || 0) + 1 });
+  }
+  const other_parts = [...grouped.values()].map(({ platform, reason, count }) => count > 1
+    ? t("{platform}（{count} 席）{reason}", { platform, count, reason })
+    : t("{platform}{reason}", { platform, reason }));
+  const clauses = [];
+  if (host_item) {
+    const host_params = { platform: health_platform_label(host_item), reason: health_reason_label(host_item) };
+    clauses.push(health.status === "unavailable"
+      ? t("主持人（{platform}）{reason}且暂无可用备选", host_params)
+      : t("主主持人（{platform}）{reason}，已自动使用备选主持", host_params));
+  }
+  if (other_parts.length) {
+    const items = other_parts.join(t("、"));
+    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员异常：{items}", { items }));
+  }
+  if (cand_items.length && health.status !== "unavailable") {
+    clauses.push(t("另有 {count} 个备选主持不可用", { count: cand_items.length }));
+  }
+  return clauses.join(t("；"));
+}
+function card_badge(link) {
+  if (link.state === "paused") return { color: "neutral", label: t("已暂停"), title: "" };
+  if (link.health?.status === "unavailable") return { color: "error", label: t("异常需处理"), title: health_summary(link) };
+  if (link.health?.status === "degraded") return { color: "warning", label: t("降级运行"), title: health_summary(link) };
+  return { color: "success", label: t("服务中"), title: "" };
+}
 const setup = computed(() => {
   const { template_id, brief, channel, mode, timeout_minutes, hire, member, service_note, host_candidates } = form.value;
   if (channel === "hire") return { channel, member: hire_member(member), service_note,
@@ -331,11 +376,8 @@ async function delete_link(link) {
             @click="open_service(link)" @keydown.space.self.prevent="open_service(link)" @keydown.enter.self="open_service(link)">
             <div class="order-manage-card-head">
               <strong class="order-manage-name">{{ link.title }}</strong>
-              <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary(link)">{{ t("降级运行中") }}</UBadge>
-              <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary(link)">{{ t("无法接单（无可用模型）") }}</UBadge>
-              <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
+              <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="card_badge(link).color" :title="card_badge(link).title || undefined">{{ card_badge(link).label }}</UBadge>
             </div>
-            <small v-if="link.health?.status && link.health.status !== 'ok' && health_summary(link)" class="order-health-reason" :class="`is-${link.health.status}`">{{ health_summary(link) }}</small>
             <small class="order-manage-meta">{{ link.channel === "hire" ? t("{codes} 个可用码 · 借出 {busy}/{capacity}", { codes: usable_count(link), busy: lent_count(link), capacity: link.hire?.capacity ?? 0 })
               : t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
             <small v-if="!link.intro?.trim()" class="order-manage-missing">{{ t("没写对外简介") }}</small>
@@ -568,9 +610,6 @@ async function delete_link(link) {
 .order-link-field.is-key > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 650; }
 .order-link-field-note { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
 .order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
-.order-health-reason { display: block; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-.order-health-reason.is-degraded { color: var(--ui-warning, #e0a33a); }
-.order-health-reason.is-unavailable { color: var(--ui-error, #e5534b); }
 .order-candidates { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--ui-border); }
 .order-candidates-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ui-text-toned); font-weight: 500; }
 .order-candidates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }

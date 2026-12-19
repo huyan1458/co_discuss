@@ -83,3 +83,25 @@ test('Codex without a config.toml gets exactly the recommended setup', () => {
   assert.equal(readFileSync(join(home, '.codex', 'config.toml'), 'utf8'),
     'model_provider = "custom"\n\n[model_providers.custom]\nname = "OpenAI"\nrequires_openai_auth = true\n');
 });
+
+test('Antigravity status reads agy login --status and reports the signed-in account', () => {
+  const home = home_with({});
+  const stub = join(home, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  const write_stub = (body) => writeFileSync(stub, body, { mode: 0o755 });
+  const run_status = () => {
+    const job = mkdtempSync(join(tmpdir(), 'login-job-'));
+    folders.push(job);
+    const missing = join(home, 'missing.exe');
+    writeFileSync(join(job, 'request.json'), JSON.stringify({ executables: { claude: missing, codex: missing, agy: stub } }));
+    const result = spawnSync(process.execPath, [AGENT, 'status', job], { encoding: 'utf8', env: { ...process.env, USERPROFILE: home, HOME: home } });
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  };
+  write_stub(process.platform === 'win32'
+    ? '@echo off\r\necho Signed in as user@example.com (Google OAuth).\r\nexit /b 0\r\n'
+    : '#!/bin/sh\necho "Signed in as user@example.com (Google OAuth)."\nexit 0\n');
+  assert.deepEqual(run_status().agy, { installed: true, signed_in: true, method: 'google', detail: 'user@example.com' });
+  write_stub(process.platform === 'win32'
+    ? '@echo off\r\necho Not signed in.\r\nexit /b 1\r\n'
+    : '#!/bin/sh\necho "Not signed in."\nexit 1\n');
+  assert.deepEqual(run_status().agy, { installed: true, signed_in: false, method: 'none', detail: '' });
+});

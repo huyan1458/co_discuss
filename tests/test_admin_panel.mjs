@@ -1737,7 +1737,7 @@ test('every hosted account can invite external experts: the panel binds its own 
   assert.equal(machine_links(instance_home(data, 'demo')).sites[site], undefined);
 });
 
-const official_site = new URL(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://docker.codiscuss.com').origin;
+const official_site = new URL(process.env.CODISCUSS_OFFICIAL_RELAY_URL || 'https://app.codiscuss.com').origin;
 
 test('official relay claims once, rejects foreign codes and queries hosting with the bound credential', async context => {
   const { data, ops } = fixture();

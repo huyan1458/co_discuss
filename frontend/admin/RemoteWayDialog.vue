@@ -28,7 +28,7 @@ const forceable = ref(false);
 const reenabled = ref([]);
 const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
 const site = computed(() => state.value.online_site || "");
-const official_url = computed(() => state.value.remote?.official_url || "https://docker.codiscuss.com");
+const official_url = computed(() => state.value.remote?.official_url || "https://app.codiscuss.com");
 const switching = computed(() => Boolean(site.value) && props.start === "code");
 const is_official = computed(() => props.way === "official");
 const TITLES = { official: t("官方中转"), docker: t("Docker 入口"), cloudflare: t("Cloudflare 入口") };
