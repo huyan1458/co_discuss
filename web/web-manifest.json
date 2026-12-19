@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "app_version": "0.6.90",
+  "app_version": "0.6.91",
   "min_shell_version": 1,
   "relay_protocol": 1,
   "files": {
@@ -435,7 +435,7 @@
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "0c8af8d074d6eff9da74f01d2ff4366b36533e0499a0c04731b023c3c422ace6",
+      "sha256": "053464016954a9725f551d5186d13e252a6d9e57d6b535dbfc667452e61f8d78",
       "size": 4938121,
       "type": "text/javascript; charset=utf-8"
     },
@@ -1540,5 +1540,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "DmfUoH8dAQdnOkpRmzKc4qQ1415_Yg2UZLmK1RDRZy0rzR5drITScdDoi4NWpdQt1_YUKjFVIuQ0cfWKj7k7BA"
+  "signature": "6KhLzhA0vtLM25xqQGEMKFcuyiFopi3abWdoEyY15Uv5BjIbaK4L1zwH9PQqIiL0ejbbfmMNdRffbYPrk-BOCw"
 }
