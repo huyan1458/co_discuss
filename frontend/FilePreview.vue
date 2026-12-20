@@ -184,6 +184,8 @@ const html_preview = computed(() => tab.value?.visual
   ? inline_visual_document(html_text.value, true, { extra: "", measure: false })
   : html_document(html_text.value, selection_bridge()));
 const can_open_html = computed(() => format.value === "html" && (can_render.value || remote_multi.value || Boolean(page_url.value)) && !tab.value?.loading);
+const can_open_pdf = computed(() => office_kind.value === "pdf" && !tab.value?.loading && Boolean(tab.value?.media?.url || tab.value?.media?.range || tab.value?.attachment));
+const can_open_new_tab = computed(() => can_open_html.value || can_open_pdf.value);
 
 function deploy_preview() {
   const { room_id, path, root, metadata } = tab.value;
@@ -247,6 +249,42 @@ async function open_html_tab({ automatic = false } = {}) {
   }
   const theme = tab.value?.visual ? inline_visual_theme(document.documentElement) : null;
   open_html_preview_tab(preview_name.value, html_text.value, theme, Boolean(tab.value?.visual));
+}
+
+/** Open the current PDF in a separate browser tab without replacing this page if popups are blocked. */
+async function open_pdf_tab() {
+  const item = tab.value;
+  if (!item) return;
+  const target = window.open("", "_blank");
+  if (!target) {
+    bridge.notify("warning", t('浏览器阻止了新标签页，请允许弹窗后重试'));
+    return;
+  }
+  try {
+    write_tab_loading(target, { title: preview_name.value, label: t('正在打开…') });
+    let url = item.media?.url || item.resolved_url || item.attachment?.url || "";
+    if (item.attachment && !item.archive) {
+      if (item.attachment.storage === "object" || item.attachment.cloud_preview) {
+        url = await bridge.attachment_url(item.attachment);
+      } else if (!url) {
+        url = await bridge.open_attachment_url(item.attachment, { whole: true });
+      } else if (bridge.attachment_url_is_external(url)) {
+        url = await bridge.attachment_url(item.attachment, { via_cloud: true });
+      }
+    }
+    if (!url) throw new Error(t('文件读取失败'));
+    if (!target.closed) {
+      target.opener = null;
+      target.location.replace(url);
+    }
+  } catch (error) {
+    target.close();
+    bridge.notify("error", error.message);
+  }
+}
+
+function open_new_tab(options) {
+  return can_open_pdf.value ? open_pdf_tab() : open_html_tab(options);
 }
 const can_render = computed(() => !tab.value?.page?.cookie_blocked && !tab.value?.page?.tree_opening && (Boolean(page_url.value) || !remote_multi.value && preview.value?.text != null && (format.value !== "text" || Boolean(media_kind.value)) && !(format.value === "html" && preview.value.truncated && !tab.value?.page)));
 // A large HTML file's first part arrives before the whole page: it waits behind the loading view rather than showing
@@ -653,7 +691,7 @@ const file_menu = computed(() => {
   if (showing_source.value) rest.push({ label: wrap.value ? t('关闭自动换行') : t('自动换行'), icon: "i-lucide-wrap-text", onSelect: () => { wrap.value = !wrap.value; } });
   if (can_edit.value) rest.push({ label: t('编辑'), icon: "i-lucide-pencil", disabled: tab.value.starting_edit, onSelect: () => start_edit() });
   if (can_read.value) rest.push(reader.state.reading ? { label: t('停止朗读'), icon: "i-lucide-square", onSelect: () => reader.stop() } : { label: t('朗读'), icon: "i-lucide-volume-2", onSelect: () => read_file() });
-  if (can_open_html.value) rest.push({ label: t('在新标签页打开'), icon: "i-lucide-external-link", onSelect: () => open_html_tab() });
+  if (can_open_new_tab.value) rest.push({ label: t('在新标签页打开'), icon: "i-lucide-external-link", onSelect: () => open_new_tab() });
   if (can_render.value && preview.value?.text != null) rest.push(source.value ? { label: t('预览'), icon: "i-lucide-eye", onSelect: () => { source.value = false; } } : { label: t('源码'), icon: "i-lucide-code-xml", onSelect: () => { source.value = true; } });
   if (rest.length) groups.push(rest);
   // Kept out of the head so it is not mistaken for the active tab's own close button.
@@ -2077,8 +2115,8 @@ onBeforeUnmount(() => {
           <span v-if="can_edit" class="project-editor-tool">
             <UButton icon="i-lucide-pencil" color="neutral" variant="ghost" size="sm" :title="t('编辑')" :aria-label="t('编辑此文件')" :loading="tab?.starting_edit" :disabled="tab?.starting_edit" @click="start_edit" />
           </span>
-          <span v-if="can_open_html" class="project-editor-tool">
-            <UButton icon="i-lucide-external-link" color="neutral" variant="ghost" size="sm" :title="t('在新标签页打开')" :aria-label="t('在新标签页打开')" @click="open_html_tab" />
+          <span v-if="can_open_new_tab" class="project-editor-tool">
+            <UButton icon="i-lucide-external-link" color="neutral" variant="ghost" size="sm" :title="t('在新标签页打开')" :aria-label="t('在新标签页打开')" @click="open_new_tab" />
           </span>
           <span v-if="can_read && reader.state.reading" class="project-editor-tool">
             <UButton icon="i-lucide-square" color="neutral" variant="soft" size="sm" :title="t('停止朗读')" :aria-label="t('停止朗读')" @click="reader.stop()" />

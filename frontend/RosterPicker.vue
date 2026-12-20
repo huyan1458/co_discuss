@@ -21,7 +21,7 @@ import MemberDossier from "./MemberDossier.vue";
 import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actions.js";
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
-import { adapter_capabilities, platform_pet } from "../runner/adapters/profiles.mjs";
+import { adapter_capabilities, adapter_profile, platform_pet } from "../runner/adapters/profiles.mjs";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -63,6 +63,13 @@ const asks = reactive({});
 const fresh_entry = ref(null);
 const phone = ref(false);
 let phone_query = null;
+
+/** Effort value for the mobile/tablet summary: show a dash when the software exposes no separate effort setting. */
+function spec_effort(item) {
+  const facts = adapter_profile(item.profile.adapter);
+  if (!facts?.efforts?.length && !facts?.efforts_per_model) return "—";
+  return item.profile.effort || t("默认");
+}
 
 const all_entries = computed(() => [...props.entries, ...fresh_entry.value ? [fresh_entry.value] : []]);
 const entry_of = (key) => all_entries.value.find((entry) => entry.key === key) || null;
@@ -684,18 +691,19 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <span>{{ t("本机未配置 {platform}，可切换为其他已配置平台", { platform: bridge.default_name(shown.entry.platform) }) }}</span>
             </p>
             <p v-else-if="restricted_hint(shown)" class="roster-warning"><UIcon name="i-lucide-triangle-alert" /><span>{{ restricted_hint(shown) }}</span></p>
-            <dl class="roster-spec">
-              <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.platform) }}</dd></div>
-              <div><dt>{{ t("模型") }}</dt><dd>{{ shown.profile.model || t("默认") }}</dd></div>
-              <div><dt>{{ t("强度") }}</dt><dd>{{ shown.profile.effort || t("默认") }}</dd></div>
-              <div><dt>{{ t("项目") }}</dt><dd>{{ { read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[shown.profile.project_access || "read"] }}</dd></div>
-            </dl>
-            <MemberConfig v-if="!phone" class="roster-config" :name="shown.name" :profile="shown.profile" :member="shown.member" :mode="shown.mode" :modes="start_modes" :platforms="platform_items"
+            <div v-if="phone" class="roster-spec" role="button" tabindex="0" :title="t('配置')" :aria-label="t('配置')"
+              @click="settings_open = true" @keydown.enter.prevent="settings_open = true" @keydown.space.prevent="settings_open = true">
+              <dl class="roster-spec-grid">
+                <div><dt>{{ t("软件") }}</dt><dd>{{ (bridge.launch_clients[shown.platform] || []).find((item) => item.value === shown.profile.adapter)?.label || bridge.default_name(shown.platform) }}</dd></div>
+                <div><dt>{{ t("模型") }}</dt><dd>{{ shown.profile.model || t("默认") }}</dd></div>
+                <div><dt>{{ t("强度") }}</dt><dd>{{ spec_effort(shown) }}</dd></div>
+                <div><dt>{{ t("项目") }}</dt><dd>{{ { read: t("只读"), write: t("可写"), auto: t("自动"), full: t("全放开") }[shown.profile.project_access || "read"] }}</dd></div>
+              </dl>
+              <UIcon name="i-lucide-chevron-right" class="roster-spec-chevron" />
+            </div>
+            <MemberConfig v-else class="roster-config" :name="shown.name" :profile="shown.profile" :member="shown.member" :mode="shown.mode" :modes="start_modes" :platforms="platform_items"
               :inert="shown !== focused" @field="write" @model="write_model" @reset="reset_model" @mode="write_mode" @platform="change_platform" />
             <div class="roster-actions" :class="{ 'is-new': is_new }">
-              <button type="button" class="roster-link is-settings" :aria-pressed="settings_open" :title="t('配置')" :aria-label="t('配置')" @click="settings_open = true">
-                <UIcon name="i-lucide-sliders-horizontal" /><span>{{ t("配置") }}</span>
-              </button>
               <button type="button" class="roster-cta" :disabled="shown !== focused"
                 :title="shown.count ? t('再加') : t('加入阵容')" :aria-label="shown.count ? t('再加') : t('加入')" @click="add_entry(focused.entry)">
                 <UIcon name="i-lucide-plus" /><span>{{ shown.count ? t("再加") : t("加入") }}</span>
@@ -901,7 +909,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-link.is-host[aria-pressed="true"] { color: var(--gold); box-shadow: inset 0 0 0 1.5px var(--gold); background: none; }
 .roster-link.is-small { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; }
 .roster-link.is-primary { background: var(--ui-text-highlighted); color: var(--ui-bg); font-weight: 600; box-shadow: none; }
-.roster-link.is-settings { display: none; }
 .roster-cta .iconify, .roster-link .iconify { width: 15px; height: 15px; }
 .roster-count { font-size: 12px; font-weight: 400; opacity: .8; }
 /* The right column: prompt editor or 档案. */
@@ -946,14 +953,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 /* Phone: the card's settings as its back, in the middle of the screen. */
 .roster-flip { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .55); }
 .roster-back { display: flex; flex-direction: column; gap: 12px; width: min(380px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 18px; border-radius: 18px; background: var(--ui-bg-elevated); box-shadow: 0 30px 70px rgba(0, 0, 0, .5);
-  animation: roster-flip-in .5s cubic-bezier(.2, .85, .25, 1) both; }
+  animation: roster-sheet-in .18s cubic-bezier(.2, .9, .3, 1) both; }
 .roster-back header { display: flex; align-items: baseline; justify-content: space-between; color: var(--ui-text-highlighted); font-size: 15px; }
 .roster-back header small { color: var(--ui-text-dimmed); font-size: 11px; }
 .roster-back footer { display: flex; justify-content: flex-end; }
 @keyframes roster-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes roster-card-in { from { opacity: 0; transform: translateY(14px) perspective(1400px) rotateY(-16deg) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes roster-pop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
-@keyframes roster-flip-in { from { opacity: 0; transform: perspective(1400px) rotateY(-90deg) scale(.6); } to { opacity: 1; transform: none; } }
+@keyframes roster-sheet-in { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .roster-picker *, .roster-picker *::before, .roster-picker *::after { animation: none !important; transition: none !important; }
 }
@@ -1006,10 +1013,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-description { margin-top: 3px; font-size: 11.5px; line-height: 18px; height: 18px !important; max-height: 18px; overflow: hidden; }
   .roster-description::placeholder { color: var(--ui-text-dimmed); opacity: .75; }
   .roster-warning { margin-top: 4px; font-size: 11.5px; line-height: 1.35; }
-  .roster-spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
-  .roster-spec > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
-  .roster-spec dt { flex: none; color: var(--ui-text-dimmed); font-size: 10.5px; font-weight: 400; }
-  .roster-spec dd { margin: 0; overflow: hidden; color: var(--ui-text); font-size: 11.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+  .roster-spec { display: flex; align-items: center; gap: 6px; margin: 6px -6px 0; padding: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent); border-radius: 8px; cursor: pointer; touch-action: manipulation; transition: background-color .15s ease; }
+  .roster-spec:active, .roster-spec:focus-visible { background: color-mix(in srgb, var(--ui-bg-elevated) 85%, transparent); outline: none; }
+  @media (hover: hover) { .roster-spec:hover { background: color-mix(in srgb, var(--ui-bg-elevated) 75%, transparent); } }
+  .roster-spec-grid { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin: 0; }
+  .roster-spec-grid > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+  .roster-spec-grid dt { flex: none; color: var(--ui-text-dimmed); font-size: 10.5px; font-weight: 400; }
+  .roster-spec-grid dd { margin: 0; overflow: hidden; color: var(--ui-text); font-size: 11.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+  .roster-spec-chevron { flex: none; width: 14px; height: 14px; color: var(--ui-text-dimmed); }
   /* Leave room for the right-end ⋯ (or two save controls while creating a new expert). */
   .roster-actions { gap: 6px; margin-top: auto; padding: 8px 38px 0 0; }
   .roster-actions.is-new { padding-right: 75px; }
@@ -1022,7 +1033,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
     .roster-actions .roster-cta > span:not(.iconify) { display: none; }
   }
   .roster-side .roster-head { gap: 10px; }
-  .roster-link.is-settings { display: inline-flex; }
   .roster-dock { gap: 10px; height: 91px; padding: 0 12px; }
   .roster-dock-count { flex: none; }
   .roster-dock-count b { font-size: 20px; }
@@ -1061,9 +1071,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-host { width: auto; height: 28px; padding: 0 11px 0 9px; font-size: 12px; }
   .roster-host > span { display: inline; }
   .roster-description { margin-top: 6px; font-size: 13px; line-height: 1.5; height: auto !important; max-height: 40px; }
-  .roster-spec { gap: 8px 18px; margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
-  .roster-spec dt { font-size: 11px; }
-  .roster-spec dd { font-size: 13px; }
+  .roster-spec { margin: 12px -6px 0; padding: 10px 6px 6px; border-top: 1px solid var(--line); }
+  .roster-spec-grid { gap: 8px 18px; }
+  .roster-spec-grid dt { font-size: 11px; }
+  .roster-spec-grid dd { font-size: 13px; }
   .roster-savebar { right: 20px; bottom: 16px; gap: 6px; }
   .roster-savebar > button, .roster-savebar button.is-icon { height: 34px; }
   .roster-savebar button.is-icon { width: 34px; }

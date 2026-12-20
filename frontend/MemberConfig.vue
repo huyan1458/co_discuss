@@ -166,9 +166,10 @@ watch(() => props.profile.adapter, (next, previous) => {
 .member-config .member-config-access button { flex: 1 1 auto; padding: 0 4px; overflow: visible; text-overflow: clip; }
 .member-config :deep(.expert-card-modes[aria-disabled="true"]) { opacity: .5; }
 .member-config :deep(.speed-tier-switch), .member-config :deep(.speed-tier-unavailable) { width: 100%; }
-/* The strength slider takes a label column like the other rows; 恢复默认 sits at the end of the speed row. */
-.member-config :deep(.model-effort-slot) { grid-template-columns: 40px minmax(0, 1fr); block-size: auto; min-block-size: 40px; gap: 10px; }
-.member-config :deep(.model-effort-slot > *) { grid-column: 2; }
+/* The strength row aligns its label with the other rows; 恢复默认 sits at the end of the speed row. */
+.member-config :deep(.model-effort-slot) { grid-template-columns: 40px minmax(0, 1fr); block-size: auto; min-block-size: 28px; gap: 10px; }
+.member-config :deep(.model-effort-label) { display: block; grid-column: 1; color: var(--ui-text-dimmed); font-size: 12px; }
+.member-config :deep(.model-effort-slot > :not(.model-effort-label)) { grid-column: 2; }
 .member-config :deep(.expert-card-catalog) { margin: -4px 0 0 50px; display: flex; gap: 8px; color: var(--ui-text-dimmed); font-size: 11px; }
 .member-config :deep(.expert-card-catalog > button) { color: var(--channel-accent); }
 .member-config :deep(.expert-card-defaults) { justify-self: end; margin-top: -4px; color: var(--ui-text-dimmed); font-size: 11px; }

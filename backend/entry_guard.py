@@ -144,4 +144,8 @@ def request_proven(handler, policy):
     handler.close_connection = True
     nonce, key = challenge
     given = handler.headers.get(ENTRY_HEADER, "")
-    return key if key == policy.key() and hmac.compare_digest(given, proof(key, "entry", nonce)) else None
+    if key != policy.key() or not hmac.compare_digest(given, proof(key, "entry", nonce)):
+        return None
+    # The handshake wait is over: do not cap slow uploads or long requests with HANDSHAKE_SECONDS.
+    handler.connection.settimeout(None)
+    return key

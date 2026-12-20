@@ -3024,6 +3024,36 @@ test("editing a legacy queued image preserves its bytes, note and upload for res
   URL.revokeObjectURL(state.drafts[0].preview_url);
 });
 
+test("editing a queued message keeps object storage and non-image attachments without downloading them", async () => {
+  const read = [], notified = [];
+  const state = { room: { id: "one", next_attachment_number: 70 }, attachment_drafts: [], attachment_limit_mib: 50 };
+  const context = vm.createContext({ state, Blob, File, URL, t, RELAY_CACHE_LIMIT: 200 * 1024 * 1024, can_open_local: () => false,
+    publish_view() {}, element: () => ({ value: "" }), measure_draft_image: draft => draft,
+    notify: (level, message) => notified.push([level, message]),
+    new_submission_id: () => "draft", fill_composer(text, drafts) { Object.assign(state, { text, drafts }); },
+    read_room_file: async path => { read.push(path); return new Uint8Array([1, 2, 3]); }, send_queue: [] });
+  for (const [start, end] of [["async function read_queued_files", "/**\n * The site refused"],
+    ["function draft_placeholder", "/** Put placeholders"],
+    ["async function upload_message_attachments", "\n}"]]) {
+    const from = source.indexOf(start);
+    vm.runInContext(source.slice(from, source.indexOf(end, from) + (end === "\n}" ? 2 : 0)), context);
+  }
+  const item = {
+    text: "[图片 #68] 封面的三张，换成这一张 [文件 #69]", attachment_start: 68,
+    attachments: [
+      { id: "cloud-img", file_name: "cover.png", content_type: "image/png", size: 8 * 1024 * 1024, storage: "object", cleared_at: null },
+      { id: "local-rar", file_name: "补充.rar", content_type: "application/x-rar-compressed", size: 20 * 1024 * 1024, storage: null, cleared_at: null },
+    ],
+  };
+  context.take_into_composer(item, await context.read_queued_files(item, "one"));
+  assert.deepEqual(read, [], "neither object-storage images nor non-image queued files are downloaded back");
+  assert.deepEqual(notified, [], "no warning is shown when queued attachments are kept by upload id");
+  assert.deepEqual(JSON.parse(JSON.stringify(state.drafts.map(draft => [draft.uploaded, draft.placeholder, draft.uploaded_storage?.storage || null]))),
+    [["cloud-img", "[图片 #68]", "object"], ["local-rar", "[文件 #69]", null]]);
+  assert.equal(context.rebase_attachment_text(state.text, state.drafts, 70), "[图片 #70] 封面的三张，换成这一张 [文件 #71]");
+  assert.deepEqual([...await context.upload_message_attachments("one", "用户", state.drafts)], ["cloud-img", "local-rar"]);
+});
+
 test("changing the uploader never reuses an earlier actor's receipt after upload failure", async () => {
   const { context, state, uploads } = attachment_fixture();
   context.CLOUD_SWITCH = new Error("unexpected storage switch");
@@ -8199,4 +8229,158 @@ test("directory sort defaults to recent activity and still honors a saved manual
   storage.delete("ai-codiscuss-directory-sort");
   context.restore_directory_sort();
   assert.equal(state.directory_sort, "recent");
+});
+
+test("hosted XHR uploads ignore send-buffer completion, switch on slow response, and sample speed only on onload", async () => {
+  let now = 10_000;
+  const timers = [];
+  const xhrs = [];
+  const state = { remote_rooms: false, entry_account: "vega", object_storage: true, admin: { local: false, logged_in: false } };
+  const FakeDate = class extends Date { static now() { return now; } };
+  class FakeXHR {
+    constructor() { this.upload = {}; this.headers = {}; this.aborted = false; xhrs.push(this); }
+    open(method, path) { this.method = method; this.path = path; }
+    setRequestHeader(k, v) { this.headers[k] = v; }
+    abort() { this.aborted = true; this.onabort?.(); }
+    send(body) { this.body = body; }
+  }
+  const context = vm.createContext({
+    state, Date: FakeDate, XMLHttpRequest: FakeXHR, DOMException, URL, AbortController,
+    location: { origin: "https://vega.codiscuss.com", hostname: "vega.codiscuss.com" },
+    console: { debug() {} },
+    room_site: () => "https://vega.codiscuss.com",
+    t: s => s,
+    server_text: (_t, fallback) => fallback,
+    setTimeout: fn => { timers.push(fn); return timers.length; },
+    clearTimeout() {},
+  });
+  vm.runInContext(source.slice(source.indexOf("const CLOUD_STALL_MS ="), source.indexOf("function finish_attachment_switch(")), context);
+  vm.runInContext(source.slice(source.indexOf("async function post_room_file("), source.indexOf("/** Read the bytes of a room file")), context);
+
+  const size = 1024 * 1024;
+  let switched = false;
+  const controller = new AbortController();
+  const transfer = context.attachment_switch({ size }, "upload", () => { switched = true; controller.abort("cloud"); });
+  transfer.preflight();
+  assert.equal(switched, false);
+
+  const progress_calls = [];
+  const slow = context.post_room_file("/api/rooms/r/attachments", { size }, null,
+    (share, in_flight, confirmed) => { progress_calls.push([share, in_flight, confirmed]); transfer.progress(share, in_flight, confirmed); },
+    { signal: controller.signal }).catch(error => error);
+
+  // Browser fills TCP send buffer at 30ms: must not record direct_rate or stop attachment_switch.
+  now += 30;
+  xhrs[0].upload.onprogress({ lengthComputable: true, loaded: size, total: size });
+  assert.deepEqual(progress_calls, [[1, size, 0]]);
+  assert.equal(context.attachment_network_window("upload").item.direct_rate, 0);
+
+  // Server still has not answered at 3000ms: switch to cloud and record bounded direct_rate.
+  now += 2970;
+  timers.at(-1)();
+  assert.equal(switched, true);
+  assert.equal(xhrs[0].aborted, true);
+  assert.equal(await slow, "cloud");
+  const rate_after_switch = context.attachment_network_window("upload").item.direct_rate;
+  assert.ok(rate_after_switch > 0 && rate_after_switch < 400 * 1024, `expected bounded rate, got ${rate_after_switch}`);
+
+  // A fast upload completes via onload at 400ms and records its true end-to-end rate.
+  context.reset_attachment_network();
+  const fast = context.post_room_file("/api/rooms/r/attachments", { size }, null, () => {});
+  now += 20;
+  xhrs[1].upload.onprogress({ lengthComputable: true, loaded: size, total: size });
+  assert.equal(context.attachment_network_window("upload").item.direct_rate, 0);
+  now += 380;
+  xhrs[1].status = 201;
+  xhrs[1].response = { attachment: { id: "a1" } };
+  xhrs[1].onload();
+  assert.deepEqual(await fast, { attachment: { id: "a1" } });
+  const fast_rate = context.attachment_network_window("upload").item.direct_rate;
+  assert.ok(fast_rate > 2 * 1024 * 1024 && fast_rate < 3 * 1024 * 1024, `expected ~2.5 MiB/s, got ${fast_rate}`);
+});
+
+test("hosted preupload drafts show queued 0% placeholder like paired devices", () => {
+  const reported = [];
+  const state = {
+    room: { id: "r1", archived: false },
+    attachment_drafts: [],
+    remote_rooms: false,
+    entry_account: "vega",
+    object_storage: true,
+    admin: { local: false, logged_in: false },
+  };
+  const context = vm.createContext({
+    state, SHARE: false,
+    location: { hostname: "vega.codiscuss.com" },
+    can_open_local: () => false,
+    report_upload_percent: (item, percent) => reported.push([item.id, percent]),
+    upload_draft: async () => {},
+    discard_draft_upload() {},
+    notify() {},
+  });
+  vm.runInContext(source.slice(source.indexOf("function opened_on_this_computer("), source.indexOf("/**\n * Whether a file goes to the account's cloud space")), context);
+  vm.runInContext(source.slice(source.indexOf("function can_use_attachment_cloud("), source.indexOf("/** Whether a remote browser can manually load")), context);
+  vm.runInContext(source.slice(source.indexOf("let preupload_chain ="), source.indexOf("const media_draft_holds =")), context);
+  context.preupload_drafts([{ id: "d1" }, { id: "d2" }]);
+  assert.deepEqual(reported, [["d1", 0], ["d2", 0]]);
+});
+
+test("hosted image viewer opens full images through adaptive cloud read instead of bypassing via native URL", async () => {
+  const calls = [];
+  const state = { remote_rooms: false, entry_account: "vega", object_storage: true, object_threshold_mib: 20, admin: { local: false, logged_in: false } };
+  const file = { id: "img1", room_id: "r1", file_name: "photo.png", content_type: "image/png", size: 2 * 1024 * 1024 };
+  const context = vm.createContext({
+    state, SHARE: false, OBJECT_MAX_BYTES: 2 * 1024 * 1024 * 1024, HOSTED_DOWNLOAD_MEMORY_LIMIT: 50 * 1024 * 1024,
+    location: { hostname: "vega.codiscuss.com" },
+    URL, AbortController, encodeURIComponent,
+    files_by_blob: () => false,
+    temporary_attachment_copies: new Map(),
+    temporary_attachment_route: () => "r1/img1",
+    abort_relay_file: () => false,
+    backfill_attachment_image: (_file, _path, url) => url,
+    is_preview_attachment: () => false,
+    hosted_attachment_blob: async path => { calls.push(["hosted_blob", path]); return new Blob(["img"]); },
+    decode_cloud_image: async url => { calls.push(["decode", url]); return url; },
+    adaptive_attachment_read: async (_file, _signal, _read, options) => {
+      calls.push(["adaptive", Boolean(options.paint)]);
+      options.on_cloud?.(true);
+      options.on_cloud_transfer?.(() => {});
+      return "https://cloud.example/img1";
+    },
+    attachment_url: async () => { calls.push(["direct_attachment_url"]); return "/direct"; },
+    transient_attachment_url: () => "blob:hosted",
+    resume_attachment_images() {},
+  });
+  vm.runInContext(source.slice(source.indexOf("function opened_on_this_computer("), source.indexOf("/**\n * Whether a file goes to the account's cloud space")), context);
+  vm.runInContext(source.slice(source.indexOf("function large_relay_attachment("), source.indexOf("/** Timings of one whole-file attachment open")), context);
+  let cloud_enabled = false;
+  const url = await context.open_attachment_url(file, {
+    signal: new AbortController().signal,
+    on_cloud: enabled => { cloud_enabled = enabled; },
+    on_cloud_transfer() {},
+  });
+  assert.equal(url, "https://cloud.example/img1");
+  assert.equal(cloud_enabled, true);
+  assert.deepEqual(calls, [["adaptive", true]]);
+});
+
+test("drop_attachments sets dropEffect to copy on file dragover and clears hint on drop", () => {
+  const added = [];
+  const box = { dataset: {}, removeAttribute(name) { if (name === "data-drop-hint") delete this.dataset.dropHint; } };
+  const target = { querySelector: selector => (selector === ".channel-composer" ? box : null), contains: () => false };
+  const context = vm.createContext({ t: s => s, add_attachments: (files, el) => added.push([files, el]) });
+  vm.runInContext(source.slice(source.indexOf("function drop_attachments("), source.indexOf("/** Paste screenshots")), context);
+
+  const dataTransfer = { types: ["Files"], files: [{ name: "a.txt" }], dropEffect: "none" };
+  let prevented = 0;
+  context.drop_attachments({ type: "dragover", dataTransfer, currentTarget: target, preventDefault() { prevented++; } });
+  assert.equal(prevented, 1);
+  assert.equal(dataTransfer.dropEffect, "copy");
+  assert.equal(box.dataset.dropHint, "松开以添加附件");
+
+  const dropTarget = {};
+  context.drop_attachments({ type: "drop", dataTransfer, currentTarget: target, target: dropTarget, preventDefault() { prevented++; } });
+  assert.equal(prevented, 2);
+  assert.equal(box.dataset.dropHint, undefined);
+  assert.deepEqual(added, [[dataTransfer.files, dropTarget]]);
 });

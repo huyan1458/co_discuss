@@ -247,6 +247,34 @@ class EntryGuardTest(ProtectedInstance):
         else:
             self.fail("the stream stayed open after the key changed")
 
+    def test_slow_attachment_upload_after_hello_does_not_inherit_handshake_timeout(self):
+        owner = secrets.token_hex(16)
+        status, room = self.proven("/api/rooms", "POST", {
+            "title": "上传超时", "goal": "验证握手超时清除", "mode": "free",
+            "host": "Codex", "members": [{"name": "Codex", "token": secrets.token_hex(16)}],
+        }, owner)
+        self.assertEqual(status, 201, room)
+        room_id = room["id"]
+        first, second = b"a" * 512, b"b" * 512
+        with patch("backend.entry_guard.HANDSHAKE_SECONDS", 0.15):
+            sock = self.connect()
+            challenge = self.hello(sock)
+            path = f"/api/rooms/{room_id}/attachments?file_name=slow.bin&actor=%E7%94%A8%E6%88%B7&submission_id={secrets.token_hex(8)}"
+            headers = [
+                f"POST {path} HTTP/1.1",
+                f"Host: 127.0.0.1:{self.port}",
+                f"X-CoDiscuss-Entry: {proof(self.key, 'entry', challenge)}",
+                f"X-Discussion-Token: {owner}",
+                "Content-Type: application/octet-stream",
+                f"Content-Length: {len(first) + len(second)}",
+            ]
+            sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + first)
+            time.sleep(0.35)
+            sock.sendall(second)
+            status, _, data = read_response(sock)
+        self.assertEqual(status, 201, data.decode("utf-8", errors="replace"))
+        self.assertEqual(json.loads(data)["attachment"]["size"], len(first) + len(second))
+
 
 
 class CliHandshakeTest(ProtectedInstance):
