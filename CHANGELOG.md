@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.95 (2026-12-20 03:17)
+
+- Changed: The room directory now sorts by “Recent activity” by default; switch back to “Manual order” from the menu.
+- Changed: Cloud space file previews now show “Cloud space” in the header and load directly from cloud preview.
+
 ## 0.6.90 (2026-12-18 23:00)
 
 - Changed: Workflows with disabled or unconfigured software now show a warning instead of being blocked; the host asks you to confirm replacements.
