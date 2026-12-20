@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.96 (2026-12-20 08:26)
+
+- New: PDF previews can now be opened in a separate tab using “Open in a new tab”.
+- Changed: Clicking a member card’s spec row opens settings directly with a smoother transition.
+- Fixed: Slow large uploads could time out early, and switching from direct upload to cloud space was misestimated.
+
 ## 0.6.95 (2026-12-20 03:17)
 
 - Changed: The room directory now sorts by “Recent activity” by default; switch back to “Manual order” from the menu.
