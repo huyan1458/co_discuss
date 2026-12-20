@@ -6032,7 +6032,7 @@ function paste_attachments(event) {
 /** What a preview button carries, so the preview opens at once instead of first asking the site about the file. */
 function attachment_preview_attributes(file) {
   const name = escape_html(file.file_name);
-  return `data-preview-attachment="${escape_html(file.id)}" data-attachment-room="${escape_html(file.room_id)}" data-file-name="${name}" data-content-type="${escape_html(file.content_type)}" data-file-size="${Number(file.size) || 0}" data-created-at="${escape_html(file.created_at || "")}" data-message-id="${Number(file.message_id) || 0}"${file.thumbnail_url && !SHARE ? ' data-thumbnail="1"' : ""}${attachment_local_title(file, true)} aria-label="${escape_html(t("预览 {name}", { name: file.file_name }))}"`;
+  return `data-preview-attachment="${escape_html(file.id)}" data-attachment-room="${escape_html(file.room_id)}" data-file-name="${name}" data-content-type="${escape_html(file.content_type)}" data-file-size="${Number(file.size) || 0}" data-created-at="${escape_html(file.created_at || "")}" data-message-id="${Number(file.message_id) || 0}"${file.storage === "object" ? ' data-storage="object"' : ""}${file.expires_at ? ` data-expires-at="${escape_html(file.expires_at)}"` : ""}${file.thumbnail_url && !SHARE ? ' data-thumbnail="1"' : ""}${attachment_local_title(file, true)} aria-label="${escape_html(t("预览 {name}", { name: file.file_name }))}"`;
 }
 
 function attachment_local_title(file, preview = false) {
@@ -6095,7 +6095,9 @@ function link_attachment_placeholders(html, files = [], inlined = null) {
     const label = escape_html(kind === "图片" ? t("[图片 #{number}]", { number }) : t("[文件 #{number}]", { number }));
     if (file.cleared_at) return `<span class="attachment-placeholder is-cleared" title="${escape_html(file.storage === "object" ? (Date.parse(file.expires_at || "") <= Date.parse(file.cleared_at || "") ? t("这个临时文件已过期，已自动删除") : t("这个临时文件已删除")) : t("原文件已由房主清理以释放空间"))}">${label}</span>`;
     if (file.storage === "object") return file.stored && !SHARE
-      ? `<a class="attachment-placeholder" href="#" data-object-href="${escape_html(`/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`)}" data-file-name="${escape_html(file.file_name)}" title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${label}</a>`
+      ? (file.content_type === "application/pdf"
+        ? `<button type="button" class="attachment-placeholder" ${attachment_preview_attributes(file)} title="${escape_html(file.file_name)}">${label}</button>`
+        : `<a class="attachment-placeholder" href="#" data-object-href="${escape_html(`/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`)}" data-file-name="${escape_html(file.file_name)}" title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${label}</a>`)
       : `<span class="attachment-placeholder is-cleared" title="${escape_html(file.file_name)}">${label}</span>`;
     return previewable ? `<button type="button" class="attachment-placeholder" ${attachment_preview_attributes(file)} title="${escape_html(file.file_name)}">${label}</button>`
       : `<a class="attachment-placeholder" ${attachment_download_attributes(file)} download title="${escape_html(t("下载 {name}", { name: file.file_name }))}">${label}</a>`;
@@ -6230,7 +6232,12 @@ function object_attachment_markup(file) {
   const label = escape_html(t("下载 {name}", { name: file.file_name }));
   const link = `href="#" data-object-href="${escape_html(path)}" data-file-name="${name}"`;
   if (/^(audio|video)\//.test(file.content_type)) return object_media_markup(file, link, label);
-  return `<div class="attachment-file" data-object-state="stored"${attachment_local_title(file)}><a class="attachment-file-main" ${link} aria-label="${label}">${attachment_file_icon(file.file_name)}<span class="attachment-name"><span title="${name}">${name}</span><small>${escape_html(t("临时文件 · {size}", { size: attachment_size(file.size) }))}${expiry_markup(file) ? ` · ${expiry_markup(file)}` : ""}</small></span></a>
+  const meta = `${escape_html(t("临时文件 · {size}", { size: attachment_size(file.size) }))}${expiry_markup(file) ? ` · ${expiry_markup(file)}` : ""}`;
+  const body = `${attachment_file_icon(file.file_name)}<span class="attachment-name"><span title="${name}">${name}</span><small>${meta}</small></span>`;
+  const main = file.content_type === "application/pdf"
+    ? `<button type="button" class="attachment-file-main" ${attachment_preview_attributes(file)}>${body}</button>`
+    : `<a class="attachment-file-main" ${link} aria-label="${label}">${body}</a>`;
+  return `<div class="attachment-file" data-object-state="stored"${attachment_local_title(file)}>${main}
     ${attachment_actions(file)}</div>`;
 }
 
@@ -6287,22 +6294,18 @@ async function cloud_link(file, download = false) {
 
 /**
  * Look at a cloud space file without downloading it: an image in the image viewer, audio or video in a player that the
- * browser reads in parts, a PDF in a new tab (the file preview reads files whole, too much for these). Nothing of the
- * file is fetched before this, so messages never sign links just to be drawn.
+ * browser reads in parts, a PDF in the built-in file preview panel so neither desktop nor mobile navigates away from
+ * the room. Nothing of the file is fetched before this, so messages never sign links just to be drawn.
  */
 async function preview_cloud_file(file, images = []) {
   const type = String(file.content_type || "");
   if (type === "application/pdf") {
-    // Opened before the link is read, so the browser does not take it for a popup.
-    const tab = window.open("", "_blank");
-    try {
-      window.discuss_view?.write_tab_loading?.(tab, { title: file.file_name, label: t("正在打开…") });
-      const url = await cloud_link(file);
-      // The storage's page gets no handle back to this one.
-      if (tab) { tab.opener = null; tab.location.href = url; }
-      else window.location.assign(url);
-    } catch (error) { tab?.close(); throw error; }
-    return;
+    const target = { ...file, room_id: file.room_id || "cloud", cloud_preview: !file.room_attachment };
+    if (state.text_preview) {
+      state.text_preview(target);
+      return;
+    }
+    return preview_attachment(target);
   }
   if (type.startsWith("image/") && state.image_viewer) {
     const index = images.findIndex(item => item.id === file.id);
@@ -6385,16 +6388,11 @@ async function open_cloud_player(file) {
  * bytes go neither through the site nor the relay. A file the storage cannot give (503) or no longer has (410) turns its
  * card unavailable instead of leaving a link that fails again.
  */
-function download_object_file(event) {
-  const link = event.target.closest?.("a[data-object-href]");
-  if (!link) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const card = link.closest(".attachment-file");
-  request_json(`${link.dataset.objectHref}?link=1&download=1`).then((result) => {
+function trigger_object_download(path, file_name, card) {
+  request_json(`${path}?link=1&download=1`).then((result) => {
     const anchor = document.createElement("a");
     anchor.href = result.url;
-    anchor.download = link.dataset.fileName || "";
+    anchor.download = file_name || "";
     anchor.rel = "noopener";
     anchor.click();
   }).catch((error) => {
@@ -6402,11 +6400,20 @@ function download_object_file(event) {
       card.dataset.objectState = "unavailable";
       card.classList.add("is-cleared");
       card.querySelectorAll("a[data-object-href]").forEach(item => item.removeAttribute("href"));
+      card.querySelectorAll("button[data-preview-attachment]").forEach(item => { item.disabled = true; });
       const note = card.querySelector(".attachment-name small");
       if (note) note.textContent = error.status === 410 ? t("文件已不在对象存储中") : t("对象存储暂不可用");
     }
     notify("error", error.message);
   });
+}
+
+function download_object_file(event) {
+  const link = event.target.closest?.("a[data-object-href]");
+  if (!link) return;
+  event.preventDefault();
+  event.stopPropagation();
+  trigger_object_download(link.dataset.objectHref, link.dataset.fileName || "", link.closest(".attachment-file"));
 }
 
 const ATTACHMENT_ACTION_ICONS = {
@@ -6552,7 +6559,7 @@ function refresh_cloud_copy_controls(id) {
  * place either way (user #16458).
  */
 function attachment_cloud_block(file) {
-  if (!state.object_storage || SHARE) return null;
+  if (!state.object_storage || SHARE || file?.kind === "cloud_file") return null;
   if (!file?.id) return t("只有消息里的附件可以从这里转存到云盘");
   if (cloud_copied.has(file.id)) return t("已转存到云盘");
   check_cloud_copy(file);
@@ -6645,8 +6652,9 @@ function attachment_action(event) {
   }
   if (action === "cloud-preview") { run_action(() => preview_cloud_file(cloud_file)); return; }
   if (action === "object-download") {
-    const link = document.querySelector(`.attachment-file [data-attachment-more][data-attachment-id="${CSS.escape(id)}"]`)?.closest(".attachment-file")?.querySelector("a[data-object-href]");
-    link?.click();
+    const card = document.querySelector(`.attachment-file [data-attachment-more][data-attachment-id="${CSS.escape(id)}"]`)?.closest(".attachment-file");
+    const path = `/api/rooms/${encodeURIComponent(room_id)}/attachments/${encodeURIComponent(id)}/content`;
+    trigger_object_download(path, file_name, card);
     return;
   }
   if (action === "preview") {
@@ -7095,7 +7103,7 @@ async function wait_for_attachment_copy(route) {
  * resolving to a Uint8Array), or null where the file is read whole (this website, a share page).
  */
 function attachment_range_reader(file, { signal, on_cloud_switch } = {}) {
-  if (!state.remote_rooms || SHARE || !(Number(file.size) > 0)) return null;
+  if (file.storage === "object" || file.cloud_preview || !state.remote_rooms || SHARE || !(Number(file.size) > 0)) return null;
   const path = `/api/rooms/${encodeURIComponent(file.room_id)}/attachments/${encodeURIComponent(file.id)}/content`;
   // Until `settle` (the first page shown), the pieces are timed as one whole read: when the cloud would load the whole
   // file enough sooner, `on_cloud_switch(finish)` is called once to reopen it there (user #31588).
@@ -7177,7 +7185,10 @@ async function preview_attachment(input) {
   const known = file_name && content_type;
   const thumbnail = input.thumbnail_url || (input.thumbnail === "1" ? attachment_thumbnail_route({ room_id, id }) : "");
   const local_path = can_open_local() && (input.local_path || input.localPath);
+  const storage = input.storage || "", expires_at = input.expires_at || input.expiresAt || "";
   const file = known ? { room_id, id, file_name, content_type, size: Number(file_size) || 0, created_at: created_at || "", message_id,
+    ...(storage ? { storage } : {}), ...(expires_at ? { expires_at } : {}),
+    ...(input.cloud_preview ? { cloud_preview: true, ...(input.kind ? { kind: input.kind } : {}), ...(input.url ? { url: input.url } : {}) } : {}),
     ...(thumbnail ? { thumbnail_url: thumbnail } : {}), ...(local_path ? { local_path } : {}) }
     : await request_json(`/api/rooms/${encodeURIComponent(room_id)}/attachments/${encodeURIComponent(id)}`);
   if (state.attachment_preview !== preview) return;

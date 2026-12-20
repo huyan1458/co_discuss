@@ -1091,6 +1091,8 @@ test('paired large videos wait for explicit load and large downloads use signed 
   const pdf = attachment_range_reader({ ...file, content_type: 'application/pdf', size: 201 * mib });
   assert.equal(pdf.length, 201 * mib);
   assert.deepEqual(await pdf.read(0, 128), ['/api/rooms/room/attachments/attachment/content', 0, 128]);
+  assert.equal(attachment_range_reader({ ...file, content_type: 'application/pdf', storage: 'object', size: 10 * mib }), null);
+  assert.equal(attachment_range_reader({ ...file, content_type: 'application/pdf', cloud_preview: true, size: 10 * mib }), null);
   state.object_storage = true;
   cloudFailure = true;
   assert.equal(await requested_attachment_url(file, '/content'), 'blob:relay');
@@ -1098,6 +1100,46 @@ test('paired large videos wait for explicit load and large downloads use signed 
     ['/api/rooms/room/attachments/attachment/cloud-copy?purpose=outbound', true], ['relay', '/content'],
   ]);
   await assert.rejects(requested_attachment_url({ ...file, size: 2049 * mib }, '/content'), /本地网页下载/);
+});
+
+test('object-storage PDF attachments open in the built-in preview instead of navigating away', async () => {
+  const source = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const opened = [], downloads = [];
+  const state = { text_preview: file => opened.push(file) };
+  const { attachment_preview_attributes, object_attachment_markup, preview_cloud_file, trigger_object_download } = runInNewContext(
+    section('function attachment_preview_attributes(', 'function attachment_local_title(') +
+    section('function object_attachment_markup(', 'const TRANSPARENT_VIDEO_POSTER =') +
+    section('async function preview_cloud_file(', 'async function open_cloud_player(') +
+    section('function trigger_object_download(', 'function download_object_file(') +
+    '({ attachment_preview_attributes, object_attachment_markup, preview_cloud_file, trigger_object_download })', {
+      state, SHARE: false, escape_html: String, t: (s, p = {}) => Object.entries(p).reduce((a, [k, v]) => a.replace(`{${k}}`, v), s),
+      attachment_kind: () => ['PDF'], attachment_size: () => '6.6 MiB', attachment_file_icon: () => '',
+      attachment_local_title: () => '', attachment_actions: () => '', expiry_markup: () => '7 天后过期', expired: () => false,
+      window: { open() { throw new Error('should not open new tab'); }, location: { assign() { throw new Error('should not navigate'); } } },
+      request_json: async path => { downloads.push(path); return { url: 'https://storage.example/dl' }; },
+      document: { createElement: () => ({ click() { downloads.push('clicked'); } }) },
+      notify() {},
+    });
+  const pdf = { id: 'a1', room_id: 'r1', file_name: 'proof.pdf', content_type: 'application/pdf', size: 6920601, storage: 'object', stored: true, expires_at: '2099-01-01T00:00:00Z' };
+  const zip = { ...pdf, id: 'a2', file_name: 'pack.zip', content_type: 'application/zip' };
+  const pdf_html = object_attachment_markup(pdf);
+  assert.match(pdf_html, /<button type="button" class="attachment-file-main" data-preview-attachment="a1"/);
+  assert.match(pdf_html, /data-storage="object"/);
+  assert.match(pdf_html, /data-expires-at="2099-01-01T00:00:00Z"/);
+  assert.doesNotMatch(pdf_html, /data-object-href/);
+  assert.match(object_attachment_markup(zip), /<a class="attachment-file-main" href="#" data-object-href=/);
+  await preview_cloud_file({ ...pdf, room_attachment: true });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].id, 'a1');
+  assert.equal(opened[0].cloud_preview, false);
+  await preview_cloud_file({ id: 'c1', kind: 'cloud_file', file_name: 'drive.pdf', content_type: 'application/pdf', url: '/api/cloud-files/c1/content' });
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1].room_id, 'cloud');
+  assert.equal(opened[1].cloud_preview, true);
+  trigger_object_download('/api/rooms/r1/attachments/a1/content', 'proof.pdf', null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(downloads, ['/api/rooms/r1/attachments/a1/content?link=1&download=1', 'clicked']);
 });
 
 test('hosted attachments prefer cloud for large files and keep small files on HTTP unless requested', async () => {

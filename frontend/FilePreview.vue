@@ -117,7 +117,7 @@ const preview_crumbs = computed(() => tab.value?.metadata?.stage_only ? [{ name:
   : tab.value?.archive ? active_path.value.split("/").map((name, index, parts) => ({ name, path: parts.slice(0, index + 1).join("/") }))
   // An attachment's local copy sits under an internal store folder: the crumbs name it by its own file name, and the
   // full path stays in the row's hover title (2026-12-13 user #31762).
-  : tab.value?.attachment ? [{ name: t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
+  : tab.value?.attachment ? [{ name: tab.value.attachment.kind === "cloud_file" ? t('云空间') : t('消息附件'), path: "" }, { name: active_path.value, path: active_path.value }]
   : crumbs_of(tab.value?.directory || "", active_path.value, local_open.value));
 const preview_name = computed(() => tab_name(tab.value));
 const preview_type = computed(() => tab_type(tab.value));
@@ -725,7 +725,7 @@ async function load(item, { via_cloud = false } = {}) {
       ? bridge.attachment_range_reader(item.attachment, { signal,
         ...(!item.auto_cloud_attempted && !item.refreshing_preview ? { on_cloud_switch: finish => switch_pdf_to_cloud(item, request, finish) } : {}) })
       : null;
-    if (item.attachment && (!item.attachment.url || via_cloud) && !item.archive && !pdf_range) {
+    if (item.attachment && (!item.attachment.url || item.attachment.cloud_preview || item.attachment.storage === "object" || via_cloud) && !item.archive && !pdf_range) {
       const on_cloud = (enabled = true) => {
         if (request !== item.request || signal?.aborted) return;
         item.auto_cloud_attempted = true;
