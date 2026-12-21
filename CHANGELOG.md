@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.97 (2026-12-21 22:02)
+
+- Changed: Optional bundled skills are now selected by default during setup, and Hosting service is removed from the install menu (configure remote access in the admin panel).
+- Changed: The AI software list now matches the New Room platform order, with each desktop app listed right after its CLI.
+- Fixed: The startup loading animation could restart or show twice while opening the workspace.
+
 ## 0.6.96 (2026-12-20 08:26)
 
 - New: PDF previews can now be opened in a separate tab using “Open in a new tab”.
