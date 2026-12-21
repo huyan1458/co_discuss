@@ -16,6 +16,10 @@ export const tokens = (count) => count >= 999_500 ? `${(count / 1e6).toFixed(1).
 export function remaining_fraction(used) {
   return Number.isFinite(used) ? Math.max(0, Math.min(1, 1 - used)) : null;
 }
+/** Whether a quota window carries an active reading (not an uninitialized `used: 0` with `resets_at: 0`). */
+export function has_window_reading(window) {
+  return Number.isFinite(window?.used) && !(window.used === 0 && window.resets_at === 0);
+}
 const remaining_percent = (used) => {
   const remaining = remaining_fraction(used);
   return remaining === null ? '—' : `${remaining > 0 ? Math.max(1, Math.round(remaining * 100)) : 0}%`;
@@ -98,7 +102,7 @@ export function used_level(fraction) {
 /** The most used window as `{text: '7d 99%', level}`, or null when the quota has none. */
 export function quota_peak(quota) {
   const top = [...quota?.windows || []].sort((left, right) => right.used - left.used)[0];
-  return top ? { text: `${window_label(top)} ${remaining_percent(top.used)}`, level: used_level(top.used) } : null;
+  return top ? { text: `${window_label(top)} ${cell_text(top)}`, level: used_level(top.used) } : null;
 }
 
 function window_label(item) {
@@ -132,7 +136,7 @@ export function shown_windows(quota) {
     ? [{ kind: 'five_hour', minutes: 300, group, open: true }, ...items] : items);
 }
 
-const window_reading = (item) => item.open ? t('{name} 不限', { name: window_label(item) }) : `${window_label(item)} ${remaining_percent(item.used)}`;
+const window_reading = (item) => item.open ? t('{name} 不限', { name: window_label(item) }) : `${window_label(item)} ${cell_text(item)}`;
 
 /** One group's windows in a line, `5h 不限 · 7d 44%`; the group of the model a member uses when given `for_model`. */
 export function quota_line(quota) {
@@ -156,8 +160,8 @@ export function quota_title(quota) {
   const lines = (quota.windows || []).map((item) => {
     const name = `${item.group ? `${item.group} ` : ''}${window_label(item)}`;
     return item.resets_at
-      ? t('{name} 剩余 {value1}，{time} 重置', { name, value1: remaining_percent(item.used), time: reset_time(item.resets_at) })
-      : t('{name} 剩余 {value1}', { name, value1: remaining_percent(item.used) });
+      ? t('{name} 剩余 {value1}，{time} 重置', { name, value1: cell_text(item), time: reset_time(item.resets_at) })
+      : t('{name} 剩余 {value1}', { name, value1: cell_text(item) });
   });
   if (quota.balance) lines.push(t('余额 {amount} {currency}', { amount: quota.balance.amount, currency: quota.balance.currency }));
   if (quota.updated_at) lines.push(t('读取于 {time}', { time: clock(quota.updated_at) }));
@@ -326,12 +330,12 @@ export function pinned_lines(view, lines = quota_lines(view)) {
 
 /** A window cell's text: `65%`, `∞` where there is no such limit, `—` where nothing was read. */
 export function cell_text(window) {
-  return window?.open ? '∞' : remaining_percent(window?.used);
+  return window?.open ? '∞' : has_window_reading(window) ? remaining_percent(window.used) : '—';
 }
 
 /** A compact window reading with its meaning spelled out for tooltips and screen readers. */
 export function cell_detail(window) {
   if (window?.reset) return t('已重置');
   if (window?.open) return t('不限');
-  return Number.isFinite(window?.used) ? t('剩余 {value1}', { value1: cell_text(window) }) : '—';
+  return has_window_reading(window) ? t('剩余 {value1}', { value1: cell_text(window) }) : '—';
 }

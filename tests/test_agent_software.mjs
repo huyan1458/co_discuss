@@ -313,3 +313,28 @@ test('agent-software reports non-blocking version_warning across adapters and re
   assert.equal(dsh_old.restricted_access?.version, '0.2.1');
   assert.equal(dsh_old.version_warning, undefined);
 });
+
+test('software list follows platform order with each app immediately after its cli', async t => {
+  const home = home_with_device(t);
+  const listed = await agent_software_command(home, {}, quiet_network);
+  assert.deepEqual(listed.items.map(item => item.id), [
+    'claude',
+    'codex_cli',
+    'codex',
+    'antigravity_cli',
+    'antigravity',
+    'grok_cli',
+    'deepseek_harness',
+    'doubao',
+    'codebuddy',
+    'trae_cli',
+    'trae_app',
+    'cursor',
+  ]);
+  const cached = await agent_software_command(home, {}, {
+    browser: true,
+    env: {},
+    now: Date.now() + 1000,
+  });
+  assert.deepEqual(cached.items.map(item => item.id), listed.items.map(item => item.id));
+});

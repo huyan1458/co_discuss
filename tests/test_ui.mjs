@@ -109,6 +109,8 @@ test("account quota readings show the remaining share and preserve exhaustion, u
   assert.equal(remaining_fraction(1), 0);
   assert.equal(cell_text({ open: true }), "∞");
   assert.equal(cell_text(null), "—");
+  assert.equal(cell_text({ kind: "five_hour", used: 0, resets_at: 0 }), "—");
+  assert.equal(cell_text({ kind: "five_hour", used: 0, resets_at: 1797836948 }), "100%");
   assert.equal(quota_line(quota), "5h 不限 · 7d 58%");
   assert.equal(quota_text(quota), "5h 不限 · 7d 58%");
   assert.equal(quota_title(quota), "7d 剩余 58%");

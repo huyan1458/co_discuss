@@ -52,8 +52,8 @@ export async function ask_hosting(home, options, { ask, show, interactive = Bool
   if (!interactive || options.yes || options['public-host']) return;
   const current = entry_settings(home).tunnel;
   for (;;) {
-    const answer = (await ask(t('外网域名：须已托管在 Cloudflare，如 codiscuss.example.com'),
-      current ? t('当前 {value1}，直接回车保持', { value1: current.host }) : t('直接回车则只在本机用'))).trim();
+    const answer = (await ask(t('托管账号的 Cloudflare 隧道域名（可选），如 codiscuss.example.com'),
+      current ? t('当前 {value1}，直接回车保持', { value1: current.host }) : t('直接回车跳过，稍后可在管理面板配置中转或隧道'))).trim();
     if (!answer) return;
     try { options['public-host'] = tunnel_host(answer); break; }
     catch (error) { show(error.message, []); }
@@ -91,7 +91,7 @@ export async function configure_hosting(home, options, { interactive = Boolean(p
   }
   const saved = save_entry_settings(home, changes);
   lines.unshift(t('登录入口：本机 {value1} 端口，托管服务开启后由管理面板启动', { value1: saved.port }));
-  if (!saved.tunnel && !options['public-host']) lines.push(t('未设外网地址，仅本机可访问；有托管在 Cloudflare 的域名时，加 --public-host 域名 重新运行'));
+  if (!saved.tunnel && !options['public-host']) lines.push(t('未设 Cloudflare 隧道域名；稍后可在管理面板配置自建中转或 Cloudflare 隧道'));
   if (!already_enabled) lines.push(t('只安装组件，启用在管理面板 → 设置 → 托管服务'));
   else if (existsSync(launcher_path(home))) { set_autostart(true, home); lines.push(t('已开启登录 Windows 时自动启动')); }
   else issues.push(t('还没有“共议”程序，没有开启登录自启：重新运行 setup 并勾选创建桌面快捷方式'));

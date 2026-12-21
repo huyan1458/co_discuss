@@ -130,10 +130,6 @@ async function send(action) {
   await write(question, "answer", payload);
 }
 
-async function cancel() {
-  const question = current.value;
-  if (question) await write(question, "cancel", { version: question.version });
-}
 </script>
 
 <template>
@@ -148,8 +144,6 @@ async function cancel() {
         <UButton :icon="minimized ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" size="xs" color="neutral" variant="ghost"
           :aria-label="minimized ? t('展开答题卡') : t('收起答题卡')" :title="minimized ? t('展开答题卡') : t('收起答题卡')" :aria-expanded="!minimized"
           @click="minimized = !minimized" />
-        <UButton icon="i-lucide-x" size="xs" color="neutral" variant="ghost" :aria-label="t('取消这个问题')"
-          :title="t('取消这个问题；绑定接力的问题取消后接力停止')" @click="cancel" />
       </header>
       <template v-if="!minimized">
         <div ref="body" class="question-body" tabindex="-1" @keydown.enter.self="on_enter">
@@ -212,7 +206,8 @@ async function cancel() {
 /* The title bar's frosted glass: messages scrolling behind the card stay out of the way of its text. */
 .question-card { display: flex; flex-direction: column; max-height: min(60vh, 520px); margin: 0 12px 8px; border: 1px solid var(--channel-edge-float, var(--ui-border)); border-radius: 14px; background: var(--channel-glass-bg, var(--channel-topbar-bg)); box-shadow: var(--channel-shadow-panel); -webkit-backdrop-filter: var(--channel-glass-filter); backdrop-filter: var(--channel-glass-filter); font-size: 13px; line-height: 20px; overflow: hidden; }
 .question-card.is-minimized { max-height: none; }
-.question-head { display: flex; align-items: center; gap: 2px; padding: 8px 8px 2px 14px; }
+.question-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 2px 14px; }
+.question-head :deep(button) { flex-shrink: 0; justify-content: center; min-width: 28px; min-height: 28px; }
 .question-heading { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
 .question-eyebrow { color: var(--ui-primary); font-size: 12px; font-weight: 600; line-height: 18px; }
 .question-meta, .question-scope, .question-status, .question-progress { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
@@ -259,8 +254,8 @@ async function cancel() {
 /* Phone width: compact typography and spacing so more options fit inside 45dvh, and the room's own actions drop under the pager. */
 @media (max-width: 700px) {
   .question-card { max-height: 45dvh; max-height: round(45dvh, 1px); margin: 0 0 5px; border-radius: 11px; font-size: 12px; line-height: 18px; }
-  .question-head { gap: 0; padding: 5px 6px 2px 10px; }
-  .question-head :deep(button) { padding: 3px; }
+  .question-head { gap: 8px; padding: 5px 6px 2px 10px; }
+  .question-head :deep(button) { min-width: 34px; min-height: 34px; padding: 0; }
   .question-heading { gap: 0 6px; }
   .question-eyebrow, .question-meta { font-size: 11px; line-height: 14px; }
   .question-card.is-minimized .question-head { padding-bottom: 5px; }

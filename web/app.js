@@ -13854,6 +13854,7 @@ async function initialize() {
     set_connection(true);
   } catch (error) { set_connection(false); show_toast(error.message, true); }
   state.rooms_loading = false;
+  window.__CODISCUSS_SHELL_OVERLAY__?.finish?.();
   prefetched.clear();
   publish_view();
   if (moss_notification_link === "settings" || moss_notification_link === "private-settings") {
@@ -14146,6 +14147,7 @@ async function initialize_share() {
   } catch (error) { notify("error", error.message); }
   set_connection(true);
   state.rooms_loading = false;
+  window.__CODISCUSS_SHELL_OVERLAY__?.finish?.();
   publish_view();
 }
 
@@ -14168,6 +14170,7 @@ async function initialize_order() {
   } catch (error) { notify("error", error.message); }
   set_connection(true);
   state.rooms_loading = false;
+  window.__CODISCUSS_SHELL_OVERLAY__?.finish?.();
   publish_view();
   // The tab carries the service's name; it is known once the service is read, before any change is announced.
   const name_tab = () => { document.title = t("{title} · CoDiscuss", { title: order.title() || t("服务") }); };

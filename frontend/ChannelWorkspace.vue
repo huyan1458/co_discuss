@@ -52,6 +52,10 @@ import OrderRail from "./order/OrderRail.vue";
 import { format_duration } from "./LimitPicker.vue";
 
 const { view, bridge, field, act, is_running } = inject("discussion");
+const shell_overlay_active = ref(Boolean(typeof window !== "undefined" && window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__));
+const on_shell_overlay_done = () => { shell_overlay_active.value = false; };
+onMounted(() => { window.addEventListener("codiscuss-shell-overlay-done", on_shell_overlay_done, { once: true }); });
+onBeforeUnmount(() => { window.removeEventListener("codiscuss-shell-overlay-done", on_shell_overlay_done); });
 const room = computed(() => view.value.room);
 // A share page: one room, read only, with its messages and executions and nothing that would change it.
 const share = computed(() => view.value.share);
@@ -1221,7 +1225,7 @@ function resize_nav_by_key(event) {
           </div>
           <div class="channel-composer-note"><span>{{ creating_preview.recipient }}</span><span class="channel-composer-quota"><AccountQuotas pill preview /></span></div>
         </div></div></section></div></div>
-      <div v-else-if="view.rooms_loading && !middle_page" class="grid flex-1 place-content-center text-muted"><LoadingOrb state="working" :size="64" :label="t('正在读取房间…')" /></div>
+      <div v-else-if="view.rooms_loading && !middle_page" class="grid flex-1 place-content-center text-muted"><LoadingOrb v-if="!shell_overlay_active" state="working" :size="64" :label="t('正在读取房间…')" /></div>
       <RoomWelcome v-else-if="!middle_page" />
     </main>
     <input ref="workflow_zip" type="file" accept=".zip,application/zip" hidden @change="workflow_library.on_zip" />

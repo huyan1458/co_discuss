@@ -31,6 +31,8 @@ const NPM_PREFIX_TIMEOUT_MS = 5000;
 const CACHE_FILE = 'software-latest-cache.json';
 const LIST_CACHE_FILE = 'software-list-cache.json';
 const LIST_CACHE_TTL_MS = 10 * 60 * 1000;
+// Matches DEFAULT_PLATFORM_ORDER in frontend/member-actions.js so Settings → AI 软件 follows the New Room platform order.
+const SOFTWARE_PLATFORM_ORDER = ['Claude', 'Codex', 'Antigravity', 'Grok', 'DSH', 'Doubao', 'CodeBuddy', 'TRAE'];
 const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const latest_memory = new Map();
@@ -330,6 +332,22 @@ export function busy_adapters(home, now = Date.now()) {
   return busy;
 }
 
+function sort_catalog_items(items) {
+  const platform_rank = (platform) => {
+    const index = SOFTWARE_PLATFORM_ORDER.indexOf(platform);
+    return index === -1 ? SOFTWARE_PLATFORM_ORDER.length : index;
+  };
+  const kind_rank = (kind) => (kind === 'cli' ? 0 : kind === 'app' ? 1 : 2);
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => (
+      platform_rank(a.item.platform) - platform_rank(b.item.platform)
+      || kind_rank(a.item.kind) - kind_rank(b.item.kind)
+      || a.index - b.index
+    ))
+    .map(entry => entry.item);
+}
+
 function build_catalog_targets() {
   const probe_clients = setup_clients();
   const seen_adapters = new Set();
@@ -366,7 +384,7 @@ function build_catalog_targets() {
       manual_only: false,
     });
   }
-  return targets;
+  return sort_catalog_items(targets);
 }
 
 function configured_location_for(participants, target) {
@@ -626,7 +644,7 @@ function overlay_live_state(home, snapshot, env = process.env) {
   });
   return {
     ...snapshot,
-    items,
+    items: sort_catalog_items(items),
     can_update: !is_hosted_account(home, env),
     disabled_software,
     job: read_update_job(home),

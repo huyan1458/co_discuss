@@ -220,16 +220,16 @@ async function selected_clients(options, detected, existing) {
  * --workflows. Never remembered.
  * Launcher: always offered to an interactive run on Windows, checked while the exe or its desktop shortcut is missing and
  * unchecked (to rebuild) once both exist; a non-interactive run never builds it (`codiscuss launcher` does).
- * Hosting components: offered unchecked on Windows, unless an explicit option already selects or skips them.
+ * Hosting components: not offered in the interactive setup menu; use the admin panel to set up remote access / hosting, or pass --hosting explicitly on Windows.
  */
-/** Build the unchecked interactive tree group for optional shipped skills in the current CLI language. */
+/** Build the interactive tree group (all checked by default) for optional shipped skills in the current CLI language. */
 export function optional_skill_group(skills = shipped_optional_skills( undefined ), locale) {
   const list = locale ? shipped_optional_skills(locale) : skills;
   return {
     key: 'optional_skills',
     label: t('可选随包技能', undefined, locale),
     description: t('把安装包附带的可选技能装进已选软件的技能目录；本地已存在且有改动时保留原件并报告冲突，不静默覆盖', undefined, locale),
-    items: list.map(item => ({ label: item.label, hint: item.name, description: item.description, checked: false })),
+    items: list.map(item => ({ label: item.label, hint: item.name, description: item.description, checked: true })),
   };
 }
 
@@ -239,7 +239,6 @@ async function install_choices(options, home, has_clients = true) {
   const windows = process.platform === 'win32';
   const offer_optional_skills = options['optional-skills'] === undefined && optional_skills.length > 0 && has_clients;
   const offer_workflows = options.workflows === undefined && shipped.length;
-  const offer_hosting = windows && !(options.hosting || options['no-hosting'] || options['public-host'] || options['entry-port']);
   const defaults = { optional_skills: options['optional-skills'] ? optional_skills.map(item => item.name) : [],
     workflows: options.workflows ? shipped.map(item => item.name) : [], launcher: false,
     hosting: hosting_requested(options) };
@@ -257,16 +256,13 @@ async function install_choices(options, home, has_clients = true) {
     items: [installed
       ? { label: t('重新生成“共议”快捷方式'), hint: 'launcher', description: t('已经有了；Node 或共议的安装位置变了、双击打不开时再勾选'), checked: false }
       : { label: t('创建“共议”快捷方式'), hint: 'launcher', description: t('用本机自带的 C# 编译器生成 共议.exe，不下载任何东西'), checked: true }] });
-  if (offer_hosting) groups.push({ key: 'hosting', label: t('托管服务'),
-    items: [{ label: t('安装托管所需组件'), hint: 'hosting', description: t('只安装组件，启用在管理面板 → 设置 → 托管服务'),
-      checked: defaults.hosting }] });
   const picked = await tree_prompt(t('安装配置'), groups);
   const chosen = key => picked[groups.findIndex(group => group.key === key)];
   return {
     optional_skills: offer_optional_skills ? optional_skills.filter((_, index) => chosen('optional_skills')[index]).map(item => item.name) : defaults.optional_skills,
     workflows: offer_workflows ? shipped.filter((_, index) => chosen('workflows')[index]).map(item => item.name) : defaults.workflows,
     launcher: windows && chosen('launcher')[0],
-    hosting: offer_hosting ? chosen('hosting')[0] : defaults.hosting,
+    hosting: defaults.hosting,
   };
 }
 
