@@ -24,6 +24,8 @@ const emit = defineEmits(["update:open"]);
 const { state, reload, notify } = inject("panel");
 
 const step = ref("code"), code = ref(""), busy = ref(false);
+// Collapsible otpauth QR for importing into an authenticator app (keeps the dialog to one main QR code).
+const show_authenticator_qr = ref(false);
 // Set once the switch failed to release a hosted account on an old entry that cannot be reached: it may then be forced.
 const forceable = ref(false);
 // Hosted accounts whose external experts were turned back on under the new entry: their new addresses must be sent on.
@@ -31,6 +33,88 @@ const reenabled = ref([]);
 const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
 const just_bound = ref(false);
 let connect_poll = null;
+// Local RFC 6238 TOTP (2FA Secret + real-time 6-digit code widget, computed entirely offline via WebCrypto HMAC-SHA1).
+const TOTP_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const totp = ref(null), totp_busy = ref(false), totp_code_now = ref(""), totp_left = ref(30), totp_qr = ref("");
+let totp_timer = null;
+
+function base32_to_bytes(text) {
+  const clean = String(text || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of clean) {
+    const idx = TOTP_ALPHABET.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  return new Uint8Array(out);
+}
+async function compute_totp_local(secret_raw, now_ms = Date.now()) {
+  const key_bytes = base32_to_bytes(secret_raw);
+  if (!key_bytes.length || !globalThis.crypto?.subtle) return "";
+  const step = Math.floor(now_ms / 1000 / 30);
+  const counter = new Uint8Array(8);
+  let v = BigInt(step);
+  for (let i = 7; i >= 0; i--) { counter[i] = Number(v & 0xffn); v >>= 8n; }
+  const key = await crypto.subtle.importKey("raw", key_bytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, counter));
+  const off = sig[sig.length - 1] & 0x0f;
+  const bin = ((sig[off] & 0x7f) << 24) | ((sig[off + 1] & 0xff) << 16) | ((sig[off + 2] & 0xff) << 8) | (sig[off + 3] & 0xff);
+  return String(bin % 1000000).padStart(6, "0");
+}
+function stop_totp_timer() {
+  if (totp_timer) { clearInterval(totp_timer); totp_timer = null; }
+}
+async function tick_totp() {
+  if (!totp.value?.secret_raw) return;
+  const now = Date.now();
+  totp_left.value = Math.max(1, 30 - (Math.floor(now / 1000) % 30));
+  totp_code_now.value = await compute_totp_local(totp.value.secret_raw, now);
+}
+function start_totp_timer() {
+  stop_totp_timer();
+  void tick_totp();
+  totp_timer = setInterval(() => { void tick_totp(); }, 1000);
+}
+function apply_totp(data) {
+  totp.value = data;
+  totp_qr.value = data?.otpauth_url ? renderSVG(data.otpauth_url, { border: 1 }) : "";
+  totp_code_now.value = data?.code || "";
+  totp_left.value = data?.remaining_seconds || 30;
+  start_totp_timer();
+}
+async function load_totp() {
+  try { apply_totp(await call("site/totp")); } catch { /* Optional */ }
+}
+async function regenerate_totp_secret() {
+  totp_busy.value = true;
+  try {
+    apply_totp(await call("site/totp", { action: "regenerate" }));
+    notify("info", t("已重新生成 2FA Secret，旧密钥已立即失效"));
+  } catch (failure) { notify("error", failure.message); }
+  finally { totp_busy.value = false; }
+}
+async function update_totp_flag(patch) {
+  totp_busy.value = true;
+  try { apply_totp(await call("site/totp", { action: "update", ...patch })); }
+  catch (failure) { notify("error", failure.message); }
+  finally { totp_busy.value = false; }
+}
+const totp_code_display = computed(() => totp_code_now.value.length === 6 ? `${totp_code_now.value.slice(0, 3)} ${totp_code_now.value.slice(3)}` : "------");
+const totp_pair_url = computed(() => {
+  if (!totp.value?.enabled || !totp_code_now.value || !site.value) return "";
+  const machine = totp.value.machine || "";
+  const fp = totp.value.fingerprint || "";
+  return `${site.value}/#pair=${totp_code_now.value}${machine ? `&machine=${machine}` : ""}${fp ? `&fp=${fp}` : ""}${totp.value.without_passkey ? "&nopk=1" : ""}`;
+});
+const totp_pair_qr = computed(() => totp_pair_url.value ? renderSVG(totp_pair_url.value, { border: 1 }) : "");
+async function copy_text_ok(value, message) {
+  if (!value) return;
+  try { await navigator.clipboard.writeText(value); notify("info", message); }
+  catch { notify("error", t("复制失败")); }
+}
 const site = computed(() => state.value.online_site || "");
 const relay_connected = computed(() => state.value.relay_health?.state === "connected");
 const show_ready_banner = computed(() => Boolean(site.value) && (props.justEnabled || just_bound.value));
@@ -66,10 +150,11 @@ function ensure_connect_poll() {
     try { await reload(); } catch { /* Retry on next tick */ }
   }, 1500);
 }
-onUnmounted(stop_connect_poll);
+onUnmounted(() => { stop_connect_poll(); stop_totp_timer(); });
 
 watch(() => props.open, (open) => {
   stop_connect_poll();
+  stop_totp_timer();
   if (!open) return;
   step.value = props.start === "pair" ? "pair" : "code";
   just_bound.value = false;
@@ -77,8 +162,9 @@ watch(() => props.open, (open) => {
   forceable.value = false;
   reenabled.value = [];
   invite.value = null;
+  show_authenticator_qr.value = false;
   if (step.value === "pair") {
-    make_invite();
+    load_totp();
     ensure_connect_poll();
   }
 }, { immediate: true });
@@ -97,7 +183,8 @@ async function bind() {
     await reload();
     just_bound.value = true;
     step.value = "pair";
-    make_invite();
+    show_authenticator_qr.value = false;
+    load_totp();
     ensure_connect_poll();
   } catch (failure) {
     if (switching.value && failure.code === "release_failed") forceable.value = true;
@@ -176,32 +263,60 @@ async function copy_docker_command() {
             ? t('已连接到 {value1}，现在用手机扫描下方二维码即可完成配对。', { value1: site })
             : t('已启用 {value1}，正在建立中转连接… 稍候片刻即可扫码。', { value1: site }) }}
         </p>
-        <div class="way-pair">
-          <!-- The QR box keeps its size while there is no code yet, so the text beside it does not move. -->
-          <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
-          <div v-if="invite?.svg" class="way-qr" :aria-label="t('配对二维码')" v-html="invite.svg" />
-          <div v-else class="way-qr is-empty" :aria-label="t('配对二维码')">
-            <span>{{ inviting ? t('正在生成…') : !can_pair ? t('请先勾选“免通行密钥”') : t('选项已变更，请点击“生成”') }}</span>
+        <section v-if="totp" class="way-totp" :aria-label="t('2FA 动态配对码')">
+          <div class="way-totp-head">
+            <strong>{{ t('2FA 动态配对') }}</strong>
+            <span class="panel-pill" :class="totp.enabled ? 'is-green' : ''">{{ totp.enabled ? t('已启用') : t('已停用') }}</span>
+            <button type="button" class="panel-button is-plain is-small" :disabled="totp_busy" @click="update_totp_flag({ enabled: !totp.enabled })">
+              {{ totp.enabled ? t('停用') : t('启用') }}
+            </button>
           </div>
-          <div class="way-pair-text">
-            <p>{{ t('用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入电脑编号和配对码：') }}</p>
-            <p class="way-pair-code" :class="{ invisible: !invite }">{{ invite?.code || 'XXXX-XXXX-XXXX' }}</p>
-            <div class="way-pair-machine" :class="{ invisible: !invite?.machine }">
-              <span class="fine-print">{{ t('电脑编号') }}</span>
-              <div class="way-pair-machine-row">
-                <code>{{ invite?.machine || '00000000000000000000000000000000' }}</code>
-                <button type="button" class="panel-button is-plain is-small" :disabled="!invite?.machine" @click="copy_machine">{{ t('复制') }}</button>
+          <div class="way-pair">
+            <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own live 2FA pairing link -->
+            <div v-if="totp_pair_qr" class="way-qr" :aria-label="t('配对二维码')" v-html="totp_pair_qr" />
+            <div v-else class="way-qr is-empty" :aria-label="t('配对二维码')">
+              <span>{{ totp.enabled ? t('正在生成…') : t('已停用，请先启用') }}</span>
+            </div>
+            <div class="way-totp-main">
+              <p class="fine-print way-ip-note">{{ t('手机相机扫码直接连；或打开网站输入电脑编号与下方 6 位动态码：') }}</p>
+              <div class="way-totp-code-row">
+                <span class="way-totp-code" :aria-live="'polite'">{{ totp_code_display }}</span>
+                <span class="way-totp-left">{{ totp_left }}s</span>
+                <button type="button" class="panel-button is-outline is-small" :disabled="!totp_code_now" @click="copy_text_ok(totp_code_now, t('已复制 2FA 验证码'))">{{ t('复制验证码') }}</button>
+              </div>
+              <div class="way-totp-bar" aria-hidden="true"><span :style="{ width: `${Math.round((totp_left / 30) * 100)}%` }" /></div>
+              <div v-if="totp.machine" class="way-totp-secret">
+                <span class="fine-print">{{ t('电脑编号') }}</span>
+                <div class="way-pair-machine-row">
+                  <code>{{ totp.machine }}</code>
+                  <button type="button" class="panel-button is-plain is-small" @click="copy_text_ok(totp.machine, t('已复制电脑编号'))">{{ t('复制') }}</button>
+                </div>
               </div>
             </div>
-            <p class="fine-print" :class="{ invisible: !invite }">{{ invite ? t('{value1} 前有效（2 分钟），只能用一次{value2}{value3}。', { value1: date(invite.expires_at), value2: invite.temporary ? t('；临时设备只授权 1 天') : '', value3: invite.without_passkey ? t('；允许不用通行密钥') : '' }) : '—' }}</p>
           </div>
-        </div>
-        <div class="way-pair-options">
-          <UCheckbox v-model="without_passkey" :label="t('免通行密钥')" />
-          <UCheckbox v-model="temporary" :label="t('临时设备')" />
-          <button type="button" class="panel-button is-outline is-small" :disabled="inviting || !can_pair" :title="can_pair ? undefined : t('请先勾选“免通行密钥”')" @click="make_invite">
-            <UIcon :name="inviting ? 'i-lucide-loader' : 'i-lucide-refresh-cw'" :class="{ 'animate-spin': inviting }" />{{ invite ? t('重新生成') : t('生成') }}</button>
-        </div>
+          <div class="way-totp-secret">
+            <span class="fine-print">{{ t('2FA Secret（兼容 Google Authenticator / https://2fa.cn/）') }}</span>
+            <div class="way-pair-machine-row">
+              <code>{{ totp.secret }}</code>
+              <button type="button" class="panel-button is-plain is-small" @click="copy_text_ok(totp.secret_raw, t('已复制 2FA Secret'))">{{ t('复制') }}</button>
+              <button type="button" class="panel-button is-plain is-small" @click="show_authenticator_qr = !show_authenticator_qr">
+                {{ show_authenticator_qr ? t('收起验证器码') : t('导入验证器') }}
+              </button>
+            </div>
+          </div>
+          <div v-if="show_authenticator_qr && totp_qr" class="way-totp-import">
+            <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own otpauth URL -->
+            <div class="way-totp-qr" :aria-label="t('2FA 二维码')" v-html="totp_qr" />
+            <p class="fine-print way-ip-note">{{ t('用 Google Authenticator、1Password 或 Apple 密码扫描此码保存密钥，以后随时可取 6 位动态码。') }}</p>
+          </div>
+          <div class="way-totp-actions">
+            <UCheckbox :model-value="totp.without_passkey" :label="t('免通行密钥')" :disabled="totp_busy" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
+            <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="regenerate_totp_secret">
+              <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': totp_busy }" />{{ t('重新生成 Secret') }}
+            </button>
+          </div>
+          <p class="fine-print way-ip-note">{{ t('本机浏览器离线实时计算，不向第三方发送密钥。每个动态码仅限使用一次，连续输错 5 次锁定 5 分钟。') }}</p>
+        </section>
         <p v-if="reenabled.length" class="panel-note is-amber"><UIcon name="i-lucide-triangle-alert" />{{ t('这些托管账号的外部专家已在新入口重新开启，地址变了，请把新地址重新发给外部专家：{value1}', { value1: reenabled.join('、') }) }}</p>
         <p v-if="ip_address" class="fine-print way-ip-note">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
         <div class="panel-form-foot">
@@ -219,6 +334,9 @@ async function copy_docker_command() {
 .way-cmd code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 .way-warning { align-items: flex-start; }
 .way-warning ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
+.way-pair-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--panel-tint); border: 1px solid var(--panel-line); }
+.way-pair-tab { flex: 1; padding: 6px 10px; border-radius: 7px; border: 0; background: transparent; color: var(--panel-faint); font-size: 13px; font-weight: 500; cursor: pointer; }
+.way-pair-tab.is-active { background: var(--panel-bg, #fff); color: var(--panel-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .way-pair { display: flex; gap: 16px; align-items: flex-start; }
 .way-qr { flex: none; width: 168px; height: 168px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--panel-tint); overflow: hidden; }
 .way-qr.is-empty { display: flex; align-items: center; justify-content: center; padding: 14px; text-align: center; color: var(--panel-faint); font-size: 12px; line-height: 1.5; }
@@ -233,7 +351,25 @@ async function copy_docker_command() {
 .way-pair-options > button { margin-left: auto; }
 .fine-print { color: var(--panel-faint); font-size: 12px; line-height: 1.6; }
 .way-ip-note { margin: 0; }
+.way-totp { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--panel-tint); }
+.way-totp-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.way-totp-head > button { margin-left: auto; }
+.way-totp-body { display: flex; gap: 12px; align-items: flex-start; }
+.way-totp-qr { flex: none; width: 92px; height: 92px; border: 1px solid var(--panel-line); border-radius: 8px; overflow: hidden; background: #fff; }
+.way-totp-qr :deep(svg) { display: block; width: 100%; height: 100%; }
+.way-totp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.way-totp-code-row { display: flex; align-items: center; gap: 8px; }
+.way-totp-code { font: 700 22px ui-monospace, Consolas, monospace; letter-spacing: 2px; color: var(--panel-ink); }
+.way-totp-left { font: 500 12px ui-monospace, Consolas, monospace; color: var(--panel-faint); }
+.way-totp-code-row > button { margin-left: auto; }
+.way-totp-bar { height: 4px; border-radius: 99px; background: var(--panel-line); overflow: hidden; }
+.way-totp-bar > span { display: block; height: 100%; background: var(--panel-accent, #6366f1); transition: width 0.35s linear; }
+.way-totp-secret { display: flex; flex-direction: column; gap: 2px; }
+.way-totp-import { display: flex; gap: 12px; align-items: center; padding-top: 4px; }
+.way-totp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.way-totp-actions > button { margin-left: auto; }
 @media (max-width: 480px) {
   .way-pair { flex-direction: column; align-items: center; }
+  .way-totp-body { flex-direction: column; align-items: center; }
 }
 </style>

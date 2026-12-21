@@ -249,8 +249,8 @@ async function install_choices(options, home, has_clients = true) {
   const groups = [];
   if (offer_optional_skills) groups.push(optional_skill_group(optional_skills));
   if (offer_workflows) groups.push({ key: 'workflows', label: t('随包工作流'),
-    description: t('把安装包自带的工作流装进本机工作流库；已有同名的覆盖为最新版，原来那份先备份到服务目录 backups/workflows/'),
-    items: shipped.map(item => ({ label: item.label, hint: item.name, description: item.description, checked: false })) });
+    description: t('把安装包自带的工作流装进本机工作流库；未改动的旧版先备份到 backups/workflows/ 再更新，本地已有改动的保留原件并提示冲突'),
+    items: shipped.map(item => ({ label: item.label, hint: item.name, description: item.description, checked: true })) });
   if (windows) groups.push({ key: 'launcher', label: t('桌面快捷方式'),
     description: t('在桌面与开始菜单放一个“共议”，双击启动网站与讨论服务；以后也可运行 codiscuss launcher 生成'),
     items: [installed
@@ -463,6 +463,9 @@ function setup_issues(result) {
   for (const group of result.skills) for (const skill of group.legacy) {
     if (skill.status === 'kept') issues.push(t('{value1} 旧技能目录中的副本有改动，已保留 {value2}；软件会同时加载新旧两份，请核对后删除。', { value1: group.client, value2: skill.path }));
   }
+  for (const workflow of result.workflows || []) {
+    if (workflow.status === 'conflict') issues.push(t('工作流冲突，已保留 {value1}；请核对后在管理面板更新或移走旧副本，再运行 setup。', { value1: workflow.path }));
+  }
   for (const permission of result.permissions) {
     if (permission.status === 'invalid') issues.push(t('{value1} 设置文件无法解析，未能移除旧版全局放行规则：{value2}；修复后重新运行 setup，否则全自动讨论会拒绝交付给 agy。', { value1: permission.client, value2: permission.path }));
   }
@@ -497,8 +500,8 @@ async function setup(options) {
   const { remote_port: retired, ...kept } = local_settings(home);
   atomic_json(join(home, 'local-settings.json'), { ...kept, python, port });
   step(t('已写入软件配置与技能'), configured.skills.map(group => `${pad(group.client, width)}  ${tone.dim(short_path(dirname(group.results[0].path)))}`));
-  // Shipped workflows are installed only when asked for each time, so a copy the user or a host edited is never replaced unasked.
-  const workflows = workflow_names.length ? install_workflows(home, workflow_names) : [];
+  // Shipped workflows preserve locally modified or unrecorded copies during setup; explicit admin updates still replace after backup.
+  const workflows = workflow_names.length ? install_workflows(home, workflow_names, { preserve_modified: true }) : [];
   // Model API members run in Pi, which codiscuss installs itself, at the release this version pins.
   let pi = null, pi_error = '';
   // A given Pi (CODISCUSS_PI_CLI, as in tests) is used as it is.
@@ -567,7 +570,7 @@ async function setup(options) {
   return result;
 }
 
-const WORKFLOW_STATUS = { installed: t('已安装'), updated: t('已覆盖为最新版，原来的备份在'), unchanged: t('已是最新') };
+const WORKFLOW_STATUS = { installed: t('已安装'), updated: t('已覆盖为最新版，原来的备份在'), unchanged: t('已是最新'), conflict: t('冲突，已保留原件') };
 
 /** One line naming each shipped workflow and what setup did with it. */
 function workflow_summary(workflows) {

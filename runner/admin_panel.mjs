@@ -28,7 +28,7 @@ import { API_PROVIDERS, admin_key_record, api_base_url, save_api_key, saved_api_
 import { speech_key_ref } from './tts.mjs';
 import { STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
 import { ensure_tunnel, stop_tunnel, start_tunnel_setup, tunnel_setup_state, tunnel_status } from './hosting_tunnel.mjs';
-import { machine_fingerprint, pairing_origins, revoke_site_devices, site_device_count, start_pairing, update_pairing_origins, RELAY_REGIONS } from './device_auth.mjs';
+import { get_totp_status, machine_fingerprint, pairing_origins, regenerate_totp, revoke_site_devices, site_device_count, start_pairing, update_pairing_origins, update_totp_settings, RELAY_REGIONS } from './device_auth.mjs';
 import { discard_machine_links, keyed_links, machine_links, readable_machine_links, save_machine_links, set_aside_machine_links } from './remote_launch.mjs';
 import { network_report } from './network_log.mjs';
 import { read_relay_health, request_relay_reconnect } from './relay_health.mjs';
@@ -1342,6 +1342,16 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'POST' && section === 'site' && name === 'connect') { const bound = await bind_online_site(data, body, op.connect_site); after_change(); return bound; }
     if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data, { force: body?.force === true }); after_change(); return left; }
     if (method === 'POST' && section === 'site' && name === 'pair') return pair_remote_device(data, body || {});
+    if (section === 'site' && name === 'totp' && ['GET', 'POST'].includes(method)) {
+      const bound = bound_site(data);
+      const link = bound ? keyed_links(data).sites[bound.site] : null;
+      const meta = { site: bound?.site || '', machine: link?.id || '', fingerprint: link ? machine_fingerprint(link) : '', name: link?.name || 'CoDiscuss' };
+      if (method === 'GET') return get_totp_status(data, { ...meta, ensure: true });
+      const act = String(body?.action || '');
+      if (act === 'regenerate') return regenerate_totp(data, { ...meta, without_passkey: body?.without_passkey });
+      if (act === 'update') return update_totp_settings(data, { ...meta, enabled: body?.enabled, without_passkey: body?.without_passkey });
+      throw panel_error('未知的 2FA 操作');
+    }
     if (section === 'site' && name === 'origins' && ['GET', 'POST'].includes(method)) {
       const bound = bound_site(data);
       if (!bound) throw panel_error('尚未启用远程入口');

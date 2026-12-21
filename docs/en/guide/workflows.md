@@ -19,7 +19,7 @@ To install workflows for the first time or add them later:
 - **Interactive setup:** Run codiscuss setup. After choosing software, expand “Bundled workflows” with the Right Arrow at “Install settings,” select workflows with Space, and continue with Enter.
 - **Install all bundled workflows:** Run codiscuss setup --workflows or codiscuss install --workflows.
 
-Rerunning setup replaces selected bundled workflows with the package versions. Before replacing a workflow with the same ID, the original is backed up under backups/workflows/ in the local service directory. Custom workflows with different IDs and your software and site settings are left alone. Workflow selections apply only to that run and are not remembered.
+When rerunning `setup`, “Bundled workflows” are selected by default, and `workflows-manifest.json` in the service folder tracks shipped hashes: identical copies are skipped, **unmodified older copies** are backed up under `backups/workflows/` and updated, and **locally modified or unrecorded copies with the same ID** are kept untouched and reported as conflicts. To overwrite one with the bundled copy, update it from the admin panel. Custom workflows with different IDs and your software and site settings are left alone. Workflow selections apply only to that run and are not remembered.
 
 ### 2. Enable, refresh, and end a room workflow
 

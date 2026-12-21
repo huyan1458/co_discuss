@@ -7,7 +7,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { install_optional_skills, install_skills, install_workflows, retire_steward_skills, shipped_optional_skills, SKILLS } from '../runner/discussion_skills.mjs';
+import { install_optional_skills, install_skills, install_workflows, retire_steward_skills, shipped_optional_skills, SKILLS, tree_hash } from '../runner/discussion_skills.mjs';
 import { push_skill_to_source, sync_skill_tree, validate_skill_tree } from '../scripts/sync_optional_skills.mjs';
 import { validate_preset } from '../runner/discussion_launch.mjs';
 import { get_workflow, preview_workflow } from '../runner/workflows.mjs';
@@ -196,13 +196,35 @@ test('shipped workflows install only when asked, replacing a different copy afte
       assert.equal(get_workflow(home, id).category, category);
     assert.equal(get_workflow(home, 'story-serial').commands[0].id, 'state-check');
     assert(install_workflows(home).every(item => item.status === 'unchanged'));
-    // An edited copy is replaced by the shipped one, and the edit survives in the backup.
+    // With preserve_modified (used by setup), an edited copy is preserved and reported as a conflict.
     const edited = join(home, 'workflows', 'story-serial', 'experts', 'critic.md');
     writeFileSync(edited, 'my own critic');
+    const [kept] = install_workflows(home, ['story-serial'], { preserve_modified: true });
+    assert.equal(kept.status, 'conflict');
+    assert.equal(readFileSync(edited, 'utf8'), 'my own critic');
+    // Without preserve_modified (explicit admin update), the edited copy is replaced and survives in the backup.
     const [result] = install_workflows(home, ['story-serial']);
     assert.equal(result.status, 'updated');
     assert.notEqual(readFileSync(edited, 'utf8'), 'my own critic');
     assert.equal(readFileSync(join(result.backup, 'experts', 'critic.md'), 'utf8'), 'my own critic');
+    // An unmodified older copy whose hash matches the manifest is backed up and updated under preserve_modified.
+    const manifest_path = join(home, 'workflows-manifest.json');
+    const manifest = JSON.parse(readFileSync(manifest_path, 'utf8'));
+    writeFileSync(edited, 'older official critic');
+    const older_hash = tree_hash(join(home, 'workflows', 'story-serial'));
+    writeFileSync(manifest_path, JSON.stringify({ ...manifest, 'story-serial': older_hash }));
+    const [upgraded] = install_workflows(home, ['story-serial'], { preserve_modified: true });
+    assert.equal(upgraded.status, 'updated');
+    assert.equal(readFileSync(join(upgraded.backup, 'experts', 'critic.md'), 'utf8'), 'older official critic');
+    assert.notEqual(readFileSync(edited, 'utf8'), 'older official critic');
+    // An unrecorded differing copy is kept as a conflict under preserve_modified.
+    writeFileSync(edited, 'unrecorded local critic');
+    const manifest_without = JSON.parse(readFileSync(manifest_path, 'utf8'));
+    delete manifest_without['story-serial'];
+    writeFileSync(manifest_path, JSON.stringify(manifest_without));
+    const [unrecorded] = install_workflows(home, ['story-serial'], { preserve_modified: true });
+    assert.equal(unrecorded.status, 'conflict');
+    assert.equal(readFileSync(edited, 'utf8'), 'unrecorded local critic');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

@@ -55,6 +55,7 @@ const EN_STRINGS = {
   "电脑编号": "Computer ID",
   "32 位电脑编号": "32-hex computer ID",
   "12 位配对码": "12-character pairing code",
+  "6 位 2FA 动态码或 12 位配对码": "6-digit 2FA code or 12-character pairing code",
   "配对": "Pair",
   "确认配对": "Confirm pairing",
   "配对中…": "Pairing…",
@@ -68,6 +69,7 @@ const EN_STRINGS = {
   "无法打开相机：请允许本网站使用相机，或用系统相机扫码": "Could not open camera. Allow camera access for this site or scan with your system camera.",
   "这台设备没有相机，请输入配对码": "No camera detected on this device. Enter the pairing code instead.",
   "重新连接": "Reconnect",
+  "解除配对并重新绑定": "Unpair and bind another computer",
   "使用入口内置网页打开": "Open with built-in fallback page",
   "这台电脑当前不在线": "This computer is offline",
   "这台电脑当前不在线（请确认电脑已开机运行，且绑定的是当前网址）": "This computer is offline (make sure it is running and bound to this address)",
@@ -79,6 +81,7 @@ const EN_STRINGS = {
   "网站给出的电脑身份与配对时不符，已停止连接；请在电脑前重新扫码配对": "The computer identity from the site does not match your pairing. Re-scan at your computer.",
   "电脑编号无效": "Invalid computer ID",
   "配对码是 12 位字母和数字": "Pairing code must be 12 letters and digits",
+  "请输入 6 位 2FA 动态码或 12 位配对码": "Enter a 6-digit 2FA code or a 12-character pairing code",
   "IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。": "IP addresses cannot use passkeys. Check \"Without passkey\" on your computer and generate a new code.",
   "配对失败": "Pairing failed",
 };
@@ -565,7 +568,8 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   if (!key_res.ok || machine?.id !== id || !machine?.sign_key) throw new Error(tr("电脑编号无效"));
 
   const normal = String(code || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (normal.length !== 12) throw new Error(tr("配对码是 12 位字母和数字"));
+  const is_totp = /^\d{6}$/.test(normal);
+  if (!is_totp && normal.length !== 12) throw new Error(tr("请输入 6 位 2FA 动态码或 12 位配对码"));
   const fp = await machine_fingerprint(machine);
   if (expected_fp && expected_fp !== fp) {
     throw new Error(tr("网站给出的电脑身份与配对时不符，已停止连接；请在电脑前重新扫码配对"));
@@ -574,8 +578,11 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   const device = await get_device_identity();
   const encoder = new TextEncoder();
   const hmac_key = await crypto.subtle.importKey("raw", encoder.encode(normal), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`codiscuss-pair-v1\n${machine.id}\n${device.raw}`)));
-  const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`codiscuss-pair-passkey\n${normal}\n${device.raw}`)));
+  const pair_ctx = is_totp ? "codiscuss-pair-totp-v1" : "codiscuss-pair-v1";
+  const paired_ctx = is_totp ? "codiscuss-paired-totp-v1" : "codiscuss-paired-v1";
+  const passkey_ctx = is_totp ? "codiscuss-pair-passkey-totp" : "codiscuss-pair-passkey";
+  const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`${pair_ctx}\n${machine.id}\n${device.raw}`)));
+  const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`${passkey_ctx}\n${normal}\n${device.raw}`)));
 
   async function send_pair(passkey) {
     const req_id = crypto.randomUUID();
@@ -638,7 +645,7 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   if (answer.status >= 400) {
     throw new Error(answer.body?.error || tr("配对失败"));
   }
-  const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fp}\n${device.raw}`)));
+  const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`${paired_ctx}\n${machine.id}\n${fp}\n${device.raw}`)));
   if (!answer.body?.proof || answer.body.proof !== vouched) {
     throw new Error(tr("网站给出的电脑身份与配对时不符，已停止连接；请在电脑前重新扫码配对"));
   }
@@ -1012,7 +1019,7 @@ function render_pairing_screen(root, scanned, on_paired) {
 
   const code_label = document.createElement("label");
   const code_title = document.createElement("span");
-  code_title.textContent = tr("12 位配对码");
+  code_title.textContent = tr("6 位 2FA 动态码或 12 位配对码");
   const code_wrap = document.createElement("span");
   code_wrap.className = "field";
   const code_input = document.createElement("input");
@@ -1155,9 +1162,9 @@ function render_pairing_screen(root, scanned, on_paired) {
   root.append(head_row, desc, notice, scan_box, form, help);
 }
 
-function render_offline_or_error(root, title, detail, { on_retry, allow_builtin = false }) {
+function render_offline_or_error(root, title, detail, { on_retry, allow_builtin = false, allow_unpair = false }) {
   stop_active_scan();
-  last_shell_render = () => render_offline_or_error(root, title, detail, { on_retry, allow_builtin });
+  last_shell_render = () => render_offline_or_error(root, title, detail, { on_retry, allow_builtin, allow_unpair });
   root.innerHTML = "";
   const h1 = document.createElement("h1");
   h1.textContent = title;
@@ -1172,6 +1179,17 @@ function render_offline_or_error(root, title, detail, { on_retry, allow_builtin 
   retry.textContent = tr("重新连接");
   retry.onclick = on_retry;
   actions.append(retry);
+  if (allow_unpair) {
+    const unpair = document.createElement("button");
+    unpair.type = "button";
+    unpair.className = "shell-secondary";
+    unpair.textContent = tr("解除配对并重新绑定");
+    unpair.onclick = () => {
+      try { localStorage.removeItem(PAIRED_KEY); } catch { /* ignore */ }
+      boot_browser();
+    };
+    actions.append(unpair);
+  }
   if (allow_builtin) {
     const builtin = document.createElement("button");
     builtin.type = "button";
@@ -1237,6 +1255,7 @@ async function boot_browser() {
   if (!machine?.public_key || !machine?.sign_key) {
     render_offline_or_error(root, tr("这台电脑当前不在线"), tr("请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。"), {
       on_retry: () => boot_browser(),
+      allow_unpair: true,
     });
     return;
   }
@@ -1267,7 +1286,7 @@ async function boot_browser() {
         root,
         tr("这台电脑当前不在线"),
         tr("请确认电脑已开机运行共议服务，且已绑定到当前网址，随后点“重新连接”。"),
-        { on_retry: () => boot_browser(), allow_builtin: true },
+        { on_retry: () => boot_browser(), allow_builtin: true, allow_unpair: true },
       );
       return;
     }

@@ -52,7 +52,7 @@ function skill_file_paths(root, path) {
 }
 
 /** Hash names and contents, rejecting links instead of following them outside a skill. */
-function tree_hash(directory) {
+export function tree_hash(directory) {
   if (lstatSync(directory).isSymbolicLink()) throw new Error('技能目录包含符号链接');
   const hash = createHash('sha256');
   for (const name of readdirSync(directory).sort()) {
@@ -299,26 +299,60 @@ export function outdated_workflows(home) {
   });
 }
 
+const WORKFLOW_MANIFEST = 'workflows-manifest.json';
+
+function read_workflow_manifest(home) {
+  const path = join(home, WORKFLOW_MANIFEST);
+  if (!existsSync(path)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+function save_workflow_manifest(home, manifest) {
+  atomic_json(join(home, WORKFLOW_MANIFEST), manifest);
+}
+
 /**
- * Install shipped workflows into the service home's library, replacing any of the same ID with the shipped version.
- * Setup calls this only for the ones the user picks on that run; a copy that differs is backed up first.
+ * Install shipped workflows into the service home's library, recording shipped hashes in `workflows-manifest.json`.
+ * With `preserve_modified: true` (used by setup), a copy that matches no recorded hash or was locally edited is kept
+ * untouched (`status: 'conflict'`); an unmodified older shipped copy or an explicit update is backed up first and replaced.
  * @param {string} home - the service home.
  * @param {string[]} [names] - which shipped workflows; all when left out.
- * @returns {{name: string, status: 'installed' | 'updated' | 'unchanged', path: string, backup?: string}[]}
+ * @param {{preserve_modified?: boolean}} [options]
+ * @returns {{name: string, status: 'installed' | 'updated' | 'unchanged' | 'conflict', path: string, backup?: string}[]}
  */
-export function install_workflows(home, names = shipped_workflows().map(item => item.name)) {
+export function install_workflows(home, names = shipped_workflows().map(item => item.name), { preserve_modified = false } = {}) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return shipped_workflows().map(item => item.name).filter(name => names.includes(name)).map(name => {
+  const previous = read_workflow_manifest(home);
+  const managed = { ...previous };
+  let manifest_dirty = false;
+  const results = shipped_workflows().map(item => item.name).filter(name => names.includes(name)).map(name => {
     const source = WORKFLOW_SOURCES.get(name), destination = workflow_directory(home, name);
+    const source_hash = tree_hash(source);
     if (!existsSync(destination)) {
       install_workflow_folder(home, name, source);
+      managed[name] = source_hash;
+      manifest_dirty = true;
       return { name, status: 'installed', path: destination };
     }
-    if (tree_hash(destination) === tree_hash(source)) return { name, status: 'unchanged', path: destination };
+    const current_hash = tree_hash(destination);
+    if (current_hash === source_hash) {
+      if (managed[name] !== source_hash) { managed[name] = source_hash; manifest_dirty = true; }
+      return { name, status: 'unchanged', path: destination };
+    }
+    if (preserve_modified && (!previous[name] || current_hash !== previous[name])) {
+      return { name, status: 'conflict', path: destination };
+    }
     const backup = join(home, 'backups', 'workflows', `${name}-${stamp}`);
     mkdirSync(dirname(backup), { recursive: true });
     cpSync(destination, backup, { recursive: true });
     install_workflow_folder(home, name, source);
+    managed[name] = source_hash;
+    manifest_dirty = true;
     return { name, status: 'updated', path: destination, backup };
   });
+  if (manifest_dirty) save_workflow_manifest(home, managed);
+  return results;
 }

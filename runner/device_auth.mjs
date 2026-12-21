@@ -38,6 +38,15 @@ const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CODE_LENGTH = 12;
 const PAIR_CONTEXT = 'codiscuss-pair-v1';
 const PAIRED_CONTEXT = 'codiscuss-paired-v1';
+// RFC 6238 TOTP (SHA-1, 6 digits, 30 s) — compatible with Google Authenticator and sites like https://2fa.cn/.
+const TOTP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const TOTP_PERIOD_SEC = 30;
+const TOTP_DIGITS = 6;
+const TOTP_FAIL_LIMIT = 5;
+const TOTP_LOCK_MS = 5 * 60 * 1000;
+const PAIR_TOTP_CONTEXT = 'codiscuss-pair-totp-v1';
+const PAIRED_TOTP_CONTEXT = 'codiscuss-paired-totp-v1';
+const PAIR_TOTP_PASSKEY_CONTEXT = 'codiscuss-pair-passkey-totp';
 // What a locked device may still ask for: only to unlock (or renew) itself with its passkey, plus loading the static public web bundle so the unlock/renew UI can render on a cold cache.
 export const WEB_ASSET_ACTIONS = new Set(['web-manifest', 'web-asset']);
 const LOCKED_ACTIONS = new Set(['passkey-challenge', 'device-unlock', 'device-renew', ...WEB_ASSET_ACTIONS]);
@@ -123,6 +132,143 @@ const clean_label = value => String(value || '').replace(/[\u0000-\u001f]/g, ' '
 
 /** Upper-case a typed code and drop separators. */
 const normal_code = value => String(value || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+
+/** Encode bytes as unpadded RFC 4648 Base32 (standard for Google Authenticator / 2fa.cn). */
+function base32_encode(bytes) {
+  let bits = 0, value = 0, out = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += TOTP_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += TOTP_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/** Decode RFC 4648 Base32 (ignoring whitespace, hyphens, case, and trailing `=`). */
+function base32_decode(text) {
+  const clean = String(text || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of clean) {
+    const idx = TOTP_ALPHABET.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+const format_totp_secret = secret => String(secret || '').replace(/(.{4})/g, '$1 ').trim();
+
+/** Standard RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30-second window). */
+export function totp_code(secret_base32, at_ms = Date.now(), step_offset = 0) {
+  const key = base32_decode(secret_base32);
+  if (!key.length) return '';
+  const step = Math.floor(at_ms / 1000 / TOTP_PERIOD_SEC) + step_offset;
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary = ((digest[offset] & 0x7f) << 24)
+    | ((digest[offset + 1] & 0xff) << 16)
+    | ((digest[offset + 2] & 0xff) << 8)
+    | (digest[offset + 3] & 0xff);
+  return String(binary % (10 ** TOTP_DIGITS)).padStart(TOTP_DIGITS, '0');
+}
+
+export function totp_pairing_proof(code, machine_id, jwk) {
+  return createHmac('sha256', normal_code(code)).update(`${PAIR_TOTP_CONTEXT}\n${machine_id}\n${b64url(raw_point(jwk))}`).digest('base64url');
+}
+
+export function totp_computer_proof(code, machine_id, fingerprint, jwk) {
+  return createHmac('sha256', normal_code(code)).update(`${PAIRED_TOTP_CONTEXT}\n${machine_id}\n${fingerprint}\n${b64url(raw_point(jwk))}`).digest('base64url');
+}
+
+export function totp_passkey_challenge(code, jwk) {
+  return b64url(createHash('sha256').update(`${PAIR_TOTP_PASSKEY_CONTEXT}\n${normal_code(code)}\n${b64url(raw_point(jwk))}`).digest());
+}
+
+function build_totp_view(totp, { site = '', machine = '', fingerprint = '', name = 'CoDiscuss', now = Date.now() } = {}) {
+  const secret_raw = totp?.secret || '';
+  const period_ms = TOTP_PERIOD_SEC * 1000;
+  const remaining_seconds = Math.max(1, TOTP_PERIOD_SEC - (Math.floor(now / 1000) % TOTP_PERIOD_SEC));
+  const label = encodeURIComponent(`AI CoDiscuss:${name || machine.slice(0, 8) || 'computer'}`);
+  const otpauth_url = secret_raw ? `otpauth://totp/${label}?secret=${secret_raw}&issuer=${encodeURIComponent('AI CoDiscuss')}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD_SEC}` : '';
+  return {
+    enabled: Boolean(totp?.enabled && secret_raw),
+    without_passkey: Boolean(totp?.without_passkey),
+    secret: format_totp_secret(secret_raw),
+    secret_raw,
+    otpauth_url,
+    code: secret_raw ? totp_code(secret_raw, now) : '',
+    period: TOTP_PERIOD_SEC,
+    digits: TOTP_DIGITS,
+    remaining_seconds,
+    expires_at: Math.floor(now / period_ms + 1) * period_ms,
+    created_at: totp?.created_at || 0,
+    locked_until: totp?.locked_until && totp.locked_until > now ? totp.locked_until : 0,
+    machine,
+    fingerprint,
+    site,
+  };
+}
+
+/** Read current TOTP pairing status (creating an initial secret on first use if requested). */
+export function get_totp_status(home, { site = '', machine = '', fingerprint = '', name = 'CoDiscuss', ensure = false } = {}) {
+  if (!ensure) {
+    const file = join(home, DEVICES_FILE);
+    const registry = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    return build_totp_view(registry.totp, { site, machine, fingerprint, name });
+  }
+  return with_lock(home, (registry, now) => {
+    if (!registry.totp?.secret) {
+      registry.totp = { secret: base32_encode(randomBytes(20)), enabled: true, without_passkey: false,
+        created_at: now, last_used_step: -1, failures: 0, locked_until: 0 };
+      audit(home, { event: 'totp.created', by: 'computer' });
+    }
+    return build_totp_view(registry.totp, { site, machine, fingerprint, name, now });
+  });
+}
+
+/** Generate a fresh 160-bit Base32 TOTP secret (invalidating the old secret immediately). */
+export function regenerate_totp(home, { site = '', machine = '', fingerprint = '', name = 'CoDiscuss', without_passkey, by = 'computer' } = {}) {
+  return with_lock(home, (registry, now) => {
+    const prev = registry.totp || {};
+    registry.totp = {
+      secret: base32_encode(randomBytes(20)),
+      enabled: true,
+      without_passkey: without_passkey !== undefined ? Boolean(without_passkey) : Boolean(prev.without_passkey),
+      created_at: now,
+      last_used_step: -1,
+      failures: 0,
+      locked_until: 0,
+    };
+    audit(home, { event: 'totp.regenerated', by });
+    return build_totp_view(registry.totp, { site, machine, fingerprint, name, now });
+  });
+}
+
+/** Enable/disable TOTP pairing or toggle its `without_passkey` flag. */
+export function update_totp_settings(home, { site = '', machine = '', fingerprint = '', name = 'CoDiscuss', enabled, without_passkey, by = 'computer' } = {}) {
+  return with_lock(home, (registry, now) => {
+    if (!registry.totp?.secret) {
+      registry.totp = { secret: base32_encode(randomBytes(20)), enabled: true, without_passkey: false,
+        created_at: now, last_used_step: -1, failures: 0, locked_until: 0 };
+    }
+    if (enabled !== undefined) registry.totp.enabled = Boolean(enabled);
+    if (without_passkey !== undefined) registry.totp.without_passkey = Boolean(without_passkey);
+    audit(home, { event: 'totp.updated', by, enabled: registry.totp.enabled, without_passkey: registry.totp.without_passkey });
+    return build_totp_view(registry.totp, { site, machine, fingerprint, name, now });
+  });
+}
 
 /** The proof a new browser sends: the code authenticates its public key for one computer. */
 export function pairing_proof(code, machine_id, jwk) {
@@ -211,6 +357,40 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
         const added = add_device(registry, now, { public_key, label, temporary: pairing.temporary, by: pairing.by, passkey, site, origin });
         audit(home, { event: 'device.paired', device: added.device_id, label: clean_label(label), by: pairing.by, temporary: pairing.temporary, passkey: Boolean(passkey) });
         return link ? { ...added, proof: computer_proof(pairing.code, machine_id, machine_fingerprint(link), public_key) } : added;
+      }
+    }
+    // Check RFC 6238 TOTP (6-digit dynamic code) if enabled, allowing ±1 step for clock skew and single-use per step.
+    const totp = registry.totp;
+    if (totp?.enabled && totp.secret) {
+      if (totp.locked_until && now < totp.locked_until) {
+        const secs = Math.max(1, Math.ceil((totp.locked_until - now) / 1000));
+        throw new Error(`2FA 尝试次数过多，已锁定，请 ${secs} 秒后再试或重新生成密钥`);
+      }
+      const current_step = Math.floor(now / 1000 / TOTP_PERIOD_SEC);
+      for (const offset of [0, -1, 1]) {
+        const step = current_step + offset;
+        if (step <= (totp.last_used_step ?? -1)) continue;
+        const candidate = totp_code(totp.secret, now, offset);
+        const expected = Buffer.from(totp_pairing_proof(candidate, machine_id, public_key));
+        if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) {
+          if (!credential && !totp.without_passkey) {
+            throw Object.assign(new Error('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上开启 2FA 的“免通行密钥”后再试'), { need: 'passkey' });
+          }
+          const { origin, rp_id } = require_origin(registry, site, credential ? credential_origin(credential) : (browser_origin || site));
+          totp.last_used_step = step;
+          totp.failures = 0;
+          totp.locked_until = 0;
+          const passkey = credential && verify_registration(credential, { challenge: totp_passkey_challenge(candidate, public_key), origin, rp_id });
+          if (passkey) passkey.origin = origin;
+          const added = add_device(registry, now, { public_key, label, temporary: false, by: 'totp', passkey, site, origin });
+          audit(home, { event: 'device.paired', device: added.device_id, label: clean_label(label), by: 'totp', temporary: false, passkey: Boolean(passkey) });
+          return link ? { ...added, proof: totp_computer_proof(candidate, machine_id, machine_fingerprint(link), public_key) } : added;
+        }
+      }
+      totp.failures = (totp.failures || 0) + 1;
+      if (totp.failures >= TOTP_FAIL_LIMIT) {
+        totp.failures = 0;
+        totp.locked_until = now + TOTP_LOCK_MS;
       }
     }
     // The failure is saved before refusing, so guesses stay limited.

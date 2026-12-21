@@ -221,6 +221,17 @@ async function sign_out() {
   await run("logout", () => bridge.admin.logout(), t('已退出登录。'));
 }
 
+// A paired device on the online site (no account login) forgets its local pairing here to switch computers or sign out.
+const forget_open = ref(false);
+const forget_items = computed(() => [
+  t('本浏览器将清除与电脑的配对记录，要再用须重新扫码或输入配对码。'),
+  t('已经在运行的工作和已改动的文件不会撤回。'),
+]);
+function forget_device() {
+  bridge.device.forget();
+  bridge.notify("info", t('已退出此设备。'));
+}
+
 // ---- Logins on other devices, and the password: an online site only; the local site has no account. ----
 const sessions = ref(null);
 
@@ -382,6 +393,15 @@ async function save_password() {
         <form method="post" action="/_entry/logout"><UButton type="submit" :label="t('退出登录')" icon="i-lucide-log-out" color="neutral" variant="outline" class="pb-action" size="sm" /></form>
       </section>
       <DeviceSettings v-else-if="!view.launch.projects_restricted" />
+      <section v-if="account.devices && !account.local" class="account-devices" aria-labelledby="account-exit-device-heading">
+        <h4 id="account-exit-device-heading">{{ t('当前设备') }}</h4>
+        <p class="fine-print">{{ t('退出后将清除本浏览器的配对记录，下次使用需重新扫码或输入配对码。') }}</p>
+        <div class="account-actions">
+          <UButton :label="t('退出此设备')" icon="i-lucide-log-out" color="neutral" variant="outline" class="pb-action" size="sm" :disabled="Boolean(busy)" @click="forget_open = true" />
+        </div>
+        <ConfirmDialog v-model:open="forget_open" :title="t('退出此设备')" :items="forget_items"
+          :confirm-label="t('退出此设备')" danger @confirm="forget_device" />
+      </section>
       <template v-if="!account.local && !account.devices">
         <section class="account-devices" aria-labelledby="account-devices-heading">
           <h4 id="account-devices-heading">{{ t('网站登录') }}</h4>
