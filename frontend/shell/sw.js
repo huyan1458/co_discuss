@@ -24,7 +24,7 @@ export const WORKER_MANIFEST_PARAM = "_sw_m";
 export const OFFICIAL_WEB_PUBLIC_JWK = Object.freeze({
   kty: "OKP",
   crv: "Ed25519",
-  x: "o1rPD7J6Qj5xGn6Vn4aEJhQiupQbOPCDVIh9Mh7zL_4",
+  x: "YmVjl4nJ5xfLLn5Y7sPc4p4dNw8qEtAXBnXsuI9Bpr0",
 });
 
 // Public/shell paths that always bypass workspace asset interception.

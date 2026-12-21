@@ -20,7 +20,7 @@ export const CAS_CACHE_NAME = "codiscuss-cas-v1";
 export const OFFICIAL_WEB_PUBLIC_JWK = {
   kty: "OKP",
   crv: "Ed25519",
-  x: "o1rPD7J6Qj5xGn6Vn4aEJhQiupQbOPCDVIh9Mh7zL_4",
+  x: "YmVjl4nJ5xfLLn5Y7sPc4p4dNw8qEtAXBnXsuI9Bpr0",
 };
 
 const DEVICE_DB = "codiscuss-device";

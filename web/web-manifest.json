@@ -435,8 +435,8 @@
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "05e1d6f4938e022d58f84fa091621226d164fba955316333a7acb69807061431",
-      "size": 4942805,
+      "sha256": "e9da34db94a1e45fe1625019e1c9fe0afdc1641837edc3e0d63af988b0680b7f",
+      "size": 4942868,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1540,5 +1540,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "7whYfg7zaVmS1MIlw4VzmxNiVXmMGEKyvYb-tcs9afCd45BcPmf2HnLs0lwde6ICwxOVgflkD3nLENW1SMceCA"
+  "signature": "_-vRbxWMl5oxcL5vI0Uy7LspZ-gYBjNSPD5oRB8wuFxMzCUUQLLOavrQxN_IvCLNhSphRfEijhmfwvq28ddiDw"
 }
