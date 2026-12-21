@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.6.99 (2026-12-22 02:16)
+
+- New: Device pairing now uses standard 2FA dynamic codes, supporting camera QR scanning or 6-digit codes from authenticator apps.
+- New: The offline page now includes “Unpair and bind another computer”, and paired devices can tap “Sign out of this device” under Settings → Account & devices.
+- Changed: Bundled workflows are now selected by default during setup; locally edited workflows are kept and reported instead of overwritten.
+
 ## 0.6.98 (2026-12-21 22:18)
 
 - Changed: Optional bundled skills are now selected by default during setup, and Hosting service is removed from the install menu (configure remote access in the admin panel).
