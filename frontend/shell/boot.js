@@ -47,6 +47,7 @@ const EN_STRINGS = {
   "正在连接你的电脑…": "Connecting to your computer…",
   "正在核对设备配对与网页版本": "Checking device pairing and web version",
   "正在同步网页资源（{done}/{total}）…": "Syncing web assets ({done}/{total})…",
+  "正在读取房间…": "Loading rooms…",
   "配对这台设备": "Pair this device",
   "在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。": "Scan the QR code from your computer's management panel (Remote access -> Add device), or enter the 12-character pairing code below.",
   "在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。": "Open Remote access -> Add device in your computer's management panel to scan or view the computer ID and pairing code.",
@@ -745,6 +746,65 @@ function strip_query(url_attr) {
   return String(url_attr || "").split("?")[0];
 }
 
+const SHELL_OVERLAY_TIMEOUT_MS = 12000;
+const SHELL_OVERLAY_FADE_MS = 220;
+
+/**
+ * Lift the active shell entry screen into a Shadow DOM fixed overlay so workspace styles and body
+ * replacement do not tear down or restart the loading animation before rooms finish loading.
+ * @returns {HTMLElement|null}
+ */
+function preserve_shell_overlay() {
+  const entry = document.querySelector("main.entry");
+  if (!entry || !document.getElementById("shell-progress")) return null;
+  const fill = document.getElementById("shell-progress-fill");
+  const detail = document.getElementById("shell-detail");
+  if (fill) fill.style.width = "95%";
+  if (detail) detail.textContent = tr("正在读取房间…");
+
+  const overlay = document.createElement("div");
+  overlay.id = "codiscuss-shell-overlay";
+  const theme = document.documentElement.dataset.theme;
+  const mode = document.documentElement.dataset.mode;
+  if (theme) overlay.dataset.theme = theme;
+  if (mode) overlay.dataset.mode = mode;
+  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;transition:opacity 0.22s ease;";
+
+  const shadow = overlay.attachShadow({ mode: "open" });
+  const shell_css = [...document.head.querySelectorAll("style")]
+    .map((s) => s.textContent || "")
+    .join("\n")
+    .replace(/:root\b/g, ":host");
+  const style_el = document.createElement("style");
+  style_el.textContent = `${shell_css}\n:host{display:block;position:fixed;inset:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}\n.entry{width:100%;height:100%;min-height:100%}`;
+  shadow.append(style_el, entry);
+  document.body.append(overlay);
+
+  let finished = false;
+  let timer = 0;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__ = false;
+    window.dispatchEvent(new Event("codiscuss-shell-overlay-done"));
+    const bar_fill = shadow.getElementById("shell-progress-fill");
+    if (bar_fill) bar_fill.style.width = "100%";
+    overlay.style.opacity = "0";
+    overlay.style.pointerEvents = "none";
+    setTimeout(() => {
+      overlay.remove();
+      if (window.__CODISCUSS_SHELL_OVERLAY__?.finish === finish) {
+        delete window.__CODISCUSS_SHELL_OVERLAY__;
+      }
+    }, SHELL_OVERLAY_FADE_MS);
+  };
+  timer = setTimeout(finish, SHELL_OVERLAY_TIMEOUT_MS);
+  window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__ = true;
+  window.__CODISCUSS_SHELL_OVERLAY__ = { finish };
+  return overlay;
+}
+
 /**
  * Replace the thin shell document with the verified `index.app.html` DOM and execute scripts in order.
  * When `blob_map` is provided (no-SW fallback mode), asset URLs are mapped to verified in-memory Blob URLs.
@@ -753,6 +813,7 @@ function mount_workspace_html(html_text, blob_map) {
   stop_active_scan();
   last_shell_render = null;
   window.__CODISCUSS_SHELL_LOADED__ = blob_map !== undefined && blob_map !== null ? "memory" : (blob_map === null ? "builtin" : "sw");
+  const overlay = preserve_shell_overlay();
   const parsed = new DOMParser().parseFromString(html_text, "text/html");
 
   document.documentElement.removeAttribute("data-mode");
@@ -784,8 +845,16 @@ function mount_workspace_html(html_text, blob_map) {
     }
   }
 
-  // Replace body children
-  document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
+  // Replace body children while keeping the shell overlay intact in place so its animations never restart.
+  const imported = [...parsed.body.childNodes].map((n) => document.importNode(n, true));
+  if (overlay && overlay.parentNode === document.body) {
+    for (const child of [...document.body.childNodes]) {
+      if (child !== overlay) child.remove();
+    }
+    for (const node of imported) document.body.insertBefore(node, overlay);
+  } else {
+    document.body.replaceChildren(...imported);
+  }
 
   if (blob_map) {
     window.__CODISCUSS_MODERN_SRC__ = blob_map.get("/modern.js") || "/modern.js";

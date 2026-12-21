@@ -11,7 +11,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from "vue";
 import { format_plan_label } from "../runner/adapters/profiles.mjs";
 import { use_detail_popover } from "./detail-popover.js";
 import { t } from "./i18n.js";
-import { cell_detail, cell_text, ordered_lines, pinned_lines, quota_lines, quota_read_at, remaining_fraction, reset_time, time_zone, used_level } from "./quota.js";
+import { cell_detail, cell_text, has_window_reading, ordered_lines, pinned_lines, quota_lines, quota_read_at, remaining_fraction, reset_time, time_zone, used_level } from "./quota.js";
 
 // `ring` (phones, #16430, #16432): a button in the message box's tool row, two coloured rings (outer 7d, inner 5h) for
 // each pinned line in the owner's order, as the desktop line shows them (#17091; a balance has no ring).
@@ -252,7 +252,7 @@ function move_by_key(line, step, event) {
                         <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
                         <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
                       </div>
-                      <span v-if="Number.isFinite(window?.used)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
+                      <span v-if="has_window_reading(window)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
                     </td>
                   </template>
                   <td v-if="detail_column" class="account-quota-plan-cell">
@@ -294,7 +294,7 @@ function move_by_key(line, step, event) {
               <strong :class="level_of(window) && `is-${level_of(window)}`">{{ cell_text(window) }}</strong>
               <small v-if="reset_short(window)">{{ reset_short(window) }}</small>
             </div>
-            <span v-if="Number.isFinite(window?.used)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
+            <span v-if="has_window_reading(window)" class="account-quota-bar" aria-hidden="true"><i :class="{ 'is-warn': level_of(window) === 'warn' }" :style="{ width: `${remaining_fraction(window.used) * 100}%` }" /></span>
           </td>
         </template>
         <td v-if="child_column" class="account-quota-plan-cell">
