@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.2 (2026-12-22 15:23)
+
+- New: Selecting an API expert card in New Room now shows its endpoint and key settings; your own key can be revealed locally with the eye icon.
+- Changed: Collapsible rows under “Optional” in New Room can now stay open at the same time.
+- Fixed: Uninstalled or missing-executable apps now appear dimmed in New Room instead of looking ready.
+- Fixed: “Open website” and local “Open” buttons now open a foreground browser tab reliably.
+
 ## 0.7.0 (2026-12-22 11:52)
 
 - Fixed: Quick create and workflows no longer pick uninstalled or missing-executable apps as the default host.
