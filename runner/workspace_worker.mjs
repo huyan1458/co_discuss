@@ -145,15 +145,18 @@ function observed_tree(tree, prefix, overlaps, key) {
   return { tree, prefix, observed: Boolean(after), paths, tainted, key, diff_reason };
 }
 
-function collect_diffs(observations, edited) {
-  return observations.flatMap(({ tree, prefix, paths, observed }) => {
+function collect_diffs(observations, changes) {
+  const diffs = observations.flatMap(({ tree, prefix, paths, observed }) => {
     if (!observed) return [];
-    const names = edited.filter(path => prefix ? path.startsWith(prefix) : paths.includes(path))
+    const names = changes.filter(path => paths.includes(path))
       .map(path => path.slice(prefix.length));
     try {
       return file_diffs(tree.directory, names, tree.base).map(item => ({ ...item, path: prefix + item.path }));
     } catch { return []; } // A card can still list the names if patches are unavailable.
   });
+  // Preserve write evidence priority across roots when the server caps the total patch size.
+  const by_path = new Map(diffs.map(item => [item.path, item]));
+  return changes.map(path => by_path.get(path)).filter(Boolean);
 }
 
 function diff_state(trees, { main_key = trees.keys().next().value, extra_keys = [], edited, tainted = {},
@@ -172,16 +175,19 @@ function diff_state(trees, { main_key = trees.keys().next().value, extra_keys = 
       .map(issue => [JSON.stringify([issue.root, issue.operation, issue.reason]), issue]));
     evidence.workspace_issues = [...by_issue.values()];
   }
-  const overlaps = new Set(observations.flatMap(item => item.tainted.map(path_key)));
+  // A nested root can report the same file under both a relative and a prefixed path.
+  const absolute_key = path => path_key(resolve(main?.directory || '.', path));
+  const overlaps = new Set(observations.flatMap(item => item.tainted.map(absolute_key)));
   if (!overlaps.size && !observations.some(item => item.observed)) return evidence.workspace_issues?.length ? { diagnostics: evidence } : null;
   const all = observations.flatMap(item => item.paths);
   const observed = [...new Set(all)];
-  const attributed = new Set(edited_changes(observed, edited ?? [], main?.directory));
-  for (const path of observed) if (overlaps.has(path_key(path))) attributed.add(path);
+  // An edit concurrent with baseline capture has no reliable before-image. List it only.
+  const reliable = path => !overlaps.has(absolute_key(path));
+  const attributed = new Set(edited_changes(observed.filter(reliable), edited ?? [], main?.directory));
   const changes = [...attributed, ...observed.filter(path => !attributed.has(path))].slice(0, MAX_CHANGES);
   const tracked = edited != null || overlaps.size > 0;
   const owned = changes.filter(path => attributed.has(path));
-  const diffs = collect_diffs(observations, owned.filter(path => !overlaps.has(path_key(path))));
+  const diffs = collect_diffs(observations, changes.filter(reliable));
   return { changes, ...(tracked ? { edited: owned } : {}), ...(diffs.length ? { diffs } : {}),
     diagnostics: { ...evidence, file_attribution: { tracked, provisional, omitted: all.length - changes.length } } };
 }

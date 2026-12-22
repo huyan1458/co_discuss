@@ -86,6 +86,35 @@ test("batch choices retain unavailable levels and only apply the intersection", 
   assert.equal(shared_choices([menu(read), menu(read)])[0].checked, true);
 });
 
+test("desktop reveal failure offers to copy the folder for both file sources", async () => {
+  const source = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
+  const notices = [], copied = [];
+  const folder = "C:\\folder & files";
+  const context = vm.createContext({
+    t: value => value, can_open_local: () => true, localStorage: { getItem: () => "" },
+    MODEL_CATALOG_ACTIONS: new Set(), local_connection: null, SHARE: false, relay_machine: null, state: { admin: { local: true } },
+    fetch: async () => ({ ok: false, status: 400, text: async () => JSON.stringify({
+      code: "local_file_reveal", error_text: { params: { folder } }, error: "foreground",
+    }) }),
+    server_text: (_, message) => message, copy_text: async path => copied.push(path),
+    notify: (level, message, options) => notices.push({ level, message, options }),
+  });
+  for (const [start, end] of [["async function local_launch_request(", "/** Use the same owner action"],
+    ["async function open_desktop_entry(", "/**\n * Change the room's project"]]) {
+    const code = source.replace(/\r\n/g, "\n");
+    vm.runInContext(code.slice(code.indexOf(start), code.indexOf(end, code.indexOf(start))), context);
+  }
+  await context.open_attachment_local("room", "attachment", "reveal");
+  await context.open_project_local("room", { path: "test", action: "reveal" });
+  assert.equal(notices.length, 2);
+  for (const { level, message, options } of notices) {
+    assert.equal(level, "error");
+    assert.equal(message, "foreground");
+    await options.actions[0].onClick();
+  }
+  assert.deepEqual(copied, [folder, folder]);
+});
+
 test("an HTML attachment warns about missing files only when it loads files by its own paths", () => {
   assert.equal(html_loads_local_files('<style>body{background:url("data:image/png;base64,AA")}</style><img src="https://x.dev/a.png"><a href="next.html">n</a>'), false);
   assert.equal(html_loads_local_files('<link rel="stylesheet" href="//cdn.dev/a.css"><script src="https://cdn.dev/a.js"></script><a href="#top">t</a>'), false);
@@ -327,6 +356,46 @@ test("quota pins ignore a late directory read but accept a new snapshot after sa
   assert.deepEqual(visible(), ["Paired|"]);
 });
 const discussion_source = readFileSync(new URL("../frontend/ChannelDiscussion.vue", import.meta.url), "utf8");
+
+test("execution cards keep unknown authors separate and load their snapshot on expansion", async () => {
+  const component = readFileSync(new URL("../frontend/ExecutionChanges.vue", import.meta.url), "utf8");
+  for (const count of [0, 1]) {
+    const changes = count ? ["mine.js"] : [];
+    const execution = { id: 7, member: "writer", status: "completed", answer_id: 8,
+      change_summary: { count, unattributed_count: 2, ...(count ? { changes } : {}) } };
+    const context = vm.createContext({ ...vue_runtime, t, stable_computed: computed, room: ref({ free: {} }),
+      all_executions: ref([execution]), is_share: ref(false) });
+    const report = vm.runInContext(discussion_source.slice(discussion_source.indexOf("const execution_reports ="),
+      discussion_source.indexOf("watch(execution_reports,")) + "\nexecution_reports.value.get(8)[0]", context);
+    assert.equal(report.change_count, count + 2);
+    let requests = 0, panel;
+    Object.assign(context, { props: { report, roomId: "room" }, view: ref({}), file_preview: { open_diff(diff) { panel = diff; } },
+      bridge: { async request(path) {
+        requests++;
+        assert.equal(path, "/api/rooms/room/executions/7/changes");
+        return { changes: [...changes, "old.js", "other.js"], edited: count ? changes : null,
+          diff_stats: [{ path: "other.js", added: 9, removed: 1 }] };
+      } } });
+    const card = vm.runInContext(component.split("<script>")[1].split("</script>")[0] +
+      component.slice(component.indexOf("const FOLDED_ABOVE"), component.indexOf("const props =")) +
+      component.slice(component.indexOf("const proposal ="), component.indexOf("</script>", component.indexOf("<script setup>"))) +
+      "\n({ groups, toggle_section, open_panel })", context);
+    assert.equal(requests, 0);
+    assert.equal(card.groups.value.at(-1).expanded, false);
+    card.toggle_section(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests, 1);
+    const other = card.groups.value.at(-1);
+    assert.match(other.title, count ? /同期还有 2/ : /执行期间有 2/);
+    if (count) assert.equal(card.groups.value[0].files[0].path, "mine.js");
+    assert.equal(other.files[0].stat, undefined);
+    assert.equal(other.files[1].stat.added, 9);
+    card.open_panel("other.js", other);
+    assert.deepEqual(Array.from(panel.files, f => f.path), ["old.js", "other.js"]);
+    assert.equal(panel.proposal, false);
+    assert.equal(panel.member, "");
+  }
+});
 
 test("room file links open only within the current room's configured project roots", () => {
   const opened = [], warnings = [];

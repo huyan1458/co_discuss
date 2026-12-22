@@ -5,6 +5,8 @@
 ## 管理面板怎么打开，各页有什么用
 
 - **怎么打开（Windows）**：在终端运行 `codiscuss setup` 时勾选“创建‘共议’快捷方式”（或之后运行 `codiscuss launcher`），双击桌面“共议”快捷方式启动后，任务栏右下角会出现共议图标（首次使用请在 Windows“设置 → 个性化 → 任务栏 → 其他系统托盘图标”里打开“共议”使其常驻）。左键点击托盘图标打开管理面板（或在终端运行 `codiscuss panel`），右键可打开网站、重启或关闭服务。面板只允许在本机打开。
+
+在 Windows 上，托盘的“打开共议”、管理面板的本地网页和设备列表都使用系统默认浏览器。若打开失败，可复制提示中的地址手动访问。命令行可用 `codiscuss admin service open`，末尾加 `devices` 可打开设备列表。
 - **“概览”页**：
   - **本机**：查看“共议服务”运行状态，点启动、重启、停止或“打开网站”；开启托管服务后还显示供隔离账号使用的“程序副本”。
   - **托管账号入口**（开启托管服务后显示）：启停“登录入口”，开关“自建中转”或配置“Cloudflare 隧道”。
@@ -160,7 +162,7 @@ Windows 可以从托盘打开面板。macOS 和 Linux 的命令行入口见下�
 | --- | --- |
 | 查看订阅利用（默认 8 周） | `codiscuss admin quota-usage [--weeks N]` |
 | 启动、退出、重启、更新（**无需面板已运行**） | `codiscuss admin start` / `stop` / `restart` / `update [check\|versions\|<版本>]`（如 `update 0.5.65` 退回该版本） |
-| 查看状态、启停服务、开机自启、托管服务 | `codiscuss admin status [--full]`、`service start\|stop\|restart`、`autostart on\|off`、`hosting on\|off` |
+| 查看状态、启停服务、开机自启、托管服务 | `codiscuss admin status [--full]`、`service start\|stop\|restart`, `service open [devices]`、`autostart on\|off`、`hosting on\|off` |
 | 查看存储占用与清理临时文件 | `codiscuss admin storage`、`storage clean`、`storage repair`（预览）、`storage repair logs --confirm` |
 | 让平台主理人分析占用 | `codiscuss admin storage analyze` |
 | 按房间查看与清理附件 | `codiscuss admin storage attachments`（各房间占用）、`storage attachments ROOM`（列出附件）、`storage attachments ROOM clear ID... --confirm` |

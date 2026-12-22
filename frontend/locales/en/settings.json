@@ -469,6 +469,8 @@
   "仅限在本机管理员本地网页中打开本地文件": "Local files can only be opened from the administrator's local page on this computer",
   "无法访问指定的项目文件或文件夹": "Cannot access the specified project file or folder",
   "无效的本地文件操作": "Invalid local file action",
+  "无法打开默认浏览器，请手动访问 {address}（{reason}）": "Could not open your default browser. Open {address} manually ({reason}).",
+  "未能确认资源管理器已显示在前台，请手动打开文件夹：{folder}": "Could not confirm File Explorer came to the foreground. Open this folder manually: {folder}",
   "无法启动系统文件打开程序": "Could not launch the system file opener",
   "仅限本机管理员本地网页直接上传项目文件": "Project files can only be uploaded directly from the administrator’s local page on this computer",
   "请求必须是二进制文件": "The request must contain a binary file",

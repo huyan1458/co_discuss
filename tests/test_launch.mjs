@@ -1000,6 +1000,12 @@ test('open local files checks paths and file types before spawning the desktop l
   await run({ action: 'reveal' }, 'win32');
   assert.equal(calls[1][0], 'powershell.exe');
   assert.equal(calls[1][1][0], '-STA');
+  if (process.platform === 'win32') {
+    const parsed = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$ErrorActionPreference = "Stop"; [void][ScriptBlock]::Create([Console]::In.ReadToEnd())'],
+      { input: calls[1][1].at(-1), windowsHide: true, encoding: 'utf8' });
+    assert.equal(parsed.status, 0, parsed.stderr);
+  }
   assert.ok(!calls[1][1].join(' ').includes(target));
   assert.equal(calls[1][2].env.CODISCUSS_OPEN_PATH, target);
   await run({ action: 'reveal', path: 'run.CmD' }, 'darwin');
@@ -1011,6 +1017,9 @@ test('open local files checks paths and file types before spawning the desktop l
   await run({ path: folder }, 'win32');
   assert.equal(calls[5][0], 'powershell.exe');
   assert.equal(calls[5][2].env.CODISCUSS_OPEN_PATH, realpathSync(join(project, folder)));
+  exit_code = 2;
+  await assert.rejects(from_cache({ action: 'reveal' }), error =>
+    error.code === 'local_file_reveal' && error.error_text.params.folder === realpathSync(cached));
   exit_code = 1;
   for (const platform of ['win32', 'darwin', 'linux']) {
     await assert.rejects(run({}, platform), { code: 'local_file_launcher' });

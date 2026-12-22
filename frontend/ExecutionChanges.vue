@@ -20,7 +20,7 @@ function read_recent(cache, key) {
 /**
  * The files one execution changed, as "edited N files +a -b": a row per file with its added and removed lines. A click
  * (or tap) on a row opens the execution's diff in the file preview panel at that file (DiffViewer.vue); the hover preview
- * was dropped for it (user 2026-12-17 #36140). The report lists only files attributed to this execution.
+ * was dropped for it (user 2026-12-17 #36140). Keep unverified changes separate from the member’s edits.
  */
 import { computed, inject, ref, shallowRef, watch } from "vue";
 import ProposalBar from "./ProposalBar.vue";
@@ -47,23 +47,28 @@ const details_section = computed(() => proposal.value ? JSON.stringify([section_
 const provisional = computed(() => !proposal.value && Boolean(props.report.change_summary?.provisional));
 const details_key = computed(() => JSON.stringify([details_section.value, provisional.value]));
 const summary_version = computed(() => {
-  const { count, added, removed } = props.report.change_summary || {};
-  return provisional.value ? JSON.stringify([count, added, removed]) : "";
+  const { count, added, removed, unattributed_count } = props.report.change_summary || {};
+  return provisional.value ? JSON.stringify([count, added, removed, unattributed_count]) : "";
 });
 const loaded = shallowRef(null), list_loading = ref(false), list_error = ref("");
 const boundary = computed(() => !proposal.value && Boolean(props.report.change_summary?.unavailable));
+// Inline lists contain only the member's edits. Load the snapshot separately on demand.
 const inline = computed(() => !proposal.value && Array.isArray(props.report.change_summary?.changes) ? props.report.change_summary : null);
+const snapshot = computed(() => !boundary.value && loaded.value?.key === details_key.value ? loaded.value.value : null);
 const details = computed(() => {
   if (!proposal.value && !props.report.change_summary) return props.report;
-  if (boundary.value) return null;
-  return inline.value || (loaded.value?.key === details_key.value ? loaded.value.value : null);
+  return boundary.value ? null : inline.value || snapshot.value;
 });
-const stats = computed(() => new Map((details.value?.diff_stats || []).map((item) => [item.path, item])));
+function file_rows(paths, stats) {
+  const by_path = new Map((stats || []).map(item => [item.path, item]));
+  return paths.map(path => ({ path, stat: by_path.get(path) }));
+}
+const edited = computed(() => new Set(snapshot.value?.edited || []));
+const other_files = computed(() => file_rows((snapshot.value?.changes || []).filter(path => !edited.value.has(path)), snapshot.value?.diff_stats));
 const files = computed(() => {
   if (proposal.value) return (details.value?.files || []).map((stat) => ({ path: stat.path, stat }));
   const paths = details.value?.changes || [];
-  const edited = props.report.change_summary && !inline.value ? new Set(details.value?.edited || []) : null;
-  return paths.filter(path => !edited || edited.has(path)).map(path => ({ path, stat: stats.value.get(path) }));
+  return file_rows(inline.value || !props.report.change_summary ? paths : paths.filter(path => edited.value.has(path)), details.value?.diff_stats);
 });
 const totals = computed(() => files.value.reduce((sum, file) => ({
   added: sum.added + (file.stat?.added || 0),
@@ -78,12 +83,33 @@ watch([section_key, () => summary.value.count > 0], ([key, has_changes]) => {
   expanded.value = read_recent(opened_sections, key) ?? summary.value.count <= FOLDED_ABOVE;
   remember_recent(opened_sections, key, expanded.value);
 }, { immediate: true });
-function toggle_section() {
+const other_expanded = ref(false);
+watch(section_key, key => { other_expanded.value = read_recent(opened_sections, key + ":other") ?? false; }, { immediate: true });
+const groups = computed(() => {
+  const { count, unattributed_count } = summary.value;
+  const result = [];
+  if (count && (!proposal.value || !view.value.share)) {
+    result.push({ other: false, count, expanded: expanded.value, files: files.value,
+      title: proposal.value ? t('拟改 {count} 个文件', { count }) : t('已修改 {count} 个文件', { count }) });
+  }
+  if (!proposal.value && unattributed_count) {
+    result.push({ other: true, count: unattributed_count, expanded: other_expanded.value, files: other_files.value,
+      title: count ? t('同期还有 {count} 个文件变化 · 作者未确认', { count: unattributed_count })
+        : t('执行期间有 {count} 个文件变化 · 作者未确认', { count: unattributed_count }) });
+  }
+  return result;
+});
+function toggle_section(other) {
+  if (other) {
+    other_expanded.value = !other_expanded.value;
+    remember_recent(opened_sections, section_key.value + ":other", other_expanded.value);
+    return;
+  }
   expanded.value = !expanded.value;
   remember_recent(opened_sections, section_key.value, expanded.value);
 }
 async function load_changes(refresh = false) {
-  if (boundary.value || inline.value || (proposal.value && view.value.share)) return;
+  if (boundary.value || (inline.value && !other_expanded.value) || (proposal.value && view.value.share)) return;
   list_error.value = "";
   const key = details_key.value;
   const section = details_section.value;
@@ -91,14 +117,14 @@ async function load_changes(refresh = false) {
   const request_key = JSON.stringify([key, version]);
   const wanted = () => key === details_key.value && version === summary_version.value;
   const cached = read_recent(loaded_changes, key);
-  if (cached && !details.value) loaded.value = { key, value: cached };
+  if (cached && !snapshot.value) loaded.value = { key, value: cached };
   if (cached && !refresh) return;
   let request = loading_changes.get(request_key);
   if (!request) {
     request = bridge.request(`${execution_path.value}/${proposal.value ? "proposal/diff" : "changes"}`);
     loading_changes.set(request_key, request);
   }
-  list_loading.value = !details.value;
+  list_loading.value = !snapshot.value;
   try {
     const result = await request;
     if (!wanted()) return;
@@ -113,7 +139,7 @@ async function load_changes(refresh = false) {
       list_error.value = "reading_boundary";
       return;
     }
-    if (!wanted() || details.value) return;
+    if (!wanted() || snapshot.value) return;
     if (view.value.share && error.status === 404) {
       loaded.value = { key, value: { changes: [] } };
     } else {
@@ -124,16 +150,16 @@ async function load_changes(refresh = false) {
     if (wanted()) list_loading.value = false;
   }
 }
-watch([details_key, expanded, boundary, () => Boolean(inline.value), summary_version], ([key, shown], previous = []) => {
+watch([details_key, () => groups.value.some(group => group.expanded && (group.other || !inline.value)), boundary, () => Boolean(inline.value), summary_version], ([key, shown], previous = []) => {
   if (key !== previous[0]) list_loading.value = false;
   list_error.value = "";
-  if (shown && summary.value.count && (proposal.value || provisional.value || !details.value)) load_changes(Boolean(proposal.value) || provisional.value);
+  if (shown && (proposal.value || provisional.value || !snapshot.value)) load_changes(Boolean(proposal.value) || provisional.value);
 }, { immediate: true });
 /** Open the diff panel at the clicked file, with this card's file list (and a proposal's patches, already read). */
-function open_panel(path) {
+function open_panel(path, group) {
   file_preview.open_diff?.({
-    room_id: props.roomId, execution_id: props.report.id, member: props.report.member, proposal: Boolean(proposal.value),
-    provisional: provisional.value, files: files.value.map((file) => ({ path: file.path, stat: file.stat })),
+    room_id: props.roomId, execution_id: props.report.id, member: group.other ? "" : props.report.member, proposal: Boolean(proposal.value),
+    provisional: provisional.value, files: group.files.map((file) => ({ path: file.path, stat: file.stat })),
     patches: proposal.value ? details.value?.files || [] : null, focus: path,
   });
 }
@@ -142,27 +168,28 @@ const name = (path) => path.slice(path.lastIndexOf("/") + 1);
 </script>
 
 <template>
-  <div v-if="summary.count && (!proposal || !view.share)" class="execution-changes">
+  <div v-for="group in groups" :key="group.other" class="execution-changes">
     <div class="execution-changes-box">
-    <button type="button" class="execution-changes-head" :aria-expanded="expanded" @click="toggle_section">
-      <span class="execution-changes-title">{{ proposal ? t('拟改 {count} 个文件', { count: summary.count }) : t('已修改 {count} 个文件', { count: summary.count }) }}</span>
-      <span v-if="summary.counted" class="execution-changes-count"><b class="is-add">+{{ summary.added }}</b> <b class="is-del">-{{ summary.removed }}</b></span>
+    <button type="button" class="execution-changes-head" :aria-expanded="group.expanded" @click="toggle_section(group.other)">
+      <span class="execution-changes-title">{{ group.title }}</span>
+      <span v-if="!group.other && summary.counted" class="execution-changes-count"><b class="is-add">+{{ summary.added }}</b> <b class="is-del">-{{ summary.removed }}</b></span>
       <UIcon name="i-lucide-chevron-down" class="execution-changes-chevron" />
     </button>
-    <ul v-if="expanded && list_loading && !details" class="execution-changes-list" :aria-label="t('正在读取改动…')" aria-busy="true">
-      <li v-for="row in summary.count" :key="row" class="execution-changes-row" aria-hidden="true"><USkeleton class="h-3 w-1/2" /></li>
+    <ul v-if="group.expanded && list_loading && !group.files.length" class="execution-changes-list" :aria-label="t('正在读取改动…')" aria-busy="true">
+      <li v-for="row in group.count" :key="row" class="execution-changes-row" aria-hidden="true"><USkeleton class="h-3 w-1/2" /></li>
     </ul>
-    <p v-else-if="expanded && (boundary || list_error === 'reading_boundary')" class="execution-changes-note">{{ t('暂不可见') }}</p>
-    <p v-else-if="expanded && list_error" class="execution-changes-note">
+    <p v-else-if="group.expanded && !group.files.length && (boundary || list_error === 'reading_boundary')" class="execution-changes-note">{{ t('暂不可见') }}</p>
+    <p v-else-if="group.expanded && !group.files.length && list_error" class="execution-changes-note">
       {{ t('读取改动失败：{value1}', { value1: list_error }) }}
       <button type="button" class="execution-changes-retry" @click="load_changes">{{ t('重试') }}</button>
     </p>
-    <ul v-else-if="expanded && files.length" class="execution-changes-list">
-      <li v-for="file in files" :key="file.path">
-        <button type="button" class="execution-changes-row" :title="file.path" :disabled="!previews || !file.stat || file.stat.skipped" @click="open_panel(file.path)">
+    <ul v-else-if="group.expanded && group.files.length" class="execution-changes-list">
+      <li v-for="file in group.files" :key="file.path">
+        <button type="button" class="execution-changes-row" :title="file.path" :disabled="!previews || !file.stat || file.stat.skipped" @click="open_panel(file.path, group)">
           <span class="execution-changes-path" :class="proposal && `is-${file.stat?.op}`"><span class="execution-changes-folder">{{ folder(file.path) }}</span>{{ name(file.path) }}</span>
           <span v-if="proposal && file.stat?.high_sensitivity" class="execution-changes-sensitive">{{ t('高敏路径') }}</span>
-          <span v-if="file.stat?.skipped" class="execution-changes-note" :title="file.stat.skipped === 'binary' ? '' : t('文件超过 1 MB，只记录了改动，没有保存逐行差异')">{{ file.stat.skipped === 'binary' ? t('二进制文件') : t('未记录差异') }}</span>
+          <span v-if="group.other && !file.stat" class="execution-changes-note">{{ t('未保存逐行差异') }}</span>
+          <span v-else-if="file.stat?.skipped" class="execution-changes-note" :title="file.stat.skipped === 'binary' ? '' : t('文件超过 1 MB，只记录了改动，没有保存逐行差异')">{{ file.stat.skipped === 'binary' ? t('二进制文件') : t('未记录差异') }}</span>
           <span v-else-if="Number.isInteger(file.stat?.added)" class="execution-changes-count"><b class="is-add">+{{ file.stat.added }}</b> <b class="is-del">-{{ file.stat.removed }}</b></span>
           <UIcon v-if="previews && file.stat && !file.stat.skipped" name="i-lucide-chevron-right" class="execution-changes-chevron" />
         </button>

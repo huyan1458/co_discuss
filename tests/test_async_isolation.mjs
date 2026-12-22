@@ -575,7 +575,7 @@ test('an oversized Git workspace degrades without disrupting another room’s de
   assert.equal(readFileSync(join(small.cwd, name), 'utf8'), 'before\n');
 });
 
-test('continuation and adoption retain edit ownership even if capture sees the write', async t => {
+test('continuation and adoption keep edits during capture visible but unattributed', async t => {
   const { runner, cwd, config } = await fixture(t);
   execFileSync('git', ['init', '--quiet', cwd]);
   for (const [kind, old, next] of [['carry', 1, 2], ['adopt', 3, 4]]) {
@@ -595,7 +595,8 @@ test('continuation and adoption retain edit ownership even if capture sees the w
     capture.mock.mock.restore();
     snapshot.writer_ended = true;
     const result = await runner.finished_workspace_changes(next, snapshot, false);
-    assert.deepEqual(result.edited, [name]);
+    assert.deepEqual(result.changes, [name]);
+    assert.deepEqual(result.edited, []);
     assert.equal(result.diffs, undefined);
     const manifest = JSON.parse(readFileSync(join(runner.checkpoints, config.room, String(next), 'manifest.json'), 'utf8'));
     assert.deepEqual(manifest.roots[0].files, [{ path: name, skipped_reason: 'changed_during_read' }]);

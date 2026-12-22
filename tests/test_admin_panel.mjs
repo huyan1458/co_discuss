@@ -13,7 +13,9 @@ import { add_account, entry_status, start_entry, instance_home, read_accounts, s
 import { managed_api_keys, read_api_key, save_api_key, saved_api_keys } from '../runner/discussion_api.mjs';
 import { account_skill_runtime, create_panel, instance_conforms, instance_state, list_keys, protect_account, relay_operator_events, update_step } from '../runner/admin_panel.mjs';
 import { blocking_paths, execute_account_job, instance_key_file, open_account_shell, os_user_name, place_instance_key, read_output, run_account_shell_launcher, run_powershell, secure_folder, secure_shared_root, sync_shared_skills } from '../runner/os_users.mjs';
-import { tray_script } from '../runner/tray.mjs';
+import { open_browser, open_tray_site } from '../runner/admin_panel.mjs';
+import { PassThrough } from 'node:stream';
+import { show_tray, tray_script } from '../runner/tray.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { official_skill_selection } from '../frontend/admin/skill_selection.mjs';
 import { read_relay_health, reconnect_reader, relay_health_writer, request_relay_reconnect } from '../runner/relay_health.mjs';
@@ -1244,6 +1246,60 @@ test('an account page cannot mark its own key as provided by the owner', () => {
   folders.push(service);
   const { api_key_ref } = save_api_key(service, { base_url: 'https://api.openai.com/v1', api_key: 'sk-1' });
   assert.equal(JSON.parse(readFileSync(join(service, 'api-keys', `${api_key_ref}.json`), 'utf8')).managed, undefined);
+});
+
+test('desktop browser handoff checks Windows failures without exposing the signed link', async () => {
+  const url = 'http://127.0.0.1:8765/_instance/open?at=1&sig=private#settings=devices';
+  const run = execute => open_browser(url, { platform: 'win32', execute });
+  await run((cmd, args, options, done) => {
+    assert.equal(cmd, 'powershell.exe');
+    assert.equal(options.env.CODISCUSS_BROWSER_URL, url);
+    assert.ok(!args.join(' ').includes('private'));
+    done(null, '', '');
+  });
+  if (process.platform === 'win32') {
+    // Exercise PowerShell's argument passing and error handling without launching a browser.
+    await assert.rejects(run((cmd, args, options, done) => {
+      const script = "function Start-Process { param($FilePath, $WindowStyle) "
+        + "if ($FilePath -eq '" + url + "' -and $WindowStyle -eq 'Normal') { throw 'blocked' }; throw 'wrong target' }; " + args.at(-1);
+      const result = spawnSync(cmd, [...args.slice(0, -1), script], { ...options, encoding: 'utf8' });
+      done(result.status ? { code: result.status } : null, result.stdout, result.stderr);
+    }), /blocked/);
+  }
+  for (const execute of [
+    () => { throw Object.assign(new Error(url), { code: 'ENOENT' }); },
+    (cmd, args, options, done) => done({ code: 1 }, '', 'blocked ' + url),
+    (cmd, args, options, done) => done(null, '', 'blocked'),
+  ]) await assert.rejects(run(execute), error => /127.0.0.1:8765/.test(error.message) && !error.message.includes('private'));
+});
+
+test('tray site action survives split lines and reports browser failure to the icon', async t => {
+  const data = mkdtempSync(join(tmpdir(), 'tray-site-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const child = Object.assign(new PassThrough(), { stdout: new PassThrough(), stdin: new PassThrough() });
+  let task;
+  const tray = show_tray({ platform: 'win32', host: process.execPath, icon_path: 'icon', spawn_process: () => child,
+    on_action(action) {
+      assert.equal(action, 'site');
+      task = open_tray_site(data, tray, async url => {
+        assert.equal(url, 'http://127.0.0.1:8765/');
+        throw new Error('blocked');
+      });
+    } });
+  child.stdout.write('si');
+  child.stdout.write('te\r\n');
+  assert.ok(task);
+  await task;
+  assert.equal(child.stdin.read().toString(), 'toast error blocked\n');
+});
+
+test('admin service open requests desktop launch and never prints the login link', async () => {
+  const calls = [];
+  for (const args of [[], ['devices']]) await admin_cli(['service', 'open', ...args], {
+    print(value) { assert.ok(!JSON.stringify(value).includes('private')); },
+    client: async () => async (path, body) => { calls.push([path, body]); return { url: 'private' }; },
+  });
+  assert.deepEqual(calls, [['service/open', {}], ['service/open', { view: 'devices' }]]);
 });
 
 test('Windows user names stay within the system limit, and the tray script names its menu entries', () => {

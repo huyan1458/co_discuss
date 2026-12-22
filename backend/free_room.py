@@ -1606,7 +1606,7 @@ def assemble_executions(connection, room_id, rows):
         (json.dumps(ids),))}
     proposals = proposal_summaries(connection, ids)
     changes = {row["id"]: attributed_changes(row) for row in rows}
-    changed = [key for key, paths in changes.items() if paths]
+    changed = [key for key, (paths, _) in changes.items() if paths]
     diffs = dict(connection.execute("SELECT id,diffs FROM member_executions WHERE id IN (SELECT value FROM json_each(?))",
                                     (json.dumps(changed),))) if changed else {}
     executions = []
@@ -1621,7 +1621,7 @@ def assemble_executions(connection, room_id, rows):
             **({"external_bot_progress": bot_progress[execution_id]} if execution_id in bot_progress else {}),
             "member": row["member"], "cwd": row["cwd"], "last_note": row["last_note"],
             "changes_recorded": bool(row["changes"]), "request_ids": [request["id"] for request in own],
-            "change_summary": change_summary(changes[execution_id], diffs.get(execution_id), row["changes_provisional"]),
+            "change_summary": change_summary(*changes[execution_id], diffs.get(execution_id), row["changes_provisional"]),
             "answer_id": max((r["answer_id"] for r in own if r["answer_id"] is not None), default=None),
             "request_message_id": row["request_message_id"], "layout_after": row["layout_after"], "layout_at": row["layout_at"],
             "layout_slot": row["layout_slot"],
@@ -5269,17 +5269,19 @@ def diff_stats(stored):
 
 
 def attributed_changes(row):
-    """Return the subset of observed changes attributed to the executing member."""
+    """Separate recorded writes from the remaining snapshot changes, including historical reports."""
+    observed = json.loads(row["changes"] or "[]")
     edited = set(json.loads(row["edited"])) if row["edited"] else set()
-    return [path for path in json.loads(row["changes"] or "[]") if path in edited]
+    owned = [path for path in observed if path in edited]
+    return owned, len(observed) - len(owned)
 
 
-def change_summary(changes, diffs, provisional):
-    """Build the collapsed summary using only attributed paths."""
+def change_summary(changes, unattributed_count, diffs, provisional):
+    """Keep line totals and inline metadata scoped to the member's recorded writes."""
     stats = {item["path"]: item for item in diff_stats(diffs)} if changes else {}
     counted = [stats[path] for path in changes if path in stats and "added" in stats[path]]
     inline = {"changes": changes, "diff_stats": [stats[path] for path in changes if path in stats]} if 0 < len(changes) <= INLINE_CHANGED_FILES else {}
-    return {"count": len(changes), "added": sum(item["added"] for item in counted),
+    return {"count": len(changes), "unattributed_count": unattributed_count, "added": sum(item["added"] for item in counted),
             "removed": sum(item["removed"] for item in counted), "counted": bool(counted),
             "provisional": bool(provisional), **inline}
 

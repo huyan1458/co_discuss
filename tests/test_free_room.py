@@ -3142,7 +3142,7 @@ class MultiMemberTests(FreeRoomTests):
                                      {**body, "provisional": True}, self.owner)
         self.assertEqual(status, 200, saved)
         report = next(item for item in self.request(self.path)[1]["free"]["executions"] if item["id"] == execution["id"])
-        self.assertEqual(report["change_summary"], {"count": 2, "added": 2, "removed": 1, "counted": True, "provisional": True,
+        self.assertEqual(report["change_summary"], {"count": 2, "unattributed_count": 1, "added": 2, "removed": 1, "counted": True, "provisional": True,
                                                    "changes": ["index.html", "logo.png"],
                                                    "diff_stats": [{"path": "index.html", "added": 2, "removed": 1, "truncated": False},
                                                                   {"path": "logo.png", "skipped": "binary"}]})
@@ -3167,8 +3167,29 @@ class MultiMemberTests(FreeRoomTests):
         self.assertEqual(self.request(f"{self.path}/executions/{execution['id']}",
                                       {**body, "changes": final_paths, "edited": final_paths}, self.owner)[0], 200)
         final = next(item for item in self.request(self.path)[1]["free"]["executions"] if item["id"] == execution["id"])
-        self.assertEqual(final["change_summary"], {"count": 6, "added": 0, "removed": 0, "counted": False, "provisional": False})
+        self.assertEqual(final["change_summary"], {"count": 6, "unattributed_count": 0, "added": 0, "removed": 0, "counted": False, "provisional": False})
         self.assertEqual(self.request(details_path, token=self.owner)[1]["changes"], final_paths)
+
+    def test_snapshot_only_changes_show_on_cards_without_claiming_authorship(self):
+        self.say("运行构建", to=["Codex"])
+        execution = self.reserve_for("Codex")[1]
+        path = f"{self.path}/executions/{execution['id']}"
+        files = [f"output-{n}.js" for n in range(22)]
+        report = {"action": "report", "changes": files, "edited": []}
+        patch = {"path": files[0], "added": 1, "removed": 0, "patch": "+generated", "truncated": False}
+        for provisional in (True, False):
+            if not provisional:
+                report["diffs"] = [patch]
+            self.assertEqual(self.request(path, {**report, "provisional": provisional}, self.owner)[0], 200)
+            cards = self.request(f"{self.path}/messages?after=0&cards=1&withdrawn=include")[1]["cards"]
+            card = next(item for item in cards["executions"] if item["id"] == execution["id"])
+            self.assertEqual(card["change_summary"], {"count": 0, "unattributed_count": 22, "added": 0,
+                                                      "removed": 0, "counted": False, "provisional": provisional})
+            details = self.request(f"{path}/changes", token=self.member)[1]
+            self.assertEqual((details["changes"], details["edited"]), (sorted(files), []))
+            self.assertEqual(details["diff_stats"], [] if provisional else [{k: v for k, v in patch.items() if k != "patch"}])
+            self.assertEqual(self.request(f"{path}/diff", token=self.member)[0], 403)
+            self.assertEqual(self.request(f"{path}/diff", token=self.owner)[1]["diffs"], [] if provisional else [patch])
 
     def test_room_visitors_can_read_file_metadata_but_not_patches(self):
         """No control credential is needed for filenames in the room's normal read mode."""

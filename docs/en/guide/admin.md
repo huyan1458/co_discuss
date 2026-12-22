@@ -5,6 +5,8 @@ Use the local management panel or the corresponding codiscuss admin commands to 
 ## Opening the management panel and its pages
 
 - **Open on Windows:** During codiscuss setup, select the option to create a CoDiscuss shortcut, or run codiscuss launcher later. Open the desktop shortcut. The CoDiscuss icon appears in the system tray. On first use, enable it under Windows Settings → Personalization → Taskbar → “其他系统托盘图标”. Left-click the tray icon to open the management panel, or run codiscuss panel in a terminal. Right-click to open the site, restart, or stop the service. The panel is available on this computer only.
+
+On Windows, “Open CoDiscuss” in the tray and the local site and device list in the panel use your default browser. If opening fails, enter the address shown in the error in your browser. Run `codiscuss admin service open` from the CLI, or append `devices` for the device list.
 - **Overview:**
   - **This computer:** Check the CoDiscuss service status, start, restart, stop, or select **Open site**. When hosting is enabled, this page also shows **Program copies** used by isolated accounts.
   - **Hosted access** (shown when hosting is enabled): Start or stop the **Sign-in entry**, enable **Self-hosted relay**, or configure the **Cloudflare Tunnel**.
@@ -160,7 +162,7 @@ Every command in the table is prefixed by codiscuss admin and returns JSON. Thes
 | --- | --- |
 | View subscription utilization (8 weeks by default) | `codiscuss admin quota-usage [--weeks N]` |
 | Start, exit, restart, or update (panel need not be running) | `codiscuss admin start`, `stop`, `restart`, `update [check\|versions\|<version>]` (e.g. `update 0.5.65` to go back to that version) |
-| Check status, control service, configure sign-in startup and hosting | `status [--full]`, `service start\|stop\|restart`, `autostart on\|off`, `hosting on\|off` |
+| Check status, control service, configure sign-in startup and hosting | `status [--full]`, `service start\|stop\|restart`, `service open [devices]`, `autostart on\|off`, `hosting on\|off` |
 | Inspect storage usage and clear temporary run files | `storage`, `storage clean`, `storage repair` (preview), `storage repair logs --confirm` |
 | Ask the platform steward to analyze storage | `codiscuss admin storage analyze` |
 | View and clear attachments by room | `codiscuss admin storage attachments` (usage per room), `storage attachments ROOM` (list files), `storage attachments ROOM clear ID... --confirm` |

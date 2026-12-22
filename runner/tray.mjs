@@ -188,9 +188,18 @@ export function show_tray({ title, on_action, icon_path = '', window_title = '',
     close() { closing = true; try { child.kill(); } catch {} },
     /**
      * Show a note above the taskbar: kind 'busy' (stays), 'done' (goes after three seconds) or 'error' (stays until
-     * clicked). Only the launcher exe shows notes; the PowerShell icon cannot read input without freezing its clicks.
+     * clicked). Only the launcher exe shows inline notes; the PowerShell icon cannot read input without freezing its clicks.
      */
     notify(kind, text) {
+      if (kind === 'error' && !child.stdin?.writable) {
+        // Keep the fallback icon responsive while a separate dialog reports the failed action.
+        const dialog = spawn_process('powershell.exe', ['-NoProfile', '-STA', '-NonInteractive', '-Command',
+          'Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($env:CODISCUSS_TRAY_ERROR, "CoDiscuss")'],
+          { windowsHide: true, stdio: 'ignore', env: { ...process.env, CODISCUSS_TRAY_ERROR: text } });
+        dialog.on('error', () => process.stderr.write(text + '\n'));
+        dialog.unref();
+        return;
+      }
       if (child.stdin?.writable) child.stdin.write(`toast ${kind} ${String(text).replace(/\s+/g, ' ')}\n`);
     },
   };

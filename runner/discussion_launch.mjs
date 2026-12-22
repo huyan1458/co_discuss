@@ -160,26 +160,28 @@ const WINDOWS_REVEAL_FILE = [
   '  $info.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal',
   '  [void][System.Diagnostics.Process]::Start($info)',
   '}',
-  'if ($hasWinReveal) {',
-  '  try {',
-  '    $parent = Split-Path -Parent $target',
-  '    if ($parent) {',
-  "      $want = [System.IO.Path]::GetFullPath($parent).TrimEnd('\\')",
-  '      $shell = New-Object -ComObject Shell.Application',
-  '      foreach ($w in @($shell.Windows())) {',
-  '        try {',
-  '          $p = $w.Document.Folder.Self.Path',
-  "          if ($p -and ([System.IO.Path]::GetFullPath($p).TrimEnd('\\') -ieq $want)) {",
-  '            $h = [IntPtr]$w.HWND',
-  '            [void][WinReveal]::ShowWindow($h, 9)',
-  '            [void][WinReveal]::SetForegroundWindow($h)',
-  '            break',
-  '          }',
-  '        } catch {}',
+  '$parent = Split-Path -Parent $target',
+  'if (-not $parent) { exit 2 }',
+  "$want = [System.IO.Path]::GetFullPath($parent).TrimEnd('\\')",
+  '$shell = New-Object -ComObject Shell.Application',
+  // Explorer returns before its window is registered. Check both the native and /select routes.
+  'for ($attempt = 0; $attempt -lt 16; $attempt++) {',
+  '  foreach ($w in @($shell.Windows())) {',
+  '    try {',
+  '      $p = $w.Document.Folder.Self.Path',
+  "      if (-not $p -or [System.IO.Path]::GetFullPath($p).TrimEnd('\\') -ine $want) { continue }",
+  '      $h = [IntPtr]$w.HWND',
+  '      if ($hasWinReveal) {',
+  '        [void][WinReveal]::ShowWindow($h, 9)',
+  '        if ([WinReveal]::SetForegroundWindow($h)) { exit 0 }',
+  '      } else {',
+  '        if ((New-Object -ComObject WScript.Shell).AppActivate($w.LocationName)) { exit 0 }',
   '      }',
-  '    }',
-  '  } catch {}',
+  '    } catch { continue }',
+  '  }',
+  '  Start-Sleep -Milliseconds 150',
   '}',
+  'exit 2',
 ].join('\n');
 // Reading the inbox proves the owner credential without transferring any messages.
 const CONFIG_APPLY_TIMEOUT_MS = 6000;
@@ -1016,6 +1018,9 @@ export async function open_local_file(home, raw, { remote = false, platform = pr
     await desktop_open(target, action, platform, { spawn_process, directory: info.isDirectory() });
   } catch (error) {
     if (error.error_text) throw error;
+    if (action === 'reveal' && platform === 'win32') {
+      throw expert_failure('local_file_reveal', '未能确认资源管理器已显示在前台，请手动打开文件夹：{folder}', { folder: dirname(target) });
+    }
     throw expert_failure('local_file_launcher', '无法启动系统文件打开程序');
   }
   return { ok: true, action, ...(attachment ? { path: target } : {}) };

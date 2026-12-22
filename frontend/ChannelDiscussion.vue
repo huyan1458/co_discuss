@@ -1755,7 +1755,8 @@ const execution_reports = stable_computed(() => {
     if (!["completed", "failed", "cancelled"].includes(execution.status)) continue;
     const changes = (execution.changes || []).filter((path) => execution.edited?.includes(path));
     const proposal = is_share.value ? null : execution.proposal;
-    const change_count = execution.proposal ? proposal?.count || 0 : execution.change_summary?.count ?? changes.length;
+    const change_count = execution.proposal ? proposal?.count || 0 :
+      (execution.change_summary?.count ?? changes.length) + (execution.change_summary?.unattributed_count || 0);
     // The runner counts the changed files once the member's software has exited, seconds after the answer: a member
     // that edited files holds the card's place meanwhile, so the list does not appear from nothing (user 2026-11-19, #5665).
     const tallying = !execution.proposal && execution.status === "completed" && execution.edits > 0 && execution.changes_recorded === false

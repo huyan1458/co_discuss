@@ -103,13 +103,34 @@ test('extra paths retain canonical prefixes, and null is distinct from tracked z
   assert.deepEqual(tracked.changes, untracked.changes);
   assert.deepEqual(tracked.edited, []);
   assert.equal(tracked.diagnostics.file_attribution.tracked, true);
+  for (const report of [tracked, untracked]) {
+    assert.deepEqual(report.diffs.map(item => item.path), report.changes);
+    assert.match(report.diffs[0].patch, /\+main/);
+    assert.match(report.diffs[1].patch, /\+extra/);
+  }
   const attributed = await diff_workspace({ ...input, edited: [extra_file] });
   assert.deepEqual(attributed.changes, [prefix + 'extra.txt', 'main.txt']);
   assert.deepEqual(attributed.edited, [prefix + 'extra.txt']);
-  assert.deepEqual(attributed.diffs.map(({ path, added }) => [path, added]), [[prefix + 'extra.txt', 1]]);
+  assert.deepEqual(attributed.diffs.map(({ path, added }) => [path, added]), [[prefix + 'extra.txt', 1], ['main.txt', 1]]);
 });
 
-test('edits already in the captured baseline retain attribution in both roots, but never produce a patch', async t => {
+test('a tainted nested file cannot leak through the parent snapshot alongside clean changes', async t => {
+  const { main } = fixture(t);
+  git_init(main);
+  const nested = join(main, 'nested');
+  mkdirSync(nested);
+  const { handle } = await capture_workspace({ roots: [root('main', main), root('extra', nested)] });
+  writeFileSync(join(nested, 'during.txt'), 'uncertain\n');
+  writeFileSync(join(main, 'script.txt'), 'generated\n');
+  writeFileSync(join(main, 'mine.txt'), 'recorded\n');
+  const result = await diff_workspace({ handle, main_key: 'main', extra_keys: ['extra'],
+    edited: ['mine.txt', 'nested/during.txt'], tainted: { extra: ['during.txt'] } });
+  assert.ok(result.changes.includes('nested/during.txt'));
+  assert.deepEqual(result.edited, ['mine.txt']);
+  assert.deepEqual(result.diffs.map(item => item.path), ['mine.txt', 'script.txt']);
+});
+
+test('edits overlapping baseline capture are listed without attribution or patches in both roots', async t => {
   const { main, extra, checkpoints_dir } = fixture(t);
   git_init(main);
   git_init(extra);
@@ -126,7 +147,7 @@ test('edits already in the captured baseline retain attribution in both roots, b
   const expected = [path, prefix + path];
   const final = await diff_workspace({ ...input, edited: [path], tainted, provisional: false });
   assert.deepEqual(final.changes, expected);
-  assert.deepEqual(final.edited, expected);
+  assert.deepEqual(final.edited, []);
   assert.equal(final.diffs, undefined);
   assert.deepEqual(final.diagnostics.file_attribution, { tracked: true, provisional: false, omitted: 0 });
   const result = await commit_workspace_checkpoint({ handle, checkpoints_dir, room: ROOM, execution_id: 10,
@@ -139,7 +160,7 @@ test('edits already in the captured baseline retain attribution in both roots, b
   writeFileSync(join(main, path), 'edited again\n');
   const with_git_change = await diff_workspace({ ...input, tainted });
   assert.deepEqual(with_git_change.changes, expected);
-  assert.deepEqual(with_git_change.edited, expected);
+  assert.deepEqual(with_git_change.edited, []);
   assert.equal(with_git_change.diffs, undefined);
   assert.equal(with_git_change.diagnostics.file_attribution.omitted, 0);
 });
@@ -162,7 +183,7 @@ test('read-only Git and writable non-Git roots do not produce a Git report', asy
   writeFileSync(join(main, path), 'already edited');
   const diff = await diff_workspace({ handle, main_key: 'main', extra_keys: ['extra'], tainted: { main: [path] } });
   assert.deepEqual(diff.changes, [path]);
-  assert.deepEqual(diff.edited, [path]);
+  assert.deepEqual(diff.edited, []);
   assert.equal(diff.diffs, undefined);
   const result = await commit_workspace_checkpoint({ handle, checkpoints_dir, room: ROOM, execution_id: 9,
     roots: [{ key: 'main', edited: [path], tainted: [path] }] });

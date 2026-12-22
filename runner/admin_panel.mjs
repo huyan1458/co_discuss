@@ -9,7 +9,7 @@
  */
 import { soffice_status } from './soffice.mjs';
 import { CLOUD_STORAGE_RESERVED_NAME, attachment_limit, checked_quota, clear_object_storage, object_quota_path, object_storage_status, policy_path, save_attachment_limit, save_object_quota, save_object_storage, test_object_storage } from './attachment_policy.mjs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -1254,7 +1254,7 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     if (method === 'POST' && section === 'service' && name === 'open') {
       // "管理设备" opens the local page's device list, which stays the one place to list, revoke and renew devices.
       const target = signed_site_url(body?.view === 'devices' ? `${site_url(data)}/#settings=devices` : site_url(data), data);
-      if (body?.browser !== false) open_browser(target);
+      if (body?.browser !== false) await open_browser(target);
       return { ok: true, url: target };
     }
     if (method === 'POST' && section === 'service' && ['start', 'stop', 'restart'].includes(name)) return run_service(name);
@@ -2383,19 +2383,36 @@ function alive(pid) {
 }
 
 /** Open a page in this computer's default browser. */
-function open_browser(url) {
-  if (process.platform === 'win32') {
-    const escaped = String(url).replace(/'/g, "''");
-    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${escaped}'`],
-      { detached: true, stdio: 'ignore', windowsHide: true });
-    child.on('error', () => {});
-    child.unref();
-    return;
+export function open_browser(url, { platform = process.platform, execute = execFile } = {}) {
+  const win = platform === 'win32';
+  const command = win ? 'powershell.exe' : platform === 'darwin' ? 'open' : 'xdg-open';
+  // Keep owner links out of command text and diagnostics, including child_process error.message.
+  const args = win ? ['-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+    + "$target = $env:CODISCUSS_BROWSER_URL; Remove-Item Env:CODISCUSS_BROWSER_URL; "
+    + "try { Start-Process -FilePath $target -WindowStyle Normal } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"] : [url];
+  const options = { windowsHide: true, timeout: 10000, maxBuffer: 65536,
+    ...(win ? { env: { ...process.env, CODISCUSS_BROWSER_URL: url } } : {}) };
+  return new Promise((resolve, reject) => {
+    const finish = (error, stdout, stderr) => {
+      if (!error && !(win && stderr?.trim())) return resolve();
+      const reason = String(stderr || '').replace(/(?:sig|token|key)=[^&\s]+/gi, '').replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 140)
+        || String(error?.signal || error?.code || command);
+      reject(panel_error('无法打开默认浏览器，请手动访问 {address}（{reason}）', { address: new URL(url).origin, reason }));
+    };
+    try { execute(command, args, options, finish); } catch (error) { finish(error); }
+  });
+}
+
+export async function open_tray_site(data, tray, launch = open_browser) {
+  process.stderr.write('[tray] site requested\n');
+  try {
+    await launch(signed_site_url(site_url(data), data));
+    process.stderr.write('[tray] site handed off\n');
+  } catch (error) {
+    process.stderr.write('[tray] site failed\n');
+    tray.notify('error', error.message);
   }
-  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
-  const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
 }
 
 // The panel page's <title> (web/admin.html, the same in every language); its own window carries it, which is how an open
@@ -2420,7 +2437,7 @@ function open_panel_window(data, url, look_first = true) {
   const focused = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
   rmSync(script, { force: true });
   if (focused.stdout?.trim() === 'focused') return;
-  launch_panel_window(data, url);
+  return launch_panel_window(data, url);
 }
 
 /**
@@ -2604,8 +2621,8 @@ function run_panel(data, port) {
   let tray = null;
   try { tray = show_tray({ title: t('共议'), icon_path: existsSync(icon) ? icon : '', window_title: WINDOW_TITLE,
     host: join(data, 'launcher', '共议.exe'), on_action: action => {
-    if (action === 'open') open_panel_window(data, panel_url(state), false);
-    if (action === 'site') open_browser(signed_site_url(site_url(data), data));
+    if (action === 'open') Promise.resolve(open_panel_window(data, panel_url(state), false)).catch(error => tray.notify('error', error.message));
+    if (action === 'site') void open_tray_site(data, tray);
     // Restarting and closing take seconds and show nothing of their own, so the icon says what is happening.
     if (action === 'restart') {
       tray.notify('busy', t('正在重启共议服务…'));
@@ -2675,7 +2692,7 @@ export async function panel_main(args) {
     const state = await start_panel(data, port);
     // An icon from 0.4.28 or 0.4.29 may run without a panel; it is replaced by one that has it.
     if (!state.port) throw panel_error('正在运行的任务栏图标来自旧版本：运行 codiscuss panel stop 后再运行 codiscuss panel open');
-    open_panel_window(data, panel_url(state));
+    await open_panel_window(data, panel_url(state));
     return;
   }
   if (command === 'stop') {

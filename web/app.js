@@ -7742,6 +7742,7 @@ async function local_launch_request(action, payload, signal) {
   // `files` and `spots` list what a website deploy refused (runner/site_deploy.mjs).
   if (!response.ok) throw Object.assign(new Error(server_text(result.error_text, result.error) || t('本机启动请求失败')), { status: response.status, launch: result.launch, code: result.code, files: result.files, spots: result.spots,
     retry_after_sec: result.retry_after_sec,
+    ...(action === "open-file" && result.code === "local_file_reveal" ? { folder: result.error_text?.params?.folder } : {}),
     ...(action === "room-patch" ? { conflicts: result.conflicts ?? result.details?.conflicts } : {}) });
   return result;
 }
@@ -10726,13 +10727,23 @@ function is_local_open_blocked(name) {
   return LOCAL_OPEN_BLOCKED.test(String(name || ""));
 }
 
+async function open_desktop_entry(payload) {
+  try { return await local_launch_request("open-file", payload); }
+  catch (error) {
+    if (!error.folder) throw error;
+    notify("error", error.message, { duration: 20000, actions: [
+      { label: t("复制路径"), onClick: () => copy_text(error.folder).catch(failure => notify("error", failure.message)) },
+    ] });
+  }
+}
+
 /**
  * Open one file or folder of the room's projects on this computer: `action` "open" with its default program, "reveal"
  * in the file manager with it selected. `root` is an index of the room's directories or an account folder's id.
  */
 async function open_project_local(room_id, { path = "", root = 0, action = "open" } = {}) {
   if (!can_open_local()) throw new Error(t('仅限在本机管理员本地网页中打开本地文件'));
-  return local_launch_request("open-file", { room_id, path, root, action, token: localStorage.getItem(`discuss-access:${room_id}`) });
+  return open_desktop_entry({ room_id, path, root, action, token: localStorage.getItem(`discuss-access:${room_id}`) });
 }
 
 const pending_local_attachment_opens = new Map();
@@ -10740,7 +10751,7 @@ async function open_attachment_local(room_id, attachment_id, action) {
   if (!can_open_local()) throw new Error(t('仅限在本机管理员本地网页中打开本地文件'));
   const key = `${room_id}/${attachment_id}/${action}`;
   if (!pending_local_attachment_opens.has(key)) {
-    const pending = local_launch_request("open-file", { room_id, attachment_id, action,
+    const pending = open_desktop_entry({ room_id, attachment_id, action,
       token: localStorage.getItem(`discuss-access:${room_id}`) }).finally(() => pending_local_attachment_opens.delete(key));
     pending_local_attachment_opens.set(key, pending);
   }

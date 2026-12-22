@@ -102,6 +102,7 @@ API 密钥、技能、工作流、系统提示词（目标同上）
 
 结果以 JSON 输出。--data 指定管理员服务目录（默认 ~/.codiscuss）。
 `) + t('  room-links A    查看父子房间') + '\n' + t('  storage [clean | repair [logs --confirm]]  查看用量、清理临时文件和过期日志，或预览并确认删除已结束日志（含空闲成员）') + '\n'
+  + t('  service open [devices]  用默认浏览器打开本地网页或设备列表') + '\n'
   + t('  quota-usage [--weeks N]  查看订阅利用情况') + '\n'
   + t('  pricing [status | auto-refresh on|off | refresh]  查看模型价格表状态、开关自动更新或立即刷新') + '\n'
   + t('  orders run --definition-file FILE --input-file FILE --request-id ID --out FILE  用本机成员跑一单活，等到结束后把 result.json 写到 --out；同一请求编号重跑即找回原单') + '\n'
@@ -859,7 +860,12 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       }
       return values.full ? state : summary(state);
     },
-    service: () => call(`service/${need(rest[0], 'start|stop|restart')}`, {}),
+    service: async () => {
+      if (rest[0] !== 'open') return call(`service/${need(rest[0], 'start|stop|restart|open')}`, {});
+      if (rest.length > 2 || (rest[1] && rest[1] !== 'devices')) throw new Error('service open [devices]');
+      await call('service/open', rest[1] ? { view: 'devices' } : {});
+      return { ok: true };
+    },
     autostart: () => call('autostart', { on: need(rest[0], 'on|off') === 'on' }),
     'schedule-timezone': () => {
       if (!rest.length) return call('schedule-timezone');
