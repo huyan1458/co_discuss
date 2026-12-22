@@ -2,6 +2,10 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.3 (2026-12-22 16:13)
+
+- Fixed: Starting a new MOSS session when local binding is missing now reports unbound MOSS conversations instead of asking to open one first.
+
 ## 0.7.2 (2026-12-22 15:23)
 
 - New: Selecting an API expert card in New Room now shows its endpoint and key settings; your own key can be revealed locally with the eye icon.
