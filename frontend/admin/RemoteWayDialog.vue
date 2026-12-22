@@ -36,6 +36,7 @@ let connect_poll = null;
 // Local RFC 6238 TOTP (2FA Secret + real-time 6-digit code widget, computed entirely offline via WebCrypto HMAC-SHA1).
 const TOTP_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const totp = ref(null), totp_busy = ref(false), totp_code_now = ref(""), totp_left = ref(30), totp_qr = ref("");
+const confirm_regen_open = ref(false);
 let totp_timer = null;
 
 function base32_to_bytes(text) {
@@ -89,6 +90,7 @@ async function load_totp() {
   try { apply_totp(await call("site/totp")); } catch { /* Optional */ }
 }
 async function regenerate_totp_secret() {
+  confirm_regen_open.value = false;
   totp_busy.value = true;
   try {
     apply_totp(await call("site/totp", { action: "regenerate" }));
@@ -311,7 +313,7 @@ async function copy_docker_command() {
           </div>
           <div class="way-totp-actions">
             <UCheckbox :model-value="totp.without_passkey" :label="t('免通行密钥')" :disabled="totp_busy" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
-            <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="regenerate_totp_secret">
+            <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="confirm_regen_open = true">
               <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': totp_busy }" />{{ t('重新生成 Secret') }}
             </button>
           </div>
@@ -321,6 +323,18 @@ async function copy_docker_command() {
         <p v-if="ip_address" class="fine-print way-ip-note">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
         <div class="panel-form-foot">
           <button type="button" class="panel-button is-primary" @click="close(false)">{{ t('完成') }}</button>
+        </div>
+      </div>
+    </template>
+  </UModal>
+  <UModal v-model:open="confirm_regen_open" :title="t('确认重新生成 2FA Secret')" :dismissible="!totp_busy">
+    <template #body>
+      <div class="way-form">
+        <p class="fine-print way-ip-note">{{ t('重新生成后，旧的 2FA Secret 与动态码会立即作废，需要重新导入验证器。') }}</p>
+        <p class="fine-print way-ip-note">{{ t('已经配对的设备不受影响，仍可正常使用；如需踢出已配对设备，请在“管理设备”中单独解绑。') }}</p>
+        <div class="panel-form-foot">
+          <button type="button" class="panel-button is-plain" :disabled="totp_busy" @click="confirm_regen_open = false">{{ t('取消') }}</button>
+          <button type="button" class="panel-button is-primary" :disabled="totp_busy" @click="regenerate_totp_secret">{{ t('确认重新生成') }}</button>
         </div>
       </div>
     </template>
@@ -346,6 +360,7 @@ async function copy_docker_command() {
 .way-pair-code { font: 600 18px ui-monospace, Consolas, monospace; letter-spacing: 1px; }
 .way-pair-machine { display: flex; flex-direction: column; gap: 2px; }
 .way-pair-machine-row { display: flex; align-items: center; gap: 8px; }
+.way-pair-machine-row > button { flex: none; white-space: nowrap; }
 .way-pair-machine-row code { font: 500 12px ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
 .way-pair-options { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .way-pair-options > button { margin-left: auto; }

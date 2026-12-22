@@ -1857,6 +1857,7 @@ export default {
   "已更新": "Updated",
   "冲突，已保留原件": "Conflict, kept existing",
   "未知的 2FA 操作": "Unknown 2FA action",
+  "找不到可执行文件：{path}（可能已卸载或移动），请更新路径或改用其他软件": "Executable not found: {path} (it may have been uninstalled or moved). Update the path or choose another app.",
   "{value1}（{value2}）": "{value1} ({value2})",
   "可选技能：{value1}": "Optional skills: {value1}",
   "可选技能": "Optional skills",

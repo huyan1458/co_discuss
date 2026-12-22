@@ -59,7 +59,10 @@ const toast = useToast();
 
 /** Show an operation's result in the corner. */
 function notify(level, message) {
-  toast.add({ title: message, color: level === "error" ? "error" : level === "warning" ? "warning" : "success", duration: level === "error" ? 6000 : 3000 });
+  const duration = level === "error" ? 6000 : 3000;
+  const item = toast.add({ title: message, color: level === "error" ? "error" : level === "warning" ? "warning" : "success", duration });
+  // Guarantee auto-dismiss even when Reka UI's viewport timer stays paused in a background app window.
+  if (item?.id) window.setTimeout(() => toast.remove(item.id), duration + 250);
 }
 
 let storage_warn_announced = false;

@@ -267,7 +267,13 @@ export function lending_status(home, participants) {
 
 /** Read the selected installation's compatibility without launching it or changing project access. */
 export function software_availability(profile) {
-  return adapter_of(profile?.adapter)?.software_availability?.(profile) ?? null;
+  const own = adapter_of(profile?.adapter)?.software_availability?.(profile);
+  if (own) return own;
+  const executable = typeof profile?.executable === 'string' ? profile.executable.trim() : '';
+  if (executable && isAbsolute(executable) && !existsSync(executable)) {
+    return { available: false, version: '', reason: t('找不到可执行文件：{path}（可能已卸载或移动），请更新路径或改用其他软件', { path: executable }) };
+  }
+  return null;
 }
 
 /** Recheck versions and required components at a launch boundary. */

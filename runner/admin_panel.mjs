@@ -2383,7 +2383,18 @@ function alive(pid) {
 
 /** Open a page in this computer's default browser. */
 function open_browser(url) {
-  spawn('rundll32', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  if (process.platform === 'win32') {
+    const escaped = String(url).replace(/'/g, "''");
+    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${escaped}'`],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+    return;
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
 }
 
 // The panel page's <title> (web/admin.html, the same in every language); its own window carries it, which is how an open

@@ -1594,6 +1594,14 @@ CREATE TABLE IF NOT EXISTS local_machines (
     seen_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
+-- Non-sensitive daily relay counters per bound computer (no secrets, device keys, or content).
+CREATE TABLE IF NOT EXISTS machine_relay_usage (
+    machine_id TEXT NOT NULL REFERENCES local_machines(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (machine_id, day)
+);
 -- One-time binding tokens a bound computer issues for a hosted account on itself (10 minutes, hash only); a computer
 -- bound this way is that computer's child and cannot issue tokens of its own (2026-11-19, #5494).
 CREATE TABLE IF NOT EXISTS machine_setup (

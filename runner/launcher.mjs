@@ -254,12 +254,19 @@ static class TrayMenu {
     strip.ShowCheckMargin = false;
     strip.Font = new Font("Microsoft YaHei UI", 9.5f);
     strip.Padding = new Padding(0, 2, 0, 2);
+    // Measure the widest label so longer English text or high-DPI scaling is never clipped.
+    int width = Width;
+    foreach (string text in labels) {
+      if (text.Length == 0) continue;
+      int measured = TextRenderer.MeasureText(text, strip.Font).Width + 44;
+      if (measured > width) width = measured;
+    }
     strip.Items.Add(Gap());
     for (int index = 0; index < labels.Length; index++) {
       if (labels[index].Length == 0) { ToolStripSeparator line = new ToolStripSeparator(); line.AutoSize = false; line.Height = 13; strip.Items.Add(line); continue; }
       ToolStripMenuItem item = new ToolStripMenuItem(labels[index]);
       item.AutoSize = false;
-      item.Size = new Size(Width, 34);
+      item.Size = new Size(width, 34);
       item.TextAlign = ContentAlignment.MiddleLeft;
       item.Padding = new Padding(14, 0, 14, 0);
       item.Margin = Padding.Empty;
@@ -272,7 +279,7 @@ static class TrayMenu {
     int height = 4;
     foreach (ToolStripItem row in strip.Items) height += row.Height;
     strip.AutoSize = false;
-    strip.Size = new Size(Width + 2, height);
+    strip.Size = new Size(width + 2, height);
     strip.HandleCreated += delegate { int round = 2; DwmSetWindowAttribute(strip.Handle, 33, ref round, 4); };
     return strip;
   }

@@ -634,7 +634,7 @@ async function handle_external_only(env, request, lease_id) {
   if (!await crypto.subtle.verify("HMAC", key, signature, encoder.encode(message))) throw forbidden;
   // Formal relay names always contain a region suffix separated by a colon.
   const target = env.RELAY.get(env.RELAY.idFromName("external_only/" + lease_id));
-  if (!socket) return forward_relay(target, await read_payload(request));
+  if (!socket) return forward_relay(target, await read_payload(request), undefined, undefined, undefined, undefined, env, machine_id);
   const forwarded = new Request(request);
   forwarded.headers.set("X-Relay-Role", "machine");
   forwarded.headers.set("Sec-WebSocket-Protocol", RELAY_PROTOCOL);
@@ -676,7 +676,7 @@ async function handle_relay(env, request, machine_id) {
   if (identity.machine_id !== machine_id) throw new HttpError(403, "这台设备配对的是另一台电脑");
   check_machine_binding(identity);
   const guest = identity.kind === "guest" ? { id: identity.device_id, expires_at: identity.expires_at } : undefined;
-  const answer = await forward_relay(relay_in_region(env.RELAY, machine_id, identity.region), await read_payload(request), started, identity.kind === "device" ? request.cf?.colo || null : undefined, guest, identity);
+  const answer = await forward_relay(relay_in_region(env.RELAY, machine_id, identity.region), await read_payload(request), started, identity.kind === "device" ? request.cf?.colo || null : undefined, guest, identity, env, machine_id);
   if (guest) {
     const current = await device_identity(database, request.headers.get("X-CoDiscuss-Device"), "POST", new URL(request.url).pathname, { external: true });
     if (current?.kind !== "guest") return Response.json({ status: "revoked", reason: guest.expires_at <= Date.now() ? "expired" : "disconnected" }, { headers: { "Cache-Control": "no-store" } });
@@ -685,13 +685,28 @@ async function handle_relay(env, request, machine_id) {
   return answer;
 }
 
+/** Record non-sensitive daily relay request and byte counts per bound computer (best-effort). */
+async function record_relay_usage(env, machine_id, bytes) {
+  if (!env?.DB || !machine_id) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const size = Math.max(0, Number(bytes) || 0);
+  try {
+    await env.DB.prepare(
+      "INSERT INTO machine_relay_usage (machine_id, day, requests, bytes) VALUES (?, ?, 1, ?) ON CONFLICT(machine_id, day) DO UPDATE SET requests = requests + 1, bytes = bytes + excluded.bytes"
+    ).bind(machine_id, day, size).run();
+  } catch { /* Never block relay traffic if metrics fail. */ }
+}
+
 /** Hand one sealed request to the computer's relay object and return its answer. */
-async function forward_relay(relay, { id, envelope, wait }, started, colo, guest, identity) {
+async function forward_relay(relay, { id, envelope, wait }, started, colo, guest, identity, env, machine_id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(id)) throw new HttpError(400, "命令编号无效");
+  const req_body = JSON.stringify({ id, guest, envelope: valid_envelope(envelope, true), ...(Number.isInteger(wait) ? { wait } : {}) });
   const rpc_started = performance.now();
   const answer = await relay.fetch("https://relay.internal/", { method: "POST", headers: { "Content-Type": "application/json", "X-Relay-Role": "request" },
-    body: JSON.stringify({ id, guest, envelope: valid_envelope(envelope, true), ...(Number.isInteger(wait) ? { wait } : {}) }) });
-  const result = await answer.json();
+    body: req_body });
+  const res_text = await answer.text();
+  if (env && machine_id) await record_relay_usage(env, machine_id, req_body.length + res_text.length);
+  const result = JSON.parse(res_text);
   // Unsigned site observations are diagnostic only. Never use them for authorization or routing.
   if (started !== undefined) {
     result.worker_ms = Math.round(performance.now() - started);
@@ -719,7 +734,7 @@ async function handle_pairing(env, request, machine_id) {
   await limit_pairing(database, request);
   await require_paired_machine(database, machine_id);
   const payload = await read_payload(request);
-  if (env.RELAY) return forward_relay(await machine_relay(env, machine_id), payload);
+  if (env.RELAY) return forward_relay(await machine_relay(env, machine_id), payload, undefined, undefined, undefined, undefined, env, machine_id);
   return respond(await submit_machine_command(database, machine_id, payload, now_seconds()));
 }
 

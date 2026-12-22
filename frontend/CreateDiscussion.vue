@@ -493,7 +493,7 @@ async function quick_create() {
   let added = "";
   if (!selected_names.value.length) {
     // The same readiness the create button checks, so the chosen expert can actually start (also through a paired computer).
-    added = experts.value.find((item) => bridge.launch_clients[item] && (bridge.default_launch_entry(item), bridge.launch_ready(item))) || "";
+    added = experts.value.find((item) => bridge.launch_clients[item] && (bridge.default_launch_entry(item), bridge.launch_ready(item)) && (relay.value || !software_blocked(item))) || "";
     if (!added) return bridge.notify("error", t("还没有可直接唤醒的 AI：请先配置本机 AI 的接入"));
     add_expert(added);
     await nextTick();
@@ -570,7 +570,7 @@ async function choose_workflow(target) {
   const auto = [];
   // The host organizes the workflow, so a form without members first gets the same host quick creation would add.
   if (!selected_names.value.length) {
-    const host_name = experts.value.find((item) => bridge.launch_clients[item] && (bridge.default_launch_entry(item), bridge.launch_ready(item)));
+    const host_name = experts.value.find((item) => bridge.launch_clients[item] && (bridge.default_launch_entry(item), bridge.launch_ready(item)) && (relay.value || !software_blocked(item)));
     if (host_name) { add_expert(host_name); auto.push(host_name); }
   }
   const listed = workflow_candidates.value.find((item) => workflow_key(item) === workflow_key(target));
