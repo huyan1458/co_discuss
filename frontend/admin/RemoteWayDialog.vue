@@ -24,8 +24,11 @@ const emit = defineEmits(["update:open"]);
 const { state, reload, notify } = inject("panel");
 
 const step = ref("code"), code = ref(""), busy = ref(false);
-// Collapsible otpauth QR for importing into an authenticator app (keeps the dialog to one main QR code).
-const show_authenticator_qr = ref(false);
+// The authenticator-app and security section stays folded: scanning the one main QR code is all most people need.
+const show_advanced = ref(false);
+// Which value was just copied, so its button briefly shows a check mark.
+const copied = ref("");
+let copied_timer = null;
 // Set once the switch failed to release a hosted account on an old entry that cannot be reached: it may then be forced.
 const forceable = ref(false);
 // Hosted accounts whose external experts were turned back on under the new entry: their new addresses must be sent on.
@@ -112,11 +115,24 @@ const totp_pair_url = computed(() => {
   return `${site.value}/#pair=${totp_code_now.value}${machine ? `&machine=${machine}` : ""}${fp ? `&fp=${fp}` : ""}${totp.value.without_passkey ? "&nopk=1" : ""}`;
 });
 const totp_pair_qr = computed(() => totp_pair_url.value ? renderSVG(totp_pair_url.value, { border: 1 }) : "");
-async function copy_text_ok(value, message) {
+async function copy_text_ok(value, message, key = "") {
   if (!value) return;
-  try { await navigator.clipboard.writeText(value); notify("info", message); }
-  catch { notify("error", t("复制失败")); }
+  try {
+    await navigator.clipboard.writeText(value);
+    if (key) {
+      copied.value = key;
+      clearTimeout(copied_timer);
+      copied_timer = setTimeout(() => { copied.value = ""; }, 1600);
+    }
+    notify("info", message);
+  } catch { notify("error", t("复制失败")); }
 }
+// Grouped in fours so the 32-character ID can be read and typed on a phone.
+const machine_grouped = computed(() => (totp.value?.machine || "").replace(/(.{4})(?=.)/g, "$1 "));
+const site_host = computed(() => { try { return new URL(site.value).host; } catch { return site.value; } });
+const RING = 2 * Math.PI * 9;
+const ring_offset = computed(() => RING * (1 - totp_left.value / 30));
+const expiring = computed(() => Boolean(totp.value?.enabled) && totp_left.value <= 5);
 const site = computed(() => state.value.online_site || "");
 const relay_connected = computed(() => state.value.relay_health?.state === "connected");
 const show_ready_banner = computed(() => Boolean(site.value) && (props.justEnabled || just_bound.value));
@@ -152,7 +168,7 @@ function ensure_connect_poll() {
     try { await reload(); } catch { /* Retry on next tick */ }
   }, 1500);
 }
-onUnmounted(() => { stop_connect_poll(); stop_totp_timer(); });
+onUnmounted(() => { stop_connect_poll(); stop_totp_timer(); clearTimeout(copied_timer); });
 
 watch(() => props.open, (open) => {
   stop_connect_poll();
@@ -164,7 +180,7 @@ watch(() => props.open, (open) => {
   forceable.value = false;
   reenabled.value = [];
   invite.value = null;
-  show_authenticator_qr.value = false;
+  show_advanced.value = false;
   if (step.value === "pair") {
     load_totp();
     ensure_connect_poll();
@@ -185,7 +201,7 @@ async function bind() {
     await reload();
     just_bound.value = true;
     step.value = "pair";
-    show_authenticator_qr.value = false;
+    show_advanced.value = false;
     load_totp();
     ensure_connect_poll();
   } catch (failure) {
@@ -265,59 +281,101 @@ async function copy_docker_command() {
             ? t('已连接到 {value1}，现在用手机扫描下方二维码即可完成配对。', { value1: site })
             : t('已启用 {value1}，正在建立中转连接… 稍候片刻即可扫码。', { value1: site }) }}
         </p>
-        <section v-if="totp" class="way-totp" :aria-label="t('2FA 动态配对码')">
-          <div class="way-totp-head">
-            <strong>{{ t('2FA 动态配对') }}</strong>
-            <span class="panel-pill" :class="totp.enabled ? 'is-green' : ''">{{ totp.enabled ? t('已启用') : t('已停用') }}</span>
-            <button type="button" class="panel-button is-plain is-small" :disabled="totp_busy" @click="update_totp_flag({ enabled: !totp.enabled })">
-              {{ totp.enabled ? t('停用') : t('启用') }}
-            </button>
-          </div>
-          <div class="way-pair">
-            <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own live 2FA pairing link -->
-            <div v-if="totp_pair_qr" class="way-qr" :aria-label="t('配对二维码')" v-html="totp_pair_qr" />
-            <div v-else class="way-qr is-empty" :aria-label="t('配对二维码')">
-              <span>{{ totp.enabled ? t('正在生成…') : t('已停用，请先启用') }}</span>
-            </div>
-            <div class="way-totp-main">
-              <p class="fine-print way-ip-note">{{ t('手机相机扫码直接连；或打开网站输入电脑编号与下方 6 位动态码：') }}</p>
-              <div class="way-totp-code-row">
-                <span class="way-totp-code" :aria-live="'polite'">{{ totp_code_display }}</span>
-                <span class="way-totp-left">{{ totp_left }}s</span>
-                <button type="button" class="panel-button is-outline is-small" :disabled="!totp_code_now" @click="copy_text_ok(totp_code_now, t('已复制 2FA 验证码'))">{{ t('复制验证码') }}</button>
+        <section v-if="totp" class="pair" :aria-label="t('2FA 动态配对码')">
+          <!-- The one thing to do: point a phone camera at this code. -->
+          <div class="pair-stage" :class="{ 'is-off': !totp.enabled }">
+            <template v-if="totp.enabled">
+              <div class="pair-qr" :aria-label="t('配对二维码')">
+                <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own live 2FA pairing link -->
+                <div v-if="totp_pair_qr" class="pair-qr-svg" v-html="totp_pair_qr" />
+                <div v-else class="pair-qr-svg is-loading"><UIcon name="i-lucide-loader" class="animate-spin" /></div>
               </div>
-              <div class="way-totp-bar" aria-hidden="true"><span :style="{ width: `${Math.round((totp_left / 30) * 100)}%` }" /></div>
-              <div v-if="totp.machine" class="way-totp-secret">
-                <span class="fine-print">{{ t('电脑编号') }}</span>
-                <div class="way-pair-machine-row">
-                  <code>{{ totp.machine }}</code>
-                  <button type="button" class="panel-button is-plain is-small" @click="copy_text_ok(totp.machine, t('已复制电脑编号'))">{{ t('复制') }}</button>
+              <p class="pair-stage-title">{{ t('用手机相机扫码，即可连接这台电脑') }}</p>
+              <p class="pair-stage-sub">{{ t('二维码随动态码每 30 秒自动刷新') }}</p>
+            </template>
+            <template v-else>
+              <span class="pair-off-icon"><UIcon name="i-lucide-shield-off" /></span>
+              <p class="pair-stage-title">{{ t('2FA 配对已停用') }}</p>
+              <p class="pair-stage-sub">{{ t('启用后即可扫码添加设备') }}</p>
+              <button type="button" class="panel-button is-primary is-small pair-stage-action" :disabled="totp_busy" @click="update_totp_flag({ enabled: true })">
+                <UIcon name="i-lucide-shield-check" />{{ t('启用 2FA 配对') }}
+              </button>
+            </template>
+          </div>
+
+          <!-- Typed by hand on a device without a camera. -->
+          <div v-if="totp.enabled" class="pair-manual">
+            <p class="pair-caption"><UIcon name="i-lucide-keyboard" />{{ t('没有相机？打开 {site} 手动输入', { site: site_host }) }}</p>
+            <dl class="pair-list">
+              <div v-if="totp.machine" class="pair-row">
+                <dt>{{ t('电脑编号') }}</dt>
+                <dd class="pair-mono" :title="totp.machine">{{ machine_grouped }}</dd>
+                <button type="button" class="pair-copy" :class="{ 'is-done': copied === 'machine' }" :aria-label="t('复制电脑编号')" :title="t('复制电脑编号')" @click="copy_text_ok(totp.machine, t('已复制电脑编号'), 'machine')">
+                  <UIcon :name="copied === 'machine' ? 'i-lucide-check' : 'i-lucide-copy'" />
+                </button>
+              </div>
+              <div class="pair-row">
+                <dt>{{ t('动态码') }}</dt>
+                <dd class="pair-code-cell">
+                  <span class="pair-code" :class="{ 'is-expiring': expiring }" aria-live="polite">{{ totp_code_display }}</span>
+                  <span class="pair-ring" :class="{ 'is-expiring': expiring }" role="timer" :aria-label="t('剩余 {n} 秒', { n: totp_left })">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <circle class="pair-ring-track" cx="12" cy="12" r="9" />
+                      <circle class="pair-ring-bar" cx="12" cy="12" r="9" :stroke-dasharray="RING" :stroke-dashoffset="ring_offset" />
+                    </svg>
+                    <span>{{ totp_left }}</span>
+                  </span>
+                </dd>
+                <button type="button" class="pair-copy" :class="{ 'is-done': copied === 'code' }" :disabled="!totp_code_now" :aria-label="t('复制验证码')" :title="t('复制验证码')" @click="copy_text_ok(totp_code_now, t('已复制 2FA 验证码'), 'code')">
+                  <UIcon :name="copied === 'code' ? 'i-lucide-check' : 'i-lucide-copy'" />
+                </button>
+              </div>
+            </dl>
+          </div>
+
+          <!-- Everything else, folded: keeping codes in an authenticator app, and managing the secret. -->
+          <div class="pair-more" :class="{ 'is-open': show_advanced }">
+            <button type="button" class="pair-more-toggle" :aria-expanded="show_advanced" @click="show_advanced = !show_advanced">
+              <span class="pair-more-icon"><UIcon name="i-lucide-smartphone" /></span>
+              <span class="pair-more-text">
+                <strong>{{ t('验证器 App 与安全') }}</strong>
+                <small>{{ t('不在电脑前也能随时取动态码，或重新生成、停用') }}</small>
+              </span>
+              <UIcon name="i-lucide-chevron-down" class="pair-more-chevron" />
+            </button>
+            <div v-if="show_advanced" class="pair-more-body">
+              <div v-if="totp.enabled && totp_qr" class="pair-auth">
+                <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own otpauth URL -->
+                <div class="pair-auth-qr" :aria-label="t('2FA 二维码')" v-html="totp_qr" />
+                <div class="pair-auth-main">
+                  <strong>{{ t('添加到验证器 App') }}</strong>
+                  <p>{{ t('用 Google Authenticator、Apple 密码或 1Password 扫描左侧二维码；也可把下方 2FA Secret 粘贴到 2fa.cn。') }}</p>
+                  <div class="pair-secret">
+                    <code>{{ totp.secret }}</code>
+                    <button type="button" class="pair-copy" :class="{ 'is-done': copied === 'secret' }" :aria-label="t('复制 2FA Secret')" :title="t('复制 2FA Secret')" @click="copy_text_ok(totp.secret_raw, t('已复制 2FA Secret'), 'secret')">
+                      <UIcon :name="copied === 'secret' ? 'i-lucide-check' : 'i-lucide-copy'" />
+                    </button>
+                  </div>
                 </div>
               </div>
+              <div class="pair-setting">
+                <div class="pair-setting-text">
+                  <strong>{{ t('免通行密钥') }}</strong>
+                  <small>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</small>
+                </div>
+                <USwitch :model-value="totp.without_passkey" :disabled="totp_busy" :aria-label="t('免通行密钥')" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
+              </div>
+              <div class="pair-actions">
+                <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="confirm_regen_open = true">
+                  <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': totp_busy }" />{{ t('重新生成 Secret') }}
+                </button>
+                <button v-if="totp.enabled" type="button" class="panel-button is-danger is-small" :disabled="totp_busy" @click="update_totp_flag({ enabled: false })">
+                  <UIcon name="i-lucide-power" />{{ t('停用 2FA 配对') }}
+                </button>
+              </div>
+              <p class="pair-note"><UIcon name="i-lucide-lock" />{{ t('本机浏览器离线实时计算，不向第三方发送密钥。每个动态码仅限使用一次，连续输错 5 次锁定 5 分钟。') }}</p>
             </div>
           </div>
-          <div class="way-totp-secret">
-            <span class="fine-print">{{ t('2FA Secret（兼容 Google Authenticator / https://2fa.cn/）') }}</span>
-            <div class="way-pair-machine-row">
-              <code>{{ totp.secret }}</code>
-              <button type="button" class="panel-button is-plain is-small" @click="copy_text_ok(totp.secret_raw, t('已复制 2FA Secret'))">{{ t('复制') }}</button>
-              <button type="button" class="panel-button is-plain is-small" @click="show_authenticator_qr = !show_authenticator_qr">
-                {{ show_authenticator_qr ? t('收起验证器码') : t('导入验证器') }}
-              </button>
-            </div>
-          </div>
-          <div v-if="show_authenticator_qr && totp_qr" class="way-totp-import">
-            <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own otpauth URL -->
-            <div class="way-totp-qr" :aria-label="t('2FA 二维码')" v-html="totp_qr" />
-            <p class="fine-print way-ip-note">{{ t('用 Google Authenticator、1Password 或 Apple 密码扫描此码保存密钥，以后随时可取 6 位动态码。') }}</p>
-          </div>
-          <div class="way-totp-actions">
-            <UCheckbox :model-value="totp.without_passkey" :label="t('免通行密钥')" :disabled="totp_busy" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
-            <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="confirm_regen_open = true">
-              <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': totp_busy }" />{{ t('重新生成 Secret') }}
-            </button>
-          </div>
-          <p class="fine-print way-ip-note">{{ t('本机浏览器离线实时计算，不向第三方发送密钥。每个动态码仅限使用一次，连续输错 5 次锁定 5 分钟。') }}</p>
         </section>
         <p v-if="reenabled.length" class="panel-note is-amber"><UIcon name="i-lucide-triangle-alert" />{{ t('这些托管账号的外部专家已在新入口重新开启，地址变了，请把新地址重新发给外部专家：{value1}', { value1: reenabled.join('、') }) }}</p>
         <p v-if="ip_address" class="fine-print way-ip-note">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
@@ -342,49 +400,104 @@ async function copy_docker_command() {
 </template>
 
 <style scoped>
-.way-form { display: flex; flex-direction: column; gap: 12px; }
+.way-form { display: flex; flex-direction: column; gap: 14px; }
 .way-code { height: 72px; padding: 10px 14px; resize: none; font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
 .way-cmd { font-size: 12px; letter-spacing: 0; }
 .way-cmd code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 .way-warning { align-items: flex-start; }
 .way-warning ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
-.way-pair-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--panel-tint); border: 1px solid var(--panel-line); }
-.way-pair-tab { flex: 1; padding: 6px 10px; border-radius: 7px; border: 0; background: transparent; color: var(--panel-faint); font-size: 13px; font-weight: 500; cursor: pointer; }
-.way-pair-tab.is-active { background: var(--panel-bg, #fff); color: var(--panel-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
-.way-pair { display: flex; gap: 16px; align-items: flex-start; }
-.way-qr { flex: none; width: 168px; height: 168px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--panel-tint); overflow: hidden; }
-.way-qr.is-empty { display: flex; align-items: center; justify-content: center; padding: 14px; text-align: center; color: var(--panel-faint); font-size: 12px; line-height: 1.5; }
-.way-qr :deep(svg) { display: block; width: 100%; height: 100%; background: #fff; }
-.way-pair-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
-.way-pair-text p { margin: 0; }
-.way-pair-code { font: 600 18px ui-monospace, Consolas, monospace; letter-spacing: 1px; }
-.way-pair-machine { display: flex; flex-direction: column; gap: 2px; }
-.way-pair-machine-row { display: flex; align-items: center; gap: 8px; }
-.way-pair-machine-row > button { flex: none; white-space: nowrap; }
-.way-pair-machine-row code { font: 500 12px ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
-.way-pair-options { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-.way-pair-options > button { margin-left: auto; }
 .fine-print { color: var(--panel-faint); font-size: 12px; line-height: 1.6; }
 .way-ip-note { margin: 0; }
-.way-totp { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--panel-line); border-radius: 12px; background: var(--panel-tint); }
-.way-totp-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.way-totp-head > button { margin-left: auto; }
-.way-totp-body { display: flex; gap: 12px; align-items: flex-start; }
-.way-totp-qr { flex: none; width: 92px; height: 92px; border: 1px solid var(--panel-line); border-radius: 8px; overflow: hidden; background: #fff; }
-.way-totp-qr :deep(svg) { display: block; width: 100%; height: 100%; }
-.way-totp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.way-totp-code-row { display: flex; align-items: center; gap: 8px; }
-.way-totp-code { font: 700 22px ui-monospace, Consolas, monospace; letter-spacing: 2px; color: var(--panel-ink); }
-.way-totp-left { font: 500 12px ui-monospace, Consolas, monospace; color: var(--panel-faint); }
-.way-totp-code-row > button { margin-left: auto; }
-.way-totp-bar { height: 4px; border-radius: 99px; background: var(--panel-line); overflow: hidden; }
-.way-totp-bar > span { display: block; height: 100%; background: var(--panel-accent, #6366f1); transition: width 0.35s linear; }
-.way-totp-secret { display: flex; flex-direction: column; gap: 2px; }
-.way-totp-import { display: flex; gap: 12px; align-items: center; padding-top: 4px; }
-.way-totp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.way-totp-actions > button { margin-left: auto; }
+
+/* Pairing: one stage with the code to scan, a quiet card for typing by hand, and the rest folded below. */
+.pair { display: flex; flex-direction: column; gap: 12px; }
+
+.pair-stage {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 20px 18px;
+  border: 1px solid var(--panel-line); border-radius: 18px;
+  background: radial-gradient(120% 90% at 50% 0%, var(--panel-blue-soft) 0%, #fff 62%);
+}
+.pair-qr {
+  padding: 10px; margin-bottom: 10px; border-radius: 16px; background: #fff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 8px 24px -8px rgba(37, 99, 235, 0.22), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+.pair-qr-svg { width: 172px; height: 172px; }
+.pair-qr-svg :deep(svg) { display: block; width: 100%; height: 100%; }
+.pair-qr-svg.is-loading { display: grid; place-items: center; color: var(--panel-faint); }
+.pair-qr-svg.is-loading > [class*="icon"] { width: 22px; height: 22px; }
+.pair-stage-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--panel-text); letter-spacing: 0.01em; }
+.pair-stage-sub { margin: 0; font-size: 12px; color: var(--panel-faint); }
+.pair-stage.is-off { padding: 28px 20px 22px; background: var(--panel-tint); }
+.pair-off-icon { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 8px; border-radius: 14px; background: #fff; color: var(--panel-muted); box-shadow: 0 0 0 1px var(--panel-line); }
+.pair-off-icon > [class*="icon"] { width: 20px; height: 20px; }
+.pair-stage-action { margin-top: 12px; }
+
+.pair-caption { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: var(--panel-muted); }
+.pair-caption > [class*="icon"] { width: 14px; height: 14px; color: var(--panel-faint); }
+.pair-list { margin: 0; border: 1px solid var(--panel-line); border-radius: 14px; background: #fff; overflow: hidden; }
+.pair-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px 6px 14px; }
+.pair-row + .pair-row { border-top: 1px solid var(--panel-line); }
+.pair-row dt { font-size: 12px; color: var(--panel-muted); }
+.pair-row dd { margin: 0; min-width: 0; }
+.pair-mono { font: 500 12.5px/1.5 ui-monospace, "SF Mono", Consolas, monospace; color: var(--panel-text); letter-spacing: 0.02em; word-spacing: 1px; user-select: all; }
+.pair-code-cell { display: flex; align-items: center; gap: 10px; }
+.pair-code { font: 650 22px/1 ui-monospace, "SF Mono", Consolas, monospace; letter-spacing: 0.08em; color: var(--panel-text); font-variant-numeric: tabular-nums; transition: color 0.2s ease; }
+.pair-code.is-expiring { color: var(--panel-amber); }
+
+.pair-ring { position: relative; display: grid; place-items: center; width: 26px; height: 26px; flex: none; }
+.pair-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.pair-ring-track { fill: none; stroke: var(--panel-tint); stroke-width: 2.5; }
+.pair-ring-bar { fill: none; stroke: var(--panel-blue); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset 0.9s linear, stroke 0.2s ease; }
+.pair-ring > span { position: relative; font: 600 9.5px/1 ui-monospace, Consolas, monospace; color: var(--panel-muted); font-variant-numeric: tabular-nums; }
+.pair-ring.is-expiring .pair-ring-bar { stroke: #f59e0b; }
+.pair-ring.is-expiring > span { color: var(--panel-amber); }
+
+.pair-copy {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: 0; border-radius: 9px;
+  background: transparent; color: var(--panel-faint); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease;
+}
+.pair-copy:hover:not(:disabled) { background: var(--panel-tint); color: var(--panel-text); }
+.pair-copy:focus-visible { outline: 2px solid var(--panel-blue); outline-offset: 1px; }
+.pair-copy:disabled { opacity: 0.4; cursor: not-allowed; }
+.pair-copy.is-done { color: var(--panel-green); background: var(--panel-green-soft); }
+.pair-copy > [class*="icon"] { width: 15px; height: 15px; }
+
+.pair-more { border: 1px solid var(--panel-line); border-radius: 14px; background: #fff; overflow: hidden; }
+.pair-more-toggle { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: transparent; text-align: left; cursor: pointer; transition: background-color 0.15s ease; }
+.pair-more-toggle:hover { background: #fafafa; }
+.pair-more-toggle:focus-visible { outline: 2px solid var(--panel-blue); outline-offset: -2px; }
+.pair-more-icon { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--panel-blue-soft); color: var(--panel-blue); }
+.pair-more-icon > [class*="icon"] { width: 16px; height: 16px; }
+.pair-more-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.pair-more-text strong { font-size: 13px; font-weight: 600; color: var(--panel-text); }
+.pair-more-text small { font-size: 12px; color: var(--panel-faint); }
+.pair-more-chevron { width: 16px; height: 16px; flex: none; color: var(--panel-faint); transition: transform 0.2s ease; }
+.pair-more.is-open .pair-more-chevron { transform: rotate(180deg); }
+.pair-more-body { display: flex; flex-direction: column; gap: 14px; padding: 4px 14px 14px; border-top: 1px solid var(--panel-line); padding-top: 14px; animation: pair-reveal 0.18s ease-out; }
+@keyframes pair-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+.pair-auth { display: flex; gap: 14px; align-items: flex-start; }
+.pair-auth-qr { flex: none; width: 92px; height: 92px; padding: 6px; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--panel-line); }
+.pair-auth-qr :deep(svg) { display: block; width: 100%; height: 100%; }
+.pair-auth-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.pair-auth-main strong { font-size: 13px; font-weight: 600; color: var(--panel-text); }
+.pair-auth-main p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--panel-muted); }
+.pair-secret { display: flex; align-items: center; gap: 6px; margin-top: 2px; padding: 4px 4px 4px 10px; border-radius: 10px; background: var(--panel-tint); }
+.pair-secret code { flex: 1; min-width: 0; font: 500 12px/1.5 ui-monospace, "SF Mono", Consolas, monospace; letter-spacing: 0.02em; word-spacing: 1px; color: var(--panel-text); user-select: all; text-wrap: balance; }
+.pair-secret .pair-copy:hover:not(:disabled) { background: #fff; }
+
+.pair-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; border-top: 1px dashed var(--panel-line); }
+.pair-setting-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pair-setting-text strong { font-size: 13px; font-weight: 600; color: var(--panel-text); }
+.pair-setting-text small { font-size: 12px; line-height: 1.5; color: var(--panel-faint); }
+.pair-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pair-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--panel-faint); }
+.pair-note > [class*="icon"] { flex: none; width: 12px; height: 12px; margin-top: 3px; }
+
 @media (max-width: 480px) {
-  .way-pair { flex-direction: column; align-items: center; }
-  .way-totp-body { flex-direction: column; align-items: center; }
+  .pair-qr-svg { width: 156px; height: 156px; }
+  .pair-row { grid-template-columns: 56px minmax(0, 1fr) auto; }
+  .pair-auth { flex-direction: column; align-items: center; text-align: center; }
+  .pair-secret { width: 100%; text-align: left; }
 }
 </style>
