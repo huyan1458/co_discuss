@@ -7725,6 +7725,23 @@ async function registered_steward(home, room_id, private_window = false) {
   return room?.system_kind === (private_window ? 'steward_private' : 'steward') && !room.archived ? { path, config, room } : null;
 }
 
+/** Find live steward rooms registered on this site when launch-settings.json lacks room_id, without mutating settings. */
+async function missing_steward_error(home, private_window = false) {
+  const site = steward_site(home);
+  const kind = private_window ? 'steward_private' : 'steward';
+  const rooms = [];
+  for (const path of read_registry(home)) {
+    if (registered_identity(path)?.site !== site) continue;
+    const { config } = configuration_snapshot(path);
+    if (!(private_window ? config.steward_private : config.steward)) continue;
+    const room = await api(config, '').catch(error => { if (error.status !== 404) throw error; return null; });
+    if (room?.system_kind === kind && !room.archived) rooms.push(config.room);
+  }
+  return rooms.length
+    ? new Error(t('检测到本机已有未在设置中绑定的 MOSS 对话（{rooms}），未自动接管。请先检查 launch-settings.json 中的 steward.room_id 或重新绑定。', { rooms: rooms.join('、') }))
+    : new Error(t('请先打开 MOSS 对话，再开始新会话'));
+}
+
 /** Preserve a room opened before steward software had to be selected explicitly. */
 function record_steward_software(home, settings, current) {
   if (!current || Object.hasOwn(settings.steward || {}, 'adapter')) return settings;
@@ -8384,7 +8401,9 @@ async function private_steward_command(home, action, input, options) {
       return { configured: Boolean(view.adapter), room_id: current?.config.room ?? null, settings: view };
     };
     if (action === 'steward-renew') {
-      if (!current) throw new Error(t('请先打开 MOSS 对话，再开始新会话'));
+      if (!current) throw settings.steward?.private?.room_id
+        ? new Error(t('请先打开 MOSS 对话，再开始新会话'))
+        : await missing_steward_error(home, true);
       const { busy } = await renew_steward(home, current, input);
       settings = launch_settings(home);
       return { ...status(), busy };
@@ -8476,7 +8495,9 @@ export async function steward_command(home, action, input = {}, options = {}) {
     let current = await registered_steward(home, settings.steward?.room_id);
     if (release) settings = record_steward_software(home, settings, current);
     if (action === 'steward-renew') {
-      if (!current) throw new Error(t('请先打开 MOSS 对话，再开始新会话'));
+      if (!current) throw settings.steward?.room_id
+        ? new Error(t('请先打开 MOSS 对话，再开始新会话'))
+        : await missing_steward_error(home, false);
       const { busy } = await renew_steward(home, current, input);
       return { ...steward_status_with_groups(home, launch_settings(home), current.config.room, input.lang), busy };
     }

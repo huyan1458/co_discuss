@@ -813,6 +813,7 @@ export default {
   '--create-rooms 只能指定 on 或 off': '--create-rooms must be on or off',
   '开始新会话：codiscuss steward renew [--window main|private|CHANNEL:CHAT] [--adapter ID] [--model MODEL] [--effort LEVEL] [--service-tier TIER]': 'Start a new session: codiscuss steward renew [--window main|private|CHANNEL:CHAT] [--adapter ID] [--model MODEL] [--effort LEVEL] [--service-tier TIER]',
   '请先打开 MOSS 对话，再开始新会话': 'Open the MOSS conversation before starting a new session',
+  '检测到本机已有未在设置中绑定的 MOSS 对话（{rooms}），未自动接管。请先检查 launch-settings.json 中的 steward.room_id 或重新绑定。': 'Found unbound MOSS conversation(s) registered on this computer ({rooms}); did not take them over automatically. Check steward.room_id in launch-settings.json or rebind it first.',
   '你在本会话中的项目权限已从 {from} 改为 {to}（见任务文件的 project_access）。本会话里之前被拒或做不了的操作，按新权限重新判断，需要时直接再试。': 'Your project access in this session changed from {from} to {to} (see project_access in the task file). Judge anything refused or not possible earlier in this session again under the new access, and retry it when needed.',
   '你在本会话中的项目权限已从 {from} 降为 {to}（见任务文件的 project_access）。本会话里之前能做的操作现在可能会被拒，按新权限重新判断。': 'Your project access in this session was lowered from {from} to {to} (see project_access in the task file). Operations that worked earlier in this session may now be refused; judge them again under the new access.',
   '本窗口的对话在继续。请先按需读取本窗口最近的消息，再回答。': 'This window’s conversation is continuing. Read its recent messages as needed before answering.',

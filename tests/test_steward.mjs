@@ -2220,3 +2220,23 @@ test('MOSS real-backend provenance & idempotency: blocks lower-window reads, pri
   assert.equal(from_schedule.project_access, 'auto');
   await finish_turn(main_cfg, scheduled_run.member, scheduled_run.execution.id, '定时职责建房完成');
 });
+
+test('steward reports unbound live room without auto-taking over when launch-settings loses steward', async t => {
+  const { home, options } = await steward_fixture(t);
+  const { room_id } = await steward_command(home, 'steward', { open: true }, options);
+  const settingsPath = join(home, 'launch-settings.json');
+  const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  delete saved.steward;
+  writeFileSync(settingsPath, JSON.stringify(saved, null, 2));
+
+  const status = await steward_command(home, 'steward');
+  assert.equal(status.room_id, null);
+  assert.equal(status.configured, false);
+  assert.equal(launch_settings(home).steward, undefined);
+
+  await assert.rejects(
+    steward_command(home, 'steward-renew'),
+    error => error.message.includes(room_id) && /未在设置中绑定|unbound MOSS conversation/.test(error.message),
+  );
+  assert.equal(launch_settings(home).steward, undefined);
+});
