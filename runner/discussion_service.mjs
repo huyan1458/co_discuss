@@ -434,7 +434,7 @@ class RoomWorker {
     if (this.control?.stamp === stamp && now - this.control.checked_at < FILE_CONTENT_CHECK_MS) return this.control;
     const snapshot = configuration_snapshot(this.path);
     const config = this.control?.stamp === stamp && this.control.version === snapshot.version
-      ? this.control.config : validate_config(snapshot.config, dirname(this.path));
+      ? this.control.config : validate_config(snapshot.config, dirname(this.path), { allow_missing_executables: true });
     this.control = { stamp, checked_at: now, version: snapshot.version, config };
     return this.control;
   }
@@ -1067,7 +1067,7 @@ export class DiscussionService {
         { start_service: async () => ({ running: true }) });
       for (const path of read_registry(this.home)) {
         if (registered_identity(path)?.room !== opened.room_id) continue;
-        const config = validate_config(configuration_snapshot(path).config, dirname(path));
+        const config = validate_config(configuration_snapshot(path).config, dirname(path), { allow_missing_executables: true });
         if (config.steward_private) current = { config, wake: () => this.workers.get(path)?.wake() };
         break;
       }
@@ -1244,7 +1244,7 @@ export function sessions_in_use(home, except) {
   for (const path of read_registry(home)) {
     if (resolve(path) === resolve(except)) continue;
     try {
-      const config = validate_config(JSON.parse(readFileSync(path, 'utf8')), dirname(resolve(path)));
+      const config = validate_config(JSON.parse(readFileSync(path, 'utf8')), dirname(resolve(path)), { allow_missing_executables: true });
       for (const profile of Object.values(config.participants || {})) if (profile?.session_id) used.add(profile.session_id);
       for (const session_id of Object.values(room_bindings(config.directory))) used.add(session_id);
     } catch { /* An unreadable room cannot name its sessions; its own destruction handles them. */ }

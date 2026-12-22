@@ -5594,7 +5594,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertNotEqual(third["folder_id"], folder_id)
         moss = [folder for folder in self.request("/api/rooms")[1]["folders"] if folder["system_kind"] == "moss"]
         self.assertEqual([(folder["id"], folder["name"], folder["directories"]) for folder in moss],
-                         [(third["folder_id"], "MOSS delegations", [])])
+                         [(third["folder_id"], "moss delegations", [])])
 
     def test_moss_created_explicit_folder_placement(self):
         if self.external:
@@ -5604,7 +5604,7 @@ class DiscussionTests(unittest.TestCase):
         custom = self.request("/api/folders", {"name": "热点资讯", "directories": [path]})[1]
         self.assertEqual(custom["system_kind"], "")
 
-        # 1. Unspecified folder_id defaults to MOSS delegations.
+        # 1. Unspecified folder_id defaults to moss delegations.
         default_room = self.request("/api/rooms", {"title": "Default MOSS", "moss_created": True, "submission_id": uuid.uuid4().hex})[1]
         moss_folder_id = default_room["folder_id"]
         self.assertNotEqual(moss_folder_id, custom["id"])
@@ -5658,7 +5658,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(sys_status, 400)
         self.assertIn("系统文件夹", sys_err["error"])
 
-        # 4. Group delegation remains restricted to MOSS delegations even when folder_id is passed.
+        # 4. Group delegation remains restricted to moss delegations even when folder_id is passed.
         with closing(connect_db(self.database)) as connection:
             with self.assertRaisesRegex(ValueError, "专用工作区"):
                 create_room(
@@ -6465,6 +6465,22 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(answer("Claude", claude)["layout_slot"], 1)
         history = self.request(base + "/messages?before=0&limit=20")[1]["messages"]
         self.assertEqual({row["author"]: row["layout_slot"] for row in history if row["layout_after"] == anchor}, expected)
+
+    def test_group_all_slots_stay_stable_as_executions_start(self):
+        """@全体成员 requests and their executions share fixed layout_slot ranks so cards never reorder on start."""
+        path, message = self.create_group_room()
+        url = f"{path}/recommendations/{message}"
+        plan = self.request(url)[1]
+        self.assertEqual(self.request(url, {"action": "all", "revision": plan["revision"]})[0], 200)
+        initial = [row for row in self.request(path)[1]["free"]["requests"] if row["message_id"] == message]
+        expected = {row["member"]: row["id"] for row in initial}
+        self.assertEqual(len(expected), 3)
+        self.assertEqual({row["member"]: row["layout_slot"] for row in initial}, expected)
+        for member in sorted(expected, key=lambda name: expected[name], reverse=True):
+            status, execution = self.request(path + "/executions", {"member_id": next(r["member_id"] for r in initial if r["member"] == member), "client_id": uuid.uuid4().hex})
+            self.assertEqual(status, 200, execution)
+        detail = self.request(path)[1]["free"]
+        self.assertEqual({row["member"]: row["layout_slot"] for row in detail["executions"] if row["layout_after"] == message}, expected)
 
     def test_room_list_latest_speech_follows_the_owner_and_members(self):
         """The recent-activity order moves on the owner's messages and on a member's reply."""

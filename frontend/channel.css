@@ -331,7 +331,9 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
    between the composer and the note under it (user 2026-11-20, #6124). */
 /* A question card above the composer floats: the dock is see-through down to the card's lower edge
    (--channel-float-height) and lets the wheel and clicks beside the card reach the messages under it. */
-.channel-conversation .channel-composer-dock { position: relative; z-index: 4; pointer-events: none; background: linear-gradient(transparent var(--channel-float-height, 0px), var(--channel-fade-bg, var(--ui-bg)) calc(var(--channel-float-height, 0px) + 24px)); }
+/* Draw the fade on ::before (excluded from the scrollbar gutter) so it never paints over the transcript's scrollbar. */
+.channel-conversation .channel-composer-dock { position: relative; z-index: 4; pointer-events: none; background: none; }
+.channel-conversation .channel-composer-dock::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(transparent var(--channel-float-height, 0px), var(--channel-fade-bg, var(--ui-bg)) calc(var(--channel-float-height, 0px) + 24px)); }
 .channel-conversation .channel-composer-column { pointer-events: none; }
 .channel-conversation .channel-composer-column > * { pointer-events: auto; }
 .channel-body-discussion :is(.channel-filter-summary, .channel-message-map) { margin-top: var(--channel-topbar-height, 0px); }

@@ -1096,8 +1096,8 @@ def init_database(database, seed=True):
                 connection.execute("ALTER TABLE service_guest_codes ADD COLUMN queued_since INTEGER")
             # The order folder was first named "接单"; it is "服务订单" now (B2 §0 naming). A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='服务订单' WHERE system_kind='orders' AND name='接单'")
-            # The MOSS folder was first named "MOSS 委托"; its default is English now. A name the owner chose stays.
-            connection.execute("UPDATE topic_folders SET name='MOSS delegations' WHERE system_kind='moss' AND name IN ('MOSS 委托','MOSS Delegations')")
+            # The MOSS folder was first named "MOSS 委托" (or "MOSS Delegations" / "MOSS delegations"); its default is lowercase "moss delegations" now. A name the owner chose stays.
+            connection.execute("UPDATE topic_folders SET name='moss delegations' WHERE system_kind='moss' AND name IN ('MOSS 委托','MOSS Delegations','MOSS delegations')")
             # The service-rooms folder was first named "服务房间" (or "Service rooms"); its default is lowercase "service rooms" now. A name the owner chose stays.
             connection.execute("UPDATE topic_folders SET name='service rooms' WHERE system_kind='service_rooms' AND name IN ('服务房间','Service rooms')")
             # Order rooms of 0.6.49 sat under their source room; they move to the order folder once (B2 §0 unified management).
@@ -2357,7 +2357,7 @@ def moss_topic_folder(connection, *, create=False):
         return existing["id"] if existing else None
     folder_id = uuid.uuid4().hex
     connection.execute("""INSERT INTO topic_folders (id,name,position,system_kind)
-        SELECT ?,?,COALESCE(MAX(position),0)+1,'moss' FROM topic_folders""", (folder_id, "MOSS delegations"))
+        SELECT ?,?,COALESCE(MAX(position),0)+1,'moss' FROM topic_folders""", (folder_id, "moss delegations"))
     return folder_id
 
 

@@ -9446,6 +9446,48 @@ test('free room configurations require a member credential for every participant
   assert.equal(validate_config({ ...config, members: { Claude: { token: 'member-credential'.repeat(3) } } }, directory).mode, 'free');
 });
 
+test('stale member executables do not block loading or inviting healthy members, and errors name the member', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'stale-exe-config-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const missing = join(directory, 'gone-claude.exe');
+  const config = {
+    site: 'http://127.0.0.1:8765',
+    room: 'room',
+    token: 'owner-credential'.repeat(3),
+    mode: 'free',
+    participants: {
+      Claude: { adapter: 'claude', executable: missing },
+      CodeBuddy: { adapter: 'codebuddy' },
+      Gemini: { adapter: 'antigravity_cli', executable: process.execPath },
+    },
+    members: {
+      Claude: { token: 'claude-credential'.repeat(3) },
+      CodeBuddy: { token: 'codebuddy-credential'.repeat(3) },
+      Gemini: { token: 'gemini-credential'.repeat(3) },
+    },
+  };
+  assert.throws(() => validate_config(config, directory), /Claude（Claude Code）：找不到可执行文件/);
+  assert.throws(() => validate_config({
+    ...config,
+    participants: { CodeBuddy: config.participants.CodeBuddy },
+    members: { CodeBuddy: config.members.CodeBuddy },
+  }, directory), /CodeBuddy（CodeBuddy Code（WorkBuddy））：请指定实际原生可执行文件/);
+
+  const loaded = validate_config(config, directory, { allow_missing_executables: true, check_participants: ['Gemini'] });
+  assert.equal(loaded.participants.Gemini.adapter, 'antigravity_cli');
+  assert.throws(() => validate_config(config, directory, { allow_missing_executables: true, check_participants: ['Claude'] }),
+    /Claude（Claude Code）：找不到可执行文件/);
+
+  const config_path = join(directory, 'config.json');
+  writeFileSync(config_path, JSON.stringify(config));
+  assert.equal(load_config(config_path).participants.Gemini.adapter, 'antigravity_cli');
+
+  await assert.rejects(
+    () => deliver_task({ adapter: 'claude', executable: missing }, {}, { member: 'Claude' }),
+    error => /Claude（Claude Code）：找不到可执行文件/.test(error.message) && error.delivery_status === 'not_sent',
+  );
+});
+
 test('a paused free execution stops its turn, waits, and resumes the same execution in its session with the owner words', async t => {
   const { state, store, config } = await free_fixture(t);
   state.pending = [{ id: 2, message_id: 12, created_by: 'user' }];

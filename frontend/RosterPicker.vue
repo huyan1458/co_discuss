@@ -162,9 +162,13 @@ const entry_model = (entry) => { const values = drafts[entry.key] || source_valu
 const entry_warn = (entry) => { const quota = profile_quota(view.value, view.value.launch.profiles[entry.platform] || {}); return quota_peak(quota)?.level ? quota_title(quota) : ""; };
 const identity = (name) => bridge.identities[bridge.platform_of(name)] || bridge.identities[name] || {};
 
-/** A platform card is locked when unconfigured; a preset or advisor stays selectable so the user can switch it to another configured CLI (#37886). */
 const entry_platform = (entry) => drafts[entry.key]?.platform || entry.platform;
-const entry_locked = (entry) => Boolean((entry.unconfigured || entry.disabled) && !entry.preset);
+/** Whether an API platform card still needs an API key before it can be added. */
+const entry_needs_api_key = (entry) => Boolean(entry.group === "api" && entry.unconfigured && !entry.disabled && !entry.preset);
+/** A local platform card is locked when unconfigured or disabled; API cards stay selectable so the key can be filled inline, and presets/advisors stay selectable so the user can switch platforms (#37886). */
+const entry_locked = (entry) => Boolean((entry.disabled || (entry.unconfigured && entry.group !== "api")) && !entry.preset);
+/** Unconfigured or disabled visual state on the roster card tile. */
+const entry_unready = (entry) => Boolean((entry.unconfigured || entry.disabled) && !entry.preset);
 const entry_needs_platform = (entry) => Boolean((entry.unconfigured || entry.disabled) && !drafts[entry.key]?.platform);
 const restricted_hint = (target) => target && target.mode !== "manual" ? (bridge.restricted_access_hint?.(target.profile) || "") : "";
 function slot_warning(name) {
@@ -206,9 +210,11 @@ async function add_entry(entry) {
   if (entry_needs_platform(entry)) {
     focus.value = { kind: "entry", key: entry.key };
     if (phone.value) settings_open.value = true;
-    bridge.notify("warning", entry.disabled
-      ? t("{platform} 已停用，请先切换为其他平台，或在「设置 → AI 软件」重新启用", { platform: bridge.default_name(entry.platform) })
-      : t("本机未配置 {platform}，请先切换为其他已配置平台，或去配置 {platform}", { platform: bridge.default_name(entry.platform) }));
+    bridge.notify("warning", entry_needs_api_key(entry)
+      ? t("填写 API Key 后即可添加。")
+      : entry.disabled
+        ? t("{platform} 已停用，请先切换为其他平台，或在「设置 → AI 软件」重新启用", { platform: bridge.default_name(entry.platform) })
+        : t("本机未配置 {platform}，请先切换为其他已配置平台，或去配置 {platform}", { platform: bridge.default_name(entry.platform) }));
     return;
   }
   const draft = drafts[entry.key];
@@ -607,18 +613,18 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <div class="roster-group-label">{{ group.label }}</div>
             <div class="roster-grid">
               <div v-for="entry in group.items" :key="entry.key" class="roster-entry" role="button" tabindex="0"
-                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry_locked(entry), 'is-dragging': dragging?.key === entry.key }]"
-                :title="entry_locked(entry) ? (entry.disabled ? t('已停用，可在「设置 → AI 软件」重新启用') : t('未配置，点击配置')) : entry.label" :aria-label="entry_locked(entry) ? (entry.disabled ? t('{value1}（已停用）', { value1: entry.label }) : t('配置 {value1}', { value1: entry.label })) : entry.label"
+                :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry_unready(entry), 'is-dragging': dragging?.key === entry.key }]"
+                :title="entry_unready(entry) ? (entry.disabled ? t('已停用，可在「设置 → AI 软件」重新启用') : t('未配置，点击配置')) : entry.label" :aria-label="entry_unready(entry) ? (entry.disabled ? t('{value1}（已停用）', { value1: entry.label }) : t('配置 {value1}', { value1: entry.label })) : entry.label"
                 :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent @drop.prevent="drag_drop(group, entry)" @dragend="dragging = null"
                 @click="tap_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
                 <img v-if="entry_portrait(entry)" class="roster-art" :src="picture(entry_portrait(entry))" alt="" draggable="false" />
-                <CardPet v-else :key="entry_locked(entry) ? 'still' : 'roster'" :platform="entry_platform(entry)" :icon="identity(entry_platform(entry)).icon" :pace="entry_locked(entry) ? 'still' : 'roster'" />
+                <CardPet v-else :key="entry_unready(entry) ? 'still' : 'roster'" :platform="entry_platform(entry)" :icon="identity(entry_platform(entry)).icon" :pace="entry_unready(entry) ? 'still' : 'roster'" />
                 <span class="roster-vignette" />
                 <span class="roster-sign"><UAvatar :src="identity(entry_platform(entry)).icon" :text="identity(entry_platform(entry)).initials" :alt="entry_platform(entry)" size="3xs" class="channel-avatar" :class="identity(entry_platform(entry)).style" /></span>
                 <span v-if="entry_warn(entry)" class="roster-warn" :title="entry_warn(entry)" />
                 <button v-if="!entry_needs_platform(entry)" type="button" class="roster-pick" :aria-label="instances(entry.key).length ? t('再加 {name}', { name: entry.label }) : t('加入 {name}', { name: entry.label })"
                   :title="instances(entry.key).length ? t('再加') : t('加入阵容')" @click.stop="add_entry(entry)">{{ instances(entry.key).length ? t("×{count} +", { count: instances(entry.key).length }) : "+" }}</button>
-                <span class="roster-name"><b>{{ entry.key === NEW_KEY ? drafts[NEW_KEY]?.label : entry.label }}</b><small>{{ entry_locked(entry) ? (entry.disabled ? t("已停用") : t("未配置")) : entry_needs_platform(entry) ? t("需换平台") : entry.tag || entry_model(entry) }}</small></span>
+                <span class="roster-name"><b>{{ entry.key === NEW_KEY ? drafts[NEW_KEY]?.label : entry.label }}</b><small>{{ entry_unready(entry) ? (entry.disabled ? t("已停用") : t("未配置")) : entry_needs_platform(entry) ? t("需换平台") : entry.tag || entry_model(entry) }}</small></span>
                 <i class="roster-edge" />
               </div>
               <button v-if="group.creates && !fresh_entry" type="button" class="roster-new" @click="new_expert"><b>+</b><span>{{ t("新建专家") }}</span></button>
@@ -686,6 +692,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <textarea ref="description_input" :key="'desc' + shown.key + shown.name" class="roster-description" :value="shown.values.description" rows="1" maxlength="200" :readonly="shown !== focused" spellcheck="false"
               :placeholder="t('写一两句：它擅长什么、什么时候找它')" :title="t('点击改描述')" :aria-label="t('{value1} 的描述', { value1: shown.name })" @input="grow" @change="commit_description" />
             <p v-if="shown.member && api.status(shown.name).tone === 'warn'" class="roster-warning"><UIcon name="i-lucide-triangle-alert" />{{ api.status(shown.name).text }}</p>
+            <p v-else-if="!shown.member && entry_needs_api_key(shown.entry)" class="roster-warning">
+              <UIcon name="i-lucide-triangle-alert" />
+              <span>{{ t("填写 API Key 后即可添加。") }}</span>
+            </p>
             <p v-else-if="!shown.member && entry_needs_platform(shown.entry)" class="roster-warning">
               <UIcon name="i-lucide-triangle-alert" />
               <span>{{ t("本机未配置 {platform}，可切换为其他已配置平台", { platform: bridge.default_name(shown.entry.platform) }) }}</span>

@@ -4094,10 +4094,11 @@ watch([() => view.value.room?.id, () => view.value.query, () => view.value.sourc
   transcript.value?.style.removeProperty("--preload-pad");
   // Another room or filter opens its newest window without inheriting the previous scroll hold.
   release_reader();
+  nextTick(() => sync_composer_height());
 });
 watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
   reset_preview();
-  if (shown && !was_shown) follow_messages();
+  if (shown && !was_shown) nextTick(() => { sync_composer_height(); follow_messages(); });
 });
 // Each room keeps its reading place while another room is open, MOSS's windows included (#24119): the card on the
 // reading line and how far its top sits from that line. A room left at its end reopens at its end as before.
@@ -4730,22 +4731,25 @@ const composer_dock = ref(null);
 // hint line, the browser's toolbars on a phone) changes nothing, where an exact copy moved the cards with every pixel.
 const COMPOSER_ROOM_STEP = 24;
 let composer_height = -1;
-const dock_observer = new ResizeObserver(([entry]) => {
+/** Measure the composer dock and keep the transcript's bottom clearance in sync; ignore hidden (0px) layouts. */
+function sync_composer_height(dock = composer_dock.value) {
+  if (!dock || !dock.offsetHeight) return;
   // The question card floats: the dock stays see-through down to the card's lower edge and turns solid only below it.
-  const card = entry.target.querySelector(".question-card");
-  const float = card ? Math.ceil(card.getBoundingClientRect().bottom - entry.target.getBoundingClientRect().top) : 0;
-  entry.target.style.setProperty("--channel-float-height", `${float}px`);
+  const card = dock.querySelector(".question-card");
+  const float = card ? Math.ceil(card.getBoundingClientRect().bottom - dock.getBoundingClientRect().top) : 0;
+  dock.style.setProperty("--channel-float-height", `${float}px`);
   // The keyboard just capped the dock below its content: open on the draft's end and the send key, not on the files above.
-  if (entry.target.scrollHeight > entry.target.clientHeight && entry.target.contains(document.activeElement)) {
-    entry.target.scrollTop = entry.target.scrollHeight;
+  if (dock.scrollHeight > dock.clientHeight && dock.contains(document.activeElement)) {
+    dock.scrollTop = dock.scrollHeight;
   }
-  const overflow_top = Math.min(0, parseFloat(getComputedStyle(entry.target).marginTop) || 0);
-  const height = Math.ceil((entry.target.offsetHeight + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
+  const overflow_top = Math.min(0, parseFloat(getComputedStyle(dock).marginTop) || 0);
+  const height = Math.ceil((dock.offsetHeight + overflow_top) / COMPOSER_ROOM_STEP) * COMPOSER_ROOM_STEP;
   if (height === composer_height) return;
   composer_height = height;
-  entry.target.parentElement?.style.setProperty("--channel-composer-height", `${height}px`);
+  dock.parentElement?.style.setProperty("--channel-composer-height", `${height}px`);
   if (transcript.value) follow_resized_transcript(transcript.value);
-});
+}
+const dock_observer = new ResizeObserver(([entry]) => sync_composer_height(entry.target));
 onMounted(() => composer_dock.value && dock_observer.observe(composer_dock.value));
 /** On a phone the comment sheet is at least as tall as the composer, so it covers it whole (two input boxes never show at once). */
 function docked_sheet_style() {

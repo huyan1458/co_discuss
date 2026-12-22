@@ -1,3 +1,17 @@
+<script>
+// Keep parsed PDF documents, rendered canvases, zoom/fit, and sheet selections alive while switching rooms or tabs
+// (user 2026-12-22 #38933); entries are destroyed only when their tab closes or reloads via `release_office_cache`.
+const office_view_cache = new Map();
+
+export function release_office_cache(key) {
+  const entry = key ? office_view_cache.get(key) : null;
+  if (!entry) return;
+  office_view_cache.delete(key);
+  entry.pdf_task?.destroy().catch(() => {});
+  if (entry.canvases) entry.canvases.length = 0;
+}
+</script>
+
 <script setup>
 /**
  * The file preview's read-only view of one Office document or PDF. The renderers load only when such a file opens:
@@ -17,7 +31,7 @@ import { t } from './i18n.js';
 // `zoomTarget` is the element in the preview's status row that receives the PDF zoom controls.
 // `range` ({ length, read(begin, end) }) reads a PDF piece by piece instead of from `url` whole: the pages first shown
 // need only their own parts, so a large PDF through the relay opens without waiting for all of it (2026-11-26).
-const props = defineProps({ kind: { type: String, required: true }, url: { type: String, required: true }, scale: { type: Number, default: 1 },
+const props = defineProps({ kind: { type: String, required: true }, url: { type: String, required: true }, cacheKey: { type: String, default: "" }, scale: { type: Number, default: 1 },
   range: { type: Object, default: null }, relayFallback: { type: Function, default: null }, cloudLoad: { type: Function, default: null },
   cloudLoading: { type: Boolean, default: false }, retry: { type: Function, default: null }, zoomTarget: { type: Object, default: null } });
 const emit = defineEmits(["status"]);
@@ -32,7 +46,7 @@ const SHEET_STYLE = "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"w
   + "table{border-collapse:collapse}td,th{border:1px solid #d0d7de;padding:3px 8px;white-space:nowrap;vertical-align:top}"
   + "tr:first-child td{background:#f6f8fa;font-weight:600;position:sticky;top:0}</style>";
 // PDF pages are drawn at most this sharp. The zoom works like a PDF reader's (user 2026-12-12, #31031): 100% is the
-// printed size (PDF points to CSS pixels), it opens fitted to the width, and Ctrl + wheel steps through the levels.
+// printed size (PDF points to CSS pixels), it opens fitted to the page, and Ctrl + wheel steps through the levels.
 const PDF_MAX_PIXEL_RATIO = 2;
 const PDF_GUTTER = 24;
 const PDF_CSS_UNITS = 96 / 72;
@@ -54,7 +68,7 @@ const root = ref(null), docx_frame = ref(null), sheet_frame = ref(null), slides_
 let viewer = null, pdf_task = null, pdf_document = null, page_observer = null, resize_observer = null, version = 0;
 let sheet_worker = null, cancel_sheet = null, pinch_zoom = 1, slides_fit = 1, detach_pinch = null;
 // `pdf_fit` is "width" or "page" while the zoom follows the window, null once a level is chosen.
-const pdf_zoom = ref(1), pdf_fit = ref("width");
+const pdf_zoom = ref(1), pdf_fit = ref("page");
 let pdf_first = null, redraw_timer = 0, wheel_delta = 0;
 const zoom_items = computed(() => [
   [["width", t('适合宽度')], ["page", t('适合页面')]].map(([fit, label]) => ({ label, type: "checkbox", checked: pdf_fit.value === fit,
@@ -212,6 +226,15 @@ function pinch_scroller() {
   return [...slides_host.value.querySelectorAll("*")].find((item) => /auto|scroll/.test(getComputedStyle(item).overflowY)) || null;
 }
 
+function observe_pdf(host) {
+  page_observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) draw_pdf_page(entry.target).catch(() => {});
+  }, { root: host, rootMargin: "600px 0px" });
+  // While the zoom follows the window, docking, undocking or resizing it refits the pages.
+  resize_observer = new ResizeObserver(() => pdf_first && pdf_fit.value && host.clientWidth > 0 && host.clientHeight > 0 && set_pdf_zoom(fit_zoom(pdf_fit.value), pdf_fit.value));
+  resize_observer.observe(host);
+}
+
 /** Lay out every PDF page at the current zoom (first fitted to the window); each is drawn as it comes into view, the first shown at once. */
 async function show_pdf(module, data, run) {
   module.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
@@ -221,17 +244,12 @@ async function show_pdf(module, data, run) {
   if (run !== version) return;
   await nextTick();
   const host = pdf_host.value;
-  page_observer = new IntersectionObserver(entries => {
-    for (const entry of entries) if (entry.isIntersecting) draw_pdf_page(entry.target).catch(() => {});
-  }, { root: host, rootMargin: "600px 0px" });
   for (let number = 1; number <= pdf_document.numPages && run === version; number++) {
     const base = (await pdf_document.getPage(number)).getViewport({ scale: PDF_CSS_UNITS });
     if (number === 1) {
       pdf_first = { width: base.width, height: base.height };
       if (pdf_fit.value) pdf_zoom.value = fit_zoom(pdf_fit.value);
-      // While the zoom follows the window, docking, undocking or resizing it refits the pages.
-      resize_observer = new ResizeObserver(() => pdf_first && pdf_fit.value && set_pdf_zoom(fit_zoom(pdf_fit.value), pdf_fit.value));
-      resize_observer.observe(host);
+      observe_pdf(host);
     }
     const canvas = document.createElement("canvas");
     Object.assign(canvas.dataset, { page: String(number), width: String(base.width), height: String(base.height) });
@@ -240,6 +258,32 @@ async function show_pdf(module, data, run) {
     page_observer.observe(canvas);
     if (number === 1) { await draw_pdf_page(canvas); state.value = "ready"; }
   }
+}
+
+/** Restore a cached PDF document, canvases, zoom/fit mode, and scroll offset without reloading. */
+async function restore_pdf(entry, run) {
+  pdf_task = entry.pdf_task;
+  pdf_document = entry.pdf_document;
+  pdf_first = entry.pdf_first;
+  pdf_fit.value = entry.pdf_fit;
+  pdf_zoom.value = entry.pdf_zoom;
+  state.value = "ready";
+  await nextTick();
+  if (run !== version || !pdf_host.value) {
+    office_view_cache.set(props.cacheKey, entry);
+    pdf_task = pdf_document = pdf_first = null;
+    return;
+  }
+  const host = pdf_host.value;
+  host.append(...entry.canvases);
+  observe_pdf(host);
+  for (const canvas of entry.canvases) page_observer.observe(canvas);
+  if (pdf_fit.value && host.clientWidth > 0 && host.clientHeight > 0) {
+    const fitted = fit_zoom(pdf_fit.value);
+    if (Math.abs(fitted - pdf_zoom.value) > 0.001) set_pdf_zoom(fitted, pdf_fit.value);
+  }
+  host.scrollLeft = entry.scrollLeft || 0;
+  host.scrollTop = entry.scrollTop || 0;
 }
 
 /** PDF.js options reading the PDF through `props.range`, only the parts the shown pages need. */
@@ -260,13 +304,43 @@ async function show_slides(module, run, data) {
   viewer = mounted;
 }
 
-function release() {
+function save_cache() {
+  if (!props.cacheKey || state.value !== "ready") return false;
+  if (props.kind === "pdf" && pdf_document && pdf_first && pdf_host.value) {
+    const host = pdf_host.value;
+    office_view_cache.set(props.cacheKey, {
+      kind: "pdf",
+      url: props.url,
+      pdf_task,
+      pdf_document,
+      pdf_first,
+      pdf_fit: pdf_fit.value,
+      pdf_zoom: pdf_zoom.value,
+      scrollLeft: host.scrollLeft,
+      scrollTop: host.scrollTop,
+      canvases: [...host.querySelectorAll("canvas")],
+    });
+    return true;
+  }
+  if (props.kind === "sheet" && sheets.value.length) {
+    office_view_cache.set(props.cacheKey, {
+      kind: "sheet",
+      url: props.url,
+      sheets: sheets.value,
+      sheet: sheet.value,
+    });
+    return true;
+  }
+  return false;
+}
+
+function release(keep_pdf = false) {
   cancel_sheet?.();
   sheet_worker?.terminate();
   sheet_worker = cancel_sheet = null;
   if (typeof viewer?.destroy === "function") viewer.destroy();
-  // PDF.js tears a document down through the task that loaded it.
-  pdf_task?.destroy().catch(() => {});
+  // PDF.js tears a document down through the task that loaded it unless kept alive for room/tab switching.
+  if (!keep_pdf) pdf_task?.destroy().catch(() => {});
   page_observer?.disconnect();
   resize_observer?.disconnect();
   viewer = pdf_task = pdf_document = page_observer = resize_observer = pdf_first = null;
@@ -278,8 +352,24 @@ function release() {
 async function render() {
   const run = ++version;
   release();
-  state.value = "loading";
   error.value = "";
+  const cached = props.cacheKey ? office_view_cache.get(props.cacheKey) : null;
+  if (cached && (cached.kind !== props.kind || cached.url !== props.url)) {
+    release_office_cache(props.cacheKey);
+  } else if (cached) {
+    office_view_cache.delete(props.cacheKey);
+    if (props.kind === "pdf") {
+      await restore_pdf(cached, run);
+      return;
+    }
+    if (props.kind === "sheet") {
+      sheets.value = cached.sheets;
+      sheet.value = cached.sheet;
+      state.value = "ready";
+      return;
+    }
+  }
+  state.value = "loading";
   sheets.value = [];
   try {
     if (props.kind === "sheet") {
@@ -310,7 +400,7 @@ onMounted(() => {
     ? { scroller: pinch_scroller, get_zoom: () => pdf_zoom.value, min_zoom: PDF_ZOOM_MIN, max_zoom: PDF_ZOOM_MAX, set_zoom: (zoom) => set_pdf_zoom(zoom) }
     : { scroller: pinch_scroller, get_zoom: () => pinch_zoom, max_zoom: MAX_PINCH_ZOOM, set_zoom: zoom_slides });
 });
-onBeforeUnmount(() => { version++; detach_pinch?.(); release(); });
+onBeforeUnmount(() => { version++; detach_pinch?.(); const kept = save_cache(); release(kept && props.kind === "pdf"); });
 </script>
 
 <template>

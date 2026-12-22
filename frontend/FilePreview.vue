@@ -6,7 +6,7 @@ const ModelViewer = defineAsyncComponent(() => import("./ModelViewer.vue"));
 import MediaViewer from "./MediaViewer.vue";
 import { open_image_viewer } from "./image-viewer.js";
 import { moves_sideways } from "./side-swipe.js";
-import OfficeViewer from "./OfficeViewer.vue";
+import OfficeViewer, { release_office_cache } from "./OfficeViewer.vue";
 import PreviewLoading from "./loading/PreviewLoading.vue";
 import ZipViewer from "./ZipViewer.vue";
 import DiffViewer from "./DiffViewer.vue";
@@ -1014,6 +1014,7 @@ async function unpack_project(item, request) {
 
 /** Free the Blob a relayed media file (or a file unpacked from a zip) was read into, when its tab reloads or closes. */
 function release_media(item) {
+  release_office_cache(item.id);
   if (item.media?.blob) URL.revokeObjectURL(item.media.url);
   item.media = null;
   if (item.archive_url) { URL.revokeObjectURL(item.archive_url); item.archive_url = item.attachment.url = ""; }
@@ -2205,7 +2206,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="office_kind">
           <div v-if="tab.media_error" class="project-editor-state"><UIcon name="i-lucide-circle-alert" /><p>{{ tab.media_error }}</p><UButton :label="t('重试')" color="neutral" variant="outline" class="pb-action" size="sm" @click="load(tab)" /></div>
-          <OfficeViewer v-else-if="tab.media" :key="tab.id + ':' + tab.request" :kind="office_kind" :url="tab.media.url" :range="tab.media.range || null" :relay-fallback="tab.media.relay_fallback || null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null" :cloud-loading="Boolean(tab.loaded_via_cloud)" :retry="tab.attachment && !tab.archive ? () => load(tab) : null" :scale="font_scale" :zoom-target="status_zoom" @status="attachment_preview_status" />
+          <OfficeViewer v-else-if="tab.media" :key="tab.id + ':' + tab.request" :cache-key="tab.id" :kind="office_kind" :url="tab.media.url" :range="tab.media.range || null" :relay-fallback="tab.media.relay_fallback || null" :cloud-load="can_cloud_load_tab ? load_tab_via_cloud : null" :cloud-loading="Boolean(tab.loaded_via_cloud)" :retry="tab.attachment && !tab.archive ? () => load(tab) : null" :scale="font_scale" :zoom-target="status_zoom" @status="attachment_preview_status" />
           <PreviewLoading v-else :label="tab.media_progress ? t('正在经电脑读取… {value1}%', { value1: Math.round(tab.media_progress * 100) }) : t('正在打开…')" :progress="tab.media_progress || 0" />
         </template>
         <template v-else-if="document_kind === 'zip'">

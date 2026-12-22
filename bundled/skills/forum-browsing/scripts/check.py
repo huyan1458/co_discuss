@@ -158,6 +158,24 @@ def check_youtube():
     return {"status": "unavailable", "detail": (output or {}).get("detail") or message, "fix": fix}
 
 
+def check_telegram():
+    """Telegram：需要 Node/npx（better-tg-cli）及本机登录态，强制 TG_READ_ONLY=1。"""
+    code, output, message = run_script("telegram.py", "status")
+    output = output or {}
+    login_fix = '由用户本人运行：npx -y better-tg-cli auth --qr（推荐自备 my.telegram.org/apps 的 api_id/api_hash）'
+    if code != 0:
+        kind = output.get("error_type") or "unavailable"
+        fix = ["安装 Node.js（含 npx）后重试"] if kind == "missing_cli" else [PROXY_FIX]
+        return {"status": "unavailable", "error_type": kind,
+                "detail": output.get("detail") or output.get("message") or message, "fix": fix}
+    if output.get("logged_in"):
+        who = output.get("username") or "已登录"
+        return {"status": "ready", "detail": f"已登录 {who}（better-tg-cli {output.get('version') or ''}，只读模式）".strip()}
+    return {"status": "unavailable", "error_type": "not_logged_in",
+            "detail": output.get("detail") or "未登录 Telegram 会话（better-tg-cli 只读模式就绪）",
+            "fix": [login_fix]}
+
+
 def check_channel(site):
     """检查新增渠道的公开数据入口或独立会话状态。"""
     script = site + ".py"
@@ -211,9 +229,9 @@ def check_channel(site):
 
 
 FAST = {"linuxdo": check_linuxdo, "v2ex": check_v2ex, "xhs": check_xhs, "x": check_x,
-        "bilibili": check_bilibili, "youtube": check_youtube}
+        "bilibili": check_bilibili, "youtube": check_youtube, "telegram": check_telegram}
 SITES = (*FAST, "hackernews", "reddit", "weixin", "zhihu", "douyin", "jike", "tieba")
-AUTH_SITES = ("linuxdo", "xhs", "x", "bilibili", "zhihu", "douyin", "jike", "tieba")
+AUTH_SITES = ("linuxdo", "xhs", "x", "bilibili", "zhihu", "douyin", "jike", "tieba", "telegram")
 TAG_VOCAB = {
     "lang": ("中文", "英文"),
     "domain": ("AI", "开发", "数码", "消费", "生活", "产品", "职场", "游戏"),
@@ -249,6 +267,7 @@ SITE_TAGS = {
     "reddit": ["英文", "开发", "AI", "数码", "消费", "产品", "亲历口碑", "故障排查", "讨论争鸣"],
     "hackernews": ["英文", "开发", "AI", "产品", "讨论争鸣", "深度分析"],
     "youtube": ["英文", "数码", "消费", "AI", "游戏", "实测演示", "深度分析"],
+    "telegram": ["中文", "英文", "AI", "开发", "产品", "一手动态", "讨论争鸣", "亲历口碑"],
     "tiktok": ["英文", "消费", "生活", "实测演示"],
     "instagram": ["英文", "消费", "生活", "一手动态"],
 }
@@ -261,6 +280,7 @@ SITE_CAPS = {
 # 渠道运行期备注：默认留空，仅在执行渠道遇到可复现的限流、掉登录或接口限制时按需补充。
 SITE_NOTES: dict[str, str] = {
     "linuxdo": "Windows 每条命令后台启动最小化 Chrome，命令结束自动关闭。遇验证停止本站请求，先查公开索引；恢复时运行 login，从任务栏打开专用窗口由本人验证，等终端确认成功。",
+    "telegram": "基于 better-tg-cli（强制 TG_READ_ONLY=1，仅只读）。需本人运行 npx -y better-tg-cli auth --qr 登录（推荐自备 my.telegram.org/apps 的 api_id/api_hash）；国内网络通常需开启代理 TUN 模式。",
 }
 for _site, _tags in SITE_TAGS.items():
     for _tag in _tags:
@@ -290,6 +310,8 @@ def failure(site, kind, message, status):
             fix = "在本机扫码登录：" + str(xhs.login_hint())
         if site == "youtube":
             fix = "按 references/youtube.md 导出本人 Cookie 后重新检查"
+        if site == "telegram":
+            fix = "由用户本人运行 npx -y better-tg-cli auth --qr（推荐自备 my.telegram.org/apps 的 api_id/api_hash）"
     elif kind in {"rate_limited", "challenge", "blocked", "cooldown", "busy"}:
         fix = f"等待本站冷却或任务结束，人工恢复见 references/{site}.md"
     elif site == "reddit" and kind == "unavailable":

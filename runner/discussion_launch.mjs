@@ -350,7 +350,7 @@ ${t("host-control 主持人代房主控制房间，须房主已为本房间勾�
         ${t("discussion 读取讨论，discussion --do start --goal 目标 --revision REV 开启（上限用房间默认值），--do pause|resume|end --revision REV；")}
         ${t("goal 读取 Goal，goal --do start --goal 目标 --revision REV 开启（预算用房主默认值，默认不限时为 8 次续跑、90 分钟），--do pause|resume|end --revision REV。")}
   ${t("房间：create-room [--file JSON] --title 标题 [--goal 目标] [--template ID] [--workflow ID [--scope global|project] [--project-id ID]] [--members 甲,乙] [--host 平台] [--host-model 模型] [--host-effort 档位] [--host-service-tier T] [--observer 成员] [--order 甲,乙] [--drive free|discussion|goal] [--cwd 目录] [--access read|write|auto|full] [--folder 文件夹ID] [--text 首条消息 | --body-file FILE] [--attachment 附件ID（可重复）] [--submission-id ID]")}
-        ${t('房主侧 MOSS（主理人与私信）建房对齐网页手动建房：未指定 --folder 时默认归入 MOSS delegations，显式指定有效非系统文件夹时落入目标文件夹；群窗口不能选择其他文件夹。folders 可查看文件夹。')}
+        ${t('房主侧 MOSS（主理人与私信）建房对齐网页手动建房：未指定 --folder 时默认归入 moss delegations，显式指定有效非系统文件夹时落入目标文件夹；群窗口不能选择其他文件夹。folders 可查看文件夹。')}
         ${t('MOSS 专用：create-room --preset task 使用同款软件和模型，在草稿工作区新建单成员任务房间；按工作流执行时请用 create-room --workflow 建协作房，勿用 --preset task。')}
         ${t('群委托读取来源群资料时，在 create-room 上加 --project-access write。')}
         ${t("新建一个房间分担工作：成员用本机已配置的软件，项目权限默认只读，目录只能是本房间项目目录或其子目录；不填 --host 时由与你同款的专家主持；")}
@@ -2862,7 +2862,7 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
       next = { ...config, participants: { ...config.participants, [name]: profile },
         members: { ...config.members, [name]: { ...(action === 'rejoin' ? config.members?.[name] : design_origin(home, profile)),
           token, pending: input.retry_token || '' } } };
-      validate_config(next, dirname(path));
+      validate_config(next, dirname(path), { allow_missing_executables: true, check_participants: [name] });
       atomic_json(path, next);
     }
     let access_file = manual && !input.copy_from ? manual_access(path, input, name, token) : null;
@@ -2965,7 +2965,7 @@ export async function room_settings(home, raw) {
       const observer = room.members?.find(host_observer_protected);
       if (observer) assert_observer_read_only(observer, next, next.participants?.[observer.name]);
     }
-    validate_config(next, dirname(path));
+    validate_config(next, dirname(path), { allow_missing_executables: true });
     atomic_json(path, next);
     return { room_id: input.room_id, ...media, model_specialist: next.model_specialist || '', ...(requests !== undefined ? { api_max_requests: requests } : {}),
       ...(scheduler !== undefined ? { scheduler: next.scheduler ? { provider: next.scheduler.provider, model: next.scheduler.model } : null } : {}),
@@ -3124,7 +3124,7 @@ export async function room_member_access(home, raw) {
       updated.ask_on_exceed = input.ask_on_exceed;
     }
     const next = { ...config, ...(window ? { project_access } : {}), participants: { ...config.participants, [name]: updated } };
-    validate_config(next, dirname(path));
+    validate_config(next, dirname(path), { allow_missing_executables: true, check_participants: [name] });
     if (window && window !== 'main') save_moss_room_preferences(home, window, { project_access });
     atomic_json(path, next);
     return { ...result, project_access, ...(updated.ask_on_exceed !== undefined ? { ask_on_exceed: updated.ask_on_exceed } : {}), ...inheritance };
@@ -3289,7 +3289,7 @@ export async function room_member_model(home, raw, headers = {}, { keep_omitted 
       assert_service_room_subscription_member(home, name, next);
     }
     const updated = { ...config, participants: { ...config.participants, [name]: next } };
-    validate_config(updated, dirname(path));
+    validate_config(updated, dirname(path), { allow_missing_executables: true, check_participants: [name] });
     if (window) save_moss_room_preferences(home, window, { ...(speed_only ? {} : { model: planned.model, effort: planned.effort }),
       ...(Object.hasOwn(input, 'service_tier') || (next.service_tier || '') !== (profile.service_tier || '')
         ? { service_tier: next.service_tier || '' } : {}) });
@@ -3341,7 +3341,7 @@ function room_member_prompt(input, path) {
     if (!profile || profile.project_access === 'own') throw new Error(`${name} 不由本机唤醒，提示词由它自己的会话决定`);
     const next = { ...profile, system_prompt: text };
     const updated = { ...config, participants: { ...config.participants, [name]: next } };
-    validate_config(updated, dirname(path));
+    validate_config(updated, dirname(path), { allow_missing_executables: true, check_participants: [name] });
     atomic_json(path, updated);
     return { room_id: input.room_id, member: name, system_prompt: text };
   } finally { release(); }
@@ -3393,7 +3393,7 @@ export async function room_member_adapter(home, raw, { host } = {}) {
     if (host) assert_host_observer(target);
     assert_observer_read_only(target, config, next);
     const updated = { ...config, ...(window ? { project_access: next.project_access } : {}), participants: { ...config.participants, [name]: next } };
-    validate_config(updated, dirname(path));
+    validate_config(updated, dirname(path), { allow_missing_executables: true, check_participants: [name] });
     if (window) save_moss_room_preferences(home, window, { adapter, model: next.model || '', effort: next.effort || '', service_tier: next.service_tier || '' });
     if (config.service_room === true && profile?.adapter !== adapter) clear_runtime_binding(config, path, name);
     atomic_json(path, updated);
@@ -5843,7 +5843,7 @@ async function edit_member_profiles(ctx, members, o, action) {
     const edits = plans.filter(plan => plan.changed.length);
     if (edits.length) {
       const updated = { ...config, participants: { ...config.participants, ...Object.fromEntries(edits.map(plan => [plan.name, plan.next])) } };
-      validate_config(updated, dirname(path));
+      validate_config(updated, dirname(path), { allow_missing_executables: true, check_participants: edits.map(plan => plan.name) });
       if (config.service_room === true) {
         for (const plan of edits) {
           if (plan.before?.adapter !== plan.next?.adapter) clear_runtime_binding(config, path, plan.name);

@@ -45,7 +45,7 @@ Linux.do 的 `sites.json` 是历史缓存。引用时写明检查时间和本轮
 
 Linux.do 脚本先加载 HTML 首页，再从同一页面请求 JSON；这是保留正常浏览器初始化和请求上下文的必要流程，不能仅因用了 Chrome 就省略。登录成功不代表 Cloudflare 已放行；排查验证问题或修改客户端时，先读 [原因与排查依据](references/linuxdo.md)。
 
-每个站点一个脚本，位于本 Skill 的 `scripts/` 下（`linuxdo.py`、`v2ex.py`、`xhs.py`、`x.py`、`bilibili.py`、`youtube.py`、`hackernews.py`、`reddit.py`、`weixin.py`、`zhihu.py`、`douyin.py`、`jike.py`、`tieba.py`）。其中 `check.py`、`v2ex.py`、`hackernews.py`、`reddit.py`、`xhs.py` 仅使用 Python 3.10+ 标准库，未安装 `uv` 时可直接用 `python scripts/<站点>.py <命令>`（macOS/Linux 用 `python3`）运行；其余站点脚本用 `uv run scripts/<站点>.py <命令>` 调用。各站命令和输出结构一致：
+每个站点一个脚本，位于本 Skill 的 `scripts/` 下（`linuxdo.py`、`v2ex.py`、`xhs.py`、`x.py`、`bilibili.py`、`youtube.py`、`hackernews.py`、`reddit.py`、`weixin.py`、`zhihu.py`、`douyin.py`、`jike.py`、`tieba.py`、`telegram.py`）。其中 `check.py`、`v2ex.py`、`hackernews.py`、`reddit.py`、`xhs.py`、`telegram.py`（另需 Node.js/`npx` 调用 `better-tg-cli`，强制 `TG_READ_ONLY=1`）仅使用 Python 3.10+ 标准库，未安装 `uv` 时可直接用 `python scripts/<站点>.py <命令>`（macOS/Linux 用 `python3`）运行；其余站点脚本用 `uv run scripts/<站点>.py <命令>` 调用。各站命令和输出结构一致：
 
 `uv run` 报缓存拒绝访问（`Failed to initialize cache … os error 5`），或报 `DLL load failed while importing _wrapper`（文件名或扩展名太长）时，改用共享环境运行：Windows `~/.forum-browsing/venv/Scripts/python.exe scripts/<站点>.py <命令>`，macOS/Linux 用 `~/.forum-browsing/venv/bin/python`。不要把 uv 缓存改到草稿目录、临时目录这类深层路径：curl_cffi 的 DLL 会因路径过长加载失败。共享环境不存在时按 `references/setup.md` 建一次。
 
@@ -97,6 +97,7 @@ X 按需少量读取，不持续轮询。脚本将数据接口请求间隔限制
 - 抖音 → `references/douyin.md`
 - 即刻 → `references/jike.md`
 - 百度贴吧 → `references/tieba.md`
+- Telegram → `references/telegram.md`
 
 新增站点时，写一个命令和输出结构相同的脚本，再写一份档案，并在这里登记。
 

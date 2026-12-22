@@ -352,11 +352,19 @@ export async function resolve_adoption_adapter(client, session_id, options = {})
   return (candidates.find(adapter => adapter.kind === 'cli') || candidates[0])?.id || '';
 }
 
+function executable_error(adapter, participant, name = '') {
+  const label = adapter.label || adapter.id;
+  const member = name || label;
+  return participant.executable
+    ? new Error(t('{name}（{adapter}）：找不到可执行文件 {path}，请重新配置该软件的路径', { name: member, adapter: label, path: participant.executable }))
+    : new Error(t('{name}（{adapter}）：请指定实际原生可执行文件', { name: member, adapter: label }));
+}
+
 /** Check one configured software member: a supported adapter, its installed software located, and what it alone requires. */
-export function validate_participant(participant) {
+export function validate_participant(participant, name = '') {
   const adapter = adapter_of(participant.adapter);
   if (!adapter) throw new Error(`适配器只能为 ${ADAPTER_IDS.join('/')}`);
-  if (adapter.location === 'executable' && !existsSync(participant.executable ?? '')) throw new Error('请指定实际原生可执行文件');
+  if (adapter.location === 'executable' && !existsSync(participant.executable ?? '')) throw executable_error(adapter, participant, name);
   adapter.validate?.(participant);
 }
 
@@ -411,6 +419,7 @@ function with_lending_environment(spawn_process, lending, task) {
 export async function deliver_task(config, binding, task, spawn_process = spawn, user_home = homedir()) {
   const adapter = adapter_of(config.adapter);
   if (!adapter) throw new Error('不支持的软件适配器');
+  if (adapter.location === 'executable' && !existsSync(config.executable ?? '')) throw not_sent(executable_error(adapter, config, task.member));
   const policy = adapter.permissions || task.lending ? delivery_policy(config, task) : null;
   if (task.lending && policy.workspace !== 'draft') throw not_sent(new Error('invalid_lending_workspace'));
   if (task.shared_group_workspace) {

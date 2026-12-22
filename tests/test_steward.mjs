@@ -372,7 +372,7 @@ async function steward_fixture(t, { replacement_blocked = false, selected = true
   const rooms = new Map();
   const creations = new Map();
   const folders = [
-    { id: 'moss-folder', name: 'MOSS delegations', directories: [], system_kind: 'moss' },
+    { id: 'moss-folder', name: 'moss delegations', directories: [], system_kind: 'moss' },
     { id: 'orders-folder', name: 'Orders', directories: [], system_kind: 'orders' },
     { id: 'work-folder', name: 'Work', directories: [], system_kind: null },
   ];

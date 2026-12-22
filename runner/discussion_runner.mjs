@@ -96,8 +96,9 @@ export function peer_round_question(round) {
 }
 
 /** Explicit per-room configuration is the only source of software paths and capabilities. */
-export function load_config(path) {
-  return validate_config(JSON.parse(readFileSync(path, 'utf8')), dirname(resolve(path)));
+/** Load and validate a room config, allowing unrelated stale member executables so healthy members still run. */
+export function load_config(path, options = {}) {
+  return validate_config(JSON.parse(readFileSync(path, 'utf8')), dirname(resolve(path)), { allow_missing_executables: true, ...options });
 }
 
 /** Keep service-managed answers outside all room credentials, logs and databases. */
@@ -111,7 +112,9 @@ export function room_draft_key(directory) {
 }
 
 /** Validate a launch draft with the same rules as a registered room configuration. */
-export function validate_config(input, base_directory) {
+export function validate_config(input, base_directory, options = {}) {
+  const { allow_missing_executables = false, check_participants } = options;
+  const enforced = new Set(check_participants || []);
   const config = structuredClone(input);
   // A saved project path goes stale when the package moves (e.g. renamed from ai_co_discuss to codiscuss); only an explicit cli_project must hold.
   const saved_project = config.project && existsSync(join(config.project, 'runner', 'discuss.py')) ? config.project : '';
@@ -125,14 +128,15 @@ export function validate_config(input, base_directory) {
   // Drawing is the room's switch now; a room made while a member's own card named an image model keeps drawing on.
   if (config.image_generation === undefined && Object.values(config.participants || {}).some(item => item?.image_model)) config.image_generation = true;
   Object.assign(config, room_media_fields(config));
-  for (const participant of Object.values(config.participants)) {
+  for (const [name, participant] of Object.entries(config.participants)) {
     delete participant.image_model;
-    const api = adapter_profile(participant.adapter)?.kind === 'api';
+    const profile_facts = adapter_profile(participant.adapter);
+    const api = profile_facts?.kind === 'api';
     if (api) {
       read_api_key(config.api_home, participant);
       for (const field of ['project_id', 'executable']) delete participant[field];
       // A level carried over from a CLI's settings is dropped; one the API profile offers goes to Pi.
-      if (!adapter_profile(participant.adapter).efforts.includes(participant.effort)) delete participant.effort;
+      if (!profile_facts.efforts.includes(participant.effort)) delete participant.effort;
     }
     participant.cwd = participant.cwd ?? config.cwd;
     if (participant.cwd && Array.isArray(config.extra_directories) && config.extra_directories.some(item =>
@@ -142,11 +146,13 @@ export function validate_config(input, base_directory) {
     // `own` is set only when the service takes over a manual member: it keeps its own session's permissions.
     if (![...PROJECT_ACCESS, 'own'].includes(participant.project_access)) throw new Error('project_access 只能为 read、write、auto 或 full');
     if (participant.project_access !== 'own' && !access_levels(participant.adapter).includes(participant.project_access)) {
-      const hint = adapter_profile(participant.adapter)?.unsupported_hints?.[participant.project_access];
+      const hint = profile_facts?.unsupported_hints?.[participant.project_access];
       throw new Error(hint ? t(hint) : t('该软件不支持此项目权限档位'));
     }
     if (participant.cwd && !statSync(participant.cwd).isDirectory()) throw new Error('cwd 必须是已有本机目录');
-    if (!api) validate_participant(participant);
+    const skip_missing = allow_missing_executables && !enforced.has(name)
+      && profile_facts?.location === 'executable' && !existsSync(participant.executable ?? '');
+    if (!api && !skip_missing) validate_participant(participant, name);
   }
   // Every room is a free-collaboration room; a configuration without member credentials predates it and is not run.
   if (![undefined, 'free'].includes(config.mode)) throw new Error('房间模式只能为 free');

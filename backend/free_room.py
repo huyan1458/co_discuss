@@ -82,15 +82,15 @@ LAYOUT_AFTER_SQL = f"""COALESCE((SELECT MAX(l.after_message_id) FROM member_requ
 # When the work behind a request (aliased `r`) started, ordering cards under the same message: its execution's own start
 # time (including `host_failed:<id>` wake-ups, so the failed card stays visible and the wake-up follows below it).
 LAYOUT_AT_SQL = "(SELECT created_at FROM member_executions WHERE id=r.execution_id)"
-# First attempts from the same parallel dispatch share an anchor and sort by the original recipient order.
-# Older messages and ordinary host dispatches already have that order in their request IDs.
-REQUEST_LAYOUT_SLOT_SQL = f"""CASE WHEN r.purpose='ask' AND {LAYOUT_AFTER_SQL}=r.message_id
+# First attempts from the same parallel dispatch (direct @ mentions or @全体成员 / route-to-all) share an anchor and sort
+# by the original recipient order. Older messages and ordinary host dispatches already have that order in their request IDs.
+REQUEST_LAYOUT_SLOT_SQL = f"""CASE WHEN r.purpose IN ('ask','all') AND {LAYOUT_AFTER_SQL}=r.message_id
     AND NOT EXISTS (SELECT 1 FROM free_queue q WHERE q.message_id=r.message_id)
     AND NOT EXISTS (SELECT 1 FROM free_relay_steps s WHERE s.batch_id=r.message_id)
     THEN COALESCE((SELECT CAST(j.key AS INTEGER)+1 FROM message_recipient_orders o,json_each(o.names) j
         JOIN room_members m ON m.id=r.member_id AND m.name=j.value WHERE o.message_id=r.message_id),
         CASE WHEN EXISTS(SELECT 1 FROM member_requests other WHERE other.message_id=r.message_id
-            AND other.id<>r.id AND other.purpose='ask' AND other.created_by=r.created_by) THEN r.id END)
+            AND other.id<>r.id AND other.purpose IN ('ask','all') AND other.created_by=r.created_by) THEN r.id END)
     END"""
 EXECUTION_REQUESTS_SQL = """(r.execution_id=e.id OR r.id IN
     (SELECT request_id FROM retried_requests WHERE execution_id=e.id))"""
