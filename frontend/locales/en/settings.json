@@ -84,6 +84,7 @@
   "本机语音令牌": "Local text-to-speech token",
   "粘贴 API Key，只存这台电脑": "Paste an API key; stored only on this computer",
   "已保存；本机不回传密钥，输入新 Key 可更换": "Saved; the local service never returns keys. Enter a new key to replace it.",
+  "已保存；点眼睛查看，输入新 Key 可更换": "Saved. Click the eye to view it, or enter a new key to replace it.",
   "隐藏密钥": "Hide key",
   "显示密钥": "Show key",
   "区域": "Region",

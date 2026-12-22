@@ -37,7 +37,7 @@ const access_entries = computed(() => {
   })));
 });
 const selected_entry = computed(() => {
-  const adapter = props.profile.adapter || (cross_platform.value ? entries.value[0]?.value || "" : "");
+  const adapter = props.profile.adapter || (entries.value.length === 1 ? entries.value[0].value : cross_platform.value ? entries.value[0]?.value || "" : "");
   if (!cross_platform.value) return adapter;
   return platform.value && adapter ? `${platform.value}:${adapter}` : "";
 });
@@ -56,7 +56,7 @@ const relay_only = computed(() => !view.value.launch.available && Boolean(view.v
 const entry_locked = computed(() => !automatic.value || restricted.value || relay_only.value || access_entries.value.length < 2);
 const entry_title = computed(() => !automatic.value ? t("手动启动时由你打开的软件决定") : restricted.value ? t("托管账号按电脑主人的设置接入")
   : relay_only.value ? t("由电脑上配置的软件唤醒") : access_entries.value.length < 2 ? t("此平台只有这一种接入方式") : "");
-const api_member = computed(() => props.member && automatic.value && props.profile.adapter === "api");
+const api_member = computed(() => automatic.value && (props.profile.adapter === "api" || (!props.member && entries.value.length === 1 && entries.value[0]?.value === "api")));
 
 // Project access: the level asked for, raised to the nearest its software offers (the same rule as the member card).
 const full_only = computed(() => bridge.full_only_hint(props.profile.adapter));

@@ -9,17 +9,34 @@ import EffortSlider from "./EffortSlider.vue";
 // `effort`: also offer the thinking strength, as an expert card's back does; key setup alone leaves it out.
 const props = defineProps({ name: { type: String, required: true }, effort: Boolean });
 const { view, bridge } = inject("discussion");
-const profile = computed(() => view.value.launch.profiles[props.name] || {});
+const stored = computed(() => view.value.launch.profiles[props.name] || {});
+const provider = computed(() => view.value.launch.api_providers?.[bridge.platform_of(props.name)]);
+const key_root = (url) => { try { return new URL(url).href.replace(/\/+$/, ""); } catch { return ""; } };
+// A platform card not yet added has no API profile of its own: show the official address and the key saved for it,
+// and fill the profile in only when something is changed here.
+const profile = computed(() => {
+  const saved = stored.value;
+  if (saved.adapter === "api" || !provider.value) return saved;
+  const base_url = saved.base_url || provider.value.base_url;
+  return { ...saved, adapter: "api", base_url, api_protocol: saved.api_protocol || provider.value.api_protocol,
+    model: saved.model || provider.value.models?.[0] || "", api_key_ref: saved.api_key_ref || view.value.launch.api_keys?.[key_root(base_url)] || "" };
+});
+const ensure = () => { if (stored.value.adapter !== "api") bridge.default_launch_entry(props.name); };
 const models = computed(() => bridge.launch_model_state(props.name, view.value.launch));
 const { items: model_items, on_input: search_models, on_open: reset_model_search } = use_model_search(() => models.value.items);
 const protocols = [{ value: "responses", label: "OpenAI Responses" }, { value: "chat", label: "OpenAI Chat Completions" },
   { value: "anthropic", label: "Anthropic Messages" }, { value: "gemini", label: "Gemini generateContent" }];
-const write = (field, value) => bridge.write_launch(props.name, field, value);
+const write = (field, value) => { ensure(); bridge.write_launch(props.name, field, value); };
+const save_key = async (key) => { ensure(); await bridge.save_launch_api_key(props.name, key); };
+const load_models = () => { ensure(); bridge.load_launch_models(props.name, true); };
 const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High" };
 const effort_items = computed(() => props.effort && models.value.efforts?.length
   ? [{ label: t("默认强度"), value: "" }, ...models.value.efforts.map((level) => ({ label: EFFORT_LABELS[level] || level, value: level }))] : null);
 // A key the computer owner provided to this hosted account is used as is; the account neither sees nor replaces it here.
 const provided = computed(() => view.value.launch.projects_restricted && (view.value.launch.managed_api_keys || []).includes(profile.value.api_key_ref));
+// The owner may read back a key they entered, on this computer's own page; elsewhere the eye only shows what was typed.
+const can_reveal = computed(() => Boolean(view.value.admin?.local) && !view.value.launch.projects_restricted && Boolean(profile.value.api_key_ref));
+const reveal_key = async () => (await bridge.local_request("api-key-reveal", { base_url: profile.value.base_url, api_key_ref: profile.value.api_key_ref }))?.api_key || "";
 </script>
 
 <template>
@@ -30,11 +47,11 @@ const provided = computed(() => view.value.launch.projects_restricted && (view.v
     <div v-if="provided" class="api-field"><span>{{ t("密钥") }}</span><span class="api-provided"><UIcon name="i-lucide-shield-check" />{{ t("管理员已提供") }}</span></div>
     <div v-else class="api-field"><span>{{ t("密钥") }}</span>
       <!-- A key entered for one address does not belong to another. -->
-      <SecretKeyInput :key="profile.base_url || ''" :save="(key) => bridge.save_launch_api_key(name, key)" :saved="Boolean(profile.api_key_ref)" :disabled="!view.launch.available" :label="`${name} API Key`" @error="(failure) => bridge.notify('error', failure.message)" />
+      <SecretKeyInput :key="`${profile.base_url || ''}|${profile.api_key_ref || ''}`" :save="save_key" :saved="Boolean(profile.api_key_ref)" :reveal="can_reveal ? reveal_key : null" :disabled="!view.launch.available" :label="`${name} API Key`" @error="(failure) => bridge.notify('error', failure.message)" />
     </div>
     <div class="api-field"><span>{{ t("模型") }}</span>
       <div class="api-inline"><UInputMenu mode="autocomplete" ignore-filter :model-value="profile.model || ''" :items="model_items" value-key="value" @input="search_models" @update:open="reset_model_search" :aria-label="t('{name} API 模型 ID', { name })" :placeholder="t('推荐模型或完整 ID')" class="w-full min-w-0" size="xs" @update:model-value="write('model', $event)" />
-        <UButton icon="i-lucide-refresh-cw" :aria-label="t('读取 {name} 的模型列表', { name })" :title="t('读取模型列表')" size="xs" color="neutral" variant="ghost" :loading="models.loading" :disabled="!profile.api_key_ref" @click="bridge.load_launch_models(name, true)" /></div>
+        <UButton icon="i-lucide-refresh-cw" :aria-label="t('读取 {name} 的模型列表', { name })" :title="t('读取模型列表')" size="xs" color="neutral" variant="ghost" :loading="models.loading" :disabled="!profile.api_key_ref" @click="load_models" /></div>
     </div>
     <!-- A label-beside row like the fields above, without the slider's own caption line, so the back fits without scrolling. -->
     <div v-if="effort_items" class="api-field" :title="effort_items.find((item) => item.value === (profile.effort || ''))?.label"><span>{{ t("强度") }}</span>

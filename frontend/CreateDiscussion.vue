@@ -123,9 +123,15 @@ const capability_tabs = computed(() => [
 ]);
 const design_configured = ref(false);
 const local_capabilities = computed(() => view.value.launch.available || view.value.launch.remote);
-// One 可选项 row open at a time; its existing settings panel shows below the row (#35996).
-const open_option = ref("");
-const toggle_option = (id) => { open_option.value = open_option.value === id ? "" : id; };
+// Multiple 可选项 rows may stay open at once; each row's existing settings panel toggles independently.
+const open_options = ref(new Set());
+const is_option_open = (id) => open_options.value.has(id);
+const toggle_option = (id) => {
+  const next = new Set(open_options.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  open_options.value = next;
+};
 const scheduler_unready = computed(() => {
   const scheduler = view.value.launch.scheduler || {};
   return scheduling.value && scheduler.enabled && !(scheduler.provider && scheduler.model && scheduler.api_key_ref);
@@ -854,12 +860,12 @@ const summary = computed(() => {
               <div class="create-opts">
                 <p class="create-subhead">{{ t("能力") }}</p>
                 <template v-for="tab in capability_tabs" :key="tab.id">
-                  <button type="button" class="create-opt" :aria-expanded="open_option === tab.id" @click="toggle_option(tab.id)">
+                  <button type="button" class="create-opt" :aria-expanded="is_option_open(tab.id)" @click="toggle_option(tab.id)">
                     <span>{{ tab.label }}<i v-if="changed[tab.id]" class="create-changed" :title="t('已改')" /></span>
                     <em :class="{ 'is-on': tab.active }">{{ tab.value }}</em>
                     <UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
                   </button>
-                  <div v-show="open_option === tab.id" class="create-opt-panel">
+                  <div v-show="is_option_open(tab.id)" class="create-opt-panel">
                     <SchedulerSettings v-if="tab.id === 'scheduler'" :free="true" :blocker="scheduling_blocker" />
                     <ImageService v-else-if="tab.id === 'image'" :enabled="view.create_image_generation" :disabled="!local_capabilities"
                       :mode="view.create_image_mode" @update:enabled="bridge.write_create_image_generation" @update:mode="bridge.write_create_media({ image_mode: $event })" />
@@ -872,17 +878,17 @@ const summary = computed(() => {
                   </div>
                 </template>
                 <p class="create-subhead">{{ t("主持与上限") }}</p>
-                <button type="button" class="create-opt" :aria-expanded="open_option === 'strategy'" @click="toggle_option('strategy')">
+                <button type="button" class="create-opt" :aria-expanded="is_option_open('strategy')" @click="toggle_option('strategy')">
                   <span>{{ t("主持策略") }}<i v-if="changed.strategy" class="create-changed" :title="t('已改')" /></span><em>{{ strategy_label }}</em><UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
                 </button>
-                <div v-show="open_option === 'strategy'" class="create-opt-panel">
+                <div v-show="is_option_open('strategy')" class="create-opt-panel">
                   <HostStrategySettings loose :model-value="view.create_host_strategy || ''" @update:model-value="bridge.write_create_host_strategy?.($event)" @manage="bridge.open_strategy_manager('')" />
                 </div>
                 <template v-if="view.launch.available || view.launch.remote">
-                  <button type="button" class="create-opt" :aria-expanded="open_option === 'permissions'" @click="toggle_option('permissions')">
+                  <button type="button" class="create-opt" :aria-expanded="is_option_open('permissions')" @click="toggle_option('permissions')">
                     <span>{{ t("主持人完整权限") }}<i v-if="changed.permissions" class="create-changed" :title="t('已改')" /></span><em :class="{ 'is-on': view.create_host_workflows }">{{ view.create_host_workflows ? t("已开启") : t("未开启") }}</em><UIcon name="i-lucide-chevron-down" class="create-opt-chevron" />
                   </button>
-                  <div v-show="open_option === 'permissions'" class="create-opt-panel">
+                  <div v-show="is_option_open('permissions')" class="create-opt-panel">
                     <HostWorkflowSwitch :model-value="Boolean(view.create_host_workflows)" :permissions="view.create_host_permissions" @update:model-value="bridge.write_create_host_workflows($event)" />
                   </div>
                 </template>

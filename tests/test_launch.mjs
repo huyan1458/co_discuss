@@ -6760,3 +6760,24 @@ test('the relay channel reads and sends files in parts, and runs computer-room o
   assert.equal(computer_command(home, 'https://site.test', 'room-member', { room_id: 'other', action: 'add' }).input.token, '', 'no credential for a room served elsewhere');
   assert.equal(computer_command(home, 'https://site.test', 'models', { client: 'claude' }).input.site, undefined, 'other operations are unchanged');
 });
+
+test('api-key-reveal returns the owner\'s own key on this computer only, never a managed key or to another device', () => {
+  const home = mkdtempSync(join(tmpdir(), 'codiscuss-reveal-'));
+  try {
+    const base_url = 'https://api.example.com/v1';
+    const reveal = (input, args = []) => spawnSync(process.execPath, [join(ROOT, 'runner/discussion_launch.mjs'), 'api-key-reveal', ...args, '--stdin'], {
+      input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, DISCUSS_SERVICE_HOME: home, CODISCUSS_LANG: 'en' }, windowsHide: true,
+    });
+    const own = save_api_key(home, { base_url, api_key: 'sk-own-reveal-test' });
+    const local = reveal({ base_url, api_key_ref: own.api_key_ref });
+    assert.equal(local.status, 0, local.stderr);
+    assert.equal(JSON.parse(local.stdout).api_key, 'sk-own-reveal-test');
+    const remote = reveal({ base_url, api_key_ref: own.api_key_ref }, ['--remote']);
+    assert.notEqual(remote.status, 0);
+    assert.ok(!remote.stdout.includes('sk-own-reveal-test'));
+    const managed = save_api_key(home, { base_url, api_key: 'sk-managed-reveal-test', managed: true });
+    const hidden = reveal({ base_url, api_key_ref: managed.api_key_ref });
+    assert.notEqual(hidden.status, 0);
+    assert.ok(!hidden.stdout.includes('sk-managed-reveal-test'));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

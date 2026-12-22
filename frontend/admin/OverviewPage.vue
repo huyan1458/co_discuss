@@ -46,7 +46,10 @@ async function install_runtime() {
 
 /** Open the owner's site in the default browser; the panel makes the link, which a protected site requires. */
 async function open_site() {
-  try { await call("service/open", {}); } catch (failure) { notify("error", failure.message); }
+  try {
+    const result = await call("service/open", { browser: false });
+    if (result?.url) window.open(result.url, "_blank", "noopener");
+  } catch (failure) { notify("error", failure.message); }
 }
 
 /** Run one service action and show where it left the service. */

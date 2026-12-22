@@ -34,8 +34,9 @@ from backend.entry_guard import browser_cookie_name, proof
 from backend.object_storage import (DEFAULT_RETENTION_DAYS, QUOTA_NAME, SETTINGS_NAME, ManagedStorageOffline,
                                     StorageUnavailable, configured_storage)
 from backend.server import (ATTACHMENT_POLICY, DiscussionServer, HttpReadConnections, attachment_path, page_host,
-                            connect_db, create_room, expired_rooms, image_size, init_database, link_message_attachments,
-                            require_room, service_topic_folder, sweep_attachments, thumbnail_path)
+                            connect_db, create_room, expired_rooms, icon_content_type, image_size, init_database,
+                            link_message_attachments, require_room, service_topic_folder, sweep_attachments,
+                            thumbnail_path)
 from backend.texts import Text, incoming_text, load_texts, save_text
 
 
@@ -6853,9 +6854,14 @@ class DiscussionTests(unittest.TestCase):
         for icon in icons.iterdir():
             if not icon.is_file() or icon.name.startswith(".") or icon.name == "LICENSE.txt":
                 continue
-            content_type = mimetypes.guess_type(icon.name)[0] or ""
+            content_type = icon_content_type(icon.name)
             self.assertTrue(content_type.startswith("image/"), f"Unknown icon type: {icon.name}")
             assets[f"/icons/{icon.name}"] = content_type
+        self.assertEqual(assets.get("/icons/card-02.webp"), "image/webp")
+        self.assertEqual(assets.get("/icons/card-06.webp"), "image/webp")
+        with patch.object(mimetypes, "guess_type", return_value=(None, None)):
+            self.assertEqual(icon_content_type("card-02.webp"), "image/webp")
+            self.assertEqual(icon_content_type("claude.svg"), "image/svg+xml")
         for path, content_type in assets.items():
             with self.subTest(path=path), urlopen(self.base + path, timeout=5) as response:
                 self.assertEqual(response.status, 200)

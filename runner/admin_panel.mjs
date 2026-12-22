@@ -1253,8 +1253,9 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     // The owner's site opens in the default browser (not the panel's own window), through a signed link while it is protected.
     if (method === 'POST' && section === 'service' && name === 'open') {
       // "管理设备" opens the local page's device list, which stays the one place to list, revoke and renew devices.
-      open_browser(signed_site_url(body?.view === 'devices' ? `${site_url(data)}/#settings=devices` : site_url(data), data));
-      return { ok: true };
+      const target = signed_site_url(body?.view === 'devices' ? `${site_url(data)}/#settings=devices` : site_url(data), data);
+      if (body?.browser !== false) open_browser(target);
+      return { ok: true, url: target };
     }
     if (method === 'POST' && section === 'service' && ['start', 'stop', 'restart'].includes(name)) return run_service(name);
     if (method === 'GET' && section === 'update' && name === 'progress') return update_job(data) || { status: 'none' };

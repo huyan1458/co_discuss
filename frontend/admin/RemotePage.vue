@@ -60,7 +60,10 @@ const add_device = () => { dialog.value = { open: true, way: "", start: "pair", 
 
 /** The local page's device list stays the one place to list, revoke and renew devices. */
 async function manage_devices() {
-  try { await call("service/open", { view: "devices" }); } catch (failure) { notify("error", failure.message); }
+  try {
+    const result = await call("service/open", { view: "devices", browser: false });
+    if (result?.url) window.open(result.url, "_blank", "noopener");
+  } catch (failure) { notify("error", failure.message); }
 }
 </script>
 

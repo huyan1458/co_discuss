@@ -290,9 +290,29 @@ ASSETS = {"/": ("index.html", "text/html"),
           "/guest.js": ("guest.js", "text/javascript"),
           "/guest.css": ("guest.css", "text/css"),
           "/icons/LICENSE.txt": ("icons/LICENSE.txt", "text/plain")}
+# Python < 3.13 omits .webp unless the host OS registry defines it, and Windows registries can mislabel .svg/.ico.
+ICON_MIME_TYPES = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+}
+for _suffix, _mime_type in ICON_MIME_TYPES.items():
+    mimetypes.add_type(_mime_type, _suffix)
+
+
+def icon_content_type(name):
+    """Resolve an icon's browser image MIME type deterministically across Python versions and OS registries."""
+    return ICON_MIME_TYPES.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0] or ""
+
+
 # Serve bundled images without maintaining a second list of brand names.
 for icon in (WEB_ROOT / "icons").iterdir():
-    icon_type = mimetypes.guess_type(icon.name)[0] or ""
+    icon_type = icon_content_type(icon.name)
     if icon.is_file() and not icon.name.startswith(".") and icon_type.startswith("image/"):
         ASSETS[f"/icons/{icon.name}"] = (f"icons/{icon.name}", icon_type)
 ASSETS.update({"/pdfjs/" + file.relative_to(PREVIEW_ROOT / "pdfjs").as_posix():
@@ -9180,6 +9200,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             command = "sessions"
         elif route == ["api-key"] and method == "POST":
             command = "api-key"
+        elif route == ["api-key-reveal"] and method == "POST" and not self.bridge_origin and not self.entry_member_request():
+            command = "api-key-reveal"
         elif route == ["api-check"] and method == "POST":
             command = "api-check"
         elif route == ["scheduler-check"] and method == "POST":

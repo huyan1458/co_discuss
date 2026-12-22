@@ -11694,7 +11694,7 @@ function platform_configured(name) {
   if (!state.launch.available) return true;
   const profile = state.launch.profiles[platform];
   if (software_entry_disabled(profile?.adapter)) return false;
-  if (!LAUNCH_CLIENTS[platform]?.some(item => item.value === "api")) return local_entry_ready(profile);
+  if (!LAUNCH_CLIENTS[platform]?.some(item => item.value === "api")) return local_entry_ready(profile) && !software_unavailable(profile);
   return Boolean(profile?.adapter === "api" && profile.base_url && profile.api_key_ref) || Boolean(provider_api_key(platform));
 }
 

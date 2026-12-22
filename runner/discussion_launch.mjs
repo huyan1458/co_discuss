@@ -35,7 +35,7 @@ import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registe
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, resolve_launch, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, resolved_access, same_session_family, unverified_version_warning } from './adapters/profiles.mjs';
-import { API_PROVIDERS, api_check, api_models, managed_api_keys, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
+import { API_PROVIDERS, api_check, api_models, managed_api_keys, read_saved_api_key_record, save_api_key, saved_api_keys, validate_api_profile } from './discussion_api.mjs';
 import { effective_timezone, valid_timezone } from './schedule_timezone.mjs';
 import { account_fully_disabled, disabled_software_ids, launch_settings as read_launch_settings, software_is_disabled, with_launch_settings_lock } from './launch_settings.mjs';
 import { account_object_storage } from './attachment_policy.mjs';
@@ -8819,6 +8819,13 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     { access_file: values['access-file'] || process.env.DISCUSS_ACCESS_FILE });
   else if (positionals[0] === 'room-settings' && input) result = await room_settings(home, input);
   else if (positionals[0] === 'api-key' && input) result = save_api_key(home, { base_url: input.base_url, api_key: input.api_key });
+  // The owner may read back a key they entered, on this computer's own page only; a key the administrator provided stays hidden.
+  else if (positionals[0] === 'api-key-reveal' && input) {
+    if (values.remote || restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') throw new Error(t('只能在这台电脑的本机网页上查看密钥'));
+    const record = read_saved_api_key_record(home, input.base_url, input.api_key_ref);
+    if (record.managed) throw new Error(t('管理员提供的密钥不能查看，可以填写自己的密钥覆盖'));
+    result = { api_key: record.api_key };
+  }
   else if (positionals[0] === 'object-storage-settings') {
     if (restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') {
       throw Object.assign(new Error(t('托管账号的云空间只能由管理员在管理面板配置。')),
