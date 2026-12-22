@@ -2,6 +2,14 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.5 (2026-12-22 22:33)
+
+- New: PDF previews keep your page, scroll position, and zoom when switching rooms or tabs.
+- Changed: PDFs now open fitted to the whole page instead of fitted to width.
+- Fixed: Unconfigured API cards in New Room are selectable and prompt you to enter an API key before adding.
+- Fixed: A missing member executable no longer blocks healthy members, and errors now name the member and path.
+- Fixed: Reply card order for group-wide mentions no longer jumps when executions start.
+
 ## 0.7.4 (2026-12-22 17:26)
 
 - Fixed: Unattributed file changes now appear separately on answer cards as read-only, with line diffs saved for new runs.
