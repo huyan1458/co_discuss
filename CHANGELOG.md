@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.0 (2026-12-22 11:52)
+
+- Fixed: Quick create and workflows no longer pick uninstalled or missing-executable apps as the default host.
+- Fixed: Tray menu labels no longer clip on Windows, and “Open” local website / “Open CoDiscuss” now launch the default browser reliably.
+- Changed: Regenerating the 2FA Secret now asks for confirmation and explains that paired devices keep working; notifications auto-close reliably.
+
 ## 0.6.99 (2026-12-22 02:16)
 
 - New: Device pairing now uses standard 2FA dynamic codes, supporting camera QR scanning or 6-digit codes from authenticator apps.
