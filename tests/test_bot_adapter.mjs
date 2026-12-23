@@ -616,6 +616,11 @@ test('prepare_moss_bot and change_moss_bot rebind a missing bot to its existing 
   assert.match(prep.mcp_header_value, /^Bearer /);
   assert.deepEqual(list_moss_bots(home), []);
 
+  // Re-preparing the same unbound bot_id keeps its draft token so reopening the dialog doesn't invalidate MCP headers.
+  const prep_again = prepare_moss_bot(home, { adapter: 'grok_bot', bot_id: existing_id, display_name: 'Musk' }, conn);
+  assert.equal(prep_again.mcp_header_value, prep.mcp_header_value);
+  assert.equal(prep_again.mcp_url, prep.mcp_url);
+
   let created = 0;
   let updated_args = null;
   const rooms = {

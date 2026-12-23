@@ -139,7 +139,8 @@ export function moss_bot_delivery(home, bot_id, room_id, adapter) {
 /** Save a draft token locally and expose it only in the authorized setup response.
  *  When `input.bot_id` is passed to reconfigure an existing window:
  *  - If already bound locally, return its current token and live MCP URL without mutating the store (so cancelling is safe).
- *  - If missing or unbound locally (e.g. incomplete migration), keep that `bot_id` and save a fresh draft token. */
+ *  - If unbound locally (e.g. reopened before finishing a migration rebind), keep its existing draft `mcp_token` when present.
+ *  - If missing locally, keep that `bot_id` and save a fresh draft token. */
 export function prepare_moss_bot(home, input, connection) {
   const adapter = bot_adapter(input.adapter);
   const requested_id = typeof input.bot_id === 'string' && input.bot_id ? input.bot_id : '';
@@ -150,7 +151,8 @@ export function prepare_moss_bot(home, input, connection) {
   const mcp_name = `codiscuss_${bot_id}`;
   const live_url = build_mcp_url(connection, bot_id);
   const reuse_existing = Boolean(existing?.room_id);
-  const mcp_token = reuse_existing ? existing.mcp_token : randomBytes(32).toString('base64url');
+  const existing_token = typeof existing?.mcp_token === 'string' && existing.mcp_token ? existing.mcp_token : '';
+  const mcp_token = reuse_existing ? existing.mcp_token : (requested_id && existing_token) ? existing_token : randomBytes(32).toString('base64url');
   const mcp_url = live_url || existing?.mcp_url || '';
   if (!reuse_existing) {
     save_bot(home, bot_id, {

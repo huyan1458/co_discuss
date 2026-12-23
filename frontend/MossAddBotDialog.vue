@@ -252,7 +252,7 @@ const step_titles = computed(() => [t("添加 MCP 服务器"), t("创建 Webhook
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="title" :ui="{ content: 'glass-panel studio-modal moss-settings-modal moss-bot-modal', body: 'dialog-body' }">
+  <UModal v-model:open="open" :title="title" :content="{ onInteractOutside: (event) => event.preventDefault() }" :ui="{ content: 'glass-panel studio-modal moss-settings-modal moss-bot-modal', body: 'dialog-body' }">
     <template #body>
       <div class="moss-bot">
         <!-- The same step bar on every step, so nothing above the content moves when the step changes. -->

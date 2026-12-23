@@ -2223,7 +2223,7 @@ const member_skills_empty = computed(() => {
   return reason ? t(reason) : t('没有匹配的本机技能');
 });
 const mention_options = computed(() => addressed_skill_member.value ? member_skill_options.value : mention_context.value?.command ? [
-  ...mode_options.value, ...workflow_options.value, ...sub_workflow_options.value, ...host_command_options.value, ...member_skill_options.value,
+  ...host_command_options.value, ...mode_options.value, ...workflow_options.value, ...sub_workflow_options.value, ...member_skill_options.value,
 ] : [
   ...mention_members.value.map((name) => ({ key: `member:${name}`, name, group: t('成员') })),
   ...mention_folder_self.value.map((option) => ({ ...option, group: mention_files_group.value })),

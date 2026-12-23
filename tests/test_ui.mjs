@@ -1640,7 +1640,7 @@ test("a slash groups host work, searches beyond five skills, and a mention reads
   assert.equal(fixture.state.loading.value, true);
   await new Promise(setImmediate);
   const options = () => Array.from(fixture.state.options.value);
-  assert.deepEqual([...new Set(options().map(option => option.group))], ["模式", "工作流", "主持人命令", "主持人的本机技能"]);
+  assert.deepEqual([...new Set(options().map(option => option.group))], ["主持人命令", "模式", "工作流", "主持人的本机技能"]);
   assert.deepEqual(options().filter(option => option.workflow).map(option => option.workflow.id), ["draft", "review"]);
   assert.deepEqual(options().filter(option => option.group === "主持人的本机技能").map(option => option.skill.id), ["tool-a", "tool-b", "tool-c", "tool-d", "tool-e"]);
   fixture.type("/forum");
@@ -1667,9 +1667,9 @@ test("a slash skips loading and requests when a member cannot read local skills"
   fixture.type("/");
   const groups = () => Array.from(new Set(fixture.state.options.value.map(option => option.group)));
   assert.equal(fixture.state.loading.value, false);
-  assert.deepEqual(groups(), ["模式", "主持人命令"]);
+  assert.deepEqual(groups(), ["主持人命令", "模式"]);
   await nextTick();
-  assert.deepEqual(groups(), ["模式", "主持人命令"]);
+  assert.deepEqual(groups(), ["主持人命令", "模式"]);
   fixture.type("@Codex /");
   assert.equal(fixture.state.loading.value, false);
   assert.deepEqual(groups(), []);

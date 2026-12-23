@@ -14,6 +14,8 @@ import { relay_health_text } from '../../runner/relay_health_text.mjs';
 const { state, notify } = inject("panel");
 const service = computed(() => state.value.service || {});
 const online_site = computed(() => state.value.online_site || "");
+const is_official = computed(() => state.value.remote?.kind === "official");
+const relay_note = computed(() => (!online_site.value ? t('在“远程访问”页启用') : is_official.value ? t('使用共议官方中转') : t('使用本机的自建中转')));
 const relay = computed(() => relay_health_text(online_site.value, state.value.relay_health, t));
 
 /** Open the local page in the default browser; the panel makes the link, which a protected site requires. */
@@ -32,8 +34,8 @@ async function open_local() {
         <button type="button" class="panel-button is-outline is-small" :disabled="!service.url" :title="!service.url ? t('未运行') : undefined" @click="open_local"><UIcon name="i-lucide-external-link" />{{ t('打开') }}</button>
       </template>
     </EntryWayCard>
-    <EntryWayCard icon="i-lucide-cloud" :title="t('自建中转')" :active="Boolean(online_site)" :tag="relay.label" :tone="relay.tone"
-      :note="online_site ? t('使用本机的自建中转') : t('在“远程访问”页启用')" :value="online_site"
+    <EntryWayCard icon="i-lucide-cloud" :title="t('远程访问')" :active="Boolean(online_site)" :tag="relay.label" :tone="relay.tone"
+      :note="relay_note" :value="online_site"
       :hint="relay.detail">
       <template #actions>
         <a v-if="online_site" class="panel-button is-outline is-small" :href="online_site" target="_blank" rel="noopener"><UIcon name="i-lucide-external-link" />{{ t('打开') }}</a>
@@ -41,6 +43,6 @@ async function open_local() {
         <RelayReconnect />
       </template>
     </EntryWayCard>
-    <EntryWayCard icon="i-lucide-globe" :title="t('Cloudflare 隧道')" :tag="t('不支持')" unsupported :note="t('管理员远程访问请使用自建中转。')" />
+    <EntryWayCard icon="i-lucide-globe" :title="t('Cloudflare 隧道')" :tag="t('不支持')" unsupported :note="t('管理员远程访问请使用中转入口。')" />
   </div>
 </template>

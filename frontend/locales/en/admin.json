@@ -65,6 +65,8 @@
   "管理员远程访问请使用自建中转。": "Use the self-hosted relay for remote administrator access.",
   "托管账号只能从自建中转或 Cloudflare 隧道登录。": "Hosted accounts sign in only through the self-hosted relay or the Cloudflare Tunnel.",
   "使用本机的自建中转": "Use this computer’s self-hosted relay",
+  "使用共议官方中转": "Uses the official CoDiscuss relay",
+  "管理员远程访问请使用中转入口。": "Use the relay entry for admin remote access.",
   "需先在“本机 → 自建中转”绑定": "Bind under This computer → Self-hosted relay first",
   "使用本机的自建中转。请先在“本机 → 自建中转”绑定。": "Use this computer’s self-hosted relay. Bind it under This computer → Self-hosted relay first.",
   "已开启自建中转": "Self-hosted relay turned on",
