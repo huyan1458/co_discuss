@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.7 (2026-12-23 16:43)
+
+- New: “Settings → AI software” now connects installed CLIs and supports “Install and connect” after confirming the source.
+- New: Updating an AI software in use shows occupied rooms and supports “Update when idle” and “Cancel wait”.
+- Changed: Device pairing now uses 2FA dynamic codes and QR sign-in, with copyable computer IDs and 6-digit codes.
+
 ## 0.7.6 (2026-12-23 15:07)
 
 - New: Device pairing now supports “Choose photo” for QR code images and recognizes 6-digit pairing codes.
