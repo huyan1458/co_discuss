@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.10 (2026-12-23 19:42)
+
+- Changed: When selecting a preset or advisor in New Room, the “Connection” dropdown now shows only connected software in the same order as “Settings → AI software”.
+- Changed: Moved the “Back” button on the “Dossier” view to the top left, and greyed out other advisors’ custom pictures under “Change picture → Custom”.
+- Changed: Shortened the “CodeBuddy Code (WorkBuddy)” display name to “CodeBuddy”.
+- New: Added the bundled “Feitian Shanke” advisor preset.
+
 ## 0.7.9 (2026-12-23 18:49)
 
 - New: “Settings → AI software” now detects CLI sign-in status, clears stale paths, and adds a “Needs attention” filter.
