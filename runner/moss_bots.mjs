@@ -136,18 +136,42 @@ export function moss_bot_delivery(home, bot_id, room_id, adapter) {
   return bot;
 }
 
-/** Save a draft token locally and expose it only in the authorized setup response. */
+/** Save a draft token locally and expose it only in the authorized setup response.
+ *  When `input.bot_id` is passed to reconfigure an existing window:
+ *  - If already bound locally, return its current token and live MCP URL without mutating the store (so cancelling is safe).
+ *  - If missing or unbound locally (e.g. incomplete migration), keep that `bot_id` and save a fresh draft token. */
 export function prepare_moss_bot(home, input, connection) {
   const adapter = bot_adapter(input.adapter);
-  const bot_id = `bot_${randomBytes(12).toString('hex')}`, mcp_name = `codiscuss_${bot_id}`;
-  const mcp_token = randomBytes(32).toString('base64url');
-  const mcp_url = build_mcp_url(connection, bot_id);
-  save_bot(home, bot_id, { bot_id, adapter: adapter.id, room_id: '', custom_prompt: custom_prompt(input.custom_prompt === undefined ? '' : input.custom_prompt), display_name: display_name(input, adapter.label),
-    // The draft can complete the MCP handshake, but has no room or execution access.
-    external_url: adapter.external_url, enabled: true, mcp_url, mcp_token, last_test_at: null, last_test_ok: false });
+  const requested_id = typeof input.bot_id === 'string' && input.bot_id ? input.bot_id : '';
+  if (requested_id && !BOT_ID.test(requested_id)) throw new Error('moss_bot_not_found');
+  const existing = requested_id ? read_bots(home)[requested_id] : null;
+  if (existing && existing.adapter !== adapter.id) throw new Error('invalid_remote_bot_adapter');
+  const bot_id = requested_id || `bot_${randomBytes(12).toString('hex')}`;
+  const mcp_name = `codiscuss_${bot_id}`;
+  const live_url = build_mcp_url(connection, bot_id);
+  const reuse_existing = Boolean(existing?.room_id);
+  const mcp_token = reuse_existing ? existing.mcp_token : randomBytes(32).toString('base64url');
+  const mcp_url = live_url || existing?.mcp_url || '';
+  if (!reuse_existing) {
+    save_bot(home, bot_id, {
+      ...(existing || {}),
+      bot_id,
+      adapter: adapter.id,
+      room_id: '',
+      custom_prompt: custom_prompt(input.custom_prompt === undefined ? existing?.custom_prompt ?? '' : input.custom_prompt),
+      display_name: display_name(input, existing?.display_name || adapter.label),
+      // The draft can complete the MCP handshake, but has no room or execution access.
+      external_url: adapter.external_url,
+      enabled: true,
+      mcp_url,
+      mcp_token,
+      last_test_at: null,
+      last_test_ok: false,
+    });
+  }
   return { ok: true, bot_id, mcp_name, mcp_url, mcp_header_key: 'Authorization',
     mcp_header_value: `Bearer ${mcp_token}`, routine_prompt: adapter.routine_prompt(mcp_name),
-    desktop_download_url: adapter.desktop_download_url, relay_ready: Boolean(mcp_url && connection?.ready) };
+    desktop_download_url: adapter.desktop_download_url, relay_ready: Boolean(live_url && connection?.ready) };
 }
 
 /** Register an expiring, roomless probe for the local MCP handler; only its hash is kept on disk. */
@@ -353,8 +377,9 @@ export async function change_moss_bot(home, action, input, rooms) {
   const update = { bot_id: bot.bot_id, adapter: bot.adapter, display_name: display_name(input, bot.display_name),
     avatar: input.avatar === undefined ? bot.avatar || '' : input.avatar,
     external_url: input.external_url === undefined ? bot.external_url : https_url(input.external_url)?.href || '' };
-  const room_id = bot.room_id || await rooms.create(update);
-  if (bot.room_id) await rooms.update(room_id, update);
+  const rebind_room_id = action === 'create' && typeof input.rebind_room_id === 'string' ? input.rebind_room_id.trim() : '';
+  const room_id = bot.room_id || rebind_room_id || await rooms.create(update);
+  if (bot.room_id || rebind_room_id) await rooms.update(room_id, update);
   if (typeof room_id !== 'string' || !room_id) throw new Error('missing_bot_room');
   const saved = save_bot(home, bot.bot_id, current => ({ ...current, ...update, ...credentials, room_id, custom_prompt: prompt, enabled: true,
     schedules: schedule_values(schedules, current?.schedules) }));

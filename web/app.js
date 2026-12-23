@@ -592,6 +592,7 @@ if (SHARE && Number.isFinite(Date.parse(SHARE.exported_at))) {
 document.title = SHARE && !SHARE.order ? t("{title} · CoDiscuss", { title: SHARE.title }) : t("共议 · CoDiscuss");
 
 const REFRESH_INTERVAL_MS = 60000;
+const PROGRESS_POLL_INTERVAL_MS = 3000;
 const FALLBACK_REFRESH_INTERVAL_MS = 12000;
 // The site caps one message batch at 200.
 const MESSAGE_HISTORY_BATCH = 200;
@@ -838,7 +839,8 @@ const state = { attachment_limit_mib: 20, object_storage: false, rooms: [], fold
   // Back from the background: the transcript shows the opening load until the next full read finishes.
   resuming: false };
 const live_updates = { source: null, connected: false, enabled: false, timer: null, poll_timer: null,
-  running: false, dirty: false, full: false, force: false, revisions: "", snapshot: null, refreshed_at: 0 };
+  running: false, dirty: false, full: false, force: false, revisions: "", snapshot: null, refreshed_at: 0,
+  progress_running: false, progress_dirty: false };
 state.messages = [];
 state.message_history = null;
 // Cards read with the unfiltered transcript (executions, plans, missed turns, decisions), for history older than the room view's recent ones.
@@ -13633,14 +13635,18 @@ async function flush_live_refresh() {
   }
 }
 
-/** Keep a low-frequency safety read, or retain the original polling when push is unavailable. */
+/** Keep a low-frequency safety read, or retain short polling when push is unavailable or bridged. */
 function arm_update_poll() {
   clearTimeout(live_updates.poll_timer);
   if (!live_updates.enabled || document.hidden) return;
+  const working = (state.room?.free?.members || []).some((member) => WORKING_STATUSES.includes(member.execution?.status));
+  const interval = live_updates.connected && state.connected
+    ? (working && state.remote_rooms ? PROGRESS_POLL_INTERVAL_MS : REFRESH_INTERVAL_MS)
+    : FALLBACK_REFRESH_INTERVAL_MS;
   live_updates.poll_timer = setTimeout(() => {
     poll_live_updates();
     arm_update_poll();
-  }, live_updates.connected && state.connected ? REFRESH_INTERVAL_MS : FALLBACK_REFRESH_INTERVAL_MS);
+  }, interval);
 }
 
 /**
@@ -13667,36 +13673,57 @@ async function poll_live_updates() {
   queue_live_refresh(next_room !== room, true);
 }
 
+/** Queue a single-flight lightweight progress refresh using the room's known revision, or fall back to poll. */
+function queue_live_progress_refresh() {
+  const room_id = state.room?.id;
+  if (!room_id) return;
+  if (live_updates.progress_running) { live_updates.progress_dirty = true; return; }
+  const [, revision_entry] = live_updates.revisions.split(":");
+  const revision = revision_entry?.startsWith(`${room_id}=`) ? Number(revision_entry.slice(room_id.length + 1)) : NaN;
+  if (Number.isFinite(revision)) refresh_live_progress(room_id, revision);
+  else poll_live_updates();
+}
+
 /** Merge progress only into matching executions; a concurrent state change or navigation requires a fresh snapshot. */
 async function refresh_live_progress(room_id, revision) {
+  if (live_updates.progress_running) { live_updates.progress_dirty = true; return; }
+  live_updates.progress_running = true;
   const version = state.refresh_version;
   let progress;
-  try { progress = await request_json(`/api/rooms/${room_id}/progress`); }
-  catch { return queue_live_refresh(); }
-  if (state.room?.id !== room_id || state.refresh_version !== version) return;
-  if (progress.revision !== revision) return queue_live_refresh();
-  const members = state.room.free.members;
-  const live = members.map(member => member.execution).filter(execution => WORKING_STATUSES.includes(execution?.status));
-  if (live.length !== progress.executions.length || live.some(execution =>
-    !progress.executions.some(next => next.id === execution.id && next.status === execution.status))) return queue_live_refresh();
-  const updates = new Map(progress.executions.map(execution => [execution.id, execution]));
-  let changed = false;
-  const merge = execution => {
-    const next = updates.get(execution?.id);
-    if (!next || Object.keys(next).every(key => Object.is(execution[key], next[key]))) return execution;
-    changed = true;
-    return { ...execution, ...next };
-  };
-  const next_members = members.map(member => {
-    const execution = merge(member.execution);
-    return execution === member.execution ? member : { ...member, execution };
-  });
-  const executions = (state.room.free.executions || []).map(merge);
-  if (!changed) return;
-  // The active room drives its own status lamp. Progress never rewrites the directory list.
-  state.room = { ...state.room, free: { ...state.room.free, members: next_members, executions } };
-  cache_room_entry(room_views, room_id, state.room);
-  publish_view();
+  try {
+    try { progress = await request_json(`/api/rooms/${room_id}/progress`); }
+    catch { return queue_live_refresh(); }
+    if (state.room?.id !== room_id || state.refresh_version !== version) return;
+    if (progress.revision !== revision) return queue_live_refresh();
+    const members = state.room.free.members;
+    const live = members.map(member => member.execution).filter(execution => WORKING_STATUSES.includes(execution?.status));
+    if (live.length !== progress.executions.length || live.some(execution =>
+      !progress.executions.some(next => next.id === execution.id && next.status === execution.status))) return queue_live_refresh();
+    const updates = new Map(progress.executions.map(execution => [execution.id, execution]));
+    let changed = false;
+    const merge = execution => {
+      const next = updates.get(execution?.id);
+      if (!next || Object.keys(next).every(key => Object.is(execution[key], next[key]))) return execution;
+      changed = true;
+      return { ...execution, ...next };
+    };
+    const next_members = members.map(member => {
+      const execution = merge(member.execution);
+      return execution === member.execution ? member : { ...member, execution };
+    });
+    const executions = (state.room.free.executions || []).map(merge);
+    if (!changed) return;
+    // The active room drives its own status lamp. Progress never rewrites the directory list.
+    state.room = { ...state.room, free: { ...state.room.free, members: next_members, executions } };
+    cache_room_entry(room_views, room_id, state.room);
+    publish_view();
+  } finally {
+    live_updates.progress_running = false;
+    if (live_updates.progress_dirty) {
+      live_updates.progress_dirty = false;
+      queue_live_progress_refresh();
+    }
+  }
 }
 
 /** Subscribe once per visible page; every connection fetches changes missed while disconnected. */
@@ -13721,6 +13748,12 @@ function start_live_updates({ refresh = true } = {}) {
       try { change = JSON.parse(event?.data || "{}"); } catch { /* Old or global notifications invalidate everything. */ }
       const rooms = change?.rooms;
       const named = Array.isArray(rooms) && rooms.length > 0;
+      const progress_rooms = change?.progress_rooms;
+      const progress_only = Array.isArray(progress_rooms) && progress_rooms.length > 0 && !named && !change?.directory;
+      if (progress_only) {
+        if (state.room?.id && progress_rooms.includes(state.room.id)) queue_live_progress_refresh();
+        return;
+      }
       const current = named ? rooms.includes(state.room?.id) : !change?.directory;
       const read_rooms = change?.owner_read_rooms;
       // Only an explicit server classification can skip the transcript read. The directory still
@@ -13731,6 +13764,9 @@ function start_live_updates({ refresh = true } = {}) {
       // A named room's details can change without advancing its directory revision.
       const update = current && named && rooms.length === 1 && !cursor_only && !change.directory
         && typeof change.update?.[0] === "string" && Number.isSafeInteger(change.update[1]) ? change.update : null;
+      if (current && cursor_only && Array.isArray(progress_rooms) && progress_rooms.includes(state.room.id)) {
+        queue_live_progress_refresh();
+      }
       queue_live_refresh(current && !cursor_only, false, update);
     });
     source.addEventListener("error", () => {

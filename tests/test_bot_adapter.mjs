@@ -604,3 +604,43 @@ test('list_moss_bots reflects a new relay URL and test_moss_bot persists it once
   assert.equal(list_moss_bots(home, next)[0].mcp_url_changed, false);
   assert.equal(list_moss_bots(home)[0].mcp_url, `https://docker.example.test/api/bot-mcp/${next_machine}/${bot_id}`);
 });
+
+test('prepare_moss_bot and change_moss_bot rebind a missing bot to its existing room without creating a new one', async t => {
+  const home = temp_home(t);
+  const existing_id = 'bot_035134598ab86ae06594578e';
+  const conn = { site: 'https://relay.example.test', machine_id: machine, ready: true };
+  const prep = prepare_moss_bot(home, { adapter: 'grok_bot', bot_id: existing_id, display_name: 'Musk' }, conn);
+  assert.equal(prep.bot_id, existing_id);
+  assert.equal(prep.mcp_name, `codiscuss_${existing_id}`);
+  assert.equal(prep.mcp_url, `https://relay.example.test/api/bot-mcp/${machine}/${existing_id}`);
+  assert.match(prep.mcp_header_value, /^Bearer /);
+  assert.deepEqual(list_moss_bots(home), []);
+
+  let created = 0;
+  let updated_args = null;
+  const rooms = {
+    create: async () => { created += 1; return 'new-room'; },
+    update: async (room_id, meta) => { updated_args = { room_id, meta }; },
+  };
+  const res = await change_moss_bot(home, 'create', {
+    ...webhook,
+    bot_id: existing_id,
+    adapter: 'grok_bot',
+    display_name: 'Musk',
+    rebind_room_id: 'existing-room-1',
+  }, rooms);
+  assert.equal(created, 0);
+  assert.equal(res.room_id, 'existing-room-1');
+  assert.equal(updated_args.room_id, 'existing-room-1');
+  assert.equal(updated_args.meta.bot_id, existing_id);
+  assert.equal(list_moss_bots(home, conn)[0].room_id, 'existing-room-1');
+  assert.equal(list_moss_bots(home, conn)[0].has_webhook, true);
+
+  // Re-preparing an already-bound bot returns its current token and live MCP URL without overwriting the stored record.
+  const next_machine = 'c'.repeat(32);
+  const next_conn = { site: 'https://docker.example.test', machine_id: next_machine, ready: true };
+  const view_only = prepare_moss_bot(home, { adapter: 'grok_bot', bot_id: existing_id }, next_conn);
+  assert.equal(view_only.mcp_header_value, prep.mcp_header_value);
+  assert.equal(view_only.mcp_url, `https://docker.example.test/api/bot-mcp/${next_machine}/${existing_id}`);
+  assert.equal(list_moss_bots(home)[0].mcp_url, prep.mcp_url);
+});

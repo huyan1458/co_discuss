@@ -119,5 +119,15 @@
   "定时任务参数无效，请检查提示词长度和触发时间": "Invalid schedule settings. Check the prompt length and trigger time.",
   "中转地址已变更": "Relay URL changed",
   "请将下方 MCP 地址更新到 {platform} 后测试连接。": "Update the MCP URL in {platform} to the address below, then test the connection.",
-  "中转已变更，请将上方最新 MCP 地址更新到 {platform} 后再测试连接。": "The relay has changed. Update the MCP URL in {platform} to the one above, then test the connection."
+  "中转已变更，请将上方最新 MCP 地址更新到 {platform} 后再测试连接。": "The relay has changed. Update the MCP URL in {platform} to the one above, then test the connection.",
+  "本机缺少绑定记录，请先重新配置": "Local binding is missing. Reconfigure this bot first.",
+  "重新配置「{name}」": "Reconfigure \"{name}\"",
+  "本机缺少该外部 Bot 的绑定记录（可能从其他电脑迁移不完整）。完成下面 3 步后会重新绑定到当前窗口，聊天记录保留不变。": "This computer is missing the local binding for this external bot (possibly from an incomplete migration). Complete the 3 steps below to rebind it to this window while keeping chat history.",
+  "重新配置会保留当前窗口和历史记录；若中途关闭，现有配置不受影响。": "Reconfiguring keeps this window and its history. Closing halfway leaves the current configuration unchanged.",
+  "重新配置": "Reconfigure",
+  "本机缺少绑定": "Missing local binding",
+  "本机缺少绑定记录": "Local binding missing",
+  "可能从其他电脑迁移不完整；重新配置会保留当前窗口和历史记录。": "This may be from an incomplete migration from another computer. Reconfiguring keeps this window and its history.",
+  "尚未配置 Webhook": "Webhook not configured",
+  "去配置": "Configure"
 }

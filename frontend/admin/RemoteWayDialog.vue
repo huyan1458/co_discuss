@@ -281,9 +281,9 @@ async function copy_docker_command() {
           </div>
 
           <!-- Typed by hand on a device without a camera. -->
-          <div v-if="totp.enabled" class="pair-manual">
-            <p class="pair-caption"><UIcon name="i-lucide-keyboard" />{{ t('没有相机？打开 {site} 手动输入', { site: site_host }) }}</p>
-            <dl class="pair-list">
+          <div class="pair-manual">
+            <p v-if="totp.enabled" class="pair-caption"><UIcon name="i-lucide-keyboard" />{{ t('没有相机？打开 {site} 手动输入', { site: site_host }) }}</p>
+            <dl v-if="totp.enabled" class="pair-list">
               <div v-if="totp.machine" class="pair-row">
                 <dt>{{ t('电脑编号') }}</dt>
                 <dd class="pair-mono" :title="totp.machine">{{ machine_grouped }}</dd>
@@ -308,6 +308,13 @@ async function copy_docker_command() {
                 </button>
               </div>
             </dl>
+            <div class="pair-setting">
+              <div class="pair-setting-text">
+                <strong>{{ t('免通行密钥') }}</strong>
+                <small>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</small>
+              </div>
+              <USwitch :model-value="totp.without_passkey" :disabled="totp_busy" :aria-label="t('免通行密钥')" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
+            </div>
           </div>
 
           <!-- Everything else, folded: keeping codes in an authenticator app, and managing the secret. -->
@@ -334,13 +341,6 @@ async function copy_docker_command() {
                     </button>
                   </div>
                 </div>
-              </div>
-              <div class="pair-setting">
-                <div class="pair-setting-text">
-                  <strong>{{ t('免通行密钥') }}</strong>
-                  <small>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</small>
-                </div>
-                <USwitch :model-value="totp.without_passkey" :disabled="totp_busy" :aria-label="t('免通行密钥')" @update:model-value="v => update_totp_flag({ without_passkey: Boolean(v) })" />
               </div>
               <div class="pair-actions">
                 <button type="button" class="panel-button is-outline is-small" :disabled="totp_busy" @click="confirm_regen_open = true">
@@ -409,9 +409,11 @@ async function copy_docker_command() {
 .pair-off-icon > [class*="icon"] { width: 20px; height: 20px; }
 .pair-stage-action { margin-top: 12px; }
 
-.pair-caption { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: var(--panel-muted); }
+.pair-caption { display: flex; align-items: center; gap: 6px; margin: 12px 14px 0; font-size: 12px; color: var(--panel-muted); }
 .pair-caption > [class*="icon"] { width: 14px; height: 14px; color: var(--panel-faint); }
-.pair-list { margin: 0; border: 1px solid var(--panel-line); border-radius: 14px; background: #fff; overflow: hidden; }
+.pair-list { margin: 0; }
+.pair-list + .pair-setting { border-top: 1px solid var(--panel-line); }
+.pair-manual { border: 1px solid var(--panel-line); border-radius: 14px; background: #fff; overflow: hidden; }
 .pair-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px 6px 14px; }
 .pair-row + .pair-row { border-top: 1px solid var(--panel-line); }
 .pair-row dt { font-size: 12px; color: var(--panel-muted); }
@@ -463,10 +465,10 @@ async function copy_docker_command() {
 .pair-secret code { flex: 1; min-width: 0; font: 500 12px/1.5 ui-monospace, "SF Mono", Consolas, monospace; letter-spacing: 0.02em; word-spacing: 1px; color: var(--panel-text); user-select: all; text-wrap: balance; }
 .pair-secret .pair-copy:hover:not(:disabled) { background: #fff; }
 
-.pair-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; border-top: 1px dashed var(--panel-line); }
+.pair-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; }
 .pair-setting-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pair-setting-text strong { font-size: 13px; font-weight: 600; color: var(--panel-text); }
-.pair-setting-text small { font-size: 12px; line-height: 1.5; color: var(--panel-faint); }
+.pair-setting-text small { font-size: 12px; line-height: 1.5; color: var(--panel-muted); }
 .pair-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .pair-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--panel-faint); }
 .pair-note > [class*="icon"] { flex: none; width: 12px; height: 12px; margin-top: 3px; }

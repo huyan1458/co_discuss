@@ -8,6 +8,7 @@ import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { ARCHITECT_PRESET, LEGACY_SENIOR_DESIGNER, SEEDED_EXPERT_PRESETS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
+import { read_custom_portrait, save_custom_portrait } from './portraits.mjs';
 import { expert_disk_key, expert_skills, parse_markdown, serialize_markdown } from './workflows.mjs';
 
 const ID = /^[a-zA-Z0-9_]{1,16}$/;
@@ -53,7 +54,9 @@ export function project_experts(home, root, validate) {
     validate?.(preset);
     const skills = checked(join(directory, disk), join(directory, disk, 'skills'));
     if (existsSync(skills)) for (const entry of readdirSync(skills)) checked(join(skills, entry), join(skills, entry, 'SKILL.md'));
+    const custom_portrait = !root ? read_custom_portrait(home, id) : '';
     result.push({ ...preset, id, platform: fields.platform, scope: root ? 'project' : 'global',
+      ...(custom_portrait ? { custom_portrait } : {}),
       ...(root ? { project_id: root.id, project_name: root.name, readonly: root.readonly } : {}),
       ...(!root && fields.builtin_role === SENIOR_DESIGNER_ROLE ? { builtin_role: SENIOR_DESIGNER_ROLE } : {}),
       skills: expert_skills(join(directory, disk)) });
@@ -113,6 +116,9 @@ function update_definition(home, root, input, validate, builtin_role) {
     writeFileSync(tmp, serialize_markdown({ name: name === platform ? '' : id, platform, ...fields }, preset.system_prompt));
     renameSync(tmp, path);
   } finally { rmSync(tmp, { force: true }); }
+  if (!root && typeof preset.portrait === 'string' && preset.portrait.startsWith('data:image/webp;base64,')) {
+    save_custom_portrait(home, id, preset.portrait);
+  }
 }
 
 /** A platform change keeps the same global role and private knowledge, without overwriting another preset. */

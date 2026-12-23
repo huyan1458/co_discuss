@@ -7045,9 +7045,11 @@ def batch_member_presence(connection, room_id, token, payload):
     ):
         raise ValueError(Text("批量成员操作需要离开或移除动作及有效的成员编号"))
     members = [owned_member(connection, room_id, member_id, token) for member_id in dict.fromkeys(ids)]
-    protected = [member["name"] for member in members if member["role"] == "host" or member["access"] == "external"]
+    protected = [member["name"] for member in members if member["access"] == "external" or (payload.get("by_host") and member["role"] == "host")]
     if protected:
         raise ValueError(Text("主持人和外部成员不能批量离开或移除：{names}", names="、".join(protected)))
+    # Remove/send away non-hosts first so a departing host only hands over work to members staying in the room.
+    members.sort(key=lambda member: member["role"] == "host")
     for member in members:
         observer.reject_host_control(connection, room_id, member["id"], payload.get("by_host"))
         if action != "away" or member["status"] != "away":

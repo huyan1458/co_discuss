@@ -9,7 +9,7 @@ import MossSoftwareDialog from "./MossSoftwareDialog.vue";
 import MossAddBotDialog from "./MossAddBotDialog.vue";
 import SpeedBadge from "./SpeedBadge.vue";
 import { member_efforts, pick_member_model } from "./member-actions.js";
-import { MOSS_KINDS, begin_moss_change, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_window_name, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
+import { MOSS_KINDS, begin_moss_change, bot_config_state, delegation_state, duty_schedule_label, load_moss_bots, load_moss_steward, load_moss_work, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bot_wait, moss_bots, moss_running, moss_scope_state, moss_steward, moss_window_key, moss_window_name, moss_work, patch_moss_window, report_state_label, report_tone, room_attention, use_moss_scope } from "./moss.js";
 import { calendar_day, format_clock_time, format_date } from "./timezone.js";
 import { member_usage } from "./quota.js";
 import { locale, t } from "./i18n.js";
@@ -82,6 +82,9 @@ const bot_subtitle = computed(() => {
   return label && label !== bot_display_name.value ? label : "";
 });
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot.value?.bot_id) || null);
+const bot_state = computed(() => bot_config_state(view.value, bot.value, bot_entry.value));
+const bot_missing = computed(() => bot_state.value === "missing");
+const bot_no_webhook = computed(() => bot_state.value === "no_webhook");
 const bot_prompt_outdated = computed(() => Boolean(bot_entry.value?.prompt_outdated));
 const bot_mcp_outdated = computed(() => Boolean(bot_entry.value?.mcp_url_changed));
 const bot_mcp_copied = ref(false);
@@ -96,6 +99,11 @@ function copy_bot_mcp_url() {
 }
 onUnmounted(() => clearTimeout(bot_mcp_copy_timer));
 const bot_editing = ref(false);
+const bot_reconfiguring = ref(false);
+function open_bot_editor(reconfigure = false) {
+  bot_reconfiguring.value = reconfigure || bot_missing.value;
+  bot_editing.value = true;
+}
 const bot_delete_open = ref(false);
 const bot_deleting = ref(false);
 // Scheduled triggers owned by this computer for the external bot (`schedules` on `PATCH /launch/moss/bots/{bot_id}`).
@@ -247,6 +255,8 @@ const bot_last_test_time = computed(() => {
   return calendar_day(date) === calendar_day(today) ? clock : `${format_date(date, { month: "numeric", day: "numeric" })} ${clock}`;
 });
 const bot_conn_status = computed(() => {
+  if (bot_missing.value) return { tone: "warning", label: t("本机缺少绑定") };
+  if (bot_no_webhook.value) return { tone: "warning", label: t("尚未配置 Webhook") };
   if (!bot_entry.value?.last_test_at) return { tone: "neutral", label: t("尚未检测") };
   if (bot_entry.value.last_test_ok) return { tone: "success", label: t("连接正常 · {time}", { time: bot_last_test_time.value }) };
   return { tone: "error", label: t("连接异常 · {time}", { time: bot_last_test_time.value }) };
@@ -308,8 +318,9 @@ async function delete_bot() {
   } finally { if (moss_scope_state.generation === connection) bot_deleting.value = false; }
 }
 const bot_menu = computed(() => [[
-  { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => { bot_editing.value = true; } },
-  { label: t("测试连接"), icon: "i-lucide-plug-zap", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id || bot_testing.value, description: bot_reason.value || bot_conn_status.value.label, onSelect: run_bot_test },
+  { label: t("编辑配置"), icon: "i-lucide-settings-2", disabled: Boolean(bot_reason.value), description: bot_reason.value || undefined, onSelect: () => open_bot_editor(false) },
+  { label: t("重新配置"), icon: "i-lucide-refresh-cw", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id, description: bot_reason.value || undefined, onSelect: () => open_bot_editor(true) },
+  { label: t("测试连接"), icon: "i-lucide-plug-zap", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id || bot_missing.value || bot_testing.value, description: bot_reason.value || bot_conn_status.value.label, onSelect: run_bot_test },
   { label: t("打开 {platform}", { platform: bot_platform.value }), icon: "i-lucide-external-link", disabled: !bot.value?.external_url, onSelect: open_bot_app },
 ], [
   { label: t("删除外部 Bot"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(bot_reason.value) || !bot.value?.bot_id, description: bot_reason.value || undefined, onSelect: () => { bot_delete_open.value = true; } },
@@ -578,9 +589,24 @@ const loaded_work = computed(() => {
         </UDropdownMenu>
       </div>
       </UContextMenu>
-      <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test, an outdated prompt, or a changed relay MCP URL. -->
-      <div v-if="bot_test || bot_conn_error || bot_prompt_outdated || bot_mcp_outdated" class="moss-bot-conn">
-        <p v-if="!bot_test && !bot_mcp_outdated && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
+      <!-- The test lives in the bot's menu, whose item also shows the last result (#29054); this block only appears for a failure, a running test, a missing/incomplete binding, an outdated prompt, or a changed relay MCP URL. -->
+      <div v-if="bot_test || bot_conn_error || bot_missing || bot_no_webhook || bot_prompt_outdated || bot_mcp_outdated" class="moss-bot-conn">
+        <div v-if="bot_missing" class="moss-bot-notice" role="status">
+          <div class="moss-bot-notice-head">
+            <UIcon name="i-lucide-alert-circle" class="moss-bot-notice-icon" aria-hidden="true" />
+            <span>{{ t("本机缺少绑定记录") }}</span>
+            <UButton size="xs" color="neutral" variant="soft" :label="t('重新配置')" :disabled="Boolean(bot_reason)" @click="open_bot_editor(true)" />
+          </div>
+          <p class="moss-bot-notice-desc">{{ t("可能从其他电脑迁移不完整；重新配置会保留当前窗口和历史记录。") }}</p>
+        </div>
+        <div v-else-if="bot_no_webhook" class="moss-bot-notice" role="status">
+          <div class="moss-bot-notice-head">
+            <UIcon name="i-lucide-alert-circle" class="moss-bot-notice-icon" aria-hidden="true" />
+            <span>{{ t("尚未配置 Webhook") }}</span>
+            <UButton size="xs" color="neutral" variant="soft" :label="t('去配置')" :disabled="Boolean(bot_reason)" @click="open_bot_editor(false)" />
+          </div>
+        </div>
+        <p v-if="!bot_test && !bot_mcp_outdated && !bot_missing && bot_conn_error" class="moss-bot-conn-error">{{ bot_conn_error }}</p>
         <template v-if="bot_test">
           <ul class="moss-bot-lights" role="status">
             <li :data-state="bot_test.webhook"><UIcon :name="BOT_LIGHTS[bot_test.webhook]" /><span>{{ t("Webhook 已受理") }}</span></li>
@@ -601,7 +627,7 @@ const loaded_work = computed(() => {
           </div>
         </div>
         <button v-if="bot_prompt_outdated" type="button" class="moss-bot-outdated" :disabled="Boolean(bot_reason)"
-          :title="bot_reason || t('打开编辑配置复制最新指令')" @click="bot_editing = true">
+          :title="bot_reason || t('打开编辑配置复制最新指令')" @click="open_bot_editor(false)">
           <UIcon name="i-lucide-arrow-up-circle" aria-hidden="true" />
           <span>{{ t("任务指令有新版，去更新") }}</span>
           <UIcon name="i-lucide-chevron-right" class="moss-bot-outdated-arrow" aria-hidden="true" />
@@ -680,7 +706,7 @@ const loaded_work = computed(() => {
     <ConfirmDialog :open="Boolean(archive_target)" :title="t('存档「{name}」', { name: archive_target?.title || '' })" :description="t('存档后房间移入已存档列表，记录保留，可随时恢复。')"
       :confirm-label="t('存档')" @update:open="!$event && (archive_target = null)" @confirm="archive_room" />
     <MossSoftwareDialog v-model:open="choosing" />
-    <MossAddBotDialog v-if="is_bot" v-model:open="bot_editing" :bot="bot_entry || bot" />
+    <MossAddBotDialog v-if="is_bot" v-model:open="bot_editing" :bot="bot_entry || bot" :start-reconfigure="bot_reconfiguring" />
     <ConfirmDialog v-if="is_bot" v-model:open="bot_delete_open" danger
       :title="t('删除「{name}」', { name: bot_display_name })"
       :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform || t('外部 Bot') })"

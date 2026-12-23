@@ -402,6 +402,10 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
               </button>
             </div>
           </dl>
+          <div class="pair-option">
+            <div><strong>{{ t('免通行密钥') }}</strong><p>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</p></div>
+            <USwitch :model-value="invite.without_passkey" :disabled="changing" :aria-label="t('免通行密钥')" @update:model-value="v => show_totp({ action: 'update', without_passkey: Boolean(v) })" />
+          </div>
         </div>
         <p v-if="invite.locked_until > now">{{ t('已锁定至 {time}', { time: date(invite.locked_until) }) }}</p>
         <div class="pair-security">
@@ -421,10 +425,6 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
                   </button>
                 </div>
               </div>
-            </div>
-            <div class="pair-option">
-              <div><strong>{{ t('免通行密钥') }}</strong><p>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</p></div>
-              <USwitch :model-value="invite.without_passkey" :disabled="changing" :aria-label="t('免通行密钥')" @update:model-value="v => show_totp({ action: 'update', without_passkey: Boolean(v) })" />
             </div>
             <div class="pair-actions">
               <UButton size="sm" icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="changing" @click="confirm_reset = true">{{ t('重新生成 Secret') }}</UButton>
@@ -528,7 +528,7 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .pair-fields { margin: 0; min-width: 0; }
 .pair-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
 .pair-row + .pair-row { border-top: 1px solid var(--ui-border); margin-top: 12px; padding-top: 12px; }
-.pair-row dt, .pair-body p { margin: 0; font-size: 12px; color: var(--ui-text-muted); line-height: 1.55; }
+.pair-row dt, .pair-body p, .pair-option p { margin: 0; font-size: 12px; color: var(--ui-text-muted); line-height: 1.55; }
 .pair-row dd { display: flex; align-items: center; gap: 16px; min-width: 0; margin: 0; }
 .device-invite code { font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 .device-invite .pair-code { font-size: 28px; font-weight: 650; letter-spacing: .06em; line-height: 34px; white-space: nowrap; }
@@ -547,14 +547,14 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .pair-toggle[aria-expanded=true] .pair-arrow { transform: rotate(180deg); }
 .pair-body { padding: 0 16px 16px; }
 .pair-body > div { padding-top: 14px; border-top: 1px solid var(--ui-border); }
-.pair-body p { margin-top: 3px; }
+.pair-body p, .pair-option p { margin-top: 3px; }
 .pair-auth { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 14px; }
 .auth-qr { width: 92px; height: 92px; }
 .pair-secret, .pair-option, .pair-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .pair-secret { background: var(--ui-bg-muted); border-radius: 8px; margin-top: 8px; padding: 4px 4px 4px 10px; }
 .pair-secret code { text-wrap: balance; font-size: 12px; }
-.pair-option { margin-block: 14px; }
-.pair-actions { justify-content: flex-end; flex-wrap: wrap; }
+.pair-option { grid-column: 1 / -1; border-top: 1px solid var(--ui-border); padding-top: 14px; }
+.pair-actions { margin-top: 14px; justify-content: flex-end; flex-wrap: wrap; }
 @container (max-width: 520px) {
   .pair-main { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .device-qr { justify-self: center; }

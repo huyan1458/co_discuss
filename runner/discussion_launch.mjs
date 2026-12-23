@@ -2,6 +2,7 @@ import { model_configured, model_settings, model_specialist_patch } from './mode
 import { bind_design_member, design_check, design_settings, is_design_member } from './design_service.mjs';
 import { generate_design } from './design_generate.mjs';
 import { ensure_global_experts_migrated, replace_global_experts, change_designer_platform, change_project_expert, project_experts } from './experts.mjs';
+import { read_custom_portrait, save_custom_portrait } from './portraits.mjs';
 import { local_settings } from './discussion_setup.mjs';
 /** Shared launch configuration for an existing AI conversation and the local website. */
 import { spawn } from 'node:child_process';
@@ -134,6 +135,8 @@ const WINDOWS_REVEAL_FILE = [
   '  [DllImport("user32.dll")]',
   '  public static extern bool AllowSetForegroundWindow(int dwProcessId);',
   '  [DllImport("user32.dll")]',
+  '  public static extern bool IsIconic(IntPtr hWnd);',
+  '  [DllImport("user32.dll")]',
   '  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
   '  [DllImport("user32.dll")]',
   '  public static extern bool SetForegroundWindow(IntPtr hWnd);',
@@ -165,20 +168,23 @@ const WINDOWS_REVEAL_FILE = [
   "$want = [System.IO.Path]::GetFullPath($parent).TrimEnd('\\')",
   '$shell = New-Object -ComObject Shell.Application',
   // Explorer returns before its window is registered. Check both the native and /select routes.
+  '$matched = $false',
   'for ($attempt = 0; $attempt -lt 16; $attempt++) {',
   '  foreach ($w in @($shell.Windows())) {',
   '    try {',
   '      $p = $w.Document.Folder.Self.Path',
   "      if (-not $p -or [System.IO.Path]::GetFullPath($p).TrimEnd('\\') -ine $want) { continue }",
+  '      $matched = $true',
   '      $h = [IntPtr]$w.HWND',
   '      if ($hasWinReveal) {',
-  '        [void][WinReveal]::ShowWindow($h, 9)',
+  '        if ([WinReveal]::IsIconic($h)) { [void][WinReveal]::ShowWindow($h, 9) }',
   '        if ([WinReveal]::SetForegroundWindow($h)) { exit 0 }',
   '      } else {',
   '        if ((New-Object -ComObject WScript.Shell).AppActivate($w.LocationName)) { exit 0 }',
   '      }',
   '    } catch { continue }',
   '  }',
+  '  if ($matched) { exit 0 }',
   '  Start-Sleep -Milliseconds 150',
   '}',
   'exit 2',
@@ -2447,8 +2453,12 @@ export function save_expert_presets(home, input) {
   const current = expert_presets(home);
   const presets = input.presets === undefined ? [] : Array.isArray(input.presets)
     ? input.presets.map(item => {
-      if (item?.scope !== 'global') return item;
-      const { scope, id, platform, skills, builtin_role, ...preset } = item;
+      if (!item || typeof item !== 'object') return item;
+      if (item.scope !== 'global') {
+        const { custom_portrait, ...preset } = item;
+        return preset;
+      }
+      const { scope, id, platform, skills, builtin_role, custom_portrait, ...preset } = item;
       return preset;
     }) : input.presets;
   const templates = input.description_templates === undefined ? current.description_templates : input.description_templates;
@@ -4287,7 +4297,7 @@ export function workflows_command(home, input = {}, restricted = false) {
   }
   // The page's expert export and import (the command line has expert-export / expert-import), by files `{path: text}`.
   if (action === 'export-expert') return expert_export_files(store, input);
-  if (action === 'import-expert') return import_expert(store, { files: input.files, overwrite_preset: input.overwrite_preset === true, replace_knowledge: input.replace_knowledge === true });
+  if (action === 'import-expert') return import_expert(store, { files: input.files, custom_portrait: input.custom_portrait || '', overwrite_preset: input.overwrite_preset === true, replace_knowledge: input.replace_knowledge === true });
   if (action === 'import-expert-workflow') return import_expert_to_workflow(store, { files: input.files, workflow: input.workflow, sub: input.sub || '' });
   // An expert's skills, file by file, outside the workflow's save (see expert_skill_files).
   if (action === 'skills') return { ...expert_skill_files(store, input), ...fields };
@@ -4305,7 +4315,7 @@ export function workflows_command(home, input = {}, restricted = false) {
 // as body), and, for an expert with knowledge, `skills/<skill>/` beside it. The page and the command line send the
 // same files map; only text files under skills/ and the one definition are taken.
 // No project access: it is a member's setting in a room, not part of an expert (user 2026-11-29, #17320).
-const EXPERT_FILE_FIELDS = ['label', 'description', 'model', 'effort', 'service_tier'];
+const EXPERT_FILE_FIELDS = ['label', 'description', 'model', 'effort', 'service_tier', 'portrait'];
 const MAX_EXPERT_FILE_BYTES = 1000000;
 const EXPERT_SEGMENT = /^[^./\\:*?"<>|\x00-\x1f][^/\\:*?"<>|\x00-\x1f]{0,99}$/;
 const utf8_strict = new TextDecoder('utf-8', { fatal: true });
@@ -4357,8 +4367,9 @@ function export_workflow_files(home, id) {
  */
 export function export_expert(home, { preset, workflow, card, dir }) {
   if (!dir) throw new Error('须用 --dir 指定导出到哪个文件夹');
-  const { id, files, skills } = expert_export_files(home, { preset, workflow, card });
-  const folder_mode = Object.keys(files).length > 1;
+  const { id, files, skills, custom_portrait } = expert_export_files(home, { preset, workflow, card });
+  const write_webp = Boolean(custom_portrait && custom_portrait.startsWith('data:image/webp;base64,'));
+  const folder_mode = Object.keys(files).length > 1 || write_webp;
   const target = resolve(dir, folder_mode ? id : `${id}.md`);
   if (existsSync(target)) throw expert_failure('expert_target_exists', '导出目标已存在：{path}', { path: target });
   for (const [path, text] of Object.entries(files)) {
@@ -4366,7 +4377,12 @@ export function export_expert(home, { preset, workflow, card, dir }) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
   }
-  return { path: target, skills };
+  if (write_webp) {
+    const webp = join(target, `${id}.webp`);
+    mkdirSync(dirname(webp), { recursive: true });
+    writeFileSync(webp, Buffer.from(custom_portrait.slice('data:image/webp;base64,'.length), 'base64'));
+  }
+  return { path: target, skills, ...(write_webp ? { custom_portrait: `${id}.webp` } : {}) };
 }
 
 /** All valid knowledge folders below `source/skills/`: `{folder: {relative path: text}}`, with or without SKILL.md. */
@@ -4412,7 +4428,8 @@ export function expert_export_files(home, { preset: preset_name, workflow: workf
     }
   }
   const skills = source ? expert_skills(source) : [];
-  return { id, files, skills };
+  const custom_portrait = preset_name && key ? read_custom_portrait(home.service_home || home, key) : '';
+  return { id, files, skills, ...(custom_portrait ? { custom_portrait } : {}) };
 }
 
 // An expert's skills edited from the page (user 2026-11-22), one file at a time: a saved workflow's folder card's, or a
@@ -4527,7 +4544,20 @@ export function remove_skill(home, { skill, ...input } = {}) {
 export function read_expert_source(path) {
   const full = resolve(path);
   if (!existsSync(full)) throw new Error(`找不到 ${full}`);
-  if (statSync(full).isDirectory()) return read_text_tree(full);
+  if (statSync(full).isDirectory()) {
+    const tree = read_text_tree(full);
+    const webps = readdirSync(full).filter(name => name.endsWith('.webp') && !lstatSync(join(full, name)).isSymbolicLink() && statSync(join(full, name)).isFile());
+    if (webps.length === 1) {
+      const bytes = readFileSync(join(full, webps[0]));
+      const url = `data:image/webp;base64,${bytes.toString('base64')}`;
+      if (bytes.length && url.length <= MAX_PRESET_PORTRAIT) {
+        tree.custom_portrait = url;
+        delete tree.files[webps[0]];
+        tree.ignored = tree.ignored.filter(name => name !== webps[0]);
+      }
+    }
+    return tree;
+  }
   return { files: { [basename(full)]: readFileSync(full, 'utf8') }, ignored: [] };
 }
 
@@ -4538,13 +4568,14 @@ export function read_expert_source(path) {
  * listed. Nothing is replaced silently: a preset of that name needs `overwrite_preset`, and existing knowledge is kept
  * unless `replace_knowledge`, which first moves the old one into backups/.
  */
-export function import_expert(home, { files = {}, ignored: unread = [], overwrite_preset = false, replace_knowledge = false } = {}) {
+export function import_expert(home, { files = {}, ignored: unread = [], custom_portrait = '', overwrite_preset = false, replace_knowledge = false } = {}) {
   const { preset, key, knowledge: folders, skills, ignored } = expert_package(files, unread);
   const current = expert_presets(home);
   const taken = current.presets.some(item => item.name === preset.name);
   if (taken && overwrite_preset !== true) throw expert_failure('expert_preset_exists', '面板上已有预设「{name}」；要用导入的替换它，请明确选择覆盖', { name: preset.name });
   // The preset is saved first: a full list or a bad field stops the import before any knowledge is written.
   change_project_expert(home.service_home || home, home.root, { action: 'save', preset, overwrite: overwrite_preset }, validate_preset);
+  if (!home.root && custom_portrait) save_custom_portrait(home.service_home || home, key || platform_of(preset.name), custom_portrait);
   const { knowledge, backup } = install_knowledge(home, key && expert_disk_key(experts_home(home), platform_of(preset.name), key), folders, replace_knowledge === true);
   return { preset, ...expert_readiness(home, preset), knowledge, skills,
     ...(backup ? { backup } : {}), ignored: [...new Set(ignored)].sort() };

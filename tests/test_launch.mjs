@@ -3219,6 +3219,29 @@ test('expert preset portrait is optional: an old preset loads without one, a car
   assert.equal(Object.hasOwn(saved['Codex-old'], 'portrait'), false);
   assert.equal(saved['Claude-card'].portrait, 'card-06');
   assert.equal(saved['Claude-own'].portrait, picture);
+  assert.equal(saved['Claude-own'].custom_portrait, picture);
+  assert.equal(existsSync(join(f.home, 'portraits', 'custom', 'own.webp')), true);
+  // Switching back to an official card keeps custom/<id>.webp and survives round-tripping custom_portrait.
+  save_expert_presets(f.home, { presets: [{ ...saved['Claude-own'], portrait: 'card-06' }] });
+  const switched = expert_presets(f.home).presets.find(item => item.name === 'Claude-own');
+  assert.equal(switched.portrait, 'card-06');
+  assert.equal(switched.custom_portrait, picture);
+  assert.equal(existsSync(join(f.home, 'portraits', 'custom', 'own.webp')), true);
+  // Exporting and importing preserves custom/<id>.webp even when the active portrait is an official card.
+  const { export_expert, import_expert, read_expert_source } = await import('../runner/discussion_launch.mjs');
+  const { ensure_official_portraits } = await import('../runner/portraits.mjs');
+  const export_dir = join(f.home, 'exported');
+  const exported = export_expert(f.home, { preset: 'Claude-own', dir: export_dir });
+  assert.equal(exported.custom_portrait, 'own.webp');
+  assert.equal(existsSync(join(exported.path, 'own.webp')), true);
+  const other = await fixture(t);
+  import_expert(other.home, read_expert_source(exported.path));
+  const imported = expert_presets(other.home).presets.find(item => item.name === 'Claude-own');
+  assert.equal(imported.portrait, 'card-06');
+  assert.equal(imported.custom_portrait, picture);
+  assert.equal(existsSync(join(other.home, 'portraits', 'custom', 'own.webp')), true);
+  assert.equal(ensure_official_portraits(other.home).length, 16);
+  assert.equal(ensure_official_portraits(other.home).length, 0);
   for (const portrait of ['card-17', 'https://example.com/a.png', 'data:image/svg+xml;base64,PHN2Zz4=', `data:image/webp;base64,${'A'.repeat(160000)}`]) {
     assert.throws(() => validate_preset({ name: 'Claude-bad', portrait }), /形象图/);
   }

@@ -5,13 +5,13 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "d81a9edc9adb06030074631c8b3ec2e61e86cab26a1d2ac20d2c46c7c2d6bb35",
-      "size": 890050,
+      "sha256": "a741b65e6e68e88256f3c9a423e7543c215ea5deaad4347e46b5f92773a38cd2",
+      "size": 891806,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
-      "sha256": "74a733eb1a48ffad8d2bf7ba2a347941270461844a0b586cc0986e65110c7f2a",
-      "size": 47294,
+      "sha256": "ad562591429dcf9f227fca58ab4ef68c4f5b4d65f73739ce3638759f07c7822e",
+      "size": 47627,
       "type": "text/javascript; charset=utf-8"
     },
     "/codiscuss.ico": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "395d2769cf5d3191eca1b30df360b47a7dd5694f489d6477e01ccdddbc22a122",
-      "size": 863610,
+      "sha256": "66e6f900295449b4124d7fb4be99effe7e0b949798d0f5822eeada7634b18abc",
+      "size": 871132,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "d16b0d8eefdbf9c1eba6fe474291abddfb1437503c523740c5fba97493161c61",
-      "size": 1119948,
+      "sha256": "0ac6f45ae19d06d701185f49eed5770d3ae58d49775ff96041da1a20430983e9",
+      "size": 1124931,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "7d121d28e5a45256b3efd0dda878901478a797913467920a08c9aebd4fec2e74",
-      "size": 4973153,
+      "sha256": "0a4eef12101b3fc3a50b540aea2724e4be84ab6b13ed218c19c6977f46638b77",
+      "size": 4992200,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1540,5 +1540,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "jS5LG-uXAVWm6PTvJwFqTU49vJM4mTiIJ_kM2FxWesRvSBKqEIVjv7NxFFOpQ8rPCHsWm5T1NP_anFu_h8leCg"
+  "signature": "ft2kaXYOd2LIkIqCKeVFf3IyNUJDaEX1WJ1P-umKdjIY88xAUzGfKN4UICRJVZCVAXXb6Q1uz22tuDYg9Tz8Bg"
 }

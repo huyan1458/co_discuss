@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { t } from '../i18n.mjs';
@@ -43,6 +43,18 @@ const PERMISSION_TIMEOUT_MS = 15_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
 const APPROVAL_SUBJECT_LIMIT = 16_000;
 const SHELL_TOOL_NAMES = /^(Bash|PowerShell)$/;
+
+/** Resolve the official npm shim without passing user input to a command shell. */
+function command(executable, args) {
+  if (process.platform !== 'win32' || !/\.cmd$/i.test(executable)) return { executable, args };
+  const entry = join(dirname(executable), 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
+  if (!existsSync(entry)) throw new Error(t('找不到 codebuddy.cmd 对应的官方 npm 入口，请重新安装 @tencent-ai/codebuddy-code'));
+  return { executable: process.execPath, args: [entry, ...args] };
+}
+
+function version_command(executable) {
+  return command(executable, ['--version']);
+}
 const LOCKDOWN_HOOK = fileURLToPath(new URL('./claude_lockdown_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const ASK_HOOK = fileURLToPath(new URL('./codebuddy_ask_hook.mjs', import.meta.url)).replaceAll('\\', '/');
 const EDIT_HOOK = fileURLToPath(new URL('./codebuddy_edit_hook.mjs', import.meta.url)).replaceAll('\\', '/');
@@ -298,7 +310,8 @@ function invocation(config, binding, task, user_home = homedir()) {
     return `${JSON.stringify({ type: 'control_request', request_id, request: { subtype: 'interrupt' } })}\n${codebuddy_input(text)}`;
   };
   // A member pinned to an installed version must not update itself between turns.
-  return { args, input: codebuddy_input(task.prompt, task.images), steer,
+  const launch = command(config.executable, args);
+  return { executable: launch.executable, args: launch.args, input: codebuddy_input(task.prompt, task.images), steer,
     env: { ...process.env, DISABLE_AUTOUPDATER: '1', CODISCUSS_EXTRA_COMMANDS: JSON.stringify(extra),
       CODISCUSS_WRITABLE: JSON.stringify(writable),
       CODISCUSS_PROTECTED_WORKSPACE_PATHS: JSON.stringify(protected_paths) } };
@@ -597,7 +610,8 @@ function session_settings(session_id, options = {}) {
 
 /** The model IDs `codebuddy --help` lists for --model; no turn and no login needed. */
 function models(profile, options) {
-  return query_catalog(profile, ['--help'], () => {
+  const launch = command(profile.executable, ['--help']);
+  return query_catalog({ ...profile, executable: launch.executable }, launch.args, () => {
     let text = '';
     return { start() {}, line(line) { text += `${line}\n`; },
       complete: () => (MODEL_LIST.exec(text.replace(/\s+/g, ' '))?.[1] || '').split(',').map(id => id.trim())
@@ -622,6 +636,7 @@ function installation(home, env, shared) {
 
 export const codebuddy = {
   installation,
+  version_command,
   login: { key: 'codebuddy', methods: [] },
   id: 'codebuddy', permissions, deliver, invocation, lifecycle, failure_class, recover_turn, recovery_log: true,
   workspace_metadata: { files: ['CODEBUDDY.md', 'CODEBUDDY.local.md'], directories: ['.codebuddy'] },

@@ -175,3 +175,30 @@ export function set_software_disabled(home, id, disabled) {
     return disabled_software_ids(settings);
   });
 }
+
+/**
+ * Clear a saved CLI/App executable or IPC path for `id` from `launch-settings.json` while keeping any saved model,
+ * effort or system_prompt fields on the participant entry (if nothing else was customized, remove the entry cleanly).
+ */
+export function clear_software_connection(home, id) {
+  if (!local_software(id)) throw Object.assign(new Error(`未知的 AI 软件：${id}`), { code: 'software_unknown' });
+  return with_launch_settings_lock(home, () => {
+    const settings = launch_settings(home, { locked: true });
+    const participants = { ...(settings.participants || {}) };
+    let changed = false;
+    for (const [name, profile] of Object.entries(participants)) {
+      if (!profile || profile.adapter !== id) continue;
+      const { executable, ipc_directory, ...rest } = profile;
+      if (!executable && !ipc_directory) continue;
+      const extra_keys = Object.keys(rest).filter(key => key !== 'adapter' && rest[key] !== '' && rest[key] !== undefined);
+      if (extra_keys.length) participants[name] = rest;
+      else delete participants[name];
+      changed = true;
+    }
+    if (changed) {
+      settings.participants = participants;
+      atomic_json(join(home, 'launch-settings.json'), settings);
+    }
+    return changed;
+  });
+}

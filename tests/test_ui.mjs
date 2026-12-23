@@ -5258,6 +5258,13 @@ test("room pushes refresh only the directory or the named open room, and reopeni
   await push({ rooms: ["open"], owner_read_rooms: ["open", "missing"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
   fixture.sources[0].emit("change", { rooms: ["open"], owner_read_rooms: ["open"] });
   await push({ rooms: ["open"] }, ["/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
+  // Pure progress updates for another room do nothing; for the open room they only check/read progress (no room/history reload).
+  fixture.sources[0].emit("change", { progress_rooms: ["other"] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.splice(0), []);
+  fixture.sources[0].emit("change", { progress_rooms: ["open"] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.splice(0), ["/api/revisions"]);
 
   await context.select_room("other");
   requests.length = 0;

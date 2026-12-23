@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { admit_software } from '../runner/software_gate.mjs';
-import { run_update_job, read_update_job, wait_for_idle, busy_rooms, agent_software_command, authorize_software_command, busy_adapters, update_item } from '../runner/agent_software.mjs';
+import { run_update_job, read_update_job, wait_for_idle, busy_rooms, agent_software_command, authorize_software_command, busy_adapters, detect_companion_app, detect_windows_appx, inspect_agent_software, update_item } from '../runner/agent_software.mjs';
+import { probe_sanitized_login_statuses } from '../runner/cli_login.mjs';
 import { adapter_profile } from '../runner/adapters/profiles.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { card_platform_ready, cached_quotas, launch_settings, refresh_account_quotas, save_launch_settings } from '../runner/discussion_launch.mjs';
@@ -432,4 +433,172 @@ test('a failed executable check keeps only the affected adapter paused until a s
   item.version_ok = true;
   await agent_software_command(home, { action: 'refresh' }, context);
   assert.equal(admit_software(home, item.id, () => true), true);
+});
+
+test('windows_appx detection resolves versioned Microsoft Store apps without hardcoding paths', async t => {
+  const home = home_with_device(t);
+  const pkg_dir = join(home, 'OpenAI.Codex_26.1215.9514.0_x64__test');
+  const exe = join(pkg_dir, 'app', 'Codex.exe');
+  mkdirSync(join(pkg_dir, 'app'), { recursive: true });
+  writeFileSync(exe, 'stub');
+  const spec = adapter_profile('codex').windows_appx;
+  assert.deepEqual(spec, { package: 'OpenAI.Codex', executable: ['app', 'Codex.exe'] });
+
+  const mock_run = (cmd, args, opts) => {
+    if (cmd !== 'powershell.exe') return { status: 1, stdout: '' };
+    if (opts?.env?.DISCUSS_APPX_PACKAGE === 'OpenAI.Codex') {
+      return { status: 0, stdout: JSON.stringify({ path: pkg_dir, version: '26.1215.9514.0' }) };
+    }
+    return { status: 0, stdout: '' };
+  };
+
+  assert.deepEqual(detect_windows_appx(spec, { platform: 'darwin', run_sync: mock_run }), { executable: '', version: '' });
+  assert.deepEqual(detect_windows_appx(spec, { platform: 'win32', run_sync: mock_run }), { executable: exe, version: '26.1215.9514.0' });
+  assert.deepEqual(detect_windows_appx({ package: 'Missing.App', executable: ['app', 'Missing.exe'] }, { platform: 'win32', run_sync: mock_run }), { executable: '', version: '' });
+
+  if (process.platform === 'win32') {
+    const report = await inspect_agent_software(home, { env: {}, search_path: '', fetch_impl: async () => ({ ok: false }), run_sync: mock_run });
+    const codex_app = report.items.find(item => item.id === 'codex');
+    assert.equal(codex_app.installed, true);
+    assert.equal(codex_app.version_ok, true);
+    assert.equal(codex_app.status, 'ok');
+    assert.equal(codex_app.executable, exe);
+    assert.equal(codex_app.current_version, '26.1215.9514.0');
+  }
+});
+
+test('companion_app detection attaches Claude Desktop status under the claude adapter', async t => {
+  const home = home_with_device(t);
+  const local_app_data = join(home, 'LocalAppData');
+  const claude_desktop = join(local_app_data, 'AnthropicClaude', 'claude.exe');
+  mkdirSync(join(local_app_data, 'AnthropicClaude'), { recursive: true });
+  writeFileSync(claude_desktop, 'stub');
+  const spec = adapter_profile('claude').companion_app;
+  const mock_run = () => ({ status: 1, stdout: '' });
+
+  assert.deepEqual(detect_companion_app(spec, { platform: 'win32', env: { LOCALAPPDATA: local_app_data }, run_sync: mock_run }), {
+    label: 'Claude Desktop',
+    installed: true,
+    executable: claude_desktop,
+    version: '',
+  });
+  assert.deepEqual(detect_companion_app(spec, { platform: 'win32', env: { LOCALAPPDATA: join(home, 'empty') }, run_sync: mock_run }), {
+    label: 'Claude Desktop',
+    installed: false,
+    executable: '',
+    version: '',
+  });
+
+  if (process.platform === 'win32') {
+    const report = await inspect_agent_software(home, { env: { LOCALAPPDATA: local_app_data }, search_path: '', fetch_impl: async () => ({ ok: false }), run_sync: mock_run });
+    const claude = report.items.find(item => item.id === 'claude');
+    assert.equal(claude.companion_app.installed, true);
+    assert.equal(claude.companion_app.executable, claude_desktop);
+  }
+});
+
+
+test('probe_sanitized_login_statuses strips emails and custom API URLs while classifying sign-in states', t => {
+  const home = home_with_device(t);
+  const codex_exe = join(home, 'codex.exe');
+  const agy_exe = join(home, 'agy.exe');
+  const claude_exe = join(home, 'claude.exe');
+  writeFileSync(codex_exe, 'stub');
+  writeFileSync(agy_exe, 'stub');
+  writeFileSync(claude_exe, 'stub');
+
+  const sanitized = probe_sanitized_login_statuses(
+    { codex: codex_exe, agy: agy_exe, claude: claude_exe, grok_cli: codex_exe },
+    {
+      run_sync: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          codex: { installed: true, signed_in: true, method: 'third_party', detail: 'https://secret-gateway.example/v1' },
+          agy: { installed: true, signed_in: true, method: 'google', detail: 'owner@example.com' },
+          claude: { installed: true, signed_in: false, method: 'none', detail: '' },
+        }),
+      }),
+    },
+  );
+  assert.deepEqual(sanitized, {
+    codex: { state: 'signed_in', method: 'third_party' },
+    agy: { state: 'signed_in', method: 'google' },
+    claude: { state: 'signed_out', method: '' },
+  });
+  assert.equal(JSON.stringify(sanitized).includes('example'), false);
+});
+
+test('inspect_agent_software distinguishes signed_in, signed_out, manual, app, path_missing and supports disconnect', async t => {
+  const home = home_with_device(t);
+  const missing_claude = join(home, 'gone', 'claude.exe');
+  const codex_stub = join(home, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  const agy_stub = join(home, process.platform === 'win32' ? 'agy.exe' : 'agy');
+  const grok_stub = join(home, process.platform === 'win32' ? 'grok.exe' : 'grok');
+  for (const [file, ver] of [[codex_stub, '0.179.0'], [agy_stub, '1.6.1'], [grok_stub, '2.0.25']]) {
+    if (process.platform === 'win32') copyFileSync(process.execPath, file);
+    else writeFileSync(file, `#!/bin/sh\necho ${ver}\n`, { mode: 0o755 });
+  }
+  save_launch_settings(home, {
+    participants: {
+      Claude: { adapter: 'claude', executable: missing_claude, model: 'opus', effort: 'high' },
+      Codex: { adapter: 'codex_cli', executable: codex_stub },
+      Antigravity: { adapter: 'antigravity_cli', executable: agy_stub },
+      Grok: { adapter: 'grok_cli', executable: grok_stub },
+    },
+  });
+
+  const pkg_dir = join(home, 'OpenAI.Codex_26.1215.9514.0_x64__test');
+  const codex_app_exe = join(pkg_dir, 'app', 'Codex.exe');
+  mkdirSync(join(pkg_dir, 'app'), { recursive: true });
+  writeFileSync(codex_app_exe, 'stub');
+  const mock_run = (cmd, _args, opts) => {
+    if (cmd === 'powershell.exe' && opts?.env?.DISCUSS_APPX_PACKAGE === 'OpenAI.Codex') {
+      return { status: 0, stdout: JSON.stringify({ path: pkg_dir, version: '26.1215.9514.0' }) };
+    }
+    return { status: 1, stdout: '' };
+  };
+
+  const context = {
+    browser: true,
+    env: {},
+    search_path: '',
+    fetch_impl: async () => ({ ok: false }),
+    run_sync: mock_run,
+    login_probe_impl: () => ({
+      codex: { state: 'signed_in', method: 'chatgpt' },
+      agy: { state: 'signed_out', method: '' },
+    }),
+  };
+
+  const report = await agent_software_command(home, { action: 'refresh' }, context);
+  const by_id = Object.fromEntries(report.items.map(item => [item.id, item]));
+
+  assert.equal(by_id.claude.installed, false);
+  assert.equal(by_id.claude.path_missing, true);
+  assert.equal(by_id.claude.configured_executable, missing_claude);
+  assert.equal(by_id.claude.connected, false);
+  assert.equal(by_id.claude.login_state, 'none');
+
+  assert.equal(by_id.codex_cli.login_state, 'signed_in');
+  assert.equal(by_id.codex_cli.login_method, 'chatgpt');
+  assert.equal(by_id.antigravity_cli.login_state, 'signed_out');
+  assert.equal(by_id.grok_cli.login_state, 'manual');
+  if (process.platform === 'win32') {
+    assert.equal(by_id.codex.login_state, 'app');
+  }
+  assert.equal(by_id.cursor.login_state, 'none');
+
+  assert.throws(() => authorize_software_command(home, 'disconnect', { browser: true, env: { CODISCUSS_ISOLATED_ACCOUNT: '1' } }), refused('software_hosted_forbidden'));
+  const cli_calls = [];
+  const access = process.env.DISCUSS_ACCESS_FILE;
+  delete process.env.DISCUSS_ACCESS_FILE;
+  t.after(() => { if (access === undefined) delete process.env.DISCUSS_ACCESS_FILE; else process.env.DISCUSS_ACCESS_FILE = access; });
+  await admin_cli(['software', 'disconnect', 'claude', '--data', home], { print() {}, client: async () => async (p, b) => { cli_calls.push([p, b]); return { ok: true }; } });
+  assert.deepEqual(cli_calls, [['agent-software', { action: 'disconnect', id: 'claude' }]]);
+
+  const cleaned = await agent_software_command(home, { action: 'disconnect', id: 'claude' }, context);
+  const claude_after = cleaned.items.find(item => item.id === 'claude');
+  assert.equal(claude_after.path_missing, false);
+  assert.equal(claude_after.configured_executable, '');
+  assert.deepEqual(launch_settings(home).participants.Claude, { adapter: 'claude', model: 'opus', effort: 'high' });
 });

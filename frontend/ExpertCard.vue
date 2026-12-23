@@ -259,8 +259,27 @@ const portrait_src = computed(() => !portrait.value ? "" : portrait.value.starts
 const PET_CHOICE = "pet";
 const BUILTIN_CARDS = [t('主持人'), t('产品经理'), t('架构师'), t('前端工程师'), t('测试质检'), t('安全审查'), t('UI 设计师'), t('3D 设计师'), t('文案编辑'), t('技术调研'), t('数据顾问'), t('通用助手'), t('独立评审'), t('运维工程师'), t('运营策划'), t('算法研究员')]
   .map((label, index) => ({ label, value: `card-${String(index + 1).padStart(2, "0")}` }));
-const portrait_items = computed(() => [{ label: t('平台宠物'), value: PET_CHOICE }, ...BUILTIN_CARDS,
-  ...portrait.value.startsWith("data:") ? [{ label: t('自定义图片'), value: portrait.value }] : []]);
+const uploaded_custom_portrait = ref("");
+const preset_custom_portrait = computed(() => {
+  if (preset.value?.custom_portrait) return preset.value.custom_portrait;
+  if (preset.value?.portrait?.startsWith("data:")) return preset.value.portrait;
+  const origin = preset_origin_data.value;
+  if (!origin || !view.value) return "";
+  const pool = origin.scope === "project"
+    ? (card_room_id.value ? bridge.project_presets(card_room_id.value) : bridge.project_presets())
+    : bridge.expert_presets();
+  const matched = pool.find((item) => item.name === origin.name && (!origin.project_id || item.project_id === origin.project_id));
+  return matched?.custom_portrait || (matched?.portrait?.startsWith("data:") ? matched.portrait : "") || "";
+});
+const custom_portrait = computed(() => {
+  if (portrait.value.startsWith("data:")) return portrait.value;
+  return uploaded_custom_portrait.value || preset_custom_portrait.value || "";
+});
+const portrait_items = computed(() => {
+  const official = [{ type: "label", label: t('官方') }, { label: t('平台宠物'), value: PET_CHOICE }, ...BUILTIN_CARDS];
+  if (!custom_portrait.value) return [official];
+  return [official, [{ type: "label", label: t('专属') }, { label: t('专属形象'), value: custom_portrait.value }]];
+});
 const portrait_input = ref(null);
 // Uploaded pictures are cut to the built-in cards' 3:4 size and kept inline with the preset, so they stay small.
 const PORTRAIT_WIDTH = 512, PORTRAIT_HEIGHT = 683, MAX_PORTRAIT = 160000, PORTRAIT_QUALITIES = [0.85, 0.75, 0.6, 0.45];
@@ -282,6 +301,7 @@ async function upload_portrait(event) {
     canvas.getContext("2d").drawImage(bitmap, (PORTRAIT_WIDTH - bitmap.width * scale) / 2, (PORTRAIT_HEIGHT - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
     const encoded = PORTRAIT_QUALITIES.map((quality) => canvas.toDataURL("image/webp", quality)).find((url) => url.startsWith("data:image/webp") && url.length <= MAX_PORTRAIT);
     if (!encoded) throw new Error(t('图片压缩后仍超过 160 KB'));
+    uploaded_custom_portrait.value = encoded;
     bridge.write_portrait_draft(props.name, encoded);
   } catch (failure) { bridge.notify("error", t('形象图未更换：{value1}', { value1: failure.message })); }
 }

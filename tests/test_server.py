@@ -503,7 +503,6 @@ class DiscussionTests(unittest.TestCase):
         ids = [before[name]["id"] for name in ("Codex", "Antigravity")]
         for action in ("away", "remove"):
             self.assertEqual(self.request(url, {"action": action, "member_ids": ids}, token=self.member_tokens["Claude"])[0], 403)
-            self.assertEqual(self.request(url, {"action": action, "member_ids": ids + [before["Claude"]["id"]]})[0], 400)
             self.assertEqual(self.request(url, {"action": action, "member_ids": ids + [999999999]})[0], 404)
             self.assertEqual(roster(), before)
         status, result = self.request(url, {"action": "away", "member_ids": ids + ids[:1]})
@@ -513,6 +512,20 @@ class DiscussionTests(unittest.TestCase):
         status, result = self.request(url, {"action": "remove", "member_ids": ids})
         self.assertEqual(status, 200, result)
         self.assertEqual(list(roster()), ["Claude"])
+
+    def test_bulk_member_presence_allows_owner_to_include_host(self):
+        path, _ = self.create_group_room()
+        url = path + "/members/presence"
+        roster = lambda: {member["name"]: member for member in self.request(path)[1]["free"]["members"]}
+        before = roster()
+        all_ids = [before[name]["id"] for name in ("Claude", "Codex", "Antigravity")]
+        status, result = self.request(url, {"action": "away", "member_ids": all_ids})
+        self.assertEqual(status, 200, result)
+        self.assertEqual({name: member["status"] for name, member in roster().items()},
+                         {"Claude": "away", "Codex": "away", "Antigravity": "away"})
+        status, result = self.request(url, {"action": "remove", "member_ids": all_ids})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(roster(), {})
 
     def test_group_host_fallback_is_durable_idempotent_and_keeps_original_request(self):
         """A single pending group becomes a deliverable route, with the original source and a durable routing marker."""
@@ -865,6 +878,60 @@ class DiscussionTests(unittest.TestCase):
         self.assertEqual(self.request(path, {"message_id": message})[0], 200)
         self.assertEqual(self.post("New message", "owner-read-mixed")[0], 201)
         self.assertEqual(self.server.changes_since(version), full, "a later message dominates a cursor change")
+        self.assertEqual(self.server.changed_rooms(version), [room_id])
+
+    def test_progress_updates_push_only_progress_rooms(self):
+        if self.external:
+            self.skipTest("This exercises Python push batching")
+        self.configure_host(start=False)
+        room_id = self.room["id"]
+        self.post("@Codex check live progress", "progress-push-ask")
+        codex = next(row for row in self.request(f"/api/rooms/{room_id}/inbox")[1]["members"] if row["name"] == "Codex")
+        execution = self.request(f"/api/rooms/{room_id}/executions", {"member_id": codex["id"], "client_id": uuid.uuid4().hex})[1]
+        exec_path = f"/api/rooms/{room_id}/executions/{execution['id']}"
+
+        # Pure renew heartbeat stays silent.
+        version = self.server.update_version
+        self.assertEqual(self.request(exec_path, {"action": "renew"})[0], 200)
+        self.assertEqual(self.server.update_version, version)
+
+        # Activity change wakes subscribers via progress_rooms only (not rooms).
+        now = int(time.time())
+        self.assertEqual(self.request(exec_path, {"action": "renew", "activity": "command", "activity_at": now})[0], 200)
+        self.assertEqual(self.server.changes_since(version), {"progress_rooms": [room_id]})
+        self.assertEqual(self.server.changed_rooms(version), [])
+
+        # Repeated renew with same activity stays silent.
+        version = self.server.update_version
+        self.assertEqual(self.request(exec_path, {"action": "renew", "activity": "command", "activity_at": now})[0], 200)
+        self.assertEqual(self.server.update_version, version)
+
+        # New segment pushes progress_rooms only.
+        self.assertEqual(self.request(exec_path, {
+            "action": "segments",
+            "segments": [{"seq": 1, "phase": "command", "tool": "run_command", "start_ms": 0, "end_ms": 100}],
+        })[0], 200)
+        self.assertEqual(self.server.changes_since(version), {"progress_rooms": [room_id]})
+
+        # Extending an existing open segment stays silent.
+        version = self.server.update_version
+        self.assertEqual(self.request(exec_path, {
+            "action": "segments",
+            "segments": [{"seq": 1, "phase": "command", "tool": "run_command", "start_ms": 0, "end_ms": 500}],
+        })[0], 200)
+        self.assertEqual(self.server.update_version, version)
+
+        # New note pushes progress_rooms only.
+        self.assertEqual(self.request(exec_path, {
+            "action": "segments",
+            "segments": [],
+            "notes": [{"seq": 1, "text": "reading files"}],
+        })[0], 200)
+        self.assertEqual(self.server.changes_since(version), {"progress_rooms": [room_id]})
+
+        # A later room write dominates progress_rooms so clients do a full refresh.
+        self.assertEqual(self.post("Follow-up message", "progress-push-mixed")[0], 201)
+        self.assertEqual(self.server.changes_since(version), {"rooms": [room_id]})
         self.assertEqual(self.server.changed_rooms(version), [room_id])
 
     def test_locked_session_update_blocks_a_concurrent_resume(self):

@@ -12,14 +12,15 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 
 import { account_space } from './account_space.mjs';
-import { launch_policy, probe_cli_executable, resolve_launch, software_version } from './adapters/index.mjs';
+import { cli_login_programs, launch_policy, probe_cli_executable, resolve_launch, software_version } from './adapters/index.mjs';
 import { ADAPTER_PROFILES, adapter_profile, compare_semver, is_newer_semver, setup_clients, unverified_version_warning } from './adapters/profiles.mjs';
 export { compare_semver, is_newer_semver };
 import { setTimeout as delay } from 'node:timers/promises';
+import { probe_sanitized_login_statuses } from './cli_login.mjs';
 import { change_maintenance, maintenance, process_alive } from './software_gate.mjs';
 import { connect_client, detect_clients } from './discussion_setup.mjs';
 import { launch_settings } from './discussion_launch.mjs';
-import { disabled_software_ids, set_software_disabled } from './launch_settings.mjs';
+import { clear_software_connection, disabled_software_ids, set_software_disabled } from './launch_settings.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { ISOLATED_ACCOUNT_VARIABLE } from './os_users.mjs';
@@ -414,10 +415,73 @@ function configured_location_for(participants, target) {
   return '';
 }
 
-function probe_app_location(target, path_value) {
+/**
+ * Locate a Microsoft Store / MSIX desktop app by package name on Windows without hardcoding versioned WindowsApps paths.
+ */
+export function detect_windows_appx(spec, { platform = process.platform, run_sync = spawnSync, env = process.env } = {}) {
+  if (platform !== 'win32' || !spec?.package || !Array.isArray(spec.executable) || !spec.executable.length) {
+    return { executable: '', version: '' };
+  }
+  try {
+    const result = run_sync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '$p = Get-AppxPackage -Name $env:DISCUSS_APPX_PACKAGE -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1; if ($p) { [pscustomobject]@{ path = $p.InstallLocation; version = [string]$p.Version } | ConvertTo-Json -Compress }',
+    ], { encoding: 'utf8', windowsHide: true, timeout: 5000, env: { ...env, DISCUSS_APPX_PACKAGE: spec.package } });
+    if (!result || result.status !== 0 || !result.stdout) return { executable: '', version: '' };
+    const info = JSON.parse(String(result.stdout).trim());
+    const install_dir = typeof info?.path === 'string' ? info.path.trim() : '';
+    if (!install_dir) return { executable: '', version: '' };
+    const executable = join(install_dir, ...spec.executable);
+    if (!statSync(executable, { throwIfNoEntry: false })?.isFile()) return { executable: '', version: '' };
+    return { executable, version: typeof info?.version === 'string' ? info.version.trim() : '' };
+  } catch {
+    return { executable: '', version: '' };
+  }
+}
+
+/**
+ * Locate a desktop app installed at a standard per-user or machine path on Windows.
+ */
+export function detect_windows_app_paths(paths, { platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'win32' || !Array.isArray(paths) || !paths.length) return '';
+  for (const parts of paths) {
+    if (!Array.isArray(parts) || parts.length < 2) continue;
+    const [root, ...rest] = parts;
+    if (!env[root]) continue;
+    const candidate = join(env[root], ...rest);
+    try {
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    } catch { /* Continue checking remaining fallback locations. */ }
+  }
+  return '';
+}
+
+/**
+ * Detect a companion desktop app (such as Claude Desktop under the `claude` CLI adapter) without creating a duplicate adapter entry.
+ */
+export function detect_companion_app(spec, { platform = process.platform, env = process.env, run_sync = spawnSync } = {}) {
+  if (!spec || typeof spec !== 'object') return null;
+  let executable = spec.windows_app_paths ? detect_windows_app_paths(spec.windows_app_paths, { platform, env }) : '';
+  let version = '';
+  if (!executable && spec.windows_appx) {
+    const appx = detect_windows_appx(spec.windows_appx, { platform, run_sync, env });
+    if (appx.executable) {
+      executable = appx.executable;
+      version = appx.version;
+    }
+  }
+  return {
+    label: spec.label || '',
+    installed: Boolean(executable),
+    executable,
+    version,
+  };
+}
+
+function probe_app_location(target, path_value, { fallback_file = false } = {}) {
   if (!path_value) return { installed: false, ok: false };
   try {
-    if (target.location === 'ipc_directory') {
+    if (target.location === 'ipc_directory' && !fallback_file) {
       const dir_ok = statSync(path_value, { throwIfNoEntry: false })?.isDirectory() ?? false;
       const ready_ok = dir_ok && existsSync(join(path_value, 'ready.json'));
       return { installed: dir_ok, ok: ready_ok || dir_ok };
@@ -496,6 +560,7 @@ export async function inspect_agent_software(home, {
   search_path = env.PATH || '',
   fetch_impl = fetch,
   run_sync = spawnSync,
+  login_probe_impl = probe_sanitized_login_statuses,
   now = Date.now(),
 } = {}) {
   const settings = launch_settings(home);
@@ -504,13 +569,26 @@ export async function inspect_agent_software(home, {
   const detected_by_key = new Map(detected_list.map(item => [item.key, item.executable || '']));
   const npm_prefix = detect_npm_prefix(env, run_sync);
   const targets = build_catalog_targets();
+  const login_by_adapter = new Map(cli_login_programs().map(program => [program.adapter, program]));
   const packages = targets.map(item => item.profile?.distribution?.npm_package).filter(Boolean);
   const latest_map = await resolve_latest_versions(home, packages, { fetch_impl, now });
 
-  const items = await Promise.all(targets.map(async target => {
-    const detected_executable = target.probe_key ? (detected_by_key.get(target.probe_key) || '') : '';
+  const raw_items = await Promise.all(targets.map(async target => {
+    let detected_executable = target.probe_key ? (detected_by_key.get(target.probe_key) || '') : '';
+    let appx_version = '';
+    if (!detected_executable && target.kind === 'app' && target.profile?.windows_appx) {
+      const appx = detect_windows_appx(target.profile.windows_appx, { run_sync, env });
+      if (appx.executable) {
+        detected_executable = appx.executable;
+        appx_version = appx.version;
+      }
+    }
+    if (!detected_executable && target.kind === 'app' && target.profile?.windows_app_paths) {
+      detected_executable = detect_windows_app_paths(target.profile.windows_app_paths, { env });
+    }
     const configured_executable = configured_location_for(settings.participants, target);
-    const executable = configured_executable && existsSync(configured_executable)
+    const configured_exists = Boolean(configured_executable && existsSync(configured_executable));
+    const executable = configured_exists
       ? configured_executable
       : (detected_executable || configured_executable);
     const source_info = classify_software_source({
@@ -525,9 +603,11 @@ export async function inspect_agent_software(home, {
     let version_ok = false;
     let current_version = '';
     if (target.kind === 'app') {
-      const app_state = probe_app_location(target, executable);
+      const fallback_file = Boolean(detected_executable && executable === detected_executable && target.location === 'ipc_directory');
+      const app_state = probe_app_location(target, executable, { fallback_file });
       installed = app_state.installed;
       version_ok = app_state.ok;
+      if (installed && appx_version && executable === detected_executable) current_version = appx_version;
     } else if (executable && existsSync(executable)) {
       installed = true;
       if (target.adapter && !refresh) {
@@ -566,6 +646,10 @@ export async function inspect_agent_software(home, {
       ? inspect_software_warnings(target.adapter, target.profile, executable, current_version)
       : { restricted_access: null, version_warning: null, probed_version: '' };
     if (!current_version && probed_version) current_version = probed_version;
+    const companion_app = target.profile?.companion_app
+      ? detect_companion_app(target.profile.companion_app, { env, run_sync })
+      : null;
+    const login_program = target.adapter ? login_by_adapter.get(target.adapter) : null;
 
     return {
       id: target.id,
@@ -585,8 +669,11 @@ export async function inspect_agent_software(home, {
       status: !installed ? 'not_installed' : version_ok ? 'ok' : 'error',
       ...(restricted_access ? { restricted_access } : {}),
       ...(version_warning ? { version_warning } : {}),
+      ...(companion_app ? { companion_app } : {}),
       disabled: disabled_ids.has(target.id),
       executable: installed ? executable : (configured_executable || ''),
+      configured_executable,
+      path_missing: Boolean(configured_executable && !configured_exists),
       source: installed ? source_info.source : 'none',
       desktop_label: source_info.desktop_label || '',
       current_version,
@@ -597,8 +684,43 @@ export async function inspect_agent_software(home, {
       update_method,
       self_update_command: self_spec?.command || '',
       update_command,
+      login_key: login_program?.key || '',
+      login_supported: Boolean(login_program?.supported),
     };
   }));
+
+  const login_executables = {};
+  for (const item of raw_items) {
+    if (item.installed && item.version_ok && item.login_supported && item.login_key && item.executable) {
+      login_executables[item.login_key] = item.executable;
+    }
+  }
+  const login_statuses = Object.keys(login_executables).length && login_probe_impl
+    ? (login_probe_impl(login_executables, { env, run_sync }) || {})
+    : {};
+
+  const items = raw_items.map(item => {
+    let login_state = 'none';
+    let login_method = '';
+    if (item.installed) {
+      if (item.kind === 'app') {
+        login_state = 'app';
+      } else if (!item.login_supported) {
+        login_state = 'manual';
+      } else if (!item.version_ok) {
+        login_state = 'unknown';
+      } else {
+        const probed = login_statuses[item.login_key];
+        login_state = probed?.state || 'unknown';
+        login_method = probed?.state === 'signed_in' ? (probed.method || '') : '';
+      }
+    }
+    return {
+      ...item,
+      login_state,
+      ...(login_method ? { login_method } : {}),
+    };
+  });
 
   return {
     items,
@@ -639,11 +761,32 @@ function overlay_live_state(home, snapshot, env = process.env) {
   const state = maintenance(home);
   const disabled_software = disabled_software_ids(settings);
   const disabled_set = new Set(disabled_software);
+  const login_by_adapter = new Map(cli_login_programs().map(program => [program.adapter, program]));
   const items = snapshot.items.map(item => {
     const profile = item.adapter ? adapter_profile(item.adapter) : null;
+    const configured_executable = configured_location_for(settings.participants, {
+      adapter: item.adapter,
+      location: item.location_kind || profile?.location || 'executable',
+    });
+    const configured_exists = Boolean(configured_executable && existsSync(configured_executable));
+    const login_program = item.adapter ? login_by_adapter.get(item.adapter) : null;
+    const login_supported = item.login_supported ?? Boolean(login_program?.supported);
+    const default_login_state = !item.installed
+      ? 'none'
+      : item.kind === 'app'
+        ? 'app'
+        : login_supported
+          ? 'unknown'
+          : 'manual';
     const next = {
       ...item,
-      connected: Boolean(item.adapter && Object.values(settings.participants || {}).some(p => p.adapter === item.adapter && p.executable && p.executable === item.executable)),
+      configured_executable,
+      path_missing: Boolean(configured_executable && !configured_exists),
+      executable: item.installed ? item.executable : (configured_executable || ''),
+      connected: Boolean(configured_executable && configured_exists && item.installed && item.executable === configured_executable),
+      login_key: item.login_key || login_program?.key || '',
+      login_supported,
+      login_state: item.login_state || default_login_state,
       busy_rooms: [...(rooms.get(item.adapter) || [])],
       waiting: Boolean(state[item.adapter]?.waiting),
       blocked: Boolean(state[item.adapter]?.blocked),
@@ -696,7 +839,7 @@ export function authorize_software_command(home, action, {
     const template = '只有本机管理员或已配对设备可以管理 AI 软件';
     throw software_error('software_admin_required', t(template), 403, { template, params: {} });
   }
-  if (['update', 'connect', 'install', 'defer', 'cancel'].includes(action) && is_hosted_account(home, env)) {
+  if (['update', 'connect', 'disconnect', 'install', 'defer', 'cancel'].includes(action) && is_hosted_account(home, env)) {
     const template = '托管账号不能直接更新本机 AI 软件，请由管理员操作';
     throw software_error('software_hosted_forbidden', t(template), 403, { template, params: {} });
   }
@@ -929,7 +1072,7 @@ export async function wait_for_idle(home, id, token, options = {}) {
 }
 
 function command_action(input) {
-  if (['update', 'connect', 'install', 'defer', 'cancel'].includes(input?.action)) return input.action;
+  if (['update', 'connect', 'disconnect', 'install', 'defer', 'cancel'].includes(input?.action)) return input.action;
   if (input?.action === 'disable' || input?.action === 'enable') return input.action;
   if (input?.action === 'refresh' || input?.refresh === true) return 'refresh';
   return 'list';
@@ -969,9 +1112,15 @@ export async function agent_software_command(home, input = {}, context = {}) {
   const action = command_action(input);
   authorize_software_command(home, action, { ...context, input });
   if (action === 'update' || action === 'install') return overlay_live_state(home, await update_agent_software(home, input, context), context.env);
-  if (['connect', 'defer', 'cancel'].includes(action)) {
-    const target = build_catalog_targets().find(row => row.id === input.id && row.client && row.adapter && row.kind === 'cli');
+  if (['connect', 'disconnect', 'defer', 'cancel'].includes(action)) {
+    const target = build_catalog_targets().find(row => row.id === input.id && row.adapter && (action === 'disconnect' || (row.client && row.kind === 'cli')));
     if (!target) throw new Error(t('请指定 AI 软件'));
+    if (action === 'disconnect') {
+      const entry = maintenance(home)[input.id];
+      if (entry?.blocked && process_alive(entry.pid)) throw busy_error([target.label]);
+      clear_software_connection(home, target.adapter);
+      return agent_software_command(home, { action: 'refresh' }, context);
+    }
     if (action === 'connect') {
       const entry = maintenance(home)[input.id];
       if (entry?.blocked && process_alive(entry.pid)) throw busy_error([target.label]);

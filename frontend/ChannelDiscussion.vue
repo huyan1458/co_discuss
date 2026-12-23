@@ -1203,10 +1203,12 @@ async function read_note_texts(room_id, execution_id) {
   const { notes } = await bridge.request(`/api/rooms/${room_id}/executions/${execution_id}/notes`);
   return notes;
 }
-async function load_notes(execution_id) {
+async function load_notes(execution_id, expected = 0) {
   const room_id = room.value.id;
-  const early = note_preloads.get(execution_id);
+  const cached_count = note_preload_counts.get(execution_id) || 0;
+  const early = (!expected || cached_count >= expected) ? note_preloads.get(execution_id) : null;
   note_preloads.delete(execution_id);
+  note_preload_counts.delete(execution_id);
   try {
     const notes = await (early ? early.catch(() => read_note_texts(room_id, execution_id)) : read_note_texts(room_id, execution_id));
     if (room.value.id === room_id && notes.length >= (execution_notes.value.get(execution_id)?.length || 0)) {
@@ -1218,13 +1220,19 @@ async function load_notes(execution_id) {
 // it (each through LiveClock), which must not happen for every card scrolled past.
 const NOTE_PRELOAD_CONCURRENCY = 2;
 const note_preloads = new Map();
+const note_preload_counts = new Map();
 const note_preload_queue = new Set();
 let note_preloads_running = 0;
-watch(() => room.value.id, () => { note_preloads.clear(); note_preload_queue.clear(); });
+watch(() => room.value.id, () => { note_preloads.clear(); note_preload_counts.clear(); note_preload_queue.clear(); });
 /** Queue a folded row's notes while it is near the screen; the row reached last is read first. */
-function preload_notes(execution_id, near) {
+function preload_notes(execution_id, near, expected = 0) {
   if (!near) { note_preload_queue.delete(execution_id); return; }
-  if (note_preloads.has(execution_id)) return;
+  const cached_count = note_preload_counts.get(execution_id) || 0;
+  if (note_preloads.has(execution_id) && (!expected || cached_count >= expected)) return;
+  if (expected) {
+    note_preloads.delete(execution_id);
+    note_preload_counts.set(execution_id, expected);
+  }
   note_preload_queue.add(execution_id);
   run_note_preloads();
 }
@@ -1233,11 +1241,16 @@ function run_note_preloads() {
     const execution_id = [...note_preload_queue].at(-1);
     note_preload_queue.delete(execution_id);
     note_preloads_running += 1;
+    const expected = note_preload_counts.get(execution_id) || 0;
     const reading = read_note_texts(room.value.id, execution_id);
     note_preloads.set(execution_id, reading);
     // A failed read is forgotten: opening the row reads again and reports any failure there.
-    reading.catch(() => { if (note_preloads.get(execution_id) === reading) note_preloads.delete(execution_id); })
-      .finally(() => { note_preloads_running -= 1; run_note_preloads(); });
+    reading.catch(() => {
+      if (note_preloads.get(execution_id) === reading) {
+        note_preloads.delete(execution_id);
+        if ((note_preload_counts.get(execution_id) || 0) <= expected) note_preload_counts.delete(execution_id);
+      }
+    }).finally(() => { note_preloads_running -= 1; run_note_preloads(); });
   }
 }
 /** Execution ids whose working notes are unfolded; folded by default to the latest note. */
@@ -1252,9 +1265,18 @@ watch(() => free_busy.value.filter(wants_working_notes)
   const room_id = room.value.id;
   for (const item of free_busy.value.filter(wants_working_notes)) {
     if (item.notes <= (execution_notes.value.get(item.execution_id)?.length || 0)) continue;
-    load_notes(item.execution_id).then(error => {
+    load_notes(item.execution_id, item.notes).then(error => {
       if (error && room.value.id === room_id && open_working_notes.value.has(item.execution_id)) bridge.notify("error", error);
     });
+  }
+}, { immediate: true });
+// Preload prior notes for folded working cards once more than one note exists, without touching execution_notes until opened.
+watch(() => free_busy.value.filter(item => !wants_working_notes(item) && item.notes > 1)
+  .map(item => `${item.execution_id}:${item.notes}`).join(), () => {
+  for (const item of free_busy.value) {
+    if (wants_working_notes(item) || item.notes <= 1) continue;
+    if ((execution_notes.value.get(item.execution_id)?.length || 0) >= item.notes) continue;
+    preload_notes(item.execution_id, true, item.notes);
   }
 }, { immediate: true });
 /** Sources nearly every card has; the header names only the rare ones (user 2026-11-21, #6448). */
@@ -5890,8 +5912,11 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <!-- Its digits turn like the tool counts beside it, so the line reads as one set (user 2026-11-26, #13175). -->
             <li v-if="background_running(message)" :title="t('后台还有 {value1} 项工作在运行，明细见私聊', { value1: background_running(message) })"><span>{{ t('后台') }} ×</span><span class="channel-working-tool-count" role="img" :aria-label="String(background_running(message))"><FlipDigit v-for="(digit, index) in String(background_running(message))" :key="String(background_running(message)).length - index" :digit="digit" /></span></li>
           </ul></LiveClock>
-          <LiveClock :message="message" v-slot="{ work, note_map }"><div v-if="work.last_note" class="channel-working-notes" :class="{ 'is-open': open_working_notes.has(message.execution_id), 'is-single': work.notes === 1 }">
-            <template v-if="open_working_notes.has(message.execution_id)"><p v-for="note in (note_map.get(message.execution_id) || []).slice(0, work.notes - 1)" :key="note.seq">{{ note.text }}</p></template>
+          <LiveClock :message="message" v-slot="{ work, note_map }"><div v-if="work.last_note" class="channel-working-notes" :class="{ 'is-open': open_working_notes.has(message.execution_id), 'is-single': work.notes === 1 }" @pointerenter="work.notes > 1 && preload_notes(message.execution_id, true, work.notes)" @focusin="work.notes > 1 && preload_notes(message.execution_id, true, work.notes)">
+            <template v-if="open_working_notes.has(message.execution_id)">
+              <p v-for="note in (note_map.get(message.execution_id) || []).slice(0, work.notes - 1)" :key="note.seq">{{ note.text }}</p>
+              <p v-if="(note_map.get(message.execution_id) || []).slice(0, work.notes - 1).length < work.notes - 1" class="channel-working-notes-loading" role="status">{{ t('正在读取前 {value1} 段过程说明…', { value1: work.notes - 1 - (note_map.get(message.execution_id) || []).slice(0, work.notes - 1).length }) }}</p>
+            </template>
             <p class="channel-working-latest" @click="work.notes <= 1 || open_working_notes.has(message.execution_id) || toggle_working_notes(message.execution_id)">
               <span class="channel-working-latest-text">{{ work.last_note }}</span>
               <button v-if="work.notes > 1" type="button" class="channel-working-count" :aria-expanded="open_working_notes.has(message.execution_id)" :aria-label="open_working_notes.has(message.execution_id) ? t('收起过程说明') : t('展开全部 {value1} 段过程说明', { value1: work.notes })" @click.stop="toggle_working_notes(message.execution_id)">{{ t('{value1} 段', { value1: work.notes }) }}<UIcon name="i-lucide-chevron-down" /></button>

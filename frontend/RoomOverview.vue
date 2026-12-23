@@ -48,7 +48,7 @@ import RosterAdd from "./RosterAdd.vue";
 import SettingChecklistRow from "./SettingChecklistRow.vue";
 import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
-import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
+import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_config_state, bot_prompt_disabled_reason, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
@@ -824,6 +824,9 @@ function clean_room_temp() {
 }
 const bot_meta = computed(() => is_bot_window.value ? room.value?.external_bot || null : null);
 const bot_entry = computed(() => (moss_bots.items || []).find((item) => item.bot_id === bot_meta.value?.bot_id) || null);
+const bot_state = computed(() => bot_config_state(view.value, bot_meta.value, bot_entry.value));
+const bot_missing = computed(() => bot_state.value === "missing");
+const bot_no_webhook = computed(() => bot_state.value === "no_webhook");
 const bot_profile = computed(() => adapter_profile(bot_meta.value?.adapter || bot_entry.value?.adapter));
 const bot_platform_label = computed(() => bot_profile.value?.platform || (bot_profile.value ? t(bot_profile.value.label) : ""));
 const bot_display_name = computed(() => moss_bot_name(room.value));
@@ -836,6 +839,11 @@ const bot_manage_reason = computed(() => {
   return "";
 });
 const bot_overview_editing = ref(false);
+const bot_overview_reconfigure = ref(false);
+function open_bot_overview_editor(reconfigure = false) {
+  bot_overview_reconfigure.value = reconfigure || bot_missing.value;
+  bot_overview_editing.value = true;
+}
 const bot_overview_delete_open = ref(false);
 const bot_overview_deleting = ref(false);
 function open_bot_external() {
@@ -885,7 +893,13 @@ watch(() => [room.value.id, is_bot_window.value], () => {
                 <strong>{{ bot_display_name }}</strong>
                 <small v-if="bot_platform_label && bot_platform_label !== bot_display_name">{{ bot_platform_label }}</small>
               </div>
-              <UBadge v-if="bot_entry?.last_test_at" class="member-card-status" :color="bot_entry.last_test_ok ? 'success' : 'error'" variant="subtle" size="sm"
+              <UBadge v-if="bot_missing" class="member-card-status" color="warning" variant="subtle" size="sm">
+                {{ t("本机缺少绑定") }}
+              </UBadge>
+              <UBadge v-else-if="bot_no_webhook" class="member-card-status" color="warning" variant="subtle" size="sm">
+                {{ t("尚未配置 Webhook") }}
+              </UBadge>
+              <UBadge v-else-if="bot_entry?.last_test_at" class="member-card-status" :color="bot_entry.last_test_ok ? 'success' : 'error'" variant="subtle" size="sm"
                 :title="!bot_entry.last_test_ok ? moss_bot_test_error(bot_entry.last_error) || undefined : undefined">
                 {{ bot_entry.last_test_ok ? t("连接正常") : t("连接异常") }}
               </UBadge>
@@ -908,11 +922,14 @@ watch(() => [room.value.id, is_bot_window.value], () => {
               <div>
                 <UButton icon="i-lucide-clipboard-copy" :label="t('复制最新 Routine 口令')" size="xs" variant="ghost" color="neutral"
                   :disabled="Boolean(bot_manage_reason) || !bot_update_prompt(bot_entry)"
-                  :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? t('连接本机服务后可复制最新口令') : undefined)"
+                  :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? bot_prompt_disabled_reason(bot_state) : undefined)"
                   @click="copy_bot_routine_prompt(bridge, bot_entry)" />
+                <UButton icon="i-lucide-refresh-cw" :label="t('重新配置')" size="xs" variant="ghost" color="neutral"
+                  :disabled="Boolean(bot_manage_reason) || !bot_meta?.bot_id" :title="bot_manage_reason || undefined"
+                  @click="open_bot_overview_editor(true)" />
                 <UButton icon="i-lucide-settings-2" :label="t('编辑配置')" size="xs" variant="ghost" color="neutral"
                   :disabled="Boolean(bot_manage_reason)" :title="bot_manage_reason || undefined"
-                  @click="bot_overview_editing = true" />
+                  @click="open_bot_overview_editor(false)" />
                 <UButton v-if="bot_external_url" icon="i-lucide-external-link" :label="t('打开 {platform}', { platform: bot_platform_label })" size="xs" variant="ghost" color="neutral" @click="open_bot_external" />
               </div>
               <div>
@@ -941,7 +958,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
                 <code class="notranslate" translate="no">{{ bot_entry?.mcp_url || "—" }}</code>
                 <UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" :disabled="!bot_entry?.mcp_url" :aria-label="t('复制 MCP 地址')" @click="bot_entry?.mcp_url && act('copy', bot_entry.mcp_url)" />
               </div>
-              <span v-if="bot_entry?.mcp_url_changed" class="overview-muted" role="status">{{ t("中转已变更，请将上方最新 MCP 地址更新到 {platform} 后再测试连接。", { platform: bot_platform_label || t("外部 Bot") }) }}</span>
+              <span v-if="bot_missing" class="overview-muted" role="status">{{ t("可能从其他电脑迁移不完整；重新配置会保留当前窗口和历史记录。") }}</span>
+              <span v-else-if="bot_entry?.mcp_url_changed" class="overview-muted" role="status">{{ t("中转已变更，请将上方最新 MCP 地址更新到 {platform} 后再测试连接。", { platform: bot_platform_label || t("外部 Bot") }) }}</span>
             </dd>
           </div>
           <div>
@@ -949,7 +967,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <dd class="overview-destroy">
               <UButton icon="i-lucide-clipboard-copy" size="xs" color="neutral" variant="outline" :label="t('复制最新 Routine 口令')"
                 :disabled="Boolean(bot_manage_reason) || !bot_update_prompt(bot_entry)"
-                :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? t('连接本机服务后可复制最新口令') : undefined)"
+                :title="bot_manage_reason || (!bot_update_prompt(bot_entry) ? bot_prompt_disabled_reason(bot_state) : undefined)"
                 @click="copy_bot_routine_prompt(bridge, bot_entry)" />
               <span class="overview-muted">{{ t("仅在 CoDiscuss 升级外部 Bot 能力或重配时使用：点击复制后，打开 {platform} 右侧栏 Routines → 点对应任务 → 点「Ask for changes」→ 直接粘贴到输入框冒号后发送即可，无需额外补充说明。", { platform: bot_platform_label || t("外部 Bot") }) }}</span>
             </dd>
@@ -968,7 +986,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
           </div>
         </dl>
       </section>
-      <MossAddBotDialog v-model:open="bot_overview_editing" :bot="bot_entry || bot_meta" />
+      <MossAddBotDialog v-model:open="bot_overview_editing" :bot="bot_entry || bot_meta" :start-reconfigure="bot_overview_reconfigure" />
       <ConfirmDialog v-model:open="bot_overview_delete_open" danger
         :title="t('删除「{name}」', { name: bot_display_name })"
         :description="t('会移除本机绑定并归档当前窗口，不会删掉 {platform} 侧的配置。', { platform: bot_platform_label || t('外部 Bot') })"

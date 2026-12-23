@@ -255,7 +255,6 @@ watch(can_select, allowed => { if (!allowed) stop_selection(); });
 async function change_selected_presence(action) {
   const current = selection.value;
   if (!current || presence_pending.value === current || !selected_members.value.length) return;
-  if (selected_members.value.some(member => member.role === "host")) return;
   if (action === "away" && selected_members.value.every(member => member.status === "away")) return;
   presence_pending.value = current;
   try {
@@ -601,10 +600,9 @@ const batch_menu = computed(() => {
   if (models.some(menu => menu[2])) settings.push(batch_setting(members, models.map(menu => menu[2]), reason));
   settings.push(batch_setting(members, members.map(member => access_menu(member, true)[0]), "",
     { label: t("项目权限"), icon: "i-lucide-folder-lock" }));
-  const description = members.some(member => member.role === "host") ? t("主持人不能批量离开或移除") : undefined;
-  const presence = { disabled: Boolean(description) || presence_pending.value === selection.value, description };
+  const presence = { disabled: presence_pending.value === selection.value };
   const all_away = members.every(member => member.status === "away");
-  const away_item = all_away && !description
+  const away_item = all_away
     ? { disabled: true, description: t("所选成员已全部离开") }
     : presence;
   return [[{ type: "label", label: t("已选 {count} 位", { count: members.length }) }], settings,

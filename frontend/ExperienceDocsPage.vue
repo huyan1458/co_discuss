@@ -97,7 +97,7 @@ function diff_runs(base, current, prefix) {
     while (index < rows.length && rows[index].kind !== "same") run.push(rows[index++]);
     const removed = run.filter(row => row.kind === "removed").map(row => row.text);
     const added = run.filter(row => row.kind === "added");
-    const hunk = { id: `${prefix}${added.length ? "c" + added[0].after : "d" + next_line}`, removed, added: added.map(row => row.text) };
+    const hunk = { id: `${prefix}${added.length ? "c" + added[0].after : "d" + next_line}`, removed, added: added.map(row => row.text), lines: added.map(row => row.after) };
     if (added.length) {
       for (const row of added) result.by_line.set(row.after, hunk);
       result.after.set(added.at(-1).after, hunk);
@@ -564,6 +564,16 @@ const line_title = row => row.line.expired ? t("已到期，不再发给主持�
   : row.pending && row.official && row.hunks.length ? t("与上次提交和官方都不同，点开对照")
   : row.hunks.length ? (row.pending ? t("与上次提交不同，点开对照") : t("与官方不同，点开对照"))
   : sources.value.get(row.line.no) ? source_title(sources.value.get(row.line.no)) : undefined;
+function hunk_sources(hunk) {
+  const seen = new Set(), result = [];
+  for (const no of hunk.lines || []) {
+    const source = sources.value.get(no);
+    if (source?.source !== "card" || !source.message_id || seen.has(source.message_id)) continue;
+    seen.add(source.message_id);
+    result.push(source);
+  }
+  return result;
+}
 const diff_label = row => !row.hunk.added.length ? deleted_label(row) : row.kind === "pending" ? t("未提交 · 与上次提交") : t("已改 · 与官方");
 const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {count} 行", { count: mark.hunk.removed.length }) : t("已删 {count} 行", { count: mark.hunk.removed.length });
 </script>
@@ -637,16 +647,19 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
                 <button v-for="mark in tab === 'strategy' ? note_marks.get(row.line.no) || [] : []" :key="mark.note.id" type="button" class="excerpt-mark docs-mark" :class="{ 'is-hover': hovered === mark.note.id }" @mouseenter="hovered = mark.note.id" @mouseleave="hovered = ''"
                   :title="t('批注 {number}：{note}', { number: mark.number, note: mark.note.note })" :aria-label="t('修改批注 {number}', { number: mark.number })" @click.stop="open_mark(mark.note, $event)">{{ mark.number }}</button>
               </span>
-              <button v-if="sources.get(row.line.no)?.source === 'card' && sources.get(row.line.no).message_id" type="button" class="docs-source"
-                :title="source_title(sources.get(row.line.no))" @click.stop="emit('open-message', { room_id: sources.get(row.line.no).room_id, message_id: sources.get(row.line.no).message_id })">#{{ sources.get(row.line.no).message_id }}</button>
               <span v-if="row.line.expired" class="docs-line-tools">
                 <UButton size="xs" color="neutral" variant="ghost" :label="t('续期')" :title="t('延长 14 天')" :disabled="Boolean(saving)" @click.stop="renew(row.line)" />
                 <UButton size="xs" color="neutral" variant="ghost" :label="t('删除')" :disabled="Boolean(saving)" @click.stop="remove(row.line)" />
               </span>
+              <UIcon v-if="row.hunks.length" name="i-lucide-chevron-down" class="docs-line-chevron" :class="{ 'is-open': row.hunks.some(mark => opened.has(mark.hunk.id)), 'is-pending': row.pending && !row.official }" aria-hidden="true" />
             </li>
             <li v-else class="docs-diff" :class="{ 'is-deleted': !row.hunk.added.length }" :aria-label="row.kind === 'pending' ? t('与上次提交的差异') : t('与官方的差异')">
               <p class="docs-diff-head" :class="`is-${row.kind}`">
                 <span>{{ diff_label(row) }}</span>
+                <span v-if="hunk_sources(row.hunk).length" class="docs-diff-sources">
+                  <button v-for="source in hunk_sources(row.hunk)" :key="source.message_id" type="button" class="docs-source"
+                    :title="source_title(source)" @click.stop="emit('open-message', { room_id: source.room_id, message_id: source.message_id })">#{{ source.message_id }}</button>
+                </span>
               </p>
               <div v-for="(text, index) in row.hunk.removed" :key="'r' + index" class="is-del">{{ text || " " }}</div>
               <div v-for="(text, index) in row.hunk.added" :key="'a' + index" class="is-add">{{ text || " " }}</div>
@@ -787,8 +800,8 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-branch.is-dirty { border-color: color-mix(in srgb, var(--ui-warning) 55%, transparent); color: var(--ui-warning); }
 @media (hover: hover) { .docs-branch:not(:disabled):hover { border-color: var(--ui-border-accented); color: var(--ui-text-highlighted); } }
 /* The same red and green as the file difference viewer (DiffViewer.vue). */
-.docs-diff { margin: 0 12px 4px calc(3em + 13px); overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 6px; font-size: 13px; line-height: 1.5; list-style: none; }
-.docs-diff > div { padding: 1px 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ui-text-highlighted); }
+.docs-diff { margin: 6px 12px 8px calc(3em + 13px); overflow: hidden; border: 1px solid var(--ui-border-muted); border-radius: 6px; font-size: 13px; line-height: 1.5; list-style: none; }
+.docs-diff > div { padding: 3px 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ui-text-highlighted); }
 .docs-diff .is-del { background: color-mix(in srgb, var(--ui-error, #e5534b) 14%, transparent); }
 .docs-diff .is-add { background: color-mix(in srgb, var(--ui-success, #3fb27f) 14%, transparent); }
 @media (max-width: 1100px) {
@@ -824,8 +837,12 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-expiry { color: var(--ui-text-muted); font-size: 12px; white-space: nowrap; }
 .docs-line.is-expandable { cursor: pointer; }
 .docs-line.is-expandable:focus-visible { outline: 2px solid var(--channel-accent); outline-offset: -2px; }
-@media (hover: hover) { .docs-line.is-expandable:hover { background: color-mix(in srgb, var(--channel-accent) 9%, transparent); } .docs-line.is-pending.is-expandable:hover { background: color-mix(in srgb, var(--ui-warning) 10%, transparent); } }
-.docs-diff > .docs-diff-head { display: flex; align-items: center; gap: 8px; margin: 0; padding: 2px 10px; color: var(--channel-accent); font-size: 12px; background: color-mix(in srgb, var(--ui-text) 4%, transparent); }
+.docs-line-chevron { flex-shrink: 0; align-self: flex-start; margin-top: 4px; width: 14px; height: 14px; color: var(--channel-accent); opacity: .85; transition: transform .15s ease, opacity .15s ease; }
+.docs-line-chevron.is-pending { color: var(--ui-warning); }
+.docs-line-chevron.is-open { transform: rotate(180deg); opacity: 1; }
+@media (hover: hover) { .docs-line.is-expandable:hover { background: color-mix(in srgb, var(--channel-accent) 9%, transparent); } .docs-line.is-expandable:hover .docs-line-chevron { opacity: 1; } .docs-line.is-pending.is-expandable:hover { background: color-mix(in srgb, var(--ui-warning) 10%, transparent); } }
+.docs-diff > .docs-diff-head { display: flex; align-items: center; gap: 8px; margin: 0; padding: 4px 10px; color: var(--channel-accent); font-size: 12px; background: color-mix(in srgb, var(--ui-text) 4%, transparent); }
+.docs-diff-sources { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
 .docs-diff > .docs-diff-head.is-pending { color: var(--ui-warning); }
 .docs-source { flex-shrink: 0; padding: 0 4px; border-radius: 4px; color: var(--channel-accent); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 @media (hover: hover) { .docs-source:hover { background: color-mix(in srgb, var(--channel-accent) 12%, transparent); text-decoration: underline; } }
@@ -836,7 +853,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
 .docs-actions { display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 640px) {
   .docs-no { width: 2.2em; }
-  .docs-diff { margin: 0 8px 4px calc(2.2em + 13px); }
+  .docs-diff { margin: 6px 8px 8px calc(2.2em + 13px); }
   .docs-line { flex-wrap: wrap; }
   .docs-line-tools { width: 100%; justify-content: flex-end; }
 }

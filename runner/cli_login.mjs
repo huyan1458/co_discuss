@@ -93,6 +93,47 @@ export function login_status(data, target) {
   return Object.fromEntries(cli_login_programs().filter(program => enabled.includes(program.adapter)).map(program => [program.key, result[program.key]]));
 }
 
+/**
+ * Probe sign-in status for the current user's detected CLI executables and return a sanitized map keyed by login key.
+ * Email addresses, custom API base URLs and credentials are stripped so this result is safe for Settings and paired devices.
+ */
+export function probe_sanitized_login_statuses(program_executables = {}, { env = process.env, run_sync = spawnSync, timeout = 15_000 } = {}) {
+  const active = Object.fromEntries(
+    Object.entries(program_executables || {}).filter(([key, exe]) => LOGIN_METHODS[key]?.length && exe && existsSync(exe)),
+  );
+  if (!Object.keys(active).length) return {};
+  const folder = owner_folder({ 'request.json': JSON.stringify({ executables: active }) });
+  try {
+    const out = run_sync(process.execPath, [AGENT, 'status', folder], {
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout,
+    });
+    const line = String(out?.stdout || '').split(/\r?\n/).reverse().find(item => item.trim().startsWith('{'));
+    if (!line) return {};
+    const parsed = JSON.parse(line);
+    if (!parsed || typeof parsed !== 'object' || parsed.error) return {};
+    const sanitized = {};
+    for (const [key, info] of Object.entries(parsed)) {
+      if (!info || typeof info !== 'object') continue;
+      if (!info.installed) continue;
+      if (info.signed_in) {
+        sanitized[key] = { state: 'signed_in', method: typeof info.method === 'string' && info.method !== 'none' ? info.method : '' };
+      } else if (info.error) {
+        sanitized[key] = { state: 'unknown' };
+      } else {
+        sanitized[key] = { state: 'signed_out', method: '' };
+      }
+    }
+    return sanitized;
+  } catch {
+    return {};
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 /** Sign a program in with values a person filled in (a token, a key, an address). */
 export function apply_login(data, target, cli, values) {
   check_target(data, target, cli);

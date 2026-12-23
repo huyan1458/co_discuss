@@ -1644,13 +1644,25 @@ def scoped_change(change, rooms):
     if not change:
         return {"rooms": sorted(rooms)}
     result = {"directory": True} if change.get("directory") else {}
-    for field in ("rooms", "owner_read_rooms"):
+    for field in ("rooms", "owner_read_rooms", "progress_rooms"):
         named = [room for room in change.get(field, ()) if room in rooms]
         if named:
             result[field] = named
     if "update" in change and "rooms" in result:
         result["update"] = change["update"]
     return result or None
+
+
+def execution_progress_key(connection, execution_id):
+    """Values shown on a live working card; a change wakes subscribers for progress without reloading the room."""
+    row = connection.execute(
+        """SELECT e.activity,
+                  (SELECT COUNT(*) FROM execution_segments WHERE source='free' AND execution_id=e.id),
+                  (SELECT COUNT(*) FROM execution_notes WHERE execution_id=e.id)
+           FROM member_executions e WHERE e.id=?""",
+        (execution_id,),
+    ).fetchone()
+    return tuple(row) if row else None
 
 
 def room_revisions(connection, params):
@@ -8160,28 +8172,38 @@ class DiscussionServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def notify_update(self, room_id=None, *, owner_read_only=False):
-        """Wake subscribers after a commit, marking plain owner-cursor changes when known."""
+    def notify_update(self, room_id=None, *, owner_read_only=False, progress_only=False):
+        """Wake subscribers after a commit, marking cursor-only or live-progress changes when known."""
         with self.updates:
             self.update_version += 1
-            self.update_log.append((self.update_version, room_id, owner_read_only))
+            kind = "owner_read" if owner_read_only else "progress" if progress_only else "full"
+            self.update_log.append((self.update_version, room_id, kind))
             self.updates.notify_all()
             return [self.update_epoch, self.update_version]
 
     def changes_since(self, version):
         """Describe changes, preserving full invalidation if the history is missing or mixed."""
-        entries = [(room, cursor_only) for number, room, cursor_only in self.update_log if number > version]
+        entries = [(room, kind) for number, room, kind in self.update_log if number > version]
         scopes = {room for room, _ in entries}
         if len(entries) < self.update_version - version or None in scopes:
             return {}
         change = {"directory": True} if DIRECTORY_UPDATE in scopes else {}
         rooms = scopes - {DIRECTORY_UPDATE}
         if rooms:
-            # Keep rooms for older clients and the relay. No cursor or credentials travel on the event stream.
-            change["rooms"] = sorted(rooms)
-            cursor_rooms = rooms - {room for room, cursor_only in entries if not cursor_only}
-            if cursor_rooms and DIRECTORY_UPDATE not in scopes:
-                change["owner_read_rooms"] = sorted(cursor_rooms)
+            full_rooms = {room for room, kind in entries if kind == "full"}
+            non_progress_rooms = {room for room, kind in entries if kind != "progress"}
+            raw_progress_rooms = {room for room, kind in entries if kind == "progress"}
+            visible_rooms = sorted(non_progress_rooms - {DIRECTORY_UPDATE})
+            progress_rooms = sorted(raw_progress_rooms - full_rooms)
+            # Keep rooms for older clients and the relay. Pure progress updates stay in progress_rooms
+            # so older clients and relays do not reload whole room snapshots on every step report.
+            if visible_rooms:
+                change["rooms"] = visible_rooms
+                cursor_rooms = set(visible_rooms) - full_rooms
+                if cursor_rooms and DIRECTORY_UPDATE not in scopes:
+                    change["owner_read_rooms"] = sorted(cursor_rooms)
+            if progress_rooms and DIRECTORY_UPDATE not in scopes:
+                change["progress_rooms"] = progress_rooms
         return change
 
     def changed_rooms(self, version):
@@ -12186,11 +12208,15 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             else:
                 payload = self.read_payload()
                 heartbeat = payload.get("action") in ("renew", "segments")
+                progress_before = execution_progress_key(connection, execution_id) if heartbeat else None
                 if payload.get("action") == "bot-ticket":
                     result = bot_mcp.issue_ticket(connection, room_id, execution_id, token, payload)
                 else:
                     result = execution_action(connection, room_id, execution_id, token,
                                               {**payload, "by_host": self.acting_host(connection, room_id)})
+                if heartbeat and execution_progress_key(connection, execution_id) != progress_before:
+                    connection.commit()
+                    self.server.hub.notify_update(room_id, progress_only=True)
         elif parts[3:] == ["members"] and method == "POST":
             payload = self.read_payload()
             if "bot_id" in payload or payload.get("adapter") == "grok_bot":

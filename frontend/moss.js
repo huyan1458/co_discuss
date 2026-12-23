@@ -311,6 +311,23 @@ export function moss_bot_test_error(error, status = 0) {
   return status ? t("Webhook 返回 HTTP {status}", { status }) : "";
 }
 
+/** Classify an external bot window's local binding state from room metadata and `moss_bots`. */
+export function bot_config_state(view, bot_meta, bot_entry) {
+  if (!view?.launch?.available) return "offline";
+  if (!bot_meta?.bot_id) return "missing";
+  if (moss_bots.items === null) return moss_bots.error ? "offline" : "loading";
+  if (!bot_entry) return "missing";
+  if (bot_entry.mcp_url_changed) return "mcp_changed";
+  if (!bot_entry.has_webhook) return "no_webhook";
+  return "ok";
+}
+
+/** Reason why copying the Routine update prompt is unavailable for the current binding state. */
+export function bot_prompt_disabled_reason(state) {
+  if (state === "missing") return t("本机缺少绑定记录，请先重新配置");
+  return t("连接本机服务后可复制最新口令");
+}
+
 /** Latest update prompt for an existing external bot, falling back to `routine_prompt` on older local services. */
 export const bot_update_prompt = (bot_entry) => bot_entry?.routine_update_prompt || bot_entry?.routine_prompt || "";
 

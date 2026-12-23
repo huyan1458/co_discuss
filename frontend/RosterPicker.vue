@@ -504,6 +504,18 @@ watch(() => focused.value?.key + (focused.value?.name || ""), () => nextTick(() 
 
 // ---- picture ----
 const portrait_input = ref(null);
+// Remember freshly uploaded custom pictures in memory so switching back to an official card can return in one click.
+const custom_portraits = reactive({});
+const custom_portrait_key = (target) => target ? (target.member ? `member:${target.name}` : `entry:${target.key}`) : "";
+const shown_custom_portrait = computed(() => {
+  const target = shown.value;
+  if (!target) return "";
+  if (target.values.portrait?.startsWith("data:")) return target.values.portrait;
+  return custom_portraits[custom_portrait_key(target)]
+    || target.entry?.preset?.custom_portrait
+    || (target.entry?.preset?.portrait?.startsWith("data:") ? target.entry.preset.portrait : "")
+    || "";
+});
 function choose_portrait(value) { write("portrait", value); }
 async function upload_portrait(event) {
   const file = event.target.files?.[0];
@@ -516,6 +528,8 @@ async function upload_portrait(event) {
     canvas.getContext("2d").drawImage(bitmap, (PORTRAIT_WIDTH - bitmap.width * scale) / 2, (PORTRAIT_HEIGHT - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
     const encoded = PORTRAIT_QUALITIES.map((quality) => canvas.toDataURL("image/webp", quality)).find((url) => url.startsWith("data:image/webp") && url.length <= MAX_PORTRAIT);
     if (!encoded) throw new Error(t("图片压缩后仍超过 160 KB"));
+    const key = custom_portrait_key(focused.value);
+    if (key) custom_portraits[key] = encoded;
     write("portrait", encoded);
   } catch (failure) { bridge.notify("error", t("形象图未更换：{value1}", { value1: failure.message })); }
 }
@@ -665,15 +679,27 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
             <!-- 换形象: beside the card, its top level with the card's, never over the roster (#35962). -->
             <div v-if="skin_open && shown === focused" class="roster-skins" role="dialog" :aria-label="t('换形象')">
               <header><span>{{ t("换形象") }}</span><button type="button" :aria-label="t('关闭')" @click="skin_open = false"><UIcon name="i-lucide-x" /></button></header>
-              <div class="roster-skin-grid">
-                <button type="button" class="roster-skin-pet" :class="{ 'is-selected': !shown.values.portrait }" :title="t('平台宠物')" @click="choose_portrait('')"><CardPet :platform="shown.platform" :icon="identity(shown.platform).icon" /></button>
-                <button v-for="card in BUILTIN_CARDS" :key="card.value" type="button" :class="{ 'is-selected': shown.values.portrait === card.value }" :title="card.label" :aria-label="card.label" @click="choose_portrait(card.value)"><img :src="picture(card.value)" alt="" /></button>
-                <button v-if="shown.values.portrait?.startsWith('data:')" type="button" class="is-selected" :title="t('自定义图片')"><img :src="shown.values.portrait" alt="" /></button>
+              <div class="roster-skin-group">
+                <div class="roster-skin-label">{{ t("官方") }}</div>
+                <div class="roster-skin-grid">
+                  <button type="button" class="roster-skin-pet" :class="{ 'is-selected': !shown.values.portrait }" :title="t('平台宠物')" @click="choose_portrait('')"><CardPet :platform="shown.platform" :icon="identity(shown.platform).icon" /></button>
+                  <button v-for="card in BUILTIN_CARDS" :key="card.value" type="button" :class="{ 'is-selected': shown.values.portrait === card.value }" :title="card.label" :aria-label="card.label" @click="choose_portrait(card.value)"><img :src="picture(card.value)" alt="" /></button>
+                </div>
               </div>
-              <footer>
-                <button type="button" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" />{{ t("上传图片") }}</button>
-                <small>{{ t("按 3:4 居中裁切，压缩后随预设保存") }}</small>
-              </footer>
+              <div class="roster-skin-group">
+                <div class="roster-skin-label">{{ t("专属") }}</div>
+                <div v-if="shown_custom_portrait" class="roster-skin-custom">
+                  <button type="button" class="roster-skin-thumb" :class="{ 'is-selected': shown.values.portrait === shown_custom_portrait }" :title="t('专属形象')" :aria-label="t('专属形象')" @click="choose_portrait(shown_custom_portrait)"><img :src="shown_custom_portrait" alt="" /></button>
+                  <div class="roster-skin-custom-actions">
+                    <button type="button" class="roster-skin-upload" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" />{{ t("上传图片") }}</button>
+                    <small>{{ t("按 3:4 居中裁切，压缩后随预设保存") }}</small>
+                  </div>
+                </div>
+                <div v-else class="roster-skin-empty">
+                  <button type="button" class="roster-skin-upload" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" />{{ t("上传图片") }}</button>
+                  <small>{{ t("按 3:4 居中裁切，压缩后随预设保存") }}</small>
+                </div>
+              </div>
               <input ref="portrait_input" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="upload_portrait" />
             </div>
           </div>
@@ -871,16 +897,22 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-plate span { color: rgba(255, 255, 255, .62); font-size: 10px; letter-spacing: .14em; white-space: nowrap; }
 .roster-floor { position: absolute; left: 8%; right: 8%; bottom: -34px; height: 34px; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--tone) 60%, transparent), transparent); filter: blur(10px); opacity: .75; }
 .roster-skins { position: absolute; top: 0; left: calc(100% + 14px); z-index: 6; width: 312px; padding: 14px; border-radius: 16px; background: var(--ui-bg-elevated); box-shadow: 0 30px 70px rgba(0, 0, 0, .4), inset 0 0 0 1px var(--line); animation: roster-rise .22s both; }
-.roster-skins header, .roster-skins footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ui-text-muted); font-size: 12px; }
-.roster-skins header { margin-bottom: 10px; }
-.roster-skins footer { margin-top: 12px; }
-.roster-skins footer button { display: inline-flex; align-items: center; gap: 5px; color: var(--ui-text-highlighted); }
-.roster-skins footer small { color: var(--ui-text-dimmed); font-size: 11px; text-align: right; }
+.roster-skins header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; color: var(--ui-text-muted); font-size: 12px; }
+.roster-skin-group + .roster-skin-group { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.roster-skin-label { margin-bottom: 7px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
 .roster-skin-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; }
-.roster-skin-grid > button { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 7px; background: #14151a; transition: transform .12s; }
-.roster-skin-grid > button:hover { transform: scale(1.06); box-shadow: 0 0 0 2px var(--ui-text-highlighted); }
-.roster-skin-grid > button.is-selected { box-shadow: 0 0 0 2px var(--ok); }
-.roster-skin-grid img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
+.roster-skin-grid > button, .roster-skin-thumb { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 7px; background: #14151a; transition: transform .12s; }
+.roster-skin-grid > button:hover, .roster-skin-thumb:hover { transform: scale(1.06); box-shadow: 0 0 0 2px var(--ui-text-highlighted); }
+.roster-skin-grid > button.is-selected, .roster-skin-thumb.is-selected { box-shadow: 0 0 0 2px var(--ok); }
+.roster-skin-grid img, .roster-skin-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; }
+.roster-skin-custom { display: flex; align-items: center; gap: 10px; }
+.roster-skin-thumb { flex: none; width: 52px; }
+.roster-skin-custom-actions { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.roster-skin-empty { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.roster-skin-upload { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--ui-text-highlighted); font-size: 12px; }
+.roster-skin-upload:hover { opacity: .82; }
+.roster-skin-custom-actions small, .roster-skin-empty small { color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.35; }
+.roster-skin-empty small { text-align: right; }
 .roster-copy { flex: 0 1 460px; min-width: 0; }
 .roster-copy > * { animation: roster-rise .4s cubic-bezier(.2, .9, .3, 1) both; }
 .roster-eyebrow { color: color-mix(in srgb, var(--tone) 70%, var(--ui-text-highlighted)); font-size: 11px; font-weight: 600; letter-spacing: .2em; }

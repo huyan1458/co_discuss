@@ -258,6 +258,7 @@ export const ADAPTER_PROFILES = {
   },
   codex: {
     distribution: { desktop_app: true },
+    windows_appx: { package: 'OpenAI.Codex', executable: ['app', 'Codex.exe'] },
     terminal: { command: 'Shell', edit: 'Patch', search: 'Search', plan: 'Plan', bullet: '›', accent: '#539bc5' },
     plan_labels: CODEX_PLANS,
     platform: 'Codex', label: 'Codex App', kind: 'app', location: 'executable', fields: ['source_thread_id', 'project_id', 'project_name'],
@@ -271,6 +272,11 @@ export const ADAPTER_PROFILES = {
     verified_version: '2.1.348',
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
       windows_paths: [['USERPROFILE', '.local', 'bin', 'claude.exe']], posix_paths: [['HOME', '.local', 'bin', 'claude']] },
+    companion_app: {
+      label: 'Claude Desktop',
+      windows_app_paths: [['LOCALAPPDATA', 'AnthropicClaude', 'claude.exe']],
+      windows_appx: { package: 'Claude', executable: ['app', 'Claude.exe'] },
+    },
     distribution: { npm_package: '@anthropic-ai/claude-code', self_update: { command: 'claude update', args: ['update'], latest: { url: 'https://downloads.claude.ai/claude-code-releases/latest' } } },
     terminal: { command: 'Bash', edit: 'Update', search: 'Search', plan: 'Plan', bullet: '●', accent: '#d77757' },
     plan_labels: CLAUDE_PLANS,
@@ -302,7 +308,7 @@ export const ADAPTER_PROFILES = {
   codebuddy: {
     tier: 'T0',
     verified_version: '2.191.3',
-    setup_probe: { key: 'codebuddy', commands: ['codebuddy'], skills: ['.codebuddy', 'skills'],
+    setup_probe: { key: 'codebuddy', commands: ['codebuddy'], skills: ['.codebuddy', 'skills'], allow_cmd: true,
       windows_paths: [['LOCALAPPDATA', 'codebuddy', 'bin', 'codebuddy.exe']],
       posix_paths: [['HOME', '.local', 'bin', 'codebuddy']] },
     distribution: { npm_package: '@tencent-ai/codebuddy-code' },
@@ -471,6 +477,7 @@ export const ADAPTER_PROFILES = {
   antigravity: {
     verified_version: '2.35.1',
     distribution: { desktop_app: true },
+    windows_app_paths: [['LOCALAPPDATA', 'Programs', 'antigravity', 'Antigravity.exe']],
     terminal: { command: 'run_command', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '◆', accent: '#9272bc' },
     plan_options: GOOGLE_PLANS,
     platform: 'Antigravity', label: 'Antigravity App', kind: 'app', location: 'ipc_directory', fields: ['project_id', 'project_name'],
