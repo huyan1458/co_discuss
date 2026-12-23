@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.9 (2026-12-23 18:49)
+
+- New: “Settings → AI software” now detects CLI sign-in status, clears stale paths, and adds a “Needs attention” filter.
+- New: External bots missing local bindings now support “Reconfigure” while keeping the window and chat history.
+- Changed: Expert pictures now separate “Official” and “Custom” groups, with custom pictures stored locally.
+- Fixed: Live execution progress updates no longer trigger full room reloads.
+
 ## 0.7.8 (2026-12-23 17:17)
 
 - Changed: Redesigned the 2FA pairing card under “Settings → Account & devices” with a countdown ring and a collapsible “Authenticator app & security” section.
