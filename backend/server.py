@@ -9179,7 +9179,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise LookupError(Text('本机入口不存在'))
             return self.handle_local_media_command(route[0], site)
         if method == "OPTIONS" and route in (["settings"], ["object-storage-settings"], ["launch"], ["wipe-histories"], ["room-models"], ["quota-refresh"], ["room-skills"], ["room-files"], ["room-daemons"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"], ["room-profiles"], ["room-restore"], ["room-fork"], ["models"], ["sessions"], ["api-key"], ["api-check"],
-                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["device-pairing"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS + ORDER_COMMANDS):
+                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS + ORDER_COMMANDS):
             return self.respond({"ok": True})
         if route in (["settings"], ["object-storage-settings"]) and method in ("GET", "POST"):
             command = route[0]
@@ -9218,7 +9218,11 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             command = "pick-directory"
         elif route == ["browse-directory"] and method == "POST":
             command = "browse-directory"
-        elif route in (["device-pairing"], ["devices"]) and method == "POST":
+        elif route == ["device-totp"] and method == "POST":
+            if self.bridged or self.bridge_origin or not self.local_visitor() or self.client_address[0] != "127.0.0.1":
+                raise PermissionError(Text('本机入口不存在'))
+            command = route[0]
+        elif route == ["devices"] and method == "POST":
             # Which devices this computer trusts is decided at its own screen; a connected website's page cannot.
             if self.bridge_origin:
                 raise PermissionError(Text('设备配对与撤销只能在这台电脑的本机网页上操作，或在已配对的设备上操作'))

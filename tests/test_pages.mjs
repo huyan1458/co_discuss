@@ -104,7 +104,7 @@ async function call(f, path, payload, headers = {}) {
  */
 async function bound_fixture(t, { pair = true, docker = false } = {}) {
   const { machine_link, sync_remote_launches } = await import('../runner/remote_launch.mjs');
-  const { device_command, pairing_passkey_challenge, pairing_proof, start_pairing } = await import('../runner/device_auth.mjs');
+  const { device_command, totp_passkey_challenge, totp_pairing_proof, regenerate_totp } = await import('../runner/device_auth.mjs');
   const { software_device, software_passkey } = await import('./passkey_authenticator.mjs');
   const f = await worker_fixture(t);
   let setup_key = 'setup-key-for-tests';
@@ -125,10 +125,10 @@ async function bound_fixture(t, { pair = true, docker = false } = {}) {
   await f.sync();
   if (pair) {
     const device = await software_device(link.id), passkey = software_passkey('discussion.test');
-    const { code } = start_pairing(f.home, { site: 'https://discussion.test' });
+    const { code } = regenerate_totp(f.home, { site: 'https://discussion.test' });
     const answer = await device_command(f.home, { site: 'https://discussion.test', machine_id: link.id, device_id: null, on_change: f.sync }, 'device-pair',
-      { public_key: device.public_key, label: 'iPhone', proof: pairing_proof(code, link.id, device.public_key),
-        passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), 'https://discussion.test') });
+      { public_key: device.public_key, label: 'iPhone', proof: totp_pairing_proof(code, link.id, device.public_key),
+        passkey: passkey.create(totp_passkey_challenge(code, device.public_key), 'https://discussion.test') });
     assert.equal(answer.status, 200, answer.body.error);
     f.device = device;
   }
@@ -260,7 +260,7 @@ test('an unpaired device reaches the computer only through the rate-limited pair
 
 test('a page pairs at the computer with a passkey, then runs operations on it end to end', async t => {
   const { relay_commands } = await import('../runner/remote_launch.mjs');
-  const { start_pairing } = await import('../runner/device_auth.mjs');
+  const { regenerate_totp } = await import('../runner/device_auth.mjs');
   const { software_passkey } = await import('./passkey_authenticator.mjs');
   const f = await bound_fixture(t, { pair: false });
   const machine = (await call(f, '/api/guest/' + f.machine_id + '/key')).body;
@@ -297,7 +297,7 @@ test('a page pairs at the computer with a passkey, then runs operations on it en
 
   // Before pairing, the website refuses the page; pairing runs on the user's tap and creates the passkey in the same step.
   await assert.rejects(relay_command('settings'), /配对/);
-  const pairing = page_code.pair_this_device(start_pairing(f.home, { site: 'https://discussion.test' }).code, f.machine_id);
+  const pairing = page_code.pair_this_device(regenerate_totp(f.home, { site: 'https://discussion.test' }).code, f.machine_id);
   for (let tries = 0; !state.device.prompt && tries < 50; tries++) await new Promise(resolve => setTimeout(resolve, 10));
   const confirmed = state.device.prompt.run();
   for (let tries = 0; !storage.has('codiscuss-paired') && tries < 100; tries++) {

@@ -9,7 +9,6 @@ import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { renderSVG } from "uqr";
 import { call } from "./api.js";
 import { t } from "../i18n.js";
-import { format_datetime } from "../timezone.js";
 
 const props = defineProps({
   open: Boolean,
@@ -33,7 +32,6 @@ let copied_timer = null;
 const forceable = ref(false);
 // Hosted accounts whose external experts were turned back on under the new entry: their new addresses must be sent on.
 const reenabled = ref([]);
-const temporary = ref(false), without_passkey = ref(false), invite = ref(null), inviting = ref(false);
 const just_bound = ref(false);
 let connect_poll = null;
 // Local RFC 6238 TOTP (2FA Secret + real-time 6-digit code widget, computed entirely offline via WebCrypto HMAC-SHA1).
@@ -109,7 +107,7 @@ async function update_totp_flag(patch) {
 }
 const totp_code_display = computed(() => totp_code_now.value.length === 6 ? `${totp_code_now.value.slice(0, 3)} ${totp_code_now.value.slice(3)}` : "------");
 const totp_pair_url = computed(() => {
-  if (!totp.value?.enabled || !totp_code_now.value || !site.value) return "";
+  if (!totp.value?.enabled || !totp_code_now.value || !site.value || (ip_address.value && !totp.value.without_passkey)) return "";
   const machine = totp.value.machine || "";
   const fp = totp.value.fingerprint || "";
   return `${site.value}/#pair=${totp_code_now.value}${machine ? `&machine=${machine}` : ""}${fp ? `&fp=${fp}` : ""}${totp.value.without_passkey ? "&nopk=1" : ""}`;
@@ -151,7 +149,6 @@ const HOW = {
 const ip_address = computed(() => {
   try { return /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(site.value).hostname); } catch { return false; }
 });
-const can_pair = computed(() => !ip_address.value || without_passkey.value);
 // Hosted accounts that invite external experts through the old entry stop when this computer leaves it.
 const inviting_accounts = computed(() => state.value.remote?.accounts || []);
 
@@ -179,7 +176,6 @@ watch(() => props.open, (open) => {
   code.value = "";
   forceable.value = false;
   reenabled.value = [];
-  invite.value = null;
   show_advanced.value = false;
   if (step.value === "pair") {
     load_totp();
@@ -211,30 +207,7 @@ async function bind() {
   finally { busy.value = false; }
 }
 
-/** A two-minute code and its QR link, as "添加设备" on the local page makes them. */
-async function make_invite() {
-  invite.value = null;
-  if (!can_pair.value) return;
-  inviting.value = true;
-  try {
-    const result = await call("site/pair", { temporary: temporary.value, without_passkey: without_passkey.value });
-    invite.value = { ...result, svg: result.url ? renderSVG(result.url, { border: 1 }) : "" };
-  } catch (failure) { notify("error", failure.message); }
-  finally { inviting.value = false; }
-}
-watch([temporary, without_passkey], () => { if (step.value === "pair") invite.value = null; });
-
 const close = (open) => { if (!open && !busy.value) emit("update:open", false); };
-const date = (time) => format_datetime(time, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-async function copy_machine() {
-  if (!invite.value?.machine) return;
-  try {
-    await navigator.clipboard.writeText(invite.value.machine);
-    notify("info", t("已复制电脑编号"));
-  } catch {
-    notify("error", t("复制失败"));
-  }
-}
 async function copy_docker_command() {
   try {
     await navigator.clipboard.writeText(DOCKER_LINK_COMMAND);
@@ -284,7 +257,11 @@ async function copy_docker_command() {
         <section v-if="totp" class="pair" :aria-label="t('2FA 动态配对码')">
           <!-- The one thing to do: point a phone camera at this code. -->
           <div class="pair-stage" :class="{ 'is-off': !totp.enabled }">
-            <template v-if="totp.enabled">
+            <template v-if="totp.enabled && ip_address && !totp.without_passkey">
+              <span class="pair-off-icon"><UIcon name="i-lucide-shield-off" /></span>
+              <p class="pair-stage-title">{{ t('此 IP 地址需要开启免通行密钥') }}</p>
+            </template>
+            <template v-else-if="totp.enabled">
               <div class="pair-qr" :aria-label="t('配对二维码')">
                 <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own live 2FA pairing link -->
                 <div v-if="totp_pair_qr" class="pair-qr-svg" v-html="totp_pair_qr" />
@@ -378,7 +355,7 @@ async function copy_docker_command() {
           </div>
         </section>
         <p v-if="reenabled.length" class="panel-note is-amber"><UIcon name="i-lucide-triangle-alert" />{{ t('这些托管账号的外部专家已在新入口重新开启，地址变了，请把新地址重新发给外部专家：{value1}', { value1: reenabled.join('、') }) }}</p>
-        <p v-if="ip_address" class="fine-print way-ip-note">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
+        <p v-if="ip_address" class="fine-print way-ip-note">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，授权 30 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
         <div class="panel-form-foot">
           <button type="button" class="panel-button is-primary" @click="close(false)">{{ t('完成') }}</button>
         </div>

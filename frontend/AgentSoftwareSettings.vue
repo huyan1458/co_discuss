@@ -15,6 +15,30 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import { t } from "./i18n.js";
 
 const { view, bridge } = inject("discussion");
+const paths = ref({});
+const connecting = ref(new Set());
+async function manage(item, action) {
+  const scope = software_scope.value;
+  const id = item.id;
+  if (connecting.value.has(id)) return;
+  connecting.value.add(id);
+  try {
+    const path = paths.value[id]?.trim();
+    const result = await bridge.local_request("agent-software", { action, id, ...(action === "connect" && path ? { path } : {}) });
+    if (scope !== software_scope.value) return;
+    reads.invalidate();
+    apply(result);
+    if (action === "connect") {
+      delete paths.value[id];
+      await bridge.check_launch_connection?.();
+      bridge.notify("info", t("{label} 已接入，请在邀请列表中选择", { label: item.label }));
+    }
+  } catch (error) { bridge.notify("error", error.message); }
+  finally { connecting.value.delete(id); }
+}
+function ask_install(item) {
+  confirm.value = { open: true, ids: [item.id], all: false, source: item.npm_package + "@" + item.latest_version };
+}
 const reads = create_latest_guard();
 const software_scope = computed(() => cache_scope(view.value));
 function remember_snapshot(result, scope = software_scope.value) {
@@ -116,6 +140,8 @@ function disable_blocker(item) {
  * updates itself (or comes with a desktop app) is shown in the versions but is not counted as updatable.
  */
 function update_blocker(item) {
+  if (item.waiting) return t("等待空闲");
+  if (item.blocked) return t("请修复安装并重新检测，验证通过后恢复。");
   if (!can_update.value) return t("托管账号不能更新本机软件");
   if (item.status === "not_installed") return t("尚未安装");
   if (item.source === "desktop_bundled") return t("随桌面版更新");
@@ -159,14 +185,18 @@ function follow_job(job) {
     poll_timer = setTimeout(() => load(), POLL_MS);
     return;
   }
+  if (items.value.some(item => item.waiting)) seen_running = true;
+  if (items.value.some(item => item.waiting || item.busy_rooms?.length)) poll_timer = setTimeout(() => load(), POLL_MS);
   if (!job || job.id === announced_job) return;
+  if (job.source && job.updated?.some(entry => entry.ok)) bridge.check_launch_connection?.();
   announced_job = job.id;
   if (!seen_running) return;
   seen_running = false;
   const failed = (job.updated || []).filter((entry) => !entry.ok);
   for (const entry of failed) bridge.notify("error", `${entry.label}: ${FAILURE_TEXTS[entry.reason]?.() || FAILURE_TEXTS.failed()}`);
   const done = (job.updated || []).filter((entry) => entry.ok);
-  if (done.length) bridge.notify("info", done.map((entry) => t("{label} 已更新：{before} → {after}",
+  if (job.source && done.length) bridge.notify("info", t("{label} 已安装并接入", { label: done[0].label }));
+  else if (done.length) bridge.notify("info", done.map((entry) => t("{label} 已更新：{before} → {after}",
     { label: entry.label, before: entry.before_version || "?", after: entry.after_version || "?" })).join("；"));
   else if (!failed.length) bridge.notify("info", t("没有需要更新的软件"));
 }
@@ -238,12 +268,13 @@ async function toggle_disabled(item) {
 }
 
 async function run_update() {
-  const { ids, all } = confirm.value;
+  const { ids, all, source, deferred } = confirm.value;
+  if (deferred) return manage({ id: ids[0] }, "defer");
   starting.value = true;
   try {
     reads.invalidate();
     seen_running = true;
-    apply(await bridge.local_request("agent-software", all ? { action: "update", all: true } : { action: "update", id: ids[0] }));
+    apply(await bridge.local_request("agent-software", source ? { action: "install", id: ids[0], source } : all ? { action: "update", all: true } : { action: "update", id: ids[0] }));
   } catch (error) {
     seen_running = false;
     bridge.notify("error", error.message);
@@ -253,6 +284,8 @@ async function run_update() {
 
 watch(software_scope, (next, previous) => {
   if (next === previous) return;
+  paths.value = {};
+  confirm.value.open = false;
   const cached = read_software_snapshot(next);
   snapshot.value = cached;
   loading.value = !cached?.items?.length;
@@ -323,7 +356,9 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
           <div class="agent-software-detail-head">
             <h3>{{ selected.label }}</h3>
             <div class="agent-software-detail-actions">
-              <span v-if="updating.has(selected.id)" :title="t('更新中…')">
+              <UButton v-if="selected.waiting && can_update" size="xs" variant="soft" :loading="connecting.has(selected.id)" @click="manage(selected, 'cancel')">{{ t('取消等待') }}</UButton>
+              <UButton v-else-if="selected.busy_rooms?.length && !update_blocker(selected)" size="xs" variant="soft" :loading="connecting.has(selected.id)" @click="confirm = { open: true, ids: [selected.id], deferred: true }">{{ t('空闲后更新') }}</UButton>
+              <span v-else-if="updating.has(selected.id)"  :title="t('更新中…')">
                 <UButton icon="i-lucide-download" color="primary" variant="soft" size="xs" loading :aria-label="t('更新中…')" disabled />
               </span>
               <span v-else-if="selected.status === 'ok' && !selected.has_update" class="agent-software-uptodate" :title="t('已是最新版本')" :aria-label="t('已是最新版本')">
@@ -347,6 +382,23 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
             <dt>{{ t("状态") }}</dt><dd><span class="agent-software-detail-state" :data-status="status_key(selected)">{{ status_text(selected) }}</span><p v-if="status_note(selected)" class="agent-software-tier-note is-warn">{{ status_note(selected) }}</p></dd>
             <dt>{{ t("版本") }}</dt><dd :title="selected.latest_version ? t('最新 {version}', { version: selected.latest_version }) : ''">{{ selected.current_version || "—" }}<span v-if="selected.has_update && selected.latest_version" class="agent-software-latest"> → {{ selected.latest_version }}</span></dd>
             <dt>{{ t("路径") }}</dt><dd class="is-path" :title="source_text(selected)">{{ selected.executable || "—" }}</dd>
+            <template v-if="selected.connectable">
+              <dt>{{ t("接入状态") }}</dt>
+              <dd>
+                {{ selected.connected ? (selected.version_ok ? t('已接入，程序验证通过') : t('已接入，程序验证失败')) : selected.installed ? t('已找到程序，尚未接入') : t('未找到程序') }}
+                <p class="agent-software-tier-note">{{ t('请在本机终端运行 {command} 登录。程序验证仅检查启动和版本。', { command: selected.command || selected.label }) }}</p>
+                <div v-if="can_update && (!selected.connected || !selected.version_ok)" class="software-connect">
+                  <input v-model="paths[selected.id]" :placeholder="t('可执行文件绝对路径（可选）')" :aria-label="t('可执行文件绝对路径（可选）')" />
+                  <UButton size="xs" :loading="connecting.has(selected.id)" :disabled="updating.has(selected.id) || (!selected.installed && !paths[selected.id]?.trim() && !selected.installable)"
+                    @click="!selected.installed && !paths[selected.id]?.trim() ? ask_install(selected) : manage(selected, 'connect')">
+                    {{ !selected.installed && !paths[selected.id]?.trim() && selected.installable ? t('安装并接入') : t('接入') }}
+                  </UButton>
+                </div>
+                <p v-if="!selected.installed && !selected.installable" class="agent-software-tier-note">{{ t('请用官方安装程序安装 {label}，然后点「重新检测」。', { label: selected.label }) }}</p>
+              </dd>
+            </template>
+            <template v-if="selected.busy_rooms?.length"><dt>{{ t('使用中') }}</dt><dd>{{ selected.busy_rooms.join(' · ') }}</dd></template>
+            <template v-if="selected.blocked && !updating.has(selected.id)"><dt>{{ t('暂停接单') }}</dt><dd>{{ t('请修复安装并重新检测，验证通过后恢复。') }}</dd></template>
           </dl>
         </template>
         <div v-else-if="loading && !items.length" class="agent-software-detail-skeleton" aria-hidden="true">
@@ -355,10 +407,10 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
         </div>
       </div>
     </div>
-    <ConfirmDialog v-model:open="confirm.open" :title="confirm.all ? t('更新全部软件') : t('更新软件')"
-      :description="t('更新会中断这些软件正在进行的成员执行，确认继续？')"
+    <ConfirmDialog v-model:open="confirm.open" :title="confirm.source ? t('安装并接入') : confirm.deferred ? t('空闲后更新') : confirm.all ? t('更新全部软件') : t('更新软件')"
+      :description="confirm.source ? t('将通过 npm 全局安装 {source} 并接入共议，确认继续？', { source: confirm.source }) : confirm.deferred ? t('所有房间结束使用后自动更新，等待期间可取消。') : t('更新时暂停该软件接新任务，跳过正在使用的软件。')"
       :items="(confirm.all ? updatable : items.filter((item) => confirm.ids.includes(item.id))).map((item) => `${item.label}  ${item.current_version || '?'} → ${item.latest_version || '?'}`)"
-      :confirm-label="t('更新')" @confirm="run_update" />
+      :confirm-label="confirm.source ? t('安装并接入') : confirm.deferred ? t('空闲后更新') : t('更新')"  @confirm="run_update" />
   </section>
 </template>
 
@@ -406,6 +458,8 @@ onBeforeUnmount(() => clearTimeout(poll_timer));
 .agent-software-uptodate { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--ui-success); font-size: 14px; }
 .agent-software-switch { display: inline-flex; align-items: center; }
 .agent-software-detail h3 { margin: 0; overflow: hidden; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.software-connect { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.software-connect input { min-width:0; flex:1 1 180px; padding:4px 7px; border:1px solid var(--ui-border); border-radius:6px; }
 .agent-software-detail dl { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 8px 10px; margin: 0; font-size: 13px; }
 .agent-software-detail dt { color: var(--ui-text-muted); }
 .agent-software-detail dd { margin: 0; overflow-wrap: anywhere; }

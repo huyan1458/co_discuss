@@ -59,7 +59,7 @@ export const HELP = t(`用法：codiscuss admin <命令> [参数]（与管理面
   site connect <接入码|线上网站地址> [绑定令牌] [--kind docker|cloudflare] [--switch [--force]]  绑定自建中转（管理员外出、邀请外部专家用）；在部署该网站的电脑上只填线上网站地址即可；已绑定别的入口时加 --switch 切换，旧入口下已配对的设备要在新入口重新扫码；旧入口连不上、释放托管账号失败时再加 --force，旧入口服务器上这些账号的记录会残留
   site official [--switch [--force]]       启用官方中转并自动绑定。切换入口须加 --switch，切换后需重新配对设备并重发邀请和接单链接
   site disconnect [--force]                解绑自建中转，已配对的设备不能再连到这台电脑；入口连不上、释放托管账号失败时加 --force
-  site pair [--temporary] [--without-passkey]  在当前入口添加设备：输出配对链接、配对码与到期时间
+  site pair [on|off|regenerate|require-passkey|without-passkey]  查看 2FA 状态与链接、启停、重置密钥或设置通行密钥要求
   site origins [list|add <url> [--subdomains]|remove <url>] 管理其他访问地址；仅撤销失去覆盖的设备
   site region [地区]                       查看或设置中转地区（auto、apac、apac-ne、apac-se、wnam、enam、weur、eeur、oc、sam、afr、me）
   site network [--since TIME] [--until TIME] [--by 10m|1h]  网络异常与分段耗时报告
@@ -111,10 +111,11 @@ API 密钥、技能、工作流、系统提示词（目标同上）
   + t('  orders link delete LINK_ID  彻底删除一项已下架的服务及其使用码') + '\n'
   + t('  orders rooms  查看服务房间及共用额度') + '\n'
   + t('  storage attachment-limit [MiB]  查看或调整单个附件上限') + '\n'
+  + t('  storage workspace [set <目录> [--migrate] | reset [--migrate] | open]  查看、修改、恢复默认或打开默认工作区目录') + '\n'
   + t('  storage analyze  让 MOSS 盘点共议占用') + '\n'
   + t('  storage cache [clear] [--account NAME]  查看附件缓存或清理未使用的本机副本') + '\n'
   + t('  notify groups CHANNEL；notify group-enable|group-disable|group-clear-pending|group-sync CHANNEL CHAT_ID  管理 MOSS 群窗口') + '\n'
-  + t('  software [refresh | update ID | update --all | disable ID | enable ID]  查看本机 AI 软件的安装状态与版本、重新检测、更新 npm 全局安装的命令行软件，或临时停用、重新启用某一软件') + '\n'
+  + t('  software [refresh | connect ID [PATH] | install ID PACKAGE@VERSION | update ID | update --all | defer ID | cancel ID | disable ID | enable ID]  查看和检测本机软件，接入、按清单来源安装、更新、空闲后更新、取消等待、停用或启用') + '\n'
   + t('  moss-bots list|prepare|test|create|update|delete [BOT_ID] [--file JSON]  管理 MOSS 外部 Bot') + '\n'
   + t('    update 的 JSON 里 schedules[].handoff = {"room_id": 房间, "instruction": 指令} 设定定时任务完成后交给哪个房间（room_id 填 "steward" 交给主理人），留空为不转交') + '\n'
   + t('托管账号请使用管理员云空间；独立存储须使用独立的存储桶和 Key') + '\n'
@@ -455,7 +456,14 @@ async function site_command(call, [action, first, second], values) {
     return call('site/connect', { site: need(first, t('站点')), setup_key: second || '',
       ...(values.kind ? { kind: values.kind } : {}), ...(values.switch ? { switch: true } : {}), ...(values.force ? { force: true } : {}) });
   }
-  if (action === 'pair') return call('site/pair', { temporary: Boolean(values.temporary), without_passkey: Boolean(values['without-passkey']) });
+  if (action === 'pair') {
+    if (second) throw new Error(HELP);
+    if (!first) return call('site/totp');
+    if (first === 'regenerate') return call('site/totp', { action: first });
+    if (['on', 'off'].includes(first)) return call('site/totp', { action: 'update', enabled: first === 'on' });
+    if (['require-passkey', 'without-passkey'].includes(first)) return call('site/totp', { action: 'update', without_passkey: first === 'without-passkey' });
+    throw new Error(HELP);
+  }
   if (action === 'disconnect') return call('site/disconnect', values.force ? { force: true } : {});
   if (action === 'origins') {
     if ((!first || first === 'list') && !second) return call('site/origins');
@@ -701,10 +709,11 @@ const same_path = (left, right) => process.platform === 'win32'
 /** Run one `codiscuss admin` command and print its result as JSON. */
 export async function admin_cli(args, { client = panel_client, print = text => process.stdout.write(text) } = {}) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-    subdomains: { type: 'boolean' }, switch: { type: 'boolean' }, force: { type: 'boolean' }, kind: { type: 'string' }, temporary: { type: 'boolean' }, 'without-passkey': { type: 'boolean' },
+    subdomains: { type: 'boolean' }, switch: { type: 'boolean' }, force: { type: 'boolean' }, kind: { type: 'string' },
     data: { type: 'string' }, help: { type: 'boolean', short: 'h' }, 'no-isolate': { type: 'boolean' }, 'no-start': { type: 'boolean' },
     since: { type: 'string' }, until: { type: 'string' }, by: { type: 'string' }, weeks: { type: 'string' }, all: { type: 'boolean' },
     'project-data-root': { type: 'string' },
+    migrate: { type: 'boolean' },
     confirm: { type: 'boolean' },
     provider: { type: 'string' }, region: { type: 'string' }, bucket: { type: 'string' },
     url: { type: 'string' }, 'key-file': { type: 'string' }, 'use-admin': { type: 'boolean' }, 'retention-days': { type: 'string' }, test: { type: 'boolean' }, clear: { type: 'boolean' }, account: { type: 'string' },
@@ -716,6 +725,10 @@ export async function admin_cli(args, { client = panel_client, print = text => p
     'definition-file': { type: 'string' }, 'input-file': { type: 'string' }, 'request-id': { type: 'string' }, out: { type: 'string' }, requester: { type: 'string' },
   } });
   const [command, ...rest] = positionals;
+  // Pairing exposes the authenticator secret even when the request is read-only.
+  if (command === 'site' && rest[0] === 'pair' &&
+      (values['access-file'] !== undefined || process.env.DISCUSS_ACCESS_FILE !== undefined || process.env.DISCUSS_ACCESS !== undefined))
+    throw new Error(t('此窗口执行无权使用该命令。'));
   const data = data_home(values.data);
   // Members of the administrator's own instance act for the administrator; hosted accounts' members never do.
   const own_instance = same_path(process.env.DISCUSS_SERVICE_HOME || join(homedir(), '.codiscuss'), data);
@@ -774,6 +787,13 @@ export async function admin_cli(args, { client = panel_client, print = text => p
   }
   if (command === 'software') {
     const [action, id, ...extra] = rest;
+    if (['connect', 'install', 'defer', 'cancel'].includes(action)) {
+      if (!id || values.all || extra.length > 1 || (action === 'install' && !extra[0]) ||
+          (extra.length && !['connect', 'install'].includes(action))) throw new Error(HELP);
+      const result = await call('agent-software', { action, id, ...(extra[0] ? { [action === 'install' ? 'source' : 'path']: extra[0] } : {}) });
+      print(JSON.stringify(result, null, 2) + '\n');
+      return result;
+    }
     const update = action === 'update';
     const toggle = action === 'disable' || action === 'enable';
     if (extra.length || (action && !['refresh', 'update', 'disable', 'enable'].includes(action))
@@ -826,6 +846,13 @@ export async function admin_cli(args, { client = panel_client, print = text => p
       if (rest[0] === 'object') return object_storage_command(call, values, rest.slice(1));
       if (rest[0] === 'attachment-limit' && rest.length <= 2)
         return call('storage/attachment-limit', rest.length === 2 ? { limit_mib: checked_limit(Number(rest[1])) } : undefined);
+      if (rest[0] === 'workspace') {
+        if (rest.length === 1) return call('storage/workspace');
+        if (rest.length === 2 && rest[1] === 'open') return call('storage/workspace/open', {});
+        if (rest.length === 2 && rest[1] === 'reset') return call('storage/workspace', { reset: true, migrate: Boolean(values.migrate) });
+        if (rest.length === 3 && rest[1] === 'set') return call('storage/workspace', { path: rest[2], migrate: Boolean(values.migrate) });
+        throw new Error(HELP);
+      }
       if (rest.join(' ') === 'repair') return call('storage/repair', {});
       if (rest.join(' ') === 'repair logs' && values.confirm) return call('storage/repair', { logs: true, confirm: true });
       if (rest.length === 1 && rest[0] === 'clean') return call('storage/clean', {});

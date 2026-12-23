@@ -146,33 +146,37 @@ const health_summary = computed(() => {
   const host_item = reasons.find((item) => item.role === "host");
   const cand_items = reasons.filter((item) => item.role === "host_candidate");
   const other_items = reasons.filter((item) => item.role !== "host" && item.role !== "host_candidate");
-  const grouped = new Map();
+  const by_reason = new Map();
   for (const item of other_items) {
     const platform = health_platform_label(item);
     const reason = health_reason_label(item);
-    const key = `${platform}\0${reason}`;
-    grouped.set(key, { platform, reason, count: (grouped.get(key)?.count || 0) + 1 });
+    const bucket = by_reason.get(reason) || new Map();
+    bucket.set(platform, (bucket.get(platform) || 0) + 1);
+    by_reason.set(reason, bucket);
   }
-  const other_parts = [...grouped.values()].map(({ platform, reason, count }) => count > 1
-    ? t("{platform}（{count} 席）{reason}", { platform, count, reason })
-    : t("{platform}{reason}", { platform, reason }));
+  const other_parts = [...by_reason.entries()].map(([reason, platforms]) => {
+    const names = [...platforms.entries()].map(([platform, count]) => count > 1
+      ? t("{platform}×{count}", { platform, count })
+      : platform).join(t("、"));
+    return t("{items} {reason}", { items: names, reason });
+  });
   const clauses = [];
   if (host_item) {
     const host_params = { platform: health_platform_label(host_item), reason: health_reason_label(host_item) };
     clauses.push(health.status === "unavailable"
-      ? t("主持人（{platform}）{reason}且暂无可用备选", host_params)
-      : t("主主持人（{platform}）{reason}，已自动使用备选主持", host_params));
+      ? t("主持人 {platform} {reason}，无备选", host_params)
+      : t("主主持 {platform} {reason}，已切备选", host_params));
   }
   if (other_parts.length) {
     const items = other_parts.join(t("、"));
-    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员异常：{items}", { items }));
+    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员 {items}", { items }));
   }
   if (cand_items.length && health.status !== "unavailable") {
-    clauses.push(t("另有 {count} 个备选主持不可用", { count: cand_items.length }));
+    clauses.push(t("另有 {count} 个备选不可用", { count: cand_items.length }));
   }
   const main = clauses.join(t("；"));
   const tip = (host_item || health.status === "unavailable")
-    ? t("可在下方“主持人候选列表”点“+ 添加候选”补充备选。")
+    ? t("可在下方添加备选。")
     : "";
   return tip ? t("{summary}。{tip}", { summary: main, tip }) : main;
 });
@@ -460,7 +464,7 @@ function lease_text(lease) {
       <UButton class="service-back" icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :aria-label="t('返回服务列表')" @click="emit('back')" />
       <h2 class="order-detail-name" :title="link.title">{{ link.title }}</h2>
       <UBadge v-if="link.health?.status === 'degraded'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="warning" :title="health_summary">{{ t("降级运行") }}</UBadge>
-      <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap" size="sm" variant="soft" color="error" :title="health_summary">{{ t("异常需处理") }}</UBadge>
+      <UBadge v-else-if="link.health?.status === 'unavailable'" class="shrink-0 whitespace-nowrap order-health-badge is-unavailable" size="sm" variant="soft" color="warning" :title="health_summary">{{ t("异常需处理") }}</UBadge>
       <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="link.state === 'paused' ? 'neutral' : 'success'">{{ link.state === "paused" ? t("已暂停") : t("服务中") }}</UBadge>
       <div class="order-detail-tools">
         <UButton size="sm" color="neutral" variant="soft" :icon="link.state === 'paused' ? 'i-lucide-play' : 'i-lucide-pause'" :label="phone ? undefined : link.state === 'paused' ? t('恢复') : t('暂停')"
@@ -795,7 +799,7 @@ function lease_text(lease) {
 .order-health-banner { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 12px; line-height: 1.45; }
 .order-health-banner > :first-child { flex: none; width: 15px; height: 15px; }
 .order-health-banner.is-degraded { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 12%, transparent); color: var(--ui-warning, #e0a33a); }
-.order-health-banner.is-unavailable { background: color-mix(in srgb, var(--ui-error, #e5534b) 12%, transparent); color: var(--ui-error, #e5534b); }
+.order-health-banner.is-unavailable, .order-health-badge.is-unavailable { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 18%, transparent); color: color-mix(in srgb, var(--ui-warning, #e0a33a) 72%, #8a4200); --tw-ring-color: color-mix(in srgb, var(--ui-warning, #e0a33a) 32%, transparent); }
 .order-candidates-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ui-text-muted); }
 .order-candidates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .order-candidate-row { display: flex; align-items: center; gap: 6px; min-width: 0; }

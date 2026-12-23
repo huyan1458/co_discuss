@@ -3,10 +3,15 @@
  * The owner as an account: the owner's command-line sign-ins (which the owner's room members and hosted accounts without
  * their own Windows user use too), the owner's API keys, the skills in the owner's own folder, and its system prompts.
  */
+import { inject, provide, ref } from "vue";
+import { call } from "./api.js";
+import AgentSoftwareSettings from "../AgentSoftwareSettings.vue";
 import AccountEnv from "./AccountEnv.vue";
 import AccountKeys from "./AccountKeys.vue";
 import AccountWorkflows from "./AccountWorkflows.vue";
 import LoginCard from "./LoginCard.vue";
+const { notify } = inject("panel");
+provide("discussion", { view: ref({}), bridge: { local_request: call, notify } });
 </script>
 
 <template>
@@ -19,6 +24,10 @@ import LoginCard from "./LoginCard.vue";
       <article class="panel-card is-tall">
         <LoginCard target="_" :who="t('本机（你自己）')" />
         <p class="panel-sub" style="margin: 10px 4px 0; white-space: normal">{{ t('管理员房间中的成员及未隔离的托管账号均使用此处登录。Claude Code 建议使用 Setup Token（一次授权，有效期一年）。') }}</p>
+      </article>
+      <article class="panel-card is-tall">
+        <h3>{{ t('AI 软件') }}</h3>
+        <AgentSoftwareSettings />
       </article>
       <article class="panel-card is-tall"><AccountKeys account="" /></article>
       <article class="panel-card is-tall"><AccountEnv account="" /></article>

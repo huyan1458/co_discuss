@@ -122,10 +122,21 @@ function hide_workflow() {
 // Rows follow the room's speaking order; members who left are listed after it.
 const member_named = (name) => (free.value.members || []).find((member) => member.name === name);
 const away_names = computed(() => (free.value.members || []).filter((member) => member.status === "away").map((member) => member.name));
+const away_removable = computed(() => (free.value.members || []).filter((member) =>
+  member.status === "away" && member.role !== "host" && !external_of(member)));
+const away_remove_all_partial = computed(() => away_removable.value.length > 0 && away_removable.value.length < away_names.value.length);
+const away_remove_label = computed(() => away_remove_all_partial.value
+  ? t('移除 {count} 位', { count: away_removable.value.length })
+  : t('全部移除'));
+const away_remove_title = computed(() => away_remove_all_partial.value
+  ? t('移除可批量移除的 {count} 位已离开成员（跳过主持人与外部成员）', { count: away_removable.value.length })
+  : t('移除全部已离开的成员'));
 const speaking_order = ref(null);
 const selection = ref(null);
 const selection_anchor = ref("");
 const confirming_removal = ref(false);
+const confirming_away_removal = ref(false);
+const away_removing = ref(false);
 // The member whose 移除 from its menu waits for confirmation.
 const removing_member = ref(null);
 /** Titles of the 移除 confirmation: an external member's seat is removed, or its access revoked. */
@@ -222,6 +233,7 @@ function stop_selection() {
   selection.value = null;
   selection_anchor.value = "";
   confirming_removal.value = false;
+  confirming_away_removal.value = false;
 }
 function selection_escape(event) {
   if (event.key !== "Escape" || event.defaultPrevented || !selection.value || confirming_removal.value || menu_open.value) return;
@@ -244,12 +256,24 @@ async function change_selected_presence(action) {
   const current = selection.value;
   if (!current || presence_pending.value === current || !selected_members.value.length) return;
   if (selected_members.value.some(member => member.role === "host")) return;
+  if (action === "away" && selected_members.value.every(member => member.status === "away")) return;
   presence_pending.value = current;
   try {
     const saved = await act("change_members_presence", { action, members: selected_members.value });
     if (saved && selection.value === current) stop_selection();
   } finally {
     if (presence_pending.value === current) presence_pending.value = null;
+  }
+}
+
+async function remove_away_members() {
+  const targets = away_removable.value;
+  if (away_removing.value || !targets.length) return;
+  away_removing.value = true;
+  try {
+    await act("change_members_presence", { action: "remove", members: targets });
+  } finally {
+    away_removing.value = false;
   }
 }
 
@@ -579,8 +603,12 @@ const batch_menu = computed(() => {
     { label: t("项目权限"), icon: "i-lucide-folder-lock" }));
   const description = members.some(member => member.role === "host") ? t("主持人不能批量离开或移除") : undefined;
   const presence = { disabled: Boolean(description) || presence_pending.value === selection.value, description };
+  const all_away = members.every(member => member.status === "away");
+  const away_item = all_away && !description
+    ? { disabled: true, description: t("所选成员已全部离开") }
+    : presence;
   return [[{ type: "label", label: t("已选 {count} 位", { count: members.length }) }], settings,
-    [{ ...presence, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
+    [{ ...away_item, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
       { ...presence, label: t("移除"), icon: "i-lucide-trash-2", color: "error", onSelect: () => { confirming_removal.value = true; } }]];
 });
 
@@ -831,6 +859,11 @@ watch(() => room.value.id, () => { starting.value = false; });
     <section class="pb-section" :aria-label="t('发言顺序')">
       <h4>{{ t('发言顺序') }}</h4>
       <SpeakingOrder ref="speaking_order" :away="away_names" :round="current_round" :selecting="Boolean(selection)" @enter="enter_order_member" @leave="card_leave" @press="card_close" @select="select_order_member">
+        <template v-if="can_select && !selection && away_removable.length" #away-actions>
+          <button type="button" class="pb-away-remove-all" :disabled="away_removing" :title="away_remove_title" @click.stop="confirming_away_removal = true">
+            {{ away_remove_label }}
+          </button>
+        </template>
         <template #selection="{ memberName }">
           <span class="pb-member-check" :title="selection_blocked(member_named(memberName)) || undefined">
             <input type="checkbox" :checked="selection.has(memberName)" :disabled="presence_pending === selection || Boolean(selection_blocked(member_named(memberName)))"
@@ -875,6 +908,8 @@ watch(() => room.value.id, () => { starting.value = false; });
       <UButton v-else-if="!room.archived" icon="i-lucide-plus" :label="t('邀请 AI 加入')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block pb-action-add" @click="invite_workflow_id = ''; inviting = true" />
       <ConfirmDialog v-model:open="confirming_removal" :title="t('移除所选成员？')" :description="t('所选成员将移出房间名单。')" :items="selected_members.map(member => bridge.display_name(member.name))"
         :confirm-label="t('移除')" danger @confirm="change_selected_presence('remove')" />
+      <ConfirmDialog v-model:open="confirming_away_removal" :title="t('移除全部已离开成员？')" :description="t('以下已离开的成员将移出房间名单。')" :items="away_removable.map(member => bridge.display_name(member.name))"
+        :confirm-label="t('移除')" danger @confirm="remove_away_members" />
       <ConfirmDialog :open="Boolean(removing_member)" :title="removal_title(removing_member)" :description="removal_description(removing_member)"
         :confirm-label="t('移除')" danger @update:open="(open) => { if (!open) removing_member = null; }"
         @confirm="confirm_member_removal" />
@@ -931,6 +966,9 @@ watch(() => room.value.id, () => { starting.value = false; });
 .pb-presence-bar > span::after { content: attr(data-total); visibility: hidden; height: 0; }
 .pb-presence-bar { display: flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 32px; margin-top: 8px; font-size: 12px; }
 .pb-member.is-away { opacity: .6; }
+.pb-away-remove-all { flex: none; margin: -2px -6px -2px 0; padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--ui-text-dimmed); font: inherit; line-height: 1.25; cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+.pb-away-remove-all:hover:not(:disabled), .pb-away-remove-all:focus-visible:not(:disabled) { color: var(--ui-error, #ef4444); background: color-mix(in srgb, var(--ui-error, #ef4444) 10%, transparent); }
+.pb-away-remove-all:disabled { opacity: .5; cursor: default; }
 .pb-member.is-locatable { cursor: pointer; }
 /* The speaking order bleeds 8px past the section on each side (SpeakingOrder.vue); this list does the same so rows line up. */
 .pb-ended-members { display: flex; flex-direction: column; gap: 6px; margin: 6px -8px 0; padding: 0; list-style: none; }

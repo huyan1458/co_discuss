@@ -1011,7 +1011,9 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 /* The sending card reads like the saved one it becomes; only its status word is quieter. */
 .channel-sending-status { color: #929aa7; }
 .channel-empty { flex: 1; min-height: 230px; width: 100%; max-width: var(--channel-reading-width); margin-inline: auto; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 32px; }
-.channel-empty > [class*="icon"] { font-size: 32px; color: #9aa4bc; margin-bottom: 14px; }
+.channel-empty > [class*="icon"], .channel-empty > .channel-empty-orb { font-size: 32px; color: #9aa4bc; margin-bottom: 14px; }
+.channel-empty > .channel-empty-orb { width: 32px; height: 32px; flex: none; }
+.channel-empty-orb > canvas { max-width: 100%; max-height: 100%; }
 .channel-empty h2 { color: #f1f3f7; font-size: 23px; line-height: 35px; font-weight: 650; }
 .channel-empty p { color: #a9b1c0; font-size: 14px; margin: 9px 0 22px; }
 .channel-empty h2 + .workflow-quick-start { margin-top: 22px; }
@@ -1036,7 +1038,8 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 @media (max-width: 700px) {
   /* Half the column is too narrow on a phone; the workflow list shows one row instead, so the blank room fills about half the screen. */
   .channel-empty { flex: none; min-height: 0; justify-content: flex-start; padding: 20px 16px 16px; --quick-start-cards: 56px; }
-  .channel-empty > [class*="icon"] { font-size: 22px; margin-bottom: 8px; }
+  .channel-empty > [class*="icon"], .channel-empty > .channel-empty-orb { font-size: 22px; margin-bottom: 8px; }
+  .channel-empty > .channel-empty-orb { width: 22px; height: 22px; }
   .channel-empty h2 { font-size: 18px; line-height: 27px; }
   .channel-empty p { font-size: 13px; line-height: 21px; margin: 6px 0 12px; }
   .channel-empty h2 + .workflow-quick-start { margin-top: 12px; }

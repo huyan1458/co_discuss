@@ -803,11 +803,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 11px; margin-bottom: 18px; }
 /* A roster card: 3:4, the picture or pet, the platform's mark, the add button and the name with its model. */
 .roster-entry { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 11px; background: #14151a; cursor: pointer; outline: none; touch-action: manipulation;
+  transform: translate3d(0, 0, 0); backface-visibility: hidden;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); transition: transform .18s cubic-bezier(.2, .9, .3, 1), box-shadow .18s; }
-.roster-entry:focus-visible { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); }
+.roster-entry:focus-visible { z-index: 1; transform: translate3d(0, -4px, 0); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); }
 /* Hover effects only where a pointer hovers: on iOS a tap that would reveal hover content is spent on the hover,
    so selecting a card took two taps (room #37273). */
-@media (hover: hover) { .roster-entry:hover { z-index: 1; transform: translateY(-4px) scale(1.03); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); } }
+@media (hover: hover) { .roster-entry:hover { z-index: 1; transform: translate3d(0, -4px, 0); box-shadow: 0 16px 30px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .2); } }
 .roster-entry.is-unconfigured { filter: grayscale(1); opacity: .5; }
 .roster-entry.is-dragging { opacity: .4; }
 .roster-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; user-select: none; }

@@ -21,5 +21,5 @@ These six terms tell you where to open a room and who will receive your request.
 | Member panel, right panel | Right sidebar |
 | Nickname | **Display name** |
 | Antigravity, agy | The local member named Gemini uses Antigravity CLI (command `agy`) or Antigravity App. Gemini is also available separately as a model API. |
-| One-time binding token | An **Access code** contains the site information and token used to bind a computer. A phone uses a **Pairing code** to pair with that computer. |
+| One-time binding token | An **Access code** contains the site information and token used to bind a computer. A phone uses a **6-digit 2FA code** to pair with that computer. |
 | Trusted device | When lending an AI, this corresponds to **Local access** set to **Unrestricted**. |

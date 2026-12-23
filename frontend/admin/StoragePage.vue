@@ -314,13 +314,67 @@ async function clear_object_storage() {
   if (result) { show_object_storage(result, { connection }); notify("info", t("已清除")); }
 }
 onMounted(load_object_storage);
+// Owner's default workspace location for rooms created without a project folder.
+const workspace = ref(null);
+const workspace_loading = ref(false);
+const workspace_saving = ref(false);
+const workspace_opening = ref(false);
+const workspace_modal_open = ref(false);
+const workspace_modal_mode = ref("set");
+const workspace_input = ref("");
+const workspace_migrate = ref(false);
+async function load_workspace() {
+  if (workspace_loading.value) return;
+  workspace_loading.value = true;
+  try { workspace.value = await call("storage/workspace"); }
+  catch (failure) { notify("error", failure.message); }
+  finally { workspace_loading.value = false; }
+}
+function open_workspace_modal(mode) {
+  workspace_modal_mode.value = mode;
+  workspace_input.value = mode === "reset" ? (workspace.value?.default_path || "") : (workspace.value?.path || "");
+  workspace_migrate.value = false;
+  workspace_modal_open.value = true;
+}
+async function open_workspace_dir() {
+  if (workspace_opening.value || !workspace.value?.exists) return;
+  workspace_opening.value = true;
+  try { await call("storage/workspace/open", {}); }
+  catch (failure) { notify("error", failure.message); }
+  finally { workspace_opening.value = false; }
+}
+async function save_workspace() {
+  if (workspace_saving.value) return;
+  const reset = workspace_modal_mode.value === "reset";
+  const next_path = workspace_input.value.trim();
+  if (!reset && !next_path) {
+    notify("error", t("请填写有效的绝对路径"));
+    return;
+  }
+  workspace_saving.value = true;
+  try {
+    const result = await call("storage/workspace", reset ? { reset: true, migrate: workspace_migrate.value } : { path: next_path, migrate: workspace_migrate.value });
+    workspace.value = result;
+    workspace_modal_open.value = false;
+    if (result.migrated) {
+      notify("info", t("已更新工作区目录，复制 {copied} 项并更新 {rooms} 个快速房间；原目录保留作备份，重启服务后生效。", { copied: result.copied, rooms: result.updated_rooms }));
+    } else {
+      notify("info", reset ? t("已恢复默认工作区目录，仅对新建快速房间生效。") : t("已更新默认工作区目录，仅对新建快速房间生效。"));
+    }
+  } catch (failure) {
+    notify("error", failure.message);
+  } finally {
+    workspace_saving.value = false;
+  }
+}
+onMounted(load_workspace);
 watch(object_account, switch_object_account, { flush: "sync" });
 // A removed hosted account falls back to the owner.
 watch(() => state.value.accounts, (accounts) => {
   if (object_account.value && !accounts.some(item => item.name === object_account.value)) object_account.value = "";
 });
 onMounted(() => { if (!raw.value && !loading.value) load_storage(); });
-watch(refreshed, () => load_storage());
+watch(refreshed, () => { load_storage(); load_workspace(); });
 </script>
 
 <template>
@@ -532,6 +586,38 @@ watch(refreshed, () => load_storage());
       </div>
     </template>
 
+    <h3 class="panel-section-title"><UIcon name="i-lucide-folder-cog" />{{ t("默认工作区目录") }}</h3>
+    <div class="panel-rows">
+      <div class="panel-row storage-summary-row">
+        <div class="panel-tile"><UIcon name="i-lucide-folder" /></div>
+        <div class="panel-main">
+          <div class="panel-title">
+            {{ t("快速房间工作区") }}
+            <span class="panel-tag is-gray">{{ workspace ? (workspace.is_default ? t("默认位置") : t("自定义位置")) : "—" }}</span>
+          </div>
+          <span class="panel-sub storage-workspace-path">
+            <template v-if="workspace">
+              {{ workspace.path }}
+              · {{ t("{folders} 个文件夹 · {rooms} 个快速房间", { folders: workspace.folder_count, rooms: workspace.room_count }) }}
+              <template v-if="!workspace.exists"> · {{ t("目录不存在") }}</template>
+            </template>
+            <template v-else>{{ t("正在读取…") }}</template>
+          </span>
+        </div>
+        <div class="panel-side storage-object-actions">
+          <button type="button" class="panel-button is-outline is-small" :disabled="!workspace?.exists || workspace_opening" :title="workspace && !workspace.exists ? t('目录不存在') : undefined" @click="open_workspace_dir">
+            <UIcon name="i-lucide-folder-open" />{{ t("打开目录") }}
+          </button>
+          <button type="button" class="panel-button is-outline is-small" :disabled="!workspace || workspace_saving" @click="open_workspace_modal('set')">
+            {{ t("更改…") }}
+          </button>
+          <button type="button" class="panel-button is-outline is-small" :disabled="!workspace || workspace.is_default || workspace_saving" :title="workspace?.is_default ? t('当前已是默认位置') : undefined" @click="open_workspace_modal('reset')">
+            {{ t("恢复默认") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <h3 class="panel-section-title">
       <UIcon name="i-lucide-cloud-upload" />{{ t("云空间（对象存储）") }}
       <span class="panel-tag" :class="object_storage?.configured ? 'is-green' : 'is-gray'">{{ !object_storage ? t("读取中…") : object_storage.configured ? t("已配置") : t("未配置") }}</span>
@@ -614,10 +700,41 @@ watch(refreshed, () => load_storage());
       </div>
     </template>
   </UModal>
+  <UModal :open="workspace_modal_open" :title="workspace_modal_mode === 'reset' ? t('恢复默认工作区目录') : t('更改默认工作区目录')" @update:open="(open) => { if (!open && !workspace_saving) workspace_modal_open = false; }">
+    <template #body>
+      <div class="storage-workspace-form">
+        <label class="panel-field">
+          {{ workspace_modal_mode === "reset" ? t("将恢复为") : t("新工作区目录（绝对路径）") }}
+          <input v-model="workspace_input" class="panel-input" type="text" spellcheck="false" :readonly="workspace_modal_mode === 'reset'" :disabled="workspace_saving" placeholder="E:\codiscuss-workspace">
+          <small>{{ t("新建未选项目目录的快速房间会放在这里；不能放在共议私有数据目录（.codiscuss）内部。") }}</small>
+        </label>
+        <label class="storage-workspace-radio">
+          <input v-model="workspace_migrate" type="radio" :value="false" :disabled="workspace_saving">
+          <span>{{ t("仅对新建快速房间生效（已有房间保持原路径）") }}</span>
+        </label>
+        <label class="storage-workspace-radio">
+          <input v-model="workspace_migrate" type="radio" :value="true" :disabled="workspace_saving">
+          <span>{{ t("同时复制已有文件并更新快速房间引用（保留原目录作备份）") }}</span>
+        </label>
+        <small v-if="workspace_migrate" class="storage-workspace-note">{{ t("迁移后会更新 {count} 个快速房间的配置路径，重启本地服务后生效。", { count: workspace?.room_count || 0 }) }}</small>
+      </div>
+      <div class="panel-form-foot">
+        <button type="button" class="panel-button is-plain" :disabled="workspace_saving" @click="workspace_modal_open = false">{{ t("取消") }}</button>
+        <button type="button" class="panel-button is-primary" :disabled="workspace_saving || (workspace_modal_mode === 'set' && !workspace_input.trim())" @click="save_workspace">
+          {{ workspace_saving ? t("保存中…") : t("确认") }}
+        </button>
+      </div>
+    </template>
+  </UModal>
 </template>
 
 <style scoped>
 .storage-danger { color: var(--panel-red); }
+.storage-workspace-path { overflow-wrap: anywhere; }
+.storage-workspace-form { display: flex; flex-direction: column; gap: 10px; }
+.storage-workspace-radio { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; cursor: pointer; }
+.storage-workspace-radio input { margin-top: 3px; }
+.storage-workspace-note { color: var(--panel-muted); font-size: 12px; line-height: 1.5; }
 .storage-repair-size { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 12px; border-radius: 12px; background: var(--panel-tint); font-size: 14px; }
 .storage-repair-size strong { font-variant-numeric: tabular-nums; }
 .storage-repair-kept { margin: 12px 0 0; padding-left: 18px; color: var(--panel-muted); font-size: 13px; line-height: 1.6; }

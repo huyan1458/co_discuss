@@ -7,6 +7,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { t } from './i18n.mjs';
 import { atomic_json } from './files.mjs';
 import { b64url, from_b64url, verify_assertion, verify_registration } from './webauthn.mjs';
 
@@ -23,21 +24,13 @@ const LOCK_WAIT_MS = 3000;
 const LOCK_STALE_MS = 10000;
 const DAY_MS = 86400000;
 export const DEVICE_DAYS = 30;
-const TEMPORARY_DAYS = 1;
 // An expired device may still renew itself with its passkey for this long; after that it pairs again.
 const RENEW_GRACE_DAYS = 30;
 // A paired device works for this long after its passkey confirms it, then asks again: once a day, not per room.
 export const UNLOCK_MS = 24 * 3600000;
-const PAIRING_MS = 120000;
-const PAIRING_ATTEMPTS = 5;
 const CHALLENGE_MS = 120000;
 
 const LABEL_LIMIT = 60;
-// Crockford base32 without I, L, O, U: 12 characters carry 60 random bits.
-const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const CODE_LENGTH = 12;
-const PAIR_CONTEXT = 'codiscuss-pair-v1';
-const PAIRED_CONTEXT = 'codiscuss-paired-v1';
 // RFC 6238 TOTP (SHA-1, 6 digits, 30 s) — compatible with Google Authenticator and sites like https://2fa.cn/.
 const TOTP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const TOTP_PERIOD_SEC = 30;
@@ -72,12 +65,12 @@ function with_lock(home, task) {
   try {
     const file = join(home, DEVICES_FILE);
     const registry = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-    registry.devices ||= {}; registry.pairings ||= {}; registry.challenges ||= {};
+    registry.devices ||= {}; registry.challenges ||= {};
+    delete registry.pairings; // Retire pending legacy codes on the next write.
     // Per-room write grants were replaced by the daily unlock.
     delete registry.write_grants;
     const now = Date.now();
     // Drop what has expired so the file stays small and nothing stale can be used.
-    for (const [key, item] of Object.entries(registry.pairings)) if (item.expires_at <= now) delete registry.pairings[key];
     for (const [key, item] of Object.entries(registry.challenges)) if (item.expires_at <= now) delete registry.challenges[key];
     for (const [key, device] of Object.entries(registry.devices)) if (device.expires_at + RENEW_GRACE_DAYS * DAY_MS <= now) delete registry.devices[key];
     // Saved even when the task refuses: a used challenge or a counted failure must not come back.
@@ -221,6 +214,21 @@ function build_totp_view(totp, { site = '', machine = '', fingerprint = '', name
   };
 }
 
+export function device_totp(home, meta, { action = 'status', origin = meta.site, enabled, without_passkey } = {}) {
+  const address = origin === meta.site ? origin : rule_address(origin, false);
+  require_origin(read_registry(home), meta.site, address);
+  let status;
+  if (action === 'status') status = get_totp_status(home, { ...meta, ensure: true });
+  else if (action === 'update') status = update_totp_settings(home, { ...meta, enabled, without_passkey });
+  else if (action === 'regenerate') status = regenerate_totp(home, meta);
+  else throw new Error(t('未知的 2FA 操作'));
+  const { machine, fingerprint, code } = status;
+  const ip = /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(address).hostname);
+  const url = status.enabled && (!ip || status.without_passkey)
+    ? `${address}/#pair=${code}${machine ? '&machine=' + machine : ''}${fingerprint ? '&fp=' + fingerprint : ''}${status.without_passkey ? '&nopk=1' : ''}` : '';
+  return { ...status, url };
+}
+
 /** Read current TOTP pairing status (creating an initial secret on first use if requested). */
 export function get_totp_status(home, { site = '', machine = '', fingerprint = '', name = 'CoDiscuss', ensure = false } = {}) {
   if (!ensure) {
@@ -270,101 +278,43 @@ export function update_totp_settings(home, { site = '', machine = '', fingerprin
   });
 }
 
-/** The proof a new browser sends: the code authenticates its public key for one computer. */
-export function pairing_proof(code, machine_id, jwk) {
-  return createHmac('sha256', normal_code(code)).update(`${PAIR_CONTEXT}\n${machine_id}\n${b64url(raw_point(jwk))}`).digest('base64url');
-}
-
-/**
- * What the computer answers a pairing with: only a holder of the code can make it, and it names this computer's own
- * keys, so a new browser that was handed another computer's keys by the website sees that they do not match.
- */
-export function computer_proof(code, machine_id, fingerprint, jwk) {
-  return createHmac('sha256', normal_code(code)).update(`${PAIRED_CONTEXT}\n${machine_id}\n${fingerprint}\n${b64url(raw_point(jwk))}`).digest('base64url');
-}
-
-/**
- * The challenge a new device's passkey signs while pairing: bound to the code shown here and to the device's own key,
- * so the passkey is created in the same step, while the user is at this computer.
- */
-export function pairing_passkey_challenge(code, jwk) {
-  return b64url(createHash('sha256').update(`codiscuss-pair-passkey\n${normal_code(code)}\n${b64url(raw_point(jwk))}`).digest());
-}
-
 /** A short fingerprint of this computer's keys, shown in the QR link so the new device can check what the website hands it. */
 export function machine_fingerprint(link) {
   const ecdh = link.public_key, sign = link.sign_public_key;
   return createHash('sha256').update(`${ecdh.x}.${ecdh.y}.${sign.x}.${sign.y}`).digest('hex').slice(0, 32);
 }
 
-/**
- * Start a pairing at this computer's own screen: a 12-character code, valid two minutes, and the link a camera can open.
- * `without_passkey` lets this one pairing go without a passkey (a browser that cannot create one); only the person at
- * this computer can allow it, never the new device's page.
- */
-export function start_pairing(home, { site, origin = site, machine = '', fingerprint = '', temporary = false, without_passkey = false, by = 'computer' }) {
-  const bytes = randomBytes(CODE_LENGTH);
-  const code = Array.from(bytes, byte => CODE_ALPHABET[byte & 31]).join('');
-  audit(home, { event: 'pairing.started', by, temporary: Boolean(temporary), without_passkey: Boolean(without_passkey) });
-  return with_lock(home, (registry, now) => {
-    const id = randomBytes(8).toString('hex');
-    if (origin !== site) origin = rule_address(origin, false);
-    require_origin(registry, site, origin);
-    registry.pairings[id] = { site, origin, code, temporary: Boolean(temporary), without_passkey: Boolean(without_passkey), by, expires_at: now + PAIRING_MS, failures: 0 };
-    return { code: `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}`, expires_at: now + PAIRING_MS, temporary: Boolean(temporary),
-      without_passkey: Boolean(without_passkey), machine, ...(site ? { url: `${origin}/#pair=${code}${machine ? `&machine=${machine}` : ''}${fingerprint ? `&fp=${fingerprint}` : ''}${without_passkey ? '&nopk=1' : ''}` } : {}) };
-  });
-}
-
 /** Whether a device may renew itself with its passkey after expiring: kept devices with a passkey only. */
 const renewable = device => device.passkeys.length > 0 && !device.temporary;
 
 /**
- * Record a paired device with its passkey, if it has one: thirty days, or one day for a temporary one. A device paired
+ * Record a paired device with its passkey, if it has one: thirty days. A device paired
  * without a passkey (allowed at this computer for that pairing) is trusted by its device key alone and never locks.
  */
-function add_device(registry, now, { public_key, label, temporary, by, passkey, site, origin }) {
+function add_device(registry, now, { public_key, label, by, passkey, site, origin }) {
   const id = device_id_of(public_key);
   registry.devices[id] = { site, origin, public_key: { kty: 'EC', crv: 'P-256', x: public_key.x, y: public_key.y }, label: clean_label(label), by,
-    temporary: Boolean(temporary), created_at: now, expires_at: now + (temporary ? TEMPORARY_DAYS : DEVICE_DAYS) * DAY_MS, passkeys: passkey ? [passkey] : [],
+    temporary: false, created_at: now, expires_at: now + DEVICE_DAYS * DAY_MS, passkeys: passkey ? [passkey] : [],
     // Pairing itself was confirmed at this computer, so the device starts unlocked.
-    unlocked_until: Math.min(now + UNLOCK_MS, now + (temporary ? TEMPORARY_DAYS : DEVICE_DAYS) * DAY_MS) };
-  return { device_id: id, expires_at: registry.devices[id].expires_at, temporary: Boolean(temporary) };
+    unlocked_until: Math.min(now + UNLOCK_MS, now + DEVICE_DAYS * DAY_MS) };
+  return { device_id: id, expires_at: registry.devices[id].expires_at, temporary: false };
 }
 
 /**
  * A new browser proves it holds a live code shown at this computer and brings the passkey it just created for it; a
- * wrong proof counts against every waiting code. `link` holds this computer's keys, which the answer vouches for.
+ * wrong proof counts toward the TOTP lockout. `link` holds this computer's keys, which the answer vouches for.
  */
 export function pair_device(home, machine_id, site, { public_key, label, proof, passkey: credential, origin: browser_origin }, link) {
   if (typeof proof !== 'string' || !proof) throw new Error('缺少配对证明');
   device_id_of(public_key);
   const paired = with_lock(home, (registry, now) => {
     const supplied = Buffer.from(proof);
-    for (const [id, pairing] of Object.entries(registry.pairings)) {
-      const expected = Buffer.from(pairing_proof(pairing.code, machine_id, public_key));
-      if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) {
-        // Going without a passkey drops the daily confirmation, so only the person at this computer may allow it.
-        if (!credential && !pairing.without_passkey) {
-          throw Object.assign(new Error('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上添加设备时勾选“免通行密钥”，再重新扫码'), { need: 'passkey' });
-        }
-        const chosen = pairing.origin || site;
-        const { origin, rp_id } = require_origin(registry, site, credential ? credential_origin(credential) : (browser_origin || site));
-        if ((pairing.site && pairing.site !== site) || origin !== chosen) throw new Error('通行密钥来自其他网站');
-        delete registry.pairings[id];
-        const passkey = credential && verify_registration(credential, { challenge: pairing_passkey_challenge(pairing.code, public_key), origin, rp_id });
-        if (passkey) passkey.origin = origin;
-        const added = add_device(registry, now, { public_key, label, temporary: pairing.temporary, by: pairing.by, passkey, site, origin });
-        audit(home, { event: 'device.paired', device: added.device_id, label: clean_label(label), by: pairing.by, temporary: pairing.temporary, passkey: Boolean(passkey) });
-        return link ? { ...added, proof: computer_proof(pairing.code, machine_id, machine_fingerprint(link), public_key) } : added;
-      }
-    }
     // Check RFC 6238 TOTP (6-digit dynamic code) if enabled, allowing ±1 step for clock skew and single-use per step.
     const totp = registry.totp;
     if (totp?.enabled && totp.secret) {
       if (totp.locked_until && now < totp.locked_until) {
         const secs = Math.max(1, Math.ceil((totp.locked_until - now) / 1000));
-        throw new Error(`2FA 尝试次数过多，已锁定，请 ${secs} 秒后再试或重新生成密钥`);
+        throw new Error(t('2FA 尝试次数过多，已锁定，请 {secs} 秒后再试或重新生成密钥', { secs }));
       }
       const current_step = Math.floor(now / 1000 / TOTP_PERIOD_SEC);
       for (const offset of [0, -1, 1]) {
@@ -374,7 +324,7 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
         const expected = Buffer.from(totp_pairing_proof(candidate, machine_id, public_key));
         if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) {
           if (!credential && !totp.without_passkey) {
-            throw Object.assign(new Error('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上开启 2FA 的“免通行密钥”后再试'), { need: 'passkey' });
+            throw Object.assign(new Error(t('这台设备没有创建通行密钥。如果它的浏览器确实不支持，请在电脑上开启 2FA 的“免通行密钥”后再试')), { need: 'passkey' });
           }
           const { origin, rp_id } = require_origin(registry, site, credential ? credential_origin(credential) : (browser_origin || site));
           totp.last_used_step = step;
@@ -382,7 +332,7 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
           totp.locked_until = 0;
           const passkey = credential && verify_registration(credential, { challenge: totp_passkey_challenge(candidate, public_key), origin, rp_id });
           if (passkey) passkey.origin = origin;
-          const added = add_device(registry, now, { public_key, label, temporary: false, by: 'totp', passkey, site, origin });
+          const added = add_device(registry, now, { public_key, label, by: 'totp', passkey, site, origin });
           audit(home, { event: 'device.paired', device: added.device_id, label: clean_label(label), by: 'totp', temporary: false, passkey: Boolean(passkey) });
           return link ? { ...added, proof: totp_computer_proof(candidate, machine_id, machine_fingerprint(link), public_key) } : added;
         }
@@ -394,10 +344,9 @@ export function pair_device(home, machine_id, site, { public_key, label, proof, 
       }
     }
     // The failure is saved before refusing, so guesses stay limited.
-    for (const [id, pairing] of Object.entries(registry.pairings)) if (++pairing.failures >= PAIRING_ATTEMPTS) delete registry.pairings[id];
     return null;
   });
-  if (!paired) throw new Error('配对码不对或已过期，请在电脑上重新生成');
+  if (!paired) throw new Error(t('2FA 动态码无效、已用或已过期，请使用新的 6 位动态码'));
   return paired;
 }
 
@@ -494,7 +443,7 @@ export function site_device_count(home, site) {
 }
 
 /**
- * Forget every device and pending pairing made through one online site, with its extra pairing addresses: once the
+ * Forget every device made through one online site, with its extra pairing addresses: once the
  * computer leaves that site they must not carry over into the list signed for the next one. Only those recorded with this
  * site go: a device from before sites were recorded is kept, as it may belong to another binding. Returns the count removed.
  */
@@ -502,7 +451,6 @@ export function revoke_site_devices(home, site) {
   const removed = with_lock(home, registry => {
     let count = 0;
     for (const [id, device] of Object.entries(registry.devices)) if (device.site === site) { delete registry.devices[id]; count += 1; }
-    for (const [id, pairing] of Object.entries(registry.pairings)) if (pairing.site === site) delete registry.pairings[id];
     if (registry.origins) delete registry.origins[site];
     return count;
   });
@@ -552,7 +500,7 @@ function origin_allowed(site, rules, origin) {
   });
 }
 
-/** Apply the rule change and revoke any devices and pending pairings it no longer covers. */
+/** Apply the rule change and revoke any devices it no longer covers. */
 export function update_pairing_origins(home, site, action, value, subdomains = false) {
   if (!['add', 'remove'].includes(action) || typeof subdomains !== 'boolean') throw new Error('其他访问地址无效');
   const origin = rule_address(value, subdomains || action === 'remove');
@@ -567,10 +515,8 @@ export function update_pairing_origins(home, site, action, value, subdomains = f
     rules = rules.filter(rule => rule.origin !== target);
     if (action === 'add') rules.push({ origin, subdomains });
     registry.origins[site] = rules;
-    for (const records of [registry.devices, registry.pairings]) {
-      for (const [id, record] of Object.entries(records)) {
-        if (record.site === site && !origin_allowed(site, rules, record.origin || site)) delete records[id];
-      }
+    for (const [id, record] of Object.entries(registry.devices)) {
+      if (record.site === site && !origin_allowed(site, rules, record.origin || site)) delete registry.devices[id];
     }
     return pairing_addresses(site, rules);
   });

@@ -5,8 +5,8 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "f936cf22f0d5c4ab7632fa76f96a5017080c3f174adfc2ed2a05630702ca10fa",
-      "size": 890404,
+      "sha256": "cdaf141ea2f56759937e36992d1d7ddef8ff016efb0fc67ed0e2f0fd5e550a6a",
+      "size": 889999,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
@@ -25,8 +25,8 @@
       "type": "text/css; charset=utf-8"
     },
     "/guest.js": {
-      "sha256": "f2431d836d525cf092589ec235f5c9d718367ab970ee45b3ba627884d2b40b7d",
-      "size": 720481,
+      "sha256": "c19345dbb77262b26a8b7c151e3741fab64599d622394be2a063c0a64bbf16bb",
+      "size": 720990,
       "type": "text/javascript; charset=utf-8"
     },
     "/guest/index.html": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "00b5382adefa56e0337bea558254ca734dfa3d1bb4f88ed4fc7e1c328e849107",
-      "size": 858809,
+      "sha256": "7a8ad06d41e11dcb4c716ad1c3ac6c277ec951535a88f2d52a2fdb2104cb5676",
+      "size": 863289,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "b0acd8b5a6c4f4c13fb22dfd15ce432a3e288c93485209beb7053f8a2d2aa0c1",
-      "size": 1114607,
+      "sha256": "347f8361270ee4728b9718f3de5578f62199c053b393aa5ff7fee58c4eb6ee4d",
+      "size": 1117198,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "09b62260453b586534984af46b4f3715faeeda120e3258a75670a681cd36561c",
-      "size": 4959451,
+      "sha256": "cb3b629781b88131fc6765c8ddb9326b92c70d8bbcee5f765275c2002220603d",
+      "size": 4969093,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1540,5 +1540,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "nJvgDSNLJNsDahHLiHtz4ac5S-Nu4RExEGdDxfBpTp_-4n5Hlj6Ln5_sMmbIyADxb8IJz1VQP2SoKDL591M8AA"
+  "signature": "wHP0vlWhHJE5yVlcIKZSp_ieTw8QGh2MgVbfcyFITEykq68m3tXx_ImG8YsLJkOCzD75w9JNr9-MkW1-o_yeBw"
 }

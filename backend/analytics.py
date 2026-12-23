@@ -615,6 +615,17 @@ def sealed_periods(connection, mode, rooms, dates):
     return periods, len(retained), daily
 
 
+def _day_bounds(days, zone, tz_name):
+    """Return UTC Unix timestamps for each local midnight in `days`."""
+    if zone is not None:
+        return [int(datetime.combine(day, time.min, zone).timestamp()) for day in days]
+    # Limit each ICU subprocess command line on Windows.
+    bounds = []
+    for offset in range(0, len(days), 100):
+        bounds.extend(node_calendar(tz_name, *map(str, days[offset:offset + 100])))
+    return bounds
+
+
 def daily_overview(dates, facts, executions, sealed_days, now, window=None):
     """Split running intervals at local midnight, including 23- and 25-hour days."""
     zone = report_zone(dates["tz"])
@@ -626,13 +637,7 @@ def daily_overview(dates, facts, executions, sealed_days, now, window=None):
         first, end = map(date.fromisoformat, (dates["from"], dates["to"]))
         win_start = win_end = None
     days = [first + timedelta(days=i) for i in range((end-first).days + 1)]
-    if zone is not None:
-        bounds = [int(datetime.combine(day, time.min, zone).timestamp()) for day in days]
-    else:
-        # Limit each ICU subprocess command line on Windows.
-        bounds = []
-        for offset in range(0, len(days), 100):
-            bounds.extend(node_calendar(dates["tz"], *map(str, days[offset:offset+100])))
+    bounds = _day_bounds(days, zone, dates["tz"])
     lo = max(bounds[0], win_start) if win_start is not None else bounds[0]
     hi = min(bounds[-1], win_end) if win_end is not None else bounds[-1]
     rows = []
@@ -821,7 +826,7 @@ def snapshot(connection, params, cache, now):
                   members=members, models=models, workflows=workflow_stats(connection, attempts),
                   token_weights=TOKEN_WEIGHTS,
                   room_performance=room_performance(connection, requests, (earlier_attempts, attempts), (previous, start, end)),
-                  usage_statistics=usage_statistics(connection, dates, (start, end), local_date, report_zone, service_home),
+                  usage_statistics=usage_statistics(connection, dates, (start, end), local_date, report_zone, service_home, _day_bounds),
                   scheduler=scheduler,
                   issues=attention_issues(connection, attempts, earlier_attempts, revived, (previous, start, end, now), scheduler["summary"]),
                   insights=[] if compact else insights(connection, members, start, end))

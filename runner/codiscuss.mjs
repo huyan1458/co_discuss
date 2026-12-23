@@ -181,8 +181,8 @@ async function moss_window_guard(args) {
   const file = process.env.DISCUSS_ACCESS_FILE || (flag >= 0 ? args[flag].split(/=(.*)/s)[1] ?? args[flag + 1] : '');
   if (!file) return;
   const { readFileSync } = await import('node:fs');
-  const { window, private_chat, restricted_group_report } = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-  if (!['private', 'group'].includes(window)) return;
+  const { window, private_chat, restricted_group_report, moss_source_window } = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  if (!['private', 'group'].includes(window) && !restricted_group_report && !moss_source_window) return;
   bound_access_guard(args, { DISCUSS_ACCESS_FILE: file });
   const [command, sub, action] = args;
   if (window === 'group' && private_chat) {
@@ -190,7 +190,7 @@ async function moss_window_guard(args) {
         (['message', 'attachment'].includes(command) && ['view', 'list'].includes(sub))) return;
     throw new Error(t('群窗口的私聊只能查看房间、消息和附件信息，不能发言或修改房间。'));
   }
-  if (window === 'group' || restricted_group_report) {
+  if (window === 'group' || restricted_group_report || moss_source_window) {
     const controls = restricted_group_report ? ['windows', 'rooms', 'room-post'] : ['windows', 'create-room', 'room-post'];
     if (['help', '--help', '-h'].includes(command) ||
         (command === 'launch' && sub === 'host-control' && controls.includes(action)) ||
@@ -237,9 +237,9 @@ async function main(args = process.argv.slice(2)) {
   if (command === 'patch' && (process.env.DISCUSS_ACCESS_FILE !== undefined || args.some(arg => /^--access-file(?:=|$)/.test(arg))))
     throw new Error(t('房间成员不能应用或撤销补丁，请使用 codiscuss execution proposal 查看提案。'));
   if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n  ' + t('daemon  管理房间后台服务') + '\n  ' + t('order-link / order-key / order  上架服务、发使用码、查看服务房间') + '\n');
-  if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   const access = bound_access_guard(args);
   await moss_window_guard(args);
+  if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   if (command === 'daemon') {
     const { daemon_cli } = await import('./room_daemons.mjs');
     const end = args.indexOf('--');

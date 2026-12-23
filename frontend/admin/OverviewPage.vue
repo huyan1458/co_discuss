@@ -318,15 +318,15 @@ async function ensure_panel_schedule_timezone() {
 .version-row .panel-button.version-more { min-inline-size: 0; color: var(--panel-muted); font-weight: 400; }
 .runtime-row:lang(en) .panel-title, .version-row:lang(en) .panel-title { flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
 .runtime-row:lang(en) .panel-tag, .version-row:lang(en) .panel-tag { height: auto; min-height: 24px; }
-.version-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; block-size: 3lh; }
-/* The note changes with the switch's state; a fixed height keeps the rows below in place. */
-.hosting-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; block-size: 2lh; }
+.version-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+/* Keep multi-line notes bounded without reserving blank lines when the text is short. */
+.hosting-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 @media (max-width: 560px) {
   .office-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px 14px; }
   .office-row .panel-side { grid-column: 2; justify-self: start; }
   .office-row .panel-sub { overflow-wrap: anywhere; line-height: 18px; min-height: 3lh; }
 
-  .hosting-note { -webkit-line-clamp: 3; block-size: 3lh; }
+  .hosting-note { -webkit-line-clamp: 3; }
   .runtime-row .panel-button, .version-row .panel-button:not(.version-more) { min-inline-size: 0; inline-size: 7.6rem; padding-inline: 5px; }
   .service-row, :is(.runtime-row, .version-row):lang(en) {
     display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 6px 14px;

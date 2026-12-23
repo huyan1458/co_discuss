@@ -31,7 +31,7 @@ import { delete_entry, make_folder, paste_entry, read_text, rename_entry, save_t
 import { clone_error, clone_parent_directory, clone_project } from './project_clone.mjs';
 import { guard_remote_directories, guard_remote_request, keep_signed_approval, list_remote_directories, remote_allows, remote_directory, remote_roots } from './remote_policy.mjs';
 import { applied_here, inspect_room_patch, patch_error, patch_root, record_applied_patch, run_room_patch } from './patch_apply.mjs';
-import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, start_pairing } from './device_auth.mjs';
+import { pairing_origins, pairs_from, list_devices, machine_fingerprint, registered_device_key, revoke_device, device_totp } from './device_auth.mjs';
 import { setup_sidecar } from './adapters/antigravity_app.mjs';
 import { account_quota, adapter_of, adoption_adapter, launch_policy, assert_software_available, BRANCHABLE_ADAPTERS, branch_session, execution_details, observe_session, reads_quota, register_branched_session, resolve_launch, resolve_adoption_adapter, session_preview, software_defaults, software_defaults_stamp, software_availability, software_effort, software_models, software_sessions, software_skills, valid_software_executable, wipe_software_histories } from './adapters/index.mjs';
 import { ADAPTER_IDS, ADAPTER_PROFILES, AI_PLATFORMS, HOST_MODEL_RULES, adapter_capabilities, adapter_profile, custom_host_rule_model, effective_host_model_rules, effective_service_tier, DEFAULT_API_MAX_REQUESTS, host_model_rule_id, inherited_access, managed_project_access, MAX_API_MAX_REQUESTS, platform_adapters, project_access_rank, quota_account, resolved_access, same_session_family, unverified_version_warning } from './adapters/profiles.mjs';
@@ -232,7 +232,7 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch room-fork --file FILE
       codiscuss launch pick-directory
       codiscuss launch browse-directory [--file FILE]
-      codiscuss launch device-pairing [--file FILE]
+      codiscuss launch device-totp [--file FILE]
       codiscuss launch devices [--file FILE]
       codiscuss launch projects [--file FILE]
       codiscuss launch presets [--file FILE]
@@ -298,7 +298,7 @@ local-speech 读取本机朗读（tts，yovoice）与语音识别（stt，crispa
 stt 按序接收录音片段（upload_id、index、base64 PCM 16 kHz 单声道、final）；最后一段时识别整段录音并返回 text。
 pick-directory 在本机弹出系统目录选择窗口，返回所选路径；取消时不返回路径。
 browse-directory 列出常用项目及其中的子文件夹（只含文件夹名，分页），供其他设备选择目录；path 为空时列出常用项目。
-device-pairing 在本机生成 12 位设备配对码（2 分钟有效，可选 temporary 临时设备、without_passkey 允许这次配对不用通行密钥、site 指定已绑定的网站），扫码链接带本机密钥指纹；只能在这台电脑上执行，新设备只能在电脑前添加。
+device-totp 仅限本机，查看 2FA 动态码与链接（可指定 site、origin）；action 为 update 时设置 enabled 或 without_passkey，regenerate 重置验证器密钥。
 devices 列出已配对设备；提供 revoke（设备 id）撤销设备。
 ${t("room-invite 创建待签到席位并签发邀请；提供 member_id 时重发该席位链接，旧链接失效。须提供 room_id、token，可选 level（discuss/read）、folders、site_url（借出时间由被邀请方加入时决定）；程序先读名单 revision 再建席位。链接有效 10 分钟，未签到席位 7 天结束；未绑定线上站点时只建立席位。")}
 room-invites 列出房间未兑换的邀请（不含配对码）；须提供 room_id、token。
@@ -2106,7 +2106,7 @@ function verified_message_source(message, config, number, kind, { scheduled: all
     excerpt: [...words].slice(0, 200).join('') };
 }
 
-export function save_launch_settings(home, input, steward_patch = null) {
+export function save_launch_settings(home, input, steward_patch = null, merge_client = false) {
   if (Object.hasOwn(input, 'host_strategies')) throw retired_strategies();
   if (Object.hasOwn(input, 'experience')) throw retired_owner_experience();
   const patch = {};
@@ -2128,6 +2128,15 @@ export function save_launch_settings(home, input, steward_patch = null) {
   return with_launch_settings_lock(home, () => {
     const previous = launch_settings(home, { locked: true });
     const settings = { ...previous, ...patch };
+    if (merge_client) {
+      settings.participants = { ...previous.participants };
+      for (const [name, profile] of Object.entries(patch.participants)) {
+        const current = previous.participants?.[name];
+        if (current && current.adapter !== profile.adapter) throw new Error(t('该平台已配置其他接入方式，请在软件设置中切换'));
+        settings.participants[name] = { ...current, ...profile };
+        validate_profile(name, settings.participants[name]);
+      }
+    }
     if (Object.hasOwn(input, 'schedule_timezone')) {
       if (input.schedule_timezone !== '' && !valid_timezone(input.schedule_timezone)) throw new Error('invalid_schedule_timezone');
       settings.schedule_timezone = input.schedule_timezone;
@@ -8938,14 +8947,17 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
   else if (positionals[0] === 'pick-directory') result = await pick_directory();
   else if (positionals[0] === 'browse-directory') result = list_remote_directories(input || {}, { projects: granted_projects(home), home });
   // Device trust from this computer's own screen; other devices reach the same actions through the relay instead.
-  else if (positionals[0] === 'device-pairing' && !values.remote) {
+  else if (positionals[0] === 'device-totp') {
+    if (values['access-file'] !== undefined || process.env.DISCUSS_ACCESS_FILE !== undefined || process.env.DISCUSS_ACCESS !== undefined)
+      throw new Error(t('此窗口执行无权使用该命令。'));
+    if (values.remote || restricted || process.env[ISOLATED_ACCOUNT_VARIABLE] === '1') throw new Error(t('只能在这台电脑的本机网页上查看密钥'));
     // The QR code opens the paired website and carries this computer's key fingerprint for the new device to check.
     const { keyed_links } = await import('./remote_launch.mjs');
     // With several websites bound, the chosen pairing address says which one the new device joins.
     const bound = Object.entries(keyed_links(home).sites).filter(([origin, item]) => item.id && item.private_key && (!input?.site || origin === input.site));
     const [site, link] = bound.find(([origin]) => input?.origin && pairs_from(home, origin, input.origin)) || bound[0] || [];
     if (!link) throw new Error('这台电脑尚未开启远程访问，请在管理面板“远程访问”页启用官方中转或自建入口');
-    result = start_pairing(home, { site, origin: input?.origin || site, machine: link.id, fingerprint: machine_fingerprint(link), temporary: input?.temporary === true, without_passkey: input?.without_passkey === true });
+    result = device_totp(home, { site, machine: link.id, fingerprint: machine_fingerprint(link), name: link.name }, input || {});
   }
   else if (positionals[0] === 'devices' && !values.remote) {
     result = input?.revoke ? revoke_device(home, String(input.revoke)) : list_devices(home);

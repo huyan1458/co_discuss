@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { agent_software_command, authorize_software_command, busy_adapters, update_item } from '../runner/agent_software.mjs';
+import { admit_software } from '../runner/software_gate.mjs';
+import { run_update_job, read_update_job, wait_for_idle, busy_rooms, agent_software_command, authorize_software_command, busy_adapters, update_item } from '../runner/agent_software.mjs';
+import { adapter_profile } from '../runner/adapters/profiles.mjs';
 import { admin_cli } from '../runner/admin_cli.mjs';
 import { card_platform_ready, cached_quotas, launch_settings, refresh_account_quotas, save_launch_settings } from '../runner/discussion_launch.mjs';
 import { member_delivery_block } from '../runner/free_runner.mjs';
@@ -51,6 +53,7 @@ test('software with a member execution in progress is not updated', async t => {
   db.prepare('INSERT INTO free_deliveries VALUES (?,?,?,?,?,?,?,?)').run('Grok', 'c', 1, 'running', 0, Date.now(), Date.now(), '');
   db.close();
   assert.deepEqual([...busy_adapters(home)], ['grok_cli']);
+  assert.deepEqual([...busy_rooms(home).get('grok_cli')], ['one']);
   const item = { id: 'grok_cli', adapter: 'grok_cli', label: 'Grok', update_method: 'self', current_version: '1.0.0', executable: 'x' };
   const result = await update_item(home, item, { exec_impl: async () => { throw new Error('must not run'); } });
   assert.equal(result.ok, false);
@@ -155,9 +158,15 @@ test('admin software disable and enable call the software endpoint', async t => 
   const client = async () => async (path, body) => { calls.push([path, body]); return { ok: true }; };
   await admin_cli(['software', 'disable', 'claude', '--data', home], { print() {}, client });
   await admin_cli(['software', 'enable', 'claude', '--data', home], { print() {}, client });
+  for (const args of [['connect', 'doubao', process.execPath], ['install', 'doubao', 'pkg@1'], ['defer', 'claude'], ['cancel', 'claude']])
+    await admin_cli(['software', ...args, '--data', home], { print() {}, client });
   assert.deepEqual(calls, [
     ['agent-software', { action: 'disable', id: 'claude' }],
     ['agent-software', { action: 'enable', id: 'claude' }],
+    ['agent-software', { action: 'connect', id: 'doubao', path: process.execPath }],
+    ['agent-software', { action: 'install', id: 'doubao', source: 'pkg@1' }],
+    ['agent-software', { action: 'defer', id: 'claude' }],
+    ['agent-software', { action: 'cancel', id: 'claude' }],
   ]);
   await assert.rejects(admin_cli(['software', 'disable', '--data', home], { print() {}, client }), /software/);
 });
@@ -278,7 +287,7 @@ test('agent-software reports non-blocking version_warning across adapters and re
   assert.equal(codex_newer.restricted_access, undefined);
   assert.equal(codex_newer.version_warning?.unverified, true);
   assert.equal(codex_newer.version_warning?.version, '0.199.0');
-  assert.equal(codex_newer.version_warning?.verified_version, '0.177.4');
+  assert.equal(codex_newer.version_warning?.verified_version, adapter_profile('codex_cli').verified_version);
   assert.equal(codex_newer.version_warning?.reason_text?.params?.version, '0.199.0');
 
   // Newer DSH version (9.9.9 > 0.3.0-rc.3) gets non-blocking version_warning and NO restricted_access block.
@@ -337,4 +346,90 @@ test('software list follows platform order with each app immediately after its c
     now: Date.now() + 1000,
   });
   assert.deepEqual(cached.items.map(item => item.id), listed.items.map(item => item.id));
+});
+
+test('connecting a missed CLI adds only that platform and reuses the setup skill installer', async t => {
+  const home = home_with_device(t);
+  const Claude = { adapter: 'claude', executable: process.execPath, model: 'kept' };
+  save_launch_settings(home, { participants: { Claude } });
+  const context = { ...quiet_network, skills_home: join(home, 'fixture-user'), search_path: '' };
+  const result = await agent_software_command(home, { action: 'connect', id: 'doubao', path: process.execPath }, context);
+  assert.equal(result.items.find(row => row.id === 'doubao').connected, true);
+  const saved = launch_settings(home).participants;
+  assert.deepEqual(saved.Claude, Claude);
+  assert.equal(saved.Doubao.executable, process.execPath);
+  assert.equal(saved.Doubao.adapter, 'doubao');
+  assert.ok(existsSync(join(context.skills_home, '.agents', 'skills', 'discuss-participant', 'SKILL.md')));
+  await assert.rejects(agent_software_command(home, { action: 'connect', id: 'doubao', path: 'relative' }, context));
+  await assert.rejects(agent_software_command(home, { action: 'install', id: 'doubao', source: 'other@1' },
+    { ...context, inspect_impl: async () => result }));
+  for (const action of ['connect', 'install', 'defer', 'cancel']) {
+    assert.throws(() => authorize_software_command(home, action, { browser: true, env: { CODISCUSS_ISOLATED_ACCOUNT: '1' } }), refused('software_hosted_forbidden'));
+  }
+});
+
+test('waiting can be cancelled and installation gates only its own adapter until verification', async t => {
+  const home = home_with_device(t);
+  const item = { id: 'grok_cli', adapter: 'grok_cli', label: 'Grok', installed: true, update_method: 'self', current_version: '1.0.0', executable: 'fixture' };
+  let token, started;
+  const context = { ...quiet_network, inspect_impl: async () => ({ items: [{ ...item }] }), spawn_job: id => { token = id; } };
+  const deferred = { action: 'defer', id: item.id };
+  const waiting = await agent_software_command(home, deferred, context);
+  assert.equal(waiting.items[0].waiting, true);
+  await agent_software_command(home, { action: 'cancel', id: item.id }, context);
+  await wait_for_idle(home, item.id, token, { ...context, spawn_job: () => assert.fail() });
+  assert.equal(read_update_job(home), null);
+  await agent_software_command(home, deferred, context);
+  await wait_for_idle(home, item.id, token, { ...context, spawn_job: () => { started = true; } });
+  assert.ok(started);
+  assert.equal(admit_software(home, item.id, () => true), null);
+  const result = await run_update_job(home, read_update_job(home).id, { ...context, exec_impl: async () => {
+    assert.equal(admit_software(home, item.id, () => true), null);
+    assert.equal(admit_software(home, 'claude', () => true), true);
+    item.current_version = '2.0.0';
+  } });
+  assert.equal(result.updated[0].ok, true);
+  assert.equal(admit_software(home, item.id, () => true), true);
+});
+
+test('install pins the confirmed catalog version and connects from the npm prefix without a service restart', async t => {
+  const home = home_with_device(t);
+  const bin = process.platform === 'win32' ? home : join(home, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const exe = join(bin, process.platform === 'win32' ? 'doubao.exe' : 'doubao');
+  const item = { id: 'doubao', adapter: 'doubao', connectable: true, installable: true, current_version: '',
+    label: 'Doubao', npm_package: adapter_profile('doubao').distribution.npm_package, latest_version: '2.40.2' };
+  const context = { ...quiet_network, skills_home: join(home, 'user'), spawn_job() {},
+    run_sync: () => ({ status: 0, stdout: home }), inspect_impl: async () => ({ items: [{ ...item }] }),
+    install_impl: async (pkg, version, prefix) => {
+      assert.equal(admit_software(home, 'doubao', () => true), null);
+      assert.equal(admit_software(home, 'claude', () => true), true);
+      assert.deepEqual([pkg, version, prefix], [item.npm_package, '2.40.2', home]);
+      if (process.platform === 'win32') copyFileSync(process.execPath, exe);
+      else writeFileSync(exe, '#!/bin/sh\necho 2.40.2\n', { mode: 0o755 });
+      Object.assign(item, { current_version: version, installed: true, version_ok: true, executable: exe });
+    } };
+  const request = { action: 'install', id: 'doubao', source: item.npm_package + '@2.40.2' };
+  await assert.rejects(agent_software_command(home, { ...request, source: item.npm_package + '@1.0.0' }, context));
+  const { job } = await agent_software_command(home, request, context);
+  const finished = await run_update_job(home, job.id, context);
+  assert.ok(finished.updated[0].ok);
+  assert.equal(launch_settings(home).participants.Doubao.executable, exe);
+  assert.equal(admit_software(home, 'doubao', () => true), true);
+});
+
+test('a failed executable check keeps only the affected adapter paused until a successful recheck', async t => {
+  const home = home_with_device(t);
+  const item = { id: 'grok_cli', adapter: 'grok_cli', label: 'Grok', installed: true, update_method: 'self',
+    executable: 'fixture', current_version: '1.0.0', version_ok: true };
+  const context = { ...quiet_network, spawn_job() {}, inspect_impl: async () => ({ items: [{ ...item }] }),
+    exec_impl: async () => { item.version_ok = false; } };
+  const { job } = await agent_software_command(home, { action: 'update', id: item.id }, context);
+  assert.equal((await run_update_job(home, job.id, context)).updated[0].ok, false);
+  await agent_software_command(home, { action: 'refresh' }, context);
+  assert.equal(admit_software(home, item.id, () => true), null);
+  assert.equal(admit_software(home, 'claude', () => true), true);
+  item.version_ok = true;
+  await agent_software_command(home, { action: 'refresh' }, context);
+  assert.equal(admit_software(home, item.id, () => true), true);
 });

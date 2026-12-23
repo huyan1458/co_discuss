@@ -49,13 +49,12 @@ const EN_STRINGS = {
   "正在同步网页资源（{done}/{total}）…": "Syncing web assets ({done}/{total})…",
   "正在读取房间…": "Loading rooms…",
   "配对这台设备": "Pair this device",
-  "在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。": "Scan the QR code from your computer's management panel (Remote access -> Add device), or enter the 12-character pairing code below.",
+  "在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 6 位 2FA 动态码。": "Scan the QR code from your computer's management panel (Remote access -> Add device), or enter the 6-digit 2FA code below.",
   "在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。": "Open Remote access -> Add device in your computer's management panel to scan or view the computer ID and pairing code.",
   "电脑": "Computer",
   "电脑编号": "Computer ID",
   "32 位电脑编号": "32-hex computer ID",
-  "12 位配对码": "12-character pairing code",
-  "6 位 2FA 动态码或 12 位配对码": "6-digit 2FA code or 12-character pairing code",
+  "6 位 2FA 动态码": "6-digit 2FA code",
   "配对": "Pair",
   "确认配对": "Confirm pairing",
   "配对中…": "Pairing…",
@@ -84,9 +83,8 @@ const EN_STRINGS = {
   "入口引导壳版本过旧，请按部署文档更新入口容器。": "This entry's web shell is outdated. Please update the entry container.",
   "网站给出的电脑身份与配对时不符，已停止连接；请在电脑前重新扫码配对": "The computer identity from the site does not match your pairing. Re-scan at your computer.",
   "电脑编号无效": "Invalid computer ID",
-  "配对码是 12 位字母和数字": "Pairing code must be 12 letters and digits",
-  "请输入 6 位 2FA 动态码或 12 位配对码": "Enter a 6-digit 2FA code or a 12-character pairing code",
-  "IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。": "IP addresses cannot use passkeys. Check \"Without passkey\" on your computer and generate a new code.",
+  "请输入 6 位 2FA 动态码": "Enter a 6-digit 2FA code",
+  "IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后再试。": "IP addresses cannot use passkeys. Check \"Without passkey\" on your computer and try again.",
   "配对失败": "Pairing failed",
 };
 
@@ -571,9 +569,8 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   const machine = await key_res.json().catch(() => ({}));
   if (!key_res.ok || machine?.id !== id || !machine?.sign_key) throw new Error(tr("电脑编号无效"));
 
-  const normal = String(code || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-  const is_totp = /^\d{6}$/.test(normal);
-  if (!is_totp && normal.length !== 12) throw new Error(tr("请输入 6 位 2FA 动态码或 12 位配对码"));
+  const normal = String(code || "").trim();
+  if (!/^\d{6}$/.test(normal)) throw new Error(tr("请输入 6 位 2FA 动态码"));
   const fp = await machine_fingerprint(machine);
   if (expected_fp && expected_fp !== fp) {
     throw new Error(tr("网站给出的电脑身份与配对时不符，已停止连接；请在电脑前重新扫码配对"));
@@ -582,9 +579,9 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
   const device = await get_device_identity();
   const encoder = new TextEncoder();
   const hmac_key = await crypto.subtle.importKey("raw", encoder.encode(normal), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const pair_ctx = is_totp ? "codiscuss-pair-totp-v1" : "codiscuss-pair-v1";
-  const paired_ctx = is_totp ? "codiscuss-paired-totp-v1" : "codiscuss-paired-v1";
-  const passkey_ctx = is_totp ? "codiscuss-pair-passkey-totp" : "codiscuss-pair-passkey";
+  const pair_ctx = "codiscuss-pair-totp-v1";
+  const paired_ctx = "codiscuss-paired-totp-v1";
+  const passkey_ctx = "codiscuss-pair-passkey-totp";
   const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", hmac_key, encoder.encode(`${pair_ctx}\n${machine.id}\n${device.raw}`)));
   const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`${passkey_ctx}\n${normal}\n${device.raw}`)));
 
@@ -635,7 +632,7 @@ async function pair_in_shell({ machine_id, code, expected_fp }) {
     });
     if (!created) {
       if (refused?.name === "SecurityError") {
-        throw new Error(tr("IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。"));
+        throw new Error(tr("IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后再试。"));
       }
       throw new Error(answer.body?.error || tr("配对失败"));
     }
@@ -665,17 +662,14 @@ export function parse_scanned_text(text) {
   if (hash_idx >= 0) fragment = input.slice(hash_idx + 1);
   else if (/(?:^|&)pair=/.test(input)) fragment = input;
   if (fragment) {
-    const code = (fragment.match(/(?:^|&)pair=([0-9A-Za-z-]{6,16})/) || [])[1];
+    const code = (fragment.match(/(?:^|&)pair=(\d{6})(?:&|$)/) || [])[1];
     if (!code) return null;
-    const normalized = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
-    if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return null;
     const params = new URLSearchParams(fragment);
     const machine = (params.get("machine") || "").trim();
     const fp = (fragment.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
     return { code: code.toUpperCase(), machine, fp };
   }
-  const plain = input.toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (/^\d{6}$/.test(input) || (plain.length === 12 && /^[0-9A-Za-z-]+$/.test(input))) {
+  if (/^\d{6}$/.test(input)) {
     return { code: input.toUpperCase(), machine: "", fp: "" };
   }
   return null;
@@ -1005,7 +999,7 @@ function render_pairing_screen(root, scanned, on_paired) {
   desc.className = "sub";
   desc.textContent = has_scanned_pair
     ? tr("已读取配对二维码，点击下方按钮并完成面容或指纹验证即可连接你的电脑。")
-    : tr("在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 12 位配对码。");
+    : tr("在电脑本机网页或管理面板“远程访问 → 添加设备”扫码，或在下方输入 6 位 2FA 动态码。");
 
   const notice = document.createElement("p");
   notice.className = "notice";
@@ -1065,13 +1059,13 @@ function render_pairing_screen(root, scanned, on_paired) {
 
   const code_label = document.createElement("label");
   const code_title = document.createElement("span");
-  code_title.textContent = tr("6 位 2FA 动态码或 12 位配对码");
+  code_title.textContent = tr("6 位 2FA 动态码");
   const code_wrap = document.createElement("span");
   code_wrap.className = "field";
   const code_input = document.createElement("input");
   code_input.className = "is-code";
-  code_input.maxLength = 16;
-  code_input.placeholder = "XXXX-XXXX-XXXX";
+  code_input.inputMode = "numeric";
+  code_input.placeholder = "123456";
   code_input.autocomplete = "one-time-code";
   code_input.spellcheck = false;
   code_input.value = current_scanned?.code || "";

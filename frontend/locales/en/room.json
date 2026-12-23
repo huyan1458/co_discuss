@@ -1765,5 +1765,12 @@
   "{count} 张卡片需处理": "{count} cards need attention",
   "已跳过不可用的工作流卡片：{cards}，建房后将交由主持人处理": "Skipped unavailable workflow cards: {cards}. The host will handle them after the room opens.",
   "已跳过不可用的工作流卡片：{cards}，启用后将交由主持人处理": "Skipped unavailable workflow cards: {cards}. The host will handle them once enabled.",
-  "已跳过不可用的卡片：{cards}，启用后将交由主持人处理": "Skipped unavailable cards: {cards}. The host will handle them once enabled."
+  "已跳过不可用的卡片：{cards}，启用后将交由主持人处理": "Skipped unavailable cards: {cards}. The host will handle them once enabled.",
+  "所选成员已全部离开": "All selected members are already away",
+  "全部移除": "Remove all",
+  "移除全部已离开的成员": "Remove all away members",
+  "移除全部已离开成员？": "Remove all away members?",
+  "以下已离开的成员将移出房间名单。": "These away members will be removed from the room.",
+  "移除 {count} 位": "Remove {count}",
+  "移除可批量移除的 {count} 位已离开成员（跳过主持人与外部成员）": "Remove the {count} removable away members (skips host and external members)"
 }

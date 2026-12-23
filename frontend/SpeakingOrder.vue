@@ -214,10 +214,12 @@ function select_row(name, event) {
         </details>
       </li>
       <!-- Away members are rarely needed, so the group starts folded; opening it holds until the room changes. -->
-      <li v-if="props.away.length" class="speaking-order-divider">
+      <li v-if="props.away.length" class="speaking-order-divider speaking-order-away-divider">
         <button type="button" class="speaking-order-away-toggle" :aria-expanded="away_open" @click="away_open = !away_open">
           <UIcon :name="away_open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" />{{ t('已离开 {value1}', { value1: props.away.length }) }}
         </button>
+        <span class="speaking-order-divider-line" aria-hidden="true"></span>
+        <slot name="away-actions" />
       </li>
       <li v-for="name in away_open ? props.away : []" :key="`away-${name}`" class="pb-member speaking-order-row is-away" :draggable="!selecting" @dragstart="row_drag($event, name)" @dragend="row_drag_end"
         @mouseenter="emit('enter', name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press" @click="select_row(name, $event)">
@@ -259,6 +261,8 @@ function select_row(name, event) {
 .speaking-order-row.drop-after::after { bottom: -3px; }
 .speaking-order-divider { display: flex; align-items: center; gap: 8px; margin: 6px 8px 0; color: var(--ui-text-dimmed); font-size: 11px; }
 .speaking-order-divider::after { content: ""; flex: 1; height: 1px; background: var(--ui-border); }
+.speaking-order-away-divider::after { display: none; }
+.speaking-order-divider-line { flex: 1; height: 1px; background: var(--ui-border); }
 .speaking-order-relay { margin-top: 0; }
 .speaking-order-away-toggle { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .speaking-order-away-toggle:hover { color: var(--ui-text-highlighted); }

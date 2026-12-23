@@ -193,37 +193,41 @@ function health_summary(link) {
   const host_item = reasons.find((item) => item.role === "host");
   const cand_items = reasons.filter((item) => item.role === "host_candidate");
   const other_items = reasons.filter((item) => item.role !== "host" && item.role !== "host_candidate");
-  const grouped = new Map();
+  const by_reason = new Map();
   for (const item of other_items) {
     const platform = health_platform_label(item);
     const reason = health_reason_label(item);
-    const key = `${platform}\0${reason}`;
-    grouped.set(key, { platform, reason, count: (grouped.get(key)?.count || 0) + 1 });
+    const bucket = by_reason.get(reason) || new Map();
+    bucket.set(platform, (bucket.get(platform) || 0) + 1);
+    by_reason.set(reason, bucket);
   }
-  const other_parts = [...grouped.values()].map(({ platform, reason, count }) => count > 1
-    ? t("{platform}（{count} 席）{reason}", { platform, count, reason })
-    : t("{platform}{reason}", { platform, reason }));
+  const other_parts = [...by_reason.entries()].map(([reason, platforms]) => {
+    const names = [...platforms.entries()].map(([platform, count]) => count > 1
+      ? t("{platform}×{count}", { platform, count })
+      : platform).join(t("、"));
+    return t("{items} {reason}", { items: names, reason });
+  });
   const clauses = [];
   if (host_item) {
     const host_params = { platform: health_platform_label(host_item), reason: health_reason_label(host_item) };
     clauses.push(health.status === "unavailable"
-      ? t("主持人（{platform}）{reason}且暂无可用备选", host_params)
-      : t("主主持人（{platform}）{reason}，已自动使用备选主持", host_params));
+      ? t("主持人 {platform} {reason}，无备选", host_params)
+      : t("主主持 {platform} {reason}，已切备选", host_params));
   }
   if (other_parts.length) {
     const items = other_parts.join(t("、"));
-    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员异常：{items}", { items }));
+    clauses.push(clauses.length ? t("另有 {items}", { items }) : t("成员 {items}", { items }));
   }
   if (cand_items.length && health.status !== "unavailable") {
-    clauses.push(t("另有 {count} 个备选主持不可用", { count: cand_items.length }));
+    clauses.push(t("另有 {count} 个备选不可用", { count: cand_items.length }));
   }
   return clauses.join(t("；"));
 }
 function card_badge(link) {
-  if (link.state === "paused") return { color: "neutral", label: t("已暂停"), title: "" };
-  if (link.health?.status === "unavailable") return { color: "error", label: t("异常需处理"), title: health_summary(link) };
-  if (link.health?.status === "degraded") return { color: "warning", label: t("降级运行"), title: health_summary(link) };
-  return { color: "success", label: t("服务中"), title: "" };
+  if (link.state === "paused") return { color: "neutral", label: t("已暂停"), title: "", tone: "" };
+  if (link.health?.status === "unavailable") return { color: "warning", label: t("异常需处理"), title: health_summary(link), tone: "is-unavailable" };
+  if (link.health?.status === "degraded") return { color: "warning", label: t("降级运行"), title: health_summary(link), tone: "" };
+  return { color: "success", label: t("服务中"), title: "", tone: "" };
 }
 const setup = computed(() => {
   const { template_id, brief, channel, mode, timeout_minutes, hire, member, service_note, host_candidates } = form.value;
@@ -376,7 +380,7 @@ async function delete_link(link) {
             @click="open_service(link)" @keydown.space.self.prevent="open_service(link)" @keydown.enter.self="open_service(link)">
             <div class="order-manage-card-head">
               <strong class="order-manage-name">{{ link.title }}</strong>
-              <UBadge class="shrink-0 whitespace-nowrap" size="sm" variant="soft" :color="card_badge(link).color" :title="card_badge(link).title || undefined">{{ card_badge(link).label }}</UBadge>
+              <UBadge class="shrink-0 whitespace-nowrap order-health-badge" :class="card_badge(link).tone" size="sm" variant="soft" :color="card_badge(link).color" :title="card_badge(link).title || undefined">{{ card_badge(link).label }}</UBadge>
             </div>
             <small class="order-manage-meta">{{ link.channel === "hire" ? t("{codes} 个可用码 · 借出 {busy}/{capacity}", { codes: usable_count(link), busy: lent_count(link), capacity: link.hire?.capacity ?? 0 })
               : t("{codes} 个可用码 · {rooms} 间房工作中", { codes: usable_count(link), rooms: working_count(link) }) }}</small>
@@ -610,6 +614,7 @@ async function delete_link(link) {
 .order-link-field.is-key > strong { color: var(--ui-text-highlighted); font-size: 13px; font-weight: 650; }
 .order-link-field-note { color: var(--ui-text-dimmed); font-size: 12px; line-height: 18px; }
 .order-manage-missing { display: block; color: var(--ui-text-dimmed); font-size: 12px; }
+.order-health-badge.is-unavailable { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 18%, transparent); color: color-mix(in srgb, var(--ui-warning, #e0a33a) 72%, #8a4200); --tw-ring-color: color-mix(in srgb, var(--ui-warning, #e0a33a) 32%, transparent); }
 .order-candidates { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--ui-border); }
 .order-candidates-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ui-text-toned); font-weight: 500; }
 .order-candidates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }

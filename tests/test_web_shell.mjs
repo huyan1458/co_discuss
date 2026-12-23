@@ -22,7 +22,7 @@ import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, pa
 import { create_sw_runtime, verify_manifest_sw } from '../frontend/shell/sw.js';
 import { create_web_asset_store } from '../runner/web_assets.mjs';
 import { check_entry_protocol } from '../runner/admin_panel.mjs';
-import { device_command, pairing_passkey_challenge, pairing_proof, start_pairing } from '../runner/device_auth.mjs';
+import { device_command, totp_passkey_challenge, totp_pairing_proof, regenerate_totp } from '../runner/device_auth.mjs';
 import { answer_request } from '../runner/relay_channel.mjs';
 import { keyed_links, machine_link, relay_cipher, seal } from '../runner/remote_launch.mjs';
 import { version_mismatch_notice } from '../frontend/version-notice.js';
@@ -288,12 +288,12 @@ test('permission boundaries: daily locked and 30-day renewing devices can pull w
   const link = keyed_links(home).sites[SITE];
   const device = await software_device(link.id);
   const passkey = software_passkey('discussion.test');
-  const { code } = start_pairing(home, { site: SITE });
+  const { code } = regenerate_totp(home, { site: SITE });
   const paired = await device_command(home, { site: SITE, machine_id: link.id, device_id: null }, 'device-pair', {
     public_key: device.public_key,
     label: 'iPhone',
-    proof: pairing_proof(code, link.id, device.public_key),
-    passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), SITE),
+    proof: totp_pairing_proof(code, link.id, device.public_key),
+    passkey: passkey.create(totp_passkey_challenge(code, device.public_key), SITE),
   });
   assert.equal(paired.status, 200);
 
@@ -405,10 +405,10 @@ test('protocol health check, admin panel upgrade prompt, shell packaging and pub
   assert.ok(existsSync(join(pages_dir, 'sw.js')));
   assert.ok(existsSync(join(pages_dir, 'qr-decode.js')));
   assert.deepEqual(
-    parse_scanned_text(`https://docker.codiscuss.com/#pair=ABCD-EFGH-JKLM&machine=${'a'.repeat(32)}&fp=${'b'.repeat(32)}&nopk=1`),
-    { code: 'ABCD-EFGH-JKLM', machine: 'a'.repeat(32), fp: 'b'.repeat(32) },
+    parse_scanned_text(`https://docker.codiscuss.com/#pair=ABCD-EFGH-JKLM&machine=${'a'.repeat(32)}&fp=${'b'.repeat(32)}&nopk=1`), null,
   );
-  assert.deepEqual(parse_scanned_text('abcd-efgh-jklm'), { code: 'ABCD-EFGH-JKLM', machine: '', fp: '' });
+  assert.equal(parse_scanned_text("123456789012"), null);
+  assert.equal(parse_scanned_text("abcd-efgh-jklm"), null);
   assert.deepEqual(
     parse_scanned_text(`https://app.codiscuss.com/#pair=123456&machine=${'a'.repeat(32)}&fp=${'b'.repeat(32)}&nopk=1`),
     { code: '123456', machine: 'a'.repeat(32), fp: 'b'.repeat(32) },

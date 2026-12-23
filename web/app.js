@@ -7665,10 +7665,8 @@ async function open_goal_after_creation(room_id, { objective, max_continues, max
 
 /** Keep a pairing code from a scanned link (#pair=CODE) for the settings form, and take it out of the address bar. */
 function take_pairing_code() {
-  const match = (location.hash || "").match(/(?:^#|&)pair=([0-9A-Za-z-]{6,16})/);
+  const match = (location.hash || "").match(/(?:^#|&)pair=(\d{6})(?:&|$)/);
   if (!match) return;
-  const normalized = match[1].toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return;
   state.device.pairing_code = match[1].toUpperCase();
   state.device.pairing_machine = new URLSearchParams(location.hash.slice(1)).get("machine") || "";
   state.device.pairing_fp = (location.hash.match(/(?:^#|&)fp=([0-9a-f]{32})/) || [])[1] || "";
@@ -7680,10 +7678,8 @@ function take_pairing_code() {
 /** Take the code and computer fingerprint from a scanned pairing link; answers the code, or "" when it is not one. */
 function take_scanned_pairing(text) {
   const hash = String(text || "").split("#")[1] || "";
-  const code = (hash.match(/(?:^|&)pair=([0-9A-Za-z-]{6,16})/) || [])[1];
+  const code = (hash.match(/(?:^|&)pair=(\d{6})(?:&|$)/) || [])[1];
   if (!code) return "";
-  const normalized = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return "";
   state.device.pairing_code = code.toUpperCase();
   state.device.pairing_machine = new URLSearchParams(hash).get("machine") || "";
   state.device.pairing_fp = (hash.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
@@ -8024,20 +8020,20 @@ async function pair_this_device(code, machine_id) {
   const machine = await request_json("/api/guest/" + id + "/key");
   if (machine?.id !== id) throw new Error(t('电脑编号无效'));
   if (!machine?.sign_key) throw new Error(t('网站上还没有绑定电脑，或电脑的 codiscuss 版本过旧'));
-  const normal = String(code || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (normal.length !== 12) throw new Error(t('配对码是 12 位字母和数字'));
+  const normal = String(code || "").trim();
+  if (!/^\d{6}$/.test(normal)) throw new Error(t('请输入 6 位 2FA 动态码'));
   const fingerprint = await machine_fingerprint(machine);
   if (state.device.pairing_fp && state.device.pairing_fp !== fingerprint) throw new Error(t('网站给出的电脑身份与二维码不符，已停止配对；请在电脑前重新扫码'));
   const device = await device_identity();
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(normal), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-pair-v1\n${machine.id}\n${device.raw}`)));
-  const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`codiscuss-pair-passkey\n${normal}\n${device.raw}`)));
+  const proof = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-pair-totp-v1\n${machine.id}\n${device.raw}`)));
+  const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`codiscuss-pair-passkey-totp\n${normal}\n${device.raw}`)));
   const finish_pair = async (answer, passkey) => {
     if (answer.status >= 400) throw new Error(server_text(answer.body?.error_text, answer.body?.error) || t('配对失败'));
     // The website chose which keys this browser talks to; only the computer showing the code can vouch for them.
     if (!answer.body?.proof) throw new Error(t('电脑没有证明自己的身份，已停止配对；请把电脑上的 codiscuss 更新到最新版，再重新配对'));
-    const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-paired-v1\n${machine.id}\n${fingerprint}\n${device.raw}`)));
+    const vouched = bytes_to_b64url(await crypto.subtle.sign("HMAC", key, encoder.encode(`codiscuss-paired-totp-v1\n${machine.id}\n${fingerprint}\n${device.raw}`)));
     if (answer.body.proof !== vouched) throw new Error(t('回应配对的不是显示这个配对码的电脑，已停止配对；请检查网站上绑定的是不是你自己的电脑'));
     const old_scope = pairing_scope();
     if (old_scope !== pairing_scope({ machine_id: machine.id, fingerprint })) {
@@ -8085,7 +8081,7 @@ async function pair_this_device(code, machine_id) {
         attestation_object: bytes_to_b64url(created.response.attestationObject) };
       const answer = await pair_exchange(machine, { public_key: device.public_jwk, label: device_label(), proof, passkey, origin: location.origin });
       if (answer.status >= 400 && refused && answer.body?.need === "passkey") {
-        if (refused.name === "SecurityError") throw new Error(t('IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后重新生成配对码。'));
+        if (refused.name === "SecurityError") throw new Error(t('IP 地址不能使用通行密钥，请在电脑上勾选“免通行密钥”后再试。'));
         throw passkey_error(refused);
       }
       return finish_pair(answer, passkey);
@@ -8152,9 +8148,9 @@ async function passkey_assertion(options) {
 }
 
 /** Show a pairing code for a new device; only this computer's own page can, so new devices are added in front of it. */
-async function invite_device(temporary, without_passkey = false, origin) {
+async function device_totp(options) {
   if (!state.admin.local) throw new Error(t('新设备只能在电脑前添加：请在电脑本机网页打开 设置 → 账号与设备 → 添加设备'));
-  return local_launch_request("device-pairing", { temporary, without_passkey, origin });
+  return local_launch_request("device-totp", options);
 }
 
 // Requests made together while the device is locked share one confirmation.
@@ -15188,7 +15184,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
     update_profile: update_admin_profile, avatar_from_file: admin_avatar_from_file, validate: validate_admin_form,
     sessions: admin_sessions, revoke: revoke_admin_sessions, change_password: change_admin_password,
     machines: admin_machines, create_machine_setup, release_machine: release_admin_machine, object_storage: admin_object_storage },
-  device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, invite: invite_device, renew: renew_this_device, forget: forget_pairing,
+  device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, totp: device_totp, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
   request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
   set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,

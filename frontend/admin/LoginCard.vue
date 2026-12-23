@@ -40,7 +40,7 @@ defineExpose({ check });
 
 const row = (cli) => status.value?.[cli.key] || null;
 function describe(cli, item) {
-  if (!cli.supported) return item?.detail ? t(item.detail) : t('此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件');
+  if (!cli.supported) return t('此软件暂不支持面板登录，请在账号自己的环境中配置 API 密钥或配置文件');
   if (!item) return checking.value ? t('检查中…') : "—";
   if (!item.installed) return t('这台电脑上没有安装');
   if (!item.signed_in) return item.error ? t('无法读取：{value1}', { value1: item.error }) : t('未登录');

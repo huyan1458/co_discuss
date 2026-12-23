@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-import { computer_proof, update_pairing_origins, device_command, machine_fingerprint,open_signed_request, pairing_passkey_challenge, pairing_proof, raw_point, revoke_device, signed_device_list, start_pairing } from '../runner/device_auth.mjs';
+import { device_totp, totp_computer_proof, update_pairing_origins, device_command, machine_fingerprint, open_signed_request, totp_passkey_challenge, totp_pairing_proof, raw_point, revoke_device, signed_device_list, regenerate_totp } from '../runner/device_auth.mjs';
 import { bind_machine, save_site_connection } from '../runner/discussion_local.mjs';
 import { phone_link } from '../runner/discussion_service.mjs';
 import { invite_site_state } from '../runner/external_gateway.mjs';
@@ -30,14 +30,14 @@ function home_dir(t) {
 
 /** What a phone sends after scanning: proof of the code for its key, and the passkey it created for the same pairing. */
 function pairing_request(code, device, passkey, machine = MACHINE) {
-  return { public_key: device.public_key, label: 'iPhone · Safari', proof: pairing_proof(code, machine, device.public_key),
-    passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), SITE) };
+  return { public_key: device.public_key, label: 'iPhone · Safari', proof: totp_pairing_proof(code, machine, device.public_key),
+    passkey: passkey.create(totp_passkey_challenge(code, device.public_key), SITE) };
 }
 
 /** Pair a fresh software device at the computer, with its passkey, as a phone does after scanning the code. */
 async function paired_device(home) {
   const device = await software_device(MACHINE), passkey = software_passkey('codiscuss.pages.dev');
-  const { code } = start_pairing(home, { site: SITE });
+  const { code } = regenerate_totp(home, { site: SITE });
   const answer = await device_command(home, { site: SITE, machine_id: MACHINE, device_id: null }, 'device-pair', pairing_request(code, device, passkey));
   assert.equal(answer.status, 200, answer.body.error);
   return Object.assign(device, { passkey });
@@ -50,12 +50,12 @@ test('an alternate HTTPS origin scopes registration, assertions and revocation',
   for (const invalid of ['http://proxy.example', origin + '/path', origin + '?x', origin + '#x', 'https://u@proxy.example']) {
     assert.throws(() => update_pairing_origins(home, SITE, 'add', invalid));
   }
-  assert.throws(() => start_pairing(home, { site: SITE, origin }));
+  assert.throws(() => device_totp(home, { site: SITE }, { action: "regenerate", origin }));
   const register = async (chosen, claimed) => {
-    const { code, url } = start_pairing(home, { site: SITE, origin: chosen });
+    const { code, url } = device_totp(home, { site: SITE }, { action: "regenerate", origin: chosen });
     assert.ok(url.startsWith(chosen + '/#pair='));
     return command('device-pair', { ...pairing_request(code, device, key),
-      passkey: key.create(pairing_passkey_challenge(code, device.public_key), claimed) });
+      passkey: key.create(totp_passkey_challenge(code, device.public_key), claimed) });
   };
   assert.equal((await register(SITE, origin)).status, 400);
   assert.deepEqual(update_pairing_origins(home, SITE, 'add', 'https://PROXY.example:8443/').origins, [SITE, origin]);
@@ -76,12 +76,12 @@ test('an alternate HTTPS origin scopes registration, assertions and revocation',
 test('suffix pairing uses the actual RP, respects ports and revokes only uncovered origins', async t => {
   const home = home_dir(t), base = 'https://example.com', child = 'https://a.example.com', other = 'https://b.a.example.com:9443';
   const rule = (action, origin, suffix = false) => update_pairing_origins(home, SITE, action, origin, suffix);
-  const invite = origin => start_pairing(home, { site: SITE, origin });
+  const invite = origin => device_totp(home, { site: SITE }, { action: "regenerate", origin });
   async function register(origin, existing = invite(origin)) {
     const device = await software_device(MACHINE), key = software_passkey(new URL(origin).hostname);
     const cmd = (action, payload) => device_command(home, { site: SITE, machine_id: MACHINE, device_id: device.id }, action, payload);
     const pair = await cmd('device-pair', { ...pairing_request(existing.code, device, key),
-      passkey: key.create(pairing_passkey_challenge(existing.code, device.public_key), origin) });
+      passkey: key.create(totp_passkey_challenge(existing.code, device.public_key), origin) });
     return { pair, unlock: async () => {
       const opts = await cmd('passkey-challenge', { purpose: 'unlock' });
       if (opts.status !== 200) return opts.status;
@@ -102,7 +102,7 @@ test('suffix pairing uses the actual RP, respects ports and revokes only uncover
   rule('remove', child);
   assert.equal(await retained.unlock(), 200);
   rule('add', child);
-  const retained_code = invite(child), revoked_code = invite(other);
+  const retained_code = invite(child);
   rule('remove', base);
   assert.equal(await root.unlock(), 400);
   assert.equal(await nested.unlock(), 400);
@@ -112,7 +112,7 @@ test('suffix pairing uses the actual RP, respects ports and revokes only uncover
   invite(child);
   assert.throws(() => invite(other));
   rule('add', base + ':9443', true);
-  assert.equal((await register(other, revoked_code)).pair.status, 400);
+  assert.equal((await register(other, retained_code)).pair.status, 400);
   invite(other);
   assert.throws(() => invite('https://b.example.com:9444'));
 });
@@ -137,19 +137,21 @@ test('passkey checks accept a verified user and refuse wrong sites, challenges, 
 test('a browser pairs only with a live code shown at the computer, with a passkey made for that pairing', async t => {
   const home = home_dir(t);
   const device = await software_device(), stranger = await software_device(), passkey = software_passkey('codiscuss.pages.dev');
-  const { code, url } = start_pairing(home, { site: SITE, fingerprint: 'f'.repeat(32) });
-  assert.match(url, /#pair=[0-9A-Z]{12}&fp=f{32}$/, 'the QR link carries the computer key fingerprint');
+  const { code, url } = device_totp(home, { site: SITE, fingerprint: 'f'.repeat(32) });
+  assert.match(url, /#pair=\d{6}&fp=f{32}$/, 'the QR link carries the computer key fingerprint');
   const context = { site: SITE, machine_id: MACHINE, device_id: null };
   for (let attempt = 0; attempt < 5; attempt++) {
     const wrong = await device_command(home, context, 'device-pair', pairing_request('AAAAAAAAAAAA', stranger, passkey));
     assert.equal(wrong.status, 400);
   }
   const late = await device_command(home, context, 'device-pair', pairing_request(code, device, passkey));
-  assert.match(late.body.error, /配对码不对或已过期/, 'five wrong proofs use the code up');
+  assert.match(late.body.error, /已锁定|Too many 2FA attempts/, 'five wrong proofs lock pairing');
+  const lock = device_totp(home, { site: SITE }).locked_until - Date.now();
+  assert.ok(lock > 295000 && lock <= 300000);
   // A proof made for another computer, or a passkey made for another pairing, does not pair.
-  const fresh = start_pairing(home, { site: SITE }).code;
+  const fresh = regenerate_totp(home, { site: SITE }).code;
   assert.equal((await device_command(home, context, 'device-pair', pairing_request(fresh, device, passkey, 'other-machine'))).status, 400);
-  const elsewhere = { ...pairing_request(fresh, device, passkey), passkey: passkey.create(pairing_passkey_challenge('BBBBBBBBBBBB', device.public_key), SITE) };
+  const elsewhere = { ...pairing_request(fresh, device, passkey), passkey: passkey.create(totp_passkey_challenge('BBBBBBBBBBBB', device.public_key), SITE) };
   assert.match((await device_command(home, context, 'device-pair', elsewhere)).body.error, /挑战/);
 });
 
@@ -158,10 +160,10 @@ test('pairing without a passkey needs the computer to allow it for that code; su
   const device = await software_device(MACHINE), passkey = software_passkey('codiscuss.pages.dev');
   const context = { site: SITE, machine_id: MACHINE, device_id: null };
   // The page alone cannot decide to go without a passkey: an ordinary code refuses it and stays usable.
-  const { passkey: skipped, ...plain } = pairing_request(start_pairing(home, { site: SITE }).code, device, passkey);
+  const { passkey: skipped, ...plain } = pairing_request(regenerate_totp(home, { site: SITE }).code, device, passkey);
   assert.equal((await device_command(home, context, 'device-pair', plain)).body.need, 'passkey');
-  const { passkey: missing, ...without } = pairing_request(start_pairing(home, { site: SITE, without_passkey: true }).code, device, passkey);
-  assert.equal((await device_command(home, context, 'device-pair', { ...without, proof: pairing_proof('AAAAAAAAAAAA', MACHINE, device.public_key) })).status, 400, 'the code is still required');
+  const { passkey: missing, ...without } = pairing_request(regenerate_totp(home, { site: SITE, without_passkey: true }).code, device, passkey);
+  assert.equal((await device_command(home, context, 'device-pair', { ...without, proof: totp_pairing_proof('AAAAAAAAAAAA', MACHINE, device.public_key) })).status, 400, 'the code is still required');
   const answer = await device_command(home, context, 'device-pair', without);
   assert.equal(answer.status, 200, answer.body.error);
   const file = join(home, 'devices.json'), registry = JSON.parse(readFileSync(file, 'utf8'));
@@ -176,7 +178,7 @@ test('pairing without a passkey needs the computer to allow it for that code; su
 test('no relayed action can start a pairing: new devices are added only at the computer', async t => {
   const home = home_dir(t);
   const device = await paired_device(home);
-  for (const action of ['device-pairing', 'passkey-options', 'passkey-register']) {
+  for (const action of ['device-totp', 'passkey-options', 'passkey-register']) {
     assert.equal((await device_command(home, { site: SITE, machine_id: MACHINE, device_id: device.id }, action, {})).status, 404, action);
   }
 });
@@ -188,7 +190,7 @@ test('the website gets a device list signed by the computer, and a change is sen
   const link = { id: MACHINE, sign_private_key: privateKey.export({ format: 'jwk' }) };
   let synced = 0;
   const device = await software_device(MACHINE), passkey = software_passkey('codiscuss.pages.dev');
-  const { code } = start_pairing(home, { site: SITE });
+  const { code } = regenerate_totp(home, { site: SITE });
   await device_command(home, { site: SITE, machine_id: MACHINE, device_id: null, on_change: () => { synced += 1; } }, 'device-pair', pairing_request(code, device, passkey));
   assert.equal(synced, 1);
   const { body, signature } = await signed_device_list(home, link);
@@ -315,7 +317,7 @@ test('the computer records trust changes and remote writes for the device list, 
   const device = await paired_device(home);
   await device_command(home, { site: SITE, device_id: device.id }, 'device-revoke', { device_id: device.id });
   const events = recent_audit(home).map(entry => [entry.event, entry.device ?? null]);
-  assert.deepEqual(events.slice(0, 3), [['device.revoked', device.id], ['device.paired', device.id], ['pairing.started', null]]);
+  assert.deepEqual(events.slice(0, 3), [['device.revoked', device.id], ['device.paired', device.id], ['totp.regenerated', null]]);
   assert.ok(!JSON.stringify(recent_audit(home)).includes('proof'), 'no secrets or content are kept');
 });
 
@@ -374,12 +376,12 @@ test('a self-hosted site passes only signed commands of a paired, unlocked devic
   const command = (action, payload) => send('commands', id => device.seal(id, { action, payload }));
 
   assert.equal((await command('settings')).body.need, 'pairing');
-  const { code } = start_pairing(home, { site: site.url, machine: machine_id });
+  const { code } = regenerate_totp(home, { site: site.url, machine: machine_id });
   const paired = await send('pair', async () => ({ body: JSON.stringify({ action: 'device-pair', machine: machine_id, sent_at: Date.now(),
-    payload: { public_key: device.public_key, label: 'Phone', proof: pairing_proof(code, machine_id, device.public_key),
-      passkey: passkey.create(pairing_passkey_challenge(code, device.public_key), site.url) } }) }));
+    payload: { public_key: device.public_key, label: 'Phone', proof: totp_pairing_proof(code, machine_id, device.public_key),
+      passkey: passkey.create(totp_passkey_challenge(code, device.public_key), site.url) } }) }));
   assert.equal(paired.status, 200, paired.body.error);
-  assert.equal(paired.body.proof, computer_proof(code, machine_id, machine_fingerprint(link), device.public_key));
+  assert.equal(paired.body.proof, totp_computer_proof(code, machine_id, machine_fingerprint(link), device.public_key));
   // A queue-only website takes no external members, so an invite redeemed through it is just an unpaired browser's request.
   assert.equal((await send('commands', async () => ({ body: JSON.stringify({ action: 'external-redeem', machine: machine_id, sent_at: Date.now() }) }))).body.need, 'pairing');
   assert.deepEqual(ran, []);
@@ -418,7 +420,7 @@ test('the web page records a pairing only when the computer showing the code vou
 
   /** Type the code (or scan it, with the real computer's fingerprint) into the page that was handed `keys`. */
   const pair = async (keys, answer, { scanned = false, hostname } = {}) => {
-    const { code } = start_pairing(real.home, { site: SITE, without_passkey: true });
+    const { code } = regenerate_totp(real.home, { site: SITE, without_passkey: true });
     const stored = {};
     const context = vm.createContext({ crypto, TextEncoder, navigator: {}, location: { origin: SITE }, t: text => text,
       state: { device: { pairing_machine: '', pairing_fp: scanned ? machine_fingerprint(real.link) : '' }, admin: {} },
@@ -464,6 +466,50 @@ test('the web page records a pairing only when the computer showing the code vou
   assert.match(old.failure, /更新到最新版/);
 });
 
+test('device TOTP rejects task credentials before launch or panel access and permits an uncredentialed administrator', async t => {
+  const home = home_dir(t), file = join(home, 'task.json');
+  machine_link(home, SITE);
+  const launch = fileURLToPath(new URL('../runner/discussion_launch.mjs', import.meta.url));
+  const run = (args, env, input) => spawnSync(process.execPath, [launch, 'device-totp', '--stdin', ...args], {
+    windowsHide: true, encoding: 'utf8', input: JSON.stringify(input),
+    env: { ...process.env, DISCUSS_SERVICE_HOME: home, ...env },
+  });
+  const { admin_cli } = await import('../runner/admin_cli.mjs');
+  const calls = [];
+  const admin = args => admin_cli(['site', 'pair', ...args, '--data', home], {
+    print() {}, client: async () => async (path, body) => { calls.push([path, body]); return {}; },
+  });
+  const denied = /此窗口执行无权|This window execution cannot use that command/;
+  for (const marker of [{}, { moss_source_window: 'group-1' }, { restricted_group_report: true }]) {
+    writeFileSync(file, JSON.stringify({ token: 'fixture-token', ...marker }));
+    for (const [args, env] of [[[], { DISCUSS_ACCESS_FILE: file }], [['--access-file', file], {}],
+      [[], { DISCUSS_ACCESS: 'fixture-token' }]]) {
+      const result = run(args, env, { action: 'regenerate' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, denied);
+      assert.equal(result.stdout, '');
+    }
+  }
+  await assert.rejects(admin(['--access-file=' + file]), denied);
+  for (const key of ['DISCUSS_ACCESS_FILE', 'DISCUSS_ACCESS']) {
+    const previous = process.env[key];
+    try {
+      process.env[key] = key === 'DISCUSS_ACCESS_FILE' ? file : 'fixture-token';
+      await assert.rejects(admin(['without-passkey']), denied);
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  }
+  assert.deepEqual(calls, []);
+  await admin([]);
+  await admin(['regenerate']);
+  assert.deepEqual(calls, [['site/totp', undefined], ['site/totp', { action: 'regenerate' }]]);
+  const local = run([], {}, {});
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(JSON.parse(local.stdout).code, /^\d{6}$/);
+});
+
 test('with several websites bound, the chosen pairing address decides which one the new device joins', t => {
   const home = home_dir(t);
   machine_link(home, 'https://one.example');
@@ -476,7 +522,32 @@ test('with several websites bound, the chosen pairing address decides which one 
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(run('devices', {}).origins, ['https://one.example', 'https://two.example']);
-  const invite = run('device-pairing', { origin: 'https://two.example' });
+  const invite = run('device-totp', { origin: 'https://two.example' });
   assert.equal(invite.machine, second.id);
   assert.ok(invite.url.startsWith('https://two.example/#pair='));
+});
+
+test('device pairing ignores persisted legacy 12-character codes and consumes each TOTP step once', async t => {
+  const home = home_dir(t), file = join(home, 'devices.json');
+  const device = await software_device(), passkey = software_passkey('codiscuss.pages.dev');
+  const legacy = '123456789012';
+  writeFileSync(file, JSON.stringify({ pairings: { old: { code: legacy, site: SITE, without_passkey: true, expires_at: Date.now() + 120000 } } }));
+  const send = code => device_command(home, { site: SITE, machine_id: MACHINE }, 'device-pair', pairing_request(code, device, passkey));
+  const proof = createHmac('sha256', legacy).update(`codiscuss-pair-v1\n${MACHINE}\n${raw_point(device.public_key).toString('base64url')}`).digest('base64url');
+  const old = await device_command(home, { site: SITE, machine_id: MACHINE }, 'device-pair', { public_key: device.public_key, proof });
+  assert.equal(old.status, 400);
+  assert.equal('pairings' in JSON.parse(readFileSync(file, 'utf8')), false);
+  const { code } = device_totp(home, { site: SITE });
+  assert.match(code, /^\d{6}$/);
+  assert.equal((await send(legacy)).status, 400);
+  assert.equal((await send(code)).status, 200);
+  assert.equal((await send(code)).status, 400);
+});
+
+test('IP pairing links require explicit no-passkey consent and disabled TOTP emits no link', t => {
+  const home = home_dir(t);
+  const meta = { site: 'https://192.0.2.1' };
+  assert.equal(device_totp(home, meta).url, '');
+  assert.match(device_totp(home, meta, { action: 'update', without_passkey: true }).url, /&nopk=1$/);
+  assert.equal(device_totp(home, meta, { action: 'update', enabled: false }).url, '');
 });

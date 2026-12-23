@@ -33,7 +33,7 @@ import { HOST_MODEL_RULES, host_model_rules } from '../runner/adapters/profiles.
 import { host_permissions } from '../runner/host_permissions.mjs';
 import { save_site_connection } from '../runner/discussion_local.mjs';
 import { software_models, software_skills } from '../runner/adapters/index.mjs';
-import { device_command, pairing_passkey_challenge, pairing_proof, start_pairing } from '../runner/device_auth.mjs';
+import { device_command, totp_passkey_challenge, totp_pairing_proof, regenerate_totp } from '../runner/device_auth.mjs';
 import { software_device, software_passkey } from './passkey_authenticator.mjs';
 import { remote_execution_details } from '../runner/discussion_launch.mjs';
 import { record_wakeup_text } from '../runner/wakeup_text.mjs';
@@ -50,10 +50,10 @@ function edit_documents(state, input, target) {
 /** Pair a software browser with this computer the way a phone does after scanning the code. */
 async function pair_test_device(home, machine_id) {
   const device = await software_device(machine_id);
-  const { code } = start_pairing(home, { site: 'https://site.test' });
-  const passkey = software_passkey('site.test').create(pairing_passkey_challenge(code, device.public_key), 'https://site.test');
+  const { code } = regenerate_totp(home, { site: 'https://site.test' });
+  const passkey = software_passkey('site.test').create(totp_passkey_challenge(code, device.public_key), 'https://site.test');
   const answer = await device_command(home, { site: 'https://site.test', machine_id, device_id: null }, 'device-pair',
-    { public_key: device.public_key, label: 'test', proof: pairing_proof(code, machine_id, device.public_key), passkey });
+    { public_key: device.public_key, label: 'test', proof: totp_pairing_proof(code, machine_id, device.public_key), passkey });
   assert.equal(answer.status, 200, answer.body.error);
   return device;
 }
@@ -6789,4 +6789,20 @@ test('api-key-reveal returns the owner\'s own key on this computer only, never a
     assert.notEqual(hidden.status, 0);
     assert.ok(!hidden.stdout.includes('sk-managed-reveal-test'));
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('device TOTP settings are available only on the local page', async t => {
+  const { home, site } = await fixture(t);
+  const remote = await paired_order_client(t, home);
+  const headers = { 'X-CoDiscuss-Local': '1', Origin: site };
+  const local = body => request(site, '/api/local/device-totp', body, headers);
+  const status = await local({});
+  assert.equal(status.status, 200, status.body.error);
+  assert.match(status.body.code, /^\d{6}$/);
+  assert.ok(status.body.secret_raw);
+  assert.equal((await request(site, '/api/local/device-pairing', {}, headers)).status, 404);
+  const refused = await remote('device-totp', { action: 'regenerate' });
+  assert.ok(refused.status >= 400);
+  assert.equal((await local({})).body.secret_raw, status.body.secret_raw);
+  assert.equal((await local({ action: 'update', enabled: false })).body.url, '');
 });

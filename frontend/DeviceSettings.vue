@@ -76,9 +76,6 @@ const audit_open = ref("");
 const busy = ref("");
 const code = ref("");
 const machineId = ref("");
-const temporary = ref(false);
-// Lets the next code pair a browser that cannot create passkeys; such a device skips the daily confirmation.
-const without_passkey = ref(false);
 const origins = ref([]), origin = ref(''), custom_origin = ref(''), has_suffix = ref(false);
 const relay_offline = ref(false), relay_site = ref('');
 const pairing_address = computed(() => origin.value === 'custom' ? custom_origin.value.trim() : origin.value);
@@ -86,7 +83,55 @@ const ip_address = computed(() => {
   try { return /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(pairing_address.value).hostname); }
   catch { return false; }
 });
-const invite = ref(null);
+const invite = ref(null), changing = ref(false), confirm_reset = ref(false);
+const now = ref(Date.now());
+const left = computed(() => Math.max(0, Math.ceil((invite.value?.expires_at - now.value) / 1000)));
+let refresh_timer, generation = 0;
+
+function close_pairing() {
+  generation++;
+  clearTimeout(refresh_timer);
+  clearInterval(invite_timer);
+  invite.value = null;
+  changing.value = confirm_reset.value = false;
+}
+watch([source, local, pairing_address], close_pairing, { flush: "sync" });
+
+async function show_totp(patch = {}) {
+  const version = ++generation;
+  clearTimeout(refresh_timer);
+  const previous = invite.value;
+  changing.value = true;
+  if (patch.action === "update") invite.value = { ...previous, ...patch };
+  try {
+    const result = await bridge.device.totp({ origin: pairing_address.value || undefined, ...patch });
+    if (version !== generation) return;
+    now.value = Date.now();
+    invite.value = { ...result, svg: result.url ? renderSVG(result.url, { border: 3 }) : "",
+      auth: result.otpauth_url ? renderSVG(result.otpauth_url, { border: 3 }) : "" };
+    if (!previous) watch_invite(devices.value?.length || 0);
+  } catch (error) {
+    if (version !== generation) return;
+    invite.value = previous;
+    bridge.notify("error", error.message);
+  } finally {
+    if (version === generation) {
+      changing.value = false;
+      if (invite.value?.enabled && left.value) refresh_timer = setTimeout(tick, 1000);
+    }
+  }
+}
+function tick() {
+  now.value = Date.now();
+  if (left.value) refresh_timer = setTimeout(tick, 1000);
+  else void show_totp();
+}
+async function copy_pairing(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    bridge.notify("info", t('已复制'));
+  } catch { bridge.notify("error", t('复制失败')); }
+}
 // The device waiting for the user to confirm unbinding it.
 const unbinding = ref(null);
 const unbinding_open = ref(false);
@@ -199,40 +244,25 @@ const { scanning, camera_ready, has_camera, video, scan, stop_scan } = use_qr_ca
   denied: () => bridge.notify("error", t('无法打开相机：请允许本网站使用相机，或用系统相机扫码')),
 });
 
-/** Show a two-minute code and the QR code a phone camera can open, for pairing another device. */
-function add_device() {
-  if (origin.value === 'custom' && !custom_origin.value.trim()) return;
-  return run("invite", async () => {
-    const result = await bridge.device.invite(temporary.value, without_passkey.value, pairing_address.value);
-    invite.value = { ...result, svg: result.url ? renderSVG(result.url, { border: 1 }) : "", expired: false };
-    watch_invite(devices.value?.length || 0);
-  });
-}
-
-/** While a code is shown, read the list again: close the code once a new device pairs, and mark it expired on time. */
+/** While a code is shown, read the list again: close the code once a new device pairs, and let the timer refresh the code. */
 function watch_invite(known) {
   clearInterval(invite_timer);
   invite_timer = setInterval(async () => {
     if (!invite.value) return clearInterval(invite_timer);
-    if (Date.now() >= invite.value.expires_at) {
-      invite.value = { ...invite.value, expired: true };
-      return clearInterval(invite_timer);
-    }
     try {
       const target_scope = source.value;
       const result = await bridge.device.request("device-list");
-      if (source.value !== target_scope) return;
+      if (source.value !== target_scope || !invite.value) return;
       const snapshot = normalize_device_snapshot(result);
       if (snapshot) apply_snapshot(snapshot, true, target_scope);
       if (result.devices.length > known) {
-        invite.value = null;
-        clearInterval(invite_timer);
+        close_pairing();
         bridge.notify("info", t('新设备已配对'));
       }
     } catch { /* The next tick tries again; the code expires on its own. */ }
   }, INVITE_POLL_MS);
 }
-onUnmounted(() => { reads.invalidate_all(); clearInterval(invite_timer); stop_scan(); });
+onUnmounted(() => { reads.invalidate_all(); close_pairing(); stop_scan(); });
 
 function ask_unbind(item) {
   unbinding.value = item;
@@ -251,7 +281,8 @@ async function revoke(item) {
 
 
 // What the computer recorded about other devices: trust changes and remote writes, never their content.
-const AUDIT_EVENTS = { "device.paired": t('配对了新设备'), "device.revoked": t('解绑了设备'), "device.renewed": t('设备续期'), "pairing.started": t('生成了配对码'), "device.unlocked": t('确认解锁'),
+const AUDIT_EVENTS = { "device.paired": t('配对了新设备'), "device.revoked": t('解绑了设备'), "device.renewed": t('设备续期'), "device.unlocked": t('确认解锁'),
+  "totp.created": t('创建了 2FA 密钥'), "totp.updated": t('更新了 2FA 配对设置'), "totp.regenerated": t('重置了 2FA 密钥'),
   "passkey.registered": t('创建了通行密钥'), "write.granted": t('开启远程可写'), "write.revoked": t('撤销远程可写') };
 const device_name = (id) => !id ? t('电脑本机') : devices.value?.find((item) => item.id === id)?.label || t('已解绑的设备（{value1}）', { value1: id.slice(0, 6) });
 /** One record line; `with_device` names the device for lists that mix several (revoked devices). */
@@ -277,7 +308,7 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
     <!-- One block: the way to scan beside the instruction, then labelled fields, the code sharing its line with "配对". -->
     <form v-if="needs_pairing" class="dialog-form device-pair" :aria-label="t('配对这台设备')" @submit.prevent="pair">
       <div class="device-pair-intro">
-        <p class="fine-print">{{ t('扫描电脑本机网页 设置 → 添加设备 的二维码，或输入配对码。') }}</p>
+        <p class="fine-print">{{ t('扫描电脑本机网页 设置 → 添加设备 的二维码，或输入 6 位 2FA 动态码。') }}</p>
         <UButton :label="t('扫码')" icon="i-lucide-scan-line" color="neutral" variant="outline" size="sm" class="pb-action" :title="has_camera ? t('扫码') : t('这台设备没有相机，请输入配对码')" :disabled="Boolean(busy) || scanning || !has_camera" :loading="scanning && !camera_ready" @click="scan" />
       </div>
       <div v-if="scanning" class="device-scan">
@@ -291,9 +322,9 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <label for="device-pair-machine">{{ t('电脑编号') }}</label>
           <UInput id="device-pair-machine" v-model="machineId" autocomplete="off" spellcheck="false" class="device-pair-machine w-full" />
         </template>
-        <label for="device-pair-code">{{ t('配对码') }}</label>
-        <UInput id="device-pair-code" v-model="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" :maxlength="16" class="w-full" />
-        <UButton type="submit" :label="t('配对')" class="channel-primary-button" :loading="busy === 'pair'" :disabled="Boolean(busy) || !code.trim()" />
+        <label for="device-pair-code">{{ t('6 位 2FA 动态码') }}</label>
+        <UInput id="device-pair-code" v-model="code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" class="w-full" />
+        <UButton type="submit" :label="t('配对')" class="channel-primary-button" :loading="busy === 'pair'" :disabled="Boolean(busy) || !/^\d{6}$/.test(code.trim())" />
       </div>
     </form>
 
@@ -303,30 +334,42 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
       <div class="device-actions">
         <UButton v-if="remote && renew_due" :label="t('续期这台设备')" color="neutral" variant="soft" size="sm" :loading="busy === 'renew'" :disabled="Boolean(busy)" @click="run('renew', async () => { await bridge.device.renew(); await load(); })" />
         <label v-if="local && (origins.length > 1 || has_suffix)">{{ t('配对地址') }}
-          <select v-model="origin" @change="invite = null"><option v-for="url in origins" :key="url">{{ url }}</option><option v-if="has_suffix" value="custom">{{ t('填写地址') }}</option></select>
-          <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com" @input="invite = null">
+          <select v-model="origin"><option v-for="url in origins" :key="url">{{ url }}</option><option v-if="has_suffix" value="custom">{{ t('填写地址') }}</option></select>
+          <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com">
         </label>
-        <UButton v-if="local" :label="t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" data-tone="primary" size="sm" :loading="busy === 'invite'"
-          :disabled="Boolean(busy) || (devices !== null && !origins.length) || (origin === 'custom' && !pairing_address) || (ip_address && !without_passkey)"
-          :title="devices !== null && !origins.length ? t('请先在管理面板“远程访问”启用官方中转或自建入口') : undefined" @click="add_device" />
-        <UCheckbox v-if="local" v-model="without_passkey" :label="t('免通行密钥')" />
-        <UCheckbox v-if="local" v-model="temporary" :label="t('临时设备')" />
+        <UButton v-if="local" :label="invite ? t('关闭') : t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" data-tone="primary" size="sm" :loading="changing && !invite"
+          :disabled="changing || (devices !== null && !origins.length) || (origin === 'custom' && !pairing_address)"
+          :title="devices !== null && !origins.length ? t('请先在管理面板“远程访问”启用官方中转或自建入口') : undefined" @click="invite ? close_pairing() : show_totp()" />
       </div>
       <p v-if="local && devices !== null && !origins.length" class="fine-print" role="status">{{ t('尚未开启远程访问。打开电脑管理面板“远程访问”，点“官方中转 → 启用”即可一键开通并扫码配对（也可接入自建 Docker 或 Cloudflare 入口）。') }}</p>
       <p v-if="local && relay_offline" class="account-message is-error" role="status">{{ t('当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。', { site: relay_site }) }}</p>
-      <p v-if="local && ip_address" class="fine-print">{{ t('此 IP 地址不支持通行密钥。请先勾选“免通行密钥”才能添加设备。此类设备无需每日确认，普通设备授权 30 天，临时设备 1 天，到期必须重新配对。拿到已解锁手机的人可以控制电脑。') }}</p>
-      <div v-if="invite" class="device-invite" role="status">
-        <!-- eslint-disable-next-line vue/no-v-html -- an SVG this page rendered from the computer's own link -->
-        <div v-if="invite.svg" class="device-qr" :class="{ 'device-expired': invite.expired }" :aria-label="t('配对二维码')" v-html="invite.svg" />
-        <div>
-          <p>{{ t('用新设备的相机扫描二维码；没有摄像头就在新设备打开网站，输入配对码：') }}</p>
-          <p class="device-code" :class="{ 'device-expired': invite.expired }">{{ invite.code }}</p>
-          <p v-if="invite.machine">{{ t('电脑编号') }} · {{ invite.machine }}</p>
-          <p v-if="invite.expired" class="fine-print device-expired-note">{{ t('已过期，不能再用。') }}</p>
-          <p v-else class="fine-print">{{ t('{value1} 前有效（2 分钟），只能用一次{value2}{value3}。', { value1: date(invite.expires_at), value2: invite.temporary ? t('；临时设备只授权 1 天') : "", value3: invite.without_passkey ? t('；允许不用通行密钥') : "" }) }}</p>
-          <UButton :label="t('重新生成')" icon="i-lucide-refresh-cw" color="neutral" variant="outline" class="pb-action" size="xs" :loading="busy === 'invite'" :disabled="Boolean(busy)" @click="add_device" />
+      <section v-if="local && invite" class="device-invite">
+        <div class="device-qr" :class="{ inactive: !invite.enabled || !invite.svg }">
+          <div v-if="invite.enabled && left && invite.svg" :aria-label="t('配对二维码')" v-html="invite.svg" />
+          <span v-else>{{ !invite.enabled ? t('2FA 配对已停用') : ip_address ? t('此 IP 地址需要开启免通行密钥') : t('正在刷新') }}</span>
         </div>
-      </div>
+        <div class="device-manual">
+          <p>{{ t('电脑编号') }}</p>
+          <button type="button" :title="t('复制电脑编号')" @click="copy_pairing(invite.machine)">{{ invite.machine }} <UIcon name="i-lucide-copy" /></button>
+          <p>{{ t('6 位 2FA 动态码') }}</p>
+          <button type="button" class="device-code" :disabled="!invite.enabled || !left || !invite.url" @click="copy_pairing(invite.code)">{{ invite.enabled && left && invite.url ? invite.code : '------' }} <UIcon name="i-lucide-copy" /></button>
+          <span>{{ t('剩余 {n} 秒', { n: invite.enabled ? left : 0 }) }}</span>
+          <p v-if="invite.locked_until > now">{{ t('已锁定至 {time}', { time: date(invite.locked_until) }) }}</p>
+        </div>
+        <details class="device-secret">
+          <summary>{{ t('2FA Secret') }}</summary>
+          <p>{{ t('仅用验证器扫码。请勿分享密钥或二维码。') }}</p>
+          <div class="device-qr" v-html="invite.auth" />
+          <button type="button" @click="copy_pairing(invite.secret_raw)">{{ invite.secret }} <UIcon name="i-lucide-copy" /></button>
+        </details>
+        <div class="device-options">
+          <UCheckbox :model-value="invite.without_passkey" :disabled="changing" :label="t('免通行密钥')" @update:model-value="v => show_totp({ action: 'update', without_passkey: Boolean(v) })" />
+          <p>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</p>
+        </div>
+        <UButton size="xs" color="neutral" variant="outline" :disabled="changing" @click="confirm_reset = true">{{ t('重新生成 Secret') }}</UButton>
+        <UButton size="xs" color="neutral" variant="outline" :disabled="changing" @click="show_totp({ action: 'update', enabled: !invite.enabled })">{{ invite.enabled ? t('停用 2FA 配对') : t('启用 2FA 配对') }}</UButton>
+        <ConfirmDialog v-model:open="confirm_reset" :title="t('确认重新生成 2FA Secret')" :items="[t('旧密钥将立即失效，请重新设置验证器。')]" :confirm-label="t('重新生成 Secret')" danger @confirm="show_totp({ action: 'regenerate' })" />
+      </section>
       <ul v-if="devices" class="account-device-list">
         <li v-for="item in devices" :key="item.id">
           <div class="device-row">
@@ -408,9 +451,18 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .device-scan { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .device-scan video { width: 100%; max-width: 320px; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: #000; }
 .device-scan .device-camera-status { position: absolute; top: 16px; margin: 0; color: white; }
-.device-code.device-expired { text-decoration: line-through; }
-.device-expired-note { color: var(--ui-error); }
-.device-qr { width: 148px; height: 148px; padding: 6px; border-radius: 8px; background: #fff; }
+.device-manual { flex: 1 0 auto; width: min(160px, 100%); min-width: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.device-options { width: 100%; display: grid; gap: 4px; }
+.device-manual button, .device-secret button { display: inline-flex; gap: 6px; align-items: center; overflow-wrap: anywhere; cursor: pointer; text-align: left; max-width: 100%; }
+.device-manual button { margin: 0 10px 6px 0; }
+.device-manual button > *, .device-secret button > * { flex-shrink: 0; }
+.device-manual button:hover, .device-secret button:hover { color: var(--ui-primary); }
+.device-invite button:disabled { cursor: default; }
+.device-secret { width: 100%; font-size: 12px; }
+.device-secret summary { cursor: pointer; }
+.device-qr.inactive { background: var(--ui-bg-muted); color: var(--ui-text-muted); }
+.device-qr > div { width: 100%; height: 100%; }
+.device-qr { display: grid; place-items: center; color: #243047; text-align: center; width: 148px; height: 148px; padding: 6px; border-radius: 8px; background: #fff; }
 .device-qr :deep(svg) { display: block; width: 100%; height: 100%; }
 /* Touch screens: buttons and the temporary checkbox take a fingertip. */
 @media (pointer: coarse) {
@@ -420,6 +472,7 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 /* Phones: the QR code sits above its instructions instead of squeezing beside them. */
 @media (max-width: 480px) {
   .device-invite { flex-direction: column; align-items: stretch; }
+  .device-manual { width: 100%; }
   .device-qr { align-self: center; width: 180px; height: 180px; }
 }
 .device-code { color: var(--ui-text-highlighted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 18px !important; font-weight: 600; letter-spacing: 1px; }

@@ -157,6 +157,8 @@ watch(inviting, async (open) => {
   loading.value = false;
   failure.value = "";
   if (!open) return;
+  // An administrator or paired device may have added a CLI since the room opened.
+  bridge.check_launch_connection?.();
   invite_workflow.value = null;
   invite_picks.value = [];
   external_drafts.value = [];

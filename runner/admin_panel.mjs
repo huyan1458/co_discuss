@@ -17,7 +17,7 @@ import { panel_clean, panel_clear_attachment_batch, panel_clear_attachments, pan
 import { manage_attachment_cache } from './attachment_cache.mjs';
 import { homedir, tmpdir } from 'node:os';
 import tls from 'node:tls';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -28,7 +28,7 @@ import { API_PROVIDERS, admin_key_record, api_base_url, save_api_key, saved_api_
 import { speech_key_ref } from './tts.mjs';
 import { STT_PROVIDERS, TTS_PROVIDERS } from './tts_providers.mjs';
 import { ensure_tunnel, stop_tunnel, start_tunnel_setup, tunnel_setup_state, tunnel_status } from './hosting_tunnel.mjs';
-import { get_totp_status, machine_fingerprint, pairing_origins, regenerate_totp, revoke_site_devices, site_device_count, start_pairing, update_pairing_origins, update_totp_settings, RELAY_REGIONS } from './device_auth.mjs';
+import { get_totp_status, machine_fingerprint, pairing_origins, regenerate_totp, revoke_site_devices, site_device_count, device_totp, update_pairing_origins, update_totp_settings, RELAY_REGIONS } from './device_auth.mjs';
 import { discard_machine_links, keyed_links, machine_links, readable_machine_links, save_machine_links, set_aside_machine_links } from './remote_launch.mjs';
 import { network_report } from './network_log.mjs';
 import { read_relay_health, request_relay_reconnect } from './relay_health.mjs';
@@ -56,7 +56,7 @@ import { atomic_json } from './files.mjs';
 import { launch_settings as read_launch_settings, with_launch_settings_lock } from './launch_settings.mjs';
 import { autostart_enabled, install_launcher, launcher_path, set_autostart } from './launcher.mjs';
 import { show_tray } from './tray.mjs';
-import { OPERATOR_EVENTS_FILE } from './account_space.mjs';
+import { OPERATOR_EVENTS_FILE, account_space } from './account_space.mjs';
 import { can_notify, send_notice } from './channels.mjs';
 import { resolve_locale, t, with_channel_locale } from './i18n.mjs';
 
@@ -1207,6 +1207,9 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     }
     if (path === '/api/storage/attachment-limit' && method === 'GET') return { limit_mib: attachment_limit(data) };
     if (path === '/api/storage/attachment-limit' && method === 'POST') return save_attachment_limit(data, body.limit_mib);
+    if (path === '/api/storage/workspace' && method === 'GET') return workspace_info(data);
+    if (path === '/api/storage/workspace' && method === 'POST') return update_workspace_location(data, body);
+    if (path === '/api/storage/workspace/open' && method === 'POST') return open_workspace_folder(data);
     if (section === 'storage' && name === 'object' && action === 'files') {
       const key_file = owner_key_file(data);
       if (parts[4] === 'shares') return panel_cloud_shares(site_url(data), existsSync(key_file) ? key_file : '',
@@ -1342,11 +1345,11 @@ export function create_panel({ data, key, port, ops = {}, sessions = new Set() }
     }
     if (method === 'POST' && section === 'site' && name === 'connect') { const bound = await bind_online_site(data, body, op.connect_site); after_change(); return bound; }
     if (method === 'POST' && section === 'site' && name === 'disconnect') { const left = await disconnect_site(data, { force: body?.force === true }); after_change(); return left; }
-    if (method === 'POST' && section === 'site' && name === 'pair') return pair_remote_device(data, body || {});
     if (section === 'site' && name === 'totp' && ['GET', 'POST'].includes(method)) {
       const bound = bound_site(data);
       const link = bound ? keyed_links(data).sites[bound.site] : null;
       const meta = { site: bound?.site || '', machine: link?.id || '', fingerprint: link ? machine_fingerprint(link) : '', name: link?.name || 'CoDiscuss' };
+      if (bound && link) return device_totp(data, meta, method === 'GET' ? {} : body || {});
       if (method === 'GET') return get_totp_status(data, { ...meta, ensure: true });
       const act = String(body?.action || '');
       if (act === 'regenerate') return regenerate_totp(data, { ...meta, without_passkey: body?.without_passkey });
@@ -1705,20 +1708,6 @@ function relay_checks(data, bound) {
   const checks = { site: bound.site, machine: bound.machine };
   entry_checks.set(data, checks);
   return checks;
-}
-
-/**
- * Start pairing a device through the current entry, as "添加设备" in the local page does. An entry reached by IP address
- * cannot use passkeys, so it only pairs devices allowed to go without one (chosen by the person at this computer).
- */
-function pair_remote_device(data, { temporary, without_passkey }) {
-  const bound = bound_site(data);
-  if (!bound) throw panel_error('尚未启用远程入口');
-  if (/^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/i.test(new URL(bound.site).hostname) && without_passkey !== true)
-    throw panel_error('入口地址是 IP，不支持通行密钥：请勾选“免通行密钥”后再添加设备');
-  const link = keyed_links(data).sites[bound.site];
-  return start_pairing(data, { site: bound.site, machine: link.id, fingerprint: machine_fingerprint(link),
-    temporary: temporary === true, without_passkey: without_passkey === true });
 }
 
 /** Probe the bound online entry's `/api/health` for protocol and web-shell compatibility. */
@@ -2383,6 +2372,161 @@ function alive(pid) {
 }
 
 /** Open a page in this computer's default browser. */
+function norm_dir(value) {
+  const full = resolve(value);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
+function is_same_or_inside(target, root) {
+  const rel = relative(norm_dir(root), norm_dir(target));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function default_workspace_path(data) {
+  return `${resolve(data)}-workspace`;
+}
+
+function count_workspace_rooms(data, root) {
+  const launches = join(data, 'launches');
+  if (!existsSync(launches)) return 0;
+  let count = 0;
+  for (const entry of readdirSync(launches, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const cfg_path = join(launches, entry.name, 'config.json');
+    if (!existsSync(cfg_path)) continue;
+    try {
+      const cfg = JSON.parse(readFileSync(cfg_path, 'utf8'));
+      if (typeof cfg?.cwd === 'string' && cfg.cwd && is_same_or_inside(cfg.cwd, root)) count += 1;
+    } catch {}
+  }
+  return count;
+}
+
+export function workspace_info(data) {
+  const current = account_space(data).workspace;
+  const fallback = default_workspace_path(data);
+  const configured = local_settings(data).workspace;
+  const is_default = !configured || norm_dir(current) === norm_dir(fallback);
+  const exists = existsSync(current);
+  let folder_count = 0;
+  if (exists) {
+    try {
+      folder_count = readdirSync(current, { withFileTypes: true }).filter(item => item.isDirectory()).length;
+    } catch {}
+  }
+  return {
+    path: current,
+    default_path: fallback,
+    is_default,
+    exists,
+    folder_count,
+    room_count: count_workspace_rooms(data, current),
+  };
+}
+
+function validate_workspace_target(data, requested) {
+  if (typeof requested !== 'string' || !requested.trim()) {
+    throw panel_error('请填写有效的绝对路径');
+  }
+  const raw = requested.trim();
+  if (!isAbsolute(raw)) {
+    throw panel_error('工作区目录必须是绝对路径');
+  }
+  const target = resolve(raw);
+  if (norm_dir(target) === norm_dir(parse(target).root)) {
+    throw panel_error('工作区目录不能是磁盘根目录');
+  }
+  if (is_same_or_inside(target, data)) {
+    throw panel_error('工作区目录不能放在共议私有数据目录（.codiscuss）内部');
+  }
+  return target;
+}
+
+function rewrite_room_cwds(data, old_root, new_root) {
+  const launches = join(data, 'launches');
+  if (!existsSync(launches)) return 0;
+  const old_full = resolve(old_root);
+  const new_full = resolve(new_root);
+  let updated = 0;
+  for (const entry of readdirSync(launches, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const cfg_path = join(launches, entry.name, 'config.json');
+    if (!existsSync(cfg_path)) continue;
+    let cfg;
+    try { cfg = JSON.parse(readFileSync(cfg_path, 'utf8')); } catch { continue; }
+    if (typeof cfg?.cwd !== 'string' || !cfg.cwd || !is_same_or_inside(cfg.cwd, old_full)) continue;
+    const rel = relative(old_full, resolve(cfg.cwd));
+    const next_cwd = rel ? join(new_full, rel) : new_full;
+    atomic_json(cfg_path, { ...cfg, cwd: next_cwd });
+    updated += 1;
+  }
+  return updated;
+}
+
+export function update_workspace_location(data, body = {}) {
+  const current = account_space(data).workspace;
+  const fallback = default_workspace_path(data);
+  const reset = body.reset === true;
+  const migrate = body.migrate === true;
+  const target = reset ? fallback : validate_workspace_target(data, body.path);
+  const changed = norm_dir(target) !== norm_dir(current);
+
+  mkdirSync(target, { recursive: true });
+  if (!statSync(target).isDirectory()) {
+    throw panel_error('目标路径不是文件夹');
+  }
+
+  let copied = 0;
+  let updated_rooms = 0;
+  let backup_path = '';
+  if (migrate && changed) {
+    if (is_same_or_inside(target, current) || is_same_or_inside(current, target)) {
+      throw panel_error('迁移时新旧工作区目录不能互相嵌套');
+    }
+    if (existsSync(current)) {
+      const entries = readdirSync(current);
+      for (const name of entries) {
+        const src = join(current, name);
+        const dest = join(target, name);
+        if (existsSync(dest)) {
+          throw panel_error('目标目录已存在同名项：{name}，请更换空目录或选择仅对新房间生效', { name });
+        }
+        cpSync(src, dest, { recursive: true, force: false, errorOnExist: true });
+        copied += 1;
+      }
+      backup_path = current;
+    }
+    updated_rooms = rewrite_room_cwds(data, current, target);
+  }
+
+  const next_settings = { ...local_settings(data) };
+  if (reset || norm_dir(target) === norm_dir(fallback)) {
+    delete next_settings.workspace;
+  } else {
+    next_settings.workspace = target;
+  }
+  atomic_json(join(data, 'local-settings.json'), next_settings);
+
+  return {
+    ...workspace_info(data),
+    migrated: Boolean(migrate && changed),
+    copied,
+    updated_rooms,
+    backup_path,
+  };
+}
+
+function open_workspace_folder(data) {
+  const { path } = workspace_info(data);
+  if (!existsSync(path)) {
+    throw panel_error('工作区目录不存在：{path}', { path });
+  }
+  const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(command, [path], { detached: true, stdio: 'ignore', windowsHide: process.platform !== 'win32' });
+  child.unref();
+  return { opened: true, path };
+}
+
 export function open_browser(url, { platform = process.platform, execute = execFile } = {}) {
   const win = platform === 'win32';
   const command = win ? 'powershell.exe' : platform === 'darwin' ? 'open' : 'xdg-open';

@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { adapter_profile, host_model_rules, managed_project_access, no_desktop, project_access_rank, quota_account } from './adapters/profiles.mjs';
+import { admit_software } from './software_gate.mjs';
 import { account_quota, adapter_of, member_platform, PLATFORM_NICKNAMES, platform_label, BRANCHABLE_ADAPTERS, launch_policy, resolve_launch, branch_session, capabilities_of, chosen_settings, cleanup_room, deliver_task, delivery_model_identity, project_skill_directories, delivery_receipt, preflight_stoppable, readonly_artifact_directories, reads_quota, recover_turn, session_exists, observe_session, software_defaults_stamp, stored_delivery, takes_images } from './adapters/index.mjs';
 import { acquire_lock, api as raw_api, overlapping_directories, read_rule, room_draft_key } from './discussion_runner.mjs';
 import { SegmentLog } from './execution_progress.mjs';
@@ -2242,8 +2243,10 @@ export class FreeRoomRunner {
   }
   /** Reserve with a persisted client id before invoking any software. */
   async start(member, row) {
-    const record = this.save(member.name, { client_id: randomUUID(), execution_id: 0, status: 'reserving', error: '',
-      attempts: row?.attempts || 0 });
+    const record = admit_software(this.config.api_home, this.config.participants[member.name]?.adapter, () =>
+      this.save(member.name, { client_id: randomUUID(), execution_id: 0, status: 'reserving', error: '',
+        started: Date.now(), last_renew: Date.now(), attempts: row?.attempts || 0 }));
+    if (!record) return;
     await this.reserve(member, record);
   }
   /** A retried client id returns the original execution; a finished or refused one just goes idle. */
@@ -4728,9 +4731,19 @@ export class FreeRoomRunner {
       ? t('当前 MOSS 软件无法按群窗口要求以只读档运行。')
       : protection_pause(profile, protection);
     if (paused) return this.chat_report(chat.id, { action: 'fail', reason: paused });
-    if (!await this.chat_report(chat.id, { action: 'start' })) return;
+    const db = this.store.db;
+    const admitted = admit_software(this.config.api_home, profile.adapter, () => {
+      db.exec('CREATE TABLE IF NOT EXISTS software_chats(member TEXT PRIMARY KEY, adapter TEXT, pid INTEGER)');
+      db.prepare('INSERT OR REPLACE INTO software_chats VALUES (?,?,?)').run(member.name, profile.adapter, process.pid);
+      return true;
+    });
+    if (!admitted) return;
+    const release = () => db.prepare('DELETE FROM software_chats WHERE member=? AND pid=?').run(member.name, process.pid);
+    try {
+      if (!await this.chat_report(chat.id, { action: 'start' })) { release(); return; }
+    } catch (error) { release(); throw error; }
     if (chat.kind === 'compact') {
-      this.start_compaction(member, chat, profile, adapter, binding);
+      this.start_compaction(member, chat, profile, adapter, binding, release);
       return;
     }
     const turn = { id: chat.id, child: null, steer: null, steered: new Set(),
@@ -4764,6 +4777,7 @@ export class FreeRoomRunner {
       } catch (error) { settle({ error: error.message }); }
     };
     ended.then(async ({ error, stopped }) => {
+      release();
       turn.release_cache();
       await this.flush_approvals(turn);
       if (this.chat_turns.get(member.name) === turn) this.chat_turns.delete(member.name);
@@ -4834,7 +4848,7 @@ export class FreeRoomRunner {
   }
   /** Tell the site how one chat line went; false when the site refused it (the owner already stopped it). */
   /** Run a private session operation under the same member slot as a private turn. */
-  start_compaction(member, chat, profile, adapter, binding) {
+  start_compaction(member, chat, profile, adapter, binding, release = () => {}) {
     const controller = new AbortController();
     const handle = new EventEmitter();
     handle.kill = () => controller.abort();
@@ -4859,6 +4873,7 @@ export class FreeRoomRunner {
     };
     void compact().finally(() => {
       handle.emit('close');
+      release();
       if (this.chat_turns.get(member.name) === turn) this.chat_turns.delete(member.name);
     });
   }

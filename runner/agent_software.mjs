@@ -15,7 +15,9 @@ import { account_space } from './account_space.mjs';
 import { launch_policy, probe_cli_executable, resolve_launch, software_version } from './adapters/index.mjs';
 import { ADAPTER_PROFILES, adapter_profile, compare_semver, is_newer_semver, setup_clients, unverified_version_warning } from './adapters/profiles.mjs';
 export { compare_semver, is_newer_semver };
-import { detect_clients } from './discussion_setup.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { change_maintenance, maintenance, process_alive } from './software_gate.mjs';
+import { connect_client, detect_clients } from './discussion_setup.mjs';
 import { launch_settings } from './discussion_launch.mjs';
 import { disabled_software_ids, set_software_disabled } from './launch_settings.mjs';
 import { atomic_json } from './files.mjs';
@@ -310,7 +312,11 @@ const LIVE_DELIVERY = ['reserving', 'delivering', 'sidecar_pending', 'running', 
  * Only stores written recently are opened, since an idle launch cannot hold a live execution.
  */
 export function busy_adapters(home, now = Date.now()) {
-  const busy = new Set();
+  return new Set(busy_rooms(home, now).keys());
+}
+
+export function busy_rooms(home, now = Date.now()) {
+  const busy = new Map();
   let launches = [];
   try { launches = readdirSync(join(home, 'launches')); } catch { return busy; }
   for (const name of launches) {
@@ -320,11 +326,18 @@ export function busy_adapters(home, now = Date.now()) {
     if (!touched || now - touched > BUSY_WINDOW_MS) continue;
     let db;
     try {
-      const participants = JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8')).participants || {};
+      const { participants = {}, room } = JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8'));
+      const mark = adapter => {
+        if (!busy.has(adapter)) busy.set(adapter, new Set());
+        busy.get(adapter).add(room || name);
+      };
       db = new DatabaseSync(store, { readOnly: true });
       for (const row of db.prepare('SELECT member,status,started,last_renew FROM free_deliveries').all()) {
         const adapter = participants[row.member]?.adapter;
-        if (adapter && LIVE_DELIVERY.includes(row.status) && now - Math.max(row.started || 0, row.last_renew || 0) < BUSY_WINDOW_MS) busy.add(adapter);
+        if (adapter && LIVE_DELIVERY.includes(row.status) && now - Math.max(row.started || 0, row.last_renew || 0) < BUSY_WINDOW_MS) mark(adapter);
+      }
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='software_chats'").get()) {
+        for (const chat of db.prepare('SELECT adapter,pid FROM software_chats').all()) if (process_alive(chat.pid)) mark(chat.adapter);
       }
     } catch { /* An unreadable store is skipped; the update then relies on the confirmation shown first. */ }
     finally { try { db?.close(); } catch { /* Already closed. */ } }
@@ -565,6 +578,9 @@ export async function inspect_agent_software(home, {
       location_kind: target.location,
       manual_only: target.manual_only,
       installed,
+      command: target.client?.commands?.[0] || '',
+      connectable: Boolean(target.client && target.adapter && target.kind === 'cli'),
+      installable: Boolean(!installed && target.client && target.adapter && npm_package && npm_prefix && /^\d+\.\d+\.\d+[-.\w]*$/.test(latest_version)),
       version_ok,
       status: !installed ? 'not_installed' : version_ok ? 'ok' : 'error',
       ...(restricted_access ? { restricted_access } : {}),
@@ -618,12 +634,19 @@ function write_list_cache(home, snapshot) {
 
 /** Overlay fast-changing local state (disabled flags, hosted guard, update job) onto a fresh or cached snapshot. */
 function overlay_live_state(home, snapshot, env = process.env) {
-  const disabled_software = disabled_software_ids(launch_settings(home));
+  const settings = launch_settings(home);
+  const rooms = busy_rooms(home);
+  const state = maintenance(home);
+  const disabled_software = disabled_software_ids(settings);
   const disabled_set = new Set(disabled_software);
   const items = snapshot.items.map(item => {
     const profile = item.adapter ? adapter_profile(item.adapter) : null;
     const next = {
       ...item,
+      connected: Boolean(item.adapter && Object.values(settings.participants || {}).some(p => p.adapter === item.adapter && p.executable && p.executable === item.executable)),
+      busy_rooms: [...(rooms.get(item.adapter) || [])],
+      waiting: Boolean(state[item.adapter]?.waiting),
+      blocked: Boolean(state[item.adapter]?.blocked),
       disabled: disabled_set.has(item.id),
       ...(profile?.verified_version && !item.verified_version ? { verified_version: profile.verified_version } : {}),
     };
@@ -673,7 +696,7 @@ export function authorize_software_command(home, action, {
     const template = '只有本机管理员或已配对设备可以管理 AI 软件';
     throw software_error('software_admin_required', t(template), 403, { template, params: {} });
   }
-  if (action === 'update' && is_hosted_account(home, env)) {
+  if (['update', 'connect', 'install', 'defer', 'cancel'].includes(action) && is_hosted_account(home, env)) {
     const template = '托管账号不能直接更新本机 AI 软件，请由管理员操作';
     throw software_error('software_hosted_forbidden', t(template), 403, { template, params: {} });
   }
@@ -781,7 +804,15 @@ export async function update_item(home, item, options) {
   try {
     if (busy_adapters(home).has(item.adapter)) throw update_failure('busy');
     const distribution = adapter_profile(item.adapter)?.distribution;
-    if (item.update_method === 'npm') {
+    if (options.install_source) {
+      if (!item.installable || options.install_source !== item.npm_package + '@' + item.latest_version) throw update_failure('failed');
+      const prefix = detect_npm_prefix(options.env || process.env, options.run_sync);
+      await (options.install_impl || run_npm_install_global)(item.npm_package, item.latest_version, prefix, { ...options, home });
+      const target = build_catalog_targets().find(row => row.id === item.id);
+      const env = options.env || process.env;
+      const bin = process.platform === 'win32' ? prefix : join(prefix, 'bin');
+      await connect_client(home, target.probe_key, '', { ...options, search_path: bin + delimiter + (env.PATH || '') });
+    } else if (item.update_method === 'npm') {
       await run_npm_install_global(item.npm_package, item.latest_version, detect_npm_prefix(options.env || process.env), { ...options, home });
     } else if (item.update_method === 'self') {
       await run_self_update(self_update_spec(distribution), item.executable, { ...options, home });
@@ -790,7 +821,8 @@ export async function update_item(home, item, options) {
     write_list_cache(home, after_snapshot);
     const after = after_snapshot.items.find(entry => entry.id === item.id);
     result.after_version = after?.current_version || '';
-    if (!result.after_version || result.after_version === item.current_version) throw update_failure('version_unchanged');
+    if (after?.version_ok === false || !result.after_version) throw update_failure('failed');
+    if (result.after_version === item.current_version) throw update_failure('version_unchanged');
     result.ok = true;
   } catch (error) {
     result.reason = FAILURE_CODES.includes(error.reason) ? error.reason : 'failed';
@@ -807,14 +839,29 @@ export async function update_item(home, item, options) {
  */
 export async function run_update_job(home, job_id, options = {}) {
   const job = read_update_job(home);
-  if (!job || job.id !== job_id) return null;
-  const snapshot = await inspect_agent_software(home, { ...options, refresh: true });
+  if (!job || job.id !== job_id || job.status !== 'running') return null;
+  const snapshot = await (options.inspect_impl || inspect_agent_software)(home, { ...options, refresh: true });
   write_list_cache(home, snapshot);
   const by_id = new Map(snapshot.items.map(item => [item.id, item]));
   const results = [];
   for (const id of job.ids) {
     const item = by_id.get(id);
-    if (item) results.push(await update_item(home, item, options));
+    if (!item) continue;
+    const allowed = change_maintenance(home, state => {
+      if ((state[id] && state[id].job !== job.id) || busy_adapters(home).has(id)) return false;
+      state[id] = { blocked: true, pid: process.pid };
+      return true;
+    });
+    if (!allowed) {
+      results.push({ id, label: item.label, ok: false, reason: 'busy' });
+      continue;
+    }
+    const result = await update_item(home, item, { ...options, install_source: job.source });
+    results.push(result);
+    change_maintenance(home, state => {
+      if (job.source || result.ok || result.reason === 'busy' || result.reason === 'version_unchanged') delete state[id];
+      else state[id] = { blocked: true, pid: -1 };
+    });
   }
   const finished = { ...job, status: 'done', finished_at: Date.now(), updated: results };
   atomic_json(join(home, JOB_FILE), finished);
@@ -832,9 +879,12 @@ export async function update_agent_software(home, input = {}, options = {}) {
     const template = '已有软件正在更新，请等它结束';
     throw software_error('software_update_running', t(template), 409, { template, params: {} });
   }
-  const snapshot = await inspect_agent_software(home, { ...options, refresh: true });
+  const snapshot = await (options.inspect_impl || inspect_agent_software)(home, { ...options, refresh: true });
   write_list_cache(home, snapshot);
-  let selected = select_update_targets(snapshot, input);
+  const install = input.action === 'install';
+  let selected = install ? snapshot.items.filter(item => item.id === input.id && item.installable && item.connectable &&
+    input.source === item.npm_package + '@' + item.latest_version) : select_update_targets(snapshot, input);
+  if (install && !selected.length) throw new Error(t('安装来源已变更或不可用，请重新检测'));
   const busy = busy_adapters(home);
   const blocked = selected.filter(item => busy.has(item.adapter));
   if (blocked.length && (input?.all !== true || blocked.length === selected.length)) throw busy_error(blocked.map(item => item.label));
@@ -842,15 +892,44 @@ export async function update_agent_software(home, input = {}, options = {}) {
   if (!selected.length) return { ...snapshot, job: read_update_job(home) };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const job = { id: randomUUID(), status: 'running', started_at: Date.now(), ids: selected.map(item => item.id), labels: selected.map(item => item.label), updated: [] };
-  atomic_json(join(home, JOB_FILE), job);
+  if (install) job.source = input.source;
+  change_maintenance(home, state => {
+    if (read_update_job(home)?.status === 'running') throw busy_error(job.labels);
+    for (const id of job.ids) {
+      if (options.wait_token && state[id]?.waiting !== options.wait_token) throw new Error('cancelled');
+      if (state[id] && !options.wait_token) throw busy_error(job.labels);
+      if (options.wait_token && busy_adapters(home).has(id)) throw busy_error(job.labels);
+    }
+    atomic_json(join(home, JOB_FILE), job);
+    if (options.wait_token) state[input.id] = { blocked: true, pid: process.pid, job: job.id };
+  });
   const spawn_job = options.spawn_job || (() => spawn(process.execPath, [JOB_SCRIPT, home, job.id],
     { detached: true, stdio: 'ignore', windowsHide: true, env: options.env || process.env }).unref());
-  spawn_job();
+  if (options.wait_token && !options.spawn_job) await run_update_job(home, job.id, options);
+  else spawn_job();
   return { ...snapshot, job };
 }
 
+// Waiting jobs do not occupy the installer or stop new work on other adapters.
+export async function wait_for_idle(home, id, token, options = {}) {
+  while (maintenance(home)[id]?.waiting === token) {
+    if (!busy_adapters(home).has(id) && read_update_job(home)?.status !== 'running') {
+      try {
+        await update_agent_software(home, { id }, { ...options, wait_token: token });
+        return;
+      } catch (error) {
+        if (!['software_busy', 'software_update_running'].includes(error.code)) {
+          change_maintenance(home, state => { if (state[id]?.waiting === token) delete state[id]; });
+          throw error;
+        }
+      }
+    }
+    await delay(3000);
+  }
+}
+
 function command_action(input) {
-  if (input?.action === 'update') return 'update';
+  if (['update', 'connect', 'install', 'defer', 'cancel'].includes(input?.action)) return input.action;
   if (input?.action === 'disable' || input?.action === 'enable') return input.action;
   if (input?.action === 'refresh' || input?.refresh === true) return 'refresh';
   return 'list';
@@ -889,14 +968,55 @@ async function set_listed_software(home, input, context, disabled) {
 export async function agent_software_command(home, input = {}, context = {}) {
   const action = command_action(input);
   authorize_software_command(home, action, { ...context, input });
-  if (action === 'update') return update_agent_software(home, input, context);
+  if (action === 'update' || action === 'install') return overlay_live_state(home, await update_agent_software(home, input, context), context.env);
+  if (['connect', 'defer', 'cancel'].includes(action)) {
+    const target = build_catalog_targets().find(row => row.id === input.id && row.client && row.adapter && row.kind === 'cli');
+    if (!target) throw new Error(t('请指定 AI 软件'));
+    if (action === 'connect') {
+      const entry = maintenance(home)[input.id];
+      if (entry?.blocked && process_alive(entry.pid)) throw busy_error([target.label]);
+      const path = input.path || '';
+      if (path && (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isFile())) throw new Error(t('请输入本机可执行文件的绝对路径'));
+      await connect_client(home, target.probe_key, path, context);
+      return agent_software_command(home, { action: 'refresh' }, context);
+    }
+    if (action === 'cancel') {
+      change_maintenance(home, state => {
+        if (!state[input.id]?.waiting) throw new Error(t('更新已开始或已结束，无法取消'));
+        delete state[input.id];
+      });
+    } else {
+      const snapshot = await (context.inspect_impl || inspect_agent_software)(home, context);
+      select_update_targets(snapshot, { id: input.id });
+      write_list_cache(home, snapshot);
+      const token = randomUUID();
+      change_maintenance(home, state => {
+        const job = read_update_job(home);
+        if (state[input.id] || (job?.status === 'running' && job.ids.includes(input.id))) throw busy_error([target.label]);
+        state[input.id] = { waiting: token };
+      });
+      try {
+        if (context.spawn_job) context.spawn_job(token);
+        else spawn(process.execPath, [JOB_SCRIPT, home, token, input.id], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      } catch (error) {
+        change_maintenance(home, state => { if (state[input.id]?.waiting === token) delete state[input.id]; });
+        throw error;
+      }
+    }
+  }
   if (action === 'disable' || action === 'enable') return set_listed_software(home, input, context, action === 'disable');
   const now = context.now ?? Date.now();
-  if (action === 'list') {
+  if (['list', 'defer', 'cancel'].includes(action)) {
     const cached = read_list_cache(home, now);
     if (cached) return overlay_live_state(home, cached, context.env);
   }
-  const snapshot = await inspect_agent_software(home, { ...context, refresh: action === 'refresh' });
+  const snapshot = await (context.inspect_impl || inspect_agent_software)(home, { ...context, refresh: action === 'refresh' });
   write_list_cache(home, snapshot);
+  if (action === 'refresh') change_maintenance(home, state => {
+    for (const item of snapshot.items) {
+      const entry = state[item.adapter];
+      if (entry?.blocked && !process_alive(entry.pid) && item.version_ok) delete state[item.adapter];
+    }
+  });
   return overlay_live_state(home, snapshot, context.env);
 }

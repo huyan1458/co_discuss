@@ -261,7 +261,7 @@
   "未知设备": "Unknown device",
   "请在已配对的设备上操作": "Use a paired device",
   "网站上还没有绑定电脑，或电脑的 codiscuss 版本过旧": "No computer is bound to this site, or its codiscuss version is too old",
-  "配对码是 12 位字母和数字": "The pairing code contains 12 letters and digits",
+  "请输入 6 位 2FA 动态码": "Enter a 6-digit 2FA code",
   "网站给出的电脑身份与二维码不符，已停止配对；请在电脑前重新扫码": "The computer identity from the site does not match the QR code. Pairing stopped. Scan again at the computer.",
   "配对这台设备": "Pair this device",
   "用这台设备的面容、指纹或设备密码确认，完成与电脑的配对。之后打开网页即可使用，无需账号和密码。": "Confirm with your face, fingerprint or device password to pair with the computer. Then open the website to use it without an account or password.",

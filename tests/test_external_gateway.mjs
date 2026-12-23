@@ -11,7 +11,7 @@ import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 
 import worker from '../backend/worker.mjs';
-import { DEVICE_ACTIONS, device_command, machine_fingerprint, pairing_passkey_challenge, pairing_proof, signed_device_list, start_pairing } from '../runner/device_auth.mjs';
+import { DEVICE_ACTIONS, device_command, machine_fingerprint, totp_passkey_challenge, totp_pairing_proof, signed_device_list, regenerate_totp } from '../runner/device_auth.mjs';
 import { create_invite, external_entries, invite_command, invite_proof, list_invites, revoke_invite } from '../runner/external_gateway.mjs';
 import { answer_request } from '../runner/relay_channel.mjs';
 import { guard_remote_request } from '../runner/remote_policy.mjs';
@@ -248,9 +248,9 @@ test('an external signer reaches only the external actions, never the device act
   }
   // A paired device cannot use the external actions either, and gets the owner credential only for its own room actions.
   const device = await software_device(env.link.id);
-  const { code } = start_pairing(env.home, { site: SITE });
+  const { code } = regenerate_totp(env.home, { site: SITE });
   assert.equal((await device_command(env.home, { site: SITE, machine_id: env.link.id, device_id: null }, 'device-pair', { public_key: device.public_key, label: 'x',
-    proof: pairing_proof(code, env.link.id, device.public_key), passkey: software_passkey('discussion.test').create(pairing_passkey_challenge(code, device.public_key), SITE) })).status, 200);
+    proof: totp_pairing_proof(code, env.link.id, device.public_key), passkey: software_passkey('discussion.test').create(totp_passkey_challenge(code, device.public_key), SITE) })).status, 200);
   const as_device = async (action, payload) => {
     const id = next_id(), ephemeral = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const shared = await relay_cipher(await crypto.subtle.exportKey('jwk', ephemeral.privateKey), env.link.public_key);
@@ -387,9 +387,9 @@ test('a paired device manages this computer\'s invited rooms as the computer doe
   const env = computer(t);
   env.website = local_website(env.project);
   const device = await software_device(env.link.id);
-  const { code } = start_pairing(env.home, { site: SITE });
+  const { code } = regenerate_totp(env.home, { site: SITE });
   assert.equal((await device_command(env.home, { site: SITE, machine_id: env.link.id, device_id: null }, 'device-pair', { public_key: device.public_key, label: 'x',
-    proof: pairing_proof(code, env.link.id, device.public_key), passkey: software_passkey('discussion.test').create(pairing_passkey_challenge(code, device.public_key), SITE) })).status, 200);
+    proof: totp_pairing_proof(code, env.link.id, device.public_key), passkey: software_passkey('discussion.test').create(totp_passkey_challenge(code, device.public_key), SITE) })).status, 200);
   const ran = [];
   const options = { run: command => { ran.push(command); return { status: 200, body: { records: [] } }; } };
   const actions = ['invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-leave', 'invited-remove', 'invited-room'];

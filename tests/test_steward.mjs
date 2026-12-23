@@ -1107,22 +1107,32 @@ test('marked task credentials block platform changes through the CLI while allow
     for (const args of [['admin', 'status'], ['setup'], ['install'], ['update'], ['uninstall'], ['local', 'settings'], ['site', 'publish'],
       ['service', 'stop'], ['service', 'remove'], ['service', 'autostart', 'on'], ['--json', 'stop'],
       ['steward', 'settings', '--adapter', 'api'], ['launch', 'settings', '--file', file], ['launch', 'notify', 'group-enable', 'fake', '7'],
-      ['launch', 'device-pairing'], ['launch', 'api-key', '--file', file], ['launch', 'site-list']]) {
+      ['launch', 'api-key', '--file', file], ['launch', 'site-list']]) {
       const result = run(args);
       assert.equal(result.status, 1, args.join(' '));
-      assert.match(result.stderr, /更改本机平台|change the local platform/);
+      assert.match(result.stderr, window === 'private' ? /更改本机平台|change the local platform/
+        : /此窗口执行无权|This window execution cannot use that command/);
     }
     for (const args of [['service', 'stop', '--access-file', other], ['room', 'view', `--access-file=${other}`]]) {
       const result = run(args);
       assert.equal(result.status, 1);
       assert.match(result.stderr, /绑定的凭据|bound.*credential|credential.*bound/i);
     }
+    if (window === 'group') {
+      for (const args of [['service', 'status', '--json'], ['service', 'list', '--json'], ['launch', 'projects'],
+        ['steward', 'status'], ['share-card', 'materials', '--help']]) {
+        const result = run(args);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /此窗口执行无权|This window execution cannot use that command/);
+      }
+      continue;
+    }
     assert.equal(typeof JSON.parse(run(['service', 'status', '--json']).stdout).home, 'string');
     assert.ok(Array.isArray(JSON.parse(run(['service', 'list', '--json']).stdout).configs));
     assert.equal(run(['launch', 'projects']).status, 0);
     assert.equal(JSON.parse(run(['steward', 'status']).stdout).window, window);
     const card = run(['share-card', 'materials', '--help']);
-    assert.equal(card.status, window === 'private' ? 0 : 1);
+    assert.equal(card.status, 0);
   }
 });
 
@@ -2239,4 +2249,30 @@ test('steward reports unbound live room without auto-taking over when launch-set
     error => error.message.includes(room_id) && /未在设置中绑定|unbound MOSS conversation/.test(error.message),
   );
   assert.equal(launch_settings(home).steward, undefined);
+});
+
+test('device TOTP and admin dispatch reject private, group, delegated and report task credentials', t => {
+  const home = temp(t), file = join(home, 'access.json');
+  const run = args => spawnSync(process.execPath, ['runner/codiscuss.mjs', ...args], {
+    encoding: 'utf8', env: { ...process.env, DISCUSS_SERVICE_HOME: home, DISCUSS_ACCESS_FILE: file }, windowsHide: true,
+  });
+  for (const marker of [{ window: 'private' }, { window: 'group' }, { moss_source_window: 'group-1' }, { restricted_group_report: true }]) {
+    writeFileSync(file, JSON.stringify({ ...marker, token: 'fixture-token' }));
+    for (const args of [['launch', 'device-totp'], ['admin', 'site', 'pair'], ['admin', '--help', '--data', home]]) {
+      const result = run(args);
+      assert.equal(result.status, 1, JSON.stringify({ marker, args }));
+      assert.match(result.stderr, marker.window === 'private' ? /更改本机平台|change the local platform/i
+        : /此窗口执行无权|This window execution cannot use that command/i);
+      assert.equal(result.stdout, '');
+    }
+  }
+  writeFileSync(file, JSON.stringify({ token: 'fixture-token' }));
+  for (const action of [[], ['regenerate']]) {
+    const result = run(['admin', 'site', 'pair', ...action, '--data', home]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /此窗口执行无权|This window execution cannot use that command/i);
+    assert.equal(result.stdout, '');
+  }
+  const swapped = run(['admin', 'site', 'pair', '--access-file', join(home, 'other.json')]);
+  assert.match(swapped.stderr, /绑定的凭据|bound.*credential|credential.*bound/i);
 });

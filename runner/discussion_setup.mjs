@@ -330,6 +330,19 @@ function find_native_client(client, candidates, profile) {
   return '';
 }
 
+// Hot setup deliberately skips website, service, workflow and unrelated client migrations.
+export async function connect_client(home, key, path, { env = process.env, search_path = env.PATH || '', skills_home } = {}) {
+  const client = CLIENTS[key];
+  if (!client?.adapter) throw new Error(t('请指定 AI 软件'));
+  const profile = adapter_profile(client.adapter);
+  const executable = find_native_client(client, path ? [path] : native_candidates(client, search_path, env), profile);
+  if (!executable) throw new Error(t('{value1} 路径无法运行：{value2}', { value1: client.name, value2: path || client.commands[0] }));
+  const current = launch_settings(home).participants?.[client.name];
+  if (current && current.adapter !== client.adapter) throw new Error(t('该平台已配置其他接入方式，请在软件设置中切换'));
+  await configure_clients(home, [{ ...client, executable, label: profile.label }],
+    { yes: true, single: true, 'skills-home': skills_home }, {});
+}
+
 /** Detect installed software without starting desktop apps or checking login. */
 export function detect_clients(options = {}, search_path = process.env.PATH || '', env = process.env) {
   return Object.entries(CLIENTS).map(([key, client]) => {
@@ -561,7 +574,8 @@ async function configure_clients(home, selected, options, existing, optional_ski
       legacy: [...current.retired, ...retired.flatMap(path => [...retire_steward_skills(path, record), ...remove_legacy_skills(path, record)])] });
     if (current.optional.length) optional_skills.push({ client: client.label, results: current.optional });
   }
-  save_launch_settings(home, { participants });
+  save_launch_settings(home, { participants }, null, options.single === true);
+  if (options.single) return { profiles, skills };
   const legacy = remove_legacy_agy_rules(home, user_home);
   return { skills, ...(optional_skills.length ? { optional_skills } : {}), profiles, permissions: legacy ? [legacy] : [] };
 }

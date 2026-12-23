@@ -143,7 +143,7 @@ def _estimate_protocol_run(prompt_chars, skill_chars, llm_steps, inp, cr, cw, pr
     return injected, replay, (replay * eff_rate) / TOKENS_PER_MILLION
 
 
-def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, service_home=None):
+def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, service_home=None, day_bounds_fn=None):
     """Aggregate token usage, API-list-price cost, and CoDiscuss mechanism overhead across existing rooms."""
     start, end = bounds
     tz_name = dates["tz"]
@@ -152,6 +152,15 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
     is_host = _host_timeline(connection)
 
     day_list = _day_labels(dates, start, end, zone, local_date_fn)
+    day_bounds = (
+        day_bounds_fn(
+            [date.fromisoformat(day) for day in day_list] + [date.fromisoformat(day_list[-1]) + timedelta(days=1)],
+            zone,
+            tz_name,
+        )
+        if day_bounds_fn is not None and day_list
+        else None
+    )
     series_map = {day: {"day": day, "cost_usd": 0.0, "total_tokens": 0, "by_adapter": {}} for day in day_list}
 
     summary = _new_bucket()
@@ -227,7 +236,11 @@ def usage_statistics(connection, dates, bounds, local_date_fn, report_zone_fn, s
                 protocol["estimated_replay_tokens"] += rep_tok
                 protocol["estimated_cost_usd"] += est_cost
 
-            day = str(local_date_fn(row["created_at"], zone, tz_name))
+            if day_bounds is not None:
+                idx = bisect_right(day_bounds, row["created_at"]) - 1
+                day = day_list[idx] if 0 <= idx < len(day_list) else str(local_date_fn(row["created_at"], zone, tz_name))
+            else:
+                day = str(local_date_fn(row["created_at"], zone, tz_name))
             bucket = series_map.get(day)
             if bucket is None:
                 bucket = {"day": day, "cost_usd": 0.0, "total_tokens": 0, "by_adapter": {}}
