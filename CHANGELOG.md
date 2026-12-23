@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.11 (2026-12-23 21:25)
+
+- Fixed: External bot configuration dialogs no longer close when clicking outside the panel.
+- Fixed: Reopening an unfinished external bot “Reconfigure” dialog no longer rotates its token and breaks connection checks.
+- Changed: Moved “Host commands” to the top of the composer `/` menu.
+
 ## 0.7.10 (2026-12-23 19:42)
 
 - Changed: When selecting a preset or advisor in New Room, the “Connection” dropdown now shows only connected software in the same order as “Settings → AI software”.
