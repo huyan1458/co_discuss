@@ -66,7 +66,7 @@ codiscuss setup
 <summary>Install options, admin panel, everyday commands and upgrading</summary>
 
 - **Optional skills and workflows**: tick them under **Install settings** during `setup`, or pass `--optional-skills` / `--workflows`, to install optional bundled skills such as `forum-browsing` and the bundled workflows.
-- **Admin panel**: on Windows, a 共议 (CoDiscuss) icon appears in the taskbar once the service starts. It opens the admin panel (start, stop and update the service, sign in to AI tools, bind the self-hosted relay and pick its region; running setup with `--hosting` also turns on hosted accounts). See [Admin panel and hosted accounts](docs/en/guide/admin.md). The desktop panel and tray icon are Windows features.
+- **Admin panel**: on Windows, a 共议 (CoDiscuss) icon appears in the taskbar once the service starts. It opens the admin panel (start, stop and update the service, sign in to AI tools, bind the self-hosted relay and pick its region, and turn on hosted accounts). See [Admin panel and hosted accounts](docs/en/guide/admin.md). The desktop panel and tray icon are Windows features.
 - **Everyday commands**:
 
   ```sh

@@ -62,6 +62,10 @@ const EN_STRINGS = {
   "已读取配对二维码，点击下方按钮并完成面容或指纹验证即可连接你的电脑。": "QR code loaded. Tap below and confirm with Face ID, Touch ID, or device lock to connect your computer.",
   "查看或手动修改配对码": "View or edit pairing code manually",
   "扫码": "Scan QR",
+  "从相册选择": "Choose photo",
+  "从相册选择二维码图片": "Choose QR code image",
+  "正在识别图片…": "Reading image…",
+  "未在图片中识别到有效的配对二维码": "No valid pairing QR code found in this image",
   "取消": "Cancel",
   "正在打开相机…": "Opening camera…",
   "将二维码放入画面中": "Point the camera at the QR code",
@@ -661,15 +665,17 @@ export function parse_scanned_text(text) {
   if (hash_idx >= 0) fragment = input.slice(hash_idx + 1);
   else if (/(?:^|&)pair=/.test(input)) fragment = input;
   if (fragment) {
-    const code = (fragment.match(/(?:^|&)pair=([0-9A-Za-z-]{12,16})/) || [])[1];
+    const code = (fragment.match(/(?:^|&)pair=([0-9A-Za-z-]{6,16})/) || [])[1];
     if (!code) return null;
+    const normalized = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+    if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return null;
     const params = new URLSearchParams(fragment);
     const machine = (params.get("machine") || "").trim();
     const fp = (fragment.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";
     return { code: code.toUpperCase(), machine, fp };
   }
   const plain = input.toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (plain.length === 12 && /^[0-9A-Za-z-]+$/.test(input)) {
+  if (/^\d{6}$/.test(input) || (plain.length === 12 && /^[0-9A-Za-z-]+$/.test(input))) {
     return { code: input.toUpperCase(), machine: "", fp: "" };
   }
   return null;
@@ -911,6 +917,15 @@ function stop_active_scan() {
   }
 }
 
+const PHOTO_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 19"/></svg>';
+const MAX_QR_SCAN_SIDE = 1280;
+
+function read_source_size(source) {
+  const width = source?.videoWidth || source?.naturalWidth || source?.width || 0;
+  const height = source?.videoHeight || source?.naturalHeight || source?.height || 0;
+  return { width, height };
+}
+
 async function create_qr_decoder() {
   if (typeof BarcodeDetector === "function") {
     try {
@@ -919,8 +934,8 @@ async function create_qr_decoder() {
         : ["qr_code"];
       if (supported.includes("qr_code")) {
         const detector = new BarcodeDetector({ formats: ["qr_code"] });
-        return async (video) => {
-          const hits = await detector.detect(video).catch(() => []);
+        return async (source) => {
+          const hits = await detector.detect(source).catch(() => []);
           return hits?.[0]?.rawValue || "";
         };
       }
@@ -930,15 +945,34 @@ async function create_qr_decoder() {
   const jsQR = mod.default || mod;
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  return async (video) => {
-    const width = video.videoWidth, height = video.videoHeight;
-    if (!width || !height) return "";
+  return async (source) => {
+    const raw = read_source_size(source);
+    if (!raw.width || !raw.height) return "";
+    const scale = Math.min(1, MAX_QR_SCAN_SIDE / Math.max(raw.width, raw.height));
+    const width = Math.max(1, Math.round(raw.width * scale));
+    const height = Math.max(1, Math.round(raw.height * scale));
     canvas.width = width;
     canvas.height = height;
-    context.drawImage(video, 0, 0, width, height);
-    const found = jsQR(context.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: "dontInvert" });
+    context.drawImage(source, 0, 0, width, height);
+    const found = jsQR(context.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: "attemptBoth" });
     return found?.data || "";
   };
+}
+
+function load_image_from_file(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("image_load_failed"));
+    };
+    img.src = url;
+  });
 }
 
 function render_pairing_screen(root, scanned, on_paired) {
@@ -996,11 +1030,23 @@ function render_pairing_screen(root, scanned, on_paired) {
   scan_status.className = "shell-scan-status";
   scan_status.setAttribute("role", "status");
   scan_status.textContent = tr("正在打开相机…");
+  const scan_actions = document.createElement("div");
+  scan_actions.className = "shell-scan-actions";
+  const scan_album_btn = document.createElement("button");
+  scan_album_btn.type = "button";
+  scan_album_btn.className = "shell-secondary";
+  scan_album_btn.innerHTML = `${PHOTO_ICON_SVG}<span>${tr("从相册选择")}</span>`;
   const cancel_scan_btn = document.createElement("button");
   cancel_scan_btn.type = "button";
   cancel_scan_btn.className = "shell-secondary";
   cancel_scan_btn.textContent = tr("取消");
-  scan_box.append(video, scan_status, cancel_scan_btn);
+  scan_actions.append(scan_album_btn, cancel_scan_btn);
+  scan_box.append(video, scan_status, scan_actions);
+
+  const album_input = document.createElement("input");
+  album_input.type = "file";
+  album_input.accept = "image/*";
+  album_input.hidden = true;
 
   const form = document.createElement("form");
   const machine_label = document.createElement("label");
@@ -1057,11 +1103,17 @@ function render_pairing_screen(root, scanned, on_paired) {
     manual_toggle.hidden = true;
   });
 
+  const album_btn = document.createElement("button");
+  album_btn.type = "button";
+  album_btn.className = "shell-secondary shell-album-btn";
+  album_btn.innerHTML = `${PHOTO_ICON_SVG}<span>${tr("从相册选择二维码图片")}</span>`;
+  album_btn.hidden = has_scanned_pair;
+
   const help = document.createElement("p");
   help.className = "help";
   help.textContent = tr("在电脑管理面板“远程访问 → 添加设备”打开二维码或查看电脑编号与配对码。");
 
-  form.append(machine_label, code_label, submit, manual_toggle);
+  form.append(machine_label, code_label, submit, album_btn, manual_toggle, album_input);
 
   async function do_pair() {
     show_error("");
@@ -1148,7 +1200,45 @@ function render_pairing_screen(root, scanned, on_paired) {
     }
   }
 
+  async function scan_image_file(file) {
+    if (!file) return;
+    stop_active_scan();
+    show_error("");
+    album_btn.disabled = true;
+    const prev_label = album_btn.querySelector("span")?.textContent || "";
+    const label_el = album_btn.querySelector("span");
+    if (label_el) label_el.textContent = tr("正在识别图片…");
+    try {
+      const [img, decode] = await Promise.all([
+        load_image_from_file(file),
+        create_qr_decoder(),
+      ]);
+      const text = await decode(img);
+      const parsed = parse_scanned_text(text);
+      if (!parsed) {
+        show_error(tr("未在图片中识别到有效的配对二维码"));
+        return;
+      }
+      current_scanned = parsed;
+      if (parsed.machine) machine_input.value = parsed.machine;
+      code_input.value = parsed.code;
+      do_pair();
+    } catch {
+      show_error(tr("未在图片中识别到有效的配对二维码"));
+    } finally {
+      album_btn.disabled = false;
+      if (label_el) label_el.textContent = prev_label || tr("从相册选择二维码图片");
+      album_input.value = "";
+    }
+  }
+
   scan_btn.addEventListener("click", () => start_scan());
+  scan_album_btn.addEventListener("click", () => album_input.click());
+  album_btn.addEventListener("click", () => album_input.click());
+  album_input.addEventListener("change", () => {
+    const file = album_input.files?.[0];
+    if (file) scan_image_file(file);
+  });
   cancel_scan_btn.addEventListener("click", () => stop_active_scan());
 
   if (show_scan && navigator.mediaDevices?.enumerateDevices) {

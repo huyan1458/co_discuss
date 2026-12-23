@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
-import { ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, LEGACY_SENIOR_DESIGNER, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
+import { ARCHITECT_PRESET, LEGACY_SENIOR_DESIGNER, SEEDED_EXPERT_PRESETS, SENIOR_DESIGNER_PRESET, SENIOR_DESIGNER_ROLE } from './expert_prompts.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { expert_disk_key, expert_skills, parse_markdown, serialize_markdown } from './workflows.mjs';
@@ -203,7 +203,7 @@ function migrate_global_presets(home) {
     const source = existsSync(legacy) ? legacy : archived;
     const data = existsSync(source) ? JSON.parse(readFileSync(source, 'utf8')) : {};
     const presets = [...(data.presets || [])];
-    for (const preset of BUILTIN_EXPERT_PRESETS) {
+    for (const preset of SEEDED_EXPERT_PRESETS) {
       if (!data.hidden_builtins?.includes(preset.name) && !presets.some(item => item.name === preset.name)) presets.push(preset);
     }
     const names = new Set(presets.map(item => item.name));

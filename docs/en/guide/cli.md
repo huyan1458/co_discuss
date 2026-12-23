@@ -16,7 +16,7 @@ Use `codiscuss room list --query "story"` to find rooms by part of their title. 
 | Install or add all bundled workflows (same-name copies are backed up first) | `codiscuss setup --workflows` |
 | Install all optional bundled skills (such as `forum-browsing`; edited local copies are kept and reported) | `codiscuss setup --optional-skills` |
 | Install an official skill group for the administrator or a hosted account | `codiscuss admin skill install <target> --group research` |
-| Enable or disable hosted-account management | `codiscuss setup --hosting` / `codiscuss setup --no-hosting` |
+| Enable or disable hosted-account management | `codiscuss admin hosting on` / `codiscuss admin hosting off` |
 | Create or recreate the Windows CoDiscuss desktop shortcut | `codiscuss launcher` |
 | Update to the latest version (recommended through the panel or admin) | `codiscuss admin update` (append `check` to check only) |
 | Update manually | First run `codiscuss panel stop` and `codiscuss local stop`, then `npm install --global --prefer-online codiscuss@latest` and `codiscuss setup` |

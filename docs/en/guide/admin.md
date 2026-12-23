@@ -111,9 +111,8 @@ On Windows, open the panel from the tray. On macOS and Linux, use the command-li
 
 ### Set it up
 
-1. **Install the components and turn on hosting:**
-   - First run `codiscuss setup --hosting`. This only installs the components; it does not turn hosting on. Configure remote access and relays in the admin panel.
-   - Then turn on the **Hosting** switch under **Overview → Settings** in the admin panel, or run `codiscuss admin hosting on`. A confirmation appears first: the local site restarts, active runs are interrupted and resume automatically after the restart.
+1. **Turn on hosting:**
+   - Turn on the **Hosting** switch under **Overview → Settings** in the admin panel, or run `codiscuss admin hosting on`. A confirmation appears first: the local site restarts, active runs are interrupted and resume automatically after the restart.
    - Once on, the **Account** page lists hosted accounts and **New account**, and Overview shows **Hosted access** and **Program copies**.
    - Turn it off in the same place, or run `codiscuss admin hosting off`. It cannot be turned off while hosted accounts exist: the switch is disabled with a note to delete the hosted accounts first, and the command is refused. Hosting is only available on Windows; on other systems the switch is disabled.
    - Computers that already turned hosting on through `setup` stay on; nothing needs to be redone.

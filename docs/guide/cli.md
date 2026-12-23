@@ -16,7 +16,7 @@
 | 安装或补装全部随包工作流（覆盖同名前先备份） | `codiscuss setup --workflows` |
 | 安装全部可选随包技能（如 `forum-browsing`，本地有改动的保留原件并报告冲突） | `codiscuss setup --optional-skills` |
 | 为管理员或托管账号安装一组官方技能 | `codiscuss admin skill install <目标> --group research` |
-| 开启或关闭托管管理 | `codiscuss setup --hosting` / `codiscuss setup --no-hosting` |
+| 开启或关闭托管管理 | `codiscuss admin hosting on` / `codiscuss admin hosting off` |
 | Windows 生成或重新生成“共议”桌面快捷方式 | `codiscuss launcher` |
 | 升级到最新版（推荐：经管理面板或 `admin`） | `codiscuss admin update`（只检查更新加 `check`） |
 | 手动升级 | 先 `codiscuss panel stop` 和 `codiscuss local stop`，再 `npm install --global --prefer-online codiscuss@latest` 和 `codiscuss setup` |

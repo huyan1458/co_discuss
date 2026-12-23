@@ -7665,8 +7665,10 @@ async function open_goal_after_creation(room_id, { objective, max_continues, max
 
 /** Keep a pairing code from a scanned link (#pair=CODE) for the settings form, and take it out of the address bar. */
 function take_pairing_code() {
-  const match = (location.hash || "").match(/(?:^#|&)pair=([0-9A-Za-z-]{12,16})/);
+  const match = (location.hash || "").match(/(?:^#|&)pair=([0-9A-Za-z-]{6,16})/);
   if (!match) return;
+  const normalized = match[1].toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return;
   state.device.pairing_code = match[1].toUpperCase();
   state.device.pairing_machine = new URLSearchParams(location.hash.slice(1)).get("machine") || "";
   state.device.pairing_fp = (location.hash.match(/(?:^#|&)fp=([0-9a-f]{32})/) || [])[1] || "";
@@ -7678,8 +7680,10 @@ function take_pairing_code() {
 /** Take the code and computer fingerprint from a scanned pairing link; answers the code, or "" when it is not one. */
 function take_scanned_pairing(text) {
   const hash = String(text || "").split("#")[1] || "";
-  const code = (hash.match(/(?:^|&)pair=([0-9A-Za-z-]{12,16})/) || [])[1];
+  const code = (hash.match(/(?:^|&)pair=([0-9A-Za-z-]{6,16})/) || [])[1];
   if (!code) return "";
+  const normalized = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (!/^\d{6}$/.test(normalized) && normalized.length !== 12) return "";
   state.device.pairing_code = code.toUpperCase();
   state.device.pairing_machine = new URLSearchParams(hash).get("machine") || "";
   state.device.pairing_fp = (hash.match(/(?:^|&)fp=([0-9a-f]{32})/) || [])[1] || "";

@@ -409,6 +409,12 @@ test('protocol health check, admin panel upgrade prompt, shell packaging and pub
     { code: 'ABCD-EFGH-JKLM', machine: 'a'.repeat(32), fp: 'b'.repeat(32) },
   );
   assert.deepEqual(parse_scanned_text('abcd-efgh-jklm'), { code: 'ABCD-EFGH-JKLM', machine: '', fp: '' });
+  assert.deepEqual(
+    parse_scanned_text(`https://app.codiscuss.com/#pair=123456&machine=${'a'.repeat(32)}&fp=${'b'.repeat(32)}&nopk=1`),
+    { code: '123456', machine: 'a'.repeat(32), fp: 'b'.repeat(32) },
+  );
+  assert.deepEqual(parse_scanned_text('123456'), { code: '123456', machine: '', fp: '' });
+  assert.equal(parse_scanned_text('https://app.codiscuss.com/#pair=12345678'), null);
   assert.equal(parse_scanned_text('https://example.com/unrelated'), null);
   assert.match(readFileSync(join(pages_dir, 'index.app.html'), 'utf8'), /modern-root/);
   assert.ok(existsSync(join(pages_dir, 'join.html')));

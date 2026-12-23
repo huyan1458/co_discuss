@@ -12,7 +12,7 @@ import { push_skill_to_source, sync_skill_tree, validate_skill_tree } from '../s
 import { validate_preset } from '../runner/discussion_launch.mjs';
 import { get_workflow, preview_workflow } from '../runner/workflows.mjs';
 import { agy_rule } from '../runner/adapters/antigravity_cli.mjs';
-import { detect_clients, detect_python, optional_skill_group, remove_legacy_agy_rules } from '../runner/discussion_setup.mjs';
+import { detect_clients, detect_git, detect_python, ensure_git, ensure_python, git_installer, install_git, install_python, optional_skill_group, python_installer, remove_legacy_agy_rules } from '../runner/discussion_setup.mjs';
 import { current_pi, install_pi, PI_VERSION, pi_outdated } from '../runner/pi_runtime.mjs';
 import { resolve_locale, t } from '../runner/i18n.mjs';
 
@@ -270,18 +270,6 @@ test('setup configures native CLI, preserves existing profile and uses configure
     assert.deepEqual(JSON.parse(asked.stdout).workflows.map(item => [item.name, item.status]),
       ['decision-council', 'human-writing', 'story-serial', 'task-dispatch', 'tri-model-dev', 'trpg-classic'].map(id => [id, 'installed']));
     assert(!existsSync(join(directory, '.agents/skills/forum-browsing')));
-    // Installing or skipping hosting components never changes the hosting service switch.
-    if (process.platform === 'win32') {
-      const path = join(env.DISCUSS_SERVICE_HOME, 'local-settings.json');
-      const settings = () => JSON.parse(readFileSync(path, 'utf8'));
-      assert.equal(settings().hosting, undefined);
-      const installed = execute(['setup', ...options, '--hosting']);
-      assert.ok(JSON.parse(installed.stdout).hosting_setup.length);
-      assert.equal(settings().hosting, undefined);
-      writeFileSync(path, JSON.stringify({ ...settings(), hosting: true }));
-      execute(['setup', ...options, '--no-hosting']);
-      assert.equal(settings().hosting, true);
-    }
     const schema = execute(['schema', 'message', 'post']);
     assert.equal(schema.status, 0, schema.stderr);
     const missing = execute(['setup', ...options, '--python', join(directory, 'missing-python')]);
@@ -726,4 +714,166 @@ test('sync_optional_skills strips local maintenance/test files and rejects maint
   assert.equal(malformed.status, 0, malformed.stderr);
   assert.equal(JSON.parse(malformed.stdout).config.proxy, '已配置');
   assert.doesNotMatch(malformed.stdout, /secret|token=xyz/);
+});
+
+test('ensure_python prompts and installs Python 3.12 only after interactive confirmation without --python', async () => {
+  const win = python_installer('win32');
+  assert.equal(win.command, 'winget');
+  assert.match(win.command_text, /Python\.Python\.3\.12/);
+  const mac = python_installer('darwin', name => (name === 'brew' ? '/opt/homebrew/bin/brew' : ''));
+  assert.equal(mac.command, 'brew');
+  assert.equal(python_installer('darwin', () => ''), null);
+  const linux = python_installer('linux', name => (name === 'apt-get' ? '/usr/bin/apt-get' : ''));
+  assert.equal(linux.command, 'sudo');
+  assert.equal(python_installer('linux', () => ''), null);
+
+  const missing_error = () => { throw new Error('未找到 Python 3.10+；安装后重试，或用 --python 指定可执行文件。'); };
+  let prompted = 0, installed = 0;
+
+  // Explicit --python never prompts or installs.
+  await assert.rejects(() => ensure_python({ python: '/no/python' }, {}, {
+    interactive: true, installer: win, detect: missing_error,
+    prompt: async () => { prompted++; return 'y'; },
+    install: () => { installed++; return '/installed/python'; },
+  }), /未找到 Python 3\.10/);
+  assert.equal(prompted, 0);
+  assert.equal(installed, 0);
+
+  // Non-interactive and --yes never prompt or install.
+  for (const [opts, interactive] of [[{}, false], [{ yes: true }, true]]) {
+    await assert.rejects(() => ensure_python(opts, {}, {
+      interactive, installer: win, detect: missing_error,
+      prompt: async () => { prompted++; return 'y'; },
+      install: () => { installed++; return '/installed/python'; },
+    }), /未找到 Python 3\.10/);
+  }
+  assert.equal(prompted, 0);
+  assert.equal(installed, 0);
+
+  // Declining skips installation and keeps the original error.
+  await assert.rejects(() => ensure_python({}, {}, {
+    interactive: true, installer: win, detect: missing_error,
+    prompt: async () => { prompted++; return 'n'; },
+    install: () => { installed++; return '/installed/python'; },
+  }), /未找到 Python 3\.10/);
+  assert.equal(prompted, 1);
+  assert.equal(installed, 0);
+
+  // Pressing Enter (default Y) confirms, runs the installer, and returns the detected path.
+  const got = await ensure_python({}, {}, {
+    interactive: true, installer: win, detect: missing_error,
+    prompt: async question => { prompted++; assert.match(question, /winget install/); return ''; },
+    install: () => { installed++; return '/installed/python312'; },
+  });
+  assert.equal(got, '/installed/python312');
+  assert.equal(prompted, 2);
+  assert.equal(installed, 1);
+
+  // Broken saved previous.python falls back to PATH detection before prompting.
+  const fallback = await ensure_python({}, { python: '/old/python' }, {
+    interactive: true, installer: win,
+    detect: explicit => { if (explicit === '/old/python') missing_error(); return '/system/python3'; },
+    prompt: async () => { prompted++; return 'y'; },
+    install: () => { installed++; return '/installed/python312'; },
+  });
+  assert.equal(fallback, '/system/python3');
+  assert.equal(prompted, 2);
+  assert.equal(installed, 1);
+
+  // install_python reports missing package manager and non-zero exit when Python is still absent.
+  assert.throws(() => install_python({
+    installer: win,
+    run: () => ({ error: new Error('ENOENT'), status: null }),
+    detect: missing_error,
+  }), /winget/);
+  assert.throws(() => install_python({
+    installer: win,
+    run: () => ({ status: 1603 }),
+    detect: missing_error,
+  }), /1603/);
+  const calls = [];
+  assert.equal(install_python({
+    installer: win,
+    run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 0 }; },
+    detect: () => 'C:\\Python312\\python.exe',
+  }), 'C:\\Python312\\python.exe');
+  assert.equal(calls[0].cmd, 'winget');
+  assert.deepEqual(calls[0].opts.stdio, ['inherit', 2, 2]);
+});
+
+test('ensure_git detects Git and offers interactive installation without blocking non-interactive setup', async () => {
+  const win = git_installer('win32');
+  assert.equal(win.command, 'winget');
+  assert.match(win.command_text, /Git\.Git/);
+  const mac = git_installer('darwin', name => (name === 'brew' ? '/opt/homebrew/bin/brew' : ''));
+  assert.equal(mac.command, 'brew');
+  assert.equal(git_installer('darwin', () => ''), null);
+  const linux = git_installer('linux', name => (name === 'apt-get' ? '/usr/bin/apt-get' : ''));
+  assert.equal(linux.command, 'sudo');
+  assert.equal(git_installer('linux', () => ''), null);
+
+  let prompted = 0, installed = 0;
+  // Already installed -> silent ready.
+  const ready = await ensure_git({}, {
+    interactive: true, installer: win, detect: () => 'C:\\Program Files\\Git\\cmd\\git.exe',
+    prompt: async () => { prompted++; return 'y'; },
+    install: () => { installed++; return ''; },
+  });
+  assert.deepEqual(ready, { path: 'C:\\Program Files\\Git\\cmd\\git.exe', status: 'ready', error: '' });
+  assert.equal(prompted, 0);
+
+  // Non-interactive and --yes -> missing without prompting.
+  for (const [opts, interactive] of [[{}, false], [{ yes: true }, true]]) {
+    const res = await ensure_git(opts, {
+      interactive, installer: win, detect: () => '',
+      prompt: async () => { prompted++; return 'y'; },
+      install: () => { installed++; return ''; },
+    });
+    assert.equal(res.status, 'missing');
+  }
+  assert.equal(prompted, 0);
+
+  // Declining -> skipped.
+  const skipped = await ensure_git({}, {
+    interactive: true, installer: win, detect: () => '',
+    prompt: async () => { prompted++; return 'n'; },
+    install: () => { installed++; return ''; },
+  });
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(prompted, 1);
+  assert.equal(installed, 0);
+
+  // Confirming (default Y) -> installed.
+  const ok = await ensure_git({}, {
+    interactive: true, installer: win, detect: () => '',
+    prompt: async question => { prompted++; assert.match(question, /winget install --id Git\.Git/); return ''; },
+    install: () => { installed++; return 'C:\\Program Files\\Git\\cmd\\git.exe'; },
+  });
+  assert.deepEqual(ok, { path: 'C:\\Program Files\\Git\\cmd\\git.exe', status: 'installed', error: '' });
+  assert.equal(installed, 1);
+
+  // Installer failure -> failed with error message (non-fatal).
+  const failed = await ensure_git({}, {
+    interactive: true, installer: win, detect: () => '',
+    prompt: async () => 'y',
+    install: () => { throw new Error('winget exit 1'); },
+  });
+  assert.deepEqual(failed, { path: '', status: 'failed', error: 'winget exit 1' });
+
+  // install_git handles missing package manager, non-zero exit, and success.
+  assert.throws(() => install_git({
+    installer: win, run: () => ({ error: new Error('ENOENT'), status: null }), detect: () => '',
+  }), /winget/);
+  assert.throws(() => install_git({
+    installer: win, run: () => ({ status: 1603 }), detect: () => '',
+  }), /1603/);
+  const calls = [];
+  assert.equal(install_git({
+    installer: win,
+    run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 0 }; },
+    detect: () => 'C:\\Program Files\\Git\\cmd\\git.exe',
+  }), 'C:\\Program Files\\Git\\cmd\\git.exe');
+  assert.equal(calls[0].cmd, 'winget');
+  assert.deepEqual(calls[0].opts.stdio, ['inherit', 2, 2]);
+  assert.equal(typeof detect_git(), 'string');
 });

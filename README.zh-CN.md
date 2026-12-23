@@ -66,7 +66,7 @@ codiscuss setup
 <summary>安装选项、管理面板、常用命令与升级</summary>
 
 - **可选技能与工作流**：在 `setup` 的“安装配置”里勾选，或加 `--optional-skills` / `--workflows`，安装 `forum-browsing` 等可选随包技能与随包工作流。
-- **管理面板**：在 Windows 上，服务启动后任务栏会出现“共议”图标，点开即管理面板（服务启停与更新、AI 软件登录、自建中转绑定与中转地区；加 `--hosting` 运行 setup 还会开启托管账号），见[管理面板与托管账号](docs/guide/admin.md)。桌面管理窗口和托盘图标仅在 Windows 提供。
+- **管理面板**：在 Windows 上，服务启动后任务栏会出现“共议”图标，点开即管理面板（服务启停与更新、AI 软件登录、自建中转绑定与中转地区，以及开启托管账号），见[管理面板与托管账号](docs/guide/admin.md)。桌面管理窗口和托盘图标仅在 Windows 提供。
 - **常用命令**：
 
   ```sh

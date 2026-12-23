@@ -16,7 +16,6 @@ import { SKILLS, install_optional_skills, install_skills, install_workflows, rem
 import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
 import { ask, checkbox_prompt, intro, outro, pad, short_path, spinner, step, styled, text_width, tone, tree_prompt } from './discussion_tui.mjs';
 import { launcher_installed } from './launcher.mjs';
-import { ask_hosting, configure_hosting, finish_hosting, hosting_requested } from './hosting_setup.mjs';
 import { t } from './i18n.mjs';
 export { checkbox_prompt } from './discussion_tui.mjs';
 
@@ -36,8 +35,7 @@ const SHARED_PLATFORMS = new Set(Object.entries(Object.groupBy(Object.values(CLI
 const OPTIONS = { yes: { type: 'boolean' }, clients: { type: 'string' }, python: { type: 'string' },
   ...Object.fromEntries(Object.keys(CLIENTS).map(key => [key, { type: 'string' }])),
   port: { type: 'string' }, prefix: { type: 'string' }, 'skills-home': { type: 'string' },
-  'no-start': { type: 'boolean' }, hosting: { type: 'boolean' }, 'no-hosting': { type: 'boolean' }, 'no-open': { type: 'boolean' }, workflows: { type: 'boolean' }, 'optional-skills': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
-  'public-host': { type: 'string' }, 'tunnel-name': { type: 'string' }, 'entry-port': { type: 'string' } };
+  'no-start': { type: 'boolean' }, 'no-open': { type: 'boolean' }, workflows: { type: 'boolean' }, 'optional-skills': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } };
 const HELP = t(`用法：codiscuss install [选项] / codiscuss setup [选项]
 install 将当前 npm 包安装为持久命令，再运行 setup；setup 配置已有安装。
   --yes                     使用已检测且支持自动接入的软件，冲突保留并报告
@@ -48,11 +46,6 @@ install 将当前 npm 包安装为持久命令，再运行 setup；setup 配置�
   --no-start / --no-open     只配置 / 启动但不打开浏览器
   --prefix DIR              npm 安装前缀（install）
   --skills-home DIR         技能用户根目录（默认当前用户目录）
-  --hosting / --no-hosting  在 Windows 上安装 / 跳过托管所需组件，不改变托管服务开关；启用在管理面板 → 设置 → 托管服务
-  --entry-port PORT         登录入口端口，默认 8780
-  --public-host 域名         外网地址（可选），如 codiscuss.example.com；终端里运行 --hosting 而不给时会询问。域名须已托管在 Cloudflare；会安装 cloudflared、
-                            在浏览器里授权 Cloudflare、建固定隧道并添加域名记录，隧道由管理面板运行
-  --tunnel-name NAME        Cloudflare 隧道名，默认 codiscuss
   --workflows               安装全部随包工作流，已有同名的覆盖为最新版（原来的先备份到服务目录 backups/）；
                             交互运行时也可在“安装配置”里逐个勾选；不选则不安装，选择不会记住
   --optional-skills         安装全部可选随包技能（如 forum-browsing）到已选软件的技能目录；本地已有改动的保留原件并报告冲突；
@@ -75,12 +68,12 @@ export function website_python(home) {
 }
 
 /** Validate prerequisites before installing a package or changing configuration. */
-function setup_environment(options) {
+async function setup_environment(options) {
   if (Number(process.versions.node.split('.')[0]) < MIN_NODE_MAJOR) throw new Error(t('需要 Node.js 24+，请升级后重试。'));
   const home = service_home();
   assert_shared_home(home);
   const previous = local_settings(home);
-  const python = detect_python(options.python || previous.python);
+  const python = await ensure_python(options, previous);
   const port = Number(options.port || previous.port || DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(t('端口必须为 1–65535 的整数'));
   return { home, python, port };
@@ -128,9 +121,104 @@ function npm_native_binary(search_path, [scope, binary]) {
   return '';
 }
 
+/** Known Windows Python install locations that a process started before installation may not see in PATH yet. */
+function installed_python_candidates(env = process.env) {
+  if (process.platform !== 'win32') return [];
+  const roots = [
+    env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs', 'Python') : '',
+    env.ProgramFiles || '',
+  ].filter(Boolean);
+  const candidates = [];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    let entries = [];
+    try { entries = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    const dirs = entries
+      .filter(entry => entry.isDirectory() && /^Python3\d+$/i.test(entry.name))
+      .map(entry => entry.name)
+      .sort((a, b) => Number(b.slice(7)) - Number(a.slice(7)));
+    for (const dir of dirs) candidates.push([join(root, dir, 'python.exe')]);
+  }
+  if (env.LOCALAPPDATA) candidates.push([join(env.LOCALAPPDATA, 'Programs', 'Python', 'Launcher', 'py.exe'), '-3']);
+  return candidates;
+}
+
+/** Locate Git (including standard Windows Git for Windows install dirs not yet visible in PATH). */
+export function detect_git(env = process.env, platform = process.platform) {
+  const search_path = env.PATH || env.Path || '';
+  const from_path = path_program('git', search_path);
+  if (from_path) return from_path;
+  if (platform === 'win32') {
+    const candidates = [
+      env.ProgramFiles ? join(env.ProgramFiles, 'Git', 'cmd', 'git.exe') : '',
+      env['ProgramFiles(x86)'] ? join(env['ProgramFiles(x86)'], 'Git', 'cmd', 'git.exe') : '',
+      env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe') : '',
+    ].filter(Boolean);
+    return candidates.find(path => existsSync(path)) || '';
+  }
+  return '';
+}
+
+/** Return the platform's package-manager command for installing Git, or null when unsupported. */
+export function git_installer(platform = process.platform, which = name => path_program(name)) {
+  if (platform === 'win32') {
+    const args = ['install', '--id', 'Git.Git', '-e', '--accept-source-agreements', '--accept-package-agreements'];
+    return { command: 'winget', args, command_text: `winget ${args.join(' ')}`,
+      missing_message: t('没有 winget：请先从 Microsoft Store 安装“应用安装程序”，或自行安装 Git for Windows（https://git-scm.com/download/win）。') };
+  }
+  if (platform === 'darwin') {
+    if (!which('brew')) return null;
+    const args = ['install', 'git'];
+    return { command: 'brew', args, command_text: `brew ${args.join(' ')}`,
+      missing_message: t('没有 Homebrew：请先安装 Git 后重试。') };
+  }
+  if (platform === 'linux' && which('apt-get')) {
+    const args = ['apt-get', 'install', '-y', 'git'];
+    return { command: 'sudo', args, command_text: `sudo ${args.join(' ')}`,
+      missing_message: t('未找到 apt-get 或 sudo：请自行安装 Git 后重试。') };
+  }
+  return null;
+}
+
+/** Install Git using the platform package manager with output sent to stderr so stdout stays JSON-clean. */
+export function install_git({ platform = process.platform, installer = git_installer(platform),
+  run = (cmd, args, opts) => spawnSync(cmd, args, opts), detect = () => detect_git() } = {}) {
+  if (!installer) throw new Error(t('未找到 Git；请自行安装 Git 后重试。'));
+  const result = run(installer.command, installer.args, { stdio: ['inherit', 2, 2], windowsHide: true });
+  if (result.error) throw new Error(installer.missing_message);
+  const path = detect();
+  if (!path) throw new Error(t('Git 没有装上（退出码 {value1}）；请自行安装后重试。', { value1: result.status }));
+  return path;
+}
+
+/** Detect Git, offering to install it in interactive runs without blocking non-interactive setup. */
+export async function ensure_git(options = {}, {
+  interactive = Boolean(process.stdin.isTTY),
+  platform = process.platform,
+  detect = () => detect_git(),
+  installer = git_installer(platform),
+  prompt = ask,
+  install = () => install_git({ platform, installer, detect }),
+} = {}) {
+  const present = detect();
+  if (present) return { path: present, status: 'ready', error: '' };
+  if (options.yes || !interactive || !installer) return { path: '', status: 'missing', error: '' };
+  const answer = await prompt(
+    t('未找到 Git（Windows 上的模型 API 成员以及文件差异、检查点功能需要它）。现在自动安装 Git？（将执行：{value1}）', { value1: installer.command_text }),
+    t('[Y/N，默认 Y]'),
+  );
+  if (!(!answer.trim() || ['y', 'yes', '是', '安装', 'install'].includes(answer.trim().toLowerCase()))) {
+    return { path: '', status: 'skipped', error: '' };
+  }
+  try { return { path: install(), status: 'installed', error: '' }; }
+  catch (error) { return { path: '', status: 'failed', error: error.message }; }
+}
+
 /** Probe Python, recording sys.executable so aliases and py launcher arguments are unnecessary later. */
 export function detect_python(explicit = '') {
-  const candidates = explicit ? [[explicit]] : [['python3'], ['python'], ['py', '-3']];
+  const candidates = explicit
+    ? [[explicit]]
+    : [['python3'], ['python'], ['py', '-3'], ...installed_python_candidates()];
   for (const [command, ...args] of candidates) {
     const result = spawnSync(command, [...args, '-c',
       'import json,sys; print(json.dumps({"path":sys.executable,"version":list(sys.version_info[:3])}))'],
@@ -142,6 +230,62 @@ export function detect_python(explicit = '') {
     } catch { /* Try the next installed Python. */ }
   }
   throw new Error(t('未找到 Python 3.10+；安装后重试，或用 --python 指定可执行文件。'));
+}
+
+/** Return the platform's package-manager command for installing Python 3.12, or null when unsupported. */
+export function python_installer(platform = process.platform, which = name => path_program(name)) {
+  if (platform === 'win32') {
+    const args = ['install', '--id', 'Python.Python.3.12', '-e', '--scope', 'user', '--accept-source-agreements', '--accept-package-agreements'];
+    return { command: 'winget', args, command_text: `winget ${args.join(' ')}`,
+      missing_message: t('没有 winget：请先从 Microsoft Store 安装“应用安装程序”，或自行安装 Python 3.10+ 后重试，也可以用 --python 指定可执行文件。') };
+  }
+  if (platform === 'darwin') {
+    if (!which('brew')) return null;
+    const args = ['install', 'python@3.12'];
+    return { command: 'brew', args, command_text: `brew ${args.join(' ')}`,
+      missing_message: t('没有 Homebrew：请先安装 Python 3.10+ 后重试，或用 --python 指定可执行文件。') };
+  }
+  if (platform === 'linux' && which('apt-get')) {
+    const args = ['apt-get', 'install', '-y', 'python3'];
+    return { command: 'sudo', args, command_text: `sudo ${args.join(' ')}`,
+      missing_message: t('未找到 apt-get 或 sudo：请自行安装 Python 3.10+ 后重试，或用 --python 指定可执行文件。') };
+  }
+  return null;
+}
+
+/** Install Python using the platform package manager with output sent to stderr so stdout stays JSON-clean. */
+export function install_python({ platform = process.platform, installer = python_installer(platform),
+  run = (cmd, args, opts) => spawnSync(cmd, args, opts), detect = () => detect_python() } = {}) {
+  if (!installer) throw new Error(t('未找到 Python 3.10+；安装后重试，或用 --python 指定可执行文件。'));
+  const result = run(installer.command, installer.args, { stdio: ['inherit', 2, 2], windowsHide: true });
+  if (result.error) throw new Error(installer.missing_message);
+  try { return detect(); } catch {
+    throw new Error(t('Python 3.10+ 没有装上（退出码 {value1}）；请安装后重试，或用 --python 指定可执行文件。', { value1: result.status }));
+  }
+}
+
+/** Detect Python 3.10+, offering to install it in interactive runs when no explicit --python path was given. */
+export async function ensure_python(options = {}, previous = {}, {
+  interactive = Boolean(process.stdin.isTTY),
+  platform = process.platform,
+  detect = explicit => detect_python(explicit),
+  installer = python_installer(platform),
+  prompt = ask,
+  install = () => install_python({ platform, installer, detect: () => detect('') }),
+} = {}) {
+  if (options.python) return detect(options.python);
+  try { return detect(previous.python); } catch (error) {
+    if (previous.python) {
+      try { return detect(''); } catch { /* Fall through to prompt/error below. */ }
+    }
+    if (options.yes || !interactive || !installer) throw error;
+    const answer = await prompt(
+      t('未找到 Python 3.10+。现在自动安装 Python 3.12？（将执行：{value1}）', { value1: installer.command_text }),
+      t('[Y/N，默认 Y]'),
+    );
+    if (!(!answer.trim() || ['y', 'yes', '是', '安装', 'install'].includes(answer.trim().toLowerCase()))) throw error;
+    return install();
+  }
 }
 
 /** Probe the fixed --version argument; Cursor's Windows launcher runs through a fixed PowerShell command. */
@@ -220,7 +364,6 @@ async function selected_clients(options, detected, existing) {
  * --workflows. Never remembered.
  * Launcher: always offered to an interactive run on Windows, checked while the exe or its desktop shortcut is missing and
  * unchecked (to rebuild) once both exist; a non-interactive run never builds it (`codiscuss launcher` does).
- * Hosting components: not offered in the interactive setup menu; use the admin panel to set up remote access / hosting, or pass --hosting explicitly on Windows.
  */
 /** Build the interactive tree group (all checked by default) for optional shipped skills in the current CLI language. */
 export function optional_skill_group(skills = shipped_optional_skills( undefined ), locale) {
@@ -240,8 +383,7 @@ async function install_choices(options, home, has_clients = true) {
   const offer_optional_skills = options['optional-skills'] === undefined && optional_skills.length > 0 && has_clients;
   const offer_workflows = options.workflows === undefined && shipped.length;
   const defaults = { optional_skills: options['optional-skills'] ? optional_skills.map(item => item.name) : [],
-    workflows: options.workflows ? shipped.map(item => item.name) : [], launcher: false,
-    hosting: hosting_requested(options) };
+    workflows: options.workflows ? shipped.map(item => item.name) : [], launcher: false };
   // The tree needs key-by-key input; a terminal that cannot give it keeps the default.
   if (options.yes || !process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function'
     || (!offer_optional_skills && !offer_workflows && !windows)) return defaults;
@@ -262,7 +404,6 @@ async function install_choices(options, home, has_clients = true) {
     optional_skills: offer_optional_skills ? optional_skills.filter((_, index) => chosen('optional_skills')[index]).map(item => item.name) : defaults.optional_skills,
     workflows: offer_workflows ? shipped.filter((_, index) => chosen('workflows')[index]).map(item => item.name) : defaults.workflows,
     launcher: windows && chosen('launcher')[0],
-    hosting: defaults.hosting,
   };
 }
 
@@ -484,8 +625,10 @@ async function confirm_restart(reason, options) {
 /** Configure Python, selected clients and skills, returning partial results on startup failure. */
 async function setup(options) {
   intro(t('配置 AI CoDiscuss'), PACKAGE.version, t('让不同 AI 在各自软件中协作的共享讨论空间'));
-  const { home, python, port } = setup_environment(options);
+  const { home, python, port } = await setup_environment(options);
   if (styled && !process.env.CODISCUSS_TUI_NESTED) step(t('运行环境就绪'), [environment_line(python, port)]);
+  const git = await ensure_git(options);
+  if (git.status === 'installed' && styled) step(t('已安装 Git'), [tone.dim(short_path(git.path))]);
   const scan = spinner(t('检测已安装的 AI 软件'));
   const detected = detect_clients(options);
   const width = Math.max(...detected.map(item => text_width(item.label)));
@@ -520,21 +663,13 @@ async function setup(options) {
       work.done(t('“共议”快捷方式已就绪'), [tone.dim(short_path(launcher.shortcuts[0]))]);
     } catch (error) { launcher_error = error.message; work.fail(error.message); }
   }
-  // Hosting asked for: the entry, its optional outside address and starting with Windows, before the service starts.
-  const hosting_setup = choices.hosting;
-  let hosting = null;
-  if (hosting_setup) {
-    // The outside address is asked here when not given (a terminal run): the domain, the tunnel name, the Cloudflare checks.
-    const show = (title, lines) => styled ? step(title, lines, tone.yellow('▲')) : process.stderr.write(`${[title, ...lines].join('\n')}\n`);
-    await ask_hosting(home, options, { ask, show });
-    // No spinner: installing cloudflared and signing in to Cloudflare print and wait for the owner.
-    hosting = await configure_hosting(home, options, { already_enabled: kept.hosting === true, say: line => process.stderr.write(`${line}\n`) });
-    step(hosting.issues.length ? t('登录入口已设置，有待处理项') : t('登录入口已设置'), [...hosting.lines, ...hosting.issues]);
-  }
   const result = { home, python, clients: selected.map(item => item.name), ...configured, workflows, ...(kept.hosting === true ? { hosting: true } : {}),
-    command: check_command(), ai_verified: false, ...(pi ? { pi: pi.version } : {}), ...(launcher ? { launcher: launcher.shortcuts[0] } : {}),
-    ...(hosting ? { hosting_setup: hosting.lines } : {}) };
-  result.issues = [...setup_issues(result), ...(hosting?.issues || [])];
+    command: check_command(), ai_verified: false, ...(pi ? { pi: pi.version } : {}), ...(launcher ? { launcher: launcher.shortcuts[0] } : {}) };
+  result.issues = [...setup_issues(result)];
+  if (git.status === 'failed') result.issues.push(t('Git 安装失败（{value1}）；文件差异、检查点和 Windows 模型 API 成员需要 Git。', { value1: git.error }));
+  else if (process.platform === 'win32' && (git.status === 'missing' || git.status === 'skipped')) {
+    result.issues.push(t('未安装 Git for Windows；Windows 上的模型 API 成员以及文件差异、检查点功能需要它，可安装后重新运行 setup。'));
+  }
   if (pi_error) result.issues.push(t('Pi 安装失败（{value1}）；模型 API 成员首次执行时会再试，或检查网络与 npm 后重新运行 setup。', { value1: pi_error }));
   if (launcher_error) result.issues.push(t('未能创建“共议”快捷方式（{value1}）；可稍后运行 codiscuss launcher 重试。', { value1: launcher_error }));
   result.configured = result.issues.length === 0;
@@ -554,13 +689,6 @@ async function setup(options) {
       result.local = await local_main([options['no-open'] ? 'start' : 'open'], () => {});
       launch.done(t('网站与讨论服务已在后台运行'), [`${tone.cyan(result.local.url)}${options['no-open'] ? tone.dim(t('  未打开浏览器，可直接访问此地址')) : tone.dim(t('  已在浏览器打开'))}`]);
       if (result.configured) result.status = 'ready';
-      if (hosting_setup && local_settings(home).hosting === true) {
-        const check = spinner(t('重启管理面板并检查登录入口（外网检查最多 2 分钟）'));
-        const checked = await finish_hosting(home);
-        check.done(checked.issues.length ? t('登录入口检查未全部通过') : t('登录入口检查通过'), [...checked.lines, ...checked.issues]);
-        result.hosting_setup.push(...checked.lines);
-        if (checked.issues.length) { result.issues.push(...checked.issues); result.configured = false; result.status = 'needs_attention'; }
-      }
     } catch (error) {
       launch.fail(error.message);
       result.status = 'start_failed';
@@ -606,7 +734,6 @@ function report_setup(result, options = {}) {
   if (result.workflows.length) lines.push(t('内置工作流：{value1}', { value1: workflow_summary(result.workflows) }));
   if (result.launcher) lines.push(t('快捷方式：{value1}（双击启动共议）', { value1: result.launcher }));
   if (result.hosting) lines.push(t('托管管理：已打开，在管理面板中可用'));
-  for (const line of result.hosting_setup || []) lines.push(t('托管：{value1}', { value1: line }));
   if (result.command.path) lines.push(t('持久命令：{value1}（{value2}）', { value1: result.command.path, value2: result.command.status }));
   if (result.local?.running) {
     lines.push(t('本机网站：{value1}{value2}', { value1: result.local.url, value2: options['no-open'] ? '' : t('（已在浏览器打开）') }),
@@ -635,7 +762,6 @@ function report_styled(result, options) {
   if (result.workflows.length) rows.push([t('工作流'), workflow_summary(result.workflows), '']);
   if (result.launcher) rows.push([t('快捷方式'), t('双击“共议”启动'), short_path(result.launcher)]);
   if (result.hosting) rows.push([t('托管管理'), t('已打开'), t('在管理面板中可用')]);
-  for (const line of result.hosting_setup || []) rows.push([t('托管'), line, '']);
   if (result.command.path) rows.push([t('命令'), `codiscuss ${tone.dim(`(${result.command.status})`)}`, short_path(result.command.path)]);
   const notes = result.issues.map(issue => tone.yellow(`▲ ${issue}`));
   if (result.local?.running) {
@@ -678,7 +804,7 @@ function npm_run(entry, args) {
 /** Install a real package copy, never a symlink into a disposable npx cache. */
 async function install(args, options) {
   intro(t('安装 AI CoDiscuss'), PACKAGE.version, PACKAGE.description);
-  const { python, port } = setup_environment(options);
+  const { python, port } = await setup_environment(options);
   requested_clients(options.clients, detect_clients(options));
   if (styled) step(t('运行环境就绪'), [environment_line(python, port)]);
   const entry = npm_entry();

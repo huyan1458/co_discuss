@@ -1219,18 +1219,24 @@ test('experts carry no project access and readonly roots refuse saves', t => {
     extra_directories: [{ path: cwd, access: 'read' }], project_id: expert.project_id, id: expert.id }));
 });
 
-test('global built-in expert presets display only their Chinese default names without losing custom labels', t => {
+test('global built-in expert presets seed only core roles and display Chinese default names without losing custom labels', t => {
   const home = home_fixture(t);
   const by_name = () => Object.fromEntries(expert_presets(home).presets.map(item => [item.name, item]));
   const image = join(home, 'experts', 'image.md');
   const architect = join(home, 'experts', 'architect.md');
   const designer = join(home, 'experts', 'senior_designer.md');
-  assert.equal(by_name()['Codex-image'].description, '使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。');
+  assert.equal(existsSync(image), false);
+  assert.equal(existsSync(join(home, 'experts', 'docs.md')), false);
+  assert.equal(existsSync(join(home, 'experts', 'review.md')), false);
+  assert.equal(by_name()['Codex-image'], undefined);
+  assert.equal(by_name()['Codex-review'], undefined);
+  assert.equal(by_name()['Antigravity-docs'], undefined);
   assert.equal(by_name()['Codex-architect'].label, '架构师');
   assert.equal(by_name()['Codex-architect'].description, '旁观方案与代码改动，只报告有证据的架构风险。');
   assert.equal(by_name()['Claude-senior_designer'].label, '高级设计师');
   assert.equal(by_name()['Claude-senior_designer'].description, '负责网站、文档和幻灯片的视觉与版式。');
-  const image_text = readFileSync(image, 'utf8');
+  // Existing installations that still carry image.md on disk keep normalizing its legacy bilingual default description.
+  const image_text = '---\nname: image\nplatform: Codex\nlabel: Codex-生图\ndescription: 使用 Codex 内置 image_gen 生成或编辑图片，并作为房间附件交付。\n---\n订阅生图。\n';
   const architect_text = readFileSync(architect, 'utf8');
   const designer_text = readFileSync(designer, 'utf8');
   writeFileSync(image, image_text.replace(
@@ -1262,14 +1268,15 @@ test('global preset migration archives the source and preserves distinct identit
   const home = home_fixture(t);
   const presets = [{ name: 'Codex-luke', label: '评审', project_access: 'read' }, { name: 'Antigravity-luke', label: '主笔' },
     { name: 'Claude-助手' }];
-  const original = JSON.stringify({ presets, hidden_builtins: ['Codex-review'], description_templates: { Codex: '复核' } });
+  const original = JSON.stringify({ presets, hidden_builtins: ['Codex-architect'], description_templates: { Codex: '复核' } });
   writeFileSync(join(home, 'expert-presets.json'), original);
   writeFileSync(join(home, 'launch-settings.json'), JSON.stringify({ participants: {}, create_preferences: { theme: 'dark' } }));
   const skills = join(home, 'experts', 'luke', 'skills', 'notes');
   mkdirSync(skills, { recursive: true });
   writeFileSync(join(skills, 'SKILL.md'), 'original');
   const first = expert_presets(home);
-  assert.deepEqual(first.presets.map(item => item.name).sort(), ['Antigravity-docs', 'Antigravity-luke', 'Claude-preset1', 'Codex-luke']);
+  assert.deepEqual(first.presets.map(item => item.name).sort(),
+    ['Antigravity-luke', 'Claude-khazix', 'Claude-poteto_advisor', 'Claude-preset1', 'Claude-senior_designer', 'Codex-luke']);
   assert.equal(first.presets.find(item => item.name === 'Claude-preset1').label, 'Claude-助手');
   assert.deepEqual(first.builtin_presets, []);
   assert.deepEqual(first.description_templates, { Codex: '复核' });
@@ -1285,8 +1292,8 @@ test('global preset migration archives the source and preserves distinct identit
   assert.equal(readFileSync(join(member_knowledge(home, 'Codex-luke', null), 'notes', 'SKILL.md'), 'utf8'), 'original');
   assert.deepEqual(expert_presets(home), first);
   assert.equal(readFileSync(join(copy, 'notes', 'SKILL.md'), 'utf8'), 'edited');
-  presets_command(home, { action: 'delete', name: 'Antigravity-docs' });
-  assert.ok(!expert_presets(home).presets.some(item => item.name === 'Antigravity-docs'));
+  presets_command(home, { action: 'delete', name: 'Claude-senior_designer' });
+  assert.ok(!expert_presets(home).presets.some(item => item.name === 'Claude-senior_designer'));
 });
 
 test('platform-prefixed project experts keep their public name across writes and deletes', t => {

@@ -1505,19 +1505,6 @@ test('waiting for a restarted instance keeps to its time limit even when each ch
   assert.ok(Date.now() - started < 1700, `gave up after ${Date.now() - started} ms`);
 });
 
-test('setup sets the entry up only when hosting is asked for, and keeps it to this computer without a domain', async () => {
-  const { configure_hosting, hosting_requested } = await import('../runner/hosting_setup.mjs');
-  const { entry_settings } = await import('../gateway/gateway.mjs');
-  // The panel's update runs `setup --yes` without --hosting: it must not turn the entry or starting with Windows back on.
-  assert.equal(hosting_requested({ yes: true }), false);
-  assert.equal(hosting_requested({ hosting: true }), process.platform === 'win32');
-  const data = mkdtempSync(join(tmpdir(), 'hosting-'));
-  folders.push(data);
-  const result = await configure_hosting(data, { hosting: true, 'entry-port': '8790' }, { interactive: false });
-  assert.deepEqual({ ...entry_settings(data) }, { port: 8790, public_url: '', running: true, tunnel: null, relay_enabled: false, tunnel_enabled: false, relay_url: '' });
-  assert.deepEqual(result.issues, []);
-});
-
 test('the entry keeps the way an older version chose, and the relay and the tunnel can be on together', async () => {
   const { entry_settings, save_entry_settings } = await import('../gateway/gateway.mjs');
   const data = mkdtempSync(join(tmpdir(), 'entry-ways-'));
@@ -1539,33 +1526,6 @@ test('the entry keeps the way an older version chose, and the relay and the tunn
   save_entry_settings(data, { relay_enabled: false });
   assert.equal(entry_settings(data).relay_enabled, false, 'a way turned off stays off whatever the old mode said');
   assert.equal(entry_settings(data).tunnel_enabled, true);
-});
-
-test('setup asks for the outside address in a terminal, asks again after a wrong domain, and never asks with --yes', async () => {
-  const { ask_hosting } = await import('../runner/hosting_setup.mjs');
-  const data = mkdtempSync(join(tmpdir(), 'hosting-ask-'));
-  folders.push(data);
-  const replies = (...answers) => { const asked = []; return { asked, ask: async question => { asked.push(question); return answers.shift() ?? ''; } }; };
-  const shown = [];
-  const show = title => shown.push(title);
-  // A wrong domain is asked again; a blank tunnel name is the default; then the Cloudflare checks wait for Enter.
-  let typed = replies('https://bad', 'Codiscuss.Example.com', '', '');
-  let options = { hosting: true };
-  await ask_hosting(data, options, { ask: typed.ask, show, interactive: true });
-  assert.equal(options['public-host'], 'codiscuss.example.com');
-  assert.equal(options['tunnel-name'], 'codiscuss');
-  assert.equal(typed.asked.length, 4);
-  assert.ok(shown.some(title => title.includes('外网域名无效')));
-  // Blank keeps the entry to this computer.
-  typed = replies('');
-  options = { hosting: true };
-  await ask_hosting(data, options, { ask: typed.ask, show, interactive: true });
-  assert.equal(options['public-host'], undefined);
-  // --yes (the panel's update) and runs without a terminal ask nothing.
-  typed = replies('x.example.com');
-  await ask_hosting(data, { hosting: true, yes: true }, { ask: typed.ask, show, interactive: true });
-  await ask_hosting(data, { hosting: true }, { ask: typed.ask, show, interactive: false });
-  assert.equal(typed.asked.length, 0);
 });
 
 test('joining the online relay takes one access code, and a wrong one or a missing deployment config is explained', async () => {

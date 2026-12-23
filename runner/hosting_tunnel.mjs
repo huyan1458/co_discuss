@@ -2,7 +2,7 @@
  * The outside address of the hosted accounts' entry: a Cloudflare named tunnel from a host name on the owner's own
  * Cloudflare domain to the entry port on this computer.
  *
- * `codiscuss setup --hosting --public-host NAME` prepares it once (installs cloudflared, signs in to Cloudflare in the
+ * The admin panel's hosted-account entry prepares it once (installs cloudflared, signs in to Cloudflare in the
  * browser, creates the tunnel, points the host name at it). From then on cloudflared runs as a background process of its
  * own, like the entry: it outlives the panel (an update, a forced stop), and the panel only keeps it as set
  * (`ensure_tunnel`, at start and every minute): running while the entry is meant to run, its config rewritten from the
@@ -128,7 +128,7 @@ export async function prepare_tunnel({ host, name = DEFAULT_TUNNEL_NAME, interac
   progress(t('安装 cloudflared'));
   const cloudflared = install_cloudflared(shown);
   const authorize = async () => {
-    if (!interactive) throw new Error(t('还没有授权 Cloudflare：在管理面板“概览”页设置外网地址，或在终端运行 codiscuss setup --hosting，在浏览器里完成授权'));
+    if (!interactive) throw new Error(t('还没有授权 Cloudflare：请在管理面板“概览 → 托管账号入口”设置外网地址并在浏览器里完成授权'));
     progress(t('等待 Cloudflare 授权'));
     say(t('即将打开浏览器：登录 Cloudflare，选择 {value1} 并点 Authorize，完成后回到这里', { value1: host.split('.').slice(-2).join('.') }));
     await login_in_browser(cloudflared, { shown, on_url });
@@ -140,7 +140,7 @@ export async function prepare_tunnel({ host, name = DEFAULT_TUNNEL_NAME, interac
   if (!tunnel) { run(cloudflared, ['tunnel', 'create', name]); tunnel = find_tunnel(cloudflared, name); }
   if (!tunnel) throw new Error(t('隧道 {value1} 建了却读不到，重新运行即可', { value1: name }));
   const credentials = join(TUNNEL_HOME, `${tunnel.id}.json`);
-  if (!existsSync(credentials)) throw new Error(t('找不到隧道凭据 {value1}：这条隧道可能建在别的电脑上，换一个 --tunnel-name 重新运行', { value1: credentials }));
+  if (!existsSync(credentials)) throw new Error(t('找不到隧道凭据 {value1}：这条隧道可能建在别的电脑上，请换一个隧道名重新设置', { value1: credentials }));
   progress(t('添加域名记录'));
   let routed = route_dns(cloudflared, name, host, say);
   if (routed && routed !== host) {
@@ -194,7 +194,7 @@ export function stop_tunnel(data) {
 export async function ensure_tunnel(data, tunnel, port, want = true) {
   if (!tunnel || !want) { const had = read_state(data); stop_tunnel(data); return had ? 'stopped' : 'none'; }
   const cloudflared = cloudflared_path();
-  if (!cloudflared) throw new Error(t('没有找到 cloudflared，重新运行 codiscuss setup --hosting --public-host 域名'));
+  if (!cloudflared) throw new Error(t('没有找到 cloudflared，请在管理面板“概览 → 托管账号入口”重新配置外网地址'));
   const config = tunnel_config(tunnel, port), path = config_path(data);
   const changed = !existsSync(path) || readFileSync(path, 'utf8') !== config;
   const state = read_state(data), running = Boolean(state?.pid && alive(state.pid));

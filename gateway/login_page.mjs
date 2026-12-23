@@ -160,7 +160,7 @@ input:hover{border-color:var(--line-strong)}input:focus{border-color:var(--accen
 .choices{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--text) 7%,transparent)}
 .choices button{height:32px;padding:0 6px;border:0;border-radius:7px;background:none;color:var(--muted);font-size:13px;cursor:pointer;white-space:nowrap}
 .choices button[aria-pressed=true]{background:var(--bg);color:var(--text);font-weight:600;box-shadow:0 1px 3px #0003}
-@media (max-width:860px){.entry{grid-template-columns:1fr;grid-template-rows:auto 1fr}.stage{height:176px;padding:0}.pitch{display:none}.emblem{width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:22px}.emblem::before,.emblem::after{border-radius:22px}.emblem>svg:not(.pal){width:56px;height:56px}.emblem{--stroll:11px}.emblem .clawd{width:42px;height:35px;margin-left:-21px}.stage{--unit:3px;--half:42px;--aside:21px}.side{place-items:start center;padding:28px 24px 36px}.wordmark{display:none}.settings{position:fixed;right:12px;top:12px}}
+@media (max-width:860px){.entry{position:relative;grid-template-columns:1fr;grid-template-rows:auto 1fr}.stage{height:176px;padding:0}.pitch{display:none}.emblem{width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:22px}.emblem::before,.emblem::after{border-radius:22px}.emblem>svg:not(.pal){width:56px;height:56px}.emblem{--stroll:11px}.emblem .clawd{width:42px;height:35px;margin-left:-21px}.stage{--unit:3px;--half:42px;--aside:21px}.side{position:static;place-items:start center;padding:28px 24px 36px}.wordmark{display:none}.settings{position:absolute;right:12px;top:calc(12px + env(safe-area-inset-top,0px))}}
 `;
 
 // Runs before the first paint, so the page never flashes the other theme or language.
@@ -206,6 +206,10 @@ input.is-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-
 .shell-scan{margin:0 0 18px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);display:flex;flex-direction:column;gap:10px}
 .shell-scan video{width:100%;max-height:240px;border-radius:8px;background:#000;object-fit:cover;display:block}
 .shell-scan-status{margin:0;color:var(--muted);font-size:13px;text-align:center}
+.shell-scan-actions{display:flex;gap:8px}
+.shell-scan-actions .shell-secondary{flex:1;min-width:0}
+.shell-album-btn{margin-top:10px}
+.shell-album-btn svg,.shell-scan-actions svg{width:16px;height:16px;flex:none}
 [hidden]{display:none!important}
 `;
 
