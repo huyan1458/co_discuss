@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.8 (2026-12-23 17:17)
+
+- Changed: Redesigned the 2FA pairing card under “Settings → Account & devices” with a countdown ring and a collapsible “Authenticator app & security” section.
+- Fixed: 2FA pairing code getting stuck on “Refreshing” after a failed refresh at countdown zero.
+
 ## 0.7.7 (2026-12-23 16:43)
 
 - New: “Settings → AI software” now connects installed CLIs and supports “Install and connect” after confirming the source.
