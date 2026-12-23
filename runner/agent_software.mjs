@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { account_space } from './account_space.mjs';
 import { cli_login_programs, launch_policy, probe_cli_executable, resolve_launch, software_version } from './adapters/index.mjs';
-import { ADAPTER_PROFILES, adapter_profile, compare_semver, is_newer_semver, setup_clients, unverified_version_warning } from './adapters/profiles.mjs';
+import { ADAPTER_PROFILES, SOFTWARE_PLATFORM_ORDER, adapter_profile, compare_semver, is_newer_semver, setup_clients, unverified_version_warning } from './adapters/profiles.mjs';
 export { compare_semver, is_newer_semver };
 import { setTimeout as delay } from 'node:timers/promises';
 import { probe_sanitized_login_statuses } from './cli_login.mjs';
@@ -35,7 +35,6 @@ const CACHE_FILE = 'software-latest-cache.json';
 const LIST_CACHE_FILE = 'software-list-cache.json';
 const LIST_CACHE_TTL_MS = 10 * 60 * 1000;
 // Matches DEFAULT_PLATFORM_ORDER in frontend/member-actions.js so Settings → AI 软件 follows the New Room platform order.
-const SOFTWARE_PLATFORM_ORDER = ['Claude', 'Codex', 'Antigravity', 'Grok', 'DSH', 'Doubao', 'CodeBuddy', 'TRAE'];
 const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const latest_memory = new Map();

@@ -325,8 +325,7 @@ const platform_items = computed(() => {
   if (!target || !view.value.launch.available) return [];
   if (target.key === NEW_KEY) return Object.keys(bridge.launch_clients).filter((name) => bridge.platform_configured(name)).map((name) => ({ value: name, label: bridge.default_name(name) }));
   if (target.member ? !bridge.preset_origin_info(target.name) : !target.entry.preset) return [];
-  const current = bridge.platform_of(target.name);
-  return Object.keys(bridge.launch_clients).filter((name) => name === current || bridge.platform_configured(name)).map((name) => ({ value: name, label: bridge.default_name(name) }));
+  return Object.keys(bridge.launch_clients).filter((name) => bridge.platform_configured(name)).map((name) => ({ value: name, label: bridge.default_name(name) }));
 });
 /** Both pickers replace the member in place when its platform changes. */
 async function switch_member(name, platform) {
@@ -516,6 +515,22 @@ const shown_custom_portrait = computed(() => {
     || (target.entry?.preset?.portrait?.startsWith("data:") ? target.entry.preset.portrait : "")
     || "";
 });
+const other_custom_portraits = computed(() => {
+  const target = shown.value;
+  const own = shown_custom_portrait.value;
+  const seen = new Set(own ? [own] : []);
+  const list = [];
+  for (const entry of all_entries.value) {
+    if (!entry || entry.key === target?.entry?.key) continue;
+    const pic = entry.preset?.custom_portrait
+      || (entry.preset?.portrait?.startsWith("data:") ? entry.preset.portrait : "")
+      || "";
+    if (!pic || seen.has(pic)) continue;
+    seen.add(pic);
+    list.push({ key: entry.key, label: entry.preset?.label || entry.label || entry.name, portrait: pic });
+  }
+  return list;
+});
 function choose_portrait(value) { write("portrait", value); }
 async function upload_portrait(event) {
   const file = event.target.files?.[0];
@@ -652,6 +667,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
       <!-- The chosen entry: its card, name, description, configuration and actions. -->
       <section v-if="shown" class="roster-stage" :aria-label="t('成员信息与配置')">
         <div class="roster-savebar" role="group" :aria-label="is_new ? t('保存') : t('更多')">
+          <button v-if="!phone && pane" type="button" class="roster-dossier-back" :title="t('返回（Esc）')" @click="pane = ''"><UIcon name="i-lucide-chevron-left" />{{ t("返回") }}</button>
           <template v-if="is_new">
             <span class="roster-save-status is-dirty">● {{ t("未保存") }}</span>
             <button type="button" :title="t('丢弃')" :aria-label="t('丢弃')" @click="discard_new"><UIcon name="i-lucide-x" /><span>{{ t("丢弃") }}</span></button>
@@ -698,6 +714,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 <div v-else class="roster-skin-empty">
                   <button type="button" class="roster-skin-upload" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" />{{ t("上传图片") }}</button>
                   <small>{{ t("按 3:4 居中裁切，压缩后随预设保存") }}</small>
+                </div>
+                <div v-if="other_custom_portraits.length" class="roster-skin-grid roster-skin-others">
+                  <button v-for="item in other_custom_portraits" :key="item.key" type="button" class="is-locked" disabled aria-disabled="true"
+                    :title="t('{name} 的专属形象（不可选）', { name: item.label })" :aria-label="t('{name} 的专属形象（不可选）', { name: item.label })"><img :src="item.portrait" alt="" /></button>
                 </div>
               </div>
               <input ref="portrait_input" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="upload_portrait" />
@@ -754,7 +774,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
            On a desktop the roster, the stage and this column sit on one track that slides as a whole (#37039). -->
       <section v-if="focused" class="roster-pane roster-side" :aria-label="t('档案')" :inert="!pane" :aria-hidden="!pane" @transitionend="side_slid">
         <header class="roster-head">
-          <button v-if="!phone" type="button" class="roster-dossier-back" :title="t('返回（Esc）')" @click="pane = ''"><UIcon name="i-lucide-chevron-left" />{{ t("返回") }}</button>
           <span class="roster-side-title">{{ t("档案") }}<small>{{ focused.values.label }}</small></span>
           <span class="roster-spacer" />
 
@@ -913,6 +932,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-skin-upload:hover { opacity: .82; }
 .roster-skin-custom-actions small, .roster-skin-empty small { color: var(--ui-text-dimmed); font-size: 11px; line-height: 1.35; }
 .roster-skin-empty small { text-align: right; }
+.roster-skin-others { margin-top: 8px; }
+.roster-skin-grid > button.is-locked { opacity: .4; filter: grayscale(1); cursor: not-allowed; }
+.roster-skin-grid > button.is-locked:hover { transform: none; box-shadow: none; }
 .roster-copy { flex: 0 1 460px; min-width: 0; }
 .roster-copy > * { animation: roster-rise .4s cubic-bezier(.2, .9, .3, 1) both; }
 .roster-eyebrow { color: color-mix(in srgb, var(--tone) 70%, var(--ui-text-highlighted)); font-size: 11px; font-weight: 600; letter-spacing: .2em; }
@@ -959,7 +981,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-side-title small { margin-left: 10px; color: var(--ui-text-dimmed); font-size: 11px; font-weight: 500; }
 /* Leaving controls are outlined, never filled: filled buttons are for going forward (room #37344). */
 .roster-close { display: inline-flex; align-items: center; gap: 4px; height: 30px; margin-left: 6px; padding: 0 8px 0 12px; border-radius: 8px; color: var(--ui-text-toned); font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--ui-border); }
-.roster-dossier-back { display: inline-flex; flex: none; align-items: center; gap: 2px; height: 32px; margin-left: -12px; padding: 0 8px; border-radius: 6px; color: var(--ui-text-muted); font-size: 13px; }
+.roster-dossier-back { display: inline-flex; flex: none; align-items: center; gap: 2px; height: 30px; margin-right: auto; margin-left: -8px; padding: 0 8px; border-radius: 6px; color: var(--ui-text-muted); font-size: 13px; box-shadow: none !important; }
 .roster-dossier-back .iconify { width: 16px; height: 16px; }
 .roster-dossier-back:hover, .roster-close:hover { color: var(--ui-text-highlighted); background: var(--ui-bg-elevated); }
 .roster-close .iconify { width: 14px; height: 14px; }

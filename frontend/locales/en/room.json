@@ -1624,6 +1624,7 @@
   "官方": "Official",
   "专属": "Custom",
   "专属形象": "Custom picture",
+  "{name} 的专属形象（不可选）": "{name}’s custom picture (unavailable)",
   "图片压缩后仍超过 160 KB": "The picture is still over 160 KB after compression",
   "形象图未更换：{value1}": "Card picture not changed: {value1}",
   "形象": "Picture",

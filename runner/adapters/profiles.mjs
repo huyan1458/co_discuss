@@ -229,6 +229,8 @@ export function is_newer_semver(candidate, current) {
   return Boolean(candidate && current && compare_semver(candidate, current) > 0);
 }
 
+export const SOFTWARE_PLATFORM_ORDER = ['Claude', 'Codex', 'Antigravity', 'Grok', 'DSH', 'Doubao', 'CodeBuddy', 'TRAE'];
+
 export const ADAPTER_PROFILES = {
   codex_cli: {
     tier: 'T0',
@@ -313,7 +315,7 @@ export const ADAPTER_PROFILES = {
       posix_paths: [['HOME', '.local', 'bin', 'codebuddy']] },
     distribution: { npm_package: '@tencent-ai/codebuddy-code' },
     terminal: { command: 'Bash', edit: 'Edit', search: 'Search', plan: 'Plan', bullet: '●', accent: '#2f7cf6' },
-    platform: 'CodeBuddy', label: 'CodeBuddy Code（WorkBuddy）', kind: 'cli', location: 'executable', fields: [],
+    platform: 'CodeBuddy', label: 'CodeBuddy', kind: 'cli', location: 'executable', fields: [],
     efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], models: true, models_open: true, access_levels: ALL_ACCESS,
     access_hints: {
       read: t('主项目只读：可查网页、读技能、写草稿与可写额外目录；命令行仅放行房间子命令'),

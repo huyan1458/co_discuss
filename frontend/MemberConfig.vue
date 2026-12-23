@@ -16,7 +16,8 @@ import ModelEffortPicker from "./ModelEffortPicker.vue";
 import ApiSettings from "./ApiSettings.vue";
 import SessionBrowser from "./SessionBrowser.vue";
 import { access_choice_checked, access_choices, member_default_access } from "./member-actions.js";
-import { adapter_profile, same_session_family } from "../runner/adapters/profiles.mjs";
+import { SOFTWARE_PLATFORM_ORDER, adapter_profile, same_session_family } from "../runner/adapters/profiles.mjs";
+import { cache_scope, read_software_snapshot } from "./latest-guard.js";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -28,13 +29,35 @@ const { view, bridge } = inject("discussion");
 const platform = computed(() => bridge.platform_of(props.name));
 const entries = computed(() => bridge.launch_clients[platform.value] || []);
 const cross_platform = computed(() => props.platforms.length > 0);
-// When a preset/advisor/new expert may switch platforms, fold every configured platform's entries into the single 接入 picker.
+// When a preset/advisor/new expert may switch platforms, fold only connected entries into the single 接入 picker,
+// ordered to match 设置 → AI 软件 (SOFTWARE_PLATFORM_ORDER, then cli before app).
 const access_entries = computed(() => {
   if (!cross_platform.value) return entries.value;
-  return props.platforms.flatMap((item) => (bridge.launch_clients[item.value] || []).map((client) => ({
-    value: `${item.value}:${client.value}`,
-    label: client.label,
-  })));
+  const snapshot_items = read_software_snapshot(cache_scope(view.value))?.items;
+  const by_adapter = Array.isArray(snapshot_items) && snapshot_items.length
+    ? new Map(snapshot_items.filter((item) => item.adapter).map((item) => [item.adapter, item]))
+    : null;
+  const platform_rank = (name) => {
+    const index = SOFTWARE_PLATFORM_ORDER.indexOf(name);
+    return index === -1 ? SOFTWARE_PLATFORM_ORDER.length : index;
+  };
+  const kind_rank = (adapter) => {
+    const kind = adapter_profile(adapter)?.kind;
+    return kind === "cli" ? 0 : kind === "app" ? 1 : 2;
+  };
+  const ordered = [...props.platforms].sort((a, b) => platform_rank(a.value) - platform_rank(b.value));
+  return ordered.flatMap((item) => [...(bridge.launch_clients[item.value] || [])]
+    .sort((a, b) => kind_rank(a.value) - kind_rank(b.value))
+    .filter((client) => {
+      if (!by_adapter) return true;
+      const state = by_adapter.get(client.value);
+      if (!state) return true;
+      return Boolean(state.installed && state.connected && !state.path_missing && !state.disabled);
+    })
+    .map((client) => ({
+      value: `${item.value}:${client.value}`,
+      label: client.label,
+    })));
 });
 const selected_entry = computed(() => {
   const adapter = props.profile.adapter || (entries.value.length === 1 ? entries.value[0].value : cross_platform.value ? entries.value[0]?.value || "" : "");

@@ -1276,7 +1276,7 @@ test('global preset migration archives the source and preserves distinct identit
   writeFileSync(join(skills, 'SKILL.md'), 'original');
   const first = expert_presets(home);
   assert.deepEqual(first.presets.map(item => item.name).sort(),
-    ['Antigravity-luke', 'Claude-khazix', 'Claude-poteto_advisor', 'Claude-preset1', 'Claude-senior_designer', 'Codex-luke']);
+    ['Antigravity-feitian_shanke', 'Antigravity-luke', 'Claude-khazix', 'Claude-poteto_advisor', 'Claude-preset1', 'Claude-senior_designer', 'Codex-luke']);
   assert.equal(first.presets.find(item => item.name === 'Claude-preset1').label, 'Claude-助手');
   assert.deepEqual(first.builtin_presets, []);
   assert.deepEqual(first.description_templates, { Codex: '复核' });

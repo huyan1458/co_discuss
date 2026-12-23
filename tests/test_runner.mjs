@@ -9496,7 +9496,7 @@ test('stale member executables do not block loading or inviting healthy members,
     ...config,
     participants: { CodeBuddy: config.participants.CodeBuddy },
     members: { CodeBuddy: config.members.CodeBuddy },
-  }, directory), /CodeBuddy（CodeBuddy Code（WorkBuddy））：请指定实际原生可执行文件/);
+  }, directory), /CodeBuddy（CodeBuddy）：请指定实际原生可执行文件/);
 
   const loaded = validate_config(config, directory, { allow_missing_executables: true, check_participants: ['Gemini'] });
   assert.equal(loaded.participants.Gemini.adapter, 'antigravity_cli');

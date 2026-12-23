@@ -1,5 +1,6 @@
 {
   "experts": [
+    { "id": "feitian_shanke", "source": "bundled/experts/feitian_shanke" },
     { "id": "khazix", "source": "bundled/experts/khazix" },
     { "id": "poteto_advisor", "source": "bundled/experts/poteto_advisor" }
   ],
