@@ -95,6 +95,7 @@ const STATE_FILE = 'admin-panel.json';
 // An update's progress and report, kept in the service directory (panel_updater.mjs writes it too), and how long an
 // unfinished one blocks another.
 const UPDATE_JOB_FILE = 'panel-update.json';
+const UPDATE_LOG_FILE = join('update', 'update.log');
 const UPDATE_STALE_MS = 10 * 60 * 1000;
 // How often a running panel looks for an install to finish: one started during the install never gets the updater's start.
 const UPDATE_FINISH_CHECK_MS = 3000;
@@ -239,6 +240,14 @@ function write_update_job(data, job) {
   writeFileSync(join(data, UPDATE_JOB_FILE), JSON.stringify(job), { mode: 0o600 });
 }
 
+function append_update_log(data, message) {
+  try {
+    const path = join(data, UPDATE_LOG_FILE);
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${new Date().toISOString()} ${message}\n`, { mode: 0o600 });
+  } catch { /* Never block an update on logging. */ }
+}
+
 /**
  * Record an update step with an explicit result; later steps still run after failure.
  * @param {object[]} steps Destination update log.
@@ -246,9 +255,13 @@ function write_update_job(data, job) {
  * @param {Function} work Operation to await.
  * @returns {Promise<void>}
  */
-export async function update_step(steps, done, work) {
-  try { await work(); steps.push({ text: done, failed: false }); }
-  catch (error) { steps.push({ text: t('{step}失败：{reason}', { step: done.replace(/^已/, ''), reason: error.message }), failed: true }); }
+export async function update_step(steps, done, work, log = null) {
+  try { await work(); steps.push({ text: done, failed: false }); log?.(done); }
+  catch (error) {
+    const text = t('{step}失败：{reason}', { step: done.replace(/^已/, ''), reason: error.message });
+    steps.push({ text, failed: true });
+    log?.(text);
+  }
 }
 
 /**
@@ -266,19 +279,25 @@ async function begin_update(data, version, hand_over, earlier_steps = []) {
   const job = { version, status: 'stopping', steps: [...earlier_steps], restart: running.map(account => account.name), started_at: Date.now(),
     from: { name: PACKAGE_NAME, version: VERSION } };
   write_update_job(data, job);
+  const tag = `[${job.from.name}@${job.from.version} -> ${NPM_PACKAGE}@${version}]`;
+  const log = message => append_update_log(data, `${tag} ${message}`);
+  log('update started (status=stopping)');
   (async () => {
-    await update_step(job.steps, t('已停止本机服务'), () => run_owner_service(data, 'stop'));
+    await update_step(job.steps, t('已停止本机服务'), () => run_owner_service(data, 'stop'), log);
     // The entry runs the package's code too: stopped here, the installed panel starts it again on the new version.
-    if (hosting_enabled(data) && (await entry_status(data)).running) await update_step(job.steps, t('已停止登录入口'), () => stop_entry(data));
-    for (const account of running) if (!account.os_user) await update_step(job.steps, t('已停止 {value1} 的实例', { value1: account.name }), () => run_instance(data, account.name, 'stop'));
+    if (hosting_enabled(data) && (await entry_status(data)).running) await update_step(job.steps, t('已停止登录入口'), () => stop_entry(data), log);
+    for (const account of running) if (!account.os_user) await update_step(job.steps, t('已停止 {value1} 的实例', { value1: account.name }), () => run_instance(data, account.name, 'stop'), log);
     const updater = join(data, 'update', 'panel_updater.mjs');
     mkdirSync(dirname(updater), { recursive: true });
     copyFileSync(join(ROOT, 'runner', 'panel_updater.mjs'), updater);
     write_update_job(data, { ...job, status: 'installing' });
+    log('handing over to panel_updater.mjs (status=installing)');
     hand_over(updater);
   })().catch(error => {
     // Nothing was installed: what was stopped starts again on finish_update's path.
-    write_update_job(data, { ...job, status: 'install_failed', steps: [...job.steps, { text: t('更新失败：{reason}', { reason: error.message }), failed: true }] });
+    const text = t('更新失败：{reason}', { reason: error.message });
+    log(text);
+    write_update_job(data, { ...job, status: 'install_failed', steps: [...job.steps, { text, failed: true }] });
     finish_update(data).catch(() => {});
   });
   return { version, status: 'stopping' };
@@ -294,30 +313,33 @@ async function finish_update(data, hand_over = null) {
   if (!['installed', 'install_failed'].includes(job?.status)) return;
   const installed = job.status === 'installed', steps = [...job.steps];
   write_update_job(data, { ...job, status: 'finishing' });
+  const tag = `[${job.from?.name || NPM_PACKAGE}@${job.from?.version || '?'} -> ${NPM_PACKAGE}@${job.version}]`;
+  const log = message => append_update_log(data, `${tag} ${message}`);
+  log(`finishing update (installed=${installed}, status=finishing)`);
   // 共议.exe has the old package folder's scripts built in, and the login autostart shortcut runs it.
-  if (job.migrated && process.platform === 'win32' && existsSync(launcher_path(data))) await update_step(steps, t('已重新生成“共议”快捷方式'), () => install_launcher(data));
+  if (job.migrated && process.platform === 'win32' && existsSync(launcher_path(data))) await update_step(steps, t('已重新生成“共议”快捷方式'), () => install_launcher(data), log);
   if (installed) await update_step(steps, t('已更新本机技能'), () => run_command(process.execPath, [installed_script('codiscuss.mjs'), 'setup', '--yes', '--no-start', '--json']).catch(error => {
     // Setup exits 2 when it finished with items to look at (an edited skill is kept, for one); that still counts.
     if (error.code !== 2) throw error;
-  }));
-  await update_step(steps, t('已启动本机服务'), () => run_owner_service(data, 'start'));
+  }), log);
+  await update_step(steps, t('已启动本机服务'), () => run_owner_service(data, 'start'), log);
   // The panel itself starts an entry left on (run_panel); the report says once it serves again.
   if (hosting_enabled(data) && entry_settings(data).running) await update_step(steps, t('已重新启动登录入口'), async () => {
     for (let waited = 0; waited < ENTRY_BACK_MS; waited += 500) { if ((await entry_status(data)).running) return; await new Promise(done => setTimeout(done, 500)); }
     throw panel_error('入口没有重新启动，在“概览 → 登录入口 → 托管账号入口”点“启动”看原因');
-  });
+  }, log);
   if (hosting_enabled(data)) {
     const accounts = await list_accounts(data);
     // Isolated instances run from the shared copy: they stop before it is replaced, or files in use stay old.
     for (const account of accounts) {
-      if (account.os_user && (job.restart || []).includes(account.name)) await update_step(steps, t('已停止 {value1} 的实例', { value1: account.name }), () => run_instance(data, account.name, 'stop'));
+      if (account.os_user && (job.restart || []).includes(account.name)) await update_step(steps, t('已停止 {value1} 的实例', { value1: account.name }), () => run_instance(data, account.name, 'stop'), log);
     }
-    if (installed) await update_step(steps, t('已同步隔离账号的程序副本'), () => { const result = install_runtime(data); if (result.warnings.length) throw new Error(result.warnings.join('；')); });
+    if (installed) await update_step(steps, t('已同步隔离账号的程序副本'), () => { const result = install_runtime(data); if (result.warnings.length) throw new Error(result.warnings.join('；')); }, log);
     for (const account of accounts) {
-      if (installed && account.os_user) await update_step(steps, t('已更新 {value1} 的技能', { value1: account.name }), () => prepare_account(data, account.name));
+      if (installed && account.os_user) await update_step(steps, t('已更新 {value1} 的技能', { value1: account.name }), () => prepare_account(data, account.name), log);
       // Reported restarted only once it serves again as the account is set (start_verified). Instances run from the
       // package were stopped before the install; those running from the shared copy were stopped above.
-      if ((job.restart || []).includes(account.name)) await update_step(steps, t('已重启 {value1} 的实例', { value1: account.name }), () => start_verified(data, account.name));
+      if ((job.restart || []).includes(account.name)) await update_step(steps, t('已重启 {value1} 的实例', { value1: account.name }), () => start_verified(data, account.name), log);
     }
   }
   // A version still published under the old name (the last one was) goes on to the renamed package in the same update.
@@ -329,10 +351,13 @@ async function finish_update(data, hand_over = null) {
       await check_package(version);
       await begin_update(data, version, hand_over, [...steps, { text: t('改名为 {name}，继续安装 v{version}', { name: NPM_PACKAGE, version }), failed: false }]);
     } catch (error) {
-      write_update_job(data, { ...job, status: 'done', ok: true, steps: [...steps, { text: t('没能迁移到 {name}：{reason}', { name: NPM_PACKAGE, reason: error.message }), failed: true }] });
+      const text = t('没能迁移到 {name}：{reason}', { name: NPM_PACKAGE, reason: error.message });
+      log(text);
+      write_update_job(data, { ...job, status: 'done', ok: true, steps: [...steps, { text, failed: true }] });
     }
     return;
   }
+  log(`update done (ok=${installed})`);
   write_update_job(data, { ...job, status: 'done', ok: installed, steps });
 }
 

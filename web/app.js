@@ -11378,10 +11378,11 @@ function participant_model(name, room, saved, brief = false) {
   // What the session last actually ran with comes first, so a member that says or is set to another model cannot mislead;
   // a different setting (it applies from the next run, or the software ignored it) is named beside it.
   const model = (app ? profile.actual_model : profile.actual_model || profile.model || profile.default_model) || t('默认');
-  // agy's default effort belongs to its default model, so any other model keeps its own default instead.
-  const default_effort = profile.adapter === "antigravity_cli" && model !== profile.default_model ? "" : profile.default_effort;
-  const effort = (app ? profile.actual_effort : profile.actual_effort || profile.effort || default_effort) || t('默认');
-  const supports_speed = window.discuss_backup?.adapter_profile(profile.adapter)?.service_tiers;
+  const facts = window.discuss_backup?.adapter_profile(profile.adapter);
+  // Adapters with `efforts: null` carry the thinking level inside the model ID, so do not show a second effort beside it.
+  const show_effort = app || facts?.efforts !== null;
+  const effort = show_effort ? ((app ? profile.actual_effort : profile.actual_effort || profile.effort || profile.default_effort) || t('默认')) : "";
+  const supports_speed = facts?.service_tiers;
   // A thread setting cannot confirm or override the known per-turn choice.
   // A tier the model does not offer runs lower (`effective_service_tier`); the line names the one asked for as unsupported.
   const downgraded = supports_speed && profile.effective_service_tier;
@@ -11391,11 +11392,12 @@ function participant_model(name, room, saved, brief = false) {
   // Fast and Ultrafast are shown by the speed badge beside the member, so the model line does not repeat them.
   const shown_tier = brief && profile.model_pending ? profile.service_tier : current_tier;
   const tier = supports_speed && !["priority", "ultrafast"].includes(shown_tier) ? service_tier_label(shown_tier) : "";
-  const shown = model === t('默认') && effort === t('默认') && !tier && !unsupported ? t('默认') : [model, effort, tier, unsupported].filter(Boolean).join(" · ");
+  const shown = model === t('默认') && (!show_effort || effort === t('默认')) && !tier && !unsupported ? t('默认') : [model, effort, tier, unsupported].filter(Boolean).join(" · ");
   if (brief || app || !profile.actual_model) return shown;
   // A change not yet started with is named with when it applies, whether or not it can be told from what last ran.
   if (profile.model_pending) {
-    const setting = `${profile.model || (profile.default_model ? t('软件默认 · {value1}', { value1: profile.default_model }) : t('软件默认模型'))} · ${profile.effort || default_effort || t('默认')}`;
+    const target_model = profile.model || (profile.default_model ? t('软件默认 · {value1}', { value1: profile.default_model }) : t('软件默认模型'));
+    const setting = [target_model, show_effort ? (profile.effort || profile.default_effort || t('默认')) : ""].filter(Boolean).join(" · ");
     const target = [setting, supports_speed && !["priority", "ultrafast"].includes(profile.service_tier) ? service_tier_label(profile.service_tier) : ""].filter(Boolean).join(" · ");
     return profile.model_pending === "window"
       ? t('{shown}（设置为 {model}，它自己的窗口关闭后生效）', { shown, model: target })
@@ -11403,7 +11405,7 @@ function participant_model(name, room, saved, brief = false) {
   }
   if (profile.model) return profile.model !== profile.actual_model ? t('{shown}（设置为 {model}）', { shown, model: profile.model }) : shown;
   // Left to the software's default: only a default read as a model ID (by asking the software) can be told from what last ran.
-  const follows = window.discuss_backup?.adapter_profile(profile.adapter)?.defaults_by_query && profile.default_model;
+  const follows = facts?.defaults_by_query && profile.default_model;
   return follows && profile.default_model !== profile.actual_model
     ? t('{shown}（设置为 {model}）', { shown, model: t('软件默认 · {value1}', { value1: profile.default_model }) }) : shown;
 }

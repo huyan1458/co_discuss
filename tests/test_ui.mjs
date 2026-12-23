@@ -2377,6 +2377,40 @@ test("newer member settings survive stale reads and superseded failures", async 
   assert.equal(shown().participants.Codex.project_access, "full");
 });
 
+test("participant_model omits effort for CLI adapters that encode effort in the model ID", () => {
+  const { context } = theme_fixture();
+  const room = { id: "one", members: [{ name: "Gemini", access: "runner" }, { name: "Codex", access: "runner" }] };
+  const profiles = {
+    antigravity_cli: { efforts: null, defaults_by_query: true },
+    codex_cli: { efforts: ["low", "medium", "high"] },
+  };
+  context.window.discuss_backup = { adapter_profile: id => profiles[id] || null };
+  assert.equal(
+    context.participant_model("Gemini", room, { room_id: "one", participants: {
+      Gemini: { adapter: "antigravity_cli", default_model: "gemini-helium-medium", default_effort: "medium" },
+    } }),
+    "gemini-helium-medium",
+  );
+  assert.equal(
+    context.participant_model("Gemini", room, { room_id: "one", participants: {
+      Gemini: { adapter: "antigravity_cli", model: "gemini-4-carbon-low", default_model: "gemini-helium-medium", default_effort: "" },
+    } }),
+    "gemini-4-carbon-low",
+  );
+  assert.equal(
+    context.participant_model("Gemini", room, { room_id: "one", participants: {
+      Gemini: { adapter: "antigravity_cli", actual_model: "gemini-helium-medium", model: "gemini-4-neon-high", model_pending: "next" },
+    } }),
+    "gemini-helium-medium（设置为 gemini-4-neon-high，下次生效）",
+  );
+  assert.equal(
+    context.participant_model("Codex", room, { room_id: "one", participants: {
+      Codex: { adapter: "codex_cli", model: "gpt-6.3-astra", effort: "medium" },
+    } }),
+    "gpt-6.3-astra · medium",
+  );
+});
+
 test("late profile reads and a failed access change preserve the acknowledged model", async () => {
   const { context } = theme_fixture();
   context.structuredClone = structuredClone;

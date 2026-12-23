@@ -11,13 +11,14 @@
  * Usage: node panel_updater.mjs --data DIR --pid PANEL_PID --panel ADMIN_PANEL_SCRIPT --port PORT
  */
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 // Shared with admin_panel.mjs (this file cannot import it).
 const JOB_FILE = 'panel-update.json';
+const LOG_FILE = join('update', 'update.log');
 const NPM_PACKAGE = 'codiscuss';
 const EXIT_WAIT_MS = 30_000;
 const POLL_MS = 300;
@@ -45,6 +46,14 @@ function npm(args, cwd, t) {
   });
 }
 
+function append_log(data, message) {
+  try {
+    const path = join(data, LOG_FILE);
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${new Date().toISOString()} ${message}\n`, { mode: 0o600 });
+  } catch { /* Never block an update on logging. */ }
+}
+
 async function main() {
   const { values } = parseArgs({ options: { data: { type: 'string' }, pid: { type: 'string' }, panel: { type: 'string' }, port: { type: 'string' } } });
   // Load both language modules into memory before npm replaces their package folder.
@@ -52,24 +61,28 @@ async function main() {
   const job_path = join(values.data, JOB_FILE);
   const job = JSON.parse(readFileSync(job_path, 'utf8'));
   const save = change => writeFileSync(job_path, JSON.stringify(Object.assign(job, change)), { mode: 0o600 });
-  for (let waited = 0; waited < EXIT_WAIT_MS && alive(Number(values.pid)); waited += POLL_MS) await sleep(POLL_MS);
+  const from = job.from?.name || NPM_PACKAGE;
+  const tag = `[${from}@${job.from?.version || '?'} -> ${NPM_PACKAGE}@${job.version}]`;
+  const log = message => append_log(values.data, `${tag} ${message}`);
+  let waited = 0;
+  for (; waited < EXIT_WAIT_MS && alive(Number(values.pid)); waited += POLL_MS) await sleep(POLL_MS);
+  log(`updater waited ${waited}ms for panel pid=${values.pid} (still_alive=${alive(Number(values.pid))})`);
   const target = `${NPM_PACKAGE}@${job.version}`;
   // --prefer-online: the version was just read from the registry, while npm's cached package list may predate it
   // (a fresh release fails with "notarget" until the cache expires).
   const install = () => npm(['install', '--global', '--prefer-online', target], values.data, t);
-  const from = job.from?.name || NPM_PACKAGE;
   let failure = null, migrated = false, panel = values.panel;
-  if (from === NPM_PACKAGE) failure = await attempts(install);
+  if (from === NPM_PACKAGE) failure = await attempts(install, log, 'npm install');
   else {
     // The rename: both packages own the `codiscuss` command, so npm refuses the new one (EEXIST) while the old one is
     // installed. Download first, so the time without a command is only the local install; put the old version back if
     // that fails. ~/.codiscuss is outside both package folders and stays untouched.
-    failure = await attempts(() => npm(['cache', 'add', target], values.data, t));
+    failure = await attempts(() => npm(['cache', 'add', target], values.data, t), log, 'npm cache add');
     if (!failure) {
-      failure = await attempts(() => npm(['uninstall', '--global', from], values.data, t))
-        || await attempts(install);
+      failure = await attempts(() => npm(['uninstall', '--global', from], values.data, t), log, 'npm uninstall')
+        || await attempts(install, log, 'npm install');
       if (failure) {
-        const restored = await attempts(() => npm(['install', '--global', `${from}@${job.from.version}`], values.data, t));
+        const restored = await attempts(() => npm(['install', '--global', `${from}@${job.from.version}`], values.data, t), log, 'npm restore');
         if (restored) failure = new Error(t('{reason}；装回 {name} v{version} 也失败：{restore}，请在终端运行 npm install --global {target}',
           { reason: failure.message, name: from, version: job.from.version, restore: restored.message, target }));
       } else {
@@ -80,18 +93,22 @@ async function main() {
       }
     }
   }
+  if (failure) log(`install_failed: ${failure.message}`);
+  else log(`installed v${job.version} (migrated=${migrated})`);
   save(failure ? { status: 'install_failed', steps: [...job.steps, { text: t('安装失败：{reason}', { reason: failure.message }), failed: true }] }
     : { status: 'installed', migrated, steps: [...job.steps, { text: t('已安装 v{version}', { version: job.version }), failed: false }] });
   // The installed panel (the old one when npm failed) takes over the open window's key and sessions from the environment.
+  log(`starting panel: ${panel}`);
   spawn(process.execPath, [panel, 'start', '--data', values.data, '--port', values.port],
     { cwd: values.data, detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
 /** Run an npm step up to INSTALL_ATTEMPTS times; returns the last failure, or null once it worked. */
-async function attempts(step) {
+async function attempts(step, log, label) {
   let failure = null;
   for (let attempt = 1; attempt <= INSTALL_ATTEMPTS; attempt += 1) {
-    try { await step(); return null; } catch (error) { failure = error; if (attempt < INSTALL_ATTEMPTS) await sleep(RETRY_MS); }
+    try { log(`${label} attempt ${attempt}/${INSTALL_ATTEMPTS}`); await step(); log(`${label} attempt ${attempt} ok`); return null; }
+    catch (error) { failure = error; log(`${label} attempt ${attempt} failed: ${error.message}`); if (attempt < INSTALL_ATTEMPTS) await sleep(RETRY_MS); }
   }
   return failure;
 }

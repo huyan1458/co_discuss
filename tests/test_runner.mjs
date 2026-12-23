@@ -6532,6 +6532,31 @@ test('a slow room never holds up the other rooms between service polls', async t
   assert.deepEqual(ticks.filter(room => room === 'slow').length, 2);
 });
 
+test('service close skips pause checks for rooms known to have no active discussion', async t => {
+  const checked = [];
+  const server = createServer((request, response) => {
+    const match = request.url.match(/^\/api\/rooms\/([^/]+)\/discussion$/);
+    if (match) checked.push(match[1]);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ revision: 'r1', session: null }));
+  });
+  await listen_local(server);
+  t.after(() => server.close());
+  const site = `http://127.0.0.1:${server.address().port}`;
+  const home = fixture_service_home('discussion-close-skip-');
+  const rooms = { idle: { session: null }, paused: { session: { status: 'paused' } }, active: { session: { status: 'active' } }, unknown: null };
+  for (const name of Object.keys(rooms)) register_room(home, room_config(home, site, name));
+  const service = new DiscussionService(home, config => ({
+    room: rooms[config.room],
+    tick: async () => 'waiting',
+    stop_children() {},
+  }));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await service.tick();
+  await service.close({ owned: true });
+  assert.deepEqual(checked.sort(), ['active', 'unknown']);
+});
+
 test('SSE bulk wake bounds only idle rooms while active and named rooms bypass the queue', async t => {
   let stream;
   const server = createServer((_request, response) => {

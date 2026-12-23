@@ -67,11 +67,19 @@ async function check(force = false) {
 }
 
 const UPDATE_POLL_MS = 1500, UPDATE_WAIT_MS = 10 * 60 * 1000;
-const report = ref(null);
+const report = ref(null), update_stage = ref("");
+const update_label = computed(() => {
+  if (busy.value !== "update") return t('更新');
+  if (update_stage.value === "stopping") return t('正在停止…');
+  if (update_stage.value === "installing") return t('正在安装…');
+  if (["installed", "install_failed", "finishing"].includes(update_stage.value)) return t('正在启动…');
+  return t('正在更新…');
+});
 async function install(version = "") {
   confirming.value = false;
   picking.value = false;
   busy.value = "update";
+  update_stage.value = "stopping";
   // This page shows the report itself and reloads when it is closed, so the panel's own reload onto a new version waits.
   updating.value = true;
   try {
@@ -80,14 +88,18 @@ async function install(version = "") {
     await call("update", version ? { version } : {});
     report.value = await update_done();
   } catch (failure) { updating.value = false; notify("error", failure.message); }
-  finally { busy.value = ""; }
+  finally { busy.value = ""; update_stage.value = ""; }
 }
 
 /** Ask for the update's progress until it is done; the panel does not answer while it restarts. */
 async function update_done() {
   for (let waited = 0; waited < UPDATE_WAIT_MS; waited += UPDATE_POLL_MS) {
     await new Promise((done) => setTimeout(done, UPDATE_POLL_MS));
-    try { const job = await call("update/progress"); if (job.status === "done") return job; } catch { /* restarting */ }
+    try {
+      const job = await call("update/progress");
+      if (job.status && job.status !== "none") update_stage.value = job.status;
+      if (job.status === "done") return job;
+    } catch { /* restarting */ }
   }
   throw new Error(t('更新超过 10 分钟没有完成：可运行 codiscuss panel open 重新打开面板查看'));
 }
@@ -225,7 +237,7 @@ async function ensure_panel_schedule_timezone() {
           <button v-if="!update?.available" type="button" class="panel-button is-outline is-small" :disabled="checking || Boolean(busy)" @click="check(true)">
             <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': checking }" />{{ t('检查更新') }}</button>
           <button v-else type="button" class="panel-button is-primary is-small" :disabled="Boolean(busy)" @click="confirming = true">
-            <UIcon :name="busy === 'update' ? 'i-lucide-loader' : 'i-lucide-download'" :class="{ 'animate-spin': busy === 'update' }" />{{ busy === "update" ? t('正在更新…') : t('更新') }}</button>
+            <UIcon :name="busy === 'update' ? 'i-lucide-loader' : 'i-lucide-download'" :class="{ 'animate-spin': busy === 'update' }" />{{ update_label }}</button>
           <button type="button" class="panel-button is-plain is-small version-more" :disabled="Boolean(busy)" @click="pick_version">
             <UIcon name="i-lucide-history" />{{ t('其他版本') }}</button>
         </div>

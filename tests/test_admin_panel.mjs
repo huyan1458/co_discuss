@@ -40,10 +40,11 @@ test('update steps report success independently of words in their message', asyn
 });
 
 test('update steps report failures even when the reason contains no Chinese', async () => {
-  const steps = [];
-  await update_step(steps, 'Restart service', async () => { throw new Error('connection refused'); });
+  const steps = [], logged = [];
+  await update_step(steps, 'Restart service', async () => { throw new Error('connection refused'); }, line => logged.push(line));
   assert.equal(steps[0].failed, true);
   assert.match(steps[0].text, /connection refused/);
+  assert.deepEqual(logged, [steps[0].text]);
 });
 
 test('admin hosting changes the switch in order with the same service restart as the panel', { skip: process.platform !== 'win32' }, async () => {

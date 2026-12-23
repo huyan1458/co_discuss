@@ -62,6 +62,7 @@ const IDLE_REMOTE_POLL_MS = 5 * 60_000;
 const IDLE_LOCAL_MIN_MS = 10 * 60_000;
 const IDLE_LOCAL_SPREAD_MS = 5 * 60_000;
 const BULK_WAKE_CONCURRENCY = 8;
+const CLOSE_CONCURRENCY = 16;
 const REVISION_TIMEOUT_MS = 10_000;
 const UPDATE_RETRY_MS = 5000;
 // The update stream sends a heartbeat every 15 seconds; silence longer than this means it may have dropped unnoticed.
@@ -539,7 +540,9 @@ class RoomWorker {
   /** Stopping the service pauses its runs, so the website does not wait for absent consumers. */
   async close(pause) {
     if (!this.runner) return;
-    if (pause) {
+    // Skip rooms already known not to have an active discussion; checking hundreds of idle rooms serially slows shutdown.
+    const known_idle = this.runner.room && this.runner.room.session?.status !== 'active';
+    if (pause && !known_idle) {
       try { await pause_if_running(this.config); }
       catch (error) { this.log(`${this.config.room}: 停止回执未确认；租约到期后拒绝写入：${error.message}`); }
     }
@@ -1182,7 +1185,10 @@ export class DiscussionService {
     await Promise.all([...this.streams.values()].map(stream => stream.done));
     this.streams.clear();
     await Promise.all([...this.workers.values()].map(worker => worker.busy));
-    for (const worker of this.workers.values()) await worker.close(owned);
+    const workers = [...this.workers.values()];
+    for (let index = 0; index < workers.length; index += CLOSE_CONCURRENCY) {
+      await Promise.all(workers.slice(index, index + CLOSE_CONCURRENCY).map(worker => worker.close(owned)));
+    }
     if (owned) try { this.write_status({ stopped: true }); } catch (error) { this.log(error.message); }
     this.workers.clear();
     await Promise.all([close_workspace_worker(), close_log_worker()]);

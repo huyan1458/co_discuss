@@ -85,11 +85,16 @@ const ip_address = computed(() => {
 });
 const invite = ref(null), changing = ref(false), confirm_reset = ref(false);
 const now = ref(Date.now());
-const left = computed(() => Math.max(0, Math.ceil((invite.value?.expires_at - now.value) / 1000)));
-let refresh_timer, generation = 0;
+const left = computed(() => Math.min(30, Math.max(0, Math.ceil(((invite.value?.expires_at || 0) - now.value) / 1000))));
+const ready = computed(() => Boolean(invite.value?.enabled && left.value && invite.value.svg && invite.value.code));
+const expanded = ref(false), copied = ref(""), retrying = ref(false);
+let refresh_timer, copy_timer, generation = 0;
 
 function close_pairing() {
   generation++;
+  clearTimeout(copy_timer);
+  copied.value = "";
+  expanded.value = retrying.value = false;
   clearTimeout(refresh_timer);
   clearInterval(invite_timer);
   invite.value = null;
@@ -101,34 +106,55 @@ async function show_totp(patch = {}) {
   const version = ++generation;
   clearTimeout(refresh_timer);
   const previous = invite.value;
-  changing.value = true;
-  if (patch.action === "update") invite.value = { ...previous, ...patch };
+  const background = Boolean(previous && !patch.action);
+  let timeout;
+  if (!background) changing.value = true;
+  if (patch.action === "update") invite.value = { ...previous, ...patch, svg: patch.enabled ? "" : previous.svg };
   try {
-    const result = await bridge.device.totp({ origin: pairing_address.value || undefined, ...patch });
+    const request = bridge.device.totp({ origin: pairing_address.value || undefined, ...patch });
+    const result = background ? await Promise.race([request, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error(t('刷新动态码超时，将自动重试。'))), 10000);
+    })]) : await request;
     if (version !== generation) return;
     now.value = Date.now();
+    const expired = result.enabled && !(result.expires_at > now.value);
+    if (background && expired) {
+      if (!retrying.value) bridge.notify("warning", t('动态码已过期，将自动重试。'));
+      retrying.value = true;
+      return;
+    }
+    retrying.value = Boolean(expired);
     invite.value = { ...result, svg: result.url ? renderSVG(result.url, { border: 3 }) : "",
       auth: result.otpauth_url ? renderSVG(result.otpauth_url, { border: 3 }) : "" };
     if (!previous) watch_invite(devices.value?.length || 0);
   } catch (error) {
     if (version !== generation) return;
     invite.value = previous;
-    bridge.notify("error", error.message);
+    if (!background || !retrying.value) bridge.notify("error", error.message);
+    retrying.value = true;
   } finally {
+    clearTimeout(timeout);
     if (version === generation) {
-      changing.value = false;
-      if (invite.value?.enabled && left.value) refresh_timer = setTimeout(tick, 1000);
+      if (!background) changing.value = false;
+      now.value = Date.now();
+      if (invite.value?.enabled) {
+        // Retry reads only. Never replay an update or a secret reset.
+        refresh_timer = setTimeout(tick, left.value ? Math.min(1000, invite.value.expires_at - now.value) : 3000);
+      }
     }
   }
 }
 function tick() {
   now.value = Date.now();
-  if (left.value) refresh_timer = setTimeout(tick, 1000);
+  if (left.value) refresh_timer = setTimeout(tick, Math.min(1000, invite.value.expires_at - now.value));
   else void show_totp();
 }
-async function copy_pairing(value) {
+async function copy_pairing(field, value) {
   try {
     await navigator.clipboard.writeText(value);
+    clearTimeout(copy_timer);
+    copied.value = field;
+    copy_timer = setTimeout(() => { copied.value = ""; }, 1600);
     bridge.notify("info", t('已复制'));
   } catch { bridge.notify("error", t('复制失败')); }
 }
@@ -337,37 +363,75 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
           <select v-model="origin"><option v-for="url in origins" :key="url">{{ url }}</option><option v-if="has_suffix" value="custom">{{ t('填写地址') }}</option></select>
           <input v-if="origin === 'custom'" v-model="custom_origin" type="url" placeholder="https://relay.example.com">
         </label>
-        <UButton v-if="local" :label="invite ? t('关闭') : t('添加设备')" icon="i-lucide-qr-code" color="neutral" variant="outline" class="pb-action" data-tone="primary" size="sm" :loading="changing && !invite"
+        <UButton v-if="local" :label="invite ? t('关闭') : t('添加设备')" :icon="invite ? 'i-lucide-x' : 'i-lucide-qr-code'" color="neutral" variant="outline" size="sm" :loading="changing && !invite"
           :disabled="changing || (devices !== null && !origins.length) || (origin === 'custom' && !pairing_address)"
           :title="devices !== null && !origins.length ? t('请先在管理面板“远程访问”启用官方中转或自建入口') : undefined" @click="invite ? close_pairing() : show_totp()" />
       </div>
       <p v-if="local && devices !== null && !origins.length" class="fine-print" role="status">{{ t('尚未开启远程访问。打开电脑管理面板“远程访问”，点“官方中转 → 启用”即可一键开通并扫码配对（也可接入自建 Docker 或 Cloudflare 入口）。') }}</p>
       <p v-if="local && relay_offline" class="account-message is-error" role="status">{{ t('当前远程入口 {site} 无法连接，新设备扫码后将提示电脑不在线；请先在管理面板“远程访问”更换入口或重新绑定。', { site: relay_site }) }}</p>
       <section v-if="local && invite" class="device-invite">
-        <div class="device-qr" :class="{ inactive: !invite.enabled || !invite.svg }">
-          <div v-if="invite.enabled && left && invite.svg" :aria-label="t('配对二维码')" v-html="invite.svg" />
-          <span v-else>{{ !invite.enabled ? t('2FA 配对已停用') : ip_address ? t('此 IP 地址需要开启免通行密钥') : t('正在刷新') }}</span>
+        <div class="pair-main">
+          <div class="device-qr" :class="{ inactive: !ready }">
+            <div v-if="ready" :aria-label="t('配对二维码')" v-html="invite.svg" />
+            <template v-else>
+              <UIcon :name="invite.enabled ? 'i-lucide-refresh-cw' : 'i-lucide-shield-off'" />
+              <span>{{ !invite.enabled ? t('2FA 配对已停用') : ip_address && !invite.without_passkey ? t('此 IP 地址需要开启免通行密钥') : retrying ? t('稍后自动重试') : t('正在刷新') }}</span>
+            </template>
+          </div>
+          <dl class="pair-fields">
+            <div class="pair-row">
+              <dt>{{ t('电脑编号') }}</dt>
+              <dd><code>{{ invite.machine }}</code></dd>
+              <button type="button" class="pair-copy" :class="{ done: copied === 'id' }" :aria-label="t('复制电脑编号')" @click="copy_pairing('id', invite.machine)">
+                <UIcon :name="copied === 'id' ? 'i-lucide-check' : 'i-lucide-copy'" />
+              </button>
+            </div>
+            <div class="pair-row" :class="{ expiring: ready && left <= 5 }">
+              <dt>{{ t('动态码') }}</dt>
+              <dd>
+                <code class="pair-code">{{ ready ? invite.code.slice(0, 3) + ' ' + invite.code.slice(3) : '— — —' }}</code>
+                <span class="pair-ring" role="timer" :aria-label="t('剩余 {n} 秒', { n: ready ? left : 0 })">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" />
+                    <circle cx="12" cy="12" r="10" pathLength="30" stroke-dasharray="30" :stroke-dashoffset="ready ? 30 - left : 30" />
+                  </svg>{{ ready ? left : '–' }}
+                </span>
+              </dd>
+              <button type="button" class="pair-copy" :disabled="!ready" :class="{ done: copied === 'code' }" :aria-label="t('复制验证码')" @click="copy_pairing('code', invite.code)">
+                <UIcon :name="copied === 'code' ? 'i-lucide-check' : 'i-lucide-copy'" />
+              </button>
+            </div>
+          </dl>
         </div>
-        <div class="device-manual">
-          <p>{{ t('电脑编号') }}</p>
-          <button type="button" :title="t('复制电脑编号')" @click="copy_pairing(invite.machine)">{{ invite.machine }} <UIcon name="i-lucide-copy" /></button>
-          <p>{{ t('6 位 2FA 动态码') }}</p>
-          <button type="button" class="device-code" :disabled="!invite.enabled || !left || !invite.url" @click="copy_pairing(invite.code)">{{ invite.enabled && left && invite.url ? invite.code : '------' }} <UIcon name="i-lucide-copy" /></button>
-          <span>{{ t('剩余 {n} 秒', { n: invite.enabled ? left : 0 }) }}</span>
-          <p v-if="invite.locked_until > now">{{ t('已锁定至 {time}', { time: date(invite.locked_until) }) }}</p>
+        <p v-if="invite.locked_until > now">{{ t('已锁定至 {time}', { time: date(invite.locked_until) }) }}</p>
+        <div class="pair-security">
+          <button type="button" class="pair-toggle" :aria-expanded="expanded" @click="expanded = !expanded">
+            <UIcon name="i-lucide-shield-check" />{{ t('验证器 App 与安全') }}<UIcon class="pair-arrow" name="i-lucide-chevron-down" />
+          </button>
+          <div v-if="expanded" class="pair-body">
+            <div class="pair-auth">
+              <div class="auth-qr" :aria-label="t('2FA 二维码')" v-html="invite.auth" />
+              <div>
+                <strong> {{ t('2FA Secret') }} </strong>
+                <p>{{ t('仅用验证器扫码。请勿分享密钥或二维码。') }}</p>
+                <div class="pair-secret">
+                  <code>{{ invite.secret }}</code>
+                  <button type="button" class="pair-copy" :class="{ done: copied === 'secret' }" :aria-label="t('复制 2FA Secret')" @click="copy_pairing('secret', invite.secret_raw)">
+                    <UIcon :name="copied === 'secret' ? 'i-lucide-check' : 'i-lucide-copy'" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="pair-option">
+              <div><strong>{{ t('免通行密钥') }}</strong><p>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</p></div>
+              <USwitch :model-value="invite.without_passkey" :disabled="changing" :aria-label="t('免通行密钥')" @update:model-value="v => show_totp({ action: 'update', without_passkey: Boolean(v) })" />
+            </div>
+            <div class="pair-actions">
+              <UButton size="sm" icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="changing" @click="confirm_reset = true">{{ t('重新生成 Secret') }}</UButton>
+              <UButton size="sm" :icon="invite.enabled ? 'i-lucide-power' : 'i-lucide-shield-check'" :color="invite.enabled ? 'error' : 'primary'" variant="soft" :disabled="changing" @click="show_totp({ action: 'update', enabled: !invite.enabled })">{{ invite.enabled ? t('停用 2FA 配对') : t('启用 2FA 配对') }}</UButton>
+            </div>
+          </div>
         </div>
-        <details class="device-secret">
-          <summary>{{ t('2FA Secret') }}</summary>
-          <p>{{ t('仅用验证器扫码。请勿分享密钥或二维码。') }}</p>
-          <div class="device-qr" v-html="invite.auth" />
-          <button type="button" @click="copy_pairing(invite.secret_raw)">{{ invite.secret }} <UIcon name="i-lucide-copy" /></button>
-        </details>
-        <div class="device-options">
-          <UCheckbox :model-value="invite.without_passkey" :disabled="changing" :label="t('免通行密钥')" @update:model-value="v => show_totp({ action: 'update', without_passkey: Boolean(v) })" />
-          <p>{{ t('允许不支持通行密钥的浏览器配对；这类设备不再每天确认') }}</p>
-        </div>
-        <UButton size="xs" color="neutral" variant="outline" :disabled="changing" @click="confirm_reset = true">{{ t('重新生成 Secret') }}</UButton>
-        <UButton size="xs" color="neutral" variant="outline" :disabled="changing" @click="show_totp({ action: 'update', enabled: !invite.enabled })">{{ invite.enabled ? t('停用 2FA 配对') : t('启用 2FA 配对') }}</UButton>
         <ConfirmDialog v-model:open="confirm_reset" :title="t('确认重新生成 2FA Secret')" :items="[t('旧密钥将立即失效，请重新设置验证器。')]" :confirm-label="t('重新生成 Secret')" danger @confirm="show_totp({ action: 'regenerate' })" />
       </section>
       <ul v-if="devices" class="account-device-list">
@@ -437,8 +501,72 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* Another device has nothing to add here, and an empty row would still take a gap. */
 .device-actions:empty { display: none; }
-.device-invite { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--ui-border); border-radius: 10px; }
-.device-invite p { margin: 0 0 4px; font-size: 12px; }
+.device-invite {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  margin-block: 4px;
+  color: var(--ui-text-highlighted);
+  font-size: 13px;
+}
+.pair-main, .pair-security {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg-elevated);
+  border-radius: 14px;
+}
+.pair-main { display: grid; grid-template-columns: 152px minmax(0, 1fr); align-items: center; gap: 20px; padding: 16px; }
+.device-qr, .auth-qr { border-radius: 10px; background: #fff; padding: 4px; box-shadow: 0 0 0 1px var(--ui-border); }
+.device-qr { width: 152px; height: 152px; }
+.device-qr.inactive {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  background: var(--ui-bg-muted); color: var(--ui-text-muted); text-align: center; font-size: 12px;
+}
+.device-qr.inactive > :first-child { width: 28px; height: 28px; }
+.device-qr:not(.inactive) > div, .device-qr:not(.inactive) :deep(svg), .auth-qr :deep(svg) { display: block; width: 100%; height: 100%; }
+.pair-fields { margin: 0; min-width: 0; }
+.pair-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+.pair-row + .pair-row { border-top: 1px solid var(--ui-border); margin-top: 12px; padding-top: 12px; }
+.pair-row dt, .pair-body p { margin: 0; font-size: 12px; color: var(--ui-text-muted); line-height: 1.55; }
+.pair-row dd { display: flex; align-items: center; gap: 16px; min-width: 0; margin: 0; }
+.device-invite code { font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+.device-invite .pair-code { font-size: 28px; font-weight: 650; letter-spacing: .06em; line-height: 34px; white-space: nowrap; }
+.pair-ring { display: grid; place-items: center; flex: none; position: relative; width: 32px; height: 32px; font-size: 12px; font-weight: 600; color: var(--ui-primary); font-variant-numeric: tabular-nums; }
+.pair-ring svg { position: absolute; inset: 0; fill: none; stroke: var(--ui-border-accented); stroke-width: 2; transform: rotate(-90deg); }
+.pair-ring circle + circle { stroke: currentColor; stroke-linecap: round; transition: stroke-dashoffset .25s; }
+.expiring .pair-ring, .expiring .pair-code { color: var(--ui-warning); }
+.pair-copy { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--ui-text-muted); font-size: 16px; }
+.pair-row .pair-copy { grid-area: 1 / 2 / 3 / 3; }
+.pair-copy:hover:not(:disabled), .pair-toggle:hover { background: var(--ui-bg-accented); }
+.pair-copy.done { color: var(--ui-success); }
+.pair-copy:disabled { opacity: .4; }
+.pair-toggle { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px 16px; font-weight: 600; border-radius: inherit; }
+.pair-toggle > :first-child { color: var(--ui-primary); font-size: 19px; }
+.pair-arrow { margin-left: auto; color: var(--ui-text-muted); font-size: 16px; transition: transform .2s; }
+.pair-toggle[aria-expanded=true] .pair-arrow { transform: rotate(180deg); }
+.pair-body { padding: 0 16px 16px; }
+.pair-body > div { padding-top: 14px; border-top: 1px solid var(--ui-border); }
+.pair-body p { margin-top: 3px; }
+.pair-auth { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 14px; }
+.auth-qr { width: 92px; height: 92px; }
+.pair-secret, .pair-option, .pair-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pair-secret { background: var(--ui-bg-muted); border-radius: 8px; margin-top: 8px; padding: 4px 4px 4px 10px; }
+.pair-secret code { text-wrap: balance; font-size: 12px; }
+.pair-option { margin-block: 14px; }
+.pair-actions { justify-content: flex-end; flex-wrap: wrap; }
+@container (max-width: 520px) {
+  .pair-main { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .device-qr { justify-self: center; }
+  .device-invite .pair-code { font-size: clamp(18px, 7cqw, 26px); }
+  .pair-row dd { gap: 10px; }
+  .pair-auth { gap: 10px; }
+  .pair-actions > button { flex: 1 1 auto; justify-content: center; }
+}
+@container (max-width: 310px) {
+  .pair-auth { grid-template-columns: minmax(0, 1fr); }
+  .auth-qr { justify-self: center; }
+}
 .device-expired { opacity: 0.35; filter: grayscale(1); }
 .device-pair-intro { display: flex; align-items: center; gap: 12px; }
 .device-pair-intro > p { flex: 1; min-width: 0; margin: 0; }
@@ -451,29 +579,12 @@ const date = (time) => format_datetime(time, { month: "numeric", day: "numeric",
 .device-scan { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .device-scan video { width: 100%; max-width: 320px; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: #000; }
 .device-scan .device-camera-status { position: absolute; top: 16px; margin: 0; color: white; }
-.device-manual { flex: 1 0 auto; width: min(160px, 100%); min-width: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.device-options { width: 100%; display: grid; gap: 4px; }
-.device-manual button, .device-secret button { display: inline-flex; gap: 6px; align-items: center; overflow-wrap: anywhere; cursor: pointer; text-align: left; max-width: 100%; }
-.device-manual button { margin: 0 10px 6px 0; }
-.device-manual button > *, .device-secret button > * { flex-shrink: 0; }
-.device-manual button:hover, .device-secret button:hover { color: var(--ui-primary); }
-.device-invite button:disabled { cursor: default; }
-.device-secret { width: 100%; font-size: 12px; }
-.device-secret summary { cursor: pointer; }
-.device-qr.inactive { background: var(--ui-bg-muted); color: var(--ui-text-muted); }
-.device-qr > div { width: 100%; height: 100%; }
-.device-qr { display: grid; place-items: center; color: #243047; text-align: center; width: 148px; height: 148px; padding: 6px; border-radius: 8px; background: #fff; }
-.device-qr :deep(svg) { display: block; width: 100%; height: 100%; }
+
 /* Touch screens: buttons and the temporary checkbox take a fingertip. */
 @media (pointer: coarse) {
-  .device-actions > *, .device-row > button, .device-invite button { min-height: 36px; }
+  .device-actions > *, .device-row > button, .pair-copy { min-height: 36px; }
   .device-actions > :not(button) { display: flex; align-items: center; }
 }
 /* Phones: the QR code sits above its instructions instead of squeezing beside them. */
-@media (max-width: 480px) {
-  .device-invite { flex-direction: column; align-items: stretch; }
-  .device-manual { width: 100%; }
-  .device-qr { align-self: center; width: 180px; height: 180px; }
-}
-.device-code { color: var(--ui-text-highlighted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 18px !important; font-weight: 600; letter-spacing: 1px; }
+
 </style>
