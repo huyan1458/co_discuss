@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.6 (2026-12-23 15:07)
+
+- New: Device pairing now supports “Choose photo” for QR code images and recognizes 6-digit pairing codes.
+- New: Setup now offers to automatically install Python or Git when missing.
+- Changed: Built-in default expert presets now seed only the Architect and Senior Visual Designer roles.
+
 ## 0.7.5 (2026-12-22 22:33)
 
 - New: PDF previews keep your page, scroll position, and zoom when switching rooms or tabs.
