@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.18 (2026-12-25 02:41)
+
+- New: MOSS now includes a reading assistant that silently saves links or share cards sent to your bound QQ DM, with search, reminders, and morning digests.
+- Changed: Shortened inline execution status labels such as running commands, background tasks, and waiting for approval for a cleaner card header.
+- Fixed: Boot loading screens no longer briefly overlap during startup, and light mode matches the theme color from the very first frame.
+
 ## 0.7.17 (2026-12-25 00:56)
 
 - New: Collaboration rooms now support “Hand over to a new team” to continue in fresh blank sessions while keeping history and a handover card.
