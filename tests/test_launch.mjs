@@ -2697,6 +2697,12 @@ test('room skills require owner authentication and hide protocol skills, locally
   assert.equal(calls.length, 0);
   const result = await room_skills(f.home, { ...input, cwd: join(f.directory, 'untrusted'), executable: 'untrusted', adapter: 'api' }, { read_skills });
   assert.deepEqual(result.skills, [{ id: 'review' }, { id: 'discuss-custom' }, { id: 'expert-distill' }]);
+  const platform_ids = result.platform_skills.map(item => item.id);
+  for (const expected of ['forum-browsing', 'docx', 'pdf', 'pptx', 'xlsx', 'prompt-design', 'screen-acceptance']) {
+    assert.ok(platform_ids.includes(expected), `expected ${expected} in platform_skills: ${platform_ids.join(', ')}`);
+  }
+  assert.ok(!platform_ids.includes('discuss-host'));
+  assert.equal(result.platform_skills.find(item => item.id === 'forum-browsing').prompt, '$forum-browsing ');
   assert.equal(calls[0].cwd, f.directory);
   assert.deepEqual(calls[0].extra_directories, [extra]);
   assert.equal(calls[0].adapter, 'codex_cli');
@@ -2707,6 +2713,7 @@ test('room skills require owner authentication and hide protocol skills, locally
   const local = await request(f.site, '/api/local/room-skills', body, { 'X-CoDiscuss-Local': '1' });
   assert.equal(local.status, 200, JSON.stringify(local.body));
   assert.equal(local.body.available, false);
+  assert.deepEqual(local.body.platform_skills, []);
   assert.equal((await request(f.site, '/api/local/room-skills', { ...body, token: 'invalid-owner' }, { 'X-CoDiscuss-Local': '1' })).status, 400);
   const { computer_command } = await import('../runner/relay_channel.mjs');
   const { relayed_command } = await import('../runner/remote_launch.mjs');

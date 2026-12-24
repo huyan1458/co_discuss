@@ -2096,7 +2096,8 @@ const quick_start = computed(() => {
   // The room's own setting decides: a workflow stays enabled while all its members are away, and picking another would replace it.
   if (!first_read && models.workflow?.enabled) return null;
   const items = [...project_workflows.value.map((item) => ({ scope: "project", ...item })), ...global_workflows.value.map((item) => ({ scope: "global", ...item }))];
-  return first_read ? (global_workflows.value.length ? { items: [], loading: true } : null) : { items, loading: false };
+  if (first_read && !models.workflow_known_empty) return global_workflows.value.length ? { items: [], loading: true } : null;
+  return { items, loading: false };
 });
 function workflow_insertion(workflow) {
   const matching = [...project_workflows.value, ...global_workflows.value].filter((item) => item.id === workflow.id);
@@ -2216,14 +2217,29 @@ const member_skill_options = computed(() => {
     && `${skill.id} ${skill.label} ${skill.description}`.toLocaleLowerCase().includes(member_skill_query.value));
   return matches.map(skill => ({ key: `member-skill:${skill.id}`, skill, group: member_skill_group.value }));
 });
+const platform_skill_group = computed(() => t('平台技能'));
+const platform_skill_options = computed(() => {
+  const list = selected_skill_catalog.value?.platform_skills;
+  if (!Array.isArray(list) || !list.length) return [];
+  const matches = list.filter(skill => !host_command_ids.has(skill.id.toLowerCase())
+    && `${skill.id} ${skill.label} ${skill.description}`.toLocaleLowerCase().includes(member_skill_query.value));
+  return matches.map(skill => ({
+    key: `platform-skill:${skill.id}`,
+    skill: { ...skill, label: skill.label ? t(skill.label) : skill.id, description: skill.description ? t(skill.description) : '' },
+    group: platform_skill_group.value,
+  }));
+});
+const show_mention_groups = computed(() => !addressed_skill_member.value || platform_skill_options.value.length > 0);
 const member_skills_empty = computed(() => {
   if (!supports_member_skills.value) return t('此接入方式暂不支持读取本机技能');
   if (!can_read_member_skills.value) return t('连接成员所在电脑后可读取技能');
   const reason = selected_skill_catalog.value?.reason;
   return reason ? t(reason) : t('没有匹配的本机技能');
 });
-const mention_options = computed(() => addressed_skill_member.value ? member_skill_options.value : mention_context.value?.command ? [
-  ...host_command_options.value, ...mode_options.value, ...workflow_options.value, ...sub_workflow_options.value, ...member_skill_options.value,
+const mention_options = computed(() => addressed_skill_member.value
+  ? [...platform_skill_options.value, ...member_skill_options.value]
+  : mention_context.value?.command ? [
+  ...host_command_options.value, ...mode_options.value, ...workflow_options.value, ...sub_workflow_options.value, ...platform_skill_options.value, ...member_skill_options.value,
 ] : [
   ...mention_members.value.map((name) => ({ key: `member:${name}`, name, group: t('成员') })),
   ...mention_folder_self.value.map((option) => ({ ...option, group: mention_files_group.value })),
@@ -3440,7 +3456,6 @@ function shift_window(element, id, inside, estimated) {
 // scroll also lands on the main thread's older offset, and the page jumps back). WebKit only fills newly visible spacers;
 // incoming history is drawn when the reader stops, with the position kept in
 // the same frame. A tap scrolls nothing and holds nothing back.
-let wheel_motion = null;
 let last_scroll_at = 0;
 let reader_input_at = 0;
 let unmarked_scroll_at = 0;
@@ -3470,7 +3485,6 @@ function reader_busy() {
  * and take the reading position there at once (a jump, a follow to the end, a kept position all start from it).
  */
 function write_scroll(element, top) {
-  stop_wheel();
   element.scrollTop = top;
   written_top = own_top = element.scrollTop;
   reading_position?.mark();
@@ -3502,7 +3516,6 @@ function settle_reader() {
 }
 /** End the hold now: the reader stopped, tapped something, or the page has to move (sending, another room). */
 function release_reader() {
-  stop_wheel();
   clearTimeout(settle_timer);
   settle_timer = 0;
   last_scroll_at = 0;
@@ -4121,7 +4134,6 @@ watch(view, (current, previous) => {
 // Filters compare by content: sending resets them to fresh empty lists, which is no change, and treating it as one put the
 // transcript back to its newest cards and refilled it, so the page collapsed and jumped after every send.
 watch([() => view.value.room?.id, () => view.value.query, () => view.value.source_filter, () => (view.value.authors || []).join(","), () => (view.value.card_kinds || []).join(",")], () => {
-  stop_wheel();
   jump_align_token += 1;
   jump_target.value = null;
   active_message.value = null;
@@ -4251,7 +4263,6 @@ function card_element(element, id) {
 /** Mount the target directly, even if it is far from the current viewport. */
 /** Bring message `id` on screen and focus it; `keep_focus` leaves focus where it is (the find bar keeps its box). */
 async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {}) {
-  stop_wheel();
   const token = ++jump_align_token;
   awaiting_jump = null;
   const requested = id;
@@ -4371,98 +4382,6 @@ onBeforeUnmount(() => cancel_share_render?.());
 function activates_inline_toggle(event) {
   return event.type === "keydown" && (event.key === " " || event.key === "Enter")
     && Boolean(event.target.closest?.(".channel-inline-html-toggle"));
-}
-
-// Wheel input owns its own frame, independent of the send glide. Keep the
-// fractional position between frames; scrollTop itself may round to pixels.
-const WHEEL_OMEGA = 2 * Math.PI * 8;
-function stop_wheel() {
-  if (!wheel_motion) return;
-  cancelAnimationFrame(wheel_motion.frame);
-  wheel_motion = null;
-  window.removeEventListener("pointerdown", stop_wheel, true);
-  window.removeEventListener("keydown", stop_wheel, true);
-  window.removeEventListener("touchstart", stop_wheel, true);
-}
-watch([transcript, is_share], ([element, share], _, cleanup) => {
-  if (!element) return;
-  const native = share || !SCROLL_ANCHORING;
-  const handle = native ? event => { resume_tracking(event); stop_following(event); } : transcript_wheel;
-  element.addEventListener("wheel", handle, { passive: native });
-  cleanup(() => {
-    element.removeEventListener("wheel", handle);
-    stop_wheel();
-  });
-}, { flush: "post" });
-
-function sync_wheel(motion, element) {
-  // A virtual-window change can move scrollTop through browser anchoring.
-  // Move both coordinates with it, preserving only the unspent wheel distance.
-  const top = element.scrollTop;
-  const shift = top - motion.written;
-  motion.written = top;
-  motion.position += shift;
-  motion.target = Math.max(0, Math.min(element.scrollHeight - element.clientHeight, motion.target + shift));
-}
-
-function advance_wheel(time) {
-  const motion = wheel_motion, element = transcript.value;
-  if (!motion || !element?.clientHeight) return stop_wheel();
-  sync_wheel(motion, element);
-  const elapsed = Math.max(0, time - motion.time) / 1000;
-  motion.time = time;
-  // Exact critically damped response, including after a missed frame.
-  const gap = motion.target - motion.position;
-  const decay = Math.exp(-WHEEL_OMEGA * elapsed);
-  const coefficient = WHEEL_OMEGA * gap - motion.velocity;
-  const left = (gap + coefficient * elapsed) * decay;
-  const done = reduce_send_motion.matches || document.documentElement.dataset.motion === "off"
-    || gap * left <= 0 || Math.abs(left) < 0.25;
-  motion.position = done ? motion.target : motion.target - left;
-  motion.velocity = (motion.velocity + WHEEL_OMEGA * coefficient * elapsed) * decay;
-  // This is reader input. Do not tag the resulting scroll event as a page write.
-  element.scrollTop = motion.position;
-  motion.written = element.scrollTop;
-  if (done) stop_wheel();
-  else motion.frame = requestAnimationFrame(advance_wheel);
-}
-
-function transcript_wheel(event) {
-  const element = event.currentTarget;
-  const mode = event.deltaMode, delta = event.deltaY;
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
-      || !delta || event.deltaX || event.buttons) return stop_wheel();
-  for (const node of event.composedPath()) {
-    if (node === element) break;
-    if (!(node instanceof HTMLElement)) continue;
-    if (node.matches("textarea, select, [contenteditable=true]")) return stop_wheel();
-    const style = getComputedStyle(node);
-    if ((/^(auto|scroll)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight)
-        || (/^(auto|scroll)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth)) return stop_wheel();
-  }
-  resume_tracking(event);
-  stop_following(event);
-  // WheelEvent has no portable mouse/trackpad flag. Leave small or fractional
-  // pixel steps native, including their momentum, and never double-apply input.
-  if (!event.cancelable || (!mode && (Math.abs(delta) < 40 || !Number.isInteger(delta)))) return stop_wheel();
-  event.preventDefault();
-  const unit = mode === WheelEvent.DOM_DELTA_PAGE ? element.clientHeight
-    : mode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(element).lineHeight) || 16 : 1;
-  if (!wheel_motion) {
-    const top = element.scrollTop;
-    wheel_motion = { position: top, target: top, written: top, velocity: 0, time: performance.now(), frame: 0 };
-    window.addEventListener("pointerdown", stop_wheel, true);
-    window.addEventListener("keydown", stop_wheel, true);
-    window.addEventListener("touchstart", stop_wheel, { capture: true, passive: true });
-  }
-  const motion = wheel_motion;
-  motion.target += delta * unit;
-  sync_wheel(motion, element);
-  if (delta * motion.velocity < 0) motion.velocity = 0;
-  if (motion.target === motion.position) return stop_wheel();
-  mark_reader_scroll();
-  if (reduce_send_motion.matches || document.documentElement.dataset.motion === "off") advance_wheel(performance.now());
-  else if (!motion.frame) motion.frame = requestAnimationFrame(advance_wheel);
 }
 
 /** Any manual scroll (wheel, touch drag, scroll keys, scrollbar) turns read-aloud following off; only its button turns it back on. */
@@ -4765,7 +4684,6 @@ function retry_failed_send(id) {
 
 /** Return to the newest record and resume following newly arriving messages. */
 function return_to_latest() {
-  stop_wheel();
   // An explicit jump supersedes the gesture. Mount the latest rows and reserve
   // the follow frame before the settle callback can sample the old position.
   if (SCROLL_ANCHORING && !is_share.value && reader_scrolling.value) {
@@ -5843,7 +5761,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
       <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
@@ -6412,7 +6330,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <div class="channel-mention-heading"><span>{{ mention_heading }}</span><small>{{ t('↑↓ 选择 · Enter 确认') }}</small></div>
           <div id="channel-mention-list" ref="mention_list" role="listbox" :aria-label="mention_heading" class="channel-mention-list">
             <template v-for="(option, index) in mention_options" :key="option.key">
-            <p v-if="!addressed_skill_member && (index === 0 || option.group !== mention_options[index - 1].group)" role="presentation" class="channel-mention-group">{{ option.group }}</p>
+            <p v-if="show_mention_groups && (index === 0 || option.group !== mention_options[index - 1].group)" role="presentation" class="channel-mention-group">{{ option.group }}</p>
             <button :id="`channel-mention-${index}`" type="button" role="option" :aria-selected="option === mention_active" tabindex="-1" class="channel-mention-option" @pointerdown.prevent @click="select_mention(option)" @pointermove="mention_index = index">
               <template v-if="option.mode">
                 <UIcon :name="option.mode.command.startsWith('/goal') ? 'i-lucide-target' : 'i-lucide-messages-square'" class="channel-mention-file-icon" />

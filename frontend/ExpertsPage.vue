@@ -1,3 +1,29 @@
+<script>
+import { reactive } from "vue";
+// Keep advisor source ledgers across mounts and reloads, scoped to the connected computer so 出处 shows on the first
+// frame instead of popping in above 观点 after the local service replies.
+const LEDGER_STORAGE_PREFIX = "expert-ledgers:v1:";
+const ledger_scopes = new Map();
+function scope_ledgers(scope) {
+  const key = `${LEDGER_STORAGE_PREFIX}${scope || "local"}`;
+  if (!ledger_scopes.has(key)) {
+    let initial = {};
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) initial = parsed;
+    } catch { /* storage blocked or invalid: start empty */ }
+    ledger_scopes.set(key, reactive(initial));
+  }
+  return ledger_scopes.get(key);
+}
+function save_scope_ledgers(scope, map) {
+  const key = `${LEDGER_STORAGE_PREFIX}${scope || "local"}`;
+  try { localStorage.setItem(key, JSON.stringify(map)); }
+  catch { /* storage full or blocked: keep in memory for this visit */ }
+}
+const ledger_inflight = new Set();
+const ledger_seq = {};
+</script>
 <script setup>
 /**
  * 专家 (left sidebar, under 工作流): this computer's saved experts on a page of their own, for the edits that do not fit
@@ -16,7 +42,7 @@
  *
  * Props: `target` (`{ key, seq }` from 在「专家」页编辑 / 管理专家: the preset to choose on opening; seq repeats a jump).
  */
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CardPet from "./CardPet.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import ExpertIoMenu from "./ExpertIoMenu.vue";
@@ -326,26 +352,32 @@ async function upload_portrait(event) {
 
 // ---- skills and sources ----
 const skill_source = computed(() => current.value?.preset ? { preset: current.value.preset.name, scope: "global" } : null);
-// Read every advisor's source ledger ahead of time and keep it per advisor, so switching shows 出处 at once while the
-// chosen one is quietly refreshed in the background.
-const ledgers = reactive({});
-const ledger_inflight = new Set();
-const ledger_seq = {};
+// Read every advisor's source ledger ahead of time and keep it per advisor (across mounts and reloads), so opening the
+// page or switching advisors shows 出处 at once while the chosen one is quietly refreshed in the background.
+const ledger_scope = computed(() => view.value.file_cache_scope || "local");
+const ledgers = computed(() => scope_ledgers(ledger_scope.value));
 async function fetch_ledger(entry, { force = false } = {}) {
   if (!entry?.preset || entry.kind !== "advisor" || !available.value) return;
+  const scope = ledger_scope.value;
+  const store = scope_ledgers(scope);
   const key = entry.key;
-  if (ledger_inflight.has(key) || (!force && key in ledgers)) return;
-  const mine = (ledger_seq[key] || 0) + 1;
-  ledger_seq[key] = mine;
-  ledger_inflight.add(key);
+  const req_key = `${scope}:${key}`;
+  if (ledger_inflight.has(req_key) || (!force && key in store)) return;
+  const mine = (ledger_seq[req_key] || 0) + 1;
+  ledger_seq[req_key] = mine;
+  ledger_inflight.add(req_key);
   try {
     const result = await bridge.local_request("workflows", { action: "skills", preset: entry.preset.name, scope: "global" });
-    if (mine !== ledger_seq[key]) return;
+    if (mine !== ledger_seq[req_key]) return;
     const files = (result.skills || []).find((skill) => skill.name === SOURCES)?.files || [];
-    ledgers[key] = files.filter((file) => /\.md$/i.test(file.path) && typeof file.text === "string")
+    const next_files = files.filter((file) => /\.md$/i.test(file.path) && typeof file.text === "string")
       .sort((left, right) => ledger_rank(left.path) - ledger_rank(right.path));
-  } catch { /* 出处 just stays out of the page */ }
-  finally { if (mine === ledger_seq[key]) ledger_inflight.delete(key); }
+    if (JSON.stringify(store[key] ?? null) !== JSON.stringify(next_files)) {
+      store[key] = next_files;
+      save_scope_ledgers(scope, store);
+    }
+  } catch { /* keep cached 出处 (if any) on refresh failure */ }
+  finally { if (mine === ledger_seq[req_key]) ledger_inflight.delete(req_key); }
 }
 function preload_ledgers() {
   if (!available.value) return;
@@ -356,7 +388,7 @@ function preload_ledgers() {
 const ledger_rank = (path) => /sources\.md$/i.test(path) ? 0 : /views\.md$/i.test(path) ? 1 : /tracking\.md$/i.test(path) ? 2 : 3;
 watch(() => [entries.value.map((entry) => entry.key).join("\n"), available.value], preload_ledgers, { immediate: true });
 watch(() => [selected_key.value, available.value], () => fetch_ledger(current.value, { force: true }), { immediate: true });
-const ledger = computed(() => current.value ? ledgers[current.value.key] || null : null);
+const ledger = computed(() => current.value ? ledgers.value[current.value.key] || null : null);
 const render = (text) => window.discuss_markdown?.render_markdown ? window.discuss_markdown.render_markdown(text, []) : "";
 const ledger_title = (path) => /sources\.md$/i.test(path) ? t("出处（sources.md）") : /views\.md$/i.test(path) ? t("观点原文（views.md）") : /tracking\.md$/i.test(path) ? t("追更记录（tracking.md）") : path.replace(/^sources\//, "");
 // 出处 shows as a few links; the full files stay folded below them (as in the picker's 档案).
@@ -401,7 +433,7 @@ const source_links = computed(() => {
         </div>
       </section>
 
-      <!-- The chosen expert: its header stays put while the page below scrolls. -->
+      <!-- The chosen expert: scrolls with the whole page so the prompt grows instead of trapping a scrollbar. -->
       <section class="experts-detail" :aria-label="t('专家详情')" :style="{ '--tone': tone }">
         <template v-if="current && values">
           <header class="experts-head">
@@ -504,7 +536,7 @@ const source_links = computed(() => {
           </div>
         </template>
         <div v-else class="experts-empty">
-          <UIcon name="i-lucide-id-card" />
+          <UIcon name="i-lucide-user-star" />
           <p>{{ !available && !entries.length ? t("连接本机服务后可管理专家") : entries.length ? t("从左侧选一位专家查看和编辑") : t("还没有专家，点「新建」或导入一位。") }}</p>
         </div>
       </section>
@@ -515,14 +547,16 @@ const source_links = computed(() => {
 </template>
 
 <style scoped>
-.experts-page { flex: 1; min-width: 0; height: 100%; container: experts / inline-size; }
+/* The page is the one scroller (as 统计): the list stays put beside it and the prompt grows with its text. A size
+   container, so the sticky list and the detail's floor use the page's own height (100cqh), not the window's. */
+.experts-page { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable both-edges; container: experts / size; }
 .experts-layout {
   --experts-list-width: 340px; --gold: light-dark(#a67a1c, #ecc66b);
   max-width: calc(var(--experts-list-width) + var(--channel-reading-width, 960px));
-  height: 100%; margin-inline: auto;
-  display: grid; grid-template-columns: var(--experts-list-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  min-height: 100%; margin-inline: auto;
+  display: grid; grid-template-columns: var(--experts-list-width) minmax(0, 1fr); align-items: stretch;
 }
-.experts-list { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-width: 0; padding: 14px; border-right: 1px solid var(--ui-border); }
+.experts-list { position: sticky; top: 0; align-self: start; height: 100cqh; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-width: 0; padding: 14px; }
 .experts-bar { display: flex; align-items: center; gap: 2px; min-height: 36px; }
 .experts-tabs { display: flex; flex: 1; gap: 2px; margin-right: 4px; padding: 3px; border-radius: 10px; background: var(--ui-bg-elevated); }
 .experts-tabs button { display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 5px; height: 28px; border-radius: 7px; color: var(--ui-text-muted); font-size: 12.5px; }
@@ -532,9 +566,10 @@ const source_links = computed(() => {
 .experts-note { margin: 0; color: var(--ui-text-muted); font-size: 12.5px; line-height: 1.6; }
 .experts-note.is-error { color: var(--ui-error, #e5484d); }
 
-.experts-detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; }
-.experts-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-rows: auto 1fr;
-  grid-template-areas: "back card title actions" "back card about about"; align-items: start; column-gap: 28px; row-gap: 0; padding: 22px 24px 30px; background: radial-gradient(40% 90% at 14% 40%, color-mix(in srgb, var(--tone) 20%, transparent), transparent 72%); }
+.experts-detail { display: flex; flex-direction: column; min-width: 0; min-height: 100cqh; border-left: 1px solid var(--ui-border); }
+/* The name, description and the two buttons sit as one block centred beside the card, so no gap opens under it. */
+.experts-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-rows: 1fr auto auto 1fr;
+  grid-template-areas: "back card . ." "back card title title" "back card about about" "back card . ."; align-items: start; position: relative; column-gap: 28px; row-gap: 0; padding: 22px 24px 30px; background: radial-gradient(40% 90% at 14% 40%, color-mix(in srgb, var(--tone) 20%, transparent), transparent 72%); }
 .experts-back { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin: 6px -6px 0 -10px; border-radius: 8px; color: var(--ui-text-muted); }
 .experts-back:hover { background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 .experts-portrait { position: relative; flex: none; }
@@ -591,19 +626,21 @@ const source_links = computed(() => {
 .experts-back { grid-area: back; }
 .experts-portrait { grid-area: card; }
 .experts-title { grid-area: title; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; }
-.experts-about { grid-area: about; align-self: stretch; display: flex; flex-direction: column; min-width: 0; }
+.experts-about { grid-area: about; align-self: start; display: flex; flex-direction: column; min-width: 0; }
 .experts-actions { grid-area: actions; }
 .experts-name { width: 100%; margin-left: -6px; padding: 2px 6px; border: 0; border-radius: 6px; outline: none; background: transparent; color: var(--ui-text-highlighted); font: inherit; font-size: 28px; font-weight: 750; letter-spacing: -.01em; }
 .experts-name:hover { background: var(--ui-bg-elevated); }
 .experts-name:focus { background: var(--ui-bg-elevated); box-shadow: inset 0 0 0 1px var(--channel-accent, var(--ui-primary)); }
 .experts-platform { width: 180px; }
-.experts-actions { display: flex; flex: none; align-items: center; gap: 6px; padding-top: 2px; }
+/* 保存 and ⋯ stay pinned to the header's top-right corner (#40001); the name leaves room for them. */
+.experts-actions { position: absolute; top: 22px; right: 24px; display: flex; flex: none; align-items: center; gap: 6px; }
+.experts-title { padding-right: 112px; }
 .experts-sections { display: flex; gap: 18px; padding: 0 24px; border-bottom: 1px solid var(--ui-border); }
 .experts-sections button { position: relative; height: 36px; color: var(--ui-text-muted); font-size: 13px; }
 .experts-sections button.is-on { color: var(--ui-text-highlighted); font-weight: 600; }
 .experts-sections button.is-on::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; border-radius: 2px; background: var(--channel-accent, var(--ui-primary)); }
-.experts-body { display: flex; flex-direction: column; gap: 18px; min-height: 0; overflow: auto; padding: 18px 24px 28px; }
-.experts-field.is-grow { flex: 1; }
+.experts-body { flex: 1; display: flex; flex-direction: column; gap: 18px; padding: 18px 24px 28px; }
+.experts-field.is-grow { flex: 1 0 auto; }
 .experts-body > :deep(.expert-skills) { flex: 1; }
 .experts-field { display: flex; flex-direction: column; gap: 8px; }
 .experts-field > span { display: flex; align-items: baseline; gap: 8px; color: var(--ui-text-highlighted); font-size: 13.5px; font-weight: 650; }
@@ -619,14 +656,14 @@ const source_links = computed(() => {
 .experts-views-empty button:hover { color: var(--ui-text-highlighted); }
 .experts-views-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12.5px; }
 .experts-views-empty button { margin-left: 6px; color: var(--channel-accent, var(--ui-primary)); font-size: 12.5px; }
-.experts-go { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 12px; }
+.experts-go { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 14px; }
 .experts-description:focus { background: var(--ui-bg-elevated); box-shadow: inset 0 0 0 1px var(--channel-accent, var(--ui-primary)); }
 .experts-links { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; list-style: none; }
 .experts-links a { display: inline-block; max-width: 100%; padding: 3px 10px; overflow: hidden; border-radius: 999px; color: var(--ui-text-toned); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
 .experts-links a:hover { color: var(--ui-text-highlighted); }
 .experts-input { width: 100%; padding: 10px 12px; border: 0; border-radius: 10px; outline: none; resize: vertical; background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); font: inherit; font-size: 13.5px; line-height: 1.7; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
 .experts-input:focus { box-shadow: inset 0 0 0 1px var(--channel-accent, var(--ui-primary)); }
-.experts-input.is-prompt { flex: 1; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; line-height: 1.65; }
+.experts-input.is-prompt { flex: 1 0 auto; min-height: 280px; field-sizing: content; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; line-height: 1.65; }
 .experts-field :deep(.skill-files) { min-height: 220px; }
 .experts-links button.experts-ledger-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px 3px 10px; border-radius: 999px; color: var(--ui-text-dimmed); font-size: 12.5px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
 .experts-ledger-toggle:hover, .experts-ledger-toggle.is-on { color: var(--ui-text-highlighted); }
@@ -642,7 +679,8 @@ const source_links = computed(() => {
 /* A narrow page shows the list or the chosen expert, as the 服务 page does. */
 @container experts (max-width: 820px) {
   .experts-layout { grid-template-columns: minmax(0, 1fr); }
-  .experts-list { border-right: 0; }
+  .experts-list { position: static; height: auto; }
+  .experts-detail { border-left: 0; min-height: 100%; }
   .experts-layout.show-detail > .experts-list, .experts-layout:not(.show-detail) > .experts-detail { display: none; }
 }
 @container experts (max-width: 640px) {
@@ -657,13 +695,14 @@ const source_links = computed(() => {
   .experts-title { display: contents; }
   .experts-name { grid-area: name; font-size: 20px; padding-block: 0; }
   .experts-sub, .experts-platform { grid-area: sub; align-self: center; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .experts-actions { align-self: start; gap: 2px; margin-top: -2px; padding-top: 0; }
+  .experts-actions { position: static; align-self: start; gap: 2px; margin-top: -2px; padding-top: 0; }
   .experts-about { display: contents; }
   .experts-description { grid-area: desc; margin: 10px 0 0 -6px; width: calc(100% + 6px); }
-  .experts-go { grid-area: go; align-self: end; flex-direction: column; flex-wrap: nowrap; gap: 6px; margin-top: 0; padding-top: 8px; }
+  /* The main action at the card's foot, AI 打磨 above it (#40001). */
+  .experts-go { grid-area: go; align-self: end; flex-direction: column-reverse; flex-wrap: nowrap; gap: 8px; margin-top: 0; padding-top: 8px; }
   .experts-go > * { width: 100%; }
   .experts-go :deep(button) { justify-content: center; white-space: nowrap; }
-  .experts-card { width: 128px; border-radius: 12px; }
+  .experts-card { width: 116px; border-radius: 12px; }
   .experts-plate, .experts-card-sign { display: none; }
   .experts-sections { gap: 14px; padding: 0 16px; }
   .experts-body { padding: 14px 16px 24px; }

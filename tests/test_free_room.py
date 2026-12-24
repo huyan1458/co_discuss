@@ -2034,6 +2034,23 @@ class MultiMemberTests(FreeRoomTests):
         """Resolve a member's stable id from the public view."""
         return next(member["id"] for member in self.request(self.path)[1]["free"]["members"] if member["name"] == name)
 
+    def test_batched_inbox_keeps_pending_order_and_member_boundaries(self):
+        """Interleaved requests stay with their recipients without per-member reads."""
+        expected = {"Claude": [], "Codex": []}
+        for name in ("Claude", "Codex", "Claude"):
+            status, result = self.say("next", to=[name])
+            self.assertEqual(status, 201, result)
+            expected[name].append(result["message"]["id"])
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            statements = []
+            connection.set_trace_callback(statements.append)
+            members = free_room.inbox_view(connection, self.room["id"])["members"]
+        self.assertEqual({m["name"]: [r["message_id"] for r in m["pending"]] for m in members}, expected)
+        self.assertFalse(any("member_id" in r for m in members for r in m["pending"]))
+        self.assertEqual(sum("AS relay_room" in sql for sql in statements), 1)
+        self.assertEqual(sum("JOIN execution_failures f" in sql for sql in statements), 1)
+
     def reserve_for(self, name):
         """Reserve one member's open requests."""
         return self.request(f"{self.path}/executions", {"member_id": self.member_id(name), "client_id": uuid.uuid4().hex,

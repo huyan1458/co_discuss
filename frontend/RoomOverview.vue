@@ -1605,7 +1605,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 /* Matches ProjectDirectoryField's box so the locked main directory reads as the same kind of row, only dimmer. */
 .overview-main-box { display: flex; flex: 1; align-items: stretch; min-width: 0; min-height: 32px; border: 1px solid var(--ui-border-muted);
   border-radius: 6px; background: color-mix(in srgb, var(--ui-bg) 55%, transparent); cursor: default; }
-.overview-main-prefix { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 49px; border-right: 1px solid var(--ui-border-muted); color: var(--ui-text-dimmed); }
+/* Matches ProjectDirectoryField's .project-prefix width (132px) so stacked directory paths line up. */
+.overview-main-prefix { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 132px; border-right: 1px solid var(--ui-border-muted); color: var(--ui-text-dimmed); }
 .overview-main-prefix > [class*="icon"] { width: 13px; height: 13px; }
 .overview-main-path { flex: 1; min-width: 0; align-self: center; padding-inline: 10px; overflow: hidden; color: var(--ui-text); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .overview-main-tag { flex-shrink: 0; align-self: center; margin-right: 8px; padding: 1px 6px; border-radius: 4px; background: var(--ui-bg-accented, rgba(255,255,255,.06)); color: var(--ui-text-muted); font-size: 11px; }

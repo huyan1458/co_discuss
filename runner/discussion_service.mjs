@@ -847,8 +847,10 @@ export class DiscussionService {
             for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
               // `ready` comes on every (re)connection, so changes missed while disconnected are picked up too.
               const frame = buffer.slice(0, end);
-              if (/^event: ?ready$/m.test(frame)) stream.scoped = frame.includes('"scoped"');
-              if (/^event: ?(change|ready)$/m.test(frame)) this.wake(site, changed_rooms(frame));
+              if (/^event: ?ready$/m.test(frame)) {
+                stream.scoped = frame.includes('"scoped"');
+                this.wake(site);
+              } else if (/^event: ?change$/m.test(frame)) this.wake(site, changed_rooms(frame));
               buffer = buffer.slice(end + 2);
             }
           }
@@ -1195,12 +1197,15 @@ export class DiscussionService {
   }
 }
 
-/** Named rooms, an empty list for directory-only changes, or null when any room may have changed. */
+/** Progress and directory updates alone need no dispatch. Unknown invalidations still wake every room. */
 function changed_rooms(frame) {
-  const data = frame.match(/^data: ?(.*)$/m)?.[1];
+  const data = [...frame.matchAll(/^data: ?(.*)$/gm)].map(match => match[1]).join('\n');
   try {
-    const { rooms, directory } = JSON.parse(data);
-    return Array.isArray(rooms) && rooms.length ? rooms : directory === true ? [] : null;
+    const change = JSON.parse(data);
+    const valid = ids => Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && id.trim());
+    if (valid(change.rooms)) return change.rooms;
+    if (Object.keys(change).length === 1 && valid(change.progress_rooms)) return [];
+    return change.directory === true && !change.rooms?.length ? [] : null;
   }
   catch { return null; }
 }

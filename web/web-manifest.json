@@ -5,8 +5,8 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "ea247b42af8213d23edec6b8de2eabaab44b1ece0e1630ce7e6a4682f2645064",
-      "size": 919367,
+      "sha256": "51b45d22a562c581ce6b6634e7d21070019c76e87d128353498f9b5df27613c0",
+      "size": 919996,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
@@ -25,8 +25,8 @@
       "type": "text/css; charset=utf-8"
     },
     "/guest.js": {
-      "sha256": "7760908eea4d09c2c24050ba1ea0e1dcaeec81e79a87e12d2eb042326fec6779",
-      "size": 721052,
+      "sha256": "bfef14a57cd9984a6ecbcce7a9ff434611e6cb315cd413e06c8deb75416cc39f",
+      "size": 722047,
       "type": "text/javascript; charset=utf-8"
     },
     "/guest/index.html": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "96b10792793951b6feb21a418397e09be8c1d7cbc127d57163b503b708bc929b",
-      "size": 877001,
+      "sha256": "d05de1beb8ee83e6ae5a9524bbede29a81d0a0cae95693e1b0c411a960bdae55",
+      "size": 879010,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -425,18 +425,18 @@
       "type": "text/css; charset=utf-8"
     },
     "/markdown.js": {
-      "sha256": "32aa5cdee5ad522650f2279c45f952dec13499884a13c478fb6afbe771eafd46",
-      "size": 379115,
+      "sha256": "bcef62692a3de5b104a884b6848b84c14bf445e9eee28080c45b24e6be8df983",
+      "size": 379633,
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "05bcdd1d68abc0636d249efcb1203aa99dc113e7ddd6812ac4ddd4dd47e27dba",
-      "size": 1148200,
+      "sha256": "acb29f4917530a34be92a134b00adff2da445ecd022db04a208b06daaa7ed4b3",
+      "size": 1148793,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "b03398ab71cb54391930ef915c7ff5b5e34f5fac9a659043d4e93ed2b8e81d82",
-      "size": 5044842,
+      "sha256": "b6f5a8fc369114fc1c67ee2e6a8bbe11eda690243c24d8e10478ec7d84fdda0a",
+      "size": 5045125,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1960,5 +1960,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "tIR975pylUmGtGt_ZsFvCESTJCJ-CzE3tOljeHguTl_kS5H53DlRBwjeYWsaOfPJ6DA7cl1fP2X4h8Ul0JG1Dg"
+  "signature": "nFwtprBeFGd7ZiVUbTn-v9VTtVQ6tYbtgE5d8vVjChilmnaY2XRWBL1axv_YE9aXw6Mw4egJb41wrPCKTNbhAg"
 }

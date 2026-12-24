@@ -5777,6 +5777,37 @@ test("new room opens from its creation receipt when quick settings time out, and
   assert.equal((await reading).messages[0].id, 23);
 });
 
+test("newly created room keeps quick-start workflows instead of reverting to skeleton placeholders", async () => {
+  const { context, state, requests } = folder_fixture();
+  const room = { id: "created-qs", title: "快速房间", message_count: 0, experts: {}, free: { max_rounds: 12 } };
+  const project_wf = { id: "proj-wf", label: "项目流程", project_id: "p1" };
+  state.launch.available = true;
+  state.launch.project_workflows = [project_wf];
+  state.launch.project_roots = [{ id: "p1", name: "proj" }];
+  state.launch.workflows = [{ id: "global-wf", label: "全局流程" }];
+  Object.assign(context, {
+    room_creation_payload: () => ({ title: room.title, mode: "free", host: "用户", experts: {}, folder_id: null }),
+    creation_launch_options: () => ({}), new_submission_id: () => "create-qs-id", crypto: { randomUUID: () => "local-token" },
+    element: () => ({ close() {}, reset() {} }), render_expert_inputs() {}, default_experts: () => ({}),
+    run_action: callback => callback(), local_launch_request: () => new Promise(() => {}),
+    setTimeout: callback => callback(null), clearTimeout() {},
+    select_room: async id => {
+      state.navigation_version++;
+      state.room = state.rooms.find(item => item.id === id) || null;
+      if (id) state.launch.room_models = vm.runInContext(`recent_room_models.get(${JSON.stringify(id)}) || null`, context);
+    },
+  });
+  const creating = context.submit_room({ preventDefault() {} }, null, { accepted() {} });
+  requests[0].resolve(room);
+  await creating;
+  const seeded = state.launch.room_models;
+  assert.equal(seeded?.room_id, "created-qs");
+  assert.equal(seeded?.workflow_known_empty, true);
+  assert.equal(seeded?.loading, true);
+  assert.equal(seeded?.participants, null);
+  assert.deepEqual(seeded?.project_workflows, [project_wf]);
+});
+
 test("folder ordering saves once, preserves drafts and recovers after a failed write", async () => {
   const fixture = folder_fixture();
   const original = [{ id: "one" }, { id: "two" }, { id: "three" }];

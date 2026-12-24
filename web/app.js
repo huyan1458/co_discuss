@@ -7851,6 +7851,16 @@ async function submit_room(event, folder_id = null, { accepted = null, rejected 
         if (generation === directory_source_generation) {
           if (!room_views.has(created.id)) cache_room_entry(room_views, created.id, created);
           seed_empty_history(created);
+          if (!options.workflow && !discussion && !goal && !recent_room_models.has(created.id)) {
+            cache_room_entry(recent_room_models, created.id, {
+              room_id: created.id, revision: "", loading: true, error: "", participants: null,
+              workflow: null, workflow_known_empty: true,
+              project_directory: "", extra_directories: [],
+              project_workflows: state.launch.project_workflows || [],
+              project_experts: [],
+              project_roots: state.launch.project_roots || [],
+            });
+          }
           if (still_creating()) void preload_room_models(created.id);
         }
         return created;
@@ -10997,7 +11007,7 @@ async function load_room_models(force = false) {
   preloaded_room_models.delete(room.id);
   const inflight = !preloaded ? preloading_room_models.get(room.id) : null;
   const shared = inflight && inflight.generation === directory_source_generation && inflight.version === version ? inflight.promise : null;
-  if (preloaded) Object.assign(current, room_models_fields(preloaded), { loading: false });
+  if (preloaded) Object.assign(current, room_models_fields(preloaded), { loading: false, workflow_known_empty: false });
   state.launch.room_models = current;
   state.launch.project_workflows = current.project_workflows || [];
   state.launch.project_roots = current.project_roots || [];
@@ -11018,7 +11028,7 @@ async function load_room_models(force = false) {
           profile.default_effort = prior.default_effort;
         }
       }
-      Object.assign(current, room_models_fields(result), { read_at: Date.now() });
+      Object.assign(current, room_models_fields(result), { read_at: Date.now(), workflow_known_empty: false });
       state.launch.project_workflows = current.project_workflows || [];
       state.launch.project_roots = current.project_roots || [];
       // Compared with the last answer for this room, which a reload clears from the state but not from here.

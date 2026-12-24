@@ -56,7 +56,7 @@ from .free_room import continuation_end, execution_detail
 from .free_room import (add_interjection, answered_chain, external_relay_root, lease_expired, private_group_report, public_interjection,
                         relay_execution_roots, relay_provenance, wake_host, MAX_INTERJECTION_LENGTH)
 from .free_room import ROOM_FAILURE_RESET_SQL, ROOM_WAITING_SINCE_SQL, STEWARD_SESSION_TEMPLATE, convert_suggestion, message_suggestions, replace_steward_member, save_suggestions, sync_participants
-from .free_room import account_quotas, quota_plans, quota_usage, report_quota, save_quota_plan
+from .free_room import account_quotas, batch_texts, quota_plans, quota_usage, report_quota, save_quota_plan
 from .free_room import HOST_WITHDRAW_RESULT, INTERJECTION_PARENT_SQL, OWNER_INTERRUPT_RESULT, OWNER_REWIND_RESULT, OWNER_STOP_RESULT, QUEUE_RESTART_RESULT, observed_host_versions
 from .free_room import adopt_recommendation, recommend_member, register_member, require_member
 from .chat_approvals import approval_action
@@ -1390,9 +1390,10 @@ def scheduler_decisions(connection, room_id, span=None):
     details = {row[0]: json.loads(row[1]) for row in connection.execute(
         "SELECT decision_id,detail FROM scheduler_decision_details WHERE decision_id IN (SELECT value FROM json_each(?))",
         (json.dumps([item["id"] for item in decisions]),))}
+    texts = batch_texts(connection, "decision", [item["id"] for item in decisions])
     for decision in decisions:
         decision["detail"] = details.get(decision["id"])
-        decision["texts"] = load_texts(connection, "decision", decision["id"])
+        decision["texts"] = texts.get(decision["id"], {})
     return decisions
 
 
@@ -7421,9 +7422,10 @@ def scheduler_decision_page(connection, room_id, token, before=None, limit=DECIS
            FROM messages m LEFT JOIN external_message_sources s ON s.message_id=m.id
            WHERE m.room_id=? AND m.id IN (SELECT value FROM json_each(?))""",
         (room_id, json.dumps(sorted({item["after_message_id"] for item in decisions}))))}
+    texts = batch_texts(connection, "decision", [item["id"] for item in decisions])
     for decision in decisions:
         decision["detail"] = details.get(decision["id"])
-        decision["texts"] = load_texts(connection, "decision", decision["id"])
+        decision["texts"] = texts.get(decision["id"], {})
         message = messages.get(decision["after_message_id"])
         decision["message"] = {"author": message[1], "withdrawn": bool(message[3]),
                                "excerpt": "" if message[3] else message[2][:DECISION_EXCERPT_CHARS],

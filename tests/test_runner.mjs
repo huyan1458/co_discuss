@@ -6701,6 +6701,51 @@ test('SSE bulk wake bounds only idle rooms while active and named rooms bypass t
   await wait_for(() => gates.has('room-8'));
 });
 
+test('SSE progress alone schedules no idle rooms while ready and invalidations retain their scope', { timeout: 10000 }, async t => {
+  const frames = [
+    ...Array(8).fill(['change', '{"progress_rooms":["room-1"]}']),
+    ['change', '{"rooms":["room-2"]}'],
+    ['change', '{"rooms":["room-3"],"progress_rooms":["room-1"]}'],
+    ['ready', '{}'],
+    ['ready', '{"progress_rooms":["room-1"]}'],
+    ['change', '{}'], // history overflow
+    ['change', '{"progress_rooms":[]}'],
+    ['change', '{"progress_rooms":[null]}'],
+    ['change', '{"progress_rooms":["room-1"],"unknown":true}'],
+    ['change', '{'],
+    ['change', '{"directory":true}'],
+    ['change', '{"rooms":["end"]}'],
+  ];
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [event, data] of frames) response.write(`event: ${event}\ndata: ${data}\n\n`);
+  });
+  await listen_local(server);
+  const site = `http://127.0.0.1:${server.address().port}`;
+  const service = new DiscussionService('unused');
+  t.after(async () => {
+    await service.close(false);
+    await new Promise(done => server.close(done));
+  });
+  for (let i = 0; i < 844; i++) {
+    const room = i === 843 ? 'end' : `room-${i}`;
+    service.workers.set(room, { idle: true, state: { site, room }, close() {} });
+  }
+  const scheduled = [];
+  const done = Promise.withResolvers();
+  service.start = room => {
+    scheduled.push(room);
+    if (room === 'end') done.resolve();
+  };
+  service.drain_bulk_wake = (_, queue) => {
+    scheduled.push(queue.pending.size);
+    queue.pending.clear();
+  };
+  service.watch(site);
+  await done.promise;
+  assert.deepEqual(scheduled, ['room-2', 'room-3', ...Array(7).fill(844), 'end']);
+});
+
 test('cold service startup bounds newly discovered rooms on a hosted site', async t => {
   const home = mkdtempSync(join(tmpdir(), 'discussion-cold-bulk-wake-'));
   let stream;

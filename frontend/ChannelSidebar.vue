@@ -130,8 +130,8 @@ const account_status = computed(() => {
       <UContextMenu :items="workflows_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
         <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
       </UContextMenu>
-      <button type="button" class="channel-nav-item" :class="{ active: expertsOpen }" :aria-current="expertsOpen ? 'page' : undefined" @click="emit('experts')"><UIcon name="i-lucide-id-card" /><span>{{ t("专家") }}</span></button>
-      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: servicesOpen }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="servicesOpen ? 'page' : undefined" @click="emit('services')"><UIcon name="i-lucide-store" /><span>{{ services_title }}</span></button>
+      <button type="button" class="channel-nav-item" :class="{ active: expertsOpen }" :aria-current="expertsOpen ? 'page' : undefined" @click="emit('experts')"><UIcon name="i-lucide-user-star" /><span>{{ t("专家") }}</span></button>
+      <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: servicesOpen }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="servicesOpen ? 'page' : undefined" @click="emit('services')"><UIcon name="i-lucide-handshake" /><span>{{ services_title }}</span></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: analytics_open }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="analytics_open ? 'page' : undefined" @click="emit('analytics')"><UIcon name="i-lucide-bar-chart-3" /><span>{{ t("统计") }}</span></button>
     </nav>
     <div v-keep-reading class="channel-sidebar-content">

@@ -10,7 +10,7 @@ const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const LEGACY_REVIEW_TEXT = /^(?:执行主持人经验每日排查|Run the daily host-experience review)/;
 
 export const EXPERIENCE_REVIEW_DUTY = 'host-experience-review';
-export const DEFAULT_REVIEW_DUTY_TEXT = '/dispatch-analysis\n\n复盘近期房间的派活与房主纠正；有明确依据时先用 document_read 读取当前文档，再用 document_propose 在本条消息下提策略或记忆修改确认卡，没有需要调整的地方就简短说明。';
+export const DEFAULT_REVIEW_DUTY_TEXT = '/dispatch-analysis\n\n复盘近期房间的派活与房主纠正，并顺带检查记忆中已到期的条目；有明确依据时先用 document_read 读取当前文档，再用 document_propose 在本条消息下提策略或记忆修改确认卡（到期记忆按情况提删除、续期或转策略，没有新到期或无需调整就简短说明）。';
 
 /** Serialize changes to launch-settings.json, including a migration on first read. */
 export function with_launch_settings_lock(home, action) {

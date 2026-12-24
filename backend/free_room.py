@@ -697,17 +697,31 @@ def public_execution(row):
             "delivered_files": json.loads(row["delivered_files"]) if row["delivered_files"] is not None else None}
 
 
-def held_until(connection, member_id):
-    """Until when a member's next delivery waits, or 0: its latest execution was voided where the runner reported it cannot
-    stop the software (a window or App), which may still be on that turn and would take a new task mid-turn. Its late
-    answer ends the wait."""
-    row = connection.execute("""SELECT e.finished_at FROM member_executions e JOIN execution_capabilities c ON c.execution_id=e.id
-        WHERE e.id=(SELECT MAX(id) FROM member_executions WHERE member_id=?) AND e.status='cancelled'
-          AND c.stop_result<>'stopped' AND (c.stoppable=0 OR c.stop_result IN ('unstoppable','unconfirmed'))
-          AND NOT EXISTS(SELECT 1 FROM late_answers l WHERE l.execution_id=e.id)""", (member_id,)).fetchone()
-    until = row["finished_at"] + HOLD_SECONDS if row else 0
-    until = max(until, quota_held_until(connection, member_id))
-    return until if until > int(time.time()) else 0
+def member_holds(connection, member_ids):
+    """Return (delivery hold, quota hold) for each member from the same latest execution.
+
+    A cancelled, unstoppable turn waits for a late answer. A quota failure waits for
+    reset unless the user or host has asked again since the failure.
+    """
+    if not member_ids:
+        return {}
+    rows = connection.execute("""SELECT m.value AS member_id, e.finished_at, f.failed_at, f.reset_at,
+        e.status='cancelled' AND c.stop_result<>'stopped'
+          AND (c.stoppable=0 OR c.stop_result IN ('unstoppable','unconfirmed'))
+          AND NOT EXISTS(SELECT 1 FROM late_answers l WHERE l.execution_id=e.id) AS waiting
+        FROM json_each(?) m
+        LEFT JOIN member_executions e ON e.id=(SELECT MAX(id) FROM member_executions WHERE member_id=m.value)
+        LEFT JOIN execution_capabilities c ON c.execution_id=e.id
+        LEFT JOIN execution_failures f ON f.execution_id=e.id AND f.failure_class='quota'
+          AND NOT EXISTS(SELECT 1 FROM member_requests r WHERE r.member_id=m.value AND r.status='pending'
+                         AND r.created_by IN ('user','host') AND r.created_at>=f.failed_at)""", (json.dumps(member_ids),))
+    now = int(time.time())
+    holds = {}
+    for row in rows:
+        quota = (row["reset_at"] or row["failed_at"] + QUOTA_HOLD_SECONDS) if row["failed_at"] is not None else 0
+        until = max(row["finished_at"] + HOLD_SECONDS if row["waiting"] else 0, quota)
+        holds[row["member_id"]] = (until if until > now else 0, quota if quota > now else 0)
+    return holds
 
 
 def quota_failure(connection, execution_id):
@@ -1058,20 +1072,6 @@ def quota_usage(connection, weeks, now):
                          "reset_credits": quota.get("reset_credits", {}), "verdict": verdict,
                          "weeks_needed": weeks_needed})
     return {"generated_at": now, "accounts": accounts}
-
-
-def quota_held_until(connection, member_id):
-    """Until when a member out of quota waits: its latest execution failed on a usage limit and was not retried; else 0.
-
-    A new request the owner or the host gives it afterwards ends the wait and is tried at once: the reset time is only
-    the software's estimate (extra usage, another plan, another account signed in or an earlier reset lift it sooner),
-    and work nobody picks up is worse than one more quick failure, which holds the member again."""
-    row = connection.execute("""SELECT f.failed_at,f.reset_at FROM execution_failures f
-        WHERE f.failure_class='quota' AND f.execution_id=(SELECT MAX(id) FROM member_executions WHERE member_id=?)
-          AND NOT EXISTS(SELECT 1 FROM member_requests r WHERE r.member_id=? AND r.status='pending' AND r.created_by IN ('user','host')
-                         AND r.created_at>=f.failed_at)""", (member_id, member_id)).fetchone()
-    until = (row["reset_at"] or row["failed_at"] + QUOTA_HOLD_SECONDS) if row else 0
-    return until if until > int(time.time()) else 0
 
 
 def member_capability(connection, room_id, member_id, token, payload):
@@ -2007,7 +2007,9 @@ def free_member_views(connection, room_id, now):
         WHERE source='free' AND execution_id IN (SELECT value FROM json_each(?))
         AND phase IN ('command','tool','editing') GROUP BY execution_id,tool,phase ORDER BY MIN(seq)""",
         active, "execution_id") if active else {}
-    usage = batch_member_usage(connection, [row["id"] for row in rows])
+    member_ids = [row["id"] for row in rows]
+    usage = batch_member_usage(connection, member_ids)
+    holds = member_holds(connection, member_ids)
     selected = observer.seat_id(connection, room_id)
     eligible = {item["member_id"] for item in observer.eligible_members(connection, room_id)}
     members = []
@@ -2029,8 +2031,7 @@ def free_member_views(connection, room_id, now):
                 execution.update(stale=latest["lease_until"] <= now, notes=counts["notes"], last_note=latest["last_note"],
                                  steps=counts["steps"], tools=[{key: item[key] for key in ("tool", "phase", "count")} for item in tools.get(latest["id"], [])],
                                  retry=retry_payload(retry[0], metadata) if retry else None)
-        member["held_until"] = held_until(connection, row["id"])
-        member["quota_until"] = quota_held_until(connection, row["id"])
+        member["held_until"], member["quota_until"] = holds[row["id"]]
         member["usage"] = usage.get(row["id"])
         if row["access"] == "external":
             member["external"] = external_members.room_view_field(connection, row["id"])
@@ -4522,13 +4523,16 @@ def inbox_view(connection, room_id):
         LEFT JOIN member_capabilities mc ON mc.member_id=room_members.id
         WHERE room_members.room_id=? AND room_members.status='active' AND {REGISTERED_MEMBER} ORDER BY room_members.id""",
         (room_id,)).fetchall()
+    member_ids = [row["id"] for row in rows]
+    holds = member_holds(connection, member_ids)
     chats = grouped_rows(connection, """SELECT member_id,id,text,status,kind FROM private_chats
         WHERE member_id IN (SELECT value FROM json_each(?)) AND status IN ('pending','running') ORDER BY id""",
-        [row["id"] for row in rows], "member_id")
+        member_ids, "member_id")
     from .private_chat import chat_files
     from .service_rooms import available_rooms, binding
 
     service_queued = binding(connection, room_id) and room_id not in available_rooms(connection)
+    requests = {} if service_queued else batch_pending_requests(connection, member_ids)
 
     selected = observer.seat_id(connection, room_id)
     for row in rows:
@@ -4539,8 +4543,7 @@ def inbox_view(connection, room_id):
         revision = review_member_revision(row, row["generation"] or 0)
         capability = {"config_version": row["config_version"], "adapter": row["review_adapter"]} if row["member_revision"] == revision else None
         member_view["review_capability"] = {"member_id": row["id"], "member": row["name"], "revision": revision, "capability": capability}
-        member_view["held_until"] = held_until(connection, row["id"])
-        member_view["quota_until"] = quota_held_until(connection, row["id"])
+        member_view["held_until"], member_view["quota_until"] = holds[row["id"]]
         member_view["chats"] = [{key: item[key] for key in ("id", "text", "status")} for item in chats.get(row["id"], [])]
         for chat, item in zip(member_view["chats"], chats.get(row["id"], [])):
             files = chat_files(connection, item["id"])
@@ -4548,7 +4551,7 @@ def inbox_view(connection, room_id):
                 chat["attachments"] = files
             if item["kind"] != "message":
                 chat["kind"] = item["kind"]
-        pending = [] if service_queued else pending_requests(connection, row["id"])
+        pending = requests.get(row["id"], [])
         (members if row["access"] == "runner" else observers).append({**member_view, "pending": pending})
     # Pending interjections ride along so the runner hands them to the running software at its next check.
     # `continues`: the answered execution whose software turn this one carries on (keep_working); the runner moves it over.
@@ -4574,7 +4577,14 @@ def inbox_view(connection, room_id):
 
 def pending_requests(connection, member_id):
     """A member's pending requests with the context its software needs: discussion turn, review, relay, hand-back, question."""
-    pending = [dict(item) for item in connection.execute(f"""SELECT r.id,r.message_id,r.purpose,r.batch_id,r.created_by,
+    return batch_pending_requests(connection, [member_id]).get(member_id, [])
+
+
+def batch_pending_requests(connection, member_ids):
+    """Keep per-member request order and exclude the grouping key from the public payload."""
+    if not member_ids:
+        return {}
+    grouped = grouped_rows(connection, f"""SELECT r.member_id,r.id,r.message_id,r.purpose,r.batch_id,r.created_by,
         (SELECT source_room_id FROM message_relays WHERE message_id=r.message_id) AS relay_room,
         sr.id AS session_request_id,sr.session_id,sr.round,sr.position,sr.read_until,sr.question AS source_question,
         t.cause_kind,t.cause_message_id AS source_message_id,t.cause_request_id,
@@ -4583,9 +4593,18 @@ def pending_requests(connection, member_id):
             AND {INTERJECTED_REQUEST_SQL.format(execution="e.id")}) AS interjected
         FROM member_requests r LEFT JOIN session_requests sr ON sr.member_request_id=r.id
         LEFT JOIN task_message_sources t ON t.session_request_id=sr.id
-        WHERE r.member_id=? AND r.status='pending' ORDER BY r.id""", (member_id,))]
-    return [{**request, **review_request_context(connection, request), **sequence_request_context(connection, request), **handoff_outcome(connection, request),
-             **questions.request_context(connection, request), **observer.request_context(connection, request)} for request in pending]
+        WHERE r.member_id IN (SELECT value FROM json_each(?)) AND r.status='pending'
+        ORDER BY r.member_id,r.id""", member_ids, "member_id")
+    result = {}
+    for member_id, rows in grouped.items():
+        result[member_id] = []
+        for row in rows:
+            request = dict(row)
+            del request["member_id"]
+            result[member_id].append({**request, **review_request_context(connection, request),
+                                      **sequence_request_context(connection, request), **handoff_outcome(connection, request),
+                                      **questions.request_context(connection, request), **observer.request_context(connection, request)})
+    return result
 
 
 def host_route_request(connection, message_id):
@@ -5103,9 +5122,10 @@ def open_execution(connection, room_id, member, payload, request_ids=None):
     if connection.execute("SELECT 1 FROM member_executions WHERE member_id=? AND status IN ('dispatched','started')",
                           (member["id"],)).fetchone():
         raise FileExistsError(Text("该成员已有进行中的执行；同一会话不并发续接"))
-    if quota_held_until(connection, member["id"]):
+    hold, quota = member_holds(connection, [member["id"]])[member["id"]]
+    if quota:
         raise FileExistsError(Text("该成员额度已用尽，暂停投递；等额度重置后重试它失败的执行，或改派其他成员"))
-    if held_until(connection, member["id"]):
+    if hold:
         raise FileExistsError(Text("该成员上一轮已作废但本机无法停止，可能仍在处理；等它结束或等待时限到后再投递"))
     # A hand-back can be created by lease expiry in this very reservation, or still be pending after a restart.
     if (member["role"] == "host" and connection.execute(

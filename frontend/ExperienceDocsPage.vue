@@ -711,7 +711,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
         </button>
         <UButton class="docs-moss-button" icon="i-lucide-bot" :label="t('交给 MOSS')" :aria-label="t('交给 MOSS')" size="sm" color="neutral" variant="ghost" :disabled="!notes_tab || !annotations.length || !has_moss"
           :title="!has_moss ? t('配置 MOSS 后可用') : notes_tab && annotations.length ? t('把 {count} 条批注作为引用交给 MOSS', { count: annotations.length }) : t('在策略里选中文字写批注后可用')" @click="hand_to_moss" />
-        <UButton :icon="tab === 'memory' ? 'i-lucide-plus' : 'i-lucide-pencil'" :label="tab === 'memory' ? t('新增记忆') : t('编辑')" size="sm" color="neutral" variant="ghost"
+        <UButton :icon="tab === 'memory' ? 'i-lucide-plus' : 'i-lucide-pencil'" :label="tab === 'memory' ? t('新增') : t('编辑')" size="sm" color="neutral" variant="ghost"
           :disabled="on_members || !can_edit || Boolean(draft) || Boolean(saving) || (tab === 'memory' && (!docs?.active || Boolean(memory_edit)))"
           :title="on_members ? t('只用于策略和记忆') : tab === 'memory' && !docs?.active ? t('先在策略保存第 1 版后可用') : undefined" @click="start_edit" />
         <span class="docs-history-button">
@@ -769,7 +769,7 @@ const deleted_label = mark => mark.kind === "pending" ? t("未提交：删 {coun
           <div v-if="!valid_memories.length && !expired_memories.length && memory_edit?.mode !== 'add'" class="experience-group experience-empty-card is-first">
             <strong>{{ t("还没有记忆") }}</strong>
             <p>{{ t("主持人记下的观察经你确认后出现在这里，到期后不再发给主持人。") }}</p>
-            <UButton v-if="docs?.active" class="mt-3" icon="i-lucide-plus" size="sm" :label="t('新增记忆')" @click="start_add_memory" />
+            <UButton v-if="docs?.active" class="mt-3" icon="i-lucide-plus" size="sm" :label="t('新增')" @click="start_add_memory" />
           </div>
           <div v-if="valid_memories.length" id="docs-memory-active" class="memory-list" :aria-label="t('有效记忆')">
             <article v-for="item in valid_memories" :key="item.key" class="memory-card" :class="{ 'is-editing': memory_edit?.mode === 'edit' && memory_edit.key === item.key }">

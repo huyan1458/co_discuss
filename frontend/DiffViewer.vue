@@ -27,6 +27,7 @@ const COMPACT_WIDTH = 640;
 // The narrowest patch area that still gives each side of a side-by-side view about 60 characters of 12px code.
 const SPLIT_MIN_WIDTH = 900;
 const MODE_KEY = "ai-codiscuss-diff-mode";
+const WRAP_KEY = "ai-codiscuss-diff-wrap";
 const NARROW_SCREEN = window.matchMedia("(max-width: 640px)");
 
 const props = defineProps({ diff: { type: Object, required: true } });
@@ -104,6 +105,12 @@ function choose_mode(value) {
   localStorage.setItem(MODE_KEY, value);
   // Pressing 并排 while it was set aside for width keeps it side by side in this panel anyway (user #36955).
   forced_split.value = value === "split" && !split_fits.value;
+}
+// Side panels are often narrow and frequently show Markdown/prompts; default wrap on, persisted across sessions.
+const wrap = ref(localStorage.getItem(WRAP_KEY) !== "0");
+function toggle_wrap() {
+  wrap.value = !wrap.value;
+  localStorage.setItem(WRAP_KEY, wrap.value ? "1" : "0");
 }
 
 // Hunk jumps: the patch lines that open a hunk, and which one was jumped to last.
@@ -216,6 +223,8 @@ function escape_key(event) {
       <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="sm" :title="t('上一处差异')" :aria-label="t('上一处差异')" :disabled="hunk_at <= 0" @click="jump(-1)" />
       <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="sm" :title="t('下一处差异')" :aria-label="t('下一处差异')" :disabled="hunk_at >= hunks.length - 1" @click="jump(1)" />
       <span class="diff-viewer-counter">{{ t('{value1}/{value2} 处差异', { value1: hunks.length ? hunk_at + 1 : 0, value2: hunks.length }) }}</span>
+      <UButton icon="i-lucide-wrap-text" :color="wrap ? 'primary' : 'neutral'" :variant="wrap ? 'soft' : 'ghost'" size="sm"
+        :aria-pressed="wrap" :title="wrap ? t('关闭自动换行') : t('自动换行')" :aria-label="wrap ? t('关闭自动换行') : t('自动换行')" @click="toggle_wrap" />
       <div class="diff-viewer-modes" role="group" :aria-label="t('差异显示方式')">
         <button type="button" :aria-pressed="shown_mode === 'split'" :title="split_fits || shown_mode === 'split' ? t('并排对比') : t('宽度不足，已按统一视图显示，点击仍用并排')" @click="choose_mode('split')"><UIcon name="i-lucide-columns-2" /><span v-if="!compact">{{ t('并排') }}</span></button>
         <button type="button" :aria-pressed="shown_mode === 'unified'" :title="t('统一视图')" @click="choose_mode('unified')"><UIcon name="i-lucide-rows-2" /><span v-if="!compact">{{ t('统一') }}</span></button>
@@ -231,7 +240,7 @@ function escape_key(event) {
           </button>
         </li>
       </ul>
-      <div ref="code" class="diff-viewer-code" :class="`is-${shown_mode}`" @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
+      <div ref="code" class="diff-viewer-code" :class="[`is-${shown_mode}`, wrap ? 'is-wrap' : 'is-nowrap']" @pointermove="move_drag" @pointerup="finish_drag" @pointercancel="finish_drag" @lostpointercapture="finish_drag">
         <div v-if="!patches && loading" class="diff-viewer-skeleton" :aria-label="t('正在读取改动…')" aria-busy="true">
           <USkeleton v-for="row in 6" :key="row" class="h-3" :class="row % 2 ? 'w-3/5' : 'w-2/5'" />
         </div>
@@ -300,23 +309,25 @@ function escape_key(event) {
 .diff-viewer-skeleton { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .diff-viewer-empty { margin: 0; padding: 12px; color: var(--ui-text-dimmed); font-family: var(--ui-font-sans, inherit); font-size: 12px; }
 .diff-viewer-rows { min-width: max-content; }
-.diff-viewer-code.is-split .diff-viewer-rows { min-width: 0; }
+.diff-viewer-code.is-split .diff-viewer-rows,
+.diff-viewer-code.is-wrap .diff-viewer-rows { min-width: 0; }
 .diff-viewer-number { flex-shrink: 0; width: 6ch; padding: 0 1ch; color: var(--ui-text-dimmed); text-align: right; user-select: none; }
 .diff-viewer-number button { position: relative; width: 100%; text-align: right; cursor: pointer; }
 .diff-viewer-number button:not(:disabled):is(:hover, :focus-visible)::before { content: '+'; position: absolute; left: 0; color: var(--ui-primary); }
 .diff-viewer-text { padding: 0 10px 0 6px; }
 .diff-viewer-cr { color: var(--ui-text-dimmed); }
-/* Unified: one long line scrolls sideways while both line numbers stay put. */
+/* Unified: one long line scrolls sideways while both line numbers stay put; wrapping removes the scrollbar. */
 .diff-viewer-unified { display: flex; white-space: pre; }
 .diff-viewer-unified .diff-viewer-number { position: sticky; left: 0; background: var(--diff-bg); }
 .diff-viewer-unified .diff-viewer-number + .diff-viewer-number { left: 6ch; }
-/* One-sided files shown side by side wrap like the split view instead of scrolling sideways. */
-.diff-viewer-code.is-split .diff-viewer-unified { white-space: pre-wrap; overflow-wrap: anywhere; }
-.diff-viewer-code.is-split .diff-viewer-unified .diff-viewer-text { flex: 1; min-width: 0; }
-/* Side by side: each half wraps its own long lines so the two sides stay row-aligned. */
+.diff-viewer-code.is-wrap .diff-viewer-unified { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-viewer-code.is-wrap .diff-viewer-unified .diff-viewer-text { flex: 1; min-width: 0; }
+/* Side by side: each half wraps its own long lines so the two sides stay row-aligned; unwrapped scrolls inside the half. */
 .diff-viewer-split { display: grid; grid-template-columns: 6ch minmax(0, 1fr) 6ch minmax(0, 1fr); }
 /* Wrap at spaces and punctuation; only a run too long for the column breaks inside it. */
 .diff-viewer-split .diff-viewer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-viewer-code.is-split.is-nowrap .diff-viewer-text { white-space: pre; overflow-x: auto; scrollbar-width: thin; }
+.diff-viewer-code.is-split.is-nowrap .diff-viewer-unified .diff-viewer-text { flex: 1; min-width: 0; }
 .diff-viewer-split .diff-viewer-number:nth-child(3) { border-left: 1px solid var(--ui-border-muted); }
 .diff-viewer-hunk { grid-column: 1 / -1; padding: 0 10px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .diff-viewer-code :is(.is-hunk) { color: var(--ui-text-dimmed); background: color-mix(in srgb, var(--ui-primary) 8%, var(--diff-bg)); }

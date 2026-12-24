@@ -1,5 +1,5 @@
 import { model_configured, model_settings, model_specialist_patch } from './model_service.mjs';
-import { bind_design_member, design_check, design_settings, is_design_member } from './design_service.mjs';
+import { bind_design_member, design_check, design_configured, design_settings, is_design_member } from './design_service.mjs';
 import { generate_design } from './design_generate.mjs';
 import { ensure_global_experts_migrated, replace_global_experts, change_designer_platform, change_project_expert, project_experts } from './experts.mjs';
 import { read_custom_portrait, save_custom_portrait } from './portraits.mjs';
@@ -58,7 +58,7 @@ import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_S
 import { acquire_lock, api, check_extra_directories, detect_python, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
-import { account_prompt_sections, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
+import { account_prompt_sections, build_skill_catalog, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
 import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { skill_digest } from './discussion_skills.mjs';
 import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_member_list, WORKFLOW_ID_PATTERN,
@@ -799,15 +799,37 @@ export function browse_sessions(raw, { accept = null, list = software_sessions, 
 }
 
 const PROTOCOL_SKILL_IDS = new Set(BUNDLED_CATALOG.skills.filter(skill => skill.kind === 'protocol').map(skill => skill.id));
+const BUNDLED_SKILL_META = new Map(BUNDLED_CATALOG.skills.map(skill => [skill.id.toLowerCase(), skill]));
 
 /** Read one member's installed skills except room protocol skills, using only this computer's saved software and directory. */
 export async function room_skills(home, raw, { read_skills = software_skills } = {}) {
   const { input, config } = await member_room_context(home, raw);
   const profile = config.participants?.[input.name];
-  if (!profile) return { room_id: input.room_id, member: input.name, available: false, skills: [], reason: '本机没有此成员的软件配置，无法读取技能' };
+  if (!profile) return { room_id: input.room_id, member: input.name, available: false, skills: [], platform_skills: [], reason: '本机没有此成员的软件配置，无法读取技能' };
   const extra_directories = member_extra_directories(config, profile).map(item => item.path);
   const result = await read_skills({ ...profile, cwd: profile.cwd || config.cwd || '', extra_directories });
-  return { room_id: input.room_id, member: input.name, ...result, skills: result.skills.filter(skill => !PROTOCOL_SKILL_IDS.has(skill.id.toLowerCase())) };
+  const skills = result.skills.filter(skill => !PROTOCOL_SKILL_IDS.has(skill.id.toLowerCase()));
+  const native_ids = new Set(skills.map(skill => skill.id.toLowerCase()));
+  const api_home = config.api_home || home;
+  const capabilities = {
+    model_generation: Boolean(config.model_generation && model_configured(api_home)),
+    video_generation: Boolean(config.video_generation),
+    juice_design: Boolean(is_design_member(config, { name: input.name, ...profile }) && design_configured(api_home)),
+    screen_acceptance: true,
+    prompt_design: true,
+  };
+  const platform_skills = build_skill_catalog({ capabilities })
+    .filter(item => !native_ids.has(item.id.toLowerCase()) && !PROTOCOL_SKILL_IDS.has(item.id.toLowerCase()))
+    .map(item => {
+      const meta = BUNDLED_SKILL_META.get(item.id.toLowerCase());
+      return {
+        id: item.id,
+        label: meta?.label || item.id,
+        description: meta?.description || item.description || '',
+        prompt: `$${item.id} `,
+      };
+    });
+  return { room_id: input.room_id, member: input.name, ...result, skills, platform_skills };
 }
 
 /**
