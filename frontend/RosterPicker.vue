@@ -751,8 +751,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
               <span class="roster-glare" />
               <span class="roster-card-sign"><UAvatar :src="identity(shown.platform).icon" :text="identity(shown.platform).initials" :alt="shown.platform" size="2xs" class="channel-avatar" :class="identity(shown.platform).style" /></span>
               <button v-if="shown === focused" type="button" class="roster-skin" :class="{ 'is-on': skin_open }" :aria-expanded="skin_open" @click.stop="skin_open = !skin_open">{{ t("换形象") }}</button>
-              <span class="roster-plate"><b>{{ shown.values.label }}</b><span v-if="shown.member && !advisor">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span></span>
-              <span class="roster-dochint"><template v-if="dossier_open">‹ {{ t("收起档案") }}</template><template v-else>{{ t("档案") }} ›</template></span>
+              <span class="roster-plate"><b>{{ shown.values.label }}</b><span class="roster-plate-meta"><span v-if="shown.member && !advisor" class="roster-plate-order">{{ t("第 {index} 位", { index: shown.index + 1 }) }}</span><span class="roster-dochint"><template v-if="dossier_open">‹ {{ t("收起档案") }}</template><template v-else>{{ t("档案") }} ›</template></span></span></span>
               <i class="roster-edge" />
             </div>
             <div class="roster-floor" />
@@ -979,9 +978,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-skin { position: absolute; top: 14px; right: 14px; height: 26px; padding: 0 11px; border-radius: 999px; background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); color: #fff; font-size: 11.5px; opacity: 0; transition: opacity .2s; }
 .roster-skin.is-on, .roster-skin:focus-visible { opacity: 1; }
 @media (hover: hover) { .roster-card:hover .roster-skin { opacity: 1; } }
-.roster-plate { position: absolute; left: 18px; right: 18px; bottom: 16px; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; color: #fff; }
+.roster-plate { position: absolute; left: 18px; right: 18px; bottom: 16px; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #fff; }
 .roster-plate b { min-width: 0; overflow: hidden; font-size: 22px; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
-.roster-plate span { color: rgba(255, 255, 255, .62); font-size: 10px; letter-spacing: .14em; white-space: nowrap; }
+.roster-plate-meta { display: inline-grid; flex: none; align-items: center; justify-items: end; }
+.roster-plate-meta > * { grid-area: 1 / 1; transition: opacity .15s, background .15s, color .15s; }
+.roster-plate-order { color: rgba(255, 255, 255, .6); font-size: 11px; line-height: 1; letter-spacing: .08em; white-space: nowrap; }
 .roster-floor { position: absolute; left: 8%; right: 8%; bottom: -34px; height: 34px; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--tone) 60%, transparent), transparent); filter: blur(10px); opacity: .75; }
 .roster-skins { position: absolute; top: 0; left: calc(100% + 14px); z-index: 6; width: 312px; padding: 14px; border-radius: 16px; background: var(--ui-bg-elevated); box-shadow: 0 30px 70px rgba(0, 0, 0, .4), inset 0 0 0 1px var(--line); animation: roster-rise .22s both; }
 .roster-skins header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; color: var(--ui-text-muted); font-size: 12px; }
@@ -1027,13 +1028,20 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-host:disabled { opacity: .4; cursor: not-allowed; }
 .roster-host[aria-pressed="true"] { color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); box-shadow: inset 0 0 0 1.5px var(--gold); cursor: default; }
 .roster-host .iconify { width: 14px; height: 14px; }
-/* Every card opens its 档案: the tag stays on the card and lights up on hover. */
+/* Every card opens its 档案: show the cue in the order slot on hover, focus, or while open. */
 .roster-card { cursor: pointer; }
-.roster-card .roster-plate { right: 96px; }
-.roster-dochint { position: absolute; right: 16px; bottom: 18px; z-index: 3; display: inline-flex; align-items: center; height: 26px; padding: 0 10px 0 11px; border-radius: 999px; color: #fff; font-size: 11.5px;
-  background: rgba(8, 9, 12, .5); backdrop-filter: blur(8px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); pointer-events: none; transition: background .15s, color .15s, transform .15s; }
-.has-pane .roster-dochint, .roster-card:focus-visible .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); }
-@media (hover: hover) { .roster-card:hover .roster-dochint { color: #111318; background: #fff; transform: translateX(2px); } }
+.roster-dochint { display: inline-flex; flex: none; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; color: #fff; font-size: 11px; line-height: 1; letter-spacing: .02em; white-space: nowrap;
+  background: rgba(255, 255, 255, .16); pointer-events: none; opacity: 0; }
+.has-pane .roster-dochint, .roster-card:focus-visible .roster-dochint { opacity: 1; color: #111318; background: #fff; }
+.has-pane .roster-plate-order, .roster-card:focus-visible .roster-plate-order { opacity: 0; }
+@media (hover: hover) {
+  .roster-card:hover .roster-dochint { opacity: 1; }
+  .roster-card:hover .roster-plate-order { opacity: 0; }
+}
+@media (hover: none), (pointer: coarse) {
+  .roster-dochint { opacity: 1; }
+  .roster-plate-order { opacity: 0; }
+}
 .roster-cta { display: inline-flex; align-items: center; gap: 7px; height: 44px; padding: 0 22px; border-radius: 12px; background: var(--ui-text-highlighted); color: var(--ui-bg); font-size: 14.5px; font-weight: 700; white-space: nowrap; transition: transform .12s; }
 .roster-cta:hover:not(:disabled) { transform: translateY(-1px); }
 .roster-link { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 16px; border-radius: 12px; color: var(--ui-text-highlighted); font-size: 13.5px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line); }
@@ -1127,10 +1135,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-cardwrap { width: clamp(88px, 26vw, 100px); }
   .roster-eyebrow { display: none; }
   .roster-card { border-radius: 12px; }
-  .roster-plate, .roster-skin, .roster-floor { display: none; }
+  .roster-plate b, .roster-plate-order, .roster-skin, .roster-floor { display: none; }
+  .roster-plate { left: 0; right: 0; bottom: 5px; justify-content: center; }
   /* A card opens its 档案 on a tap, so its 换形象 stays as a small button on the card (#36822 v16, #37400). */
   .roster-card .roster-skin { display: block; top: 5px; right: 5px; height: 18px; padding: 0 4px; font-size: 9px; opacity: 1; }
-  .roster-dochint { right: auto; left: 50%; bottom: 5px; height: 18px; padding: 0 6px; font-size: 10px; white-space: nowrap; transform: translateX(-50%) !important; }
+  .roster-dochint { opacity: 1; height: 18px; padding: 0 6px; font-size: 10px; color: #fff; background: rgba(8, 9, 12, .52); backdrop-filter: blur(8px); }
   /* 换形象 on a phone: tap the small card; the gallery spans the screen below the header (#35987). */
   .roster-card { cursor: pointer; }
   .roster-skins { position: fixed; top: 96px; left: 12px; right: 12px; z-index: 60; width: auto; max-height: calc(100dvh - 120px); overflow-y: auto; }
@@ -1204,7 +1213,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
   .roster-card { border-radius: 14px; }
   .roster-card-sign { top: 8px; left: 8px; width: 22px; height: 22px; }
   .roster-card .roster-skin { top: 8px; right: 8px; height: 22px; padding: 0 8px; font-size: 10.5px; }
-  .roster-dochint { bottom: 8px; height: 22px; padding: 0 10px; font-size: 11px; }
+  .roster-plate { bottom: 8px; }
+  .roster-dochint { height: 22px; padding: 0 10px; font-size: 11px; }
   .roster-nmrow { gap: 10px; }
   .roster-title { font-size: 26px; }
   .roster-host { width: auto; height: 28px; padding: 0 11px 0 9px; font-size: 12px; }

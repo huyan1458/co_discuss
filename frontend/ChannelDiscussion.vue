@@ -75,6 +75,7 @@ import DispatchFeedback from "./DispatchFeedback.vue";
 import TopicCard from "./TopicCard.vue";
 import DiscussionEndCard from "./DiscussionEndCard.vue";
 import GoalNoticeCard from "./GoalNoticeCard.vue";
+import HandoverCard from "./HandoverCard.vue";
 import ExecutionDenials from "./ExecutionDenials.vue";
 import ExecutionNotes from "./ExecutionNotes.vue";
 import ExecutionDetails from "./ExecutionDetails.vue";
@@ -741,7 +742,11 @@ const FOLLOW_TAIL_THRESHOLD = 70;
 const ROOM_SETTLE_MS = 8000;
 let settle_until = performance.now() + ROOM_SETTLE_MS, moved_by_hand = false;
 // Keep a few screens mounted on either side of the reader and use measured heights for evicted rows.
+// On room switch, mount the visible viewport first so the sidebar highlight and first frame paint immediately,
+// then progressively fill up to WINDOW_MIN_ROWS across idle frames to preserve zero mid-scroll expansion.
 const WINDOW_OVERSCAN = 3;
+const WINDOW_OPEN_MIN_ROWS = 8;
+const WINDOW_OPEN_STEP = 6;
 const WINDOW_MIN_ROWS = 44;
 const WINDOW_MAX_ROWS = 100;
 const ESTIMATED_ROW_HEIGHT = 200;
@@ -2793,7 +2798,7 @@ async function locate_member(name) {
     return;
   }
   if (reader_scrolling.value) release_reader();
-  glide.stop();
+  stop_glide();
   moved_by_hand = true;
   follow_tail.value = false;
   located_id = target.id;
@@ -3284,11 +3289,12 @@ const settled_window = stable_computed(() => {
   const height = window_height.value || ESTIMATED_ROW_HEIGHT * 3;
   const focus = positions.get(window_focus.value);
   const top = focus == null ? Math.max(0, offsets[count] - height) : offsets[focus];
-  const margin = height * WINDOW_OVERSCAN;
+  const opening_room = open_min_rows.value < WINDOW_MIN_ROWS;
+  const margin = height * (opening_room ? 0.5 : WINDOW_OVERSCAN);
   let start = Math.max(0, row_at(offsets, top - margin), (focus ?? count - 1) - Math.floor(WINDOW_MAX_ROWS / 2));
   const bottom = focus == null ? top + height : Math.max(top + height, offsets[focus + 1]);
   let end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
-  const min_rows = Math.min(count, WINDOW_MIN_ROWS);
+  const min_rows = Math.min(count, open_min_rows.value);
   if (end - start < min_rows) {
     if (focus == null) {
       end = count;
@@ -3304,6 +3310,41 @@ const settled_window = stable_computed(() => {
 });
 
 // Keep the visible anchor mounted through settlement, then retire only surplus rows.
+const open_min_rows = ref(WINDOW_OPEN_MIN_ROWS);
+let grow_frame = 0;
+function cancel_open_rows() {
+  cancelAnimationFrame(grow_frame);
+  grow_frame = 0;
+}
+function finish_open_rows() {
+  cancel_open_rows();
+  if (open_min_rows.value < WINDOW_MIN_ROWS) open_min_rows.value = WINDOW_MIN_ROWS;
+}
+function grow_rows() {
+  grow_frame = 0;
+  if (open_min_rows.value >= WINDOW_MIN_ROWS) return;
+  const count = transcript_messages.value.length;
+  if (!count) return;
+  if (open_min_rows.value >= count) {
+    open_min_rows.value = WINDOW_MIN_ROWS;
+    return;
+  }
+  open_min_rows.value = Math.min(WINDOW_MIN_ROWS, open_min_rows.value + WINDOW_OPEN_STEP);
+  if (open_min_rows.value < WINDOW_MIN_ROWS) grow_frame = requestAnimationFrame(grow_rows);
+}
+function start_open_rows() {
+  cancel_open_rows();
+  open_min_rows.value = WINDOW_OPEN_MIN_ROWS;
+  if (transcript_messages.value.length) grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
+}
+watch(current_room_id, start_open_rows, { flush: "sync", immediate: true });
+watch(() => transcript_messages.value.length, (count, before) => {
+  if (!before && count && open_min_rows.value < WINDOW_MIN_ROWS && !grow_frame) {
+    grow_frame = requestAnimationFrame(() => { grow_frame = requestAnimationFrame(grow_rows); });
+  }
+});
+onBeforeUnmount(cancel_open_rows);
+
 const retiring = shallowRef(null);
 let trim_frame = 0;
 function cancel_trim() {
@@ -3576,6 +3617,7 @@ function mark_reader_scroll() {
   if (!reader_scrolling.value) {
     reader_scrolling.value = true;
     cancel_trim();
+    finish_open_rows();
     transcript.value?.setAttribute("data-reader-scrolling", "");
     set_global_reader_scrolling(true);
   }
@@ -4050,12 +4092,36 @@ onBeforeUnmount(() => reading_position?.disconnect());
 onBeforeUnmount(() => {
   clearTimeout(settle_timer);
   if (reader_scrolling.value) set_global_reader_scrolling(false);
+  set_send_gliding(false);
 });
 
 // The transcript's scroll position while it glides to a newly sent message; a later retarget keeps its velocity.
 const glide = useSpring(0, SEND_SPRING);
 let follow_frame = 0;
 let glide_top = null;
+let glide_goal = null;
+let send_gliding = false, send_glide_timer = 0;
+function set_send_gliding(active) {
+  clearTimeout(send_glide_timer);
+  send_glide_timer = 0;
+  if (active) {
+    send_gliding = true;
+    if (typeof document !== "undefined") document.documentElement?.toggleAttribute?.("data-send-gliding", true);
+    send_glide_timer = setTimeout(() => set_send_gliding(false), 380);
+    return;
+  }
+  if (!send_gliding) return;
+  send_gliding = false;
+  if (typeof document !== "undefined") document.documentElement?.toggleAttribute?.("data-send-gliding", false);
+  if (!reader_scrolling.value && typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("discuss:reader-scrolling", { detail: false }));
+  }
+}
+function stop_glide() {
+  glide_goal = null;
+  glide.stop();
+  set_send_gliding(false);
+}
 /** Refreshes, row resize and the spring can all land in the same frame. */
 function queue_follow_scroll(value = null) {
   if (value !== null) glide_top = value;
@@ -4067,10 +4133,12 @@ function queue_follow_scroll(value = null) {
     if (!element || !follow_tail.value || prepend_anchor || toggle_hold) return;
     if (reader_busy()) { follow_pending = true; arm_settle(); return; }
     const animating = glide.isAnimating();
+    if (!animating && send_gliding) set_send_gliding(false);
     if (animating && spring_top === null) return;
     // A resized transcript can clamp the browser to its new end before the spring gets there.
     const target = animating ? Math.max(0, Math.min(spring_top, element.scrollHeight - element.clientHeight)) : follow_destination(element);
     if (Math.abs(element.scrollTop - target) > device_pixel()) write_scroll(element, target);
+    else if (send_gliding && Math.abs(element.scrollTop - follow_destination(element)) <= device_pixel()) set_send_gliding(false);
     track_scroll();
   });
 }
@@ -4082,18 +4150,21 @@ function follow_resized_transcript(element) {
   if (!follow_tail.value || toggle_hold) return;
   if (reader_busy()) { follow_pending = true; arm_settle(); return; }
   const destination = follow_destination(element);
-  if (glide.isAnimating()) glide.set(destination);
+  if (glide.isAnimating()) { glide_goal = destination; glide.set(destination); }
   else queue_follow_scroll();
 }
 // The end can move while the glide runs (the scheduler's "analysing" card giving way to its decision, an image taking its
 // size); a glide that stopped short of it left the page above the end and turned following off (2026-11-20 recording).
 glide.on("animationComplete", () => {
+  glide_goal = null;
+  set_send_gliding(false);
   const element = transcript.value;
   const bottom = element && follow_destination(element);
   if (element && follow_tail.value && Math.abs(element.scrollTop - bottom) > device_pixel()) queue_follow_scroll();
   else reading_position?.mark();
   track_scroll();
 });
+glide.on("animationCancel", () => { glide_goal = null; set_send_gliding(false); });
 
 /** Reveal saved messages without interrupting a reader of earlier records; `smooth` glides there on the send spring. */
 async function follow_messages(smooth = false) {
@@ -4117,7 +4188,11 @@ async function follow_messages(smooth = false) {
     // Only the initial send starts a glide. Follow updates may retarget it while it is in motion.
     if ((smooth === true || glide.isAnimating()) && !reduce_send_motion.matches && document.documentElement.dataset.motion !== "off") {
       if (!glide.isAnimating()) glide.jump(element.scrollTop);
-      glide.set(bottom);
+      if (smooth === true && Math.abs(element.scrollTop - bottom) > device_pixel()) set_send_gliding(true);
+      if (smooth === true || glide_goal === null || Math.abs(bottom - glide_goal) > device_pixel()) {
+        glide_goal = bottom;
+        glide.set(bottom);
+      }
     } else queue_follow_scroll();
   }
   track_scroll();
@@ -4355,7 +4430,7 @@ async function toggle_answer(message, event) {
   const top = anchor.getBoundingClientRect().top;
   const hold = { card };
   toggle_hold = hold;
-  glide.stop();
+  stop_glide();
   release_reader();
   window_focus.value = fold_target(message.id) ?? message.id;
   if (collapsing) expanded_answers.value.delete(message.id);
@@ -4410,7 +4485,7 @@ async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {})
   prepend_anchor = null;
   webkit_shift = null;
   if (reader_scrolling.value) release_reader();
-  glide.stop();
+  stop_glide();
   moved_by_hand = true;
   follow_tail.value = false;
   window_focus.value = id;
@@ -4547,7 +4622,7 @@ function resume_tracking(event) {
     toggle_hold = null;
     if (transcript.value) release_visual_tail_space(transcript.value);
   }
-  glide.stop();
+  stop_glide();
   touch_active = event.type === "touchstart";
   if (touch_active) { touch_at = performance.now(); touch_scrolled = false; touch_y = event.touches?.[0]?.clientY ?? null; }
   // Scrolling by hand drops a jump still waiting for its card.
@@ -5263,21 +5338,51 @@ async function retract(id) {
  * on each room refresh; reading only this plain object, a card re-renders only when one of its `deps` changes.
  */
 // Tooltips and the "more" menu cost most of a card's mount, and a long room mounts hundreds of cards. A card gets them
-// once a mouse enters it (only a mouse shows tooltips) or its menu is first opened; until then its keys are bare buttons.
+// once a mouse enters or moves inside it at rest (only a mouse shows tooltips) or its menu is first opened; until then its
+// keys are bare buttons. Synthetic pointerenter events fired as cards scroll past a stationary cursor do not arm them,
+// preventing dozens of cards from mounting tooltips and menus in one batch when the scroll settles.
 // The tooltips close as the pointer leaves their key and let the pointer through: one over the next key in the column
 // took the hover off the card, which hid the keys, so clicking that key did nothing.
 const KEY_TIP_UI = { content: "channel-key-tip" };
+// Replace Nuxt UI's default `group/message` root class: none of our slots use `group-hover/message:*`, and Tailwind's
+// `.group-hover\/message\:opacity-100:is(:where(.group\/message):hover *)` rule otherwise marks every descendant invalid on hover.
+const CHAT_MESSAGE_UI = { root: () => "relative w-full scroll-mt-4 sm:scroll-mt-6", header: "channel-message-header", container: "channel-message-container", body: "channel-message-body" };
 const armed_cards = reactive(new Set());
 const menu_open_id = ref(0);
 /** Renders its slot as is: the stand-in for a tooltip on a card no mouse has entered. */
 const BareSlot = (_props, { slots }) => slots.default?.();
 function arm_card(id, event) {
-  if (event.pointerType === "mouse") armed_cards.add(id);
+  if (event.pointerType === "mouse" && !reader_scrolling.value) armed_cards.add(id);
 }
 /** Mount the card's menu and open it: the first tap on its key, by touch or keyboard. */
 function open_card_menu(id) {
   armed_cards.add(id);
   menu_open_id.value = id;
+}
+const experience_ref_cache = new WeakMap();
+function cached_experience_reference(message) {
+  if (message.author !== "用户") return null;
+  let cached = experience_ref_cache.get(message);
+  if (!cached || cached.text !== message.text) {
+    cached = { text: message.text, value: read_experience_reference(message.text) };
+    experience_ref_cache.set(message, cached);
+  }
+  return cached.value;
+}
+const card_attachments_cache = new WeakMap();
+function cached_card_attachments(message) {
+  const inline_ids = message.inline_images || NO_ITEMS;
+  if (!inline_ids.length || !message.attachments?.length) return message.attachments;
+  let cached = card_attachments_cache.get(message);
+  if (!cached || cached.attachments !== message.attachments || cached.inline_ids !== inline_ids) {
+    cached = {
+      attachments: message.attachments,
+      inline_ids,
+      value: message.attachments.filter((file) => !inline_ids.includes(file.id)),
+    };
+    card_attachments_cache.set(message, cached);
+  }
+  return cached.value;
 }
 function message_card(message) {
   const execution = answer_execution(message);
@@ -5286,16 +5391,24 @@ function message_card(message) {
   const waits = waits_for_host(message);
   const expanded = expanded_answers.value.has(message.id);
   const preview = answer_preview(message);
-  const reference = message.author === "用户" ? read_experience_reference(message.text) : null;
+  const reference = cached_experience_reference(message);
   const body_html = reference ? bridge.render_room_markdown(reference.text) : preview?.html ?? message.rendered_text;
   // A folded excerpt runs the visuals it keeps too; one cut by the fold shows its top (user 2026-11-27, #14284).
   const visuals = message.visual_blocks;
   // Images drawn in the text belong to it: left out of the list below, even when a folded preview has cut them off.
-  const inline_ids = message.inline_images || [];
+  const attachments = cached_card_attachments(message);
+  const document_cards = (!message.withdrawn && document_proposals.value.by_message.get(message.id)) || NO_ITEMS;
+  const decisions = scheduler_decisions.value.get(message.id) || NO_ITEMS;
+  const report_failures = reports ? reports.map((report) => Number(Boolean(failed_request_message(report)))).join("") : "";
   const card = {
     message, identity_version: view.value.admin?.identity_version, narrow: narrow.value, reading: reader.state.message_id === message.id,
-    experience_reference: reference?.items || [],
-    attachments: inline_ids.length ? message.attachments.filter((file) => !inline_ids.includes(file.id)) : message.attachments, body_html, visuals,
+    speaker_name: message_name(message),
+    relay_label: message.relay_room ? relay_label(message) : "",
+    interjection_text: message.interjection_parent_id && !message.interjection_restarted ? interjection_label(message) : "",
+    submitted_by_name: message.submitted_by && message.submitted_by !== message.author ? bridge.display_name(message.submitted_by) : "",
+    summary_by_name: message.summary_by && message.summary_by !== message.author ? bridge.display_name(message.summary_by) : "",
+    experience_reference: reference?.items || NO_ITEMS,
+    attachments, body_html, visuals,
     can_branch: can_branch(message), can_take_back: can_take_back(message), can_retract: can_retract(message), retracting: retracting_id.value === message.id, private_chat: has_private_chat(message),
     editing: edited, editing_plan: edited && editing.value.plan, editing_error: edited && editing.value.error, editing_pending: edited && is_running("rewind_to_composer"),
     round_label: message_round_labels.value.get(message.id), expanded, preview,
@@ -5306,14 +5419,16 @@ function message_card(message) {
     execution_id: execution?.id, execution_started_at: execution?.created_at, execution_finished_at: execution?.finished_at,
     delivered_files: execution?.delivered_files, notes_count: execution?.notes, steps: execution?.steps,
     reports: reports || NO_ITEMS,
-    report_messages: reports ? view.value.messages : null,
+    report_failures,
     armed: armed_cards.has(message.id), menu_open: menu_open_id.value === message.id, locate: view_source_filter.value,
     // Only the owner rates a host dispatch.
     rate_dispatch: Boolean(message.host_dispatch && view.value.access?.can_manage && !is_share.value),
     basis_expanded: expanded_basis.has(message.id),
     intervention_note: intervention_note(message),
     mute: mute_state(message), scheduled_duty: scheduled_duty(message),
-    document_cards: (!message.withdrawn && document_proposals.value.by_message.get(message.id)) || NO_ITEMS,
+    document_cards,
+    file_cache_scope: document_cards.length ? view.value.file_cache_scope : "",
+    decisions,
     channel_out: channel_out_label(message)[0], channel_out_title: channel_out_label(message)[1],
     bot_avatar: is_bot_window.value ? room.value?.external_bot?.avatar || "" : "",
     bot_name: is_bot_window.value ? room.value?.external_bot?.display_name || "" : "",
@@ -5343,10 +5458,31 @@ watch(() => room.value?.id, () => card_cache.clear());
 function cached_card(message) {
   let entry = card_cache.get(message.id);
   if (entry?.message !== message) {
-    entry = { message, card: computed(() => message_card(message)) };
+    entry = {
+      message,
+      card: computed((previous) => {
+        const next = message_card(message);
+        return previous && same_value(previous.deps, next.deps) ? previous : next;
+      }),
+    };
     card_cache.set(message.id, entry);
   }
   return entry.card.value;
+}
+function is_memoizable_chat_row(message) {
+  return !message.preview && !message.slot_card && !message.failure && !message.withdrawn && !message.arrangement
+    && !message.media_request && !session_divider(message)
+    && !["goal", "room_relay_sent", "room_link", "host_action", "notice", "system"].includes(message.source)
+    && !(message.author === "用户" && message.submission_id?.startsWith("experience-admission-"))
+    && !message.cancelled_turn && !message.cancelled_execution
+    && message.id !== end_anchor.value && message.id !== topic_anchor.value
+    && !routing_messages.value.has(message.id);
+}
+function row_memo(message, divider) {
+  if (!is_memoizable_chat_row(message)) return [{}];
+  const card = cached_card(message);
+  if (card.editing || card.mute === "open" || card.mute === "sending") return [{}];
+  return [card, divider, message_send_key(message), is_share.value, is_group_window.value, current_room_id.value, speech_ready.value, free.value];
 }
 /** Preview the scope before the owner confirms a rewind. */
 async function start_edit(message) {
@@ -5411,7 +5547,7 @@ function keep_toggle_place(event) {
   const working_notes_toggle = control.classList.contains("channel-working-count");
   const anchor = working_notes_toggle ? control : inline_toggle ? control.closest(".channel-message-visual") || control : card;
   let top = anchor.getBoundingClientRect().top;
-  glide.stop();
+  stop_glide();
   release_reader();
   if (inline_toggle) {
     // Reserve the missing range before removing the frame. Otherwise the browser can clamp scrollTop in that layout.
@@ -5886,17 +6022,17 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
       <UIcon name="i-lucide-loader" class="animate-spin" aria-hidden="true" />
       <span>{{ t('正在读取更早的消息…') }}</span>
     </div>
-    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, has_draft, view.sending_message, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
+    <div ref="transcript" v-memo="transcript_memo([display_timezone(), fold_area, expanded_rewinds.size, opened_folded, open_notice_groups, notice_runs, mounted_rows, render_window, top_topic_visible, view.has_earlier, view.messages_loading, view.messages_failure, sending_previews, failed_sends, visible_media_jobs, message_round_labels, free, session, can_manage, expanded_answers.size, expanded_basis.size, reader.state.message_id, room.title, room.external_bot?.avatar, room.external_bot?.display_name, view.query, view.source_filter, view.authors, view.card_kinds, topic_anchor, end_anchor, request_badges, execution_reports, recommendations, adopting, mute_open, mute_sending, muted_answers.size, proactive_requests.size, scheduler_decisions, host_arrangements, is_running('rewind_to_composer'), is_running('skip_turn'), is_running('pause_discussion'), is_running('retry_delivery'), open_working_notes, editing, rewound_runs, retracting_id, armed_cards.size, menu_open_id, stopping_member, late_answers, routing_messages, speaking_turn, free_shape, excerpt_marks, room.intervention_notes, owner_experience])" class="channel-transcript" :aria-label="t('聊天记录')" @click.capture="keep_toggle_place" @click="open_message_ref" @scroll="schedule_track_scroll" @wheel.passive="resume_tracking($event); stop_following($event)" @touchstart.passive="resume_tracking" @touchmove.passive="stop_following" @touchend.passive="end_touch" @touchcancel.passive="end_touch" @pointerdown="stop_following" @keydown="resume_tracking($event); stop_following($event)" @codiscuss-visual-input="on_visual_input">
       <div ref="before_window" aria-hidden="true" :style="{ height: render_window.before + 'px', overflowAnchor: 'none' }" />
       <div v-if="top_topic_visible && !is_moss && !is_group_window && !is_bot_window" class="channel-message-group channel-topic-group"><TopicCard :ref="(card) => topic_card = card" @edit="emit('edit')" /></div>
-      <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
+      <div v-for="{ message, divider } in mounted_rows" :key="transcript_key(message)" v-memo="row_memo(message, divider)" v-measure-row v-send-entry="message_send_key(message)" :data-sending-id="message.preview?.id" :data-transcript-row="message.id" class="channel-message-group transcript-row" :class="{ 'transcript-row-windowed': !is_share }">
         <USeparator v-if="divider" :label="divider" class="channel-date-divider" />
         <DiscussionEndCard v-if="message.id === end_anchor && !view_query && !view_source_filter" />
         <TopicCard v-if="message.id === topic_anchor && !is_moss && !is_group_window && !is_bot_window && !view_query && !view_source_filter" :ref="(card) => topic_card = card" @edit="emit('edit')" />
         <!-- A free-room working card holds the slot its answer will take. -->
         <template v-if="message.preview">
           <template v-for="card in [message.preview]" :key="card.id">
-            <UChatMessage :id="message.index === 0 ? 'channel-sending-message' : undefined" :data-author="bridge.identities[card.author]?.style" role="user" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-sending-message" :class="{ 'channel-interjection': message.interjection_parent_id }" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+            <UChatMessage :id="message.index === 0 ? 'channel-sending-message' : undefined" :data-author="bridge.identities[card.author]?.style" role="user" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-sending-message" :class="{ 'channel-interjection': message.interjection_parent_id }" :ui="CHAT_MESSAGE_UI">
               <template #body>
                 <div class="channel-message-byline">
                   <UAvatar :src="bridge.identities[card.author]?.icon" :text="bridge.identities[card.author]?.initials || '?'" :alt="bridge.display_name(card.author)" size="md" class="channel-avatar" :class="bridge.identities[card.author]?.style" />
@@ -5922,6 +6058,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <p v-for="turn in message.arrangement.turns" :key="`${message.id}-${turn.expert}-${turn.question}`"><span>{{ bridge.display_name(turn.expert) }}：{{ turn.question }}</span></p>
         </ScheduleCard>
         <div v-else-if="session_divider(message)" class="channel-session-divider" role="separator" :aria-label="message.text || t('MOSS 从这里开始新会话')"><span>{{ message.text || t("MOSS 从这里开始新会话") }}</span></div>
+        <HandoverCard v-else-if="message.kind === 'handover'" :message="message" />
         <GoalNoticeCard v-else-if="message.source === 'goal'" :message="message" />
         <!-- In MOSS's room a delegation reads as the piece of work: the child room's title, where it stands, its conclusion,
              one way in (the result once there is one); the request itself folds below (#15598). Other rooms keep the relay line. -->
@@ -5938,7 +6075,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         </section>
         <!-- The host's message to another room reads as that host's message card, mirroring the incoming relay card in a
              neutral tone (user #25522): the host left nothing else here, so a bare event line hid what was said. -->
-        <UChatMessage v-else-if="message.source === 'room_relay_sent'" :id="String(message.id)" :data-message-id="message.id" :data-author="sent_identity(message)?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-relay-sent-message" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+        <UChatMessage v-else-if="message.source === 'room_relay_sent'" :id="String(message.id)" :data-message-id="message.id" :data-author="sent_identity(message)?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-relay-sent-message" :ui="CHAT_MESSAGE_UI">
           <template #body><template v-for="preview in [answer_preview(message)]" :key="message.id">
             <div class="channel-message-byline">
               <UAvatar :src="sent_identity(message)?.icon" :icon="sent_identity(message)?.icon ? undefined : 'i-lucide-send'" :text="sent_identity(message)?.initials || '?'" :alt="message.relay_sent_host" size="md" class="channel-avatar" :class="sent_identity(message)?.style" />
@@ -6005,7 +6142,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <!-- Stopped, voided or skipped work keeps the member's ordinary message card (avatar, name, time), with a stop badge
              in the name row and the reason as its text, so it reads as that member's turn that was cut short (user
              2026-11-18, replacing the 11-17 one-line event card). -->
-        <UChatMessage v-else-if="message.cancelled_turn || message.cancelled_execution" :id="message.id" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message is-voided" :class="message.marks?.edge" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+        <UChatMessage v-else-if="message.cancelled_turn || message.cancelled_execution" :id="message.id" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message is-voided" :class="message.marks?.edge" :ui="CHAT_MESSAGE_UI">
           <template #body><template v-for="run in [voided_execution(message)]" :key="message.id">
             <div class="channel-message-byline">
               <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
@@ -6115,7 +6252,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in document_proposals.by_execution.get(message.execution_id) || []" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
         </div>
         <!-- Waiting to redeliver keeps the full card: the reason and its buttons do not fit one line. -->
-        <UChatMessage v-else-if="message.slot_card && !message.failure" :id="`execution-${message.id}`" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+        <UChatMessage v-else-if="message.slot_card && !message.failure" :id="`execution-${message.id}`" :data-author="bridge.identities[message.author]?.style" role="assistant" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :ui="CHAT_MESSAGE_UI">
           <template #body>
             <div class="channel-message-byline">
               <UAvatar :src="author_identity(message.author)?.icon" :icon="author_identity(message.author)?.bot_icon || undefined" :text="author_identity(message.author)?.initials || '?'" :alt="bridge.display_name(message.author)" size="md" class="channel-avatar" :class="author_identity(message.author)?.style" />
@@ -6208,12 +6345,12 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <!-- Each card keeps its own render cache and reads only its card object; a room refresh re-renders only the cards whose inputs changed. -->
         <template v-for="card in [cached_card(message)]" :key="message.id">
         <MemoBlock :deps="card.deps">
-        <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" @pointerenter="card.armed || arm_card(message.id, $event)" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room }]" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+        <UChatMessage :id="String(message.id)" :data-message-id="message.id" :data-author="message.relay_room ? 'relay' : message_identity(message)?.style" tabindex="-1" @pointerenter="card.armed || arm_card(message.id, $event)" @pointermove="card.armed || arm_card(message.id, $event)" :role="!message.relay_room && message.author === '用户' ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="[card.line.edge, { 'channel-interjection': message.interjection_parent_id, 'channel-relay-message': message.relay_room, 'has-visual': Boolean(card.visuals?.length) }]" :ui="CHAT_MESSAGE_UI">
           <template #body>
             <div class="channel-message-byline">
-              <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : message_identity(message)?.bot_icon || undefined" :text="message_identity(message)?.initials || '?'" :alt="message_name(message)" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
+              <UAvatar :src="message_identity(message)?.icon" :icon="message.relay_room && !message_identity(message)?.icon ? 'i-lucide-link' : message_identity(message)?.bot_icon || undefined" :text="message_identity(message)?.initials || '?'" :alt="card.speaker_name" size="md" class="channel-avatar" :class="message_identity(message)?.style" />
               <div class="channel-message-meta">
-                <div class="channel-message-author"><strong>{{ message_name(message) }}</strong><UBadge v-if="message.external?.owner" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('你绑定的账号在群里的发言')">{{ t('房主') }}</UBadge><UBadge v-else-if="is_group_window && !message.external && !message.relay_room && message.author === '用户'" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('房主直接在网页下达的指令，不是群聊发言')">{{ t('房主指令') }}</UBadge><UBadge v-if="message.silent && !card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('这条回答没有经两步发送，只留在这里，没有发到群里')">{{ t('未发往群') }}</UBadge><UBadge v-if="card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="card.channel_out_title">{{ card.channel_out }}</UBadge><UBadge v-if="card.scheduled_duty" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('职责：{text}', { text: card.scheduled_duty })">{{ t('定时汇报') }}</UBadge><UBadge v-if="message.interjection_parent_id && !message.interjection_restarted" size="xs" color="neutral" variant="soft" class="channel-source">{{ interjection_label(message) }}</UBadge><span class="channel-message-round">{{ card.round_label }}</span><UBadge v-for="badge in card.line.badges.filter((item) => !item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="!QUIET_SOURCES.has(message.source)" size="xs" color="neutral" variant="soft" class="channel-source">{{ bridge.sources[message.source] }}</UBadge><UBadge v-if="message.kind === 'receipt'" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('运行回执') }}</UBadge><UBadge v-if="message.proactive" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员在自己的窗口里应用户要求主动发言，不是在回答房间的请求')">{{ t('主动发言') }}</UBadge><UBadge v-if="message.observation" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('旁观席成员的意见：它只读审视决策与改动，不派活')">{{ t('旁观意见') }}</UBadge><UBadge v-if="message.relay_room" :disabled="message.relay_title == null" as="button" type="button" size="xs" color="neutral" variant="soft" class="channel-source channel-relay-source" :title="t('另一房间的主持人经房主凭据在本房间发言；点击打开该房间')" @click="message.relay_title !== null && act('room', message.relay_room)">{{ relay_label(message) }}</UBadge><UBadge v-if="message.relay_room && is_group_window" size="xs" color="neutral" variant="soft" class="channel-source" :title="message.relay?.speak ? t('上级窗口要求 MOSS 把回答发到群里') : t('只办事并回报上级窗口，回答不发到群里')">{{ relay_mode(message.relay?.speak) }}</UBadge><UBadge v-if="message.submitted_by && message.submitted_by !== message.author && !(message.source === 'proxy' && message.submitted_by === '用户') && !message.author?.startsWith('guest:')" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('{value1} 代发', { value1: bridge.display_name(message.submitted_by) }) }}</UBadge><UBadge v-if="message.source === 'auto'" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员结束时没有提交回答，本机服务把它最后一段回复收录为本次回答')">{{ t('自动收录') }}</UBadge><UBadge v-for="badge in card.line.badges.filter((item) => item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="card.waits" size="xs" color="neutral" variant="soft" class="channel-source" :title="card.speaking_expert ? t('{value1} 说完后交给主持人处理', { value1: bridge.display_name(card.speaking_expert) }) : t('等待主持人处理')">{{ t('待主持人处理') }}</UBadge></div>
+                <div class="channel-message-author"><strong>{{ card.speaker_name }}</strong><UBadge v-if="message.external?.owner" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('你绑定的账号在群里的发言')">{{ t('房主') }}</UBadge><UBadge v-else-if="is_group_window && !message.external && !message.relay_room && message.author === '用户'" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('房主直接在网页下达的指令，不是群聊发言')">{{ t('房主指令') }}</UBadge><UBadge v-if="message.silent && !card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="t('这条回答没有经两步发送，只留在这里，没有发到群里')">{{ t('未发往群') }}</UBadge><UBadge v-if="card.channel_out" size="xs" color="neutral" variant="soft" class="channel-source channel-window-mark" :title="card.channel_out_title">{{ card.channel_out }}</UBadge><UBadge v-if="card.scheduled_duty" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('职责：{text}', { text: card.scheduled_duty })">{{ t('定时汇报') }}</UBadge><UBadge v-if="message.interjection_parent_id && !message.interjection_restarted" size="xs" color="neutral" variant="soft" class="channel-source">{{ card.interjection_text }}</UBadge><span class="channel-message-round">{{ card.round_label }}</span><UBadge v-for="badge in card.line.badges.filter((item) => !item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="!QUIET_SOURCES.has(message.source)" size="xs" color="neutral" variant="soft" class="channel-source">{{ bridge.sources[message.source] }}</UBadge><UBadge v-if="message.kind === 'receipt'" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('运行回执') }}</UBadge><UBadge v-if="message.proactive" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员在自己的窗口里应用户要求主动发言，不是在回答房间的请求')">{{ t('主动发言') }}</UBadge><UBadge v-if="message.observation" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('旁观席成员的意见：它只读审视决策与改动，不派活')">{{ t('旁观意见') }}</UBadge><UBadge v-if="message.relay_room" :disabled="message.relay_title == null" as="button" type="button" size="xs" color="neutral" variant="soft" class="channel-source channel-relay-source" :title="t('另一房间的主持人经房主凭据在本房间发言；点击打开该房间')" @click="message.relay_title !== null && act('room', message.relay_room)">{{ card.relay_label }}</UBadge><UBadge v-if="message.relay_room && is_group_window" size="xs" color="neutral" variant="soft" class="channel-source" :title="message.relay?.speak ? t('上级窗口要求 MOSS 把回答发到群里') : t('只办事并回报上级窗口，回答不发到群里')">{{ relay_mode(message.relay?.speak) }}</UBadge><UBadge v-if="message.submitted_by && message.submitted_by !== message.author && !(message.source === 'proxy' && message.submitted_by === '用户') && !message.author?.startsWith('guest:')" size="xs" color="neutral" variant="soft" class="channel-source">{{ t('{value1} 代发', { value1: card.submitted_by_name }) }}</UBadge><UBadge v-if="message.source === 'auto'" size="xs" color="neutral" variant="soft" class="channel-source" :title="t('成员结束时没有提交回答，本机服务把它最后一段回复收录为本次回答')">{{ t('自动收录') }}</UBadge><UBadge v-for="badge in card.line.badges.filter((item) => item.goes)" :key="badge.key" size="xs" color="neutral" variant="soft" class="channel-source channel-line-badge" :title="badge.title">{{ badge.label }}</UBadge><UBadge v-if="card.waits" size="xs" color="neutral" variant="soft" class="channel-source" :title="card.speaking_expert ? t('{value1} 说完后交给主持人处理', { value1: bridge.display_name(card.speaking_expert) }) : t('等待主持人处理')">{{ t('待主持人处理') }}</UBadge></div>
                 <span v-if="card.model || card.effort" class="channel-message-provenance channel-message-model" :title="[card.model, card.effort].filter(Boolean).join(' · ')"><bdi v-if="card.model" class="channel-model-id">{{ card.model }}</bdi><span v-if="card.effort" class="channel-model-effort">{{ card.model ? ` · ${card.effort}` : card.effort }}</span></span>
               </div>
               <div class="channel-message-provenance channel-message-facts"><RequestStatus v-if="card.badges?.length" :badges="card.badges" @locate="(id) => locate({ id })" /><time :title="format_datetime(message.created_at)">{{ short_clock_time(message.created_at) }}</time><UButton :label="`#${message.id}`" color="neutral" variant="link" size="xs" :aria-label="t('查看原文 #{value1}', { value1: message.id })" class="channel-message-id" @click="emit('detail', message.id)" /></div>
@@ -6251,7 +6388,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
                 <UButton type="submit" :label="t('确认回退')" size="xs" color="primary" :disabled="!card.editing_plan" :loading="card.editing_pending" />
               </div>
             </form>
-            <div v-if="message.summary" class="channel-answer-summary"><small>{{ t('回答摘要') }}<span v-if="message.summary_by && message.summary_by !== message.author"> {{ t('· {value1} 整理', { value1: bridge.display_name(message.summary_by) }) }}</span></small><div class="channel-message-text markdown-body" v-html="message.rendered_summary"></div></div>
+            <div v-if="message.summary" class="channel-answer-summary"><small>{{ t('回答摘要') }}<span v-if="message.summary_by && message.summary_by !== message.author"> {{ t('· {value1} 整理', { value1: card.summary_by_name }) }}</span></small><div class="channel-message-text markdown-body" v-html="message.rendered_summary"></div></div>
             <!-- What the reader takes away (summary, attachments, delivered files), then the run's record as labelled rows:
                  notes and steps, changed files, what ended it, refused operations (user 2026-11-21, #6448). -->
             <div v-if="!message.media_request && card.attachments?.length" v-html="bridge.attachment_markup(card.attachments)"></div>
@@ -6325,7 +6462,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </template>
             </div>
             <div v-if="card.scheduled_duty" class="channel-proactive-mute is-done"><UIcon name="i-lucide-alarm-clock" /><span :title="card.scheduled_duty">{{ t("定时汇报 · {text}", { text: card.scheduled_duty }) }}</span></div>
-            <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in card.document_cards" :key="`${view.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
+            <component :is="item.assist ? MossAssistCard : ExperienceDocProposal" v-for="item in card.document_cards" :key="`${card.file_cache_scope}:${current_room_id}:${item.assist ? 'assist' : 'doc'}:${item.id}`" :item="item" />
             <div v-if="card.mute === 'done'" class="channel-proactive-mute is-done"><UIcon name="i-lucide-bell-off" /><span>{{ t("已记下，同类提醒不再告诉你") }}</span></div>
             <form v-else-if="card.mute === 'open' || card.mute === 'sending'" class="channel-proactive-mute is-open" @submit.prevent="send_mute(message)">
               <UInput v-model="mute_reason" size="sm" autofocus :maxlength="200" :placeholder="t('为什么不用告诉你？一句话即可')" :aria-label="t('不用告诉你的原因')" :disabled="card.mute === 'sending'" @keydown.esc.prevent="mute_open = 0" />
@@ -6348,19 +6485,19 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           </div></div></div></template>
         </UChatMessage>
         </MemoBlock>
-        </template>
         <!-- Cards without a body of their own carry it right below, ahead of the scheduler's cards. -->
         <div v-if="view_source_filter && !plain_card(message)" class="channel-locate is-outside"><UButton :label="t('在原文中定位')" icon="i-lucide-locate" size="xs" color="neutral" variant="link" @click="locate(message)" /></div>
         <!-- A decision stands between the card that ended the round and the next speaker. -->
-        <SchedulerDecision v-if="scheduler_decisions.get(message.id)?.length || (!message.withdrawn && routing_messages.has(message.id))" :decision="scheduler_decisions.get(message.id)?.[0]" :free="free" />
-        <SchedulerDecision v-for="decision in scheduler_decisions.get(message.id)?.slice(1) || []" :key="decision.id" :decision="decision" :free="free" />
+        <SchedulerDecision v-if="card.decisions.length || (!message.withdrawn && routing_messages.has(message.id))" :decision="card.decisions[0]" :free="free" />
+        <SchedulerDecision v-for="decision in card.decisions.slice(1)" :key="decision.id" :decision="decision" :free="free" />
+        </template>
         </template>
       </div>
       <div ref="after_window" aria-hidden="true" :style="{ height: render_window.after + 'px', overflowAnchor: 'none' }" />
       <!-- Sends that failed stay as cards in their place, any number of them: each sends its message again or drops it.
            They are this page's own (no one else sees them), so a failed card works as a ready-to-send draft. -->
       <div v-for="card in view.failed_sends" :key="card.id" class="channel-message-group">
-        <UChatMessage :data-author="bridge.identities[card.author]?.style" role="user" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-sending-message is-failed" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+        <UChatMessage :data-author="bridge.identities[card.author]?.style" role="user" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message channel-sending-message is-failed" :ui="CHAT_MESSAGE_UI">
           <template #body>
             <div class="channel-message-byline">
               <UAvatar :src="bridge.identities[card.author]?.icon" :text="bridge.identities[card.author]?.initials || '?'" :alt="bridge.display_name(card.author)" size="md" class="channel-avatar" :class="bridge.identities[card.author]?.style" />
@@ -6386,7 +6523,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
         <USeparator v-if="pending_media_day(index)" :label="pending_media_day(index)" class="channel-date-divider" />
         <UChatMessage role="user" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message"
           :data-author="message_identity({ author: '用户' })?.style"
-          :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+          :ui="CHAT_MESSAGE_UI">
           <template #body>
             <MediaRequestCard transcript-shell :mode="job.mode"
               :prompt="job.request?.prompt || job.prompt_text" :request="job.media_request || job.request" :status="media_job_status(job)"

@@ -14,7 +14,7 @@ import { t } from "./i18n.js";
 
 const emit = defineEmits(["open"]);
 const invited = use_invited_rooms();
-const { records, page_open, selected_id, available, loaded, failure } = invited;
+const { records, page_open, selected_id, available, failure } = invited;
 function open(id) { emit("open", id); }
 // Rooms joined from one inviter often share a title: name the row by the inviting computer and when it was joined.
 function row_name(record) {
@@ -121,15 +121,7 @@ function confirmed() {
       </div>
     </UContextMenu>
     <p v-if="!available" class="channel-directory-empty">{{ t("连接本机服务后查看") }}</p>
-    <template v-else-if="!records.length">
-      <p v-if="failure" class="channel-directory-empty" role="alert">{{ failure }}</p>
-      <div v-else-if="!loaded" :aria-label="t('读取中…')" aria-busy="true">
-        <div class="channel-room-row pointer-events-none" aria-hidden="true">
-          <span></span>
-          <div class="channel-room-select"><USkeleton class="h-[17px] w-1/2" /><USkeleton class="ml-auto h-3 w-10 shrink-0" /></div>
-        </div>
-      </div>
-    </template>
+    <p v-else-if="!records.length && failure" class="channel-directory-empty" role="alert">{{ failure }}</p>
   </nav>
   <ConfirmDialog v-model:open="confirm_open" :title="confirming?.kind === 'leave' ? t('退出「{room}」', { room: confirming.record.room_title || '' }) : t('删除「{room}」的记录', { room: confirming?.record.room_title || '' })"
     :items="confirming?.kind === 'leave' ? leave_items : remove_items" :confirm-label="confirming?.kind === 'leave' ? t('退出房间') : t('删除记录')" danger @confirm="confirmed" />

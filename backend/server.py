@@ -223,6 +223,7 @@ NEW_WINDOW_TOKEN_HEADER = "X-Discussion-New-Token"
 STEWARD_MEMBER_LIMIT = Text("平台主理人房间只能有一名成员，不能新增或邀请成员")
 INVITED_COMMANDS = ("invited-list", "invited-join", "invited-trust", "invited-ai", "invited-pause", "invited-approve", "invited-refuse",
                     "invited-lend", "invited-leave", "invited-remove", "invited-room")
+HANDOVER_COMMANDS = ("room-handover", "room-handover-unlock")
 SITE_COMMANDS = ("site-stage", "site-publish", "site-list", "site-diagnose", "site-renew", "site-rollback", "site-revoke")
 # Order-link commands run on the runner side; the site only routes them with the room owner's credential.
 ORDER_COMMANDS = ("order-link-check", "order-link-create", "order-link-update-check", "order-link-update", "order-link-list", "order-link-pause", "order-link-resume", "order-link-jev", "order-link-revoke", "order-link-delete",
@@ -557,6 +558,8 @@ def room_read_view(connection, room, token=""):
     except PermissionError:
         reader = None
     free = room.get("free") or {}
+    if (free.get("handover") or {}).get("message_id", 0) > boundary:
+        free["handover"] = None
     if free.get("questions"):
         free["questions"] = questions.bounded(free["questions"], boundary)
     if "waits" in free:
@@ -4019,6 +4022,11 @@ def experience_reader(connection, room_id, token):
 def message_with_attachments(connection, row, owner=False):
     """Attach the published file list to an original message."""
     message = dict(row)
+    if message.get("kind") == "handover" and not message.get("withdrawn"):
+        from .handover import message_facts
+        facts = message_facts(connection, message)
+        if facts:
+            message["handover"] = facts
     message.pop("no_wake_id", None)
     media_meta = message.pop("media_meta", None)
     chain, origin, speak = (message.pop(key, None) for key in ("relay_chain", "relay_origin", "relay_speak"))
@@ -7493,7 +7501,7 @@ def message_filters(room_id, params, search_anchors=None):
         clauses.append("messages.id IN (SELECT message_id FROM member_requests WHERE room_id=? AND member_id=?)")
         values.extend([room_id, int(params["requested_of"])])
     if "kind" in params:
-        if params["kind"] not in ("opinion", "moderation", "receipt", "chat"):
+        if params["kind"] not in ("opinion", "moderation", "receipt", "chat", "handover"):
             raise ValueError(Text('发言职责无效'))
         clauses.append("COALESCE(details.kind,'opinion')=?")
         values.append(params["kind"])
@@ -7871,7 +7879,8 @@ def state_reading_text(room, language="zh"):
 def message_text(message, language="zh"):
     """Render an original message with its provenance and reply reference."""
     reply = read_text(Text(" · 回复 #{reply_to}", reply_to=message.get("reply_to")), language) if message.get("reply_to") else ""
-    role = read_text({"moderation": Text("主持发言"), "receipt": Text("运行回执"), "chat": Text("协作消息")}.get(
+    role = read_text({"moderation": Text("主持发言"), "receipt": Text("运行回执"), "chat": Text("协作消息"),
+                      "handover": Text("交接卡")}.get(
         message.get("kind"), Text("专家观点")), language)
     summary = (read_text(Text("\n回答摘要（{summary_by}）：\n{summary}\n\n完整正文：\n",
                               summary_by=reading_identity(message.get("summary_by", ""), language),
@@ -9206,7 +9215,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             return self.handle_local_moss_bots(method)
         if route == ["agent-software"]:
             return self.handle_local_agent_software(method)
-        if route == ["room-daemons"] and (self.entry_member_request() or self.read_only_request()
+        if len(route) == 1 and route[0] in HANDOVER_COMMANDS + ("room-daemons",) and (self.entry_member_request() or self.read_only_request()
                 or self.headers.get(ACTING_MEMBER_HEADER) or self.headers.get(PROPOSAL_ACTING_MEMBER_HEADER)):
             raise PermissionError(Text('需要管理员登录'))
         if len(route) == 1 and route[0] in MEDIA_COMMANDS + ("room-patch",):
@@ -9216,7 +9225,7 @@ class DiscussionHandler(BaseHTTPRequestHandler):
                 raise LookupError(Text('本机入口不存在'))
             return self.handle_local_media_command(route[0], site)
         if method == "OPTIONS" and route in (["settings"], ["object-storage-settings"], ["launch"], ["wipe-histories"], ["room-models"], ["quota-refresh"], ["room-skills"], ["room-files"], ["room-daemons"], ["share-job"], ["room-page"], ["room-media"], ["execution-details"], ["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"], ["room-profiles"], ["room-restore"], ["room-fork"], ["models"], ["sessions"], ["api-key"], ["api-check"],
-                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS + ORDER_COMMANDS):
+                                             ["scheduler-check"], ["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"], ["pick-directory"], ["browse-directory"], ["projects"], ["presets"], ["templates"], ["workflows"], ["room-workflow"], ["room-settings"], ["machine-link"], ["devices"]) or (method == "OPTIONS" and len(route) == 1 and route[0] in INVITE_COMMANDS + INVITED_COMMANDS + SITE_COMMANDS + STEWARD_COMMANDS + ORDER_COMMANDS + HANDOVER_COMMANDS):
             return self.respond({"ok": True})
         if route in (["settings"], ["object-storage-settings"]) and method in ("GET", "POST"):
             command = route[0]
@@ -9244,6 +9253,8 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         elif route == ["scheduler-check"] and method == "POST":
             command = "scheduler-check"
         elif route in (["image-check"], ["image-settings"], ["tts-settings"], ["tts"], ["tts-release"], ["local-speech"], ["stt"], ["weixin"], ["notify"]) and method == "POST":
+            command = route[0]
+        elif len(route) == 1 and route[0] in HANDOVER_COMMANDS and method == "POST":
             command = route[0]
         elif route in (["room-member"], ["room-member-access"], ["room-member-adapter"], ["room-member-model"]) and method == "POST":
             command = route[0]
@@ -9317,12 +9328,12 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             if command == "room-media" and payload.get("page") is True and not self.can_open_local_files():
                 raise PermissionError(Text('仅限在本机管理员本地网页中打开本地文件'))
             payload.pop("_moss_owner", None)
-            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS + ORDER_COMMANDS:
+            if command in ("start", "room-config", "room-models", "quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-member", "room-member-access", "room-member-adapter", "room-member-model", "room-profiles", "room-restore", "room-fork", "room-workflow", "room-settings", "workflows") + SITE_COMMANDS + ORDER_COMMANDS + HANDOVER_COMMANDS:
                 payload.pop("access_file", None)
                 payload.update(site=site, entry="web")
             if command == "execution-details" and payload.get("wakeup_text") is True:
                 self.authorize_wakeup_text(payload)
-            if command in ("quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS + ORDER_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
+            if command in ("quota-refresh", "room-skills", "room-files", "room-daemons", "open-file", "share-job", "room-page", "room-media", "execution-details", "room-workflow", "room-settings", "room-member", "room-member-access", "room-member-model", "room-member-adapter") + SITE_COMMANDS + ORDER_COMMANDS + HANDOVER_COMMANDS and payload.get("room_id") and not payload.get("token") and not self.bridge_origin:
                 with closing(connect_db(self.server.database)) as connection:
                     if (command in ("room-member-access", "room-member-model", "room-member-adapter", "room-settings")
                             and not self.headers.get("X-Discussion-Token") and not self.headers.get(ACTING_MEMBER_HEADER)
@@ -10909,6 +10920,23 @@ class DiscussionHandler(BaseHTTPRequestHandler):
         if len(parts) == 6 and parts[3] == "messages" and parts[5] == "retract" and method == "POST":
             result = retract_message(connection, room_id, int(parts[4]), token)
             drain_room_queue(connection, room_id)
+            connection.commit()
+            return self.respond(result)
+        if parts[3:] == ["handover"] and method in ("GET", "POST"):
+            from . import handover
+            if self.headers.get(ACTING_MEMBER_HEADER):
+                raise PermissionError(Text("需要本房间的控制凭据；没有凭据只能阅读"))
+            require_owner(connection, room_id, token)
+            language = reading_language(self.headers.get("Accept-Language", ""))
+
+            def render(value):
+                return read_text(value, language)
+
+            if method == "GET":
+                return self.respond(handover.preview(connection, room_id, params, render))
+            payload = self.read_payload()
+            result = handover.commit(connection, room_id, payload, submission_value(payload.get("submission_id")), utc_now(), render)
+            result["free"] = free_view(connection, room_id)
             connection.commit()
             return self.respond(result)
         if parts[3:] == ["rewind"]:

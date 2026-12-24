@@ -2132,14 +2132,16 @@ function settle_destructions() {
       remove_room_cache(`/api/rooms/${encodeURIComponent(item.room_id)}/project-previews/`);
     }
   }
+  let settled = false;
   for (const [id, entry] of state.destroying) {
     const record = state.destructions.find(item => item.room_id === id);
     // Wait until the dissolve finishes so the notice appears right as the animation ends.
     if (record?.status !== "done" || entry.animating || state.dissolving.has(id)) continue;
     state.destroying.delete(id);
+    settled = true;
     announce_receipt(entry.room, record);
   }
-  publish_view();
+  if (settled) publish_view();
 }
 
 /** One brief notice once a room's destruction is complete. */
@@ -3300,7 +3302,7 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     settle_destructions();
     warn_expiring_rooms();
     render_rooms();
-    publish_view(!read_room && state.room ? { deferrable: true } : undefined);
+    publish_view(state.room ? { deferrable: true } : undefined);
     if (directory.last_room !== undefined && !state.room) state.last_room = directory.last_room;
     // A room being destroyed leaves on its own once it has dissolved; a refresh meanwhile does not switch away under it.
     if (state.room && !state.rooms.some((item) => item.id === state.room.id) && !state.destroying.has(state.room.id)) return select_room(visible_rooms()[0]?.id);
@@ -4838,7 +4840,7 @@ async function send_refinement(payload, ids) {
       fill_composer(payload.text, [], null);
     }
     notify("error", error.message);
-  }
+  } finally { publish_view(); }
 }
 
 /** The owner agrees to a host's intent: this computer checks it, marks it and wakes that room's host in one step. */
@@ -5214,6 +5216,63 @@ async function copy_room_member({ id, name }) {
     mark_launch_changed();
     publish_view();
   }
+}
+
+/**
+ * Hand the room over to a new batch (换一批接手, #40468): each kept or added row starts a blank session, the members
+ * named in `retire_ids` move to 已离开, and `host_key` names the row that hosts. The local service stages the new
+ * members' launch settings and calls the site's POST /api/rooms/{id}/handover (runner `room-handover`); each new
+ * member's credential is kept before the request, under the submission, so an uncertain answer retries the same one.
+ * @param {{ revision: string, submission_id: string, retire_ids: number[], host_key: string, owner_note?: string,
+ *   rows: { key: string, platform: string, label?: string, description?: string, from_member_id?: number, profile?: object }[] }} plan
+ * @returns {Promise<object>} The site's receipt (`message_id`, `host_id`, `member_map`, ...).
+ */
+async function handover_room({ revision, submission_id, retire_ids, rows, host_key, owner_note }) {
+  const room = shown_room(), room_id = room.id;
+  const token = localStorage.getItem(`discuss-access:${room_id}`) || "";
+  const draft = launch_options();
+  const taken = new Set([...room.members.map(member => member.name), ...Object.keys(room.labels || {})]);
+  const records = rows.map((row) => {
+    const record = prepare_member_request(room_id, `handover:${submission_id}:${row.key}`,
+      { name: unique_instance(row.platform, taken), access: "runner", adapter: "", session_mode: "new" });
+    taken.add(record.member.name);
+    draft.participants[record.member.name] = { ...(draft.participants[row.platform] || {}), ...(copied_member_profile(row.profile) || {}) };
+    return { row, record };
+  });
+  const members = records.map(({ row, record }) => ({ name: record.member.name, member_token: record.member.token, access: "runner",
+    session_mode: "new", label: row.label || "", description: row.description || "", ...(row.from_member_id ? { from_member_id: row.from_member_id } : {}) }));
+  const host = records.find(({ row }) => row.key === host_key)?.record.member.name;
+  const result = await local_launch_request("room-handover", { room_id, token, revision, submission_id, retire_ids, members, host_name: host,
+    ...(owner_note ? { owner_note } : {}), participants: draft.participants, cwd: draft.cwd });
+  const roster = result.free || result.free_view || null;
+  // `member_map` maps each admitted member's internal name to its numeric ID on the site; keep string-rename tolerance as well.
+  const map = result.member_map && typeof result.member_map === "object" ? result.member_map : {};
+  const mapped_members = [];
+  for (const { record } of records) {
+    const entry = map[record.member.name];
+    if (typeof entry === "string" && entry) record.member.name = entry;
+    const numeric_id = typeof entry === "number" ? entry : (typeof map[record.member.name] === "number" ? map[record.member.name] : undefined);
+    if (Number.isInteger(numeric_id)) mapped_members.push({ id: numeric_id, name: record.member.name });
+  }
+  const known_members = Array.isArray(roster?.members) && roster.members.length ? roster.members : mapped_members;
+  save_room_credentials({ id: room_id, members: known_members }, token, records.map(({ record }) => record.member));
+  for (const { record } of records) localStorage.removeItem(record.key);
+  if (state.room?.id === room_id && roster && state.room.free) {
+    state.room.free = roster;
+    if (Array.isArray(roster.members)) state.room.members = roster.members;
+    if (roster.labels && typeof roster.labels === "object") state.room.labels = { ...state.room.labels, ...roster.labels };
+    if (roster.descriptions && typeof roster.descriptions === "object") state.room.descriptions = { ...state.room.descriptions, ...roster.descriptions };
+    const active_host = Array.isArray(roster.members) ? roster.members.find(item => item.role === "host" && item.status === "active") : null;
+    if (active_host) state.room.host = active_host.name;
+  }
+  room_config_versions.set(room_id, room_config_version(room_id) + 1);
+  mark_launch_changed();
+  if (state.room?.id === room_id) {
+    load_room_models();
+    void refresh_room().catch(() => {});
+  }
+  publish_view();
+  return result;
 }
 
 /** Clear only the composer that produced the saved message. */
@@ -5679,17 +5738,22 @@ async function send_message(event, recipient) {
 
 /** Start after the preceding submission settles, even if it failed. */
 function enqueue_send(job) {
+  const idle = !send_queue.length;
   const previous = send_queue.at(-1)?.submitted || Promise.resolve();
   job.submitted = new Promise(resolve => { job.finish_submission = resolve; });
   job.queueing = predicted_queue(job.payload, state.room.free?.queued_messages);
-  job.preview = { ...job.preview, waiting: true, routing: predicted_routing(job.payload, state.room, state.launch?.room_models) };
+  job.preview = { ...job.preview, waiting: !idle, routing: predicted_routing(job.payload, state.room, state.launch?.room_models) };
   send_queue.push(job);
   job.debug = browser_debug("send", { room: job.room_id, send: job.id });
   job.debug?.("optimistic", { display: job.queueing ? "queue" : "transcript" });
   job.done = previous.then(() => deliver_send(job)).finally(() => {
     job.finish_submission();
+    const needs_publish = Boolean(job.preview.failed)
+      || room_sending_previews().includes(job.preview)
+      || room_queueing_previews().includes(job.preview)
+      || Boolean(job.saved_message && state.room?.id === job.room_id && !state.messages.some(message => message.id === job.saved_message.id));
     send_queue.splice(send_queue.indexOf(job), 1);
-    publish_view();
+    if (needs_publish) publish_view();
   });
   publish_view();
   return job.done;
@@ -5700,8 +5764,10 @@ async function deliver_send(job) {
   if (job.queueing && state.room?.id === room_id) {
     job.queueing.queued_ids = (state.room.free?.queued_messages?.items || []).map(item => item.id);
   }
-  job.preview = { ...job.preview, waiting: false };
-  publish_view();
+  if (job.preview.waiting) {
+    job.preview = { ...job.preview, waiting: false };
+    publish_view();
+  }
   let saved = false;
   // Quoted suggestions wait for MOSS before it can read the message; a send that fails puts them back.
   const deliver = async () => {
@@ -8529,7 +8595,7 @@ function paired_devices_machine() {
 function remember_paired_devices(machine, result) {
   if (!machine || !Array.isArray(result?.devices)) return;
   state.device.list = { machine, data: result, at: Date.now() };
-  publish_view();
+  publish_view({ deferrable: true });
 }
 
 /** Quietly preload paired devices after launch settings connect so opening Settings does not reflow. */
@@ -10946,7 +11012,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
     state.launch.relay = await load_relay_machine();
     if (state.launch.relay) state.launch.error = "";
   }
-  finally { refresh_launch_recoveries(); render_launch_settings(); publish_view(); relay_known(); }
+  finally { refresh_launch_recoveries(); render_launch_settings(); publish_view({ deferrable: true }); relay_known(); }
 }
 
 /**
@@ -11070,16 +11136,19 @@ async function load_room_models(force = false) {
     && (previous.loading || previous.participants)) return;
   // The last answer stays on screen while the new one is read.
   const same_room = previous?.room_id === room.id;
-  const current = { participants: null, project_directory: "", extra_directories: [], project_workflows: [], project_experts: [], project_roots: [], ...(same_room ? previous : {}), room_id: room.id, revision, loading: true, error: "" };
   const preloaded = preloaded_room_models.get(room.id);
   preloaded_room_models.delete(room.id);
+  const silent_refresh = !force && same_room && Boolean(previous?.participants) && !previous.error
+    && previous.revision?.split(":")[0] === woken.join(",") && !preloaded;
+  const previous_snapshot = silent_refresh ? JSON.stringify([room_models_fields(previous), previous.error || ""]) : "";
+  const current = { participants: null, project_directory: "", extra_directories: [], project_workflows: [], project_experts: [], project_roots: [], ...(same_room ? previous : {}), room_id: room.id, revision, loading: !silent_refresh, error: "" };
   const inflight = !preloaded ? preloading_room_models.get(room.id) : null;
   const shared = inflight && inflight.generation === directory_source_generation && inflight.version === version ? inflight.promise : null;
   if (preloaded) Object.assign(current, room_models_fields(preloaded), { loading: false, workflow_known_empty: false });
   state.launch.room_models = current;
   state.launch.project_workflows = current.project_workflows || [];
   state.launch.project_roots = current.project_roots || [];
-  publish_view();
+  if (!silent_refresh) publish_view(force ? undefined : { deferrable: true });
   const active = () => state.launch.room_models === current && state.room?.id === room.id;
   const live = () => active() && version === room_config_version(room.id);
   const same_room_open = () => state.room?.id === room.id && state.launch.room_models?.room_id === room.id;
@@ -11108,7 +11177,8 @@ async function load_room_models(force = false) {
     if (live()) Object.assign(current, { revision: "", error: error.message || t('读取失败') });
   } finally {
     current.loading = false;
-    if (active()) { mark_launch_changed(); publish_view(); }
+    const changed = !silent_refresh || JSON.stringify([room_models_fields(current), current.error || ""]) !== previous_snapshot;
+    if (active() && changed) { mark_launch_changed(); publish_view(force ? undefined : { deferrable: true }); }
   }
   const pending = Object.entries(current.participants || {}).filter(([, profile]) => profile.defaults_pending).map(([name]) => name);
   if (!pending.length || !live()) return;
@@ -11133,7 +11203,7 @@ async function load_room_models(force = false) {
     }
   } finally {
     if (room_models_defaults_reads.get(room.id) === defaults_token) room_models_defaults_reads.delete(room.id);
-    if (defaults_updated) { mark_launch_changed(); publish_view(); }
+    if (defaults_updated) { mark_launch_changed(); publish_view(force ? undefined : { deferrable: true }); }
   }
 }
 
@@ -11222,7 +11292,7 @@ async function load_storage(force = false) {
   if (!force && state.launch.storage && Date.now() - (state.launch.storage_read_at || 0) < STORAGE_FRESH_MS) return state.launch.storage;
   const seq = ++storage_request_seq;
   state.launch.storage_loading = true;
-  publish_view();
+  publish_view(force ? undefined : { deferrable: true });
   try {
     const result = await local_launch_request("storage");
     if (seq !== storage_request_seq) return null;
@@ -11234,7 +11304,7 @@ async function load_storage(force = false) {
   } finally {
     if (seq === storage_request_seq) {
       state.launch.storage_loading = false;
-      publish_view();
+      publish_view(force ? undefined : { deferrable: true });
     }
   }
 }
@@ -12219,7 +12289,7 @@ async function load_launch_models(name, force = false, profile = state.launch.pr
       ...(profile.adapter === "antigravity_cli" && profile.model ? { model: profile.model } : {}), ...(force ? { refresh: true } : {}) };
   catalogs[key] = current;
   mark_launch_changed();
-  publish_view();
+  publish_view(force ? undefined : { deferrable: true });
   try {
     const result = await local_launch_request("models", input);
     if (result.adapter !== input.adapter) throw new Error(t('模型列表与所选软件不一致'));
@@ -12242,7 +12312,7 @@ async function load_launch_models(name, force = false, profile = state.launch.pr
       if (!failure) notify("info", t('模型列表已更新'));
       else if (current.models.length) notify("warning", t('刷新失败，继续使用当前列表：{value1}', { value1: failure }));
     }
-    if (state.launch.model_catalogs === catalogs) { mark_launch_changed(); render_launch_settings(); publish_view(); }
+    if (state.launch.model_catalogs === catalogs) { mark_launch_changed(); render_launch_settings(); publish_view(force ? undefined : { deferrable: true }); }
   }
 }
 
@@ -14527,7 +14597,7 @@ async function initialize() {
   window.addEventListener("online", () => { if (!state.connected) reconnect_live_updates({ automatic: true }); });
   window.addEventListener("pageshow", start_live_updates);
   window.addEventListener("discuss:reader-scrolling", event => {
-    if (!event?.detail) {
+    if (!event?.detail && !view_motion_active()) {
       if (view_publish_deferred) publish_view();
       if (markdown_prewarm_queue.length) schedule_markdown_prewarm();
     }
@@ -14542,17 +14612,32 @@ function clear_deferred_view_publish() {
   }
 }
 
-/** Coalesce synchronous controller changes; deferrable progress and clock ticks wait while the reader scrolls. */
+function view_motion_active() {
+  return typeof document !== "undefined" && Boolean(
+    document.documentElement?.hasAttribute?.("data-reader-scrolling")
+    || document.documentElement?.hasAttribute?.("data-send-gliding")
+  );
+}
+
+/** Coalesce synchronous controller changes; deferrable progress and background read-only ticks wait while the reader scrolls or the send glide is in flight. */
+function arm_deferred_view_publish() {
+  if (view_publish_defer_timer || typeof setTimeout !== "function") return;
+  view_publish_defer_timer = setTimeout(() => {
+    view_publish_defer_timer = 0;
+    if (!view_publish_deferred) return;
+    if (view_motion_active()) {
+      arm_deferred_view_publish();
+      return;
+    }
+    publish_view();
+  }, VIEW_DEFER_MAX_MS);
+}
+
 function publish_view(options) {
   if (view_publish_pending) return;
-  if (options?.deferrable && typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) {
+  if (options?.deferrable && view_motion_active()) {
     view_publish_deferred = true;
-    if (!view_publish_defer_timer && typeof setTimeout === "function") {
-      view_publish_defer_timer = setTimeout(() => {
-        view_publish_defer_timer = 0;
-        if (view_publish_deferred) publish_view();
-      }, VIEW_DEFER_MAX_MS);
-    }
+    arm_deferred_view_publish();
     return;
   }
   clear_deferred_view_publish();
@@ -15124,7 +15209,7 @@ async function share_job_refresh() {
     const listed = new Set(jobs.map(job => job.id));
     for (const id of dismissed) if (!listed.has(id)) dismissed_share_jobs.delete(id);
     for (const [id, job] of before) if (!share_job_changes.has(id) && managed_share_jobs.get(id) === job && !listed.has(id)) managed_share_jobs.delete(id);
-    publish_view();
+    publish_view({ deferrable: true });
   } catch { /* A disconnected device resumes on focus or during the next active poll. */ }
   finally { share_job_read = null; schedule_share_jobs(); }
 }
@@ -15416,17 +15501,24 @@ const share_changes = new Map();
 const saved_share_links = new Map();
 
 /** Project the latest intent, then the saved result, onto the public directory link. */
-function share_link(room_id, { renewable = false } = {}) {
+function share_link(room_or_id, { renewable = false, now = Date.now() } = {}) {
+  const room = room_or_id && typeof room_or_id === "object" ? room_or_id : null;
+  const room_id = room ? room.id : room_or_id;
   const entry = share_changes.get(room_id) || saved_share_links.get(room_id);
-  const link = entry ? entry.link : state.rooms.find(room => room.id === room_id)?.share_link;
+  const link = entry ? entry.link : (room || state.rooms.find(item => item.id === room_id))?.share_link;
   // The share site keeps an expired link until the operator purges it, and only renewing it still works then.
-  return link && (renewable || Date.parse(link.expires_at) > Date.now()) ? link : null;
+  return link && (renewable || Date.parse(link.expires_at) > now) ? link : null;
 }
 
 /** The share links of the rooms in the directory, by room, including expired ones still renewable (marked `expired`). */
 function share_links() {
-  return Object.fromEntries(state.rooms.map(room => [room.id, share_link(room.id, { renewable: true })]).filter(([, link]) => link)
-    .map(([id, link]) => [id, Date.parse(link.expires_at) > Date.now() ? link : { ...link, expired: true }]));
+  const now = Date.now();
+  const entries = [];
+  for (const room of state.rooms) {
+    const link = share_link(room, { renewable: true, now });
+    if (link) entries.push([room.id, Date.parse(link.expires_at) > now ? link : { ...link, expired: true }]);
+  }
+  return Object.fromEntries(entries);
 }
 
 /** Show a room's link as changed at once, before the next directory read carries it. */
@@ -15472,7 +15564,7 @@ async function migrate_local_share_links() {
     if (!state.rooms.some(room => room.id === room_id)) continue;
     await share_link_record(room_id).catch(() => {});
   }
-  if (keys.length) publish_view();
+  if (keys.length) publish_view({ deferrable: true });
 }
 
 /** Keep (or with null, forget) a room's share link with the room, and show it in the directory at once. */
@@ -15805,7 +15897,7 @@ async function execute_view_action(name, value) {
     copy_cli: () => copy_context(), copy_background,
     download_member_access, copy_member_access_text, copy_member_join, copy_member_launch: name => copy_member_join(name, true), copy_member_launch_quiet: name => copy_member_join(name, true, true), pause_discussion, restart_discussion, start_room_discussion, end_room_discussion, start_room_goal, update_room_goal, goal_control,
     save_launch_defaults, resume_launch, discard_launch, retry_launch_connection, check_launch_connection: load_launch_settings,
-    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, invite_batch, copy_room_member,
+    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, invite_batch, copy_room_member, handover_room,
     change_members_presence, enable_room_workflow, move_workflow_members, sync_room_workflow, set_room_host_workflows,
     adopt_recommendation, rate_decision,
     message_interject: interject_message, message_delete: message_id => retract_message(message_id, false),
@@ -15813,13 +15905,17 @@ async function execute_view_action(name, value) {
     queue_reorder: ids => queue_request({ action: "reorder", ids }), queue_resume: () => queue_request({ action: "resume" }),
     queue_edit: edit_queued,
     copy_reading: () => copy_text(`${room_site()}/r/${state.room.id}`), copy: copy_text };
+  let failed = false;
   try {
     await actions[name](value);
     return true;
   } catch (error) {
+    failed = true;
     if (!error.notified) notify("error", error.message);
     return false;
-  } finally { publish_view(); }
+  } finally {
+    if (name !== "send" || failed) publish_view();
+  }
 }
 
 /** Change channel colors while retaining the shared room, filters, and form drafts. */
@@ -15848,7 +15944,7 @@ window.discuss_view = { snapshot: view_snapshot, write_field: write_view_field, 
     machines: admin_machines, create_machine_setup, release_machine: release_admin_machine, object_storage: admin_object_storage },
   device: { recent_timings: () => recent_relay_times.slice(), request: device_request, pair: pair_this_device, take_scanned: take_scanned_pairing, totp: device_totp, renew: renew_this_device, forget: forget_pairing,
     label: device_label, prompt_confirm: () => state.device.prompt?.run(), prompt_cancel: () => state.device.prompt?.cancel() },
-  request: request_json, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
+  request: request_json, handover_room, room_patch, rewind_plan, load_earlier_messages, load_messages_until, can_retract_message, identities: IDENTITIES, platform_identity: name => PLATFORM_IDENTITIES[name], display_name, mention_handles, mentioned_members, render_room_markdown, sources: SOURCE_LABELS,
   set_member_access, set_member_model, set_member_prompt, manage_experience, start_experience_intent, refine_with_moss, chat_with_moss, cancel_experience_reference, read_system_prompts, read_prompt_preview, read_experience_dispatches, save_system_prompts, set_member_adapter, reload_room_models, experience_notification_link, save_intervention_reason, service_tier_label, participant_speed_tier, speed_tier_badge, load_storage, clean_storage, read_attachment_usage, clear_attachments, read_member_skills, read_room_files, manage_room_files, room_daemons, save_project_to_cloud, project_cloud_status, upload_project_via_cloud, upload_to_cloud_space, save_cloud_thumbnail, cloud_thumbnail_url, download_project_via_cloud, download_project_entry, preview_cloud_file, opened_on_this_computer, can_open_local, is_local_open_blocked, open_project_local, upload_project_file, upload_project_file_local, download_project_file, download_project_folder, room_title, read_room_page, can_cloud_open_project_page, local_page_info, local_page_url, open_project_preview, uses_direct_project_preview, read_room_media, read_room_thumbnail, project_media_route, project_media_url, read_execution_details, interject_execution, read_member_chat, send_member_chat, stop_member_chat, decide_chat_approval, decide_execution_approval, pause_execution, limits_label, stop_reason_label, participant_model, participant_files, participant_session_hint, participant_access,
   turn_label, turn_guidance, round_groups, limit_rounds, progress_speaker, brief_meta, max_message_length: MAX_MESSAGE_LENGTH, provenance: message_provenance, format_time,
   download_private_attachment, discard_draft_upload, copy_text,

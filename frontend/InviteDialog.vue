@@ -380,8 +380,9 @@ async function submit_invitation() {
     if (!await act("enable_room_workflow", { id: workflow.id, scope: workflow.scope, ...(workflow.project_id ? { project_id: workflow.project_id } : {}), members: workflow.members, ...(workflow.unresolved_cards?.length ? { unresolved_cards: workflow.unresolved_cards } : {}) })) return await refresh_after(invited_any);
     invite_workflow.value = null;
   }
-  // A seat that failed keeps its card here for a retry instead of closing the dialog on it.
-  if (!invite_picks.value.length && !invited_manual.value.length && !invited_external.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value && !hire_card.value && !hired.value) inviting.value = false;
+  // Manual members already get a pending-registration banner inside the room, so close straight into the room
+  // unless a failed pick stays for a retry or an external/guest/hired seat still needs its link or progress shown.
+  if (!invite_picks.value.length && !invited_external.value.length && !external_drafts.value.length && !guest_card.value && !invited_guest.value && !hire_card.value && !hired.value) inviting.value = false;
   await refresh_after(invited_any);
 }
 

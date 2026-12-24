@@ -50,6 +50,8 @@ import SettingSummaryRow from "./SettingSummaryRow.vue";
 import SettingToggleRow from "./SettingToggleRow.vue";
 import { GROUP_ALIAS_LIMIT, GROUP_NOTE_LIMIT, MOSS_LOCAL_KINDS, bot_config_state, bot_prompt_disabled_reason, bot_update_prompt, copy_bot_routine_prompt, duty_schedule_label, load_moss_bots, moss_bot_name, moss_bot_request, moss_bot_test_error, moss_bots, moss_group_title, moss_scope_state, moss_window_key } from "./moss.js";
 import MossClearDialog from "./MossClearDialog.vue";
+import HandoverDialog from "./HandoverDialog.vue";
+import { handover_blocked, handover_offered } from "./handover.js";
 import { can_clear_window, memory_editor_room, use_moss_room_settings } from "./moss-room-settings.js";
 import { is_platform_skill, skill_label } from "./moss-skills.js";
 import { t } from "./i18n.js";
@@ -726,6 +728,9 @@ async function narrow_external(member, level) {
 }
 
 const inviting = ref(false);
+// 换一批接手 (#40468): the heading's entry and a heavy member's context popover open the same dialog.
+const handing_over = ref(false);
+function open_handover() { if (!handover_blocked(view.value)) handing_over.value = true; }
 const managing_attachments = ref(false);
 function attachments_cleared(result) {
   bridge.notify("info", t("已释放 {size}", { size: format_storage_bytes(result.freed_bytes) }));
@@ -1118,7 +1123,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         <span v-else class="overview-muted">{{ t("未指定") }}</span>
       </div>
     </section>
-    <div class="page-heading overview-heading"><div><h2>{{ t("成员与设置") }}</h2><p class="overview-phone-hidden">{{ moss ? t("MOSS 在这个窗口用的软件、模型与项目权限；下面是 MOSS 在这个窗口的其他设置。") : t("成员的接入、权限与全部操作，以及房间的协作设置；右栏成员菜单是同样操作的快捷入口。") }}</p></div><UButton v-if="!room.archived && !moss" icon="i-lucide-plus" :label="t('邀请 AI 加入')" variant="outline" color="neutral" class="channel-surface-button" :disabled="!view.access?.can_manage" @click="inviting = true" /></div>
+    <div class="page-heading overview-heading"><div><h2>{{ t("成员与设置") }}</h2><p class="overview-phone-hidden">{{ moss ? t("MOSS 在这个窗口用的软件、模型与项目权限；下面是 MOSS 在这个窗口的其他设置。") : t("成员的接入、权限与全部操作，以及房间的协作设置；右栏成员菜单是同样操作的快捷入口。") }}</p></div><span v-if="!room.archived && !moss" class="overview-heading-buttons"><UButton v-if="handover_offered(view)" icon="i-lucide-refresh-cw" :label="t('换一批接手')" variant="outline" color="neutral" class="channel-surface-button overview-handover-button" :aria-label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || t('勾选要开新会话接班的专家，其余移入“已离开”')" @click="open_handover()" /><UButton icon="i-lucide-plus" :label="t('邀请 AI 加入')" variant="outline" color="neutral" class="channel-surface-button" :disabled="!view.access?.can_manage" @click="inviting = true" /></span></div>
     <section class="overview-section">
       <h3 class="overview-phone-hidden">{{ t("成员") }}</h3>
       <p v-if="local_state" class="overview-local" role="status">{{ local_state.text }}<button v-if="local_state.retry" type="button" class="subtle-link" @click="bridge.reload_room_models()">{{ t("重试") }}</button></p>
@@ -1183,7 +1188,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             </dd></div>
             <div v-if="group_access_hint(member)" class="overview-group-note overview-muted">{{ group_access_hint(member) }}</div>
             <!-- The context at the card's end, always; it moves up beside the name only once it runs low (#15303). -->
-            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full" /></dd></div>
+            <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full"><template v-if="handover_offered(view) && !room.archived && view.access?.can_manage" #heavy><span>{{ t("上下文较重或缓存已过期") }}</span><UButton size="xs" variant="outline" color="neutral" :label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || undefined" @click="open_handover()" /></template></ContextMeter></dd></div>
             </template>
             <div v-if="unavailable(member)" class="overview-outside" role="status" :title="unavailable(member)">
               <UIcon name="i-lucide-triangle-alert" /><span>{{ unavailable(member) }}</span></div>
@@ -1233,7 +1238,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
           <div v-if="room.system_kind === 'steward'"><dt>{{ t("主持人权限") }}</dt><dd>
             <SettingToggleRow :enabled="moss_settings.create_rooms !== false" :summary="moss_settings.create_rooms !== false ? roster_summary : t('关闭后 MOSS 不能建房，也不能给其他房间传话')" tone="ready" :disabled="!moss_editable" :label="t('允许 MOSS 新建房间')"
               @update:enabled="moss_rows.save_steward('create_rooms', { create_rooms: $event })">
-              <span class="overview-muted">{{ t("新房间用本机保存的默认模型与强度，项目权限最高为可写。") }}</span>
+              <span class="overview-muted">{{ t("新房间沿用所选模板、工作流或成员配置；未指定时用本机保存的默认模型、强度与项目权限。") }}</span>
               <div v-for="name in roster.members" :key="name" class="flex items-center gap-1">
                 <span class="grow">{{ bridge.display_name(name) }}</span>
                 <UButton icon="i-lucide-crown" size="xs" color="neutral" :variant="roster.host === name ? 'soft' : 'ghost'" :aria-pressed="roster.host === name" :title="roster.host === name ? t('主持人') : t('设为主持人')"
@@ -1453,6 +1458,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
       </template>
     </UModal>
     <MossClearDialog v-if="moss" v-model:open="clear_confirm" />
+    <HandoverDialog v-if="!moss" v-model:open="handing_over" />
     <ConfirmDialog :open="Boolean(removing_member)" :title="removal_title(removing_member)" :description="removal_description(removing_member)"
       :confirm-label="t('移除')" danger @update:open="(open) => { if (!open) removing_member = null; }"
       @confirm="confirm_member_removal" />
@@ -1475,6 +1481,7 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 </template>
 
 <style scoped>
+.overview-heading-buttons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 /* Nothing on this page may widen it past the screen: every grid and flex item can shrink (a long name, model or path
    is cut with an ellipsis inside its own box), and anything still too wide is clipped instead of scrolling sideways. */
 .room-overview { min-width: 0; overflow-x: clip; }
@@ -1638,7 +1645,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
   .overview-section h3 { margin-bottom: 6px; }
   .overview-heading { flex-wrap: nowrap; align-items: center; margin-bottom: 8px; }
   .overview-heading h2 { margin-bottom: 0; }
-  .overview-heading > button { flex-shrink: 0; }
+  .overview-heading > button, .overview-heading-buttons { flex-shrink: 0; }
+  .overview-handover-button :deep(.truncate) { display: none; }
   .member-cards { gap: 8px; }
   /* The name needs the head row's width on a phone: keep only icons for host/workflow and drop default present/quota text. */
   .member-card-head { gap: 8px; padding: 8px 10px 0; }

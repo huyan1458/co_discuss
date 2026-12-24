@@ -24,7 +24,7 @@ const LOCAL_ONLY_ACTIONS = new Set(['room-config', 'api-key-reveal']);
 // A private, loopback or link-local host: another device may not make this computer contact one by joining an invite.
 const PRIVATE_HOST = /^(localhost|.*\.localhost|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::1?|f[cd][0-9a-f]*:.*|fe80:.*)\]$)/i;
 // Commands that put a member to work in a room with the access they name, and room templates that start such rooms.
-const WRITE_COMMANDS = new Set(['start', 'room-member', 'room-member-access', 'room-restore', 'room-fork', 'templates']);
+const WRITE_COMMANDS = new Set(['start', 'room-member', 'room-member-access', 'room-handover', 'room-restore', 'room-fork', 'templates']);
 
 /** True when `target` is `root` or lies inside it; Windows compares without case. */
 function inside(root, target) {

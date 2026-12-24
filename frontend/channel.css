@@ -946,8 +946,11 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
 [data-reka-popper-content-wrapper]:has(> .channel-key-tip), .channel-key-tip { pointer-events: none; }
 @media (hover: hover) and (pointer: fine) {
   .channel-message-toolbar { opacity: 0; pointer-events: none; transition: opacity .12s; }
-  .channel-message:hover .channel-message-toolbar, .channel-message:focus-within .channel-message-toolbar, .channel-message-toolbar:has([data-state="open"]) { opacity: 1; pointer-events: auto; }
-  .channel-working-strip:is(:hover, :focus-within) .channel-message-toolbar { opacity: 1; pointer-events: auto; }
+  /* Direct child combinators (`>`) let Blink invalidate only the header action column on `:hover` instead of walking the card's entire Markdown body subtree. */
+  .channel-message:hover > .channel-message-header > .channel-message-actions > .channel-message-stack > .channel-message-toolbar,
+  .channel-message:focus-within > .channel-message-header > .channel-message-actions > .channel-message-stack > .channel-message-toolbar,
+  .channel-message-toolbar:has([data-state="open"]),
+  .channel-working-strip:is(:hover, :focus-within) > .channel-message-actions > .channel-message-stack > .channel-message-toolbar { opacity: 1; pointer-events: auto; }
 }
 @media (min-width: 701px) {
   .channel-conversation, .room-welcome { --message-action-width: 40px; --message-action-gap: 8px; --message-inset-end: calc(16px + var(--message-action-width) + var(--message-action-gap)); }
@@ -973,14 +976,14 @@ button.channel-topic-bounds:hover { color: var(--ui-text-toned); text-decoration
   .channel-message-visual:is(:hover, :has(.channel-inline-html.is-hovered, .channel-visual-tools button:focus-visible)) > .channel-visual-tools {
     opacity: 1; pointer-events: auto;
   }
-  /* One rail owner at a time, even when the message toolbar sticks beside this visual. */
-  .channel-message:has(.channel-message-visual:hover, .channel-inline-html.is-hovered, .channel-visual-tools button:focus-visible):not(:has(.channel-message-toolbar :focus-visible, .channel-message-toolbar [data-state="open"])) .channel-message-toolbar {
+  /* One rail owner at a time, even when the message toolbar sticks beside this visual. Scoped to `.has-visual` so plain cards pay no `:has(:hover)` invalidation while scrolling. */
+  .channel-message.has-visual:has(.channel-message-visual:hover, .channel-inline-html.is-hovered, .channel-visual-tools button:focus-visible):not(:has(.channel-message-toolbar :focus-visible, .channel-message-toolbar [data-state="open"])) .channel-message-toolbar {
     visibility: hidden; pointer-events: none;
   }
-  .channel-message:has(.channel-message-toolbar :focus-visible, .channel-message-toolbar [data-state="open"]) .channel-visual-tools {
+  .channel-message.has-visual:has(.channel-message-toolbar :focus-visible, .channel-message-toolbar [data-state="open"]) .channel-visual-tools {
     opacity: 0; pointer-events: none;
   }
-  .channel-message:has(.channel-message-visual:hover, .channel-inline-html.is-hovered)::after { pointer-events: none; }
+  .channel-message.has-visual:has(.channel-message-visual:hover, .channel-inline-html.is-hovered)::after { pointer-events: none; }
   .channel-visual-tools :is(.channel-visual-tools-label, .channel-visual-tools-divider),
   .channel-visual-collapsed-action,
   .channel-message-visual.is-collapsed .channel-visual-tool:not(:nth-child(2)) { display: none; }

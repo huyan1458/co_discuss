@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>coupon-ledger 并发压测对比 / Concurrency Stress Test</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #17191f;
+    --muted: #616773;
+    --border: #e2e5eb;
+    --ok: #16a34a;
+    --replay: #2563eb;
+    --reject: #64748b;
+    --over: #dc2626;
+    --accent: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111318;
+      --card: #181b22;
+      --text: #edf0f5;
+      --muted: #9aa3b2;
+      --border: #2a2f3a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .wrap { max-width: 920px; margin: 0 auto; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 14px; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { font-size: 13px; color: var(--muted); }
+  .controls {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+  .ctrl { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  input[type="range"] { width: 150px; accent-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .card h2 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; color: #fff; font-weight: 600; }
+  .badge.bad { background: var(--over); }
+  .badge.good { background: var(--ok); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+  .stat { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+  .stat .k { font-size: 11px; color: var(--muted); }
+  .stat .v { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .v.bad { color: var(--over); }
+  .stat .v.good { color: var(--ok); }
+  .bars { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow: auto; }
+  .row { display: grid; grid-template-columns: 38px 1fr 78px; align-items: center; gap: 6px; font-size: 11px; }
+  .track { position: relative; height: 12px; border-radius: 4px; background: color-mix(in srgb, var(--border) 60%, transparent); overflow: hidden; }
+  .bar { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+  .bar.ok { background: var(--ok); }
+  .bar.replay { background: var(--replay); }
+  .bar.reject { background: var(--reject); }
+  .bar.over { background: var(--over); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 12px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>coupon-ledger 并发扣费压测对比</h1>
+    <span class="sub">初始余额 100 · 单次扣减 100 · 模拟交互模型（演示附件，零外链）</span>
+  </div>
+
+  <div class="controls">
+    <label class="ctrl">
+      并发请求数 <strong id="concVal">10</strong>
+      <input id="conc" type="range" min="2" max="24" value="10">
+    </label>
+    <label class="ctrl">
+      篡改金额重试数 <strong id="tamperVal">2</strong>
+      <input id="tamper" type="range" min="0" max="6" value="2">
+    </label>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>修复前：SELECT 后 UPDATE (TOCTOU) <span class="badge bad">P0 超扣</span></h2>
+      <div class="stats" id="badStats"></div>
+      <div class="bars" id="badBars"></div>
+    </section>
+    <section class="card">
+      <h2>修复后：原子 UPDATE + 幂等校验 <span class="badge good">全绿通过</span></h2>
+      <div class="stats" id="goodStats"></div>
+      <div class="bars" id="goodBars"></div>
+    </section>
+  </div>
+
+  <div class="legend">
+    <span><i class="dot" style="background:var(--ok)"></i>正常扣减成功</span>
+    <span><i class="dot" style="background:var(--over)"></i>超扣 / 篡改金额静默放行</span>
+    <span><i class="dot" style="background:var(--reject)"></i>原子条件拒绝 / 冲突拦截</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  const concInput = document.getElementById("conc");
+  const tamperInput = document.getElementById("tamper");
+  const concVal = document.getElementById("concVal");
+  const tamperVal = document.getElementById("tamperVal");
+  const badStats = document.getElementById("badStats");
+  const goodStats = document.getElementById("goodStats");
+  const badBars = document.getElementById("badBars");
+  const goodBars = document.getElementById("goodBars");
+
+  function renderStats(el, items) {
+    el.innerHTML = items.map(it =>
+      `<div class="stat"><div class="k">${it.k}</div><div class="v ${it.cls || ""}">${it.v}</div></div>`
+    ).join("");
+  }
+
+  function renderBars(el, rows) {
+    el.innerHTML = rows.map(r =>
+      `<div class="row"><span>#${r.id}</span><div class="track"><div class="bar ${r.cls}" style="left:${r.left}%;width:${r.width}%"></div></div><span>${r.label}</span></div>`
+    ).join("");
+  }
+
+  function update() {
+    const n = Number(concInput.value);
+    const t = Number(tamperInput.value);
+    concVal.textContent = String(n);
+    tamperVal.textContent = String(t);
+
+    // Deterministic illustration of the TOCTOU window: several early arrivals read remaining=100 before commit.
+    const badPassed = Math.min(n, Math.max(2, Math.round(n * 0.4)));
+    const badRows = [];
+    for (let i = 1; i <= n; i++) {
+      const start = Math.round(((i - 1) / Math.max(1, n)) * 35);
+      if (i === 1) {
+        badRows.push({ id: i, cls: "ok", left: start, width: 32, label: "扣减 100" });
+      } else if (i <= badPassed) {
+        badRows.push({ id: i, cls: "over", left: start, width: 34, label: "超扣 100" });
+      } else {
+        badRows.push({ id: i, cls: "reject", left: start, width: 22, label: "余额不足" });
+      }
+    }
+    for (let j = 1; j <= t; j++) {
+      badRows.push({ id: n + j, cls: "over", left: 68, width: 24, label: "篡改放行" });
+    }
+    const badFinal = 100 - badPassed * 100;
+    renderStats(badStats, [
+      { k: "成功/超扣", v: `1 / ${badPassed - 1}`, cls: "bad" },
+      { k: "最终余额", v: String(badFinal), cls: "bad" },
+      { k: "篡改放行", v: String(t), cls: t > 0 ? "bad" : "" },
+    ]);
+    renderBars(badBars, badRows);
+
+    const goodRows = [];
+    for (let i = 1; i <= n; i++) {
+      const start = Math.round(((i - 1) / Math.max(1, n)) * 42);
+      if (i === 1) {
+        goodRows.push({ id: i, cls: "ok", left: start, width: 24, label: "唯一成功" });
+      } else {
+        goodRows.push({ id: i, cls: "reject", left: start, width: 16, label: "安全拒绝" });
+      }
+    }
+    for (let j = 1; j <= t; j++) {
+      goodRows.push({ id: n + j, cls: "reject", left: 72, width: 20, label: "参数冲突 409" });
+    }
+    renderStats(goodStats, [
+      { k: "成功/超扣", v: "1 / 0", cls: "good" },
+      { k: "最终余额", v: "0", cls: "good" },
+      { k: "篡改拦截", v: `${t} / ${t}`, cls: "good" },
+    ]);
+    renderBars(goodBars, goodRows);
+  }
+
+  concInput.addEventListener("input", update);
+  tamperInput.addEventListener("input", update);
+  update();
+})();
+</script>
+</body>
+</html>

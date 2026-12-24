@@ -2,9 +2,27 @@
 @import "@nuxt/ui";
 @import "./loading/loading.css";
 @source "./";
-/* Unused Nuxt UI components (ChangelogVersion, User) generate `:is(:where(.group):has(:focus-visible) *)`, which any
-   element may match: every DOM change then restyles the whole page (measured ~1s per room refresh on long rooms). */
-@source not inline("group-has-focus-visible/changelog-version-image:scale-105 group-has-focus-visible/user:scale-115");
+/* Unused Nuxt UI components (BlogPost, ChangelogVersion, ChatMessage actions, User, Marquee) generate
+   `:is(:where(.group):has(:focus-visible) *)` and `:is(:where(.group):hover *)`. In Blink's RuleFeatureSet, outer
+   `:is(:hover *)` and `:is(:hover ~ *)` without an explicit class outside `:is()` register in the global `:hover`
+   universal invalidation set (`allDescendantsMightBeInvalid: true`), forcing every hovered card during transcript
+   scroll to recalculate styles across thousands of descendants. Exclude unused named groups and rewrite `group-hover`
+   / `peer-hover` with explicit `.group:hover &` / `.peer:hover ~ &` selectors so Blink scopes hover invalidation to `.group` elements only. */
+@source not inline("group-has-focus-visible/changelog-version-image:scale-105 group-has-focus-visible/user:scale-115 group-hover/blog-post:scale-110 group-hover/blog-post:shadow-none group-hover/blog-post:rounded-b-none group-hover/blog-post:rounded-e-none group-hover/changelog-version-image:scale-105 group-hover/message:opacity-100 group-hover/user:scale-115 group-hover:[animation-play-state:paused] [&_a:hover>code]:border-primary [&_a:hover>code]:text-primary");
+@custom-variant group-hover {
+  @media (hover: hover) {
+    .group:hover & {
+      @slot;
+    }
+  }
+}
+@custom-variant peer-hover {
+  @media (hover: hover) {
+    .peer:hover ~ & {
+      @slot;
+    }
+  }
+}
 
 /* Override @nuxt/ui scale-in/scale-out (.95 ↔ 1): non-integer CSS scale warps glyphs at 1x DPI and snaps text when the
    compositor layer demotes at animation end (affects UModal, UPopover, UDropdownMenu, UContextMenu, USelect, UTooltip). */

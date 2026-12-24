@@ -14,6 +14,7 @@ import { cache_health, clock, save_settings, set_family_ttl, settings, use_clock
 import { use_detail_popover } from "./detail-popover.js";
 import { t } from "./i18n.js";
 import { context_fraction, tokens } from "./quota.js";
+import { handover_suggested } from "./handover.js";
 
 const props = defineProps({
   // The member's usage report from the room view (`free.members[].usage`).
@@ -182,6 +183,7 @@ const label = computed(() => fraction.value === null ? t('上下文已用 {used}
         </div>
 
         <div v-if="$slots.actions" class="context-meter-actions"><slot name="actions" /></div>
+        <div v-if="$slots.heavy && handover_suggested(fraction, fresh)" class="context-meter-actions"><slot name="heavy" /></div>
       </div>
     </template>
   </UPopover>

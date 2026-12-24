@@ -2088,7 +2088,8 @@ def free_view_snapshot(connection, room_id):
     chains = [{**chain, **asks.get(chain["chain_id"], {})} for chain in chains]
     checkin = connection.execute("SELECT interval_seconds,due_at FROM free_host_checkins WHERE room_id=?", (room_id,)).fetchone()
     failure_wakes = room_failure_wakes(connection, room_id)
-    return {"failure_wakes": failure_wakes, "host_checkin": {"minutes": checkin["interval_seconds"] // 60, "due_at": checkin["due_at"]} if checkin else None,
+    return {"handover": latest_handover(connection, room_id),
+            "failure_wakes": failure_wakes, "host_checkin": {"minutes": checkin["interval_seconds"] // 60, "due_at": checkin["due_at"]} if checkin else None,
             "members": members, "host_terms": host_terms(connection, room_id), "ended_externals": external_members.ended_view(connection, room_id),
             "requests": requests[::-1], "executions": recent_executions(connection, room_id),
             "waits": open_room_waits(connection, room_id),
@@ -2097,6 +2098,20 @@ def free_view_snapshot(connection, room_id):
             "queued_messages": queue_view(connection, room_id), "questions": questions.room_questions_view(connection, room_id),
             "dispatches": dispatch_modes(connection, room_id, {row["message_id"] for row in requests if row["created_by"] == "host"}),
             "quotas": account_quotas(connection, {member["usage"]["account"] for member in members if member["usage"]})}
+
+
+def latest_handover(connection, room_id):
+    """Allow runner restarts to find the last change even after the event page has moved on."""
+    row = connection.execute("""SELECT id,data FROM room_events WHERE room_id=? AND kind='handover.completed'
+                                ORDER BY id DESC LIMIT 1""", (room_id,)).fetchone()
+    if not row:
+        return None
+    data = json.loads(row["data"])
+    receipt = data["receipt"]
+    stale = connection.execute("SELECT 1 FROM message_withdrawals WHERE message_id=?", (data["message_id"],)).fetchone()
+    return {"id": row["id"], "message_id": data["message_id"], "cutoff_id": data["cutoff_id"],
+            "member_map": receipt["member_map"], "stopped_execution_ids": receipt["stopped_execution_ids"],
+            "stale": bool(stale)}
 
 
 def require_member(connection, room_id, token, name=None):
@@ -6333,6 +6348,13 @@ def retract_message(connection, room_id, message_id, token):
     connection.execute("UPDATE member_requests SET status='cancelled' WHERE message_id=? AND status='pending'", (message_id,))
     connection.execute("DELETE FROM free_queue WHERE message_id=?", (message_id,))
     connection.execute("INSERT INTO message_withdrawals (message_id,kind,created_at) VALUES (?,'retracted',?)", (message_id, int(time.time())))
+    # Cards may quote the withdrawn source even when it is not an explicit #ID
+    # (e.g. the original request). Retain their audit headers, discard stale excerpts.
+    for card in connection.execute("""SELECT m.id FROM messages m JOIN message_details d ON d.message_id=m.id
+            WHERE m.room_id=? AND m.id>? AND d.kind='handover'""", (room_id, message_id)).fetchall():
+        hidden = Text("来源消息已撤回，交接内容已隐藏。")
+        connection.execute("UPDATE messages SET text=? WHERE id=?", (hidden, card["id"]))
+        save_text(connection, "message", card["id"], "text", hidden)
     settle_batches(connection, room_id)
     return {"message_id": message_id, "text": message["text"], "duplicate": False}
 
@@ -6581,7 +6603,7 @@ def add_member(connection, room_id, token, payload, now, *, acting_token=""):
     return result
 
 
-def _admit_member(connection, room_id, payload, now, *, batch=False):
+def _admit_member(connection, room_id, payload, now, *, batch=False, enqueue=True):
     member = member_value(payload)
     existing = connection.execute("SELECT * FROM room_members WHERE room_id=? AND name=? AND status<>'removed'", (room_id, member["name"])).fetchone()
     if existing and existing["status"] == "active" and existing["token_hash"] == token_hash(member["token"]) and all(
@@ -6601,7 +6623,8 @@ def _admit_member(connection, room_id, payload, now, *, batch=False):
         label, description = identity
         _write_labels(connection, room_id, {"labels": {member["name"]: label}})
         _write_descriptions(connection, room_id, {"descriptions": {member["name"]: description}})
-    queue_invited_expert(connection, room_id, member["name"], now)
+    if enqueue:
+        queue_invited_expert(connection, room_id, member["name"], now)
     return member["name"], identity
 
 

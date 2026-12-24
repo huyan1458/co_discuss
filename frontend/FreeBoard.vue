@@ -28,6 +28,8 @@ import { adapter_profile } from "../runner/adapters/profiles.mjs";
 import { access_choice_checked, access_choices, busy, same_model_source, shared_choices, member_actions, member_efforts, member_model_settings, pick_member_model, project_files, save_member_model } from "./member-actions.js";
 import { member_quota, member_usage, quota_state } from "./quota.js";
 import ContextMeter from "./ContextMeter.vue";
+import HandoverDialog from "./HandoverDialog.vue";
+import { handover_blocked, handover_offered } from "./handover.js";
 import MemoBlock from "./memo-block.js";
 import ExternalMemberDialog from "./ExternalMemberDialog.vue";
 import { copy_seat_link, declined, external_of, external_tag, revoke_member } from "./external-members.js";
@@ -135,6 +137,14 @@ const speaking_order = ref(null);
 const selection = ref(null);
 const selection_anchor = ref("");
 const confirming_removal = ref(false);
+// 换一批接手 (#40468): from the multi-select only the picked members start checked; from a heavy context every member.
+const handing_over = ref(false);
+const handover_preselect = ref([]);
+function open_handover(members = []) {
+  if (handover_blocked(view.value)) return;
+  handover_preselect.value = members.filter(member => member.status === "active").map(member => member.name);
+  handing_over.value = true;
+}
 const confirming_away_removal = ref(false);
 const away_removing = ref(false);
 // The member whose 移除 from its menu waits for confirmation.
@@ -606,7 +616,9 @@ const batch_menu = computed(() => {
     ? { disabled: true, description: t("所选成员已全部离开") }
     : presence;
   return [[{ type: "label", label: t("已选 {count} 位", { count: members.length }) }], settings,
-    [{ ...away_item, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
+    [...(handover_offered(view.value) ? [{ label: t("换一批接手…"), icon: "i-lucide-refresh-cw", disabled: Boolean(handover_blocked(view.value)),
+      description: handover_blocked(view.value) || undefined, onSelect: () => open_handover(members) }] : []),
+      { ...away_item, label: t("离开"), icon: "i-lucide-log-out", onSelect: () => change_selected_presence("away") },
       { ...presence, label: t("移除"), icon: "i-lucide-trash-2", color: "error", onSelect: () => { confirming_removal.value = true; } }]];
 });
 
@@ -880,7 +892,7 @@ watch(() => room.value.id, () => { starting.value = false; });
             <div class="pb-member-body" :data-member="member.name">
               <div class="pb-member-name"><MemberNameEdit :name="member.name" :editable="can_describe" /><UIcon v-if="member.role === 'host'" name="i-lucide-crown" :title="t('主持人')" /><UIcon v-else-if="member.observer" name="i-lucide-eye" class="pb-member-observer" :title="t('旁观席')" /><small translate="no" class="notranslate" :title="member_tag(member, false) || undefined">{{ member_tag(member) }}</small></div>
               <div v-if="member_setup(member) || in_workflow(member.name)" class="pb-member-model" :title="external_of(member) ? external_tag(member, clock, { full: true }) : bridge.participant_session_hint(member.name, room, view.launch.room_models)"><small v-if="in_workflow(member.name)" class="pb-workflow-member" :title="t('来自工作流「{value1}」', { value1: workflow.label })">{{ t('工作流') }}</small>{{ member_setup(member) }}</div>
-              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage" /></div>
+              <div class="pb-member-status" :class="`is-${member_tone(member)}`"><span class="pb-dot"></span><span class="pb-member-status-text" :title="member.execution?.status === 'failed' ? member.execution.result : member.execution?.stale || member.held_until || protection_of(member)?.paused ? member_status(member, item.state) : undefined">{{ member_status(member, item.state) }}</span><span v-if="quota_state(member_quota(view, member.name))" class="pb-member-quota">{{ quota_state(member_quota(view, member.name)) }}</span><SpeedBadge v-if="member_speed_tier(member)" class="pb-speed-badge" :tier="member_speed_tier(member)" size="xs" /><ContextMeter :usage="member_usage(view, member.name)" :member="member" mode="row" class="pb-member-usage"><template v-if="handover_offered(view) && view.access?.can_manage && !room.archived" #heavy><span>{{ t("上下文较重或缓存已过期") }}</span><UButton size="xs" variant="outline" color="neutral" :label="t('换一批接手')" :disabled="Boolean(handover_blocked(view))" :title="handover_blocked(view) || undefined" @click="open_handover()" /></template></ContextMeter></div>
             </div>
             <UDropdownMenu :open="menu_open === member.name" @update:open="toggle_member_menu(member, $event)" :items="member_menu(member)" :content="{ align: 'end' }" :ui="{ content: 'channel-menu pb-member-menu' }"><UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" size="xs" class="pb-member-more" :aria-label="t('{value1} 的更多操作', { value1: member.name })" /><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UDropdownMenu>
             </div><template #access-label="{ item }"><span class="block" :title="item.title">{{ item.label }}</span></template><template #access-description="{ item }"><span class="block" :title="item.title">{{ item.description }}</span></template></UContextMenu>
@@ -908,6 +920,7 @@ watch(() => room.value.id, () => { starting.value = false; });
         <UButton :label="t('取消')" size="xs" color="neutral" variant="ghost" @click="stop_selection" />
       </div>
       <UButton v-else-if="!room.archived" icon="i-lucide-plus" :label="t('邀请 AI 加入')" size="sm" color="neutral" variant="outline" class="pb-action pb-action-block pb-action-add" @click="invite_workflow_id = ''; inviting = true" />
+      <HandoverDialog v-model:open="handing_over" :preselect="handover_preselect" />
       <ConfirmDialog v-model:open="confirming_removal" :title="t('移除所选成员？')" :description="t('所选成员将移出房间名单。')" :items="selected_members.map(member => bridge.display_name(member.name))"
         :confirm-label="t('移除')" danger @confirm="change_selected_presence('remove')" />
       <ConfirmDialog v-model:open="confirming_away_removal" :title="t('移除全部已离开成员？')" :description="t('以下已离开的成员将移出房间名单。')" :items="away_removable.map(member => bridge.display_name(member.name))"

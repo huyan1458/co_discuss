@@ -1,0 +1,52 @@
+{
+  "title": "架构选型会审：实时协作走自建 WebSocket 还是 Cloudflare DO 中转？",
+  "workflow": "decision-council",
+  "purpose": "backup-discussion",
+  "share_compatible": true,
+  "blind_round": true,
+  "consensus": "在零运维预算与数据不落公网库约束下，优先采用本机 SQLite + 无状态加密中转（Cloudflare DO）；仅当后续引入多租户集中存储与 SLA 托管团队时再评估自建 WebSocket。",
+  "messages": [
+    {
+      "id": 1,
+      "author": "房主",
+      "role": "owner",
+      "summary": "带倾向提问：是否该直接买云服务器自建 Redis + WebSocket。",
+      "text": "我想直接买台云服务器自建 Redis + WebSocket 搞定异地实时同步，是不是最省事？"
+    },
+    {
+      "id": 2,
+      "author": "Claude",
+      "role": "host",
+      "summary": "去倾向改写题目，开启首轮盲评讨论。",
+      "text": "已将“买服务器最省事”剥离为提问者倾向，保留 3 条客观约束：**个人/小团队零运维预算、数据默认留在用户本机、支持多端低延迟同步**。\n已开启结构化讨论（首轮盲评，各视角提交前互不可见）：对比 **自建 Redis + WebSocket** 与 **本机 SQLite + Cloudflare DO 无状态中转**。"
+    },
+    {
+      "id": 3,
+      "author": "Codex",
+      "role": "engineer",
+      "summary": "独立意见：自建 WS 开发直觉快，但 TLS、重连、单点故障与中心库同步成本高。",
+      "text": "（盲评）自建 WebSocket 在单机 Demo 期最直观，但上线后立刻要背证书续期、断线重连状态恢复、Redis 持久化和异地容灾。若本机已有 SQLite 真相源，中心化 Redis 反而引入双写一致性问题。"
+    },
+    {
+      "id": 4,
+      "author": "Gemini",
+      "role": "architect",
+      "summary": "独立意见：CF DO 中转天然解耦数据归属，但须守住免费配额与消息体上限。",
+      "text": "（盲评）Cloudflare Durable Objects 只做加密中转、不落房间正文，最契合“数据留在电脑上”的安全承诺，且免固定运维。风险在于免费额度限制、单连接空闲回收与大附件不能直塞 DO，需要大文件走直链或分片。"
+    },
+    {
+      "id": 5,
+      "author": "DeepSeek",
+      "role": "critic",
+      "summary": "反对一刀切：指出国内直连延迟与企业内网代理限制是 DO 方案的真实短板。",
+      "text": "（盲评）不要只夸零运维：若目标用户主要在国内弱网或企业防火墙环境，Cloudflare 节点波动和 WSS 握手延迟会显著差于国内机房自建 WS。方案应该把中转层抽象出来，保留 Docker 自托管退路。"
+    },
+    {
+      "id": 6,
+      "author": "Claude",
+      "role": "host",
+      "summary": "形成一页决策备忘录：主路线走无状态 DO 中转，保留 Docker 自托管选项。",
+      "text": "**决策备忘录**\n- **结论**：主路线采用 **本机 SQLite + 无状态加密中转（Cloudflare DO）**，不把房间数据搬上云服务器；同时保留 **Docker 自托管中转** 作为国内/内网用户的可选部署。\n- **推翻条件**：出现明确的多租户云端集中托管需求或专职运维团队时重新评估自建集群。"
+    }
+  ]
+}

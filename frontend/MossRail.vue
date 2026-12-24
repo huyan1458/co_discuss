@@ -766,14 +766,15 @@ const loaded_work = computed(() => {
             </label>
           </div>
           <p class="sched-foot">{{ t("Bot 交回回答后，平台把回答和附件发给该房间的主持人；Bot 的内容只作材料。") }}</p>
-          <div class="sched-group">
-            <button type="button" class="sched-row sched-save"
-              :disabled="schedule_saving || !schedule_draft.prompt.trim() || schedule_prompt_over || !/^\d{2}:\d{2}$/.test(schedule_draft.at)"
-              :title="schedule_prompt_over ? t('任务提示词不能超过 {limit} 字（当前 {count} 字）', { limit: SCHEDULE_PROMPT_MAX, count: schedule_prompt_length }) : undefined"
-              @click="save_schedule">
-              <UIcon v-if="schedule_saving" name="i-lucide-loader-circle" class="animate-spin" />{{ t("保存") }}
-            </button>
-          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="sched-footer">
+          <UButton color="neutral" variant="ghost" :label="t('取消')" :disabled="schedule_saving" @click="schedule_open = false" />
+          <UButton class="channel-primary-button" :label="t('保存')" :loading="schedule_saving"
+            :disabled="schedule_saving || !schedule_draft.prompt.trim() || schedule_prompt_over || !/^\d{2}:\d{2}$/.test(schedule_draft.at)"
+            :title="schedule_prompt_over ? t('任务提示词不能超过 {limit} 字（当前 {count} 字）', { limit: SCHEDULE_PROMPT_MAX, count: schedule_prompt_length }) : undefined"
+            @click="save_schedule" />
         </div>
       </template>
     </USlideover>
@@ -873,7 +874,6 @@ const loaded_work = computed(() => {
 .sched-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sched-count { font-variant-numeric: tabular-nums; }
 .sched-count.is-over { color: var(--ui-error); font-weight: 500; }
-.sched-save { justify-content: center; gap: 6px; width: 100%; color: var(--channel-accent, var(--ui-primary)); font-weight: 600; }
-.sched-save:disabled { color: var(--ui-text-muted); cursor: not-allowed; }
+.sched-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
 .sched-settings.is-off .sched-dim { opacity: .55; }
 </style>

@@ -1144,9 +1144,9 @@ function recall(event, step) {
 .term-step { position: relative; }
 .term-when { position: absolute; top: 0; right: 0; padding-left: 3ch; color: var(--term-faint); font-size: 11.5px; white-space: nowrap;
   font-variant-numeric: tabular-nums; pointer-events: none; }
-.term-when > * { display: none; }
+.term-when > :is(.term-took, .term-clock) { display: none; }
 .term-block:hover .term-when { background: linear-gradient(to right, transparent, var(--term-bg) 2ch); }
-.term-block:hover .term-when > * { display: inline; }
+.term-block:hover .term-when > :is(.term-took, .term-clock) { display: inline; }
 .term-block:hover .term-took + .term-clock::before { content: " · "; }
 .has-aside { --term-aside: 150px; }
 .has-aside .term-turn { margin-right: calc(-1 * var(--term-aside)); padding-right: var(--term-aside); }

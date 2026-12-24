@@ -641,5 +641,10 @@
   "{minutes} 分钟": "{minutes} min",
   "上下文较大，换话题建议压缩或新开会话": "Large context — compact or start a new session for a new topic",
   "按厂商典型时长估算，服务端可能提前回收": "Estimated by typical TTL; may evict early",
-  "显示缓存保鲜": "Show cache freshness"
+  "显示缓存保鲜": "Show cache freshness",
+  "已换新一批专家接手：{host}（主持）等 {count} 人 · 交接截至 #{until}": "A new team took over: {host} (host) and others, {count} in all · handover up to #{until}",
+  "已换新一批专家接手：{host}（主持）等 {count} 人": "A new team took over: {host} (host) and others, {count} in all",
+  "交接卡片": "Handover card",
+  "展开或收起交接内容": "Show or hide the handover",
+  "含房主嘱咐": "Owner's note"
 }

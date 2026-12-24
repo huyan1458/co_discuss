@@ -125,6 +125,228 @@ class FreeRoomTests(unittest.TestCase):
         return [(item["id"], item["text"], item["withdrawn"]) for item in self.request(f"{self.path}/messages{query}")[1]["messages"]]
 
 
+class HandoverTests(FreeRoomTests):
+    def test_local_handover_routes(self):
+        self.server.local_launch = True
+        self.server.connections_file = Path(self.directory.name) / "connections.json"
+        origin = "https://example.test"
+        self.server.connections_file.write_text(json.dumps({"sites": {origin: {"token_hash": "a"*64}}}), encoding="utf-8")
+        for command in ("room-handover", "room-handover-unlock"):
+            url = f"{self.base}/api/local/{command}"
+            preflight = Request(url, method="OPTIONS", headers={"Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-codiscuss-local,x-codiscuss-connection"})
+            with urlopen(preflight, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+            request = Request(url, headers={"X-CoDiscuss-Local": "1", "X-Discussion-Token": self.owner,
+                              "Content-Type": "application/json"}, data=json.dumps({
+                                  "room_id": self.room["id"], "site": origin, "access_file": "ignored"}).encode())
+            with mock.patch("backend.server.DiscussionHandler.local_command_result", return_value=(200, {"ok": True})) as run:
+                with urlopen(request, timeout=10) as response:
+                    self.assertEqual(json.load(response), {"ok": True})
+                self.assertEqual(run.call_args.args[:2], (command, {"room_id": self.room["id"], "site": self.base,
+                                                                    "entry": "web", "token": self.owner}))
+
+    def test_card_facts_and_live_replay_snapshot(self):
+        self.say("开始")
+        cutoff = self.messages()[0][0]
+        body = dict(self.payload(self.plan()), owner_note="先核对🙂\n\n再继续")
+        first = self.post(body)
+        self.assertEqual(first["free"]["handover"]["member_map"], first["member_map"])
+        self.assertEqual(first["member_map"]["Claude-2"], first["host_id"])
+        second = self.post(self.payload(self.plan(), "Claude-3"))
+        replay = self.post(body)
+        self.assertTrue(replay["duplicate"])
+        self.assertEqual(replay["message_id"], first["message_id"])
+        self.assertEqual(replay["free"]["handover"]["message_id"], second["message_id"])
+        cards = self.request(self.path + "/messages?kind=handover")[1]["messages"]
+        self.assertEqual(cards[0]["handover"], dict(host="Claude-2", members=["Claude-2"],
+                         cutoff_id=cutoff, owner_note=body["owner_note"]))
+        self.assertEqual(cards[1]["handover"]["host"], "Claude-3")
+        self.assertEqual(cards[1]["handover"]["owner_note"], "")
+        detail = self.request(f"{self.path}/messages/{first['message_id']}")[1]
+        self.assertEqual(detail["handover"], cards[0]["handover"])
+
+    def plan(self):
+        status, plan = self.request(self.path + "/handover", token=self.owner)
+        self.assertEqual(status, 200, plan)
+        return plan
+
+    def payload(self, plan, name="Claude-2"):
+        return dict(revision=plan["revision"], submission_id=uuid.uuid4().hex,
+                    retire_ids=[m["id"] for m in plan["members"]], host_name=name,
+                    members=[dict(name=name, adapter="claude", token=uuid.uuid4().hex,
+                                  from_member_id=plan["host_id"])])
+
+    def post(self, payload, expected=200):
+        status, result = self.request(self.path + "/handover", payload, self.owner)
+        self.assertEqual(status, expected, result)
+        return result
+
+    def test_transfer_and_replay(self):
+        self.request(self.path + "/members", dict(name="Codex", adapter="codex_cli", token=uuid.uuid4().hex), self.owner)
+        self.say("继续原任务")
+        plan = self.request(self.path + "/handover?new_count=1", token=self.owner)[1]
+        body = self.payload(plan)
+        receipt = self.post(body)
+        self.assertEqual(len(receipt["transferred_request_ids"]), 1, plan)
+        replay = self.post(body)
+        self.assertEqual({k: v for k, v in replay.items() if k != "free"},
+                         {k: v for k, v in dict(receipt, duplicate=True).items() if k != "free"})
+        self.post(dict(body, owner_note="改了"), 409)
+        self.post(dict(body, submission_id=uuid.uuid4().hex), 409)
+        self.assertEqual(self.plan()["members"][0]["label"], "Claude 2")
+        cards = self.request(self.path + "/messages?kind=handover")[1]["messages"]
+        self.assertEqual([m["text"] for m in cards], [plan["card_text"]])
+        self.assertEqual(cards[0]["author"], "系统")
+
+    def test_validation_and_stale(self):
+        self.assertIn(self.request(self.path + "/handover", token=self.member)[0], (401,403))
+        body = self.payload(self.plan())
+        for patch in (dict(revision=None), dict(retire_ids=[]), dict(members=[]), dict(host_name=""),
+                      dict(owner_note="字"*501)):
+            self.post(dict(body, **patch), 400)
+        self.say("新的决定")
+        self.post(body, 409)
+
+    def test_concurrent_confirmations(self):
+        plan = self.plan()
+        attempts = [self.payload(plan, name) for name in ("Claude-2", "Claude-3")]
+        outcomes = []
+        ready = threading.Barrier(2)
+
+        def confirm(body):
+            ready.wait(timeout=5)
+            outcomes.append(self.request(self.path + "/handover", body, self.owner)[0])
+
+        workers = [threading.Thread(target=confirm, args=(body,)) for body in attempts]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=15)
+        self.assertEqual(sorted(outcomes), [200, 409])
+        self.assertEqual(len(self.messages()), 1)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM room_events WHERE kind='handover.completed'").fetchone()[0], 1)
+
+    def test_pending_host_return_follows_successor(self):
+        token = uuid.uuid4().hex
+        self.request(self.path + "/members", dict(name="Codex", adapter="codex_cli", token=token), self.owner)
+        self.say("处理")
+        execution = self.reserve()[1]
+        self.assertEqual(self.answer(execution["id"], "请复核", to=["Codex"], handoff=True)[0], 201)
+        member_id = next(m["id"] for m in self.plan()["members"] if m["name"] == "Codex")
+        execution = self.request(self.path + "/executions", dict(member_id=member_id, client_id=uuid.uuid4().hex), self.owner)[1]
+        status, result = self.request(self.path + "/messages", dict(author="Codex", text="复核通过", source="cli",
+                                      execution_id=execution["id"], submission_id=uuid.uuid4().hex), token)
+        self.assertEqual(status, 201, result)
+        plan = self.plan()
+        self.assertEqual([r["purpose"] for r in plan["transfer"]], ["handoff"])
+        receipt = self.post(self.payload(plan))
+        self.assertEqual(len(receipt["transferred_request_ids"]), 1)
+
+    def test_retirement_and_rewind(self):
+        self.say("开始")
+        anchor = self.messages()[0][0]
+        execution = self.reserve()[1]["id"]
+        body = self.payload(self.plan())
+        receipt = self.post(dict(body, owner_note="只出现一次 @Claude"))
+        self.assertEqual(receipt["stopped_execution_ids"], [execution])
+        self.assertGreaterEqual(self.answer(execution)[0], 400)
+        plan = self.plan()
+        self.assertNotIn("只出现一次", plan["card_text"])
+        self.post(self.payload(plan, "Claude-3"))
+        revision = self.request(f"{self.path}/rewind?message_id={anchor}", token=self.owner)[1]["revision"]
+        status, result = self.request(self.path + "/rewind", dict(revision=revision, message_id=anchor), self.owner)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.messages(), [])
+        self.assertTrue(self.request(self.path)[1]["free"]["handover"]["stale"])
+        self.assertEqual(self.plan()["members"][0]["name"], "Claude-3")
+
+    def test_retire_failed_and_replace_host(self):
+        self.say("任务")
+        eid = self.reserve()[1]["id"]
+        self.request(f"{self.path}/executions/{eid}", {"action":"fail","reason":"timeout"}, self.owner)
+        self.request(self.path + "/members", dict(name="Codex", adapter="codex_cli", token=uuid.uuid4().hex), self.owner)
+        plan = self.plan()
+        self.assertEqual(len(plan["members"]), 2)
+        body = self.payload(plan, "Codex-2")
+        body["members"][0].update(from_member_id=next(m["id"] for m in plan["members"] if m["name"]=="Codex"), adapter="codex_cli")
+        self.post(body)
+        self.assertGreaterEqual(self.answer(eid)[0], 400)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM room_members WHERE status='away'").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT name FROM room_members WHERE role='host'").fetchall(), [("Codex-2",)])
+            self.assertEqual(db.execute("""SELECT reason FROM request_cancel_reasons c JOIN member_requests r
+                ON r.id=c.request_id WHERE execution_id=?""", (eid,)).fetchone()[0], "member_away")
+
+    def test_insert_rollback(self):
+        self.say("保留这项待办")
+        plan = self.plan()
+        with mock.patch("backend.handover.insert_card", side_effect=ValueError("rollback")):
+            self.post(self.payload(plan), 400)
+        self.assertEqual(self.plan(), plan)
+
+    def test_card_budget_and_retraction(self):
+        for i in range(9):
+            self.say(f"原话{i} " + "长" * 800)
+        note = "🙂" * 500
+        plan = self.plan()
+        card = self.post(dict(self.payload(plan), owner_note=note))
+        text = self.messages()[-1][1]
+        self.assertLessEqual(len(text), 4000)
+        for value in ("原话0", "原话8", note, "message view"):
+            self.assertIn(value, text)
+        self.assertNotIn("原话2", text)
+        self.assertEqual(self.request(f"{self.path}/messages/{card['message_id']}/retract", {}, self.owner)[0], 400)
+        self.assertEqual(self.request(f"{self.path}/messages/{self.messages()[0][0]}/retract", {}, self.owner)[0], 200)
+        self.assertNotIn("原话0", self.messages()[-1][1])
+        hidden = self.request(f"{self.path}/messages/{card['message_id']}")[1]
+        self.assertEqual(hidden["handover"]["owner_note"], "")
+        self.assertNotIn("原话0", self.plan()["card_text"])
+
+    def test_pause_queue(self):
+        self.say("进行中")
+        self.reserve()
+        self.say("排队中", queue=True)
+        plan = self.plan()
+        self.assertEqual(plan["queued_count"], 1)
+        self.post(self.payload(plan))
+        self.assertEqual(self.plan()["queued_count"], 1)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertTrue(db.execute("SELECT 1 FROM queued_message_pauses").fetchone())
+
+    def test_stop_discussion(self):
+        self.request(self.path + "/members", dict(name="Codex", adapter="codex_cli", token=uuid.uuid4().hex), self.owner)
+        path = self.path + "/discussion"
+        revision = self.request(path)[1]["revision"]
+        status, result = self.request(path, dict(action="start", goal="讨论方案", revision=revision), self.owner)
+        self.assertEqual(status, 200, result)
+        plan = self.plan()
+        self.assertIsNotNone(plan["session"])
+        self.post(self.payload(plan))
+        self.assertIsNone(self.plan()["session"])
+
+    def test_pause_goal(self):
+        path = self.path + "/goal"
+        revision = self.request(path)[1]["revision"]
+        status, result = self.request(path, dict(action="start", objective="完善方案", revision=revision), self.owner)
+        self.assertEqual(status, 200, result)
+        self.post(self.payload(self.plan()))
+        self.assertEqual(self.plan()["goal"]["status"], "paused")
+
+    def test_backup(self):
+        self.say("原始消息")
+        self.post(self.payload(self.plan()))
+        backup = self.request(self.path + "/backup", token=self.owner)[1]
+        copied = json.loads(json.dumps(backup).replace(self.room["id"], "handovercopy"))
+        status, imported = self.request("/api/rooms/import", copied, uuid.uuid4().hex)
+        self.assertEqual(status, 201, imported)
+        messages = self.request(f"/api/rooms/{imported['id']}/messages?after=0")[1]["messages"]
+        self.assertEqual(messages[-1]["kind"], "handover")
+        self.assertIn(f"#{messages[0]['id']}", messages[-1]["summary"])
+
+
 class SingleMemberTests(FreeRoomTests):
     """Single-member rooms; subclasses of FreeRoomTests reuse its fixture without re-running these."""
 

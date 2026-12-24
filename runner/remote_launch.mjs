@@ -44,14 +44,14 @@ const LAUNCH_SCRIPT = fileURLToPath(new URL('./discussion_launch.mjs', import.me
 const ORDER_LINK_ACTIONS = ['order-link-check', 'order-link-create', 'order-link-update-check', 'order-link-update', 'order-link-list', 'order-link-pause', 'order-link-resume', 'order-link-jev', 'order-link-revoke', 'order-link-delete',
   'order-key-create', 'order-key-list', 'order-key-revoke', 'order-room-list', 'order-list', 'order-view', 'order-decide'];
 export const RELAYED_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'model-settings', 'video-settings', 'video-check', 'design-settings', 'design-check', 'settings', 'templates', 'launch', 'wipe-histories', 'agent-software', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
-  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
+  'room-member-model', 'room-handover', 'room-handover-unlock', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'models', 'sessions', 'api-key', 'api-check', 'object-storage-settings', 'scheduler-check', 'image-check', 'image-settings', 'tts-settings', 'tts', 'tts-release', 'local-speech', 'stt', 'weixin', 'notify', 'projects', 'presets', 'workflows', 'room-workflow', 'room-settings', 'browse-directory', 'room-invite', 'room-invites', 'room-invite-revoke', 'guest-invite',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'project-cloud-status', 'storage', 'storage-clean', 'steward', 'steward-settings', 'steward-request', 'steward-history', 'steward-delete', 'steward-duty', 'steward-mute', 'steward-renew', 'steward-window-clear', 'steward-memory', 'moss-bots', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Rooms on other computers this one was invited to (runner/external_client.mjs): its paired devices manage them as here.
   'invited-list', 'invited-join', 'invited-trust', 'invited-ai', 'invited-pause', 'invited-approve', 'invited-refuse', 'invited-lend', 'invited-leave', 'invited-remove', 'invited-room',
   // A device's signed answer to a tool request, for a room on a website elsewhere.
   'chat-approval', 'execution-approval', ...ORDER_LINK_ACTIONS]);
 export const ROOM_ACTIONS = new Set([...MEDIA_ROOM_COMMANDS, 'room-patch', 'launch', 'room-models', 'quota-refresh', 'room-member', 'room-member-access', 'room-member-adapter',
-  'room-member-model', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
+  'room-member-model', 'room-handover', 'room-handover-unlock', 'room-profiles', 'room-skills', 'room-files', 'room-daemons', 'share-job', 'room-page', 'room-media', 'execution-details', 'room-restore', 'room-fork', 'room-workflow', 'room-settings', 'workflows',
   'project-cloud', 'project-cloud-upload', 'project-cloud-land', 'site-stage', 'site-publish', 'site-list', 'site-diagnose', 'site-renew', 'site-rollback', 'site-revoke',
   // Invites to members on other computers: paired devices issue them as this computer does (PLAN §4.2 item 1).
   'room-invite', 'room-invites', 'room-invite-revoke',
@@ -379,7 +379,7 @@ export function run_launch_command({ command, input, browser, device, member_cre
     const media = MEDIA_ROOM_COMMANDS.includes(command);
     const patch = command === 'room-patch';
     const hire = command === 'room-invite' && input?.service;
-    const structured_status = media || patch || hire || command === 'room-daemons' || (command === 'settings' && input?.experience);
+    const structured_status = media || patch || hire || command === 'room-daemons' || ['room-handover', 'room-handover-unlock'].includes(command) || (command === 'settings' && input?.experience);
     if (command === 'settings' && input?.experience && (!device || member_credential || process.env.DISCUSS_ACCESS_FILE ||
         Object.hasOwn(input, '_moss_owner') || Object.hasOwn(input, 'access_file') || Object.hasOwn(input, 'token')))
       return resolve({ status: 403, body: { code: 'owner_required', error: t('只有用户能管理经验。') } });

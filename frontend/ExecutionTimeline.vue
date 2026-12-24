@@ -1522,7 +1522,7 @@ const selected_notes = computed(() => {
    seconds to lay out and to scroll (#8102). Each cell keeps its own size, and hand-off lines are drawn row by row, so
    nothing reaches across a cell. */
 .wf-row > :not(.wf-detail) { content-visibility: auto; contain-intrinsic-size: auto var(--wf-row-h); }
-.wf-row:hover > :not(.wf-detail), .wf-row.is-open > :not(.wf-detail) { --wf-tint: var(--wf-hover); }
+.wf-row:hover > :is(.wf-label, .wf-lane, .wf-end, .wf-row-status), .wf-row.is-open > :not(.wf-detail) { --wf-tint: var(--wf-hover); }
 /* Where a task begins: a full-width line with when and the message that opened it. */
 .wf-segment { grid-column: 1 / -1; display: grid; gap: 2px; padding: 10px 16px 6px; border-top: 1px solid var(--wf-guide); background: color-mix(in oklab, var(--ui-text) 3%, var(--wf-surface)); }
 .wf-segment-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }

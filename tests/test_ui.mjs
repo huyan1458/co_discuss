@@ -4744,6 +4744,17 @@ test("runner invitations close immediately while the batch is still pending", as
   await invitation;
 });
 
+test("manual invitations close straight into the room when every pick succeeds", async () => {
+  const { dialog: context, calls } = participant_connection_fixture();
+  vm.runInContext("inviting.value = true", context);
+  await Promise.resolve();
+  vm.runInContext('invite_picks.value = [{ name: "Antigravity-2", mode: "manual" }];', context);
+  await context.invite();
+  assert.deepEqual(calls, ["invite_member", "refresh"]);
+  assert.equal(vm.runInContext("inviting.value", context), false);
+  assert.equal(vm.runInContext("invite_picks.value.length", context), 0);
+});
+
 test("batch invitation stops at the first failure and keeps the remaining picks for a retry", async () => {
   const { dialog: context, calls, controls } = participant_connection_fixture();
   controls.fail_invite_at = 2;
@@ -4752,6 +4763,7 @@ test("batch invitation stops at the first failure and keeps the remaining picks 
   vm.runInContext('invite_picks.value = ["Codex", "Claude", "Antigravity"].map((name) => ({ name, mode: "manual" }));', context);
   await context.invite();
   assert.deepEqual(calls, ["invite_member", "invite_member", "refresh"]);
+  assert.equal(vm.runInContext("inviting.value", context), true);
   assert.equal(vm.runInContext("invite_picks.value.map((pick) => pick.name).join()", context), "Claude,Antigravity");
   assert.equal(vm.runInContext("invited_manual.value.join()", context), "Codex");
 });
@@ -8887,15 +8899,20 @@ test("scroll-aware view publish defers background progress ticks during scroll a
   assert.equal(events, 1);
   assert.equal(timers[0].cleared, true);
 
-  // Another deferrable tick waits until scrolling ends and flushes once on settle.
+  // Another deferrable tick waits while continuous scrolling stays active across VIEW_DEFER_MAX_MS, then flushes once scrolling settles.
   context.publish_view({ deferrable: true });
   context.publish_view({ deferrable: true });
   await Promise.resolve();
   assert.equal(events, 1);
-  scrolling = false;
-  context.publish_view();
+  assert.equal(timers.length, 2);
+  timers[1].fn();
   await Promise.resolve();
-  assert.equal(events, 2);
+  assert.equal(events, 1, "VIEW_DEFER_MAX_MS re-defers instead of interrupting continuous active scrolling");
+  assert.equal(timers.length, 3);
+  scrolling = false;
+  timers[2].fn();
+  await Promise.resolve();
+  assert.equal(events, 2, "re-armed fallback timer flushes once data-reader-scrolling clears");
 
   // Idle Markdown prewarm pauses while scrolling, then warms newest-first within the 4 ms slice budget.
   let body_renders = 0;
@@ -8923,4 +8940,270 @@ test("scroll-aware view publish defers background progress ticks during scroll a
   assert.equal(body_renders, 3);
   assert.equal(context.state.messages[0].rendered_text, "<p>older</p>");
   assert.equal(body_renders, 3, "reading rendered_text hits the prewarmed closure cache without re-parsing");
+});
+
+test("scroll performance guards keep group/message off cards, skip arm_card while scrolling, and look up share_links in O(N)", () => {
+  assert.ok(discussion_source.includes('const CHAT_MESSAGE_UI = { root: () => "relative w-full scroll-mt-4 sm:scroll-mt-6"'),
+    "UChatMessage root slot replaces Nuxt UI's unused group/message class");
+  const channel_css_source = readFileSync(new URL("../frontend/channel.css", import.meta.url), "utf8");
+  const theme_css_source = readFileSync(new URL("../frontend/theme.css", import.meta.url), "utf8");
+  assert.ok(channel_css_source.includes(".channel-message.has-visual:has(.channel-message-visual:hover"),
+    "visual hover rail mutex is scoped to .has-visual cards");
+  assert.ok(theme_css_source.includes("@custom-variant group-hover"),
+    "Tailwind group-hover uses explicit .group:hover & instead of :is(:where(.group):hover *) universal hover invalidation");
+
+  const armed_cards = new Set();
+  const reader_scrolling = { value: true };
+  const sandbox = vm.createContext({ armed_cards, reader_scrolling });
+  const arm_start = discussion_source.indexOf("function arm_card(");
+  vm.runInContext(discussion_source.slice(arm_start, discussion_source.indexOf("}", arm_start) + 1), sandbox);
+  sandbox.arm_card(42, { pointerType: "mouse" });
+  assert.equal(armed_cards.has(42), false, "synthetic pointerenter during active scroll does not arm cards");
+  reader_scrolling.value = false;
+  sandbox.arm_card(42, { pointerType: "mouse" });
+  assert.equal(armed_cards.has(42), true, "mouse enter or move at rest arms the card");
+
+  let find_calls = 0;
+  const rooms = [
+    { id: "live", share_link: { url: "https://share.example/live", expires_at: "2099-01-01T00:00:00Z" } },
+    { id: "old", share_link: { url: "https://share.example/old", expires_at: "2020-01-01T00:00:00Z" } },
+    { id: "none", share_link: null },
+  ];
+  const tracked_rooms = new Proxy(rooms, {
+    get(target, prop, receiver) {
+      if (prop === "find") return (...args) => { find_calls++; return target.find(...args); };
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const share_ctx = vm.createContext({
+    state: { rooms: tracked_rooms },
+    share_changes: new Map(),
+    saved_share_links: new Map(),
+    Date,
+    Object,
+  });
+  vm.runInContext(source.slice(source.indexOf("function share_link("), source.indexOf("/** Show a room's link as changed")), share_ctx);
+  const links = share_ctx.share_links();
+  assert.equal(find_calls, 0, "share_links passes room objects directly without O(N^2) state.rooms.find scans");
+  assert.equal(links.live.expired, undefined);
+  assert.equal(links.old.expired, true);
+  assert.equal(links.none, undefined);
+  assert.equal(share_ctx.share_link("live")?.url, "https://share.example/live", "share_link(room_id) stays backward-compatible");
+  assert.equal(find_calls, 1);
+});
+
+test("historical message row_memo and cached_card stay reference-stable across sends and refreshes while updating single-card state immediately", () => {
+  assert.ok(discussion_source.includes('v-memo="row_memo(message, divider)"'),
+    "mounted_rows binds per-row v-memo so unchanged historical cards short-circuit on send");
+  assert.ok(!discussion_source.match(/transcript_memo\(\[[^\]]*\b(?:has_draft|sending_message)\b/),
+    "transcript_memo excludes unused composer has_draft and view.sending_message flags");
+
+  const { shallowRef, ref } = vue_runtime;
+  const NO_ITEMS = Object.freeze([]);
+  const NO_EDIT = Object.freeze({ id: 0, plan: null, error: "", restore_files: false });
+  const m1 = { id: 101, author: "用户", source: "user", text: "第一条历史提问", rendered_text: "<p>第一条历史提问</p>", attachments: NO_ITEMS, created_at: "2026-12-24T10:00:00Z" };
+  const m2 = { id: 102, author: "Codex", source: "cli", execution_id: 501, request_message_id: 101, text: "历史回答", rendered_text: "<p>历史回答</p>", attachments: [{ id: "a1" }, { id: "a2" }], inline_images: ["a1"], created_at: "2026-12-24T10:01:00Z" };
+  const view = shallowRef({
+    messages: [m1, m2],
+    admin: { identity_version: 1 },
+    access: { can_manage: true },
+    share: false,
+    file_cache_scope: "local",
+    room: { id: "r1", external_bot: null },
+  });
+  const room = computed(() => view.value.room);
+  const current_room_id = computed(() => room.value?.id || "");
+  const is_share = computed(() => Boolean(view.value.share));
+  const is_group_window = ref(false);
+  const is_bot_window = ref(false);
+  const free = ref(true);
+  const narrow = ref(false);
+  const speech_ready = ref(false);
+  const view_source_filter = ref(false);
+  const end_anchor = ref(null);
+  const topic_anchor = ref(null);
+  const routing_messages = ref(new Set());
+  const armed_cards = reactive(new Set());
+  const menu_open_id = ref(0);
+  const expanded_answers = ref(new Set());
+  const expanded_basis = reactive(new Set());
+  const editing = ref(NO_EDIT);
+  const retracting_id = ref(0);
+  const adopting = ref(0);
+  const request_badges = ref(new Map([[101, [{ key: "done", label: "已回答" }]]]));
+  const execution_reports = ref(new Map([[102, [{ id: 501, status: "completed", member: "Codex", change_count: 1 }]]]));
+  const recommendations = ref(new Map());
+  const scheduler_decisions = ref(new Map([[101, [{ id: 9, label: "交给 Codex" }]]]));
+  const message_round_labels = ref(new Map());
+  const excerpt_marks = ref(new Map());
+  const document_proposals = ref({ by_message: new Map() });
+  const labels = reactive({ Codex: "小码" });
+
+  const sandbox = vm.createContext({
+    computed, watch: () => {}, WeakMap, Map, Object, Boolean, Number, JSON,
+    NO_ITEMS, view, room, current_room_id, is_share, is_group_window, is_bot_window, free, narrow, speech_ready,
+    view_source_filter, end_anchor, topic_anchor, routing_messages, armed_cards, menu_open_id, expanded_answers,
+    expanded_basis, editing, retracting_id, adopting, request_badges, execution_reports, recommendations,
+    scheduler_decisions, message_round_labels, excerpt_marks, document_proposals,
+    reader: { state: { message_id: 0 } },
+    speaking_turn: { value: null },
+    t: s => s,
+    display_timezone: () => "Asia/Shanghai",
+    read_experience_reference: () => null,
+    bridge: { render_room_markdown: s => `<p>${s}</p>`, display_name: name => labels[name] || name },
+    answer_execution: msg => msg.execution_id ? { id: msg.execution_id, model: "gpt-5.4", effort: "high", notes: 2, steps: 4, delivered_files: ["a.js"] } : null,
+    waits_for_host: () => false,
+    answer_preview: msg => ({ html: msg.rendered_text, truncated: msg.id === 102 }),
+    message_name: msg => labels[msg.author] || msg.author,
+    relay_label: () => "",
+    interjection_label: () => "",
+    can_branch: () => true,
+    can_take_back: msg => msg.author === "用户",
+    can_retract: () => false,
+    has_private_chat: msg => Boolean(msg.execution_id),
+    is_running: () => false,
+    message_elapsed: msg => msg.execution_id ? 12 : null,
+    intervention_note: () => "",
+    mute_state: () => "",
+    scheduled_duty: () => "",
+    channel_out_label: () => ["", ""],
+    line_marks: () => ({ badges: [], edge: "" }),
+    dispatch_badges: () => [],
+    message_actions: () => [{ label: "复制链接" }],
+    failed_request_message: () => null,
+    session_divider: () => false,
+    message_send_key: msg => msg.submission_id || null,
+  });
+  const same_start = discussion_source.indexOf("function same_value(");
+  const same_end = discussion_source.indexOf("const stable_computed =", same_start);
+  vm.runInContext(discussion_source.slice(same_start, same_end), sandbox);
+  const card_start = discussion_source.indexOf("const experience_ref_cache = new WeakMap();");
+  const card_end = discussion_source.indexOf("/** Preview the scope before the owner confirms a rewind. */", card_start);
+  vm.runInContext(discussion_source.slice(card_start, card_end), sandbox);
+
+  const card1_before = sandbox.cached_card(m1);
+  const card2_before = sandbox.cached_card(m2);
+  const memo1_before = sandbox.row_memo(m1, "今天");
+  const memo2_before = sandbox.row_memo(m2, "");
+
+  // Simulate sending a new message and refreshing view snapshot (including cloned Map/object payloads from JSON).
+  const m3 = { id: 103, author: "用户", source: "user", text: "新发送的消息", rendered_text: "<p>新发送的消息</p>", attachments: NO_ITEMS, created_at: "2026-12-24T10:05:00Z" };
+  scheduler_decisions.value = new Map([[101, [{ id: 9, label: "交给 Codex" }]], [103, [{ id: 10, label: "交给主持人" }]]]);
+  execution_reports.value = new Map([[102, [{ id: 501, status: "completed", member: "Codex", change_count: 1 }]]]);
+  request_badges.value = new Map([[101, [{ key: "done", label: "已回答" }]], [103, [{ key: "waking", label: "正在唤醒" }]]]);
+  view.value = { ...view.value, messages: [m1, m2, m3], sending_previews: [{ id: "sub-1", text: "sending" }] };
+
+  const memo1_after = sandbox.row_memo(m1, "今天");
+  const memo2_after = sandbox.row_memo(m2, "");
+  assert.equal(sandbox.cached_card(m1), card1_before, "user historical card keeps identical card reference on send refresh");
+  assert.equal(sandbox.cached_card(m2), card2_before, "answer card with inline images and execution reports keeps identical card reference");
+  assert.ok(memo1_after.every((item, i) => Object.is(item, memo1_before[i])), "v-memo tuple for m1 hits 100% by Object.is");
+  assert.ok(memo2_after.every((item, i) => Object.is(item, memo2_before[i])), "v-memo tuple for m2 hits 100% by Object.is");
+
+  // Preview rows never memoize stale state.
+  const preview_row = { id: "sending-1", preview: { id: "sending-1", text: "hello" } };
+  assert.notEqual(sandbox.row_memo(preview_row, "")[0], sandbox.row_memo(preview_row, "")[0], "sending preview row always renders fresh");
+
+  // Single-card interactions immediately invalidate only the affected card.
+  expanded_answers.value.add(102);
+  assert.notEqual(sandbox.cached_card(m2), card2_before, "expanding answer invalidates m2");
+  assert.equal(sandbox.cached_card(m1), card1_before, "expanding m2 leaves m1 untouched");
+
+  const card2_expanded = sandbox.cached_card(m2);
+  armed_cards.add(102);
+  menu_open_id.value = 102;
+  assert.notEqual(sandbox.cached_card(m2), card2_expanded, "opening card menu invalidates m2 immediately");
+  assert.equal(sandbox.cached_card(m2).menu_open, true);
+
+  // Editing switches that single row to fresh mode so v-model checkbox interactions never stale.
+  editing.value = { id: 101, plan: { execution_ids: [501] }, error: "", restore_files: false };
+  assert.notEqual(sandbox.row_memo(m1, "今天")[0], sandbox.row_memo(m1, "今天")[0], "editing card bypasses row v-memo while form is open");
+});
+
+test("send lifecycle coalesces redundant publish_view flushes, defers during data-send-gliding, and keeps silent room_models refreshes quiet", async () => {
+  let gliding = true, events = 0;
+  const timers = [];
+  const defer_ctx = vm.createContext({
+    view_publish_pending: false, view_publish_deferred: false, view_publish_defer_timer: 0, VIEW_DEFER_MAX_MS: 2500,
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    document: {
+      documentElement: { hasAttribute: name => name === "data-send-gliding" && gliding },
+      dispatchEvent(event) { if (event.type === "discuss:view") events++; },
+    },
+    queueMicrotask,
+    setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({ id, fn, delay }); return id; },
+    clearTimeout() {},
+  });
+  vm.runInContext(source.slice(source.indexOf("function clear_deferred_view_publish("), source.indexOf("/** Start a browser-only diagnostic")), defer_ctx);
+  defer_ctx.publish_view({ deferrable: true });
+  await Promise.resolve();
+  assert.equal(events, 0, "deferrable background tick waits while data-send-gliding is active");
+  gliding = false;
+  timers.at(-1).fn();
+  await Promise.resolve();
+  assert.equal(events, 1, "deferred publish flushes once send glide finishes");
+
+  // settle_destructions skips publish_view when nothing in state.destroying settled.
+  let destroy_publishes = 0;
+  const destroy_ctx = vm.createContext({
+    state: { remote_rooms: false, destructions: [], destroying: new Map(), dissolving: new Set() },
+    remove_room_cache() {},
+    announce_receipt() {},
+    publish_view() { destroy_publishes++; },
+  });
+  vm.runInContext(source.slice(source.indexOf("function settle_destructions("), source.indexOf("/** One brief notice once a room's destruction")), destroy_ctx);
+  destroy_ctx.settle_destructions();
+  assert.equal(destroy_publishes, 0, "settle_destructions emits 0 publish_view calls when no destruction settled");
+
+  // load_room_models silent execution-ID refresh emits 0 publish_view calls when models did not change, 1 when changed, and 2 on force=true.
+  let model_publishes = 0;
+  const room = {
+    id: "r1",
+    members: [{ name: "Codex", access: "runner" }],
+    free: { members: [{ name: "Codex", execution: { id: 10 } }] },
+  };
+  const base_payload = {
+    room_id: "r1",
+    registered: true,
+    participants: { Codex: { adapter: "codex_cli", model: "gpt-5.4", effort: "high" } },
+    project_directory: "/repo",
+  };
+  let next_payload = base_payload;
+  const model_state = { room, launch: { available: true, room_models: null } };
+  const model_ctx = vm.createContext({
+    state: model_state,
+    preloaded_room_models: new Map(),
+    preloading_room_models: new Map(),
+    room_models_defaults_reads: new Map(),
+    directory_source_generation: 0,
+    room_config_version: () => 0,
+    extra_directory_path: item => item?.path || item,
+    warn_outside_members() {},
+    mark_launch_changed() {},
+    publish_view() { model_publishes++; },
+    local_launch_request: async () => structuredClone(next_payload),
+    t: s => s,
+    Date, Object, JSON, Boolean,
+  });
+  vm.runInContext(source.slice(source.indexOf("let members_seen = null;"), source.indexOf("/** Merge only queried software defaults")), model_ctx);
+  vm.runInContext(source.slice(source.indexOf("async function load_room_models("), source.indexOf("/** Read this computer's saved choices again")), model_ctx);
+
+  await model_ctx.load_room_models(false);
+  assert.equal(model_publishes, 2, "initial room_models load publishes loading=true and result");
+
+  model_publishes = 0;
+  room.free.members[0].execution = { id: 11 };
+  await model_ctx.load_room_models(false);
+  assert.equal(model_publishes, 0, "silent execution-ID refresh with identical room_models emits 0 publish_view calls");
+  assert.equal(model_state.launch.room_models.loading, false);
+
+  room.free.members[0].execution = { id: 12 };
+  next_payload = { ...base_payload, participants: { Codex: { adapter: "codex_cli", model: "gpt-5.4-mini", effort: "medium" } } };
+  await model_ctx.load_room_models(false);
+  assert.equal(model_publishes, 1, "silent execution-ID refresh publishes once when a member model actually changed");
+  assert.equal(model_state.launch.room_models.participants.Codex.model, "gpt-5.4-mini");
+
+  model_publishes = 0;
+  await model_ctx.load_room_models(true);
+  assert.equal(model_publishes, 2, "explicit force=true reload still publishes loading=true and completion");
 });

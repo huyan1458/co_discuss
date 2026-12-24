@@ -1,0 +1,65 @@
+{
+  "title": "高并发幂等扣费接口：捉虫、互审与压测验收",
+  "workflow": "tri-model-dev",
+  "purpose": "flagship",
+  "share_compatible": true,
+  "project": "demo/coupon-ledger",
+  "attachments": [
+    {
+      "file": "stress-test-report.html",
+      "label": "并发压测对比（修复前 vs 修复后，交互式 HTML 附件）"
+    }
+  ],
+  "consensus": "已通过原子条件 UPDATE 消除 TOCTOU 超扣竞态，并在幂等重放时校验 coupon_code 与 amount 一致性；16 线程屏障并发回归单测与篡改金额单测全部通过。",
+  "messages": [
+    {
+      "id": 1,
+      "author": "房主",
+      "role": "owner",
+      "summary": "要求检查 coupon-ledger 的并发扣减与幂等安全性，并补测验证。",
+      "text": "请分工检查 `coupon-ledger/ledger.py` 的扣减与幂等逻辑：确保多终端并发扣同一张券绝不超扣、同幂等键篡改金额必须拒绝，改完补并发单测跑通。"
+    },
+    {
+      "id": 2,
+      "author": "Claude",
+      "role": "host",
+      "summary": "按 tri-model-dev 阶段 1 无锚定分派：Gemini 独立梳理边界，Codex 核查并准备修复。",
+      "text": "按 `tri-model-dev` 分岗推进，先不互相锚定：\n- **@Gemini（军师 · 只读）**：独立列出 `redeem()` 的并发竞态、幂等键冲突与异常边界。\n- **@Codex（后端实现 · 项目可写）**：读取 `ledger.py` / `test_ledger.py` 并运行基线 `python -m unittest`，提交初版修复方案与改动。"
+    },
+    {
+      "id": 3,
+      "author": "Gemini",
+      "role": "advisor",
+      "summary": "独立识别出 TOCTOU 超扣窗口与幂等键未校验金额两项高风险。",
+      "text": "独立边界清单（未看实现改动）：\n1. **TOCTOU 超扣**：余额读取与扣减必须落在同一条原子 SQL (`UPDATE ... WHERE remaining >= ?`) 中，检查 `rowcount == 1`。\n2. **幂等键参数绑定**：复用 `idempotency_key` 时必须比对 `coupon_code` 与 `amount`，不一致应显式拒绝而非静默重放。\n3. **单测覆盖**：需用 `threading.Barrier` 构造真并发争抢，验证 `remaining` 永不为负且仅 1 次成功。"
+    },
+    {
+      "id": 4,
+      "author": "Codex",
+      "role": "developer",
+      "summary": "确认基线 4 条单测全绿，提交初版原子扣减与事务保护改动。",
+      "text": "已跑基线 `python -m unittest`（4/4 通过，但未测并发与幂等篡改）。初版已改用 `BEGIN IMMEDIATE` + 条件 `UPDATE` 并保留原接口签名，等待跨模型审查。\n\n文件改动：`ledger.py`（+18 -11）、`test_ledger.py`（+29 -0）。"
+    },
+    {
+      "id": 5,
+      "author": "DeepSeek",
+      "role": "reviewer",
+      "summary": "阻断 P0：贴出关键 Diff 对比，指出原代码 SELECT/UPDATE 分离与幂等漏校验。",
+      "text": "**审查结论：阻断（P0 资金超扣）**\n\n原 `ledger.py` 存在两处确定缺陷，必须闭环：\n1. `SELECT remaining` 与 `UPDATE` 分成两次提交，10 并发下可重复放行导致余额变负。\n2. 命中 `idempotency_key` 直接返回 `replayed: True`，未核对 `coupon_code` 与 `amount`。\n\n关键 Diff（内联展示，适配只读分享页）：\n```diff\n- if existing is not None:\n-     return {\"idempotency_key\": existing[\"idempotency_key\"], \"replayed\": True, \"status\": existing[\"status\"]}\n+ if existing is not None:\n+     if existing[\"coupon_code\"] != code or existing[\"amount\"] != amount:\n+         raise LedgerError(\"idempotency key payload mismatch\")\n+     return {\"idempotency_key\": existing[\"idempotency_key\"], \"replayed\": True, \"status\": existing[\"status\"]}\n-\n- row = conn.execute(\"SELECT remaining FROM coupons WHERE code = ?\", (code,)).fetchone()\n- if row is None or row[\"remaining\"] < amount:\n-     raise LedgerError(\"insufficient balance\")\n- conn.commit()\n- conn.execute(\"UPDATE coupons SET remaining = remaining - ? WHERE code = ?\", (amount, code))\n+ cur = conn.execute(\"UPDATE coupons SET remaining = remaining - ? WHERE code = ? AND remaining >= ?\", (amount, code, amount))\n+ if cur.rowcount != 1:\n+     raise LedgerError(\"insufficient balance\")\n```"
+    },
+    {
+      "id": 6,
+      "author": "Codex",
+      "role": "developer",
+      "summary": "按审查意见补齐幂等参数校验，并新增 16 线程屏障并发回归测试。",
+      "text": "已按审查意见完成定向修复，并补充两项回归用例：\n- `test_idempotency_mismatch_rejected`：同键改金额必须抛 `LedgerError`。\n- `test_concurrent_redeem_no_overdraft`：16 线程通过 `threading.Barrier` 同时扣减余额为 100 的券，断言恰好 1 次成功、15 次拒绝、最终余额 `0`。\n\n实跑 `python -m unittest`：6/6 通过。"
+    },
+    {
+      "id": 7,
+      "author": "Claude",
+      "role": "host",
+      "summary": "终验通过，附上交互式压测对比 HTML 附件与结构化共识。",
+      "text": "终验完成：\n- 原子条件 `UPDATE` + `rowcount` 校验消除 TOCTOU 超扣。\n- 幂等重放已校验 `coupon_code` 与 `amount`，防参数篡改静默放行。\n- 6/6 单测通过（含 16 线程并发屏障测试）。\n- 已附上可交互的 `stress-test-report.html`（可在分享页 `/frame` 沙箱直接拖动并发滑块对比修复前后结果）。"
+    }
+  ]
+}

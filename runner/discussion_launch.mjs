@@ -58,7 +58,7 @@ import { access_levels, ARCHITECT_PRESET, BUILTIN_EXPERT_PRESETS, BUILTIN_HOST_S
 import { acquire_lock, api, check_extra_directories, detect_python, DiscussionStore, load_config, overlapping_directories, room_media_fields, service_drafts, validate_config } from './discussion_runner.mjs';
 import { room_video, save_video_settings, validate_video_limits, video_check, video_settings } from './video_service.mjs';
 import { run_video_tool } from './adapters/api_videos.mjs';
-import { account_prompt_sections, build_skill_catalog, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
+import { account_prompt_sections, build_skill_catalog, clear_write_locks, FreeRoomRunner, free_task_files, member_drafts, member_extra_directories, member_runtime, model_label, observer_read_only, prompt_layers, prompt_platform_label, STEWARD_CONTINUATION } from './free_runner.mjs';
 import { BUNDLED_CATALOG } from './bundled_catalog.mjs';
 import { skill_digest } from './discussion_skills.mjs';
 import { transfer_workflow, bound_workflow, room_workflow_store, assert_workflow_enabled, bind_room_workflow, delete_workflow, get_workflow, list_workflows, load_room_workflow, parse_workflow_draft, preview_workflow, rename_workflow, save_workflow, set_workflow_disabled, workflow_cards, workflow_directory, workflow_member_list, WORKFLOW_ID_PATTERN,
@@ -233,6 +233,8 @@ const help_text = () => `用法：codiscuss launch settings [--file FILE]
       codiscuss launch room-member-access --file FILE
       codiscuss launch room-member-model --file FILE
       codiscuss launch room-member-adapter --file FILE
+      codiscuss launch room-handover --file FILE
+      codiscuss launch room-handover-unlock --file FILE
       codiscuss launch room-profiles --file FILE
       codiscuss launch room-restore --file FILE
       codiscuss launch room-fork --file FILE
@@ -327,6 +329,8 @@ room-member 为房间邀请、请回一位成员；须提供 site、room_id、to
 ${t('room-member-access 修改本机成员的项目权限，下次投递起生效并保留原会话。须提供 site、room_id、token、name、project_access（read/write/auto/full）。房主可在支持的只读和可写档设置 ask_on_exceed，省略则保留原值。')}
 room-member-model 修改一位本机唤醒 CLI 或 API 成员的模型与思考强度（空值恢复软件默认；API 成员空模型保留原模型），下次投递起生效、保留原会话；须提供 site、room_id、token、name、model、effort；支持速度档位的软件可另传 service_tier，空值跟随软件，省略则保留原设置。带 system_prompt（文字，空为不设）时只修改该成员的专属提示词，下次投递起生效
 room-member-adapter 把自由房间里空闲的 Codex 成员在 App（codex）与 CLI（codex_cli）间切换，保留原会话；须提供 site、room_id、token、name、adapter。
+${t('room-handover 换一批接手：先在本地暂存新成员的启动配置，再调用房间的 GET/POST /api/rooms/房间/handover。预览传 preview:true；提交须带 revision、submission_id、members、host_name、retire_ids，可选 owner_note（最多 500 字）。')}
+${t('room-handover-unlock 解除本房间旧批交接留下的写目录保护锁；须提供 site、room_id、token，可选 dir 只解除一个目录。')}
 room-profiles 导出房间的本机成员软件配置与实际会话 ID（不含凭据），供备份附带；须提供 site、room_id、token。
 room-restore 把导入房间的本机成员配置登记到本机并核对原会话存在，Claude Code 成员保持手动；须提供 site、room_id、token、local_members。
 room-fork 把从原房间分支出的新房间登记到本机，各本机成员从原会话分叉、不含分支点之后的执行，原会话不变；须提供 site、room_id、token、source_room_id、source_token、executions（{成员名: [排除的执行编号]}）。
@@ -2991,6 +2995,162 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
         ...(profile ? { adapter: profile.adapter, project_access: profile.project_access, model: profile.model || '',
           effort: profile.effort || '', service_tier: profile.service_tier || '' } : {}) } : {}) };
   } finally { release(); }
+}
+
+/** Keep the request's status and backend error text so the page can show conflicts without losing them. */
+async function handover_site_request(site, path, token, body) {
+  const response = await site_fetch(`${site}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Discussion-Token': token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  let result = {};
+  try { result = await response.json(); } catch { result = {}; }
+  if (!response.ok) {
+    const message = typeof result.error === 'string' && result.error ? result.error : `HTTP ${response.status}`;
+    const error = Object.assign(new Error(`HTTP ${response.status}: ${message}`), {
+      status: response.status, http_status: response.status, code: typeof result.code === 'string' && result.code ? result.code : `handover_http_${response.status}`,
+      details: {}, ...(result.error_text ? { error_text: result.error_text } : {}),
+      ...(result.revision !== undefined ? { revision: result.revision } : {}),
+    });
+    throw error;
+  }
+  return result;
+}
+
+function handover_error(message, status, code) {
+  return Object.assign(new Error(message), { code, http_status: status, details: {} });
+}
+
+/** Copy only saved expert settings into a fresh blank session, never its conversation binding. */
+function clone_handover_profile(profile) {
+  const copy = {};
+  for (const key of [...PROFILE_FIELDS, 'project_access', 'ask_on_exceed', 'default_model', 'default_effort', 'default_service_tier']) {
+    if (profile?.[key] !== undefined) copy[key] = profile[key];
+  }
+  delete copy.session_id;
+  delete copy.source_thread_id;
+  return copy;
+}
+
+function resolve_handover_host(hostName, rawMembers, postMembers, oldMembers) {
+  if (postMembers.some(member => member.name === hostName)) return hostName;
+  if (typeof hostName !== 'string' || !hostName) return '';
+  const index = rawMembers.findIndex(member => member?.from_member_id !== undefined && member?.from_member_id !== null
+    && (String(member.from_member_id) === hostName || oldMembers.get(member.from_member_id)?.name === hostName));
+  return index >= 0 ? postMembers[index]?.name || '' : '';
+}
+
+/**
+ * Stage new member settings locally, then call the room's handover endpoint.
+ * Preview mode ({preview: true}) only calls GET; applying writes config before POST and restores it on a definitive 4xx.
+ */
+export async function room_handover(home, raw) {
+  const { input, path, config, window } = await member_room_context(home, raw);
+  if (window) throw new Error(t('MOSS 窗口不能换批成员。'));
+  if (input.preview === true || input.preview === '1' || input.get === true || input.action === 'preview' || input.method === 'GET') {
+    const params = new URLSearchParams();
+    if (typeof input.owner_note === 'string' && input.owner_note) params.set('owner_note', input.owner_note);
+    if (Number.isInteger(input.new_count)) params.set('new_count', String(input.new_count));
+    const query = params.toString();
+    return handover_site_request(input.site, `/api/rooms/${input.room_id}/handover${query ? `?${query}` : ''}`, input.token);
+  }
+  if (typeof input.revision !== 'string' || !input.revision.trim()) throw handover_error(t('请先读取交接预览并带上 revision。'), 400, 'handover_revision_required');
+  if (!Array.isArray(input.members) || !input.members.length) throw handover_error(t('请添加接班成员并指定其中一位主持人。'), 400, 'handover_members_required');
+  if (typeof input.host_name !== 'string' || !input.host_name) throw handover_error(t('请添加接班成员并指定其中一位主持人。'), 400, 'handover_host_required');
+  if (input.owner_note !== undefined && (typeof input.owner_note !== 'string' || [...input.owner_note].length > 500))
+    throw handover_error(t('房主嘱咐最多 500 字。'), 400, 'handover_note_too_long');
+  if (typeof input.submission_id !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(input.submission_id))
+    throw handover_error(t('submission_id 必须是 8–100 位字母、数字、下划线或连字符'), 400, 'handover_submission_required');
+  const release = acquire_lock(join(dirname(path), 'configuration-edit'));
+  try {
+    const room = await site_request(input.site, `/api/rooms/${input.room_id}`, input.token);
+    const oldMembers = new Map();
+    for (const member of [...(room.members || []), ...(room.free?.members || [])]) {
+      if (Number.isInteger(member.id)) oldMembers.set(member.id, member);
+    }
+    const defaults = launch_settings(home).participants || {};
+    const taken = new Set([...(room.members || []).map(member => member.name), ...(room.free?.members || []).map(member => member.name),
+      ...Object.keys(config.participants || {}), ...Object.keys(config.members || {})]);
+    const next = { ...config, api_home: home, participants: { ...config.participants }, members: { ...config.members } };
+    const postMembers = [];
+    const newNames = [];
+    const usedNames = new Set();
+    const usedTokens = new Set(Object.values(config.members || {}).map(item => item?.token).filter(Boolean));
+    for (const rawMember of input.members) {
+      if (!rawMember || typeof rawMember !== 'object' || Array.isArray(rawMember))
+        throw handover_error(t('接班成员须为接入程序开启新会话。'), 400, 'handover_member_invalid');
+      const sourceId = rawMember.from_member_id;
+      const oldMember = sourceId !== undefined && sourceId !== null ? oldMembers.get(sourceId) : null;
+      if (sourceId !== undefined && sourceId !== null && !oldMember)
+        throw handover_error(t('交接来源成员无效或重复。'), 400, 'handover_source_invalid');
+      const requestedName = typeof rawMember.name === 'string' ? rawMember.name.trim() : '';
+      const name = requestedName || free_instance(oldMember?.name || String(rawMember.platform || '').trim(),
+        new Set([...taken, ...usedNames]));
+      if (!name || usedNames.has(name) || taken.has(name) || config.participants?.[name] || config.members?.[name])
+        throw handover_error(t('接班成员须使用新的成员标识。'), 409, 'handover_member_exists');
+      usedNames.add(name);
+      const token = typeof rawMember.token === 'string' && rawMember.token ? rawMember.token
+        : typeof rawMember.member_token === 'string' && rawMember.member_token ? rawMember.member_token : `${randomUUID()}${randomUUID()}`;
+      if (token.length < 32 || token.length > 256 || usedTokens.has(token))
+        throw handover_error(t('每位成员须提供 32–256 字符的成员凭证'), 400, 'handover_token_invalid');
+      usedTokens.add(token);
+      const oldProfile = oldMember?.name && config.participants?.[oldMember.name]
+        ? clone_handover_profile(config.participants[oldMember.name]) : {};
+      const direct = Object.fromEntries(Object.entries(rawMember).filter(([key, value]) => value !== undefined
+        && ['adapter', 'executable', 'model', 'effort', 'service_tier', 'project_access', 'ask_on_exceed', 'allowed_tools',
+          'system_prompt', 'cwd', 'base_url', 'api_protocol', 'api_key_ref', 'ipc_directory', 'image_input',
+          'default_model', 'default_effort', 'default_service_tier'].includes(key)));
+      const override = { ...oldProfile, ...(input.participants?.[requestedName] || input.participants?.[name] || {}), ...direct };
+      const profile = participant_profile(name, defaults, {
+        ...input, participants: { ...(input.participants || {}), [name]: override }, cwd: input.cwd || config.cwd,
+      }, false);
+      delete profile.session_id;
+      delete profile.source_thread_id;
+      delete profile.model_changed_at;
+      if (profile.project_access === 'own' || !PROJECT_ACCESS.includes(profile.project_access)) {
+        profile.project_access = PROJECT_ACCESS.includes(override.project_access) ? override.project_access : config.project_access || 'read';
+      }
+      assert_model_available(home, name, profile);
+      next.participants[name] = profile;
+      next.members[name] = { ...design_origin(home, profile), token, pending: '' };
+      postMembers.push({ name, token, adapter: profile.adapter, access: 'runner', session_mode: 'new',
+        label: typeof rawMember.label === 'string' ? rawMember.label : '',
+        description: typeof rawMember.description === 'string' ? rawMember.description : '',
+        ...(oldMember ? { from_member_id: oldMember.id } : {}) });
+      newNames.push(name);
+    }
+    const hostName = resolve_handover_host(input.host_name, input.members, postMembers, oldMembers);
+    if (!hostName) throw handover_error(t('请添加接班成员并指定其中一位主持人。'), 400, 'handover_host_required');
+    validate_config(next, dirname(path), { allow_missing_executables: true, check_participants: newNames });
+    atomic_json(path, next);
+    try {
+      return await handover_site_request(input.site, `/api/rooms/${input.room_id}/handover`, input.token, {
+        revision: input.revision, submission_id: input.submission_id,
+        retire_ids: input.retire_ids ?? [...oldMembers.values()].filter(member => member.status === 'active' && member.access !== 'external').map(member => member.id),
+        members: postMembers, host_name: hostName,
+        ...(typeof input.owner_note === 'string' ? { owner_note: input.owner_note } : {}),
+      });
+    } catch (error) {
+      if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500) atomic_json(path, config);
+      else if (!error.http_status) Object.assign(error, { code: error.code || 'handover_outcome_unknown', http_status: 502, details: {} });
+      throw error;
+    }
+  } finally { release(); }
+}
+
+/** Owner-only explicit release of handover write-directory locks for one room (or one directory). */
+export async function room_handover_unlock(home, raw) {
+  const { input, path, config, window } = await member_room_context(home, raw);
+  if (window) throw new Error(t('MOSS 窗口不能换批成员。'));
+  const directory = resolve(config.data_directory || join(dirname(path), `discussion-${config.room}`));
+  if (!existsSync(join(directory, 'runtime.sqlite3'))) return { ok: true, room_id: input.room_id, released: [], count: 0 };
+  const store = new DiscussionStore(directory);
+  try {
+    const released = clear_write_locks(store.db, { dir: typeof input.dir === 'string' ? input.dir : '' });
+    return { ok: true, room_id: input.room_id, released: released.map(item => item.dir || item.key), count: released.length };
+  } finally { store.close(); }
 }
 
 /** Plan a fresh copy under the same configuration lock as a normal invitation. */
@@ -9074,6 +9234,8 @@ export async function launch_main(args = process.argv.slice(2), input_text, retu
   else if (positionals[0] === 'room-member-access' && input) result = await room_member_access(home, input);
   else if (positionals[0] === 'room-member-adapter' && input) result = await room_member_adapter(home, input);
   else if (positionals[0] === 'room-member-model' && input) result = await room_member_model(home, input);
+  else if (positionals[0] === 'room-handover' && input) result = await room_handover(home, input);
+  else if (positionals[0] === 'room-handover-unlock' && input) result = await room_handover_unlock(home, input);
   else if (positionals[0] === 'room-profiles' && input) result = await room_profiles(home, input);
   else if (positionals[0] === 'wipe-histories') result = wipe_histories(home);
   else if (positionals[0] === 'room-restore' && input) result = await restore_room(home, input);

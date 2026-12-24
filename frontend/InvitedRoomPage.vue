@@ -293,7 +293,7 @@ function reason_class(item) {
       <div v-for="day in days" :key="day.key" class="channel-message-group">
         <USeparator v-if="day.label" :label="day.label" class="channel-date-divider" />
         <template v-for="entry in day.entries" :key="entry.key">
-          <UChatMessage v-if="entry.message" :id="`invited-message-${entry.message.id}`" :data-page-anchor="entry.key" :data-author="identity(entry.message).style" :role="entry.message.author === OWNER_AUTHOR ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="{ 'is-asked': entry.asked || mine(entry.message) }" :ui="{ header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
+          <UChatMessage v-if="entry.message" :id="`invited-message-${entry.message.id}`" :data-page-anchor="entry.key" :data-author="identity(entry.message).style" :role="entry.message.author === OWNER_AUTHOR ? 'user' : 'assistant'" :parts="[]" side="left" variant="naked" color="neutral" class="channel-message" :class="{ 'is-asked': entry.asked || mine(entry.message) }" :ui="{ root: () => 'relative w-full scroll-mt-4 sm:scroll-mt-6', header: 'channel-message-header', container: 'channel-message-container', body: 'channel-message-body' }">
             <template #body>
               <div class="channel-message-byline">
                 <UAvatar :src="identity(entry.message).icon" :text="identity(entry.message).initials || '?'" :alt="speaker(entry.message)" size="md" class="channel-avatar" :class="identity(entry.message).style" />

@@ -47,6 +47,20 @@ test("backups accept object-storage files that record only their size and still 
 });
 
 /** Build a multi-page Unicode record that crosses the async compressor threshold. */
+test("a handover round-trips as a system card with its summary", async () => {
+  const snapshot = backup_fixture(), { messages, message_details, message_summaries } = snapshot.tables;
+  Object.assign(messages.at(-1), { author: "系统", source: "system", text: "交接至 #45" });
+  Object.assign(message_details[0], { kind: "handover", submitted_by: "系统" });
+  Object.assign(message_summaries[0], { author: "系统", text: "交接卡 #45" });
+  const bytes = await create_room_archive(snapshot);
+  const [{ snapshot: restored }] = await read_room_archives({
+    name: "room.zip", arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  });
+  assert.deepEqual(restored.tables.message_details, message_details);
+  assert.deepEqual(restored.tables.message_summaries, message_summaries);
+  assert.deepEqual(restored.tables.messages.at(-1), messages.at(-1));
+});
+
 function backup_fixture() {
   const timestamp = "2026-10-16T10:00:00Z";
   return { format: "ai-codiscuss-room-backup", version: 2, exported_at: timestamp, source_url: "https://example.test/r/one",

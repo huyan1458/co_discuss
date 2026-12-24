@@ -577,7 +577,10 @@ function create_library({ view, bridge }) {
     }
   });
   watch(available, (value) => { if (value) refresh_list({ force: true }); }, { immediate: true });
-  watch([global_workflows, project_workflows], () => { if (page_open.value || all_list.value) load_all(); });
+  watch(() => (page_open.value || all_list.value)
+    ? JSON.stringify([view.value.launch.workflows || [], view.value.launch.project_workflows || []])
+    : "",
+  (now, before) => { if (before && now && now !== before) load_all(); });
   watch(page_open, (open) => { if (open) refresh_list(); });
   // Reload workflows whenever the open room or its project directories change.
   watch(() => [current_room_id.value, view.value.launch.room_models?.project_directory || "",

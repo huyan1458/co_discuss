@@ -104,8 +104,12 @@ def member_statements(tables, room_id, maps):
 
 
 def history_statements(tables, room_id, maps):
-    """Messages with their kinds and actual submitters."""
+    """Restore historical messages only. A handover must never replay seat changes."""
     messages = maps["messages"]
+    cards = {row["message_id"] for row in tables.get("message_details", []) if row["kind"] == "handover"}
+    for row in tables.get("messages", []):
+        if row["id"] in cards and (row["author"] != "系统" or row["source"] != "system"):
+            raise ValueError(Text("备份中的交接卡须为系统消息。"))
     statements = [("INSERT INTO messages (id,room_id,author,text,reply_to,source,submission_id,created_at) VALUES (?,?,?,?,?,?,?,?)",
                    (messages[row["id"]], room_id, row["author"], remap_text(row["text"], messages), messages.get(row.get("reply_to")),
                     row["source"], row["submission_id"], row["created_at"])) for row in tables.get("messages", [])]

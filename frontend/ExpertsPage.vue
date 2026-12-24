@@ -341,6 +341,20 @@ const shown_custom = computed(() => {
   if (!entry) return "";
   return custom_portrait(values.value.portrait) || uploaded[entry.key] || entry.preset?.custom_portrait || custom_portrait(entry.preset?.portrait) || "";
 });
+const other_custom_portraits = computed(() => {
+  const target = current.value;
+  const own = shown_custom.value;
+  const seen = new Set(own ? [own] : []);
+  const list = [];
+  for (const entry of entries.value) {
+    if (!entry || entry.key === target?.key) continue;
+    const pic = uploaded[entry.key] || entry.preset?.custom_portrait || custom_portrait(entry.preset?.portrait) || "";
+    if (!pic || seen.has(pic)) continue;
+    seen.add(pic);
+    list.push({ key: entry.key, label: entry.preset?.label || entry.name, portrait: pic });
+  }
+  return list;
+});
 async function upload_portrait(event) {
   const file = event.target.files?.[0];
   event.target.value = "";
@@ -469,6 +483,10 @@ const source_links = computed(() => {
                     <button type="button" class="experts-skin-upload" @click="portrait_input?.click()"><UIcon name="i-lucide-image-up" />{{ t("上传图片") }}</button>
                     <small>{{ t("按 3:4 居中裁切，压缩后随预设保存") }}</small>
                   </div>
+                </div>
+                <div v-if="other_custom_portraits.length" class="experts-skin-grid experts-skin-others">
+                  <button v-for="item in other_custom_portraits" :key="item.key" type="button" class="is-locked" disabled aria-disabled="true"
+                    :title="t('{name} 的专属形象（不可选）', { name: item.label })" :aria-label="t('{name} 的专属形象（不可选）', { name: item.label })"><img :src="item.portrait" alt="" /></button>
                 </div>
                 <input ref="portrait_input" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="upload_portrait" />
               </div>
@@ -626,6 +644,9 @@ const source_links = computed(() => {
 .experts-skin-custom small { color: var(--ui-text-dimmed); font-size: 11px; }
 .experts-skin-thumb { flex: none; width: 46px; }
 .experts-skin-upload { display: inline-flex; align-items: center; gap: 5px; color: var(--ui-text-highlighted); font-size: 12px; }
+.experts-skin-others { margin-top: 8px; }
+.experts-skin-grid > button.is-locked { opacity: .4; filter: grayscale(1); cursor: not-allowed; }
+.experts-skin-grid > button.is-locked:hover { transform: none; box-shadow: none; }
 .experts-back { grid-area: back; }
 .experts-portrait { grid-area: card; }
 .experts-title { grid-area: title; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; }
