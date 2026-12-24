@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.14 (2026-12-24 18:31)
+
+- New: Added a “Platform skills” group to the composer `/` menu for prompt design, screen acceptance, and configured modeling, video, and interior design skills.
+- New: Added a line-wrap toggle to the diff viewer, enabled by default for easier reading in narrow panels.
+- Changed: The Experts page now shows cached “Sources” immediately on open or switch to reduce layout shift.
+
 ## 0.7.13 (2026-12-24 16:50)
 
 - Fixed: Long rooms no longer stutter while scrolling or receiving messages, and desktop mouse-wheel scrolling is smoother and more precise.
