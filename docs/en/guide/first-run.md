@@ -29,7 +29,7 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-Setup can detect and configure Codex CLI, Claude Code CLI, Antigravity CLI (Gemini), Grok Build CLI, Doubao CLI, TRAE CLI, and CodeBuddy Code CLI. It checks PATH and known native install locations, then verifies each CLI with `--version` without signing in. To configure just Grok and CodeBuddy, run `codiscuss setup --clients grok,codebuddy`. Use `--grok PATH` or `--codebuddy PATH` to specify a native executable. Cursor CLI must be selected explicitly and installs skills for manual participation only.
+Setup can detect and configure Codex CLI, Claude Code CLI, Antigravity CLI (Gemini), Grok Build CLI, Doubao CLI, TRAE CLI, and CodeBuddy Code CLI. It checks PATH and known native install locations, then verifies each CLI with `--version` without signing in. To configure just Grok and CodeBuddy, run `codiscuss setup --clients grok,codebuddy`. Use `--grok PATH` or `--codebuddy PATH` to specify a native executable. Cursor CLI must be selected explicitly and supports manual participation only.
 
 - **TRAE CN desktop for personal accounts.** Install TRAE CN on Windows. Setup detects `Trae CN.exe` without opening the app. Run `codiscuss setup --clients trae-cn` to configure just the desktop app. Sign in and quit all TRAE CN windows before the first mention. [Desktop connection steps](members.md#trae-cn)
 - **TRAE enterprise CLI.** Confirm CLI access with your enterprise administrator before installing and signing in. Run `codiscuss setup --clients trae` to configure just the CLI. [Enterprise CLI connection steps](members.md#trae-cli)
@@ -38,7 +38,7 @@ After setup finds the TRAE CN executable, CoDiscuss checks its version and chat 
 
 If both editions are installed, rerunning setup keeps your existing TRAE selection. To switch editions, confirm the change in interactive setup or explicitly supply the executable path for the edition you select.
 
-Confirm the detected tools and install the built-in skills, including `model-generation` for 3D models and `video-generation` for videos. Under **Install settings**, interactive setup also lets you select optional bundled skills (such as `forum-browsing`), bundled workflows, and on Windows **Create CoDiscuss shortcut** (for non-interactive runs, pass `--optional-skills` or `--workflows`). By default, setup opens `http://127.0.0.1:8765`. If only the terminal output appears, open the local address it prints. If setup reports **Configuration needs attention**, follow the instructions for the affected item and rerun `codiscuss setup`.
+Confirm the detected tools. Bundled skills are no longer written to client global folders; run `codiscuss skill path <skill-name>` (or `skill show <skill-name>`) to read them directly from the package. Under **Install settings**, interactive setup also lets you select bundled workflows and, on Windows, **Create CoDiscuss shortcut** (for non-interactive runs, pass `--workflows`). By default, setup opens `http://127.0.0.1:8765`. If only the terminal output appears, open the local address it prints. If setup reports **Configuration needs attention**, follow the instructions for the affected item and rerun `codiscuss setup`.
 
 Later, use `codiscuss local open` to open the site, `codiscuss local status` to check it, and `codiscuss local stop` to stop the site and its managed services.
 

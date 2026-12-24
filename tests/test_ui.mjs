@@ -386,7 +386,7 @@ test("execution cards keep unknown authors separate and load their snapshot on e
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests, 1);
     const other = card.groups.value.at(-1);
-    assert.match(other.title, count ? /同期还有 2/ : /执行期间有 2/);
+    assert.match(other.title, count ? /另有 2 个改动/ : /期间有 2 个改动/);
     if (count) assert.equal(card.groups.value[0].files[0].path, "mine.js");
     assert.equal(other.files[0].stat, undefined);
     assert.equal(other.files[1].stat.added, 9);
@@ -2444,7 +2444,7 @@ test("saving host permissions keeps the settings rows, member model and expanded
   const room = { id: "one" };
   const saved = { room_id: room.id, registered: true, participants: { Codex: { model: "m1" } }, host_permissions: { items: [], room_limit: 8 } };
   const state = { room, launch: { available: true, room_models: saved } };
-  const context = vm.createContext({ state, preloaded_room_models: new Map(), recent_room_models: new Map(), room_config_versions: new Map(), room_config_version: () => 0, members_seen: null, SHARE: null,
+  const context = vm.createContext({ state, preloaded_room_models: new Map(), preloading_room_models: new Map(), recent_room_models: new Map(), directory_source_generation: 0, room_config_versions: new Map(), room_config_version: () => 0, members_seen: null, SHARE: null,
     localStorage: { getItem: () => "" }, mark_launch_changed() {}, publish_view() {}, shallowReactive: reactive,
     local_launch_request: async (action, payload) => action === "room-workflow"
       ? { host_permissions: payload.permissions, host_workflows: true } : read.promise });
@@ -5273,9 +5273,11 @@ test("room pushes refresh only the directory or the named open room, and reopeni
   const reopened = context.select_room("open");
   assert.equal(state.messages.at(-1)?.id, 1);
   assert.equal(state.messages_loading, false);
+  // Snapshot and incremental transcript fire first, before `/api/rooms/last` and full `/api/rooms`.
+  assert.deepEqual(requests, ["/api/rooms/open", "/api/rooms/open/messages"]);
   release_history();
   await reopened;
-  assert.deepEqual(requests, ["/api/rooms/last", "/api/rooms", "/api/rooms/open", "/api/rooms/open/messages"]);
+  assert.deepEqual(requests, ["/api/rooms/open", "/api/rooms/open/messages", "/api/rooms/last", "/api/rooms"]);
   assert.equal(state.messages.at(-1)?.id, 4);
 
   const old_detail = delayed_detail = Promise.withResolvers();
@@ -5297,6 +5299,98 @@ test("room pushes refresh only the directory or the named open room, and reopeni
   assert.equal(state.room.id, "other");
   assert.equal(state.room.owner_read_until, 1);
   assert.equal(state.rooms.find(room => room.id === "other").owner_read_until, 1);
+});
+
+test("recently opened rooms catch up incrementally in the background and secondary reads yield during room switch", async () => {
+  const fixture = update_fixture({ mock_refresh: false }), { context } = fixture;
+  const state = context.test_state, requests = [];
+  const roomA = { id: "roomA", revision: 1, latest_id: 2, message_count: 2 };
+  const roomB = { id: "roomB", revision: 1, latest_id: 1, message_count: 1 };
+  const cold = { id: "cold", revision: 1, latest_id: 5, message_count: 5 };
+  const transcripts = {
+    roomA: [{ id: 1, text: "A1" }, { id: 2, text: "A2" }],
+    roomB: [{ id: 1, text: "B1" }],
+    cold: [{ id: 5, text: "C5" }],
+  };
+  let hold_A_messages = null, hold_B_messages = null;
+  context.document.getElementById = () => ({ value: "", setAttribute() {} });
+  context.fetch = async (path) => {
+    requests.push(`fetch:${path}`);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ workflows: [] }) };
+  };
+  Object.assign(context, { history: { replaceState() {} }, render_room() {}, render_rooms() {}, select_tab() {},
+    schedule_earlier_prefetch() {}, render_messages: history => { state.messages = history.messages; } });
+  context.request_json = async (path, payload) => {
+    const url = new URL(path, "http://test.local");
+    requests.push(url.pathname + (url.searchParams.has("after") ? `?after=${url.searchParams.get("after")}` : ""));
+    if (url.pathname === "/api/rooms") return { rooms: [{ ...roomA }, { ...roomB }, { ...cold }] };
+    if (url.pathname === "/api/rooms/last" || url.pathname.endsWith("/owner-read")) return {};
+    if (url.pathname.endsWith("/room-links")) return { links: [] };
+    const id = url.pathname.split("/")[3];
+    const target = id === "roomA" ? roomA : id === "roomB" ? roomB : cold;
+    if (!url.pathname.endsWith("/messages")) return { ...target, experts: {}, free: { members: [] } };
+    if (id === "roomA" && hold_A_messages) await hold_A_messages.promise;
+    if (id === "roomB" && hold_B_messages) await hold_B_messages.promise;
+    const after = Number(url.searchParams.get("after") || 0);
+    const list = transcripts[id];
+    const slice = url.searchParams.has("before") ? [...list] : list.filter(item => item.id > after);
+    return { messages: slice, has_earlier: false, has_more: false };
+  };
+
+  state.rooms = [{ ...roomA }, { ...roomB }, { ...cold }];
+  state.admin.local = true;
+  await context.select_room("roomA");
+  assert.deepEqual(Array.from(state.messages, m => m.id), [1, 2]);
+  await context.select_room("roomB");
+  context.start_live_updates({ refresh: false });
+  requests.length = 0;
+
+  // Unopened rooms (`cold`) never trigger background cache reads; cached `roomA` catches up after directory refresh settles.
+  Object.assign(cold, { revision: 2, latest_id: 6, message_count: 6 });
+  Object.assign(roomA, { revision: 2, latest_id: 4, message_count: 4 });
+  transcripts.roomA.push({ id: 3, text: "A3" }, { id: 4, text: "A4" });
+  fixture.sources[0].emit("change", { rooms: ["roomA", "cold"] });
+  await fixture.run(100);
+  assert.deepEqual(requests.splice(0), ["/api/rooms"]);
+  await fixture.run(250);
+  assert.deepEqual(requests.splice(0), ["/api/rooms/roomA", "/api/rooms/roomA/messages?after=2"]);
+
+  // Switching back to `roomA` shows the caught-up messages [1, 2, 3, 4] synchronously on the very first frame (0 ms stale gap).
+  hold_A_messages = Promise.withResolvers();
+  const switching = context.select_room("roomA");
+  assert.deepEqual(Array.from(state.messages, m => m.id), [1, 2, 3, 4]);
+  assert.equal(state.messages_loading, false);
+
+  // Secondary sub-resources and read-only local bridge queries wait until `opening_content` finishes.
+  const links_read = vm.runInContext(`(async () => {
+    while (state.opening_content && DEFERRED_OPENING_ROOM_PATH.test("/api/rooms/roomA/room-links")) {
+      await state.opening_content.catch(() => {});
+    }
+    return request_json("/api/rooms/roomA/room-links");
+  })()`, context);
+  const workflows_read = context.local_launch_request("workflows", { action: "list", room_id: "roomA" });
+  await Promise.resolve();
+  assert.deepEqual(requests, ["/api/rooms/roomA", "/api/rooms/roomA/messages?after=4"]);
+  hold_A_messages.resolve();
+  hold_A_messages = null;
+  await Promise.all([switching, links_read, workflows_read]);
+  assert.ok(requests.indexOf("/api/rooms/roomA/messages?after=4") < requests.indexOf("/api/rooms/roomA/room-links"));
+  assert.ok(requests.indexOf("/api/rooms/roomA/messages?after=4") < requests.indexOf("fetch:/api/local/workflows"));
+
+  // An in-flight background sync is discarded cleanly if the user switches back before it finishes.
+  requests.length = 0;
+  Object.assign(roomB, { revision: 2, latest_id: 2, message_count: 2 });
+  transcripts.roomB.push({ id: 2, text: "B2" });
+  hold_B_messages = Promise.withResolvers();
+  fixture.sources[0].emit("change", { rooms: ["roomB"] });
+  await fixture.run(100);
+  const bg_sync = fixture.run(250);
+  await Promise.resolve();
+  const foreground_B = context.select_room("roomB");
+  hold_B_messages.resolve();
+  hold_B_messages = null;
+  await Promise.all([bg_sync, foreground_B]);
+  assert.deepEqual(Array.from(state.messages, m => m.id), [1, 2]);
 });
 
 /** Hold real controller requests so UI state can be inspected before server replies. */

@@ -239,7 +239,7 @@ function build_permission_rules(config, task, policy) {
   const knowledge = task.knowledge_directory ? [task.knowledge_directory] : [];
   const task_skills = (task.skill_directories || []).filter(Boolean);
   const global_skills = existing_dirs(['.agents', '.claude', '.codex'].map(dir => join(user_home, dir, 'skills')));
-  const local_skills = existing_dirs(project_skill_directories([project, ...extra_paths].filter(Boolean), level));
+  const local_skills = project_skill_directories([project, ...extra_paths], level);
   const denied = [
     task.directory, task.member_directory, task.access_path,
     ...(level === 'read' && project ? [project] : []),

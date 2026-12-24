@@ -22,7 +22,7 @@ import { allowed_command } from './claude_lockdown_hook.mjs';
 import { refusal } from './codebuddy_edit_hook.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, edge_entries, json_line, log_entries, marked, MAX_DENIALS, MODEL_PATTERN, model_entry,
-  newest_record, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_title, query_catalog, remove_session_files,
+  newest_record, page_sessions, preview_messages, project_directory, project_protected_entries, prompt_title, query_catalog, remove_session_files,
   same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable } from './common.mjs';
 
 const SESSION_ID = /^[0-9A-Za-z][0-9A-Za-z_:-]{0,127}$/;
@@ -110,14 +110,15 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
   const project_access = permission_level(policy);
   const writable = codebuddy_writable(config, task, project_access);
   const extra = policy.extra_commands || [];
+  const roots = [project_directory(config), ...(task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path)];
+  const reserved = project_protected_entries(roots, project_access);
   const args = permission_flags(config, task, project_access, policy, writable);
-  return { args, writable, extra, protected_paths: task.protected_workspace_paths || [] };
+  return { args, writable, extra, protected_paths: [...(task.protected_workspace_paths || []), ...reserved.map(entry => entry.path)] };
 }
 
 function permission_flags(config, task, project_access, policy, writable) {
   const extras = task.extra_directories || [];
   const project = project_directory(config);
-  const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
   const lender_roots = policy.read_roots?.length
     ? open_lender_roots(policy.read_roots, { service_home: task.lending?.service_home || '' }).roots : [];
   const protected_dirs = [...(task.skill_directories || []), ...(task.attachment_directories || [])];
@@ -125,7 +126,13 @@ function permission_flags(config, task, project_access, policy, writable) {
     ...extras.map(item => item.path)].filter(Boolean))];
   const add_dir = added.length ? ['--add-dir', ...added] : [];
   if (project_access === 'full') return [...add_dir, '--permission-mode', 'bypassPermissions'];
-  if (project_access === 'auto') return [...add_dir, '--permission-mode', 'auto'];
+  if (project_access === 'auto') {
+    // Four CLI rules per reserved path can exceed the Windows command-line limit with two projects.
+    const hooks = hook(EDIT_HOOK);
+    hooks[0].command += ' --protected-only';
+    return [...add_dir, '--permission-mode', 'auto', '--settings',
+      JSON.stringify({ hooks: { PreToolUse: [{ matcher: EDIT_TOOL_NAMES.join('|'), hooks }] } })];
+  }
   const commands = [...TASK_SUBCOMMANDS, ...(policy.extra_commands || [])].flatMap(command => ['codiscuss', 'codiscuss.cmd']
     .flatMap(program => [`Bash(${program} ${command}:*)`, `PowerShell(${program} ${command}:*)`]));
   const edits = writable.flatMap(directory => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(directory)}/**)`));
@@ -134,10 +141,10 @@ function permission_flags(config, task, project_access, policy, writable) {
   const ask = !isolated && !task.chat && policy.on_exceed === 'ask' && typeof task.on_approval === 'function';
   // In ask mode a read-only member's edit of the main project is a hard deny, never forwarded to the owner.
   const read_only_project = project_access === 'read' && ask ? project : '';
-  const project_skills = project_skill_directories([project, ...writable_extras], project_access);
+  // The edit hook checks all reserved paths, including absent ones, without four CLI flags per path.
   const global_skills = codebuddy_skill_directories(task.user_home ?? homedir());
   const protected_workspaces = (task.protected_workspace_paths || []).filter(path => ask || existsSync(path));
-  const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...global_skills, ...project_skills,
+  const denied = carve_protected([...new Set([task.member_directory, ...protected_dirs, ...global_skills,
     ...read_only, read_only_project, ...protected_workspaces].filter(Boolean))], task.knowledge_directory)
     .flatMap(({ path, directory }) => EDIT_TOOL_NAMES.map(tool => `${tool}(${codebuddy_rule_path(path)}${directory ? '/**' : ''})`));
   const credential_reads = task.access_path && (ask || existsSync(task.access_path))

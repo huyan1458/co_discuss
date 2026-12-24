@@ -22,6 +22,7 @@ import { asks_on_exceed, member_default_access, MAX_LABEL } from "./member-actio
 import { profile_quota, quota_peak, quota_title } from "./quota.js";
 import { EXPERT_PROMPT_PRESETS } from "../runner/expert_prompts.mjs";
 import { adapter_capabilities, adapter_profile, platform_pet } from "../runner/adapters/profiles.mjs";
+import { builtin_cards, encode_portrait, portrait_src } from "./expert-portraits.js";
 import { t } from "./i18n.js";
 
 const props = defineProps({
@@ -36,10 +37,8 @@ const { view, bridge } = inject("discussion");
 const PLATFORM_FIELDS = ["adapter", "model", "effort", "service_tier"];
 const FIELDS = ["label", "description", "portrait", ...PLATFORM_FIELDS, "project_access", "system_prompt"];
 const KINDS = { platform: { en: "PLATFORM", zh: t("平台") }, preset: { en: "PRESET", zh: t("预设") }, advisor: { en: "ADVISOR", zh: t("顾问") } };
-const BUILTIN_CARDS = [t("主持人"), t("产品经理"), t("架构师"), t("前端工程师"), t("测试质检"), t("安全审查"), t("UI 设计师"), t("3D 设计师"), t("文案编辑"), t("技术调研"), t("数据顾问"), t("通用助手"), t("独立评审"), t("运维工程师"), t("运营策划"), t("算法研究员")]
-  .map((label, index) => ({ label, value: `card-${String(index + 1).padStart(2, "0")}` }));
-// Uploaded pictures are cut to the built-in cards' 3:4 size and kept inline with the preset, so they stay small.
-const PORTRAIT_WIDTH = 512, PORTRAIT_HEIGHT = 683, MAX_PORTRAIT = 160000, PORTRAIT_QUALITIES = [0.85, 0.75, 0.6, 0.45];
+// The built-in cards and the cutting of uploaded pictures are shared with the 专家 page (expert-portraits.js).
+const BUILTIN_CARDS = builtin_cards();
 const NEW_KEY = "new:";
 const PHONE = "(max-width: 860px)";
 
@@ -156,7 +155,7 @@ const groups = computed(() => [
 const TABS = [{ id: "all", label: t("全部") }, { id: "platform", label: t("平台") }, { id: "api", label: "API" }, { id: "preset", label: t("预设") }];
 
 /** An entry's picture source: a built-in card, an uploaded picture, or none for the platform's pet. */
-const picture = (portrait) => !portrait ? "" : portrait.startsWith("data:") ? portrait : `/icons/${portrait}.webp`;
+const picture = portrait_src;
 const entry_portrait = (entry) => (drafts[entry.key] || source_values(entry)).portrait;
 const entry_model = (entry) => { const values = drafts[entry.key] || source_values(entry); return values.model || t("默认"); };
 const entry_warn = (entry) => { const quota = profile_quota(view.value, view.value.launch.profiles[entry.platform] || {}); return quota_peak(quota)?.level ? quota_title(quota) : ""; };
@@ -408,6 +407,11 @@ const more_items = computed(() => {
     items.push({ label: t("重置为已保存的配置"), icon: "i-lucide-rotate-ccw", disabled: Boolean(saving.value), onSelect: revert });
   }
   items.push({ label: remove_lock.value || t("删除专家"), icon: "i-lucide-trash-2", color: "error", disabled: Boolean(remove_lock.value), onSelect: () => { removing.value = focused.value?.entry || null; } });
+  // Heavier edits (skills, sources, the prompt in full) live on the 专家 page; the panel keeps the quick choices.
+  const preset = focused.value?.entry.preset;
+  if (preset && (preset.scope || "global") === "global") {
+    items.push({ label: t("在「专家」页编辑"), icon: "i-lucide-square-arrow-out-up-right", onSelect: () => document.dispatchEvent(new CustomEvent("discuss:open-experts", { detail: { key: bridge.preset_key(preset) } })) });
+  }
   return items;
 });
 
@@ -537,12 +541,7 @@ async function upload_portrait(event) {
   event.target.value = "";
   if (!file) return;
   try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.max(PORTRAIT_WIDTH / bitmap.width, PORTRAIT_HEIGHT / bitmap.height);
-    const canvas = Object.assign(document.createElement("canvas"), { width: PORTRAIT_WIDTH, height: PORTRAIT_HEIGHT });
-    canvas.getContext("2d").drawImage(bitmap, (PORTRAIT_WIDTH - bitmap.width * scale) / 2, (PORTRAIT_HEIGHT - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
-    const encoded = PORTRAIT_QUALITIES.map((quality) => canvas.toDataURL("image/webp", quality)).find((url) => url.startsWith("data:image/webp") && url.length <= MAX_PORTRAIT);
-    if (!encoded) throw new Error(t("图片压缩后仍超过 160 KB"));
+    const encoded = await encode_portrait(file);
     const key = custom_portrait_key(focused.value);
     if (key) custom_portraits[key] = encoded;
     write("portrait", encoded);
@@ -561,18 +560,81 @@ function reset_order() {
   bridge.write_create_preferences({ platform_order: [], preset_order: [] });
 }
 const dragging = ref(null);
+const drag_indicator = ref(null);
+function clear_drag() {
+  dragging.value = null;
+  drag_indicator.value = null;
+}
+/** Compute the resulting sortable order if `drag_key` is inserted before/after `target_key`; null means no change. */
+function sortable_order(group, drag_key, target_key, side) {
+  const original = group.items.filter((item) => item.sortable).map((item) => item.key);
+  const from = original.indexOf(drag_key);
+  const keys = original.filter((key) => key !== drag_key);
+  const target_index = keys.indexOf(target_key);
+  if (from < 0 || target_index < 0) return null;
+  keys.splice(target_index + (side === "after" ? 1 : 0), 0, drag_key);
+  return keys.every((key, index) => key === original[index]) ? null : keys;
+}
 function drag_start(event, group, entry) {
   if (!entry.sortable) return event.preventDefault();
   dragging.value = { group: group.id, key: entry.key };
+  drag_indicator.value = null;
   event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", entry.key);
 }
-function drag_drop(group, entry) {
+function drag_over(event, group, entry) {
   const drag = dragging.value;
-  dragging.value = null;
-  if (!drag || drag.group !== group.id || drag.key === entry.key) return;
-  const keys = group.items.filter((item) => item.sortable).map((item) => item.key).filter((key) => key !== drag.key);
-  keys.splice(keys.indexOf(entry.key) + (group.items.findIndex((item) => item.key === drag.key) < group.items.findIndex((item) => item.key === entry.key) ? 1 : 0), 0, drag.key);
-  props.api.reorder(group.id, keys);
+  if (!drag || drag.group !== group.id || !entry.sortable) {
+    drag_indicator.value = null;
+    return;
+  }
+  const card = event.currentTarget;
+  const grid = card.parentElement;
+  if (!grid) return;
+  const card_rect = card.getBoundingClientRect();
+  const grid_rect = grid.getBoundingClientRect();
+  const side = event.clientX < card_rect.left + card_rect.width / 2 ? "before" : "after";
+  if (!sortable_order(group, drag.key, entry.key, side)) {
+    drag_indicator.value = null;
+    return;
+  }
+  event.dataTransfer.dropEffect = "move";
+  const gap = parseFloat(getComputedStyle(grid).columnGap) || 11;
+  const half_gap = gap / 2;
+  const left = side === "before" ? card_rect.left - grid_rect.left - half_gap : card_rect.right - grid_rect.left + half_gap;
+  drag_indicator.value = {
+    group: group.id,
+    key: entry.key,
+    side,
+    left: Math.round(left),
+    top: Math.round(card_rect.top - grid_rect.top),
+    height: Math.round(card_rect.height),
+  };
+}
+function grid_drag_leave(event, group) {
+  if (drag_indicator.value?.group === group.id && !event.currentTarget.contains(event.relatedTarget)) {
+    drag_indicator.value = null;
+  }
+}
+function grid_drop(group) {
+  const drag = dragging.value;
+  const indicator = drag_indicator.value;
+  clear_drag();
+  if (!drag || drag.group !== group.id || !indicator || indicator.group !== group.id) return;
+  const keys = sortable_order(group, drag.key, indicator.key, indicator.side);
+  if (keys) props.api.reorder(group.id, keys);
+}
+function drag_drop(event, group, entry) {
+  const drag = dragging.value;
+  const indicator = drag_indicator.value;
+  clear_drag();
+  if (!drag || drag.group !== group.id || !entry.sortable || drag.key === entry.key) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const side = indicator?.group === group.id && indicator.key === entry.key
+    ? indicator.side
+    : (event.clientX < rect.left + rect.width / 2 ? "before" : "after");
+  const keys = sortable_order(group, drag.key, entry.key, side);
+  if (keys) props.api.reorder(group.id, keys);
 }
 
 // ---- the card's light follows the pointer ----
@@ -640,11 +702,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
         <div class="roster-body">
           <template v-for="group in groups" :key="group.id">
             <div class="roster-group-label">{{ group.label }}</div>
-            <div class="roster-grid">
+            <div class="roster-grid" @dragover.prevent @dragleave="grid_drag_leave($event, group)" @drop.prevent="grid_drop(group)">
               <div v-for="entry in group.items" :key="entry.key" class="roster-entry" role="button" tabindex="0"
                 :class="[`is-${entry.kind}`, { 'is-in': instances(entry.key).length, 'is-current': focused?.key === entry.key, 'is-unconfigured': entry_unready(entry), 'is-dragging': dragging?.key === entry.key }]"
                 :title="entry_unready(entry) ? (entry.disabled ? t('已停用，可在「设置 → AI 软件」重新启用') : t('未配置，点击配置')) : entry.label" :aria-label="entry_unready(entry) ? (entry.disabled ? t('{value1}（已停用）', { value1: entry.label }) : t('配置 {value1}', { value1: entry.label })) : entry.label"
-                :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent @drop.prevent="drag_drop(group, entry)" @dragend="dragging = null"
+                :draggable="entry.sortable ? 'true' : 'false'" @dragstart="drag_start($event, group, entry)" @dragover.prevent="drag_over($event, group, entry)" @drop.prevent.stop="drag_drop($event, group, entry)" @dragend="clear_drag"
                 @click="tap_entry(entry)" @keydown.enter.prevent="select_entry(entry)">
                 <img v-if="entry_portrait(entry)" class="roster-art" :src="picture(entry_portrait(entry))" alt="" draggable="false" />
                 <CardPet v-else :key="entry_unready(entry) ? 'still' : 'roster'" :platform="entry_platform(entry)" :icon="identity(entry_platform(entry)).icon" :pace="entry_unready(entry) ? 'still' : 'roster'" />
@@ -657,6 +719,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
                 <i class="roster-edge" />
               </div>
               <button v-if="group.creates && !fresh_entry" type="button" class="roster-new" @click="new_expert"><b>+</b><span>{{ t("新建专家") }}</span></button>
+              <span v-if="drag_indicator?.group === group.id" class="roster-drop-line" aria-hidden="true"
+                :style="{ left: drag_indicator.left + 'px', top: drag_indicator.top + 'px', height: drag_indicator.height + 'px' }" />
             </div>
           </template>
           <p class="roster-hint">{{ t("单击选中 · 双击或 + 加入，同一位可以加多次") }}</p>
@@ -845,7 +909,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
 .roster-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 20px; scrollbar-width: thin; }
 .roster-group-label { display: flex; align-items: center; gap: 10px; margin: 0 0 9px; color: var(--ui-text-dimmed); font-size: 11px; letter-spacing: .12em; }
 .roster-group-label::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 11px; margin-bottom: 18px; }
+.roster-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 11px; margin-bottom: 18px; }
+.roster-drop-line { position: absolute; z-index: 4; width: 3px; border-radius: 999px; transform: translateX(-50%); background: var(--channel-accent, var(--ui-primary)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-bg) 70%, transparent), 0 0 10px color-mix(in srgb, var(--channel-accent, var(--ui-primary)) 65%, transparent); pointer-events: none; }
+.roster-drop-line::before, .roster-drop-line::after { content: ""; position: absolute; left: 50%; width: 7px; height: 7px; border-radius: 50%; background: inherit; transform: translateX(-50%); }
+.roster-drop-line::before { top: -3px; }
+.roster-drop-line::after { bottom: -3px; }
 /* A roster card: 3:4, the picture or pet, the platform's mark, the add button and the name with its model. */
 .roster-entry { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 11px; background: #14151a; cursor: pointer; outline: none; touch-action: manipulation;
   transform: translate3d(0, 0, 0); backface-visibility: hidden;
@@ -1098,22 +1166,28 @@ onBeforeUnmount(() => document.removeEventListener("keydown", on_escape, true));
     .roster-actions .roster-cta > span:not(.iconify) { display: none; }
   }
   .roster-side .roster-head { gap: 10px; }
-  .roster-dock { gap: 10px; height: 91px; padding: 0 12px; }
+  .roster-dock { gap: 10px; height: auto; min-height: 82px; padding: 0 12px env(safe-area-inset-bottom); background: var(--ui-bg-elevated); }
   .roster-dock-count { flex: none; }
   .roster-dock-count b { font-size: 20px; }
   .roster-dock-count b small, .roster-dock-count > span { display: none; }
   /* The slots scroll on their own; the next-step button keeps its place at the end (#35961). */
-  .roster-slots { gap: 12px; padding: 12px 8px 6px; mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); }
-  .roster-slot { width: 40px; }
+  .roster-slots { align-items: center; gap: 14px; overflow-y: hidden; padding: 10px 10px 6px; mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); }
+  .roster-slot { width: 44px; }
   /* Step 2 on a phone: the dock keeps only the count, back and create (#35996). */
   .is-step-2 .roster-slots { display: none; }
   .is-step-2 .roster-dock { justify-content: space-between; }
   /* What is still missing shows on a phone too, beside the count (#36047). */
   .is-step-2 .roster-dock-count { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
   .is-step-2 .roster-dock-count > span.is-warn { display: -webkit-box; margin: 0; overflow: hidden; font-size: 11.5px; line-height: 1.35; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .roster-mini { width: 40px; height: 52px; }
+  .roster-mini { width: 44px; height: 48px; border-radius: 10px; }
+  .roster-slot small { margin-top: 3px; font-size: 10px; line-height: 13px; }
+  /* Keep the order badge tucked inside the card on compact widths so it never collides with the previous card's ✕. */
+  .roster-slot-no { left: 2px; top: 2px; min-width: 14px; height: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; background: rgba(15, 17, 22, .72); color: #fff; }
+  .roster-slot-remove { right: -6px; top: -6px; width: 18px; height: 18px; }
+  .roster-slot-remove .iconify { width: 10px; height: 10px; }
 }
 @media (max-width: 559px) {
+  .roster-picker:not(.is-step-2) .roster-dock-count { display: none; }
   .roster-side { grid-row: 1 / -1; }
   .roster-side-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .roster-side-title small { display: inline; }

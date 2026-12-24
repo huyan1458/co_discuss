@@ -90,10 +90,12 @@ function inputs(adapter, project_access, scene, paths) {
   const extra_directories = [{ path: directory('refs'), access: 'read' }, { path: directory('out'), access: 'write' }];
   const access_path = join(member_directory, 'access.json');
   if (adapter === 'claude') writeFileSync(access_path, '{}');
+  const skill = directory('skills');
+  writeFileSync(join(skill, 'SKILL.md'), 'fixture');
   const task = {
     scene: service ? 'service_room' : group ? 'group_window' : scene,
     id: 'turn', participant: 'agent', prompt: 'task', directory: directory('run'), member_directory, access_path,
-    draft_directory, scratch_directory: directory('draft/tmp'), skill_directories: [directory('skills')], extra_directories,
+    draft_directory, scratch_directory: directory('draft/tmp'), skill_directories: [skill], skill_roots: [skill], extra_directories,
     api_context: { home, cwd, project_access, extra_directories, draft_directory, role: 'member', mode: 'free' },
     ...(scene === 'chat' ? { chat: true, on_approval() {} } : {}),
     ...(scene === 'guest' ? { protection: { level: 'conservative' } } : {}),
@@ -241,7 +243,7 @@ async function launch(config, task, home) {
 // Frozen launch values captured from the pre-refactor adapters. Keep long, repeated lists
 // in one place. These expectations do not consult adapter declarations or runner defaults.
 const ROOM = [
-  'room', 'message', 'turn', 'state', 'goal', 'mode', 'review', 'sequence', 'question', 'execution', 'health', 'schema',
+  'room', 'message', 'turn', 'state', 'goal', 'mode', 'review', 'sequence', 'question', 'execution', 'health', 'schema', 'skill',
   'launch workflow-adopt', 'launch workflow-promote', 'launch workflow-join', 'launch workflow-leave',
   'launch host-control', 'launch experience-propose', 'launch quota', 'attachment', 'launch image', 'site', 'share-card', 'daemon',
 ];
@@ -262,7 +264,21 @@ const EXPECTED_SCENES = {
 };
 const stream = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--session-id'];
 const web = ['WebSearch', 'WebFetch'];
-const project_skills = cwd => [cwd + '/.agents/skills', cwd + '/.claude/skills', OUT + '/.agents/skills', OUT + '/.claude/skills'];
+// Independent snapshot of reserved paths across software sharing one project.
+const reserved = [
+  '.agents/skills', '.codex/skills', '.codex/rules', '.codex/config.toml', '.codex/hooks.json',
+  '.claude/skills', '.claude/rules', '.claude/hooks', '.claude/settings.json', '.claude/settings.local.json',
+  '.codebuddy/skills', '.codebuddy/rules', '.codebuddy/hooks', '.codebuddy/settings.json', '.codebuddy/settings.local.json', '.codebuddy/hooks.json',
+  '.grok/skills', '.grok/rules', '.grok/hooks', '.grok/settings.json', '.grok/settings.local.json', '.grok/hooks.json',
+  '.doubao/skills', '.doubao/rules', '.doubao/settings.json', '.doubao/settings.local.json', '.doubao/hooks.json',
+  '.dsh/skills', '.dsh/rules', '.dsh/hooks', '.dsh/settings.json', '.dsh/settings.local.json', '.dsh/hooks.json',
+  '.trae/skills', '.trae/rules', '.trae/hooks', '.trae/hooks.json', '.trae/settings.local.json',
+  '.trae-cn/skills', '.trae-cn/rules', '.trae-cn/hooks.json', '.trae-cn/settings.local.json',
+  '.agents/rules', '.agents/hooks', '.agent/skills', '.agent/rules', '.gemini/skills', '.gemini/rules', '.agents/hooks.json', '.agents/skills.json', '.agent/hooks.json', '.gemini/settings.json', '.gemini/settings.local.json',
+  '.pi/skills', '.pi/extensions', '.pi/settings.json',
+];
+const project_skills = cwd => [cwd, OUT].flatMap(root => reserved.map(path => root + '/' + path));
+const edit_pattern = path => /\.(json|toml)$/.test(path) ? path : path + '/**';
 const shell_rules = (extra, suffix) => [...ROOM, ...extra].flatMap(command => [
   'Bash(codiscuss ' + command + suffix, 'PowerShell(codiscuss ' + command + suffix,
   'Bash(codiscuss.cmd ' + command + suffix, 'PowerShell(codiscuss.cmd ' + command + suffix,
@@ -288,7 +304,7 @@ const LENDING_SETTINGS = JSON.stringify({
 });
 const no_prompts = ['--permission-mode', 'default', '--permission-prompts', 'none', '--add-dir'];
 const no_private = ['--disallowedTools', 'mcp__*', 'Read(//fixture/run/member/access.json)'];
-const edits = paths => paths.map(path => 'Edit(/' + path + '/**)');
+const edits = paths => paths.map(path => 'Edit(/' + edit_pattern(path) + ')');
 const edits_and_writes = paths => paths.flatMap(path => ['Edit(/' + path + '/**)', 'Write(/' + path + '/**)']);
 
 function claude_expected(level, { cwd, service, external, library, offline, group, chat, extra }) {
@@ -296,7 +312,8 @@ function claude_expected(level, { cwd, service, external, library, offline, grou
   if (service) return { extra, memory: '1', args: [...prefix, ...ISOLATED,
     JSON.stringify({ disableClaudeAiConnectors: true, permissions: DIRECTORY_LIMITS }), ...no_prompts,
     MEMBER, DRAFT, SKILLS, '--allowedTools', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch',
-    'Edit(//fixture/draft/**)', 'Edit(//fixture/order/**)', 'Write(//fixture/order/**)', ...no_private, ...edits([MEMBER, SKILLS])] };
+    'Edit(//fixture/draft/**)', 'Edit(//fixture/order/**)', 'Write(//fixture/order/**)', ...no_private,
+    ...edits([MEMBER, SKILLS, ...project_skills(cwd)]), ...project_skills(cwd).map(path => 'Write(/' + edit_pattern(path) + ')')] };
   if (external) {
     const reads = library ? [MEMBER, LIBRARY, SKILLS] : [MEMBER, SKILLS];
     return { extra, memory: '1', args: [...prefix, ...ISOLATED, LENDING_SETTINGS, ...no_prompts, ...reads, DRAFT,
@@ -332,7 +349,7 @@ const CODEX_LIBRARY = {
     ...CODEX_OFFLINE.args.slice(10)],
 };
 
-function codex_expected(level, { external, library, offline, group }, windows = true) {
+function codex_expected(level, { cwd, external, library, offline, group }, windows = true) {
   if (external) {
     if (!windows) return { status: 'not_sent', reason: '未通过借出检查，缺项为 MXC windows.sandbox。' };
     if (!offline) return { status: 'not_sent', reason: '未通过借出检查，缺项为 MXC web。' };
@@ -341,6 +358,7 @@ function codex_expected(level, { external, library, offline, group }, windows = 
   if (level === 'full') return { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] };
   const base = level === 'read' ? ':read-only' : ':workspace';
   const fs = '":root"="read","/fixture/refs"="read","/fixture/out"="write","/fixture/draft"="write","/fixture/knowledge"="write"'
+    + (level === 'own' ? '' : project_skills(cwd).map(path => ',"' + path + '"="read"').join(''))
     + (group ? ',"/fixture/empty/.agents"="read"' : '');
   return { name: 'PROFILE', args: ['-c', 'default_permissions="PROFILE"', '-c',
     'permissions.PROFILE={extends="' + base + '",filesystem={' + fs + '},network={enabled=true}}',
@@ -383,21 +401,22 @@ function agy_expected(level, { external, library, offline, cwd, group, extra }) 
     ...(external ? { home: AGY_HOME, profile: AGY_HOME } : {}), ...(offline ? { hooks: WEB_HOOKS } : {}) };
 }
 
-const buddy_edits = paths => paths.flatMap(path => ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].map(tool => tool + '(' + path + '/**)'));
+const buddy_edits = paths => paths.flatMap(path => ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].map(tool => tool + '(' + edit_pattern(path) + ')'));
 const writable = (level, { cwd, external }) => [DRAFT, ...(external ? [] : [KNOWLEDGE]), OUT, ...(level === 'write' ? [cwd] : [])];
 
 function buddy_expected(level, scene) {
   const { cwd, external, library, offline, group, extra } = scene;
   const sources = library ? [LIBRARY] : [], files = external ? [] : [FILES];
   const dirs = [MEMBER, DRAFT, ...(external ? [] : [KNOWLEDGE]), ...sources, SKILLS, ...files, REFS, OUT];
-  const denied = [MEMBER, SKILLS, ...files, ...project_skills(cwd), REFS, ...sources];
-  const mode = { auto: ['auto'], full: ['bypassPermissions'] }[level] || [
+  const denied = [MEMBER, SKILLS, ...files, REFS, ...sources];
+  const auto_edit = { ...EDIT, hooks: EDIT.hooks.map(h => ({ ...h, command: h.command + ' --protected-only' })) };
+  const mode = { auto: ['auto', '--settings', JSON.stringify({ hooks: { PreToolUse: [auto_edit] } })], full: ['bypassPermissions'] }[level] || [
     'default', '--settings', JSON.stringify({ hooks: { PreToolUse: [SHELL, EDIT] } }), '--allowedTools',
     ...(offline ? [] : web), ...shell_rules(extra, ':*)'), ...buddy_edits(writable(level, scene)),
     '--disallowedTools', ...buddy_edits(denied), ...(offline ? web : []),
   ];
   return { args: [...stream, SESSION, '--add-dir', ...dirs, '--permission-mode', ...mode],
-    writable: writable(level, scene), protected: group ? [META] : [], extra };
+    writable: writable(level, scene), protected: [...(group ? [META] : []), ...(level === 'full' ? [] : project_skills(cwd))], extra };
 }
 
 function pi_expected(level, { cwd, external, group, library, offline }) {
@@ -405,7 +424,7 @@ function pi_expected(level, { cwd, external, group, library, offline }) {
   const resources = [SKILLS, GLOBAL, ...files], full = level === 'full', write = level === 'write';
   const confine = {
     full, service: FIX + 'service', owned,
-    denied: [FIX + 'run', MEMBER, ...(full ? [] : [GLOBAL]), ...(group ? [META] : []), ...files, REFS],
+    denied: [FIX + 'run', MEMBER, ...(full ? [] : [...project_skills(cwd), GLOBAL]), ...(group ? [META] : []), ...files, REFS],
     task_skills: [SKILLS], knowledge, private_files: [MEMBER + '/access.json', FIX + 'run/turn-pi-context.json'],
     service_readable: [...owned, MEMBER, ...resources], readable: [cwd, MEMBER, ...owned, ...resources, REFS, OUT],
     writable: [...owned, ...(write ? [cwd] : []), OUT],
@@ -425,17 +444,17 @@ function pi_expected(level, { cwd, external, group, library, offline }) {
   return { native: { skill_directories: [SKILLS], confine }, tools, no_web: Boolean(offline), args };
 }
 
-const grok_edits = (flag, paths) => paths.flatMap(path => [flag, 'Edit(' + path + '/**)']);
+const grok_edits = (flag, paths) => paths.flatMap(path => [flag, 'Edit(' + edit_pattern(path) + ')']);
 function grok_expected(level, scene) {
   const { cwd, extra, external } = scene;
-  const mode = { auto: ['--permission-mode', 'auto'], full: ['--sandbox', 'disabled', '--always-approve'] }[level] || [
+  const mode = { auto: ['--permission-mode', 'auto', ...grok_edits('--deny', project_skills(cwd))], full: ['--sandbox', 'disabled', '--always-approve'] }[level] || [
     '--permission-mode', 'dontAsk', '--tools', 'Shell,Read,Grep,Write,StrReplace,WebSearch', '--no-subagents', '--deny', 'MCPTool',
     ...[...ROOM, ...extra].flatMap(command => [
       '--allow', 'Bash(codiscuss ' + command + ')', '--allow', 'Bash(codiscuss ' + command + ' *)',
       '--allow', 'Bash(codiscuss.cmd ' + command + ')', '--allow', 'Bash(codiscuss.cmd ' + command + ' *)',
     ]),
     ...grok_edits('--allow', writable(level, scene)), ...grok_edits('--deny', [MEMBER, SKILLS, ...(external ? [] : [FILES]), REFS,
-      ...project_skills(cwd), cwd + '/.grok/skills', OUT + '/.grok/skills', ...(level === 'read' ? [cwd] : [])]),
+      ...project_skills(cwd), ...(level === 'read' ? [cwd] : [])]),
   ];
   return { args: ['--no-leader', '--no-auto-update', ...mode, '-p', '--output-format', 'streaming-json', '--session-id', SESSION] };
 }
@@ -448,7 +467,7 @@ function dsh_expected(level, scene) {
   if (level !== 'full') {
     files.push('--patch', MEMBER + '/turn-deepseek-harness-lockdown.yaml');
     const config = { cwd, writable: writable(level, scene), protected_dirs: [MEMBER, MEMBER, ...(external ? [] : [FILES]),
-      REFS, ...project_skills(cwd), cwd + '/.dsh/skills', OUT + '/.dsh/skills'],
+      REFS, ...project_skills(cwd)],
       ...(external ? {} : { knowledge: KNOWLEDGE }), skill_dirs: [SKILLS], extra_commands: extra };
     patches.push([{ id: 'tool-pwsh', disabled: true }, { id: 'tool-bash', disabled: true },
       { insert: [{ id: 'codiscuss-lockdown', name: '/adapters/deepseek_harness_lockdown.mjs', config }] },
@@ -593,15 +612,30 @@ for (const [adapter, levels] of Object.entries(LEVELS)) {
   }
 }
 
-for (const [adapter, equivalent] of [['claude', 'auto'], ['codex_cli', 'write']]) {
+test('Claude service room denies first creation of absent project settings and skills', async () => {
+  const paths = fixture('claude', 'service-missing');
+  const { config, task } = inputs('claude', 'write', 'service', paths);
+  task.extra_directories = [];
+  assert.equal(existsSync(join(config.cwd, '.claude')), false);
+  assert.equal(existsSync(join(config.cwd, '.agents')), false);
+  const { args } = normalize(await claude_launch(config, task, paths.home), paths.base);
+  const denied = args.slice(args.indexOf('--disallowedTools') + 1);
+  for (const tool of ['Edit', 'Write']) {
+    assert.ok(denied.includes(tool + '(//fixture/order/.claude/settings.local.json)'));
+    assert.ok(denied.includes(tool + '(//fixture/order/.agents/skills/**)'));
+    assert.ok(!denied.includes(tool + '(//fixture/order/**)'));
+  }
+});
+
+for (const [adapter, equivalent] of [['claude', 'auto'], ['codex_cli', 'own']]) {
   test(adapter + ' / own / member', async () => {
     const paths = fixture(adapter, adapter + '-own');
     const { config, task } = inputs(adapter, 'own', 'member', paths);
     const result = await launch(config, task, paths.home);
     assert.deepEqual(normalize(result, paths.base), EXPECTED[adapter](equivalent, EXPECTED_SCENES.member));
     if (adapter === 'codex_cli') {
-      assert.deepEqual(normalize(codex_launch(config, task, 'linux'), paths.base), codex_expected('write', EXPECTED_SCENES.member, false));
-      await check_codex_bridge(config, task, codex_expected('write', EXPECTED_SCENES.member, process.platform === 'win32'), paths.base);
+      assert.deepEqual(normalize(codex_launch(config, task, 'linux'), paths.base), codex_expected('own', EXPECTED_SCENES.member, false));
+      await check_codex_bridge(config, task, codex_expected('own', EXPECTED_SCENES.member, process.platform === 'win32'), paths.base);
     }
   });
 }

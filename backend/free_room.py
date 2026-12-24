@@ -1224,6 +1224,60 @@ def label_members(connection, room_id, token, payload):
             connection.execute("DELETE FROM member_labels WHERE room_id=? AND name=?", (room_id, name))
     return {"labels": member_labels(connection, room_id)}
 
+
+def checked_initial_metadata(payload, members):
+    """Validate optional initial descriptions, labels and max_rounds supplied at room creation."""
+    descriptions = {}
+    if "descriptions" in payload:
+        raw_descriptions = payload["descriptions"]
+        if (not isinstance(raw_descriptions, dict) or len(raw_descriptions) > MAX_ROOM_AGENTS
+                or any(not isinstance(name, str) or not 0 < len(name) <= MAX_MEMBER_NAME or not isinstance(text, str)
+                       or len(text) > MAX_MEMBER_DESCRIPTION for name, text in raw_descriptions.items())):
+            raise ValueError(Text("descriptions 须为 {open_brace}成员名: 描述{close_brace}，最多 {max_room_agents} 位，每段最多 {max_member_description} 字",
+                                  max_room_agents=MAX_ROOM_AGENTS, max_member_description=MAX_MEMBER_DESCRIPTION, open_brace="{", close_brace="}"))
+        descriptions = {name: text.strip() for name, text in raw_descriptions.items() if text.strip()}
+    labels = {}
+    if "labels" in payload:
+        raw_labels = payload["labels"]
+        if (not isinstance(raw_labels, dict) or len(raw_labels) > MAX_ROOM_AGENTS
+                or any(not isinstance(name, str) or not 0 < len(name) <= MAX_MEMBER_NAME or not isinstance(text, str)
+                       or len(text.strip()) > MAX_MEMBER_LABEL for name, text in raw_labels.items())):
+            raise ValueError(Text("labels 须为 {open_brace}成员名: 显示名{close_brace}，最多 {max_room_agents} 位，每个最多 {max_member_label} 字",
+                                  max_room_agents=MAX_ROOM_AGENTS, max_member_label=MAX_MEMBER_LABEL, open_brace="{", close_brace="}"))
+        labels = {name: text.strip() for name, text in raw_labels.items() if text.strip()}
+        if labels:
+            member_names = [member["name"] for member in members]
+            shown = {name: default_label(name) for name in member_names}
+            after = {**shown, **{name: label for name, label in labels.items() if name in shown}}
+            for name, label in labels.items():
+                clash = [other for other, other_label in after.items() if other != name and label in (other_label, other)]
+                if clash:
+                    raise FileExistsError(Text("显示名“{label}”已被成员 {names} 使用，换一个名字；同名会让点名分不清是谁",
+                                               label=label, names="、".join(clash)))
+    max_rounds = None
+    if "max_rounds" in payload:
+        value = payload["max_rounds"]
+        if type(value) is not int or not (value == UNLIMITED_ROUNDS or 1 <= value <= MAX_CHAIN_ROUNDS):
+            raise ValueError(Text("max_rounds 须为 1–{max_chain_rounds} 的整数，或 0 表示不限", max_chain_rounds=MAX_CHAIN_ROUNDS))
+        max_rounds = value
+    return {"descriptions": descriptions, "labels": labels, "max_rounds": max_rounds}
+
+
+def save_initial_metadata(connection, room_id, metadata):
+    """Write validated initial descriptions, labels and max_rounds inside the room creation transaction."""
+    now = int(time.time())
+    for name, text in metadata["descriptions"].items():
+        connection.execute("""INSERT INTO member_descriptions (room_id,name,description,updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(room_id,name) DO UPDATE SET description=excluded.description,updated_at=excluded.updated_at""",
+                           (room_id, name, text, now))
+    for name, label in metadata["labels"].items():
+        connection.execute("""INSERT INTO member_labels (room_id,name,label,updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(room_id,name) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at""",
+                           (room_id, name, label, now))
+    if metadata["max_rounds"] is not None:
+        connection.execute("""INSERT INTO free_round_limits (room_id,max_rounds) VALUES (?,?)
+            ON CONFLICT(room_id) DO UPDATE SET max_rounds=excluded.max_rounds""", (room_id, metadata["max_rounds"]))
+
 def background_tasks(connection, execution_id):
     """The background work list the runner last reported for one execution ([] before any report)."""
     row = connection.execute("SELECT tasks FROM execution_background_tasks WHERE execution_id=?", (execution_id,)).fetchone()

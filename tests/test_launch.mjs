@@ -3015,6 +3015,40 @@ test('a room from before the draft space, without a project, sets its main direc
   assert.ok(Object.values(models.participants).every(profile => !profile.outside_directory), 'they are not outside the room');
 });
 
+test('a room whose main directory disappeared reports it and allows re-selecting or clearing it', async t => {
+  const f = await fixture(t);
+  const replacement = join(f.directory, 'replacement');
+  mkdirSync(replacement);
+  const launched = await launch_discussion(f.home, f.input, f.options);
+  const initial = JSON.parse(readFileSync(launched.config_path, 'utf8'));
+  const old_cwd = initial.cwd;
+  rmSync(old_cwd, { recursive: true, force: true });
+  const input = { site: f.site, room_id: initial.room, token: initial.token };
+
+  const missing_models = await room_models(f.home, input, { read_defaults: async () => ({}), read_session: () => ({}) });
+  assert.equal(missing_models.project_directory, old_cwd);
+  assert.equal(missing_models.project_directory_missing, true);
+
+  // Re-selecting a valid folder replaces the dead cwd and drops stale member overrides pointing to it.
+  const replaced = await room_settings(f.home, { ...input, cwd: replacement });
+  assert.equal(replaced.project_directory, replacement);
+  assert.equal(replaced.project_directory_missing, false);
+  const after_replace = JSON.parse(readFileSync(launched.config_path, 'utf8'));
+  assert.equal(after_replace.cwd, replacement);
+  assert.ok(Object.values(after_replace.participants).every(profile => profile.cwd !== old_cwd));
+
+  // Existing valid folders remain locked.
+  await assert.rejects(room_settings(f.home, { ...input, cwd: f.directory }), /不能更改/);
+
+  // Clearing works once the folder is missing again.
+  rmSync(replacement, { recursive: true, force: true });
+  const cleared = await room_settings(f.home, { ...input, cwd: '' });
+  assert.equal(cleared.project_directory, '');
+  assert.equal(cleared.project_directory_missing, false);
+  const after_clear = JSON.parse(readFileSync(launched.config_path, 'utf8'));
+  assert.equal(after_clear.cwd, undefined);
+});
+
 test('project file browsing blocks traversal, absolute paths and links outside the saved root', t => {
   const directory = mkdtempSync(join(tmpdir(), 'codiscuss-files-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

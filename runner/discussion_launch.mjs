@@ -765,6 +765,7 @@ export async function room_models(home, raw, { read_defaults = profile => cached
     .map(({ directory, ...entry }) => ({ ...entry, ...scope_fields(root) })));
   return { room_id: input.room_id, project_workflows, project_experts: roots.flatMap(root => project_experts(home, root, validate_preset)),
     project_roots: roots.map(({ path, ...fields }) => fields), registered: paths.length > 0, participants, scheduler, project_directory: config.cwd || '',
+    project_directory_missing: Boolean(config.cwd && !statSync(config.cwd, { throwIfNoEntry: false })?.isDirectory()),
     extra_directories: config.extra_directories || [],
     read_only_roots: read_only_roots(home, config),
     workflow: room_workflow_status(config, home), host_workflows: Boolean(config.host_workflows), host_permissions: host_permissions(config),
@@ -2709,7 +2710,7 @@ export function participant_profile(name, defaults, input, current_host, service
     if (decision.restricted_access?.supported === false) throw launch_decision_error(decision);
   }
   const cwd = profile.cwd || input.cwd;
-  if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
+  if (cwd && adapter_capabilities(profile.adapter).project && (!existsSync(cwd) || !statSync(cwd).isDirectory())) throw new Error(`${name}：工作目录不存在或不是文件夹，请核对本次目录配置`);
   if (input.entry === 'conversation' && current_host) profile.session_id = input.current_session_id;
   // A new agy conversation always gets this tool's discussion project; a manual agy expert the owner chose to host
   // (input.adopt) or a stored conversation the owner picked keeps its own. Hosting from the very conversation that is
@@ -2970,10 +2971,29 @@ export async function room_settings(home, raw) {
     // Off is written as null, not dropped, so the running service's merge of the new configuration turns it off too.
     if (scheduler !== undefined) next.scheduler = scheduler && { provider: scheduler.provider, model: scheduler.model, api_key_ref: scheduler.api_key_ref };
     if (cwd !== undefined) {
-      if (config.cwd) throw new Error('本房间已有项目目录，建房后不能更改；可添加其他项目目录');
-      if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error('项目目录须为本机已有文件夹的完整路径');
-      next.cwd = cwd;
-      next.participants = Object.fromEntries(Object.entries(config.participants || {}).map(([name, profile]) => [name, { ...profile, cwd: profile.cwd ?? '' }]));
+      const existing_missing = Boolean(config.cwd && !statSync(config.cwd, { throwIfNoEntry: false })?.isDirectory());
+      if (cwd === null || cwd === '') {
+        if (!existing_missing) throw new Error(t('项目目录须为本机已有文件夹的完整路径'));
+        delete next.cwd;
+        next.participants = Object.fromEntries(Object.entries(config.participants || {}).map(([name, profile]) => {
+          if (profile.cwd !== config.cwd) return [name, profile];
+          const copy = { ...profile };
+          delete copy.cwd;
+          return [name, copy];
+        }));
+      } else {
+        if (config.cwd && !existing_missing) throw new Error('本房间已有项目目录，建房后不能更改；可添加其他项目目录');
+        if (typeof cwd !== 'string' || !isAbsolute(cwd) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('项目目录须为本机已有文件夹的完整路径');
+        next.cwd = cwd;
+        next.participants = Object.fromEntries(Object.entries(config.participants || {}).map(([name, profile]) => {
+          if (existing_missing && profile.cwd === config.cwd) {
+            const copy = { ...profile };
+            delete copy.cwd;
+            return [name, copy];
+          }
+          return [name, { ...profile, cwd: profile.cwd ?? '' }];
+        }));
+      }
     }
     if (directories !== undefined) {
       check_extra_directories(next.cwd, directories);
@@ -2984,11 +3004,11 @@ export async function room_settings(home, raw) {
       const observer = room.members?.find(host_observer_protected);
       if (observer) assert_observer_read_only(observer, next, next.participants?.[observer.name]);
     }
-    validate_config(next, dirname(path), { allow_missing_executables: true });
+    validate_config(next, dirname(path), { allow_missing_executables: true, allow_missing_cwd: true });
     atomic_json(path, next);
     return { room_id: input.room_id, ...media, model_specialist: next.model_specialist || '', ...(requests !== undefined ? { api_max_requests: requests } : {}),
       ...(scheduler !== undefined ? { scheduler: next.scheduler ? { provider: next.scheduler.provider, model: next.scheduler.model } : null } : {}),
-      ...(cwd !== undefined ? { project_directory: cwd } : {}), ...(directories !== undefined ? { extra_directories: directories } : {}) };
+      ...(cwd !== undefined ? { project_directory: next.cwd || '', project_directory_missing: false } : {}), ...(directories !== undefined ? { extra_directories: directories } : {}) };
   } finally { release(); }
 }
 
@@ -4059,7 +4079,11 @@ export async function launch_discussion(home, raw, options = {}) {
   if ((input.room?.system_kind === 'steward_group' && !options.group_channel_label) ||
       (input.room?.system_kind === 'steward_private' && !options.steward_private)) throw new Error(t('请从 MOSS 的聊天窗口设置开启群窗口。'));
   // A room created from the page without a project works in its own folder of the draft space, which is then its project.
-  if (!input.room_id && !input.cwd && input.entry === 'web' && !options.dry_run && !options.group_work) input.cwd = draft_folder(home, input.room.title, input.room.submission_id);
+  const launch_participants = Object.values(input.participants || {});
+  const needs_project = !launch_participants.length || launch_participants.some(item => adapter_capabilities(item?.adapter).project);
+  if (!input.room_id && !input.cwd && input.entry === 'web' && !options.dry_run && !options.group_work && needs_project) {
+    input.cwd = draft_folder(home, input.room.title, input.room.submission_id);
+  }
   const key = createHash('sha256').update(`${input.site}/${input.room_id || input.room.submission_id}`).digest('hex');
   const directory = join(home, 'launches', key);
   let release;

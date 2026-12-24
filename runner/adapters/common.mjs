@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { TASK_SUBCOMMANDS } from '../expert_prompts.mjs';
 import { atomic_json } from '../files.mjs';
 import { t } from '../i18n.mjs';
-import { LAUNCH_SCENES, launch_policy } from './profiles.mjs';
+import { ADAPTER_PROFILES, LAUNCH_SCENES, launch_policy } from './profiles.mjs';
 
 // The room defines which website subcommands a task may run; adapters turn them into each software's permission rules.
 export { TASK_SUBCOMMANDS };
@@ -521,6 +521,8 @@ export function same_path(left, right) {
 export function carve_protected(paths, keep) {
   const result = [];
   for (const path of paths.filter(Boolean)) {
+    // Reserved project entries cannot be carved out by a nested writable knowledge directory.
+    if (typeof path === 'object') { result.push(path); continue; }
     const rest = keep ? relative(resolve(path), resolve(keep)) : '';
     if (!rest || rest === '..' || rest.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(rest)) {
       result.push({ path, directory: true });
@@ -539,15 +541,21 @@ export function carve_protected(paths, keep) {
   return result;
 }
 
-/**
- * The skill folders inside the room's project directories (`.agents/skills`, `.claude/skills`) that a member's own edit
- * tools may not change: software loads them as instructions in later sessions, so an injected member could make the
- * injection last. None at 全放开, where the member already runs any command and the owner has accepted that risk
- * (user 2026-12-03). Commands are not covered at any level; only the edit tools are.
- */
-export function project_skill_directories(directories, project_access) {
+// Resolve declarations without probing the disk: a missing rule or hook must not be created either.
+const project_protections = Object.values(ADAPTER_PROFILES).flatMap(({ project_protection }) => [
+  ...(project_protection?.directories || []).map(path => ({ path, directory: true })),
+  ...(project_protection?.files || []).map(path => ({ path, directory: false })),
+]);
+
+export function project_protected_entries(directories, project_access) {
   if (project_access === 'full') return [];
-  return [...new Set(directories.filter(Boolean))].flatMap(path => ['.agents', '.claude'].map(name => join(path, name, 'skills')));
+  return [...new Set(directories.filter(Boolean))].flatMap(root =>
+    project_protections.map(({ path, directory }) => ({ path: join(root, path), directory })));
+}
+
+/** Prefix matchers include the root itself. Glob-based tools need the typed entries above. */
+export function project_skill_directories(directories, project_access) {
+  return project_protected_entries(directories, project_access).map(entry => entry.path);
 }
 
 /** The participant's discussion project directory; workdir is the legacy field name. */

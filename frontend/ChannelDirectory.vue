@@ -30,7 +30,7 @@ import MemoBlock from "./memo-block.js";
 import { use_workflow_library } from "./workflow-library.js";
 import { use_invited_rooms } from "./external-members.js";
 import { use_analytics_page } from "./analytics-state.js";
-import { failure_dismissed, is_unread, mark_read, mark_unread, wait_ended } from "./room-seen.js";
+import { failure_dismissed, is_unread, mark_read, mark_rooms_read, mark_unread, wait_ended } from "./room-seen.js";
 import { busy } from "./member-actions.js";
 import { t } from "./i18n.js";
 import { expired_label } from "./sites.js";
@@ -257,10 +257,10 @@ const unread_rooms = computed(() => rooms.value.filter((room) => {
   return is_unread(room) || ["new", "failed", "quota", "waiting_user", "awaiting"].includes(state);
 }));
 function mark_all_rooms_read() {
-  for (const room of unread_rooms.value) {
+  mark_rooms_read(bridge, unread_rooms.value.map((room) => {
     const state = row_attention(room)?.kind;
-    mark_read(bridge, current_room(room), true, ["waiting_user", "awaiting"].includes(state));
-  }
+    return { room: current_room(room), dismiss: true, clear_wait: ["waiting_user", "awaiting"].includes(state) };
+  }));
 }
 const directory_actions = computed(() => [
   { label: t("全部标为已读"), icon: "i-lucide-check-check", disabled: !unread_rooms.value.length, onSelect: mark_all_rooms_read },
@@ -339,7 +339,7 @@ watch(() => {
   return room && !middle_page.value ? `${room.id}:${room.latest_id}` : "";
 }, () => {
   const room = (view.value.rooms || []).find((item) => item.id === view.value.room?.id);
-  if (room && !middle_page.value && is_unread(room)) mark_read(bridge, room);
+  if (room && !middle_page.value && is_unread(room)) mark_read(bridge, room, false, false, { passive: true });
 }, { immediate: true });
 
 const ARCHIVE_HOUR_MS = 3_600_000;
@@ -678,8 +678,9 @@ const revoking = ref(null);
 /** A room's published link, if this browser published one: { url, expires_at }. */
 const share_link = (room) => view.value.share_links?.[room.id] || null;
 
-// The room whose name is being edited in place, and the typed name. The menu's 重命名 and a desktop double-click both start it.
+// The room whose name is being edited in place on desktop, or in a modal on touch screens. The menu's 重命名 and a desktop double-click both start it.
 const renaming_id = ref(""), rename_text = ref(""), rename_input = ref(null), rename_proxy = ref(null);
+const rename_dialog_open = ref(false), rename_dialog_room = ref(null), rename_dialog_text = ref(""), rename_dialog_input = ref(null);
 // Room names stay within 80 characters, the same limit as the topic form's name field.
 const ROOM_TITLE_MAX = 80;
 const set_rename_input = (element) => { rename_input.value = element; };
@@ -719,12 +720,44 @@ onBeforeUnmount(() => {
   window.visualViewport?.removeEventListener("resize", keep_rename_visible);
 });
 
-/** Turn the room's name into a field holding it, all selected. */
+/** Focus and select the touch rename modal's input element. */
+function focus_rename_dialog() {
+  const input = rename_dialog_input.value?.inputRef ?? rename_dialog_input.value;
+  if (!input || typeof input.focus !== "function") return;
+  input.focus({ preventScroll: true });
+  input.select?.();
+}
+
+/** Save a changed, non-empty name from the touch rename modal. */
+function submit_rename_dialog() {
+  const room = rename_dialog_room.value;
+  const title = rename_dialog_text.value.trim();
+  rename_dialog_open.value = false;
+  if (room && title && title !== room.title) act("manage_channel", { id: room.id, action: "rename", title });
+}
+
+/** Enter saves in the touch rename modal, except the Enter that confirms an input-method candidate. */
+function rename_dialog_enter(event) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  submit_rename_dialog();
+}
+
+/** Turn the room's name into a field holding it, all selected; touch screens use a standalone modal instead of squeezing into the sidebar drawer. */
 async function start_rename(room) {
   if (!can_rename(room)) return;
   // iOS Safari only opens the software keyboard when focus() runs synchronously inside the user gesture;
-  // focus a mounted proxy input inside the drawer before Vue renders the inline field, then hand focus over.
-  if (touch_layout.value) rename_proxy.value?.focus({ preventScroll: true });
+  // focus a mounted proxy input inside the drawer before Vue opens the field/modal, then hand focus over.
+  if (touch_layout.value) {
+    rename_proxy.value?.focus({ preventScroll: true });
+    rename_dialog_room.value = room;
+    rename_dialog_text.value = room.title;
+    rename_dialog_open.value = true;
+    await nextTick();
+    if (!rename_dialog_open.value) return;
+    focus_rename_dialog();
+    return;
+  }
   rename_text.value = room.title;
   renaming_id.value = room.id;
   await nextTick();
@@ -751,8 +784,12 @@ function rename_enter(event, room) {
 
 /** A menu that started the rename gives focus back to its trigger on closing; the name field keeps it instead. */
 function keep_rename_focus(event) {
-  if (!renaming_id.value) return;
+  if (!renaming_id.value && !rename_dialog_open.value) return;
   event.preventDefault();
+  if (rename_dialog_open.value) {
+    focus_rename_dialog();
+    return;
+  }
   if (rename_input.value && document.activeElement !== rename_input.value) {
     rename_input.value.focus({ preventScroll: true });
     rename_input.value.select();
@@ -782,7 +819,7 @@ function actions(room) {
   const waiting = WAITING_KINDS.has(state);
   const unread_tree = unread_descendants(room);
   return [[
-    ...(unread_tree.length ? [{ label: t("标为已读（含子房间）"), icon: "i-lucide-check-check", onSelect: () => unread_descendants(room).forEach(item => mark_read(bridge, item, true)) }] : []),
+    ...(unread_tree.length ? [{ label: t("标为已读（含子房间）"), icon: "i-lucide-check-check", onSelect: () => mark_rooms_read(bridge, unread_descendants(room).map(item => ({ room: item, dismiss: true }))) }] : []),
     ...(unread || ["new", "failed", "quota"].includes(state) || waiting ? [{ label: t("标为已读"), icon: "i-lucide-check-check", onSelect: () => mark_read(bridge, current_room(room), true, waiting) }] : []),
     ...(!unread && state !== "new" && !waiting && room.latest_id ? [{ label: t("标为未读"), icon: "i-lucide-mail", onSelect: () => mark_unread(bridge, current_room(room)) }] : []),
     { label: t("重命名"), icon: "i-lucide-pencil", disabled: !can_rename(room), onSelect: () => start_rename(room) },
@@ -915,6 +952,21 @@ function unread_descendants(room) {
     <UButton v-show="rooms_open" icon="i-lucide-archive" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="emit('archives')"><span class="channel-archive-label">{{ t("已存档") }}</span><small v-if="archived_count" class="channel-archive-count">{{ archived_count }}</small></UButton>
     <UButton v-show="rooms_open && (shared_rooms.length || jobs.length)" :icon="active_job ? 'i-lucide-loader-circle' : 'i-lucide-share-2'" :ui="{ leadingIcon: active_job ? 'animate-spin' : '' }" color="neutral" variant="ghost" class="channel-archive-toggle" aria-haspopup="dialog" @click="shares_open = true"><span class="channel-archive-label">{{ t("已分享") }}</span><small class="channel-archive-count">{{ share_badge }}</small></UButton>
     <SitesPanel :visible="rooms_open" />
+    <UModal v-model:open="rename_dialog_open" :title="t('重命名房间')"
+      :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal channel-rename-modal', body: 'dialog-body' }"
+      :content="{ onOpenAutoFocus: (event) => { event.preventDefault(); focus_rename_dialog(); } }">
+      <template #body>
+        <form class="dialog-form" @submit.prevent="submit_rename_dialog">
+          <UInput ref="rename_dialog_input" v-model="rename_dialog_text" :maxlength="ROOM_TITLE_MAX"
+            :aria-label="t('{name} 的新名称', { name: rename_dialog_room?.title || '' })"
+            autocomplete="off" class="w-full" @keydown.enter="rename_dialog_enter" />
+        </form>
+      </template>
+      <template #footer>
+        <UButton color="neutral" variant="ghost" :label="t('取消')" @click="rename_dialog_open = false" />
+        <UButton color="primary" :label="t('保存')" :disabled="!rename_dialog_text.trim()" @click="submit_rename_dialog" />
+      </template>
+    </UModal>
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"
       :description="t('将移除任务和 MOSS 图标，解除任务绑定。若房间来自群委托，进行中的委托会取消，群窗口不再续传或接收自动回报。消息和历史关联保留，此操作不可撤销。')"
       :ui="{ content: 'glass-panel studio-modal channel-folder-modal channel-manage-modal' }">

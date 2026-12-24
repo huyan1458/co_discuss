@@ -67,7 +67,7 @@ from .external_members import checked_proposal, proposal_directory
 from .external_members import (GUEST_SERVICE_ACTIONS, SERVICE_UPLOAD_FILE_BYTES, add_guest_question_origin, guest_dispatch_held,
                                guest_display_names, guest_error, guest_guard, service_upload_guest,
                                guest_now, guest_origin, guest_owner_api, guest_path, guest_projection, room_protected, room_restricted)
-from .free_room import describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
+from .free_room import checked_initial_metadata, describe_members, execution_notes, label_members, check_relay, record_host_action, record_relay_send, record_room_link, save_initial_metadata, save_message_relay, set_host_checkin, withdraw_dispatch, member_descriptions, member_display_names, member_handles, member_labels, reorder_speakers, resolve_member_fields, set_chain_rounds, speaking_order, stop_room, stop_room_work
 from .free_room import (ADAPTER_VALUE, EXECUTION_LAYOUT_SLOT_SQL, LAYOUT_AFTER_SQL, LAYOUT_AT_SQL, continue_chain, execution_segments, execution_timeline, file_rewind_result, group_route_plan, interject_message, retract_message, rewind_plan, rewind_room,
                         host_event, host_hidden_event, room_event_log, withdrawals)
 from .room_trace import message_trace
@@ -3470,6 +3470,7 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
                          or settings["host"] != members[0]["name"]):
         raise ValueError(Text("外部 Bot 窗口须由绑定的唯一托管成员担任主持人"))
     limits = limit_values(payload["limits"]) if "limits" in payload else None
+    initial_metadata = checked_initial_metadata(payload, members)
     if not token_hash(control_token):
         raise ValueError(Text('建房须提供房主控制凭据'))
     identifier = submission_value(payload["submission_id"]) if "submission_id" in payload else None
@@ -3507,6 +3508,12 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
         request_text += ":external_bot:" + json.dumps(signature, ensure_ascii=False, sort_keys=True)
     if preset:
         request_text += ":preset:" + preset
+    if initial_metadata["descriptions"]:
+        request_text += ":descriptions:" + json.dumps(initial_metadata["descriptions"], ensure_ascii=False, sort_keys=True)
+    if initial_metadata["labels"]:
+        request_text += ":labels:" + json.dumps(initial_metadata["labels"], ensure_ascii=False, sort_keys=True)
+    if initial_metadata["max_rounds"] is not None:
+        request_text += ":max_rounds:" + str(initial_metadata["max_rounds"])
     legacy_request_text = None
     if delegation:
         if delegation["project_access"] == "write":
@@ -3583,6 +3590,8 @@ def create_room(connection, payload, control_token="", *, delegation=None, moss_
     if limits:
         save_room_limits(connection, room_id, limits)
     save_room_access(connection, room_id, control_token, members, {"host": settings["host"], "created_at": utc_now()})
+    if initial_metadata["descriptions"] or initial_metadata["labels"] or initial_metadata["max_rounds"] is not None:
+        save_initial_metadata(connection, room_id, initial_metadata)
     if external_bot:
         bot_mcp.sync_member_label(connection, room_id, external_bot)
     sync_participants(connection, room_id)

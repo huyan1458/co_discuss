@@ -11,7 +11,7 @@
  * lists. Output: exit 0 lets CodeBuddy's own rules decide, exit 2 refuses with the reason on standard error.
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { t } from '../i18n.mjs';
 
@@ -37,14 +37,17 @@ export function inside(path, directory) {
 }
 
 /** Decide one event: '' to let it through, otherwise the refusal. */
-export function refusal(event, writable, protected_paths = []) {
+export function refusal(event, writable, protected_paths = [], protected_only = false) {
   const path = event?.tool_input?.file_path || event?.tool_input?.notebook_path;
   if (!path) return '';
   const target = real_target(String(path));
-  if (protected_paths.some(directory => inside(target, directory))) {
+  if (protected_paths.some(path => {
+    const rest = relative(real_target(path), target);
+    return rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
+  })) {
     return t('本次运行禁止写入受保护的软件配置路径 {path}。', { path: target });
   }
-  return writable.some(directory => inside(target, directory)) ? ''
+  return protected_only || writable.some(directory => inside(target, directory)) ? ''
     : `本次运行只允许写入可写目录；${path} 的实际位置 ${target} 不在其中（经目录联接或链接指向外部）。`;
 }
 
@@ -52,7 +55,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   let reason;
   try {
     reason = refusal(JSON.parse(readFileSync(0, 'utf8')), JSON.parse(process.env.CODISCUSS_WRITABLE || '[]'),
-      JSON.parse(process.env.CODISCUSS_PROTECTED_WORKSPACE_PATHS || '[]'));
+      JSON.parse(process.env.CODISCUSS_PROTECTED_WORKSPACE_PATHS || '[]'), process.argv[2] === '--protected-only');
   } catch { reason = '无法读取本次写入的目标路径，已拒绝。'; }
   if (reason) { process.stderr.write(reason); process.exit(2); }
 }

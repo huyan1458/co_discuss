@@ -610,8 +610,8 @@ function account_env(data, name, action, request = {}, folders = {}) {
 
 /**
  * Set up an account's AI environment, safe to repeat: for an account with its own Windows user, the shared skills folder
- * and system prompt laid out like the owner's, the discussion skills, and the shipped workflows its instance lacks (an
- * existing prompt and workflows are kept). One without its own user uses the owner's, so only its workflows are filled in.
+ * and system prompt laid out like the owner's, and the shipped workflows its instance lacks (an existing prompt and
+ * workflows are kept). One without its own user uses the owner's, so only its workflows are filled in.
  */
 function prepare_account(data, name) {
   const service = instance_home(data, name);

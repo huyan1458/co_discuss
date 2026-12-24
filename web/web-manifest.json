@@ -5,13 +5,13 @@
   "relay_protocol": 1,
   "files": {
     "/app.js": {
-      "sha256": "a741b65e6e68e88256f3c9a423e7543c215ea5deaad4347e46b5f92773a38cd2",
-      "size": 891806,
+      "sha256": "e78806e288ea047922724769389877fcacd0e71c4459deff057ab7685c6176db",
+      "size": 904734,
       "type": "text/javascript; charset=utf-8"
     },
     "/backup.js": {
-      "sha256": "94057ef06c6f440ebda417e78637e27cf11b8e465acf7c69f3962c4dbffea7c7",
-      "size": 47607,
+      "sha256": "d8bb13c3a4a54912f000bfcac9a52681d83bc1d1f979725e72ca0c651458d8b9",
+      "size": 49161,
       "type": "text/javascript; charset=utf-8"
     },
     "/codiscuss.ico": {
@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "e222de07d063a796a52e3f2d515a31082bc271e107770bb3317912c9697bd425",
-      "size": 871370,
+      "sha256": "2f27ed515cb6f9e2b81358f898e9843196b6a65966b74183870b36fad84566a0",
+      "size": 876967,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "91ba1ec3f0db922448b1385e2c405f3fe6c803beb9c3e98af1df588574ccb1d4",
-      "size": 1125216,
+      "sha256": "c0665b4f55b8cf9797ee680f9eb9e41dbca922241fc92b67bf074ebb0566c002",
+      "size": 1145171,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "75b1e4871e31e4bcc40746e8d62ec0196f10626c7a79d719c6481c763d96a914",
-      "size": 4996521,
+      "sha256": "95783134c1eb5079a5b6566244f2407a1d721f03a6bbcdbaaa7ae322a3e3caf9",
+      "size": 5036631,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -1384,6 +1384,416 @@
       "size": 6553,
       "type": "application/octet-stream"
     },
+    "/pdfjs/images/altText_add.svg": {
+      "sha256": "1a9591a23999e1924438b948a9f9671147f04e01e5be724391a3a8a2b58289d9",
+      "size": 920,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/altText_disclaimer.svg": {
+      "sha256": "5d19067a6b51e5bcc2d61325033a8450d301535505a97c50f4141f4cd9e2cf05",
+      "size": 3397,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/altText_done.svg": {
+      "sha256": "5b40360d098d1a93227a0a5cdb110f6e5ff3a3eb4af97b61e856c49e17141621",
+      "size": 1087,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/altText_spinner.svg": {
+      "sha256": "4089182e21627182ed1d4020978b597d984fb8de4cf547e9f4ac2aec9af13179",
+      "size": 2710,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/altText_warning.svg": {
+      "sha256": "07264f4de78a45a4177ddefb48837217aa69b51462ef5b35d3fb9f90000c9ead",
+      "size": 1532,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-check.svg": {
+      "sha256": "9a680f1212888ede7dcae6bfc8cafc447babf4ce531271c8d07277b0aedade96",
+      "size": 415,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-comment.svg": {
+      "sha256": "c58b385b4a0be6de822a3262b8191073d1730f6420368bd9c6d80db7312327ff",
+      "size": 883,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-help.svg": {
+      "sha256": "74d9bba0814d12f5ae2715189e1747b7edf5ff6d82c4ca75bae86d717319b6eb",
+      "size": 2168,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-insert.svg": {
+      "sha256": "b2153e2c88c62179029ea9876d463216529ecf581b77d52c971a2cdf3d3166c6",
+      "size": 408,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-key.svg": {
+      "sha256": "5772b8dd158b0f02bb2be689bb680f4903d84e202cb29a3dc0560af53134c6ba",
+      "size": 1452,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-newparagraph.svg": {
+      "sha256": "a583cca122263d94c3eebfefe83c965a1b305b9c84e5aa3c5ba10527941db7db",
+      "size": 426,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-noicon.svg": {
+      "sha256": "76399e70d311834d11ab2d6239118b36847d79a78d7655b1f839d51c811304cf",
+      "size": 158,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-note.svg": {
+      "sha256": "11a75c9f233dd3e5e3500edcdd733358394f28395337616e8b0430694bf0dba1",
+      "size": 1041,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-paperclip.svg": {
+      "sha256": "0213c8baed4f8c497881ffed0e49abb309291d51725aaf1a0a757174b4999368",
+      "size": 552,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-paragraph.svg": {
+      "sha256": "efbcd2a6cfb4581dad74a1c09ad43cf2b8245611e5b19c966317da948f2bcb7c",
+      "size": 1143,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/annotation-pushpin.svg": {
+      "sha256": "22197186d18445959e5fe5577d8e34440b31d87c811daf47318078310c0c5530",
+      "size": 1375,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/checkmark.svg": {
+      "sha256": "424df6b8515df22424c9505a9e87d35d87d3fd59962d56692fcc4d17613f2165",
+      "size": 565,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/comment-actionsButton.svg": {
+      "sha256": "281b2348ed747ea3ee74763a01d56441d8c570b3e68f11556dc4084a14484d1f",
+      "size": 421,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/comment-closeButton.svg": {
+      "sha256": "fdb819984e10758952bc35b5be3220538b21a787656794b1071fecd3d2648930",
+      "size": 1199,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/comment-editButton.svg": {
+      "sha256": "e79c41bf53a89ced9a3ad364a49943813189d06fd96174952e5fb2636938b70f",
+      "size": 908,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/comment-popup-editButton.svg": {
+      "sha256": "857c0198bc536885f2b486353d5719d0c1bb91d69325474f7d787ce5b43cfe1e",
+      "size": 1635,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/cursor-editorFreeHighlight.svg": {
+      "sha256": "90b04428328a67e184fe1b1a1f28cb0d62bf6e298614ca241b6564fb24cb9e7e",
+      "size": 2936,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/cursor-editorFreeText.svg": {
+      "sha256": "fedb05ee0dd510514ed9edb24b3b4da2707931279a0bf48e2a1deb3a1f4cf581",
+      "size": 1452,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/cursor-editorInk.svg": {
+      "sha256": "0ae889debe01269b49b89d8845995281223b8ae289405758631076b763da3efe",
+      "size": 1323,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/cursor-editorTextHighlight.svg": {
+      "sha256": "c6252b0edcb68dac87557a027180fcbdbd93466841aa34792530f7cce54cec5d",
+      "size": 5402,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/editor-toolbar-delete.svg": {
+      "sha256": "f1f47a2cb479a87807f9bd61bd5813c1fe857dbbcb4fb35ae7a77ca39114f920",
+      "size": 909,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/editor-toolbar-edit.svg": {
+      "sha256": "c6eacc709e4dd30a57120b6531856c003a4c931c46656c3625e2fd5886cf4ce6",
+      "size": 869,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/findbarButton-next.svg": {
+      "sha256": "3029879b7e1060d54c4edcfe0c93c8c3b8c1756fb794e5d4add64028b5f99fab",
+      "size": 578,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/findbarButton-previous.svg": {
+      "sha256": "766d12bb08b9f13c753d289f3c029f5ca202eda3a8be52afc9e31697335f4a80",
+      "size": 578,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/gv-toolbarButton-download.svg": {
+      "sha256": "010d9d77a425e80eb666a196f500cdd8b15758af69a19ad7f11279b78c29e3f5",
+      "size": 782,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/loading-icon.gif": {
+      "sha256": "483c4a0396691993a641ec409c44b8b7e1daab0ae7e2b2944c4bc59520bb7655",
+      "size": 2545,
+      "type": "image/gif"
+    },
+    "/pdfjs/images/loading.svg": {
+      "sha256": "7d6e14cf6226c74c26e2141180eadc944ef4ce8565e9b6dd2670ec202417a764",
+      "size": 1559,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/messageBar_closingButton.svg": {
+      "sha256": "7393c7791916243eca6bbdda8bf137d36600fffc76d7a55d33a77bd4e7778193",
+      "size": 1092,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/messageBar_info.svg": {
+      "sha256": "050e838b982b1b3e993e06bd666f8693ea98e89fb568c39c4af32e128477aeef",
+      "size": 1076,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/messageBar_warning.svg": {
+      "sha256": "888a4bf2ad5150028663dde01fe71599336c87ca12697180e51bd8a13b88084f",
+      "size": 811,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/pages_closeButton.svg": {
+      "sha256": "03577a1fc1fc16be0331c65d45accc4d57c269381999e00b2bec9005225a7643",
+      "size": 284,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/pages_selected.svg": {
+      "sha256": "a66ae84122fc40cc1282c68205909387e05a80061b9a7268a54b4bd0c9e7e2fc",
+      "size": 355,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/pages_viewArrow.svg": {
+      "sha256": "409d9a306df6e86bc433365f961be50c9b4256b7a89b741f2f858af5b456b2ce",
+      "size": 705,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/pages_viewButton.svg": {
+      "sha256": "f49c2ddd994c602dcaceb3c6b1445ef37bfd6ca8e2cb468d894741368c3344af",
+      "size": 1406,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-documentProperties.svg": {
+      "sha256": "735a4bc556610bc6dedaa40a36ccf444c31032be02ad20df5ac4c66ebaa5bbc3",
+      "size": 417,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-firstPage.svg": {
+      "sha256": "d46a7b0760fbc043a98f9b328f6b4ee56df8de140a2a290f0e2a915ff772e287",
+      "size": 260,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-handTool.svg": {
+      "sha256": "e968339ba921e68d4d83e6ec7a4321f1791c86f4eff552f28cf4c81c6f88155b",
+      "size": 1344,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-lastPage.svg": {
+      "sha256": "4cc4b92888b776ea3a09d5e86b17d7bb50a8f3e6d09854d4c2e3f050c34dc9f8",
+      "size": 257,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-rotateCcw.svg": {
+      "sha256": "7eb24492df9f42c8ab053cbead5d985b0daaccced649392d1fbfde4931459451",
+      "size": 596,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-rotateCw.svg": {
+      "sha256": "03d2e7bad2fc95895334e43edf34309a64223f32504304034eb1f6b163954898",
+      "size": 576,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-scrollHorizontal.svg": {
+      "sha256": "c61fb184d5311255b627a9943c156bb1f00f835282d832241e01a7d82a22b678",
+      "size": 971,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-scrollPage.svg": {
+      "sha256": "e60ae21987a2e6e5352ac3171363352cac9d2cae36bf828d1729cbfa286e085d",
+      "size": 731,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-scrollVertical.svg": {
+      "sha256": "79871e2329cbb4dc2b6df94aae5f3074b3fdebffba46fe7d3ade9aff5726bfb0",
+      "size": 969,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-scrollWrapped.svg": {
+      "sha256": "8734aa2747f6fff9e8fd09f6e9509db43ec1b63935c8f6b8291e9347bc7e2706",
+      "size": 1228,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-selectTool.svg": {
+      "sha256": "332e08979379ff2f8a7bfd336e8ca6348546c78ce2a6bf464cd31dc2c64004ac",
+      "size": 1085,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-spreadEven.svg": {
+      "sha256": "ac385199d448c0d5ae5d4c06d2c76db0a31bb5db54d0fbd727f3dc889e73271b",
+      "size": 775,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-spreadNone.svg": {
+      "sha256": "649934c2f447d7a239d6ffce8f8e0804b50dfe1d9421a1d16e9543c0aee9b03e",
+      "size": 395,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/secondaryToolbarButton-spreadOdd.svg": {
+      "sha256": "43b6862d35f86dbe5fec6b16e2cb59ca22c490bdf0787e4590c1ceb494d05244",
+      "size": 711,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/signature-properties-row-check.svg": {
+      "sha256": "3fe9e7e5869e80c04e560ec79e8960ed0f3e918195b6de2b039bd33fb23ecf0f",
+      "size": 296,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-bookmark.svg": {
+      "sha256": "f2a335bc963e95344d26d61157b1511f5f78d705b38579004971d51a3c62401c",
+      "size": 861,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-currentOutlineItem.svg": {
+      "sha256": "5f6505f05dbc728301942b37de22d490f09276e6c9a6561b1894afa91f34439c",
+      "size": 607,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-download.svg": {
+      "sha256": "afa286c8ea1941eaec589ed6a2103c5a845f3ff76a7423ba985f449465005163",
+      "size": 1036,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-editorFreeText.svg": {
+      "sha256": "9ec2202e18ba668ee1753179afead4e1786eac82da2cc82afc5a09584c242c43",
+      "size": 498,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-editorHighlight.svg": {
+      "sha256": "df0aac50621777fb63da60b38c71c5bbbde746c4dd55c30dd141621cb30b7cc4",
+      "size": 910,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-editorInk.svg": {
+      "sha256": "081bf99d3c2390036a2d9c7e9485316bcd049f90a74e982f1eebcfd4d9b178e3",
+      "size": 1189,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-editorSignature.svg": {
+      "sha256": "32e07998fd55a7ed40ec2b542fe324ec097d9023fc4c59d6debe33becdf215c2",
+      "size": 1577,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-editorStamp.svg": {
+      "sha256": "18294793f2399a8a44ee246d63b20cd46cb3cd38a1bb72f00b826e7f756c5f52",
+      "size": 734,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-menuArrow.svg": {
+      "sha256": "2db41f97615a8c912f676a62c88b12e2b8715f4ed188df325737423501aa4a8a",
+      "size": 681,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-menuArrowNova.svg": {
+      "sha256": "8677b09af730ba49dde7be6f16d08a0b4eb594ed3402f9693e298223d3e9efff",
+      "size": 303,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-openFile.svg": {
+      "sha256": "7acb9e9964dd618bfcb657d8d18db2c55ef8f168c37f3873c06d72c63e1b11ec",
+      "size": 1400,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-pageDown.svg": {
+      "sha256": "09a14cbd902aad9fe40f2351db2ac5593ad897aed8810b9c6aeb0e56389ff100",
+      "size": 701,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-pageUp.svg": {
+      "sha256": "bac79138cb730c6bfa63bef02d7e5906aee727bb54df15878823426822badaaa",
+      "size": 682,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-presentationMode.svg": {
+      "sha256": "2a08e4277e39a9faef69520570744650bb017c2e90fe7c15224144d6b4abfbe7",
+      "size": 681,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-print.svg": {
+      "sha256": "267745d6c176afe038630c3f7c0fcda78141fc7634f73898ffc6cbb1262c77ab",
+      "size": 927,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-search.svg": {
+      "sha256": "32889acafd84edeec513db6131252fa97ffff00fee6272d05e35e2d95216e30f",
+      "size": 1234,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-secondaryToolbarToggle.svg": {
+      "sha256": "ff717321d89309f51bcccc28f347e6a888e73570527845d6560a84f5d70cb3a0",
+      "size": 1080,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-signaturePropertiesError.svg": {
+      "sha256": "957d6ce5e6c4a62f88ad0e79c50b6ccd94358524a7450d3b04eb318146a46351",
+      "size": 345,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-signaturePropertiesVerified.svg": {
+      "sha256": "ae9f3a3e7e8e16900e6b2dbaa7acea0111763b72125246e55b572f4e9e66bc16",
+      "size": 356,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-viewAttachments.svg": {
+      "sha256": "e07fbf17b3c7ca2cda9c4e54cdd66cb0aa63d368232cbb2c9aed5559720bf96c",
+      "size": 570,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-viewLayers.svg": {
+      "sha256": "e0b8a59c272dc9a1d9a07d461363f96c3b3bd3df2db778f8f99743dfffd51d78",
+      "size": 671,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-viewOutline.svg": {
+      "sha256": "eeb6cd0ce94dcfea6bd2aca222da7b1583d74800ea9c94640ff8fa06c13fb044",
+      "size": 332,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-viewThumbnail.svg": {
+      "sha256": "5fa35769db66b33d6408f378e8aa68fa060331f0cc9dd6ad41fb7366082aad34",
+      "size": 1396,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-viewsManagerToggle.svg": {
+      "sha256": "88098d3e47fd921122c5263dce50ee67c662c9cb65908be0481891dfe521a6c5",
+      "size": 1560,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-zoomIn.svg": {
+      "sha256": "722dfe315686a5841d0a0d00f34df8f706d2c6e24551d46a5ebe971fe4af62d2",
+      "size": 958,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/toolbarButton-zoomOut.svg": {
+      "sha256": "366a40c3627e67f97164976d5ff38b5484716e834d08fefe252a6ea37feda895",
+      "size": 472,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/treeitem-collapsed.svg": {
+      "sha256": "37c96d0dc2f626c541303a76067184ac09614f2390a8430e973a84e5184e2646",
+      "size": 93,
+      "type": "image/svg+xml"
+    },
+    "/pdfjs/images/treeitem-expanded.svg": {
+      "sha256": "df4a149c4eaed4573620621087f7bab816f049e3e341574654fab598435db086",
+      "size": 94,
+      "type": "image/svg+xml"
+    },
     "/pdfjs/pdf.min.mjs": {
       "sha256": "57456c8e0c81e46be31174b499ef77f2b9f5ee46d04412ba627320a36755d4c2",
       "size": 458904,
@@ -1392,6 +1802,16 @@
     "/pdfjs/pdf.worker.min.mjs": {
       "sha256": "9536359f1b8367850d485731ca1d5e45c159a7b7a0912325e539937aa21ceb18",
       "size": 1264342,
+      "type": "text/javascript; charset=utf-8"
+    },
+    "/pdfjs/pdf_viewer.css": {
+      "sha256": "1f3c7c3c692d4da2334d0386d2286ec040a37db8654e02b8704b11262bc9bf49",
+      "size": 168569,
+      "type": "text/css; charset=utf-8"
+    },
+    "/pdfjs/pdf_viewer.mjs": {
+      "sha256": "2e112bf95cf962bcc9d3ace10d5bc74b3c5095245baa3eacd6bbbb9fc9a940a3",
+      "size": 319973,
       "type": "text/javascript; charset=utf-8"
     },
     "/pdfjs/standard_fonts/FoxitDingbats.pfb": {
@@ -1540,5 +1960,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "TLY8MueYirOAk2knO9m7ZWxmDq3vg7bOymWi1Wk3k6izGevIW5850WLVn8sVW7FzpaqwvC27mgquh02R50ZJDQ"
+  "signature": "B3Abdfw82VR9EyJ7buuXNkmhh-vdKcIAsQxpR63TzGZnos1vk8AZiSeJ4yVNXO7sH_upuWlXTliVqcyCsQhJAw"
 }

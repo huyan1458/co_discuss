@@ -18,7 +18,7 @@ import { t } from '../i18n.mjs';
 import { room_text } from '../room_text.mjs';
 import { soffice_env } from '../soffice.mjs';
 import { bind_access, carve_protected, cli_max_run_ms, cli_timeout_reason, DENIAL_FIELD, EDIT_TOOLS, edge_entries, launch_directory, log_entries, marked, MAX_DENIALS, model_entry, json_line,
-  clock_reset_at, newest_record, not_sent, page_sessions, preview_messages, project_directory, project_skill_directories, prompt_text, prompt_title, query_catalog,
+  clock_reset_at, newest_record, not_sent, page_sessions, preview_messages, project_directory, project_protected_entries, prompt_text, prompt_title, query_catalog,
   remove_session_files, report_edits, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, BackgroundTasks, background_state, track_edits, tree_killable, typed_prompt, shell_written_paths } from './common.mjs';
 
 // A message posted to an open Claude window that has not started by then is reported, not failed.
@@ -269,7 +269,7 @@ function local_flags(config, task, project_access, extra, approval_enabled) {
   const commands = subcommands.flatMap(command => ['codiscuss', 'codiscuss.cmd'].flatMap(program =>
     [`Bash(${program} ${command} *)`, `PowerShell(${program} ${command} *)`]));
   const writable = [task.draft_directory, task.knowledge_directory, ...writable_extras, project_access === 'write' && project].filter(Boolean);
-  const project_skills = project_skill_directories([project, ...writable_extras], project_access);
+  const project_skills = project_protected_entries([project, ...writable_extras], project_access);
   const read_only_project = project_access === 'read' ? project : '';
   return [...mcp, ...settings, ...mode, '--add-dir', ...added, '--allowedTools', 'WebSearch', 'WebFetch', ...commands,
     ...writable.map(directory => `Edit(${claude_rule_path(directory)}/**)`), ...edit_denial(task, [...protected_dirs, ...project_skills], read_only_project)];
@@ -337,13 +337,16 @@ function workspace_flags(config, task) {
   const skills = task.skill_directories || [];
   const granted = [...new Set([task.member_directory, task.draft_directory, ...skills].filter(Boolean))];
   const scope = { ...task, extra_directories: [], knowledge_directory: '' };
-  const [, ...deny_edits] = edit_denial(scope, skills, '');
+  const writable = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
+  const reserved = project_protected_entries([project_directory(config), ...writable], 'write');
+  const [, ...deny_edits] = edit_denial(scope, [...skills, ...reserved], '');
+  const deny_writes = reserved.map(({ path, directory }) => `Write(${claude_rule_path(path)}${directory ? '/**' : ''})`);
   const room = claude_rule_path(project_directory(config));
   return ['--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
     '--settings', SERVICE_ROOM_SETTINGS, '--permission-mode', 'default', '--permission-prompts', 'none',
     '--add-dir', ...granted,
     '--allowedTools', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch', `Edit(${claude_rule_path(task.draft_directory)}/**)`, `Edit(${room}/**)`, `Write(${room}/**)`,
-    '--disallowedTools', 'mcp__*', `Read(${claude_rule_path(task.access_path)})`, ...deny_edits];
+    '--disallowedTools', 'mcp__*', `Read(${claude_rule_path(task.access_path)})`, ...deny_edits, ...deny_writes];
 }
 
 /**

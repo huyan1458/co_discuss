@@ -7,8 +7,12 @@ export function release_office_cache(key) {
   const entry = key ? office_view_cache.get(key) : null;
   if (!entry) return;
   office_view_cache.delete(key);
+  entry.pdf_viewer?.setDocument(null);
+  entry.pdf_link_service?.setDocument(null, null);
+  entry.pdf_viewer?.cleanup?.();
   entry.pdf_task?.destroy().catch(() => {});
-  if (entry.canvases) entry.canvases.length = 0;
+  entry.pdf_container?.replaceChildren();
+  entry.pdf_container = null;
 }
 </script>
 
@@ -45,35 +49,29 @@ const DOCX_STYLE = "html,body{margin:0;background:#e9ebef}.docx-wrapper{backgrou
 const SHEET_STYLE = "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><style>body{margin:0;font:13px/1.45 system-ui,sans-serif;color:#1f2328;background:#fff}"
   + "table{border-collapse:collapse}td,th{border:1px solid #d0d7de;padding:3px 8px;white-space:nowrap;vertical-align:top}"
   + "tr:first-child td{background:#f6f8fa;font-weight:600;position:sticky;top:0}</style>";
-// PDF pages are drawn at most this sharp. The zoom works like a PDF reader's (user 2026-12-12, #31031): 100% is the
-// printed size (PDF points to CSS pixels), it opens fitted to the page, and Ctrl + wheel steps through the levels.
-const PDF_MAX_PIXEL_RATIO = 2;
-const PDF_GUTTER = 24;
-const PDF_CSS_UNITS = 96 / 72;
+const PDF_VIEWER_MODULE = "/pdfjs/pdf_viewer.mjs";
+const PDF_VIEWER_CSS = "/pdfjs/pdf_viewer.css";
 const PDF_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const PDF_ZOOM_MIN = PDF_ZOOM_STEPS[0];
 const PDF_ZOOM_MAX = PDF_ZOOM_STEPS.at(-1);
 // Wheel movement per zoom step: one notch of a mouse wheel, or a short trackpad pinch.
 const PDF_WHEEL_STEP = 50;
-// Pages are first stretched to the new zoom and drawn sharp once zooming has paused this long.
-const PDF_REDRAW_DELAY = 150;
 // The size PDF.js asks a ranged PDF for at a time: each ask is one trip through the relay, so it is large.
 const PDF_RANGE_CHUNK_BYTES = 512 * 1024;
-// The longest side of a drawn page: iOS leaves a larger canvas blank.
-const PDF_MAX_CANVAS_SIDE = 4096;
 // Slides have no size steps, so two fingers zoom them, up to this many times their fitted size.
 const MAX_PINCH_ZOOM = 4;
 const state = ref("loading"), error = ref(""), sheets = ref([]), sheet = ref(0);
 const root = ref(null), docx_frame = ref(null), sheet_frame = ref(null), slides_host = ref(null), pdf_host = ref(null), frame_loaded = ref(false);
-let viewer = null, pdf_task = null, pdf_document = null, page_observer = null, resize_observer = null, version = 0;
+let viewer = null, pdf_task = null, pdf_document = null, resize_observer = null, version = 0;
+let pdf_viewer = null, pdf_event_bus = null, pdf_link_service = null, pdf_container = null;
 let sheet_worker = null, cancel_sheet = null, pinch_zoom = 1, slides_fit = 1, detach_pinch = null;
 // `pdf_fit` is "width" or "page" while the zoom follows the window, null once a level is chosen.
 const pdf_zoom = ref(1), pdf_fit = ref("page");
-let pdf_first = null, redraw_timer = 0, wheel_delta = 0;
+let wheel_delta = 0, pdf_css_promise = null;
 const zoom_items = computed(() => [
   [["width", t('适合宽度')], ["page", t('适合页面')]].map(([fit, label]) => ({ label, type: "checkbox", checked: pdf_fit.value === fit,
-    onSelect: () => set_pdf_zoom(fit_zoom(fit), fit) })),
-  PDF_ZOOM_STEPS.map((step) => ({ label: `${step * 100}%`, type: "checkbox", checked: !pdf_fit.value && pdf_zoom.value === step,
+    onSelect: () => set_pdf_zoom(null, fit) })),
+  PDF_ZOOM_STEPS.map((step) => ({ label: `${step * 100}%`, type: "checkbox", checked: !pdf_fit.value && Math.abs(pdf_zoom.value - step) < 0.005,
     onSelect: () => set_pdf_zoom(step) })),
 ]);
 
@@ -135,35 +133,30 @@ async function show_docx(module, data, run) {
   resize_observer.observe(docx_frame.value);
 }
 
-/** Draw one PDF page at the current zoom once it scrolls near the view; the old picture stays until the new one is ready. */
-async function draw_pdf_page(canvas) {
-  const zoom = String(pdf_zoom.value);
-  if (canvas.dataset.drawn === zoom) return;
-  canvas.dataset.drawn = zoom;
-  const page = await pdf_document.getPage(Number(canvas.dataset.page));
-  const viewport = page.getViewport({ scale: PDF_CSS_UNITS * Number(zoom) });
-  const ratio = Math.min(window.devicePixelRatio || 1, PDF_MAX_PIXEL_RATIO, PDF_MAX_CANVAS_SIDE / Math.max(viewport.width, viewport.height));
-  const drawing = document.createElement("canvas");
-  drawing.width = Math.floor(viewport.width * ratio);
-  drawing.height = Math.floor(viewport.height * ratio);
-  await page.render({ canvasContext: drawing.getContext("2d"), viewport, transform: ratio === 1 ? null : [ratio, 0, 0, ratio, 0, 0] }).promise;
-  if (canvas.dataset.drawn !== zoom) return;
-  canvas.width = drawing.width;
-  canvas.height = drawing.height;
-  canvas.getContext("2d").drawImage(drawing, 0, 0);
+/** Load PDF.js viewer styles once through fetch so SW and no-SW verified asset loaders intercept it. */
+function ensure_pdf_viewer_css() {
+  if (document.querySelector("style[data-pdfjs-viewer]")) return Promise.resolve();
+  if (!pdf_css_promise) {
+    pdf_css_promise = fetch(PDF_VIEWER_CSS).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.text();
+    }).then((css) => {
+      if (document.querySelector("style[data-pdfjs-viewer]")) return;
+      const style = document.createElement("style");
+      style.dataset.pdfjsViewer = "1";
+      style.textContent = css.replace(/url\(images\//g, "url(/pdfjs/images/");
+      document.head.append(style);
+    }).catch((err) => {
+      pdf_css_promise = null;
+      throw err;
+    });
+  }
+  return pdf_css_promise;
 }
 
-/** Give a PDF page its size on screen at the current zoom. */
-function size_pdf_page(canvas) {
-  canvas.style.width = `${Math.floor(Number(canvas.dataset.width) * pdf_zoom.value)}px`;
-  canvas.style.height = `${Math.floor(Number(canvas.dataset.height) * pdf_zoom.value)}px`;
-}
-
-/** The zoom at which the first page fills the window's width, or fits in it whole. */
-function fit_zoom(fit) {
-  const host = pdf_host.value, width = (host.clientWidth - PDF_GUTTER) / pdf_first.width;
-  const zoom = fit === "page" ? Math.min(width, (host.clientHeight - PDF_GUTTER) / pdf_first.height) : width;
-  return Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, zoom));
+/** The PDF.js scale preset string matching `pdf_fit`. */
+function pdf_preset(fit) {
+  return fit === "width" ? "page-width" : fit === "page" ? "page-fit" : null;
 }
 
 /** The next zoom level up (`direction` 1) or down (-1) from the current zoom. */
@@ -173,31 +166,18 @@ function step_zoom(direction) {
     : PDF_ZOOM_STEPS.findLast((step) => step < zoom - 0.001) ?? PDF_ZOOM_MIN;
 }
 
-/**
- * Lay the PDF out at a new zoom, keeping the spot under `anchor` (client coordinates; the middle of the view by default)
- * in place. Pages are stretched at once and redrawn sharp when zooming pauses.
- */
-function set_pdf_zoom(zoom, fit = null, anchor = null) {
-  const host = pdf_host.value;
+/** Update the PDF.js viewer zoom or fit preset; PDFViewer handles text layer, canvas redraw, and scroll anchoring. */
+function set_pdf_zoom(zoom, fit = null) {
   pdf_fit.value = fit;
-  zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, zoom));
-  if (!host || zoom === pdf_zoom.value) return;
-  const box = host.getBoundingClientRect(), pages = [...host.querySelectorAll("canvas")];
-  const x = anchor?.x ?? box.left + host.clientWidth / 2, y = anchor?.y ?? box.top + host.clientHeight / 2;
-  const page = pages.find((canvas) => canvas.getBoundingClientRect().bottom >= y) || pages.at(-1);
-  const before = page?.getBoundingClientRect();
-  pdf_zoom.value = zoom;
-  for (const canvas of pages) size_pdf_page(canvas);
-  if (page) {
-    const after = page.getBoundingClientRect();
-    host.scrollLeft += after.left + (x - before.left) * after.width / before.width - x;
-    host.scrollTop += after.top + (y - before.top) * after.height / before.height - y;
+  if (!pdf_viewer) return;
+  const preset = pdf_preset(fit);
+  if (preset) {
+    pdf_viewer.currentScaleValue = preset;
+    return;
   }
-  clearTimeout(redraw_timer);
-  redraw_timer = setTimeout(() => {
-    // Observing the pages again redraws those near the view.
-    for (const canvas of pages) { page_observer?.unobserve(canvas); page_observer?.observe(canvas); }
-  }, PDF_REDRAW_DELAY);
+  const clamped = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, zoom ?? pdf_zoom.value));
+  if (Math.abs(clamped - pdf_viewer.currentScale) < 0.001) return;
+  pdf_viewer.currentScale = clamped;
 }
 
 /** Ctrl + wheel (and a trackpad pinch, which browsers report the same way) steps the PDF zoom instead of the page's. */
@@ -208,7 +188,7 @@ function wheel_pdf(event) {
   if (Math.abs(wheel_delta) < PDF_WHEEL_STEP) return;
   const direction = wheel_delta < 0 ? 1 : -1;
   wheel_delta = 0;
-  set_pdf_zoom(step_zoom(direction), null, { x: event.clientX, y: event.clientY });
+  set_pdf_zoom(step_zoom(direction), null);
 }
 
 /** Have the deck viewer draw its slides at a new zoom, relative to the size it fitted them to. */
@@ -221,69 +201,118 @@ async function zoom_slides(zoom) {
 /** The element that scrolls the PDF pages or the slides, once they are shown. */
 function pinch_scroller() {
   if (state.value !== "ready") return null;
-  if (props.kind === "pdf") return pdf_host.value;
+  if (props.kind === "pdf") return pdf_container;
   if (props.kind !== "slides" || !viewer) return null;
   return [...slides_host.value.querySelectorAll("*")].find((item) => /auto|scroll/.test(getComputedStyle(item).overflowY)) || null;
 }
 
 function observe_pdf(host) {
-  page_observer = new IntersectionObserver(entries => {
-    for (const entry of entries) if (entry.isIntersecting) draw_pdf_page(entry.target).catch(() => {});
-  }, { root: host, rootMargin: "600px 0px" });
   // While the zoom follows the window, docking, undocking or resizing it refits the pages.
-  resize_observer = new ResizeObserver(() => pdf_first && pdf_fit.value && host.clientWidth > 0 && host.clientHeight > 0 && set_pdf_zoom(fit_zoom(pdf_fit.value), pdf_fit.value));
+  resize_observer = new ResizeObserver(() => {
+    const preset = pdf_preset(pdf_fit.value);
+    if (pdf_viewer && preset && host.clientWidth > 0 && host.clientHeight > 0) {
+      pdf_viewer.currentScaleValue = preset;
+    }
+  });
   resize_observer.observe(host);
 }
 
-/** Lay out every PDF page at the current zoom (first fitted to the window); each is drawn as it comes into view, the first shown at once. */
+/** Mount PDF.js's official PDFViewer with native text selection, link handling, lazy rendering, and crisp HiDPI zoom. */
 async function show_pdf(module, data, run) {
   module.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+  globalThis.pdfjsLib = module;
+  const [, viewer_module] = await Promise.all([
+    ensure_pdf_viewer_css(),
+    import(/* @vite-ignore */ PDF_VIEWER_MODULE),
+  ]);
+  if (run !== version) return;
   pdf_task = module.getDocument({ ...(props.range ? pdf_range_source(module) : { data }), cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/",
     wasmUrl: "/pdfjs/wasm/", iccUrl: "/pdfjs/iccs/", isEvalSupported: false, enableXfa: false });
   pdf_document = await pdf_task.promise;
   if (run !== version) return;
   await nextTick();
   const host = pdf_host.value;
-  for (let number = 1; number <= pdf_document.numPages && run === version; number++) {
-    const base = (await pdf_document.getPage(number)).getViewport({ scale: PDF_CSS_UNITS });
-    if (number === 1) {
-      pdf_first = { width: base.width, height: base.height };
-      if (pdf_fit.value) pdf_zoom.value = fit_zoom(pdf_fit.value);
-      observe_pdf(host);
-    }
-    const canvas = document.createElement("canvas");
-    Object.assign(canvas.dataset, { page: String(number), width: String(base.width), height: String(base.height) });
-    size_pdf_page(canvas);
-    host.append(canvas);
-    page_observer.observe(canvas);
-    if (number === 1) { await draw_pdf_page(canvas); state.value = "ready"; }
-  }
+  if (!host || run !== version) return;
+  const container = document.createElement("div");
+  container.className = "pdf-viewer-container";
+  container.tabIndex = 0;
+  const viewer_el = document.createElement("div");
+  viewer_el.className = "pdfViewer";
+  container.append(viewer_el);
+  host.replaceChildren(container);
+
+  const event_bus = new viewer_module.EventBus();
+  const link_service = new viewer_module.PDFLinkService({
+    eventBus: event_bus,
+    externalLinkTarget: 2, // LinkTarget.BLANK
+    externalLinkRel: "noopener noreferrer",
+  });
+  const official_viewer = new viewer_module.PDFViewer({
+    container,
+    viewer: viewer_el,
+    eventBus: event_bus,
+    linkService: link_service,
+    textLayerMode: 1, // TextLayerMode.ENABLE
+    annotationMode: 1, // AnnotationMode.ENABLE (read-only links/annotations)
+    annotationEditorMode: -1, // AnnotationEditorType.DISABLE
+    imageResourcesPath: "/pdfjs/images/",
+    enableDetailCanvas: true,
+    enableSelectionRendering: true,
+  });
+  link_service.setViewer(official_viewer);
+  pdf_container = container;
+  pdf_event_bus = event_bus;
+  pdf_link_service = link_service;
+  pdf_viewer = official_viewer;
+
+  event_bus.on("scalechanging", ({ scale, presetValue }) => {
+    pdf_zoom.value = scale;
+    if (presetValue === "page-fit") pdf_fit.value = "page";
+    else if (presetValue === "page-width") pdf_fit.value = "width";
+  });
+  event_bus.on("pagesinit", () => {
+    if (run !== version) return;
+    official_viewer.currentScaleValue = pdf_preset(pdf_fit.value) || String(pdf_zoom.value);
+    pdf_zoom.value = official_viewer.currentScale || pdf_zoom.value;
+    state.value = "ready";
+  });
+
+  link_service.setDocument(pdf_document, null);
+  official_viewer.setDocument(pdf_document);
+  observe_pdf(host);
 }
 
-/** Restore a cached PDF document, canvases, zoom/fit mode, and scroll offset without reloading. */
+/** Restore a cached PDFViewer container, document, zoom/fit mode, and scroll offset without reloading. */
 async function restore_pdf(entry, run) {
+  await ensure_pdf_viewer_css();
+  if (run !== version) {
+    office_view_cache.set(props.cacheKey, entry);
+    return;
+  }
   pdf_task = entry.pdf_task;
   pdf_document = entry.pdf_document;
-  pdf_first = entry.pdf_first;
+  pdf_viewer = entry.pdf_viewer;
+  pdf_event_bus = entry.pdf_event_bus;
+  pdf_link_service = entry.pdf_link_service;
+  pdf_container = entry.pdf_container;
   pdf_fit.value = entry.pdf_fit;
   pdf_zoom.value = entry.pdf_zoom;
   state.value = "ready";
   await nextTick();
   if (run !== version || !pdf_host.value) {
     office_view_cache.set(props.cacheKey, entry);
-    pdf_task = pdf_document = pdf_first = null;
+    pdf_task = pdf_document = pdf_viewer = pdf_event_bus = pdf_link_service = pdf_container = null;
     return;
   }
   const host = pdf_host.value;
-  host.append(...entry.canvases);
+  host.replaceChildren(entry.pdf_container);
   observe_pdf(host);
-  for (const canvas of entry.canvases) page_observer.observe(canvas);
-  if (pdf_fit.value && host.clientWidth > 0 && host.clientHeight > 0) {
-    const fitted = fit_zoom(pdf_fit.value);
-    if (Math.abs(fitted - pdf_zoom.value) > 0.001) set_pdf_zoom(fitted, pdf_fit.value);
+  const preset = pdf_preset(pdf_fit.value);
+  if (preset && host.clientWidth > 0 && host.clientHeight > 0) {
+    pdf_viewer.currentScaleValue = preset;
   }
-  host.scrollLeft = entry.scrollLeft || 0;
-  host.scrollTop = entry.scrollTop || 0;
+  entry.pdf_container.scrollLeft = entry.scrollLeft || 0;
+  entry.pdf_container.scrollTop = entry.scrollTop || 0;
 }
 
 /** PDF.js options reading the PDF through `props.range`, only the parts the shown pages need. */
@@ -306,19 +335,20 @@ async function show_slides(module, run, data) {
 
 function save_cache() {
   if (!props.cacheKey || state.value !== "ready") return false;
-  if (props.kind === "pdf" && pdf_document && pdf_first && pdf_host.value) {
-    const host = pdf_host.value;
+  if (props.kind === "pdf" && pdf_document && pdf_viewer && pdf_container) {
     office_view_cache.set(props.cacheKey, {
       kind: "pdf",
       url: props.url,
       pdf_task,
       pdf_document,
-      pdf_first,
+      pdf_viewer,
+      pdf_event_bus,
+      pdf_link_service,
+      pdf_container,
       pdf_fit: pdf_fit.value,
       pdf_zoom: pdf_zoom.value,
-      scrollLeft: host.scrollLeft,
-      scrollTop: host.scrollTop,
-      canvases: [...host.querySelectorAll("canvas")],
+      scrollLeft: pdf_container.scrollLeft,
+      scrollTop: pdf_container.scrollTop,
     });
     return true;
   }
@@ -340,11 +370,14 @@ function release(keep_pdf = false) {
   sheet_worker = cancel_sheet = null;
   if (typeof viewer?.destroy === "function") viewer.destroy();
   // PDF.js tears a document down through the task that loaded it unless kept alive for room/tab switching.
-  if (!keep_pdf) pdf_task?.destroy().catch(() => {});
-  page_observer?.disconnect();
+  if (!keep_pdf) {
+    pdf_viewer?.setDocument(null);
+    pdf_link_service?.setDocument(null, null);
+    pdf_viewer?.cleanup?.();
+    pdf_task?.destroy().catch(() => {});
+  }
   resize_observer?.disconnect();
-  viewer = pdf_task = pdf_document = page_observer = resize_observer = pdf_first = null;
-  clearTimeout(redraw_timer);
+  viewer = pdf_task = pdf_document = pdf_viewer = pdf_event_bus = pdf_link_service = pdf_container = resize_observer = null;
   pinch_zoom = 1;
   pdf_host.value?.replaceChildren();
 }
@@ -420,7 +453,7 @@ onBeforeUnmount(() => { version++; detach_pinch?.(); const kept = save_cache(); 
       </div>
       <iframe v-if="sheets.length" ref="sheet_frame" :key="sheet" class="office-viewer-frame" sandbox="allow-same-origin" referrerpolicy="no-referrer" :srcdoc="SHEET_STYLE + (sheets[sheet]?.html || '')" :title="t('表格预览')" @load="scale_sheet(); state = 'ready'"></iframe>
     </template>
-    <div v-else-if="kind === 'pdf'" ref="pdf_host" class="office-viewer-pages" tabindex="0" :aria-label="t('PDF 页面')" @wheel="wheel_pdf"></div>
+    <div v-else-if="kind === 'pdf'" ref="pdf_host" class="office-viewer-pages" :aria-label="t('PDF 页面')" @wheel="wheel_pdf"></div>
     <Teleport v-if="kind === 'pdf' && state === 'ready' && zoomTarget" :to="zoomTarget"><span class="office-viewer-zoom">
       <UButton icon="i-lucide-zoom-out" color="neutral" variant="ghost" size="xs" :title="t('缩小页面')" :aria-label="t('缩小页面')" :disabled="pdf_zoom <= PDF_ZOOM_MIN" @click="set_pdf_zoom(step_zoom(-1))" />
       <UDropdownMenu :items="zoom_items" :content="{ side: 'top', sideOffset: 6 }" :ui="{ content: 'channel-menu' }">
@@ -441,13 +474,14 @@ onBeforeUnmount(() => { version++; detach_pinch?.(); const kept = save_cache(); 
 .office-viewer { position: relative; display: flex; flex: 1; flex-direction: column; width: 100%; min-width: 0; height: 100%; min-height: 0; }
 .office-viewer-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
 .office-viewer-slides { flex: 1; width: 100%; min-height: 0; }
-/* Pages center with auto margins: centering by the flex container would cut off the left of a page zoomed wider than the window. */
-.office-viewer-pages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; min-height: 0; padding: 12px; overflow: auto; scrollbar-gutter: stable; background: #e9ebef; }
+/* PDF.js's PDFViewer requires a positioned, scrollable container inside a relative host. */
+.office-viewer-pages { position: relative; flex: 1; width: 100%; min-height: 0; overflow: hidden; background: #e9ebef; }
+.office-viewer-pages :deep(.pdf-viewer-container) { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; outline: none; }
+.office-viewer-pages :deep(.pdfViewer .page) { margin: 12px auto; border: 0; box-shadow: 0 2px 10px rgb(0 0 0 / .15); }
 /* Sits in the preview's 26px status row, so the buttons are trimmed to its height. */
 .office-viewer-zoom { display: flex; align-items: center; gap: 0; height: 22px; }
 .office-viewer-zoom :deep(button) { height: 22px; padding-block: 0; font-size: 11.5px; }
 .office-viewer-zoom-value { justify-content: center; min-width: 48px; font-variant-numeric: tabular-nums; }
-.office-viewer-pages :deep(canvas) { flex-shrink: 0; margin-inline: auto; background: #fff; box-shadow: 0 2px 10px rgb(0 0 0 / .15); }
 .office-viewer-cover { position: absolute; inset: 0; z-index: 1; background: var(--ui-bg); }
 .office-viewer-failed { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 24px; color: var(--ui-text-muted); font-size: 13px; }
 .office-viewer-failed p { margin: 0; max-width: 520px; }

@@ -231,8 +231,13 @@ export function is_newer_semver(candidate, current) {
 
 export const SOFTWARE_PLATFORM_ORDER = ['Claude', 'Codex', 'Antigravity', 'Grok', 'DSH', 'Doubao', 'CodeBuddy', 'TRAE'];
 
+// Project-relative reserved paths for restricted edits. Shared projects can be opened by another adapter.
 export const ADAPTER_PROFILES = {
   codex_cli: {
+    project_protection: {
+      directories: ['.agents/skills', '.codex/skills', '.codex/rules'],
+      files: ['.codex/config.toml', '.codex/hooks.json'],
+    },
     tier: 'T0',
     verified_version: '0.178.0',
     setup_probe: { key: 'codex', commands: ['codex'], skills: ['.agents', 'skills'],
@@ -270,6 +275,10 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   claude: {
+    project_protection: {
+      directories: ['.claude/skills', '.claude/rules', '.claude/hooks'],
+      files: ['.claude/settings.json', '.claude/settings.local.json'],
+    },
     tier: 'T0',
     verified_version: '2.1.348',
     setup_probe: { key: 'claude', commands: ['claude'], skills: ['.claude', 'skills'],
@@ -308,6 +317,10 @@ export const ADAPTER_PROFILES = {
   },
   // WorkBuddy's engine as a CLI (CodeBuddy Code 2.188.1, measured 2026-12-03 against a local mock model, Windows).
   codebuddy: {
+    project_protection: {
+      directories: ['.codebuddy/skills', '.codebuddy/rules', '.codebuddy/hooks'],
+      files: ['.codebuddy/settings.json', '.codebuddy/settings.local.json', '.codebuddy/hooks.json'],
+    },
     tier: 'T0',
     verified_version: '2.191.3',
     setup_probe: { key: 'codebuddy', commands: ['codebuddy'], skills: ['.codebuddy', 'skills'], allow_cmd: true,
@@ -343,6 +356,10 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   grok_cli: {
+    project_protection: {
+      directories: ['.grok/skills', '.grok/rules', '.grok/hooks'],
+      files: ['.grok/settings.json', '.grok/settings.local.json', '.grok/hooks.json'],
+    },
     tier: 'T1',
     verified_version: '2.0.13',
     distribution: { self_update: { command: 'grok update', args: ['update'], latest: { check_args: ['update', '--check', '--json'], field: 'latestVersion' } } },
@@ -368,6 +385,10 @@ export const ADAPTER_PROFILES = {
       PROGRESS_RULE],
   },
   doubao: {
+    project_protection: {
+      directories: ['.doubao/skills', '.doubao/rules'],
+      files: ['.doubao/settings.json', '.doubao/settings.local.json', '.doubao/hooks.json'],
+    },
     tier: 'T2',
     verified_version: '2.40.2',
     setup_probe: { key: 'doubao', commands: ['doubao'], skills: ['.agents', 'skills'], allow_cmd: true,
@@ -393,6 +414,10 @@ export const ADAPTER_PROFILES = {
     rules: [PROGRESS_RULE],
   },
   deepseek_harness: {
+    project_protection: {
+      directories: ['.dsh/skills', '.dsh/rules', '.dsh/hooks'],
+      files: ['.dsh/settings.json', '.dsh/settings.local.json', '.dsh/hooks.json'],
+    },
     tier: 'T2',
     verified_version: '0.3.0-rc.3',
     setup_probe: { key: 'dsh', commands: ['dsh'], skills: ['.agents', 'skills'], allow_cmd: true },
@@ -408,11 +433,15 @@ export const ADAPTER_PROFILES = {
       full: t('全放开：禁用 DeepSeek Harness 沙箱，不进行工具审批'),
     },
     capabilities: { delivery: PROCESS, rewind: 'kept', project: true, access_env: true, resume: true,
-      live_details: true, capture: FINAL_REMARK, limits_directories: true,
+      live_details: true, capture: FINAL_REMARK, limits_directories: true, system_prompt: 'launch',
       lend: { reads: 'unconfined', writes: 'confined', shell: 'codiscuss_only', web: 'uncontrolled', fresh_session: true, env_whitelist: true, cleanup: 'partial' } },
     rules: [PROGRESS_RULE],
   },
   trae_cli: {
+    project_protection: {
+      directories: ['.trae/skills', '.trae/rules', '.trae/hooks'],
+      files: ['.trae/hooks.json', '.trae/settings.local.json'],
+    },
     tier: 'T2',
     verified_version: '0.221.0',
     setup_probe: { key: 'trae', commands: ['traex', 'traecli'], skills: ['.trae', 'skills'], allow_cmd: true,
@@ -432,6 +461,10 @@ export const ADAPTER_PROFILES = {
     rules: [PROGRESS_RULE],
   },
   trae_app: {
+    project_protection: {
+      directories: ['.trae-cn/skills', '.trae-cn/rules'],
+      files: ['.trae-cn/hooks.json', '.trae-cn/settings.local.json'],
+    },
     verified_version: '3.4.35',
     setup_probe: { key: 'trae-cn', commands: ['Trae CN'], skills: ['.trae-cn', 'skills'],
       windows_paths: [['LOCALAPPDATA', 'Programs', 'Trae CN', 'Trae CN.exe']] },
@@ -443,6 +476,10 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   antigravity_cli: {
+    project_protection: {
+      directories: ['.agents/rules', '.agents/hooks', '.agent/skills', '.agent/rules', '.gemini/skills', '.gemini/rules'],
+      files: ['.agents/hooks.json', '.agents/skills.json', '.agent/hooks.json', '.gemini/settings.json', '.gemini/settings.local.json'],
+    },
     tier: 'T1',
     verified_version: '1.6.0',
     distribution: { self_update: { command: 'agy update', args: ['update'] } },
@@ -489,6 +526,10 @@ export const ADAPTER_PROFILES = {
       lend: { reads: 'unconfined', writes: 'unconfined', shell: 'unrestricted', web: 'uncontrolled', fresh_session: false, env_whitelist: false, cleanup: 'none' } },
   },
   api: {
+    project_protection: {
+      directories: ['.pi/skills', '.pi/extensions'],
+      files: ['.pi/settings.json'],
+    },
     platform: '', label: '模型 API', kind: 'api', location: '', fields: ['base_url', 'api_protocol', 'api_key_ref', 'image_input'],
     // Pi passes the level as each protocol's own reasoning parameter; it clamps xhigh / max to high without a per-model map,
     // so only the three levels every protocol takes are offered. A chat endpoint without a reasoning parameter ignores it.

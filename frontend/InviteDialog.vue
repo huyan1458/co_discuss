@@ -619,6 +619,6 @@ async function refresh_after(invited_any) {
 .pb-outside .fine-print { margin: 0; }
 @media (max-width: 860px) {
   .pb-invite-state-body { padding: 16px 14px; }
-  .pb-invite-footer { height: 91px; padding: 0 12px; }
+  .pb-invite-footer { height: auto; min-height: 82px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); background: var(--ui-bg-elevated); }
 }
 </style>

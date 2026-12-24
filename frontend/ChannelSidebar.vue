@@ -13,7 +13,7 @@ import { order_mode } from "./order/order-mode.js";
 import OrderRecords from "./order/OrderRecords.vue";
 
 /** The room sidebar, shared by the docked desktop column and the tablet and phone drawer. */
-const emit = defineEmits(["order-forget", "order-create", "select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "invited", "analytics", "services", "experience", "settings"]);
+const emit = defineEmits(["order-forget", "order-create", "select", "manage", "create", "create-folder", "manage-folder", "delete-folder", "archive-folder", "archives", "destructions", "workflows", "experts", "invited", "analytics", "services", "experience", "settings"]);
 const { view, bridge, field } = inject("discussion");
 const author = field("author-select");
 const { page_open: analytics_open } = use_analytics_page();
@@ -27,7 +27,7 @@ watch(() => view.value.admin?.loaded && can_view_analytics.value, (value) => {
   try { localStorage.setItem(ADMIN_TOOLS_KEY, value ? "1" : "0"); } catch { /* storage blocked */ }
 });
 const unavailable_tools = computed(() => view.value.admin?.loaded ? t("登录后可用") : t("正在确认访问权限…"));
-const props = defineProps({ stewardSetup: Boolean, servicesOpen: Boolean, experienceOpen: Boolean });
+const props = defineProps({ stewardSetup: Boolean, servicesOpen: Boolean, experienceOpen: Boolean, expertsOpen: Boolean });
 const moss_room = computed(() => view.value.rooms.find(room => room.system_kind === "steward" && !room.archived));
 // MOSS's lamp speaks for all its windows (主理人, 私信, groups), so a run in 私信 lights the entry too (#23958).
 const MOSS_RANK = { awaiting: 4, waiting_user: 3, failed: 2, new: 1.8, running: 1 };
@@ -52,7 +52,7 @@ const moss_menu = computed(() => [[
   { label: t("标为已读"), icon: "i-lucide-check-check", disabled: !moss_unread_windows.value.length, onSelect: mark_moss_read },
 ]]);
 const moss_avatar = computed(() => moss_picture({ attention: ["waiting_user", "awaiting"].includes(moss_attention.value?.kind) ? "waiting_user" : "" }, Boolean(moss_attention.value?.running)));
-const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.servicesOpen && !props.experienceOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
+const moss_current = computed(() => props.stewardSetup || Boolean(moss_room.value && !props.servicesOpen && !props.experienceOpen && !props.expertsOpen && !analytics_open.value && !page_open.value && (view.value.room?.id === moss_room.value.id || is_moss_room(view.value.room))));
 // The MOSS window last open is tracked in moss.js / ChannelWorkspace.vue so mobile tab switches are remembered too.
 /** An existing MOSS room opens at once like any room; only a first visit waits for this computer to set one up. */
 function open_moss() {
@@ -130,6 +130,7 @@ const account_status = computed(() => {
       <UContextMenu :items="workflows_menu" :ui="{ content: 'channel-menu channel-topic-menu' }">
         <button type="button" class="channel-nav-item" :class="{ active: page_open }" :aria-current="page_open ? 'page' : undefined" @click="open_workflows"><UIcon name="i-lucide-network" /><span>{{ t("工作流") }}</span><i v-if="workflows_need_care" class="channel-nav-dot" :title="t('有工作流需要处理')" /></button>
       </UContextMenu>
+      <button type="button" class="channel-nav-item" :class="{ active: expertsOpen }" :aria-current="expertsOpen ? 'page' : undefined" @click="emit('experts')"><UIcon name="i-lucide-id-card" /><span>{{ t("专家") }}</span></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: servicesOpen }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="servicesOpen ? 'page' : undefined" @click="emit('services')"><UIcon name="i-lucide-store" /><span>{{ services_title }}</span></button>
       <button v-if="show_admin_tools" type="button" class="channel-nav-item" :class="{ active: analytics_open }" :disabled="!can_view_analytics" :title="can_view_analytics ? undefined : unavailable_tools" :aria-current="analytics_open ? 'page' : undefined" @click="emit('analytics')"><UIcon name="i-lucide-bar-chart-3" /><span>{{ t("统计") }}</span></button>
     </nav>
@@ -195,8 +196,8 @@ const account_status = computed(() => {
   .channel-nav-item > .channel-room-attention { margin-inline-end: var(--nav-lamp-end); }
   .channel-nav-item > .channel-nav-dot { margin-inline-end: calc(var(--nav-lamp-end) + 1px); }
 }
-/* Phone: pair the four entries into a quiet 2×2 tile grid so the room list below gets vertical space back (#18578, #18712).
-   Placed after the desktop rules so margin-bottom and icon sizing override cleanly. */
+/* Phone: keep 新建房间 full width on top, then pair the remaining 6 entries into a compact 3×2 tile grid so 7 items
+   stay in 3 rows with no orphan slot (#18578, #18712). Placed after desktop rules so overrides stay clean. */
 .channel-fixed-tools {
   --nav-tile-bg: color-mix(in srgb, var(--ui-text-highlighted) 4%, transparent);
   --nav-tile-border: color-mix(in srgb, var(--ui-text-highlighted) 7%, transparent);
@@ -218,12 +219,14 @@ const account_status = computed(() => {
   --nav-tile-active-border: #0000001f;
 }
 @media (max-width: 700px) {
-  .channel-fixed-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 10px 12px; }
-  .channel-nav-item { height: 36px; padding: 0 11px; gap: 8px; border: 1px solid var(--nav-tile-border); border-radius: 9px; background: var(--nav-tile-bg); box-shadow: var(--nav-tile-shadow); font-weight: 500; transition: background .12s, border-color .12s, color .12s; }
+  .channel-fixed-tools { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 10px 12px; }
+  .channel-nav-item { position: relative; flex-direction: column; justify-content: center; height: 48px; padding: 4px; gap: 3px; border: 1px solid var(--nav-tile-border); border-radius: 9px; background: var(--nav-tile-bg); box-shadow: var(--nav-tile-shadow); font-size: 11.5px; line-height: 1.2; font-weight: 500; text-align: center; transition: background .12s, border-color .12s, color .12s; }
+  .channel-nav-item > span { flex: none; max-width: 100%; }
+  .channel-nav-item > :is(.channel-nav-dot, .channel-room-attention) { position: absolute; top: 6px; right: 7px; margin: 0; padding: 0; }
   .channel-nav-item:active:not(:disabled) { transform: scale(.985); transition: background .12s, border-color .12s, color .12s, transform .08s; background: var(--nav-tile-active-bg); }
   .channel-nav-item.active { background: var(--nav-tile-active-bg); border-color: var(--nav-tile-active-border); }
-  .channel-nav-item > :deep(svg) { width: 15px; height: 15px; }
-  .channel-nav-create { margin-bottom: 0; background: var(--nav-tile-create-bg); border-color: var(--nav-tile-create-border); box-shadow: var(--nav-tile-create-shadow); }
+  .channel-nav-item > :deep(svg) { width: 16px; height: 16px; }
+  .channel-nav-create { grid-column: 1 / -1; flex-direction: row; height: 36px; padding: 0 12px; gap: 8px; margin-bottom: 0; font-size: var(--channel-nav-text); text-align: left; background: var(--nav-tile-create-bg); border-color: var(--nav-tile-create-border); box-shadow: var(--nav-tile-create-shadow); }
   .channel-nav-item > .channel-nav-create-icon { width: 16px; height: 16px; margin: 0; border-radius: 0; background: transparent; box-shadow: none; }
   .channel-nav-create:active:not(:disabled) .channel-nav-create-icon { background: transparent; }
   .channel-nav-create-icon > :deep(svg) { width: 15px; height: 15px; }

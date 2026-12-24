@@ -7,12 +7,12 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { install_optional_skills, install_skills, install_workflows, retire_steward_skills, shipped_optional_skills, SKILLS, tree_hash } from '../runner/discussion_skills.mjs';
+import { install_workflows, shipped_optional_skills, SKILLS, tree_hash } from '../runner/discussion_skills.mjs';
 import { push_skill_to_source, sync_skill_tree, validate_skill_tree } from '../scripts/sync_optional_skills.mjs';
 import { validate_preset } from '../runner/discussion_launch.mjs';
 import { get_workflow, preview_workflow } from '../runner/workflows.mjs';
 import { agy_rule } from '../runner/adapters/antigravity_cli.mjs';
-import { detect_clients, detect_git, detect_python, ensure_git, ensure_python, git_installer, install_git, install_python, optional_skill_group, python_installer, remove_legacy_agy_rules } from '../runner/discussion_setup.mjs';
+import { detect_clients, detect_git, detect_python, ensure_git, ensure_python, git_installer, install_git, install_python, python_installer, remove_legacy_agy_rules } from '../runner/discussion_setup.mjs';
 import { current_pi, install_pi, PI_VERSION, pi_outdated } from '../runner/pi_runtime.mjs';
 import { resolve_locale, t } from '../runner/i18n.mjs';
 
@@ -133,55 +133,6 @@ test('existing CLI declarations keep their command aliases and Cursor remains sk
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('complete skills install idempotently, preserve user edits and keep hashes outside the skill directory', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'codiscuss-skills-'));
-  try {
-    const skills = join(directory, 'skills'), record = join(directory, 'service', 'skills-manifest.json');
-    assert(install_skills(skills, record).every(item => item.status === 'installed'));
-    assert(existsSync(join(skills, 'discuss-host/references/manual.md')));
-    assert.deepEqual(SKILLS, ['discuss-host', 'discuss-participant', 'discuss-goal', 'discuss-session', 'discuss-observer', 'workflow-creator', 'prompt-design', 'experience-summary', 'expert-distill', 'model-generation', 'video-generation', 'screen-acceptance', 'juice-design']);
-    for (const name of ['discuss-observer', 'experience-summary', 'expert-distill', 'model-generation', 'video-generation', 'screen-acceptance', 'juice-design']) {
-      assert(existsSync(join(skills, name, 'SKILL.md')), `Missing installed skill: ${name}`);
-    }
-    assert.deepEqual(readdirSync(skills).sort(), [...SKILLS].sort());
-    assert.equal(existsSync(join(skills, '.codiscuss-skills.json')), false);
-    assert(install_skills(skills, record).every(item => item.status === 'unchanged'));
-    const manifest = JSON.parse(readFileSync(record, 'utf8'));
-    writeFileSync(join(skills, 'discuss-host/extra.txt'), 'local addition');
-    assert.equal(install_skills(skills, record)[0].status, 'conflict');
-    rmSync(join(skills, 'discuss-host/extra.txt'));
-    assert.equal(install_skills(skills, record)[0].status, 'unchanged');
-    assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), manifest);
-    writeFileSync(join(skills, '.codiscuss-skills.json'), JSON.stringify(manifest[skills]));
-    rmSync(record);
-    assert(install_skills(skills, record).every(item => item.status === 'unchanged'));
-    assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), manifest);
-    assert.equal(existsSync(join(skills, '.codiscuss-skills.json')), false);
-    const path = join(skills, 'discuss-host/SKILL.md');
-    writeFileSync(path, 'custom skill');
-    assert.equal(install_skills(skills, record)[0].status, 'conflict');
-    assert.equal(readFileSync(path, 'utf8'), 'custom skill');
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
-test('retiring steward skills removes only recorded copies and backs up edited files', t => {
-  const home = mkdtempSync(join(tmpdir(), 'retire-steward-skills-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const skills = join(home, 'skills'), record = join(home, 'service', 'skills-manifest.json');
-  const original = 'initial skill';
-  const hash = createHash('sha256').update('SKILL.md\0file\0').update(original).digest('hex');
-  for (const [name, body] of [['discuss-report', original], ['notify-setup', 'updated by owner'], ['share-card', original]]) {
-    mkdirSync(join(skills, name), { recursive: true });
-    writeFileSync(join(skills, name, 'SKILL.md'), body);
-  }
-  writeFileSync(join(skills, '.codiscuss-skills.json'), JSON.stringify({ 'discuss-report': hash, 'notify-setup': hash }));
-  const retired = retire_steward_skills(skills, record);
-  assert.deepEqual(retired.map(item => [item.name, item.status]), [['discuss-report', 'removed'], ['notify-setup', 'backed_up']]);
-  assert.equal(readFileSync(join(retired[1].backup, 'SKILL.md'), 'utf8'), 'updated by owner');
-  assert.deepEqual(readdirSync(skills), ['share-card']);
-  assert.deepEqual(retire_steward_skills(skills, record), []);
-});
-
 test('shipped workflows install only when asked, replacing a different copy after backing it up', () => {
   const home = mkdtempSync(join(tmpdir(), 'codiscuss-workflows-'));
   try {
@@ -234,7 +185,7 @@ test('setup configures native CLI, preserves existing profile and uses configure
   fixture_cli(directory, 'codex');
   fixture_cli(directory, 'codiscuss');
   env.PATH = `${directory}${delimiter}${process.env.PATH || ''}`;
-  const options = ['--yes', '--clients', 'codex', '--no-start', '--skills-home', directory, '--python', detect_python()];
+  const options = ['--yes', '--clients', 'codex', '--no-start', '--python', detect_python()];
   const execute = args => spawnSync(process.execPath, [CLI, ...args], { env, cwd: directory, encoding: 'utf8', timeout: 60000 });
   try {
     const first = execute(['setup', ...options, '--codex', process.execPath]);
@@ -317,32 +268,6 @@ test('install validates Python and explicit client paths before writing the pack
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('skill conflicts report pending configuration and preserve the edited copy', () => {
-  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'codiscuss-conflict-')));
-  const home = join(directory, 'service');
-  fixture_cli(directory, 'codiscuss');
-  const env = { ...process.env, DISCUSS_SERVICE_HOME: home, PATH: `${directory}${delimiter}${process.env.PATH || ''}` };
-  const args = [CLI, 'setup', '--yes', '--clients', 'claude', '--claude', process.execPath,
-    '--skills-home', directory, '--python', detect_python(), '--no-start'];
-  const execute = () => spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 40000 });
-  try {
-    const first = execute();
-    assert.equal(first.status, 2, first.stderr);
-    const path = join(directory, '.claude/skills/discuss-host/SKILL.md');
-    writeFileSync(path, 'my local skill');
-    const second = execute();
-    assert.equal(second.status, 2, second.stderr);
-    const result = JSON.parse(second.stdout);
-    assert.equal(result.configured, false);
-    assert.equal(result.ai_verified, false);
-    assert.equal(result.status, 'needs_attention');
-    assert(result.issues.some(issue => issue.includes(join(directory, '.claude/skills/discuss-host')) && issue.includes('技能冲突')));
-    assert.equal(result.skills[0].results.filter(skill => skill.status === 'unchanged').length, result.skills[0].results.length - 1);
-    assert.equal(readFileSync(path, 'utf8'), 'my local skill');
-    assert.match(second.stderr, /配置待处理/);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
 for (const [answer, status] of [['', 'retained'], ['更新', 'configured']]) {
   test(`interactive setup explicitly chooses ${status} for a mismatched profile`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'codiscuss-profile-choice-'));
@@ -354,7 +279,7 @@ for (const [answer, status] of [['', 'retained'], ['更新', 'configured']]) {
     writeFileSync(settings, JSON.stringify({ participants: { Codex: original } }));
     try {
       const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,Object.defineProperty(process.stdin,"isTTY",{value:true})',
-        CLI, 'setup', '--clients', 'codex', '--python', detect_python(), '--skills-home', directory, '--no-start'],
+        CLI, 'setup', '--clients', 'codex', '--python', detect_python(), '--no-start'],
       { env, input: `${answer}\n`, encoding: 'utf8', timeout: 40000 });
       assert.equal(result.status, 2, result.stderr);
       const receipt = JSON.parse(result.stdout);
@@ -371,49 +296,17 @@ for (const [answer, status] of [['', 'retained'], ['更新', 'configured']]) {
   });
 }
 
-test('setup installs once into a skill folder shared through a linked directory or agy skills.json', () => {
-  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'codiscuss-shared-skills-')));
-  const home = join(directory, 'service');
-  const env = { ...process.env, DISCUSS_SERVICE_HOME: home, PYTHONDONTWRITEBYTECODE: '1' };
-  try {
-    const shared = join(directory, '.agents', 'skills');
-    mkdirSync(shared, { recursive: true });
-    mkdirSync(join(directory, '.claude'), { recursive: true });
-    symlinkSync(shared, join(directory, '.claude', 'skills'), 'junction');
-    mkdirSync(join(directory, '.gemini', 'config'), { recursive: true });
-    writeFileSync(join(directory, '.gemini', 'config', 'skills.json'), JSON.stringify({ entries: [{ path: shared.replaceAll('\\', '/') }] }));
-    install_skills(join(directory, '.gemini', 'antigravity-cli', 'skills'), join(home, 'skills-manifest.json'));
-    const options = ['--clients', 'codex,claude,antigravity', '--codex', fixture_cli(directory, 'codex'),
-      '--claude', fixture_cli(directory, 'claude'), '--antigravity', fixture_cli(directory, 'agy'),
-      '--skills-home', directory, '--python', detect_python(), '--no-start', '--json'];
-    const setup = spawnSync(process.execPath, [CLI, 'setup', ...options], { env, encoding: 'utf8' });
-    assert([0, 2].includes(setup.status), setup.stderr);
-    const result = JSON.parse(setup.stdout);
-    assert(result.skills.every(group => group.results.every(skill => skill.path.startsWith(realpathSync.native(shared)))));
-    assert.equal(existsSync(join(directory, '.gemini', 'config', 'skills')), false);
-    assert.equal(existsSync(join(directory, '.gemini', 'antigravity-cli', 'skills')), false);
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home, 'skills-manifest.json'), 'utf8'))), [realpathSync.native(shared)]);
-    const legacy = join(directory, '.gemini', 'antigravity-cli', 'skills');
-    writeFileSync(join(directory, '.gemini', 'config', 'skills.json'), JSON.stringify({ entries: [
-      { path: shared.replaceAll('\\', '/'), exclude: ['discuss-.*'] }, { path: legacy.replaceAll('\\', '/') }] }));
-    const again = spawnSync(process.execPath, [CLI, 'setup', ...options.with(1, 'antigravity')], { env, encoding: 'utf8' });
-    assert([0, 2].includes(again.status), again.stderr);
-    assert(JSON.parse(again.stdout).skills[0].results.every(skill => skill.path.startsWith(realpathSync.native(legacy))));
-    assert(existsSync(join(legacy, 'discuss-host', 'SKILL.md')));
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
-test('Cursor setup installs complete skills without writing an unsupported launch profile', () => {
+test('Cursor setup does not write an unsupported launch profile or global skills', () => {
   const directory = mkdtempSync(join(tmpdir(), 'codiscuss-cursor-'));
   const home = join(directory, 'service');
   const env = { ...process.env, DISCUSS_SERVICE_HOME: home, PYTHONDONTWRITEBYTECODE: '1' };
   try {
     const cursor = fixture_cli(directory, 'agent');
     const setup = spawnSync(process.execPath, [CLI, 'setup', '--clients', 'cursor', '--cursor', cursor,
-      '--skills-home', directory, '--python', detect_python(), '--no-start'], { env, encoding: 'utf8' });
+      '--python', detect_python(), '--no-start'], { env, encoding: 'utf8' });
     assert([0, 2].includes(setup.status), setup.stderr);
     assert.match(setup.stderr, /尚不支持全自动接入/);
-    assert(!existsSync(join(directory, '.cursor/skills/discuss-report')));
+    assert.deepEqual(JSON.parse(setup.stdout).skills, []);
     assert.deepEqual(JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).participants, {});
     assert(!existsSync(join(home, 'runner.lock')));
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -435,13 +328,13 @@ test('setup detects native Grok and CodeBuddy and saves the normal launch profil
   assert.equal(detected.find(item => item.key === 'codebuddy').executable, buddy);
   assert.throws(() => detect_clients({ grok: join(grok_bin, 'missing') }, '', roots), /Grok/);
   const env = { ...process.env, ...roots, PATH: '', DISCUSS_SERVICE_HOME: home, PYTHONDONTWRITEBYTECODE: '1' };
-  const args = ['setup', '--clients', 'grok,codebuddy', '--skills-home', directory, '--python', detect_python(), '--no-start', '--json'];
+  const args = ['setup', '--clients', 'grok,codebuddy', '--python', detect_python(), '--no-start', '--json'];
   const setup = spawnSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8' });
   assert([0, 2].includes(setup.status), setup.stderr);
   const { participants } = JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8'));
   assert.deepEqual(participants, { Grok: { adapter: 'grok_cli', executable: grok },
     CodeBuddy: { adapter: 'codebuddy', executable: buddy } });
-  for (const name of ['.grok', '.codebuddy']) assert(existsSync(join(directory, name, 'skills', 'discuss-participant', 'SKILL.md')));
+  for (const name of ['.grok', '.codebuddy']) assert(!existsSync(join(directory, name, 'skills', 'discuss-participant', 'SKILL.md')));
 });
 
 test('TRAE setup detects the personal desktop without launching it and keeps both editions distinct', {
@@ -462,7 +355,7 @@ test('TRAE setup detects the personal desktop without launching it and keeps bot
 
   const home = join(directory, 'service');
   const env = { ...process.env, ...roots, PATH: '', DISCUSS_SERVICE_HOME: home, PYTHONDONTWRITEBYTECODE: '1' };
-  const args = ['setup', '--skills-home', directory, '--python', detect_python(), '--no-start', '--json'];
+  const args = ['setup', '--python', detect_python(), '--no-start', '--json'];
   const preset = () => JSON.parse(readFileSync(join(home, 'launch-settings.json'), 'utf8')).participants.TRAE;
   const setup = (...selection) => {
     const result = spawnSync(process.execPath, [CLI, ...args, ...selection], { env, encoding: 'utf8', timeout: 20000 });
@@ -471,7 +364,7 @@ test('TRAE setup detects the personal desktop without launching it and keeps bot
   };
   assert.equal(setup('--yes')[0].status, 'configured');
   assert.deepEqual(preset(), { adapter: 'trae_app', executable: desktop });
-  assert(existsSync(join(directory, '.trae-cn', 'skills', 'discuss-participant', 'SKILL.md')));
+  assert(!existsSync(join(directory, '.trae-cn', 'skills', 'discuss-participant', 'SKILL.md')));
 
   const enterprise = fixture_cli(enterprise_dir, 'traex');
   const installations = detect_clients({}, '', roots).filter(item => item.executable);
@@ -522,86 +415,6 @@ test('codiscuss installs the Pi release package.json pins, switching only to one
   assert.deepEqual([PI_VERSION, '9.0.0', '9.1.0'].map(version => existsSync(join(home, 'pi', 'runtime', version))), [false, true, true]);
   assert.match(current_pi(home, env), /9\.1\.0/);
   assert.equal(current_pi(home, { CODISCUSS_PI_CLI: '/given/cli.js' }), '/given/cli.js');
-});
-
-test('optional shipped skills stay out by default, install across clients on --optional-skills, and preserve local edits', t => {
-  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'codiscuss-optional-skills-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const home = join(directory, 'service');
-  const codex = fixture_cli(directory, 'codex');
-  const claude = fixture_cli(directory, 'claude');
-  fixture_cli(directory, 'codiscuss');
-  const env = { ...process.env, DISCUSS_SERVICE_HOME: home, PATH: `${directory}${delimiter}${process.env.PATH || ''}`, PYTHONDONTWRITEBYTECODE: '1' };
-  const base = ['setup', '--yes', '--clients', 'codex,claude', '--codex', codex, '--claude', claude,
-    '--skills-home', directory, '--python', detect_python(), '--no-start'];
-  const execute = extra => spawnSync(process.execPath, [CLI, ...base, ...extra], { env, encoding: 'utf8', timeout: 40000 });
-
-  assert(shipped_optional_skills().some(item => item.name === 'forum-browsing' && item.label && item.description));
-  assert.deepEqual(SKILLS, ['discuss-host', 'discuss-participant', 'discuss-goal', 'discuss-session', 'discuss-observer', 'workflow-creator', 'prompt-design', 'experience-summary', 'expert-distill', 'model-generation', 'video-generation', 'screen-acceptance', 'juice-design']);
-
-  const plain = execute([]);
-  assert([0, 2].includes(plain.status), plain.stderr);
-  assert.equal(JSON.parse(plain.stdout).optional_skills, undefined);
-  assert(!existsSync(join(directory, '.agents/skills/forum-browsing')));
-  assert(!existsSync(join(directory, '.claude/skills/forum-browsing')));
-
-  const installed = execute(['--optional-skills']);
-  assert([0, 2].includes(installed.status), installed.stderr);
-  const forum_result = group => group.results.find(item => item.name === 'forum-browsing');
-  const first_receipt = JSON.parse(installed.stdout);
-  assert.deepEqual(first_receipt.optional_skills.map(group => [group.client, forum_result(group).name, forum_result(group).status]),
-    [['Codex', 'forum-browsing', 'installed'], ['Claude', 'forum-browsing', 'installed']]);
-  assert(existsSync(join(directory, '.agents/skills/forum-browsing/scripts/check.py')));
-  assert(existsSync(join(directory, '.claude/skills/forum-browsing/references/setup.md')));
-
-  const unchanged = execute(['--optional-skills']);
-  assert.deepEqual(JSON.parse(unchanged.stdout).optional_skills.map(group => forum_result(group).status), ['unchanged', 'unchanged']);
-
-  // Regression 1: running Python on an installed optional skill generates __pycache__/*.pyc and must NOT cause a false conflict.
-  const python = detect_python();
-  const env_with_bytecode = { ...env };
-  delete env_with_bytecode.PYTHONDONTWRITEBYTECODE;
-  const check_help = spawnSync(python, [join(directory, '.agents/skills/forum-browsing/scripts/check.py'), '--help'],
-    { env: env_with_bytecode, encoding: 'utf8', timeout: 15000 });
-  assert.equal(check_help.status, 0, check_help.stderr);
-  assert(existsSync(join(directory, '.agents/skills/forum-browsing/scripts/__pycache__')));
-  const after_pycache = execute(['--optional-skills']);
-  assert.deepEqual(JSON.parse(after_pycache.stdout).optional_skills.map(group => forum_result(group).status), ['unchanged', 'unchanged']);
-
-  // Regression 2: an existing unmanaged folder with identical bytes must report conflict and NOT be adopted into skills-manifest.json.
-  mkdirSync(join(directory, 'unmanaged-skills'), { recursive: true });
-  const unmanaged_root = realpathSync.native(join(directory, 'unmanaged-skills'));
-  const unmanaged_record = join(directory, 'unmanaged-manifest.json');
-  cpSync(fileURLToPath(new URL('../bundled/skills/forum-browsing', import.meta.url)), join(unmanaged_root, 'forum-browsing'), { recursive: true });
-  const unmanaged_result = install_optional_skills(unmanaged_root, unmanaged_record, ['forum-browsing']);
-  assert.deepEqual(unmanaged_result.map(item => [item.name, item.status]), [['forum-browsing', 'conflict']]);
-  assert.deepEqual(JSON.parse(readFileSync(unmanaged_record, 'utf8'))[unmanaged_root], {});
-
-  // Regression 3: English locale renders translated short labels/descriptions in both interactive choices and CLI summary.
-  const en_group = optional_skill_group(undefined, 'en');
-  assert.equal(en_group.label, 'Optional bundled skills');
-  const en_forum = en_group.items.find(item => item.hint === 'forum-browsing');
-  assert.equal(en_forum.label, 'Community & video browsing');
-  assert.match(en_forum.description, /12 community and video sites/);
-  assert.doesNotMatch(en_forum.label + en_forum.description, /[\u4e00-\u9fff]/);
-  const en_cli = spawnSync(process.execPath, [CLI, ...base, '--optional-skills'],
-    { env: { ...env, CODISCUSS_LANG: 'en' }, encoding: 'utf8', timeout: 40000 });
-  assert.match(en_cli.stderr, /Optional skills: Codex [^\n]*forum-browsing \(Up to date\)/);
-
-  // Editing one client's installed optional skill reports a conflict without overwriting it or remembering the flag.
-  const edited = join(directory, '.claude/skills/forum-browsing/SKILL.md');
-  writeFileSync(edited, '---\nname: forum-browsing\ndescription: local edit\n---\nmy custom copy\n');
-  const unasked = execute([]);
-  assert.equal(JSON.parse(unasked.stdout).optional_skills, undefined);
-  assert.equal(readFileSync(edited, 'utf8').includes('my custom copy'), true);
-
-  const conflict = execute(['--optional-skills']);
-  assert.equal(conflict.status, 2, conflict.stderr);
-  const conflict_receipt = JSON.parse(conflict.stdout);
-  assert.equal(conflict_receipt.status, 'needs_attention');
-  assert.deepEqual(conflict_receipt.optional_skills.map(group => forum_result(group).status), ['unchanged', 'conflict']);
-  assert(conflict_receipt.issues.some(issue => issue.includes(join(directory, '.claude/skills/forum-browsing')) && issue.includes('技能冲突')));
-  assert.equal(readFileSync(edited, 'utf8').includes('my custom copy'), true);
 });
 
 test('sync_optional_skills strips local maintenance/test files and rejects maintainer residue', t => {

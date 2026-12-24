@@ -13,8 +13,8 @@
  * The management panel runs this as a hosted account's own Windows user, from the shared copy of this program, because
  * that user's files are its own and the owner cannot reach them. Usage: node account_env.mjs <action> <job folder>, the job
  * folder holding request.json; prints one JSON line.
- *   init     lay out the folders, set the prompt if there is none (request.prompt), install the discussion skills
- *            (an edited copy is kept) and the shipped workflows the instance lacks (request.home, its service home).
+ *   init     lay out the folders, set the prompt if there is none (request.prompt), and install the shipped workflows
+ *            the instance lacks (request.home, its service home).
  *   status   the skills installed, the prompt, and whether the layout is complete.
  *   skills   install the skill folders in <job>/skills/ (replacing a copy of the same name) and remove request.remove.
  *   prompt   save request.prompt as the account's prompt for all members.
@@ -27,7 +27,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-import { SKILLS, install_skills, install_workflows, optional_tree_hash, remove_legacy_skills, shipped_workflows } from './discussion_skills.mjs';
+import { SKILLS, install_workflows, optional_tree_hash, shipped_workflows } from './discussion_skills.mjs';
 import { atomic_json } from './files.mjs';
 import { t } from './i18n.mjs';
 import { workflow_directory } from './workflows.mjs';
@@ -127,18 +127,14 @@ function layout_status() {
 
 async function init(request) {
   mkdirSync(SKILLS_DIR, { recursive: true });
-  const record = join(request.home, RECORD);
-  // Copies an earlier version put in Antigravity's own folder go, unless someone edited them; the shared folder has them.
-  remove_legacy_skills(OLD_AGY_SKILLS, record);
   link_claude_skills();
   list_for_agy();
   await migrate_prompt(request.home);
   // The default only where none was ever set: a prompt the administrator cleared stays cleared.
   if (request.prompt && managed_prompt(request.home) === null) await save_managed(request.home, request.prompt);
-  const results = install_skills(SKILLS_DIR, record);
   const missing = shipped_workflows().map(item => item.name).filter(name => !existsSync(workflow_directory(request.home, name)));
   const workflows = (missing.length ? install_workflows(request.home, missing) : []).map(({ name, status }) => ({ name, status }));
-  return { skills: results.map(({ name, status }) => ({ name, status })), workflows, layout: layout_status() };
+  return { skills: [], workflows, layout: layout_status() };
 }
 
 /** A skill's one-line description, from the front matter of its SKILL.md. */

@@ -52,7 +52,7 @@ export const failure_dismissed = (room) => {
   return dismissed > 0 && (room.latest_id || 0) <= dismissed;
 };
 
-async function send(bridge, room, payload, next) {
+async function send(bridge, room, payload, next, { passive = false, batch = false } = {}) {
   const id = room.id, version = writes.next(id);
   const entry = { ...next, before: overrides.value[id] };
   replace_override(id, entry);
@@ -65,27 +65,69 @@ async function send(bridge, room, payload, next) {
     Object.assign(entry, { saved: true, saved_after_seq, read: saved.owner_read_until, dismissed: saved.failure_dismissed_at, before: null });
     if (overrides.value[id] === entry) replace_override(id, entry);
     void bridge.execute?.("refresh", { room: Boolean(payload.end_wait || payload.dismiss_failure) });
+    return { ok: true };
   } catch (problem) {
-    entry.failed = true;
-    if (!writes.is_current(version, id)) return;
-    let previous = entry.before;
-    while (previous?.failed) previous = previous.before;
-    replace_override(id, previous);
-    bridge.notify?.("error", t("已读状态没有保存：{reason}", { reason: problem?.message || "" }));
+    const unconfirmed = Boolean(problem?.unconfirmed);
+    if (!unconfirmed) entry.failed = true;
+    if (!writes.is_current(version, id)) return { ok: true };
+    if (unconfirmed) {
+      // The request may still have landed on the computer after the relay timeout; keep the local state until the next refresh reconciles it.
+      const saved_after_seq = typeof bridge.rooms_read_seq === "function" ? bridge.rooms_read_seq() : undefined;
+      Object.assign(entry, { saved: true, unconfirmed: true, saved_after_seq, before: null });
+      if (overrides.value[id] === entry) replace_override(id, entry);
+      void bridge.execute?.("refresh", { room: false });
+    } else {
+      let previous = entry.before;
+      while (previous?.failed) previous = previous.before;
+      replace_override(id, previous);
+    }
+    if (!passive && !batch) {
+      if (unconfirmed) bridge.notify?.("warning", t("电脑响应较慢，已读状态待确认；稍后会自动同步"));
+      else bridge.notify?.("error", t("已读状态没有保存：{reason}", { reason: problem?.message || "" }));
+    }
+    return { ok: false, unconfirmed, problem };
   }
 }
 
 /** Whether the owner just ended the room's current wait ("不用等我") and the room list has not caught up yet. */
 export const wait_ended = (room) => room.waiting_user_since > 0 && current(room).wait_ended === room.waiting_user_since;
 
-/** Mark the room read up to its latest message; `dismiss` hides failures/quota and `clear_wait` ends open waits. */
-export function mark_read(bridge, room, dismiss = false, clear_wait = false) {
+function prepare_mark_read(room, dismiss = false, clear_wait = false) {
   const latest = room.latest_id || 0;
   const now = current(room);
   const needs_wait = clear_wait && room.waiting_user_since > 0 && now.wait_ended !== room.waiting_user_since;
-  if (now.read >= latest && (!dismiss || now.dismissed >= latest) && !needs_wait) return;
-  send(bridge, room, { message_id: latest, ...(dismiss ? { dismiss_failure: true } : {}), ...(needs_wait ? { end_wait: true } : {}) },
-    { read: Math.max(now.read, latest), dismissed: dismiss ? latest : now.dismissed, wait_ended: needs_wait ? room.waiting_user_since : now.wait_ended });
+  if (now.read >= latest && (!dismiss || now.dismissed >= latest) && !needs_wait) return null;
+  return {
+    payload: { message_id: latest, ...(dismiss ? { dismiss_failure: true } : {}), ...(needs_wait ? { end_wait: true } : {}) },
+    next: { read: Math.max(now.read, latest), dismissed: dismiss ? latest : now.dismissed, wait_ended: needs_wait ? room.waiting_user_since : now.wait_ended },
+  };
+}
+
+/** Mark the room read up to its latest message; `dismiss` hides failures/quota and `clear_wait` ends open waits. */
+export function mark_read(bridge, room, dismiss = false, clear_wait = false, { passive = false } = {}) {
+  const prepared = prepare_mark_read(room, dismiss, clear_wait);
+  if (!prepared) return;
+  return send(bridge, room, prepared.payload, prepared.next, { passive });
+}
+
+/** Mark multiple rooms read and merge failures into one notice so a flaky link never floods the screen with toasts. */
+export function mark_rooms_read(bridge, items) {
+  const tasks = [];
+  for (const item of items) {
+    const prepared = prepare_mark_read(item.room, Boolean(item.dismiss), Boolean(item.clear_wait));
+    if (prepared) tasks.push(send(bridge, item.room, prepared.payload, prepared.next, { batch: true }));
+  }
+  if (!tasks.length) return;
+  return Promise.all(tasks).then((results) => {
+    const failed = results.filter((result) => !result?.ok);
+    if (!failed.length) return;
+    const hard = failed.find((result) => !result.unconfirmed);
+    if (!hard) {
+      bridge.notify?.("warning", t("电脑响应较慢，{count} 个房间的已读状态待确认；稍后会自动同步", { count: failed.length }));
+    } else {
+      bridge.notify?.("error", t("有 {count} 个房间的已读状态没有保存：{reason}", { count: failed.length, reason: hard.problem?.message || "" }));
+    }
+  });
 }
 
 /** Mark the room unread: its latest message counts as not yet seen. */

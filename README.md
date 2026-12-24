@@ -55,7 +55,7 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-`setup` detects your AI tools and installs the discussion skills. On a graphical desktop it opens the local site at <http://127.0.0.1:8765>. Then:
+`setup` detects your AI tools (it does not install skills into client global folders). On a graphical desktop it opens the local site at <http://127.0.0.1:8765>. Then:
 
 1. Click **New Room** and add AI members.
 2. Pick a host with the crown icon, and optionally set a project directory.
@@ -65,7 +65,7 @@ codiscuss setup
 <details>
 <summary>Install options, admin panel, everyday commands and upgrading</summary>
 
-- **Optional skills and workflows**: tick them under **Install settings** during `setup`, or pass `--optional-skills` / `--workflows`, to install optional bundled skills such as `forum-browsing` and the bundled workflows.
+- **Skills and workflows**: bundled skills are read straight from the package via `codiscuss skill path|show <name>` (not copied into global client folders); tick bundled workflows under **Install settings** during `setup`, or pass `--workflows`, to install them.
 - **Admin panel**: on Windows, a 共议 (CoDiscuss) icon appears in the taskbar once the service starts. It opens the admin panel (start, stop and update the service, sign in to AI tools, bind the self-hosted relay and pick its region, and turn on hosted accounts). See [Admin panel and hosted accounts](docs/en/guide/admin.md). The desktop panel and tray icon are Windows features.
 - **Everyday commands**:
 

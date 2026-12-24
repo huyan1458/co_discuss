@@ -18,7 +18,7 @@ import { gunzipSync } from 'node:zlib';
 import worker, { ORDER_LINK_CSP, RELAY_PROTOCOL_VERSION, SHELL_VERSION } from '../backend/worker.mjs';
 import { build_pages } from '../scripts/build_pages.mjs';
 import { build_web_manifest, OFFICIAL_WEB_PUBLIC_JWK, resolve_public_jwk, sign_manifest, verify_manifest } from '../scripts/build_web_manifest.mjs';
-import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, parse_scanned_text, pull_chunked_relay_asset, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
+import { create_tab_asset_session, create_verified_lazy_loader, gunzip_bytes, parse_scanned_text, pull_chunked_relay_asset, rewrite_root_for_shadow_host, stamp_worker_script_url, verify_manifest_signature } from '../frontend/shell/boot.js';
 import { create_sw_runtime, verify_manifest_sw } from '../frontend/shell/sw.js';
 import { create_web_asset_store } from '../runner/web_assets.mjs';
 import { check_entry_protocol } from '../runner/admin_panel.mjs';
@@ -972,4 +972,24 @@ test('security hardening: streaming gzip size cap, no-SW verified lazy loader, a
   const default_pages_dir = await build_pages(PROJECT_ROOT, default_pages_root, { env: {} });
   assert.ok(readFileSync(join(default_pages_dir, 'boot.js'), 'utf8').includes(OFFICIAL_WEB_PUBLIC_JWK.x));
   assert.ok(readFileSync(join(default_pages_dir, 'sw.js'), 'utf8').includes(OFFICIAL_WEB_PUBLIC_JWK.x));
+});
+
+test('rewrite_root_for_shadow_host keeps dark mode and logo selectors valid inside Shadow DOM', () => {
+  const input = [
+    ':root{color-scheme:light;--bg:#f6f6f6}',
+    ':root[data-mode=dark]{color-scheme:dark;--bg:#202127}',
+    '.logo-light,:root[data-mode=dark] .logo-dark{display:block}',
+    ':root[data-theme="channel-light"]{--bg:#fff}',
+  ].join('\n');
+  const out = rewrite_root_for_shadow_host(input);
+  assert.equal(
+    out,
+    [
+      ':host{color-scheme:light;--bg:#f6f6f6}',
+      ':host([data-mode=dark]){color-scheme:dark;--bg:#202127}',
+      '.logo-light,:host([data-mode=dark]) .logo-dark{display:block}',
+      ':host([data-theme="channel-light"]){--bg:#fff}',
+    ].join('\n'),
+  );
+  assert.ok(!out.includes(':host['), 'must never emit invalid :host[...] syntax');
 });

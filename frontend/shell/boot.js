@@ -25,6 +25,7 @@ export const OFFICIAL_WEB_PUBLIC_JWK = {
 
 const DEVICE_DB = "codiscuss-device";
 const PAIRED_KEY = "codiscuss-paired";
+const CACHED_MANIFEST_PREFIX = "codiscuss-web-manifest:";
 const RELAY_CIPHER_INFO = "codiscuss-relay-v1";
 const PASSKEY_TIMEOUT_MS = 60000;
 const PAIR_WAIT_MS = 15000;
@@ -757,17 +758,28 @@ const SHELL_OVERLAY_TIMEOUT_MS = 12000;
 const SHELL_OVERLAY_FADE_MS = 220;
 
 /**
+ * Rewrite `:root` selectors for Shadow DOM host usage so compound selectors like
+ * `:root[data-mode=dark]` become valid `:host([data-mode=dark])` instead of invalid `:host[data-mode=dark]`.
+ * @param {string} css
+ * @returns {string}
+ */
+export function rewrite_root_for_shadow_host(css) {
+  return String(css || "").replace(
+    /:root((?:\[[^\]]*\]|[.#][a-zA-Z0-9_-]+|:[a-zA-Z-]+(?:\([^)]*\))?)+)?/g,
+    (_match, qualifiers) => (qualifiers ? `:host(${qualifiers})` : ":host"),
+  );
+}
+
+/**
  * Lift the active shell entry screen into a Shadow DOM fixed overlay so workspace styles and body
- * replacement do not tear down or restart the loading animation before rooms finish loading.
+ * replacement do not tear down or flash while scripts execute.
  * @returns {HTMLElement|null}
  */
 function preserve_shell_overlay() {
   const entry = document.querySelector("main.entry");
   if (!entry || !document.getElementById("shell-progress")) return null;
   const fill = document.getElementById("shell-progress-fill");
-  const detail = document.getElementById("shell-detail");
-  if (fill) fill.style.width = "95%";
-  if (detail) detail.textContent = tr("正在读取房间…");
+  if (fill) fill.style.width = "100%";
 
   const overlay = document.createElement("div");
   overlay.id = "codiscuss-shell-overlay";
@@ -775,13 +787,14 @@ function preserve_shell_overlay() {
   const mode = document.documentElement.dataset.mode;
   if (theme) overlay.dataset.theme = theme;
   if (mode) overlay.dataset.mode = mode;
-  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;transition:opacity 0.22s ease;";
+  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;transition:opacity 0.18s ease;";
 
   const shadow = overlay.attachShadow({ mode: "open" });
-  const shell_css = [...document.head.querySelectorAll("style")]
-    .map((s) => s.textContent || "")
-    .join("\n")
-    .replace(/:root\b/g, ":host");
+  const shell_css = rewrite_root_for_shadow_host(
+    [...document.head.querySelectorAll("style")]
+      .map((s) => s.textContent || "")
+      .join("\n"),
+  );
   const style_el = document.createElement("style");
   style_el.textContent = `${shell_css}\n:host{display:block;position:fixed;inset:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}\n.entry{width:100%;height:100%;min-height:100%}`;
   shadow.append(style_el, entry);
@@ -893,6 +906,13 @@ function mount_workspace_html(html_text, blob_map) {
     }
     if (document.readyState !== "loading") {
       document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+    }
+    // Dismiss the shell overlay right after scripts mount instead of waiting for room API calls,
+    // so the real workspace renders immediately from cache or shows its own subtle loading state.
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => window.__CODISCUSS_SHELL_OVERLAY__?.finish?.());
+    } else {
+      window.__CODISCUSS_SHELL_OVERLAY__?.finish?.();
     }
   })();
 }
@@ -1285,6 +1305,166 @@ function render_offline_or_error(root, title, detail, { on_retry, allow_builtin 
   root.append(h1, p, actions);
 }
 
+function cached_manifest_key(machine_id) {
+  return `${CACHED_MANIFEST_PREFIX}${machine_id}`;
+}
+
+function read_cached_manifest(machine_id) {
+  if (!machine_id) return null;
+  try {
+    const raw = localStorage.getItem(cached_manifest_key(machine_id));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function save_cached_manifest(machine_id, manifest) {
+  if (!machine_id || !manifest) return;
+  try {
+    localStorage.setItem(cached_manifest_key(machine_id), JSON.stringify(manifest));
+  } catch {}
+}
+
+function clear_cached_manifest(machine_id) {
+  if (!machine_id) return;
+  try {
+    localStorage.removeItem(cached_manifest_key(machine_id));
+  } catch {}
+}
+
+async function mount_verified_session({ manifest, verified, sw, session, native_fetch, loaded_core }) {
+  let sw_ready = false;
+  let active_client_id = "";
+  if (sw) {
+    const pin_to_worker = async (target_worker) => {
+      if (!target_worker) return null;
+      const res = await send_sw_message(target_worker, { type: "codiscuss-pin-manifest", manifest });
+      if (res?.ok && res.client_id) active_client_id = res.client_id;
+      return res;
+    };
+
+    navigator.serviceWorker.addEventListener("message", async (event) => {
+      const msg = event.data || {};
+      if (msg.type !== "codiscuss-fetch-asset") return;
+      const reply_target = event.source || navigator.serviceWorker.controller || sw;
+      try {
+        const loaded = await session.load_by_sha256(msg.sha256);
+        const copy = loaded.bytes.slice();
+        reply_target?.postMessage({ type: "codiscuss-asset-result", request_id: msg.request_id, ok: true, bytes: copy.buffer }, [
+          copy.buffer,
+        ]);
+      } catch (err) {
+        reply_target?.postMessage({ type: "codiscuss-asset-result", request_id: msg.request_id, ok: false, error: err.message });
+      }
+    });
+
+    // Re-pin this tab's locked manifest immediately if a new Service Worker activates and claims clients.
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      const ctrl = navigator.serviceWorker.controller;
+      if (ctrl) pin_to_worker(ctrl);
+    });
+
+    const pinned = await pin_to_worker(navigator.serviceWorker.controller || sw);
+    sw_ready = Boolean(pinned?.ok && navigator.serviceWorker.controller);
+    if (sw_ready) {
+      install_tab_worker_pin(verified.hash, () => active_client_id);
+    }
+  }
+
+  const app_html = new TextDecoder().decode(loaded_core.get("/index.app.html").bytes);
+  if (sw_ready) {
+    mount_workspace_html(app_html, undefined);
+  } else {
+    // No-SW memory/Blob fallback (plain IP HTTP, restricted WebView, or first-load before SW controller claims).
+    const blob_map = new Map();
+    for (const [path, { bytes, entry }] of loaded_core.entries()) {
+      if (path === "/index.app.html") continue;
+      blob_map.set(path, URL.createObjectURL(new Blob([bytes], { type: entry.type || "application/octet-stream" })));
+    }
+    const lazy_loader = create_verified_lazy_loader({
+      origin: location.origin,
+      session,
+      blob_map,
+      native_fetch,
+    });
+    window.__CODISCUSS_IMPORT_ASSET__ = lazy_loader.import_module;
+    window.__CODISCUSS_RESOLVE_ASSET_URL__ = lazy_loader.resolve_blob_url;
+    window.fetch = lazy_loader.verified_fetch;
+    mount_workspace_html(app_html, blob_map);
+  }
+}
+
+async function load_core_from_cas_only({ manifest, manifest_hash, cache_store }) {
+  if (!cache_store) return null;
+  const cache_session = create_tab_asset_session({
+    origin: location.origin,
+    manifest,
+    manifest_hash,
+    cache_store,
+    same_origin_fetch: async () => {
+      throw new Error("cache-only");
+    },
+    relay_call: async () => {
+      throw new Error("cache-only");
+    },
+  });
+  const core_paths = CORE_BOOT_FILES.filter((p) => cache_session.entry_for(p));
+  if (!core_paths.length || !cache_session.entry_for("/index.app.html")) return null;
+  const loaded_core = new Map();
+  try {
+    await Promise.all(
+      core_paths.map(async (p) => {
+        loaded_core.set(p, await cache_session.load_path(p));
+      }),
+    );
+    return loaded_core;
+  } catch {
+    return null;
+  }
+}
+
+async function revalidate_cached_manifest_in_background({ paired, cached_hash, cache_store, native_fetch }) {
+  try {
+    const key_res = await native_fetch(`/api/guest/${encodeURIComponent(paired.machine_id)}/key`).catch(() => null);
+    if (!key_res || key_res.status === 404) {
+      clear_cached_manifest(paired.machine_id);
+      return;
+    }
+    const machine = await key_res.json().catch(() => null);
+    if (!machine?.public_key || !machine?.sign_key) return;
+    if (paired.fingerprint && (await machine_fingerprint(machine)) !== paired.fingerprint) {
+      localStorage.removeItem(PAIRED_KEY);
+      clear_cached_manifest(paired.machine_id);
+      return;
+    }
+    const relay_call = (action, payload) => shell_relay_call(machine, action, payload);
+    const manifest_resp = await relay_call("web-manifest", {});
+    const next_manifest = manifest_resp?.manifest;
+    if (!next_manifest || Number(next_manifest.min_shell_version) > SHELL_VERSION) return;
+    const next_verified = await verify_manifest_signature(next_manifest, OFFICIAL_WEB_PUBLIC_JWK);
+    if (!next_verified.ok) return;
+    save_cached_manifest(paired.machine_id, next_manifest);
+    if (next_verified.hash === cached_hash) return;
+    // Warm the new version's core files into CAS cache so the next open/reload is also instant.
+    const next_session = create_tab_asset_session({
+      origin: location.origin,
+      manifest: next_manifest,
+      manifest_hash: next_verified.hash,
+      cache_store,
+      same_origin_fetch: (url) => native_fetch(url, { cache: "no-store" }),
+      relay_call,
+    });
+    const core_paths = CORE_BOOT_FILES.filter((p) => next_session.entry_for(p));
+    await Promise.all(core_paths.map((p) => next_session.load_path(p).catch(() => null)));
+  } catch (err) {
+    if (err?.status === 401 || err?.need === "pairing") {
+      localStorage.removeItem(PAIRED_KEY);
+      clear_cached_manifest(paired.machine_id);
+    }
+  }
+}
+
 async function boot_browser() {
   const root = document.getElementById("codiscuss-shell-root");
   if (!root) return;
@@ -1302,6 +1482,68 @@ async function boot_browser() {
     return;
   }
 
+  const set_progress = (pct, detail) => {
+    const fill = document.getElementById("shell-progress-fill");
+    const sub = document.getElementById("shell-detail");
+    if (fill) fill.style.width = `${pct}%`;
+    if (sub && detail) sub.textContent = detail;
+  };
+
+  const scanned = parse_scanned_hash();
+  const paired = get_paired_record();
+  if (scanned) {
+    render_pairing_screen(root, scanned, () => boot_browser());
+    return;
+  }
+
+  const native_fetch = typeof fetch === "function" ? fetch.bind(globalThis) : null;
+  const cache_store = typeof caches !== "undefined" ? await caches.open(CAS_CACHE_NAME).catch(() => null) : null;
+
+  // Fast path: if already paired with an Ed25519-verified manifest and every core file in local CAS cache,
+  // mount the workspace immediately with zero network wait, then revalidate in the background.
+  const cached_manifest = paired?.machine_id ? read_cached_manifest(paired.machine_id) : null;
+  if (cached_manifest && Number(cached_manifest.min_shell_version) <= SHELL_VERSION && cache_store) {
+    const cached_verified = await verify_manifest_signature(cached_manifest, OFFICIAL_WEB_PUBLIC_JWK);
+    if (cached_verified.ok) {
+      const loaded_core = await load_core_from_cas_only({
+        manifest: cached_manifest,
+        manifest_hash: cached_verified.hash,
+        cache_store,
+      });
+      if (loaded_core) {
+        const sw = await ensure_service_worker();
+        let resolved_relay = null;
+        const lazy_relay = async (action, payload) => {
+          if (!resolved_relay) {
+            const key_res = await native_fetch(`/api/guest/${encodeURIComponent(paired.machine_id)}/key`).catch(() => null);
+            const machine = key_res && key_res.ok ? await key_res.json().catch(() => null) : null;
+            if (!machine?.public_key || !machine?.sign_key) throw new Error("Computer offline");
+            if (paired.fingerprint && (await machine_fingerprint(machine)) !== paired.fingerprint) {
+              localStorage.removeItem(PAIRED_KEY);
+              clear_cached_manifest(paired.machine_id);
+              throw new Error("Computer identity mismatch");
+            }
+            resolved_relay = (a, p) => shell_relay_call(machine, a, p);
+          }
+          return resolved_relay(action, payload);
+        };
+        const session = create_tab_asset_session({
+          origin: location.origin,
+          manifest: cached_manifest,
+          manifest_hash: cached_verified.hash,
+          cache_store,
+          same_origin_fetch: (url) => native_fetch(url, { cache: "no-store" }),
+          relay_call: lazy_relay,
+        });
+        await mount_verified_session({ manifest: cached_manifest, verified: cached_verified, sw, session, native_fetch, loaded_core });
+        void revalidate_cached_manifest_in_background({ paired, cached_hash: cached_verified.hash, cache_store, native_fetch });
+        return;
+      }
+    } else {
+      clear_cached_manifest(paired.machine_id);
+    }
+  }
+
   const admin = await fetch("/api/admin").then((r) => r.json()).catch(() => null);
   if (admin && !admin.registered) {
     render_offline_or_error(
@@ -1313,19 +1555,10 @@ async function boot_browser() {
     return;
   }
 
-  const scanned = parse_scanned_hash();
-  const paired = get_paired_record();
-  if (scanned || !paired?.machine_id) {
-    render_pairing_screen(root, scanned, () => boot_browser());
+  if (!paired?.machine_id) {
+    render_pairing_screen(root, null, () => boot_browser());
     return;
   }
-
-  const set_progress = (pct, detail) => {
-    const fill = document.getElementById("shell-progress-fill");
-    const sub = document.getElementById("shell-detail");
-    if (fill) fill.style.width = `${pct}%`;
-    if (sub && detail) sub.textContent = detail;
-  };
 
   set_progress(25, tr("正在核对设备配对与网页版本"));
 
@@ -1396,9 +1629,8 @@ async function boot_browser() {
     return;
   }
 
+  save_cached_manifest(paired.machine_id, manifest);
   const sw = await ensure_service_worker();
-  const native_fetch = typeof fetch === "function" ? fetch.bind(globalThis) : null;
-  const cache_store = typeof caches !== "undefined" ? await caches.open(CAS_CACHE_NAME).catch(() => null) : null;
   const session = create_tab_asset_session({
     origin: location.origin,
     manifest,
@@ -1407,44 +1639,6 @@ async function boot_browser() {
     same_origin_fetch: (url) => native_fetch(url, { cache: "no-store" }),
     relay_call,
   });
-
-  let sw_ready = false;
-  let active_client_id = "";
-  if (sw) {
-    const pin_to_worker = async (target_worker) => {
-      if (!target_worker) return null;
-      const res = await send_sw_message(target_worker, { type: "codiscuss-pin-manifest", manifest });
-      if (res?.ok && res.client_id) active_client_id = res.client_id;
-      return res;
-    };
-
-    navigator.serviceWorker.addEventListener("message", async (event) => {
-      const msg = event.data || {};
-      if (msg.type !== "codiscuss-fetch-asset") return;
-      const reply_target = event.source || navigator.serviceWorker.controller || sw;
-      try {
-        const loaded = await session.load_by_sha256(msg.sha256);
-        const copy = loaded.bytes.slice();
-        reply_target?.postMessage({ type: "codiscuss-asset-result", request_id: msg.request_id, ok: true, bytes: copy.buffer }, [
-          copy.buffer,
-        ]);
-      } catch (err) {
-        reply_target?.postMessage({ type: "codiscuss-asset-result", request_id: msg.request_id, ok: false, error: err.message });
-      }
-    });
-
-    // Re-pin this tab's locked manifest immediately if a new Service Worker activates and claims clients.
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      const ctrl = navigator.serviceWorker.controller;
-      if (ctrl) pin_to_worker(ctrl);
-    });
-
-    const pinned = await pin_to_worker(navigator.serviceWorker.controller || sw);
-    sw_ready = Boolean(pinned?.ok && navigator.serviceWorker.controller);
-    if (sw_ready) {
-      install_tab_worker_pin(verified.hash, () => active_client_id);
-    }
-  }
 
   const core_paths = CORE_BOOT_FILES.filter((p) => session.entry_for(p));
   let done = 0;
@@ -1465,28 +1659,7 @@ async function boot_browser() {
     return;
   }
 
-  const app_html = new TextDecoder().decode(loaded_core.get("/index.app.html").bytes);
-
-  if (sw_ready) {
-    mount_workspace_html(app_html, undefined);
-  } else {
-    // No-SW memory/Blob fallback (plain IP HTTP, restricted WebView, or first-load before SW controller claims).
-    const blob_map = new Map();
-    for (const [path, { bytes, entry }] of loaded_core.entries()) {
-      if (path === "/index.app.html") continue;
-      blob_map.set(path, URL.createObjectURL(new Blob([bytes], { type: entry.type || "application/octet-stream" })));
-    }
-    const lazy_loader = create_verified_lazy_loader({
-      origin: location.origin,
-      session,
-      blob_map,
-      native_fetch,
-    });
-    window.__CODISCUSS_IMPORT_ASSET__ = lazy_loader.import_module;
-    window.__CODISCUSS_RESOLVE_ASSET_URL__ = lazy_loader.resolve_blob_url;
-    window.fetch = lazy_loader.verified_fetch;
-    mount_workspace_html(app_html, blob_map);
-  }
+  await mount_verified_session({ manifest, verified, sw, session, native_fetch, loaded_core });
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined" && document.getElementById("codiscuss-shell-root")) {

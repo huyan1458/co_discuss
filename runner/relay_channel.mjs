@@ -890,7 +890,8 @@ async function hold_channel(home, site, { connected, log, signal, health, watch 
     if (confirmed) retries = 0;
     if (reconnect_immediately && !retries) continue;
     delay = confirmed ? RETRY_MIN_MS : Math.min(delay * 2, RETRY_MAX_MS);
-    await timers.setTimeout(delay, undefined, { signal }).catch(() => {});
+    const wait_ms = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, Math.round(delay * (0.8 + Math.random() * 0.4))));
+    await timers.setTimeout(wait_ms, undefined, { signal }).catch(() => {});
   }
 }
 

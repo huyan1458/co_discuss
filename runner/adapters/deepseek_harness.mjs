@@ -1,6 +1,7 @@
 /** DeepSeek Harness: one native headless turn per process, with persisted session IDs. */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,28 @@ const CATALOG_TIMEOUT_MS = 15_000;
 // @deepseek-ai/dsh 0.2.2-rc.3 package.json engines.node.
 const MIN_NPM_NODE = [24, 9, 0];
 const LOCKDOWN_PLUGIN = fileURLToPath(new URL('./deepseek_harness_lockdown.mjs', import.meta.url));
+const PROMPT_PLUGIN = fileURLToPath(new URL('./deepseek_harness_prompt.mjs', import.meta.url));
+
+// Only opt in on the tested npm layout. Inspect the actual entry and installed contracts
+// without running third-party code in the runner or starting a second model turn.
+function prompt_patch(config, text, guard) {
+  if (restricted_access(config).version !== '0.3.0-rc.4') return null;
+  const entry = realpathSync.native(process.platform === 'win32' && /\.cmd$/i.test(config.executable)
+    ? npm_entry(config.executable) : config.executable);
+  const require = createRequire(entry);
+  const registry_path = require.resolve('@deepseek-ai/dsh-system-prompt');
+  const headless_path = require.resolve('@deepseek-ai/dsh-headless');
+  for (const path of [registry_path, headless_path]) {
+    const pkg = JSON.parse(readFileSync(join(dirname(path), '..', 'package.json'), 'utf8'));
+    if (pkg.version !== '0.3.0-rc.4') return null;
+  }
+  const registry = readFileSync(registry_path, 'utf8');
+  const headless = readFileSync(join(dirname(headless_path), '..', 'cordis.patch.yml'), 'utf8');
+  if (!registry.includes('section(section)') || !registry.includes('section.interpolate === false')
+      || !/id: headless-runner\s+name: ['"]@deepseek-ai\/dsh-headless['"]\s+inject: \[headlessStartup\]/.test(headless)
+      || !statSync(PROMPT_PLUGIN).isFile()) return null;
+  return [{ insert: [{ id: 'codiscuss-prompt', name: PROMPT_PLUGIN, config: { text } }] }];
+}
 
 function npm_entry(executable) {
   return join(dirname(executable), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
@@ -85,8 +108,7 @@ function lockdown_patch(config, task, level, extra_commands) {
   const project_roots = [project, ...writable_extras].filter(Boolean);
   const protected_dirs = [dirname(task.access_path), task.member_directory, ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path),
-    ...project_skill_directories(project_roots, level),
-    ...project_roots.map(root => join(root, '.dsh', 'skills'))].filter(Boolean);
+    ...project_skill_directories(project_roots, level)].filter(Boolean);
   const writable = [task.draft_directory, task.knowledge_directory, ...writable_extras,
     level === 'write' && project].filter(Boolean);
   return [
@@ -116,6 +138,19 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
 /** Carry prompt text verbatim over stdin with the selected permission tier. */
 function invocation(config, binding, task) {
   const { flags, guard } = task.translate_permissions?.() ?? permissions(config, task);
+  const tag = String(task.id || 'turn').replace(/[^a-z0-9_-]/gi, '_');
+  const text = task.system_text ?? '';
+  let prompt_path = '';
+  let has_prompt = false;
+  try {
+    const patch = prompt_patch(config, text);
+    if (patch) {
+      const path = join(dirname(task.access_path), `${tag}-deepseek-harness-prompt.yaml`);
+      atomic_json(path, patch);
+      prompt_path = path;
+      has_prompt = true;
+    }
+  } catch { /* Only this optional overlay may fall back. Never retry a started turn. */ }
   const args = ['--profile', 'headless', '--json', ...flags];
   if (binding.session_id) {
     if (!SESSION_ID.test(binding.session_id)) throw new Error(t('DeepSeek Harness 会话 ID 无效'));
@@ -123,7 +158,6 @@ function invocation(config, binding, task) {
   }
   const credentials_path = join(dirname(task.access_path), 'deepseek-harness-credentials.yaml');
   const patches = ['--patch', credentials_path];
-  const tag = String(task.id || 'turn').replace(/[^a-z0-9_-]/gi, '_');
   const model_config = model_override_config(config);
   let model_patch_path = '';
   if (model_config) {
@@ -135,12 +169,19 @@ function invocation(config, binding, task) {
     atomic_json(guard_path, guard);
     patches.push('--patch', guard_path);
   }
+  if (prompt_path) patches.push('--patch', prompt_path);
+  if (has_prompt) {
+    const inject = ['headlessStartup', ...(guard ? ['codiscussLockdown'] : []), 'codiscussPrompt'];
+    const runner_path = join(dirname(task.access_path), `${tag}-deepseek-harness-runner.yaml`);
+    atomic_json(runner_path, [{ id: 'headless-runner', inject }]);
+    patches.push('--patch', runner_path);
+  }
   args.splice(2, 0, ...patches);
   const command = launch_command(config.executable, [...args, '-']);
   // JSON is valid YAML. An atomic write lets launches share this immutable overlay.
   atomic_json(credentials_path, CREDENTIAL_PATCH);
   if (model_config) atomic_json(model_patch_path, [{ id: 'agent-default-model', config: model_config }]);
-  return { ...command, input: task.prompt };
+  return { ...command, input: prompt_path || !text ? task.prompt : `${task.prompt}\n\n${text}` };
 }
 
 function provider_error(event) {

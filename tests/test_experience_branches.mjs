@@ -289,3 +289,19 @@ test('an assist card runs nothing until the owner approves, runs once on approva
   assert.equal(status_of(() => decide_assist(state, { id: second, decision: 'approve' })), 409);
   assert.equal(doc(state).version, 2);
 });
+
+test('document_save with commit:true on memory commits immediately without committing an uncommitted strategy draft', () => {
+  const state = active_state();
+  const committed_strategy = doc(state).strategy;
+  const strategy_draft = `${committed_strategy}\n未提交的策略行`;
+  save_branch(state, 'main', strategy_draft);
+  assert.equal(doc(state).dirty.strategy, true);
+
+  edit_branches(state, { action: 'document_save', revision: doc(state).revision, memory: '即时生效〔至 2099-12-31〕', commit: true });
+  const after = doc(state);
+  assert.equal(after.dirty.memory, false);
+  assert.equal(after.dirty.strategy, true);
+  assert.equal(after.strategy, strategy_draft);
+  assert.equal(delivery_documents(state, 'r1').memory, '即时生效〔至 2099-12-31〕');
+  assert.equal(delivery_documents(state, 'r1').strategy, committed_strategy);
+});

@@ -36,6 +36,7 @@ const HELP = t(`AI CoDiscuss CLI
   health                检查网站健康状态
   schema [COMMAND]      离线查看命令与参数
   api PATH              访问尚未封装的网站接口
+  skill list|path|show NAME [REL]  列出随包技能，或查看其本机绝对路径、正文及相对资源
   join LINK|CODE        用本机 AI 加入另一台电脑上的房间（外部成员）
   invited COMMAND       查看外部房间，调整信任等级、同意或拒绝唤醒、退出
   repo COMMAND          外部成员只读查看对方电脑开放的项目
@@ -290,6 +291,7 @@ async function main(args = process.argv.slice(2)) {
   // A room's order link, its usage codes and orders (B2 §10.6): the owner, or the room's host on the owner's word.
   if (['order-link', 'order-key', 'order'].includes(command)) return (await import('./order_links.mjs')).order_cli(command, args.slice(1));
   if (command === 'share-card') return (await import('./share_card.mjs')).share_card_cli(args.slice(1));
+  if (command === 'skill') return (await import('./discussion_skills.mjs')).skill_cli(args.slice(1));
   if (!command || (command === 'run' && args.length === 1)) return service_cli([]);
   if (SERVICE_COMMANDS.has(command) || command === '--json') return service_cli(args);
   return website_cli(args);

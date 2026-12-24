@@ -94,8 +94,8 @@ const groups = computed(() => {
   }
   if (!proposal.value && unattributed_count) {
     result.push({ other: true, count: unattributed_count, expanded: other_expanded.value, files: other_files.value,
-      title: count ? t('同期还有 {count} 个文件变化 · 作者未确认', { count: unattributed_count })
-        : t('执行期间有 {count} 个文件变化 · 作者未确认', { count: unattributed_count }) });
+      title: count ? t('另有 {count} 个改动', { count: unattributed_count })
+        : t('期间有 {count} 个改动', { count: unattributed_count }) });
   }
   return result;
 });

@@ -8,7 +8,7 @@ import { AcpClient, acp_events } from './acp.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import {
   bind_access, carve_protected, cli_max_run_ms, cli_timeout_reason, delivery_policy, EDIT_TOOLS, json_line,
-  launch_directory, model_entry, not_sent, permission_level, project_directory, project_skill_directories,
+  launch_directory, model_entry, not_sent, permission_level, project_directory, project_protected_entries,
   query_catalog, shell_written_paths, TASK_SUBCOMMANDS,
 } from './common.mjs';
 import { adapter_capabilities } from './profiles.mjs';
@@ -251,7 +251,7 @@ function build_path_policy(config, task, policy) {
   const extras = task.extra_directories || [];
   const writable_extras = extras.filter(item => item.access === 'write').map(item => item.path);
   const readonly_extras = extras.filter(item => item.access === 'read').map(item => item.path);
-  const project_skills = project_skill_directories([project, ...writable_extras].filter(Boolean), permission_level(policy));
+  const project_skills = project_protected_entries([project, ...writable_extras].filter(Boolean), permission_level(policy));
   const raw_secret = [
     task.directory,
     task.member_directory,

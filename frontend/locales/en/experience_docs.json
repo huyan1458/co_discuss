@@ -168,5 +168,19 @@
   "添加批注（Enter）": "Add annotation (Enter)",
   "原文已不在": "Original text is gone",
   "删除批注": "Delete annotation",
-  "点击修改": "Click to edit"
+  "点击修改": "Click to edit",
+  "新增记忆": "Add memory",
+  "先在策略保存第 1 版后可用": "Available after saving version 1 of the strategy",
+  "写下一条需要主持人记住的观察或事实": "Write an observation or fact for the host to remember",
+  "记忆内容": "Memory text",
+  "到期日期": "Expiry date",
+  "有效记忆": "Active memories",
+  "请填写记忆内容。": "Enter the memory text.",
+  "已新增记忆并生效。": "Memory added and active.",
+  "已更新记忆并生效。": "Memory updated and active.",
+  "更新记忆": "Update memory",
+  "已续期 14 天并生效。": "Extended by 14 days and active.",
+  "续期记忆": "Renew memory",
+  "已删除这条记忆。": "Memory deleted.",
+  "删除记忆": "Delete memory"
 }

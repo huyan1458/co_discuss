@@ -24,8 +24,8 @@ import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
 import { cleanup_room_checkpoints, inspect_checkpoint_root, observe_checkpoint_write, restore_rewound_checkpoints } from './file_checkpoint.mjs';
 import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, service_room_note, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
-import { host_skill_digest } from './discussion_skills.mjs';
-import { BUNDLED_SKILLS_DIR } from './bundled_catalog.mjs';
+import { host_skill_digest, packaged_skill_path } from './discussion_skills.mjs';
+import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR, mountable_skill_roots } from './bundled_catalog.mjs';
 import { entry_access, own_website, owner_key_file, site_fetch } from './entry_client.mjs';
 import { take_signed_approval } from './remote_policy.mjs';
 import { machine_headers } from './external_gateway.mjs';
@@ -1069,9 +1069,15 @@ export function free_task_files(config, member, execution, binding, { session = 
   }
   const daily_review = config.steward && requests.some(item => item.steward_scheduled?.duty_id === EXPERIENCE_REVIEW_DUTY);
   const catalog = steward_window && !execution.restricted_group_report ? steward_task_catalog(config, steward_window, group_key, daily_review) : [];
+  const skill_root_exclusions = [skills_directory, knowledge_directory, workflow && !workflow.error && workflow.directory].filter(Boolean);
   const selected_skills = config.moss_window ? [] : steward_window ? steward_task_skills(config, request_texts, catalog) : skills.map(file => join(skills_directory, file));
   const review_skill = daily_review && catalog.find(item => item.id === 'dispatch-analysis')?.path;
   if (review_skill && !selected_skills.includes(review_skill)) selected_skills.push(review_skill);
+  const ordinary_room_task = !config.moss_window && !steward_window && !service_room && !execution.restricted_group_report;
+  const promoted_skills = ordinary_room_task ? promoted_skill_paths(request_texts, { knowledge_directory }) : [];
+  for (const path of promoted_skills) {
+    if (!selected_skills.some(existing => resolve(existing) === resolve(path))) selected_skills.push(path);
+  }
   atomic_json(task_path, { site: config.site, room: config.room, mode: 'free', member: member.name,
     ...(window ? { window } : {}),
     ...(member.role === 'host' ? { desktop: !no_desktop(), room_roster: task_room_roster(config, room, protection, roster_runtime) } : {}),
@@ -1152,11 +1158,61 @@ export function free_task_files(config, member, execution, binding, { session = 
     skill_directories: service_room ? [...new Set(skills.map(file => join(skills_directory, file.split('/')[0]))),
       ...(workflow && !workflow.error ? [workflow.directory] : [])]
       : steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
-      : [skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : [])],
+      : [...new Set([skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : []),
+        ...promoted_skills.map(dirname)])],
+    // Registration is opt-in per skill, never inferred from the readable knowledge or bundle tree.
+    // Protocol skills stay in task.json. A workflow tree can contain other cards' knowledge.
+    skill_root_exclusions,
+    skill_roots: mountable_skill_roots(selected_skills.filter(file => basename(file) === 'SKILL.md').map(dirname), skill_root_exclusions),
     selected_skills, access_path, inbox, images,
     ...delivery, host_rule_text: rule_text, editable_text: user_text, prompt: [delivery.prompt, strategy_note].filter(Boolean).join('\n\n'),
     strategy_note, host_strategy: strategy, host_strategy_hash: strategy_hash, image,
     profile, ...(config.moss_window ? { window_note, window_skill_catalog: catalog } : {}), ...(workflow_field ? { workflow: { ...workflow_field, skill: host_workflow.skill, ...api_sub_workflows(workflow_field, host_workflow) } } : {}) };
+}
+
+/** Extract explicitly mentioned `$skill-id` or `/skill-id` tokens matching `valid_ids`. */
+export function explicit_skill_mentions(texts = [], valid_ids = new Set()) {
+  const found = [];
+  const seen = new Set();
+  for (const text of texts || []) {
+    if (typeof text !== 'string' || !text) continue;
+    const pattern = /(?:^|[^\w/\\:-])[\$/]([a-z0-9][a-z0-9-]*)(?![\w/-])/gi;
+    let m;
+    while ((m = pattern.exec(text))) {
+      const id = m[1].toLowerCase();
+      if (valid_ids.has(id) && !seen.has(id)) {
+        seen.add(id);
+        found.push(id);
+      }
+    }
+  }
+  return found;
+}
+
+/** Return absolute SKILL.md paths promoted into `task.skills` by explicit `$id` or `/id` mentions. */
+export function promoted_skill_paths(texts = [], { knowledge_directory = '' } = {}) {
+  const by_id = new Map();
+  for (const entry of BUNDLED_CATALOG.skills) {
+    try { by_id.set(entry.id.toLowerCase(), packaged_skill_path(entry.id)); } catch { /* Skip missing. */ }
+  }
+  if (knowledge_directory && existsSync(knowledge_directory)) {
+    try {
+      const root_stat = lstatSync(knowledge_directory);
+      if (!root_stat.isSymbolicLink() && root_stat.isDirectory()) {
+        for (const name of readdirSync(knowledge_directory).sort()) {
+          const dir = join(knowledge_directory, name);
+          const stat = lstatSync(dir);
+          if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+          const skill_md = join(dir, 'SKILL.md');
+          if (!existsSync(skill_md)) continue;
+          const file_stat = lstatSync(skill_md);
+          if (file_stat.isSymbolicLink() || !file_stat.isFile()) continue;
+          by_id.set(name.toLowerCase(), resolve(skill_md));
+        }
+      }
+    } catch { /* Unreadable knowledge directory is skipped. */ }
+  }
+  return explicit_skill_mentions(texts, new Set(by_id.keys())).map(id => by_id.get(id)).filter(Boolean);
 }
 
 /** Count Unicode characters across unique readable protocol skill files listed for one execution. */
@@ -1379,6 +1435,7 @@ export function chat_task_files(config, member, chat, binding, { protection = ''
   } : {}) };
   return { id, participant: member.name, directory: config.directory, member_directory, draft_directory, extra_directories, attachment_directories,
     ...(knowledge_directory && !readonly_knowledge ? { knowledge_directory } : {}),
+    skill_roots: [],
     skill_directories: group ? [] : [join(config.project, BUNDLED_SKILLS_DIR), ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow_dir ? [workflow_dir] : [])], access_path,
     scene: protection === 'conservative' ? 'guest' : group ? 'group_window' : 'chat',
     ...delivery, inbox: false, profile, role };
@@ -2465,6 +2522,9 @@ export class FreeRoomRunner {
     const profile = service_room ? { ...adapter, cwd: this.config.cwd, project_access: service_room_access(adapter) }
       : protected_profile(group ? group_task_profile(this.config, execution, adapter) : adapter, protection);
     const directory = capabilities_of(profile.adapter).project ? (service_room ? this.config.cwd : profile.cwd ?? this.config.cwd) : undefined;
+    if (directory && !statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      return this.fail(member.name, execution.id, room_text('工作目录不存在：{path}', { path: directory }));
+    }
     let captured;
     const needs_capture = !this.snapshots.has(execution.id);
     const generation = (this.generations.get(execution.id) || 0) + 1;

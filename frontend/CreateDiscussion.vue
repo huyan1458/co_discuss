@@ -26,7 +26,8 @@ import { picker_candidates } from "./workflow-categories.js";
 import { use_workflow_library, workflow_card_unavailable, workflow_key } from "./workflow-library.js";
 import PlatformConfigDialog from "./PlatformConfigDialog.vue";
 import { access_unoffered, member_default_access, ordered_roster_platforms, reorder_roster_platforms, roster_platform_group } from "./member-actions.js";
-import { download_expert, expert_files_from_folder, expert_files_from_md, expert_files_from_zip } from "./workflow-files.js";
+import ExpertIoMenu from "./ExpertIoMenu.vue";
+import { pending_room_expert } from "./expert-launch.js";
 import { t } from "./i18n.js";
 import catalog from "../bundled/catalog.json";
 
@@ -253,98 +254,14 @@ watch(
 );
 onBeforeUnmount(() => window.clearTimeout(project_presets_timer));
 
-// Experts in and out of the presets (2026-11-22): an import waits here while the user decides on a conflict.
-const expert_inputs = { md: ref(null), zip: ref(null), folder: ref(null) };
-const expert_import = ref(null);
-const expert_import_target = ref({ scope: "global", project_id: "" });
-function trigger_expert_import(kind, target) {
-  expert_import_target.value = target || { scope: "global", project_id: "" };
-  expert_inputs[kind].value?.click();
-}
-const expert_items = computed(() => {
-  const roots = writable_project_roots.value;
-  const import_groups = roots.length
-    ? [
-      [
-        { type: "label", label: t("导入到当前项目（{name}）", { name: roots[0].name }) },
-        { label: t("导入专家（.md）"), icon: "i-lucide-file-text", onSelect: () => trigger_expert_import("md", { scope: "project", project_id: roots[0].id }) },
-        { label: t("导入专家（压缩包）"), icon: "i-lucide-file-archive", onSelect: () => trigger_expert_import("zip", { scope: "project", project_id: roots[0].id }) },
-        { label: t("导入专家（文件夹）"), icon: "i-lucide-folder-input", onSelect: () => trigger_expert_import("folder", { scope: "project", project_id: roots[0].id }) },
-      ],
-      [
-        { type: "label", label: t("导入到全局") },
-        { label: t("导入专家（.md）"), icon: "i-lucide-file-text", onSelect: () => trigger_expert_import("md", { scope: "global", project_id: "" }) },
-        { label: t("导入专家（压缩包）"), icon: "i-lucide-file-archive", onSelect: () => trigger_expert_import("zip", { scope: "global", project_id: "" }) },
-        { label: t("导入专家（文件夹）"), icon: "i-lucide-folder-input", onSelect: () => trigger_expert_import("folder", { scope: "global", project_id: "" }) },
-      ],
-    ]
-    : [[
-      { label: t("导入专家（.md）"), icon: "i-lucide-file-text", onSelect: () => trigger_expert_import("md", { scope: "global", project_id: "" }) },
-      { label: t("导入专家（压缩包）"), icon: "i-lucide-file-archive", onSelect: () => trigger_expert_import("zip", { scope: "global", project_id: "" }) },
-      { label: t("导入专家（文件夹）"), icon: "i-lucide-folder-input", onSelect: () => trigger_expert_import("folder", { scope: "global", project_id: "" }) },
-    ]];
-  const project_exports = project_presets.value.map((preset) => ({
-    label: t("导出「{value1}」（项目）", { value1: preset.label || preset.name }),
-    icon: "i-lucide-download",
-    onSelect: () => export_preset(preset),
-  }));
-  const global_exports = (view.value ? bridge.expert_presets() : []).map((preset) => ({
-    label: t("导出「{value1}」", { value1: preset.label || preset.name }),
-    icon: "i-lucide-download",
-    onSelect: () => export_preset(preset),
-  }));
-  return [...import_groups, project_exports, global_exports].filter((group) => group.length);
-});
-
-async function export_preset(preset) {
-  const is_project = preset?.scope === "project";
-  const cwd = view.value.launch.workspace?.cwd || "";
-  try {
-    download_expert(await bridge.local_request("workflows", {
-      action: "export-expert",
-      preset: preset.name,
-      scope: is_project ? "project" : "global",
-      ...(is_project && preset.project_id ? { project_id: preset.project_id } : {}),
-      ...(is_project && cwd ? { cwd } : {}),
-    }));
-  }
-  catch (error) { bridge.notify("error", error.message); }
-}
-
-/** Read the chosen files, then import; a conflict stays open for the user to choose. */
-async function read_expert(kind, event) {
-  const list = [...event.target.files || []];
-  event.target.value = "";
-  if (!list.length) return;
-  const target = expert_import_target.value;
-  const cwd = view.value.launch.workspace?.cwd || "";
-  try {
-    const files = kind === "md" ? await expert_files_from_md(list[0]) : kind === "zip" ? await expert_files_from_zip(list[0]) : await expert_files_from_folder(list);
-    await import_expert_files({
-      files,
-      scope: target.scope || "global",
-      ...(target.scope === "project" && target.project_id ? { project_id: target.project_id } : {}),
-      ...(target.scope === "project" && cwd ? { cwd } : {}),
-      ...(target.scope === "project" && view.value.launch.workspace?.extra_directories?.length ? { extra_directories: view.value.launch.workspace.extra_directories } : {}),
-    });
-  } catch (error) { bridge.notify("error", error.message); }
-}
-
-async function import_expert_files(input) {
-  try {
-    const result = await bridge.import_expert(input);
-    const notes = [t("已导入专家「{value1}」", { value1: result.preset.label || result.preset.name })];
-    if (result.ignored?.length) notes.push(t("已忽略：{value1}", { value1: result.ignored.join("、") }));
-    // Imported either way; until fixed, the preset's chip is greyed (software) or its card is marked (model).
-    if (result.needs_platform) notes.push(t("本机未配置它的软件，点它的按钮去配置后才能加入"));
-    else if (result.unknown_model) notes.push(t("本机这个软件没有模型 {value1}，加入后在卡片背面改成列表里的模型并“更新预设”", { value1: result.unknown_model }));
-    bridge.notify(result.ignored?.length || result.needs_platform || result.unknown_model ? "warning" : "info", notes.join("；"));
-    expert_import.value = result.knowledge === "kept" ? { input, kind: "knowledge", name: result.preset.name } : null;
-  } catch (error) {
-    if (error.code === "expert_preset_exists") expert_import.value = { input, kind: "preset", message: error.message };
-    else { expert_import.value = null; bridge.notify("error", error.message); }
-  }
-}
+/** 管理专家: hand heavier edits over to the 专家 page; the workspace closes this panel and opens it. */
+function open_experts_page() { document.dispatchEvent(new CustomEvent("discuss:open-experts", { detail: {} })); }
+// 用它开房间 on the 专家 page: the panel was just reset and opened; add that expert once (expert-launch.js).
+watch(pending_room_expert, (key) => {
+  if (!key) return;
+  pending_room_expert.value = "";
+  nextTick(() => add_expert(key));
+}, { immediate: true });
 // A platform not set up yet stays grey at the end of its row; its chip opens the setup instead of adding a member.
 const configuring = ref("");
 function configure_platform(value) {
@@ -792,16 +709,8 @@ const summary = computed(() => {
       <template #tools>
         <PlatformConfigDialog v-model="configuring" />
         <div class="create-expert-io">
-          <UDropdownMenu :items="expert_items" :ui="{ content: 'channel-menu' }"><UButton :label="t('导入导出专家')" icon="i-lucide-arrow-down-up" size="xs" color="neutral" variant="ghost" /></UDropdownMenu>
-          <input :ref="expert_inputs.md" type="file" accept=".md,text/markdown" hidden @change="read_expert('md', $event)" />
-          <input :ref="expert_inputs.zip" type="file" accept=".zip,application/zip" hidden @change="read_expert('zip', $event)" />
-          <input :ref="expert_inputs.folder" type="file" webkitdirectory hidden @change="read_expert('folder', $event)" />
-          <div v-if="expert_import" class="create-expert-conflict" role="alert">
-            <span>{{ expert_import.kind === 'preset' ? expert_import.message : t('本机已有这位专家的知识库，已保留本机的') }}</span>
-            <UButton v-if="expert_import.kind === 'preset'" :label="t('覆盖')" size="xs" color="error" variant="soft" @click="import_expert_files({ ...expert_import.input, overwrite_preset: true })" />
-            <UButton v-else :label="t('用导入的替换（原来的会备份）')" size="xs" color="warning" variant="soft" @click="import_expert_files({ ...expert_import.input, overwrite_preset: true, replace_knowledge: true })" />
-            <UButton :label="expert_import.kind === 'preset' ? t('取消') : t('保留本机的')" size="xs" color="neutral" variant="ghost" @click="expert_import = null" />
-          </div>
+          <ExpertIoMenu :roots="writable_project_roots" :project-presets="project_presets" />
+          <UButton :label="t('管理专家')" icon="i-lucide-square-arrow-out-up-right" size="xs" color="neutral" variant="ghost" :title="t('在「专家」页编辑形象、提示词、技能与出处')" @click="open_experts_page" />
         </div>
       </template>
       <template #actions>
@@ -973,7 +882,6 @@ const summary = computed(() => {
 .create-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ui-text-dimmed); font-size: 12px; }
 .create-workflow > span { flex-shrink: 0; }
 .create-expert-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
-.create-expert-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--ui-text-muted); }
 .create-discussion { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; }
 .create-roster { flex: 1; min-height: 0; }
 .create-notices { display: flex; flex: none; flex-direction: column; gap: 6px; padding: 10px 24px 0; }

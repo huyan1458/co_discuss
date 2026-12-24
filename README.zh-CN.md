@@ -55,7 +55,7 @@ npm install --global codiscuss@latest
 codiscuss setup
 ```
 
-`setup` 检测本机 AI 软件、安装讨论技能，有图形桌面时打开本机网站 <http://127.0.0.1:8765>。然后：
+`setup` 检测本机 AI 软件（不再向各软件全局目录安装技能），有图形桌面时打开本机网站 <http://127.0.0.1:8765>。然后：
 
 1. 点击 **新建房间**，添加 AI 成员。
 2. 点皇冠指定主持人，按需填写项目目录。
@@ -65,7 +65,7 @@ codiscuss setup
 <details>
 <summary>安装选项、管理面板、常用命令与升级</summary>
 
-- **可选技能与工作流**：在 `setup` 的“安装配置”里勾选，或加 `--optional-skills` / `--workflows`，安装 `forum-browsing` 等可选随包技能与随包工作流。
+- **技能与工作流**：随包技能直接通过 `codiscuss skill path|show <技能名>` 从安装包读取（不再写入各软件全局目录）；在 `setup` 的“安装配置”里勾选，或加 `--workflows`，安装随包工作流。
 - **管理面板**：在 Windows 上，服务启动后任务栏会出现“共议”图标，点开即管理面板（服务启停与更新、AI 软件登录、自建中转绑定与中转地区，以及开启托管账号），见[管理面板与托管账号](docs/guide/admin.md)。桌面管理窗口和托盘图标仅在 Windows 提供。
 - **常用命令**：
 

@@ -7,7 +7,8 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { import_skill, library_root, list_library } from '../runner/skill_library.mjs';
-import { SKILLS, optional_tree_hash } from '../runner/discussion_skills.mjs';
+import { SKILLS, STUB_MARKER_PREFIX, STUB_SKILL_IDS, install_skill_stubs, optional_tree_hash, packaged_skill_list, packaged_skill_path, packaged_skill_resource, render_skill_stub, skill_cli } from '../runner/discussion_skills.mjs';
+import { TASK_SUBCOMMANDS } from '../runner/expert_prompts.mjs';
 
 const ENV_SCRIPT = fileURLToPath(new URL('../runner/account_env.mjs', import.meta.url));
 const folders = [];
@@ -142,8 +143,8 @@ test('an account\'s AI environment shares one skills folder, and its prompt goes
   writeFileSync(join(home, '.claude', 'CLAUDE.md'), '# 另存过的\n');
   const first = run('init', { home: service, prompt: '# 默认\n' });
   assert.deepEqual(first.layout, { skills_folder: true, claude_linked: true, agy_listed: true });
-  assert.ok(first.skills.some(skill => skill.name === 'discuss-participant' && skill.status === 'installed'));
-  assert.ok(existsSync(join(home, '.claude', 'skills', 'discuss-participant', 'SKILL.md')), 'Claude sees the shared folder through the junction');
+  assert.deepEqual(first.skills, []);
+  assert.ok(!existsSync(join(home, '.claude', 'skills', 'discuss-participant', 'SKILL.md')), 'global protocol skills are no longer installed');
   assert.deepEqual(JSON.parse(readFileSync(join(home, '.gemini', 'config', 'skills.json'), 'utf8')).entries.map(entry => entry.path), [join(home, '.agents', 'skills').replaceAll('\\', '/')]);
   // The old text became the administrator's prompt, every distinct file was kept as a copy, and the files are gone.
   assert.equal(run('status', { home: service }).prompt, '# 旧的');
@@ -165,4 +166,73 @@ test('an account\'s AI environment shares one skills folder, and its prompt goes
   run('init', { home: service, prompt: '# 默认\n' });
   assert.equal(run('status', { home: service }).prompt, '', 'a prompt the administrator cleared stays cleared');
   assert.equal(JSON.parse(readFileSync(join(home, '.gemini', 'config', 'skills.json'), 'utf8')).entries.length, 1);
+});
+
+test('TASK_SUBCOMMANDS allows skill, skill list returns id/description/path, and skill show reads relative resources safely', () => {
+  assert.ok(TASK_SUBCOMMANDS.includes('skill'));
+  const items = packaged_skill_list();
+  assert.ok(items.length > 0);
+  const participant = items.find(item => item.id === 'discuss-participant');
+  assert.ok(participant, 'discuss-participant should be listed');
+  assert.ok(participant.description.trim().length > 0);
+  assert.ok(existsSync(participant.path));
+
+  // Verify JSON CLI output for `skill list --json`
+  const orig_write = process.stdout.write;
+  let captured = '';
+  process.stdout.write = chunk => { captured += String(chunk); return true; };
+  try {
+    skill_cli(['list', '--json']);
+  } finally {
+    process.stdout.write = orig_write;
+  }
+  const parsed = JSON.parse(captured);
+  assert.ok(Array.isArray(parsed));
+  assert.ok(parsed.some(item => item.id === 'discuss-participant' && item.path === participant.path && item.description));
+
+  // Relative resource read succeeds inside skill dir
+  const ref_path = packaged_skill_resource('discuss-participant', 'references/room.md');
+  assert.ok(existsSync(ref_path));
+  assert.ok(readFileSync(ref_path, 'utf8').length > 0);
+
+  // Path traversal and absolute paths are rejected
+  assert.throws(() => packaged_skill_resource('discuss-participant', '../discuss-host/SKILL.md'));
+  assert.throws(() => packaged_skill_resource('discuss-participant', 'references/../../package.json'));
+  assert.throws(() => packaged_skill_resource('discuss-participant', participant.path));
+  assert.throws(() => packaged_skill_resource('discuss-participant', '/etc/passwd'));
+  assert.throws(() => packaged_skill_resource('discuss-participant', 'references/nonexistent.md'));
+});
+
+test('install_skill_stubs writes 10 thin stubs with markers, skips user-owned skills, and updates idempotently', () => {
+  assert.equal(STUB_SKILL_IDS.length, 10);
+  const home = temp('stubs-home-');
+  const agents = join(home, '.agents', 'skills');
+  const claude_dir = join(home, '.claude');
+  mkdirSync(claude_dir, { recursive: true });
+  const claude_skills = join(claude_dir, 'skills');
+  // Seed a user-owned skill lacking the stub marker
+  mkdirSync(join(agents, 'docx'), { recursive: true });
+  writeFileSync(join(agents, 'docx', 'SKILL.md'), '# My custom docx skill\n', 'utf8');
+  // Seed an outdated managed stub with the marker
+  mkdirSync(join(agents, 'pdf'), { recursive: true });
+  writeFileSync(join(agents, 'pdf', 'SKILL.md'), `---\nname: pdf\ndescription: old\n---\n\n${STUB_MARKER_PREFIX}pdf -->\nold\n`, 'utf8');
+
+  const first = install_skill_stubs({ home });
+  assert.deepEqual(first.targets, [agents, claude_skills]);
+  assert.equal(first.skipped, 1);
+  assert.equal(first.updated, 1);
+  assert.equal(first.installed, 18);
+  // User-owned skill must stay untouched
+  assert.equal(readFileSync(join(agents, 'docx', 'SKILL.md'), 'utf8'), '# My custom docx skill\n');
+  // Stub contains marker and CLI instructions, never protocol skills
+  const prompt_stub = render_skill_stub('prompt-design');
+  assert.ok(prompt_stub.includes(`${STUB_MARKER_PREFIX}prompt-design -->`));
+  assert.ok(!prompt_stub.includes('不自动触发'));
+  assert.ok(!existsSync(join(agents, 'discuss-participant')));
+  // Second run is idempotent
+  const second = install_skill_stubs({ home });
+  assert.equal(second.installed, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.skipped, 1);
+  assert.equal(second.unchanged, 19);
 });

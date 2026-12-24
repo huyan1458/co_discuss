@@ -167,7 +167,7 @@ export function access_label(level) { return level === 'own' ? '自行决定' : 
  * Subcommands an automatic task may run; service, run, api, setup and the rest of launch stay unapproved.
  * `launch workflow-adopt`, `launch workflow-join`, `launch workflow-leave` and `launch host-control` check themselves that the caller is the room's host (adopt and host-control also need the owner's grant).
  */
-export const TASK_SUBCOMMANDS = ['room', 'message', 'turn', 'state', 'goal', 'mode', 'review', 'sequence', 'question', 'execution', 'health', 'schema', 'launch workflow-adopt', 'launch workflow-promote', 'launch workflow-join', 'launch workflow-leave', 'launch host-control', 'launch experience-propose', 'launch quota', 'attachment', 'launch image', 'site', 'share-card', 'daemon'];
+export const TASK_SUBCOMMANDS = ['room', 'message', 'turn', 'state', 'goal', 'mode', 'review', 'sequence', 'question', 'execution', 'health', 'schema', 'skill', 'launch workflow-adopt', 'launch workflow-promote', 'launch workflow-join', 'launch workflow-leave', 'launch host-control', 'launch experience-propose', 'launch quota', 'attachment', 'launch image', 'site', 'share-card', 'daemon'];
 
 /**
  * The limit on a quick answer given inline with --body: a run allowed only codiscuss commands refuses a command line

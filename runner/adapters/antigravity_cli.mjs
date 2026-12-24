@@ -455,7 +455,9 @@ function agy_project_grants(config, task, folders, user_home, permission) {
   // 全放开 also allows commands outside agy's sandbox and MCP tools; deny rules are still written, but bypass may override them.
   // The expert's own knowledge is written like its drafts, whatever its project access: a protected folder holding it
   // (its workflow) is denied entry by entry around it, since agy's deny wins over allow.
-  const denied = [...carve_protected(protected_paths, task.knowledge_directory).map(item => item.path), ...attachments];
+  const reserved = new Set(project_skills);
+  const denied = [...carve_protected(protected_paths.map(path => reserved.has(path)
+    ? { path } : path), task.knowledge_directory).map(item => item.path), ...attachments];
   if (strip_host && task.draft_directory) {
     denied.push(join(task.draft_directory, '.agents'), join(task.draft_directory, '.gemini'));
   }

@@ -2674,7 +2674,18 @@ function build_answer_preview(message, area) {
 }
 
 /** Merge execution cards without adding them to message counts, references or round navigation. */
-const transcript_messages = computed(() => view.value.source_filter ? free_layout.value.filter(matches_filter) : free_layout.value);
+// Keep offsets, day dividers and navigation on one snapshot during a desktop
+// history scroll. Only a pure append may wait: a prepend, replacement or
+// withdrawal must reach the current window. The controller always stays live.
+const transcript_messages = computed((previous) => {
+  const layout = free_layout.value;
+  if (view.value.source_filter) return layout.filter(matches_filter);
+  if (SCROLL_ANCHORING && previous?.length && layout.length > previous.length
+      && !is_share.value && !view_query.value && reader_scrolling.value
+      && !follow_tail.value && window_focus.value != null
+      && previous.every((message, index) => message === layout[index])) return previous;
+  return layout;
+});
 /** Card kinds the header filter offers, each recognised from how the transcript shows it. */
 const CARD_KINDS = {
   working: (item) => Boolean(item.slot_card && item.working),
@@ -3246,7 +3257,22 @@ const settled_window = stable_computed(() => {
   return { start, end, before: Math.max(0, offsets[start]), after: Math.max(0, offsets[count] - offsets[end]) };
 });
 
-const render_window = computed(() => gesture_window.value?.range ?? settled_window.value);
+// Keep recently passed rows mounted during a desktop gesture. A short reversal
+// then reuses the cards (including code and images) without mounting them again.
+// Trim back to the usual overscan at rest. WebKit owns its gesture range separately.
+const render_window = computed((previous) => {
+  const range = gesture_window.value?.range ?? settled_window.value;
+  if (!SCROLL_ANCHORING || is_share.value || !reader_scrolling.value || !previous
+      || previous.end <= range.start || previous.start >= range.end) return range;
+  const { offsets } = window_offsets.value;
+  const extra = window_height.value * WINDOW_OVERSCAN;
+  const start = Math.min(range.start, Math.max(previous.start, range.end - WINDOW_MAX_ROWS,
+    row_at(offsets, offsets[range.start] - extra)));
+  const end = Math.max(range.end, Math.min(previous.end, start + WINDOW_MAX_ROWS,
+    row_at(offsets, offsets[range.end] + extra) + 1));
+  if (start === range.start && end === range.end) return range;
+  return { start, end, before: offsets[start], after: offsets.at(-1) - offsets[end] };
+});
 const top_topic_visible = computed(() => !order_mode && (gesture_window.value?.topic
   ?? (!view_query.value && !view_source_filter.value && !topic_anchor.value && !view.value.has_earlier && render_window.value.start === 0)));
 const drawn_rewinds = computed(() => gesture_window.value?.rewinds ?? rewound_runs.value);
@@ -3496,6 +3522,12 @@ function release_reader() {
     gesture_window.value = null;
   }
   if (reader_scrolling.value) {
+    // A reversal may have stopped on a retained row outside the smaller range.
+    if (SCROLL_ANCHORING && !is_share.value && !prepend_anchor && !follow_tail.value
+        && render_window.value !== settled_window.value) {
+      const anchor = visible_anchor();
+      if (anchor) window_focus.value = anchor.id;
+    }
     reader_scrolling.value = false;
     element?.removeAttribute("data-reader-scrolling");
     // Relayed images wait for this before taking their size (web/app.js load_relay_media).
@@ -3713,8 +3745,7 @@ const navigation_sections = computed(() => {
     number: group.number, count: group.messages.length,
     entries: [
       { key: `round-${group.messages[0].id}`, round: true, number: group.number, message: group.messages[0], label: group.description, index: index++ },
-      ...group.messages.map((message) => ({ key: `message-${message.id}`, round: false, message,
-        label: t('{value1} · {value2} 的发言 #{value3}', { value1: group.label, value2: message_name(message), value3: message.id }), index: index++ })),
+      ...group.messages.map((message) => ({ key: `message-${message.id}`, round: false, message, group_label: group.label, index: index++ })),
     ],
   }));
 });
@@ -3747,7 +3778,9 @@ const nav_windows = computed(() => nav_layout.value.map((section) => {
   const end = Math.min(section.count, Math.ceil((nav_scroll.value + (nav_height.value || NAV_INITIAL_HEIGHT) - section.top) / NAV_ENTRY_HEIGHT) + NAV_OVERSCAN_ROWS);
   const entries = end > start ? [section.entries[0], ...section.entries.slice(start + 1, end + 1)] : [];
   if (active && !entries.includes(active)) entries.push(active);
-  return { ...section, entries,
+  // Only mounted navigation buttons need a translated accessible name.
+  return { ...section, entries: entries.map(item => item.round ? item : { ...item,
+    label: t('{value1} · {value2} 的发言 #{value3}', { value1: item.group_label, value2: message_name(item.message), value3: item.message.id }) }),
     visible_working: end > start ? section.working.slice(Math.max(0, start - section.entries.length + 1), Math.max(0, end - section.entries.length + 1)) : [] };
 }));
 /** Both viewport sizes come from the same completed layout, before publishing either one to Vue. */
@@ -3964,7 +3997,16 @@ async function follow_messages(smooth = false) {
   }
   track_scroll();
 }
-watch([() => view.value.messages, free_working, free_failures], () => follow_messages(), { immediate: true });
+watch([() => view.value.messages, free_working, free_failures], () => {
+  // The scroll handler already measures the reading line once per frame.
+  // Do not force another layout just after patching an incoming snapshot.
+  if (SCROLL_ANCHORING && !is_share.value && reader_scrolling.value) {
+    if (follow_tail.value) follow_pending = true;
+    queue_track_scroll();
+    return;
+  }
+  follow_messages();
+}, { immediate: true });
 const send_entries = new Map();
 const saved_send_keys = new Map();
 const reduce_send_motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -4233,6 +4275,9 @@ async function jump_to(id, { keep_focus = false, offset = READING_OFFSET } = {})
   if (token !== jump_align_token) return;
   clear_locating(requested);
   id = fold_target(id) ?? id;
+  // A link can target an append still waiting for the scroll to settle.
+  if (SCROLL_ANCHORING && reader_scrolling.value && !window_offsets.value.positions.has(id)
+      && free_layout.value.some(message => message.id === id)) release_reader();
   if (!window_offsets.value.positions.has(id)) return;
   open_jump_group(requested, id);
   if (is_share.value) share_limit.value = Math.max(share_limit.value, window_offsets.value.positions.get(id) + 1);
@@ -4439,8 +4484,14 @@ function reveal_navigation_entry(entry) {
 /** Follow actual reading changes without undoing independent wheel browsing. */
 async function reveal_reading_position() {
   await nextTick();
-  const entry = navigation_entries.value.find((item) => !item.round && item.message.id === active_message.value);
-  await show_navigation_entry(entry);
+  // nav_windows always includes the active button as the keyboard tab stop.
+  // After patching, use that button directly instead of scanning the history.
+  if (!nav_height.value || active_message.value == null) return;
+  const button = message_map.value?.querySelector('[data-jump-id="' + CSS.escape(String(active_message.value)) + '"]');
+  if (button) {
+    reveal_navigation_entry(button);
+    sync_navigation_scroll();
+  }
 }
 watch(active_message, reveal_reading_position);
 
@@ -4629,6 +4680,15 @@ function retry_failed_send(id) {
 
 /** Return to the newest record and resume following newly arriving messages. */
 function return_to_latest() {
+  // An explicit jump supersedes the gesture. Mount the latest rows and reserve
+  // the follow frame before the settle callback can sample the old position.
+  if (SCROLL_ANCHORING && !is_share.value && reader_scrolling.value) {
+    // A pending scroll event from the last wheel tick must not restart the hold.
+    reader_input_at = -Infinity;
+    release_reader();
+    window_focus.value = null;
+    queue_follow_scroll();
+  }
   if (is_share.value) share_limit.value = transcript_messages.value.length;
   peek_origin.value = null;
   sent_position = null;

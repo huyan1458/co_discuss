@@ -235,6 +235,8 @@
   "强度": "Effort",
   "成员按自己的项目权限读写其他目录，在别处工作的成员只读。改动从各成员下一次执行起生效，会话保留。": "Members read and write the other folders per their own project access; members working elsewhere get read-only. Changes apply from each member's next run; sessions are kept.",
   "主目录只能设置一次，之后不能更改。已在房间的成员保留原会话，按自己的项目权限读写它；之后邀请的成员在其中工作。": "The main folder can be set only once. Members already here keep their sessions and use it per their project access; members invited later work inside it.",
+  "原主目录在本机已不存在，请重新选择或清空。改动从各成员下一次执行起生效。": "The saved main folder no longer exists on this computer. Choose another folder or clear it. Changes take effect on each member’s next execution.",
+  "已清空失效的主目录": "Cleared the missing main folder",
   "在它自己的会话里设置": "Set in its own session",
   "只读": "read-only",
   "只读（仅任务要求，程序拦不住）": "read-only (asked in the task only; not enforced)",

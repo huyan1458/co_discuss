@@ -53,6 +53,7 @@ function pdf_assets() {
   return { name: "local-pdf-assets", async closeBundle() {
     await mkdir("web/pdfjs", { recursive: true });
     for (const name of ["pdf.min.mjs", "pdf.worker.min.mjs"]) await cp(`node_modules/pdfjs-dist/build/${name}`, `web/pdfjs/${name}`);
+    for (const name of ["pdf_viewer.mjs", "pdf_viewer.css", "images"]) await cp(`node_modules/pdfjs-dist/web/${name}`, `web/pdfjs/${name}`, { recursive: true });
     for (const name of ["cmaps", "standard_fonts", "wasm", "iccs", "LICENSE"]) {
       await cp(`node_modules/pdfjs-dist/${name}`, `web/pdfjs/${name}`, { recursive: true });
     }

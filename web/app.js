@@ -761,6 +761,8 @@ const relay_file_queue = [];
 const relay_file_running = { thumbnail: 0, original: 0 };
 // The room list and room views last read, with their ETags, by route; an unchanged read is answered 304 and reuses them.
 const ROOM_READ_PATH = /^\/api\/rooms(\/[^/?]+)?$/;
+// Non-transcript room metadata reads and passive read-cursor acks wait while `select_room` fetches the room's snapshot and messages.
+const DEFERRED_OPENING_ROOM_PATH = /^\/api\/rooms\/[^/?]+\/(?:guest|room-links|sites|owner-read|executions\/\d+\/notes)(?:\?|$)/;
 const ROOM_TIMING_ENABLED = (() => {
   try { return localStorage.getItem("codiscuss-room-timing") === "1"; }
   catch { return false; }
@@ -849,6 +851,8 @@ state.history_cards = null;
 state.rooms_loading = true;
 // The read started by opening a room; live refreshes wait for it instead of superseding it and discarding its answer.
 state.opening = null;
+// The active room's snapshot + transcript read during `select_room`; secondary panel/sidecar reads yield to it first.
+state.opening_content = null;
 // Whether the directory shows the paired computer's rooms, and whether that computer is currently connected.
 state.remote_rooms = false;
 // The room last opened on any device, as the computer's website keeps it; "" until the room list is read.
@@ -858,6 +862,9 @@ state.remote_site = "";
 // The last room view and loaded transcript: reopening shows them at once while the site is read again,
 // and only messages after the cached ones are fetched. A later retract or rewind reaches them through the room's withdrawal list.
 const ROOM_CACHE_LIMIT = 12;
+const CACHED_ROOM_SYNC_LIMIT = 4;
+const CACHED_ROOM_SYNC_DELAY_MS = 250;
+const CACHED_ROOM_MAX_BATCHES = 2;
 const EARLIER_PAGE_CACHE_LIMIT = 8;
 const EARLIER_PAGE_CACHE_BYTES = 2 * 1024 * 1024;
 const RECENT_REQUEST_LIMIT = 100; // backend/free_room.py: RECENT_REQUESTS
@@ -866,6 +873,7 @@ const room_views = new Map();
 const room_clock_reads = new WeakMap();
 // Member settings read for a new room before it opens, used once by its first load_room_models.
 const preloaded_room_models = new Map();
+const preloading_room_models = new Map();
 const recent_room_models = new Map();
 const room_config_versions = new Map();
 const room_config_version = room_id => room_config_versions.get(room_id) || 0;
@@ -941,6 +949,155 @@ function cache_room_entry(cache, key, value) {
   cache.delete(key);
   cache.set(key, value);
   while (cache.size > ROOM_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+}
+
+// Recently visited cached rooms whose snapshot or transcript changed while another room was open.
+const dirty_cached_rooms = new Map();
+let cached_room_sync_timer = null;
+let cached_room_sync_running = false;
+
+/** Up to `CACHED_ROOM_SYNC_LIMIT` most recently visited background rooms currently held in memory. */
+function recent_cached_rooms() {
+  const ordered = [];
+  const seen = new Set();
+  for (const id of [...room_views.keys()].reverse()) {
+    if (!id || id === state.room?.id || state.destroying?.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+  for (const key of [...message_histories.keys()].reverse()) {
+    const id = key.split("?")[0];
+    if (!id || key !== message_history_key(id) || id === state.room?.id || state.destroying?.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+  return ordered.slice(0, CACHED_ROOM_SYNC_LIMIT);
+}
+
+/** Mark recently visited cached rooms dirty when push notifications report changes in the background. */
+function mark_cached_rooms_dirty(room_ids) {
+  if (!Array.isArray(room_ids) || !room_ids.length || SHARE) return;
+  const recent = new Set(recent_cached_rooms());
+  for (const id of room_ids) {
+    if (!recent.has(id)) continue;
+    const key = message_history_key(id);
+    const details = room_views.has(id), history = message_histories.has(key);
+    if (!details && !history) continue;
+    const prior = dirty_cached_rooms.get(id);
+    dirty_cached_rooms.set(id, { details: Boolean(prior?.details || details), history: Boolean(prior?.history || history) });
+  }
+}
+
+/** Clear pending background cache reads when leaving live mode or switching directory sources. */
+function clear_cached_room_sync() {
+  dirty_cached_rooms.clear();
+  if (cached_room_sync_timer !== null) {
+    clearTimeout(cached_room_sync_timer);
+    cached_room_sync_timer = null;
+  }
+}
+
+/** Compare accepted directory metadata against cached snapshots so polling and reconnects also catch up recent rooms. */
+function sync_background_rooms(rooms) {
+  if (SHARE || !Array.isArray(rooms)) return;
+  const recent = recent_cached_rooms();
+  const recent_set = new Set(recent);
+  for (const id of [...dirty_cached_rooms.keys()]) {
+    if (!recent_set.has(id)) dirty_cached_rooms.delete(id);
+  }
+  if (!recent.length) return;
+  const by_id = new Map(rooms.map(room => [room.id, room]));
+  for (const id of recent) {
+    const listed = by_id.get(id);
+    if (!listed || listed.archived) { dirty_cached_rooms.delete(id); continue; }
+    const cached_room = room_views.get(id);
+    const cached_hist = message_histories.get(message_history_key(id));
+    const history_stale = Boolean(cached_hist && Number.isSafeInteger(listed.latest_id)
+      && listed.latest_id > (cached_hist.messages.at(-1)?.id || 0));
+    const details_stale = Boolean(cached_room && (
+      (Number.isSafeInteger(listed.revision) && listed.revision !== cached_room.revision)
+      || Boolean(listed.running) !== Boolean(cached_room.running)
+      || (Number.isSafeInteger(listed.message_count) && listed.message_count !== cached_room.message_count)));
+    if (!history_stale && !details_stale) continue;
+    const prior = dirty_cached_rooms.get(id);
+    dirty_cached_rooms.set(id, {
+      details: Boolean(prior?.details || details_stale || (history_stale && cached_room)),
+      history: Boolean(prior?.history || history_stale),
+    });
+  }
+  if (live_updates.enabled && !live_updates.running && live_updates.timer === null && !state.opening) {
+    schedule_cached_room_sync();
+  }
+}
+
+/** Schedule one low-priority background catch-up pass once foreground refreshes are idle. */
+function schedule_cached_room_sync() {
+  if (SHARE || !live_updates.enabled || document.hidden || !state.connected || !dirty_cached_rooms.size) return;
+  if (cached_room_sync_running || cached_room_sync_timer !== null) return;
+  cached_room_sync_timer = setTimeout(flush_cached_room_sync, CACHED_ROOM_SYNC_DELAY_MS);
+}
+
+/** Incrementally refresh one cached background room in place without altering LRU order or foreground state. */
+async function flush_cached_room_sync() {
+  cached_room_sync_timer = null;
+  if (SHARE || !live_updates.enabled || document.hidden || !state.connected || !dirty_cached_rooms.size) return;
+  if (state.dragged_room || state.opening || state.opening_content || live_updates.running || live_updates.timer !== null || live_updates.dirty) {
+    schedule_cached_room_sync();
+    return;
+  }
+  const room_id = recent_cached_rooms().find(id => dirty_cached_rooms.has(id));
+  if (!room_id) { dirty_cached_rooms.clear(); return; }
+  const plan = dirty_cached_rooms.get(room_id);
+  dirty_cached_rooms.delete(room_id);
+  const source_gen = directory_source_generation;
+  const still_background = () => source_gen === directory_source_generation && live_updates.enabled && !document.hidden
+    && state.room?.id !== room_id && !state.opening_content && !state.destroying.has(room_id);
+  const has_overlay = () => [...member_changes].some(item => item.room_id === room_id)
+    || [...member_copies.values()].some(item => item.room_id === room_id)
+    || [...recipient_previews.values()].some(item => item.room_id === room_id)
+    || send_queue.some(job => job.room_id === room_id);
+  cached_room_sync_running = true;
+  try {
+    if (plan.details && room_views.has(room_id) && !has_overlay() && still_background()) {
+      const room = await request_json(`/api/rooms/${room_id}`);
+      if (still_background() && room_views.has(room_id) && !has_overlay()) room_views.set(room_id, room);
+    }
+    if (plan.history && still_background()) {
+      const key = message_history_key(room_id);
+      const initial = message_histories.get(key);
+      if (initial) {
+        let after = initial.messages.at(-1)?.id || 0, cards = null;
+        const added = [];
+        for (let step = 0; step < CACHED_ROOM_MAX_BATCHES && still_background(); step++) {
+          const batch = await request_json(history_batch_path(room_id, "", after));
+          if (!still_background()) break;
+          added.push(...batch.messages);
+          if (batch.cards) cards = merge_history_cards(cards, batch.cards);
+          if (!batch.has_more) break;
+          after = batch.next_after;
+        }
+        const base = message_histories.get(key);
+        if (still_background() && base && (added.length || cards)) {
+          const newest = base.messages.at(-1)?.id || 0;
+          const fresh = added.filter(message => message.id > newest);
+          if (fresh.length || cards) {
+            const merged = fresh.length ? [...base.messages, ...fresh] : base.messages;
+            message_histories.set(key, {
+              ...base,
+              messages: merged,
+              cards: cards ? merge_history_cards(base.cards, cards) : base.cards,
+              has_earlier: Boolean(base.has_earlier && merged.length),
+              total: merged.length,
+            });
+          }
+        }
+      }
+    }
+  } catch { /* Foreground selection will re-read and report any persistent error. */ }
+  finally {
+    cached_room_sync_running = false;
+    if (dirty_cached_rooms.size) schedule_cached_room_sync();
+  }
 }
 state.connected = false;
 state.reconnecting = false;
@@ -1241,6 +1398,13 @@ async function request_json(path, payload, access_token, trace, recording = null
     return result;
   }
   if (SHARE) return share_answer(path, payload, localize);
+  // Yield secondary room sub-resources and passive read-cursor saves until `select_room` finishes loading the room's snapshot and messages.
+  while (state.opening_content && DEFERRED_OPENING_ROOM_PATH.test(path)
+      && (payload === undefined || (path.endsWith("/owner-read") && !payload?.end_wait && !payload?.dismiss_failure))) {
+    const opening = state.opening_content;
+    await opening.catch(() => {});
+    signal?.throwIfAborted();
+  }
   // A share page records what the site answers now, so neither a kept copy nor an early read stands in for it.
   const record = (body) => {
     if (recording) recording.set(path, JSON.parse(JSON.stringify(body, (key, value) => key === "local_path" ? undefined : value)));
@@ -2978,7 +3142,7 @@ async function refresh_current_snapshot(room_id, version, versions, { quiet_hist
 }
 
 /** Refresh a room with version guards so slower requests cannot change the active view. */
-async function refresh_room({ room: read_room = true, quiet_history = false, check_revision = false } = {}) {
+async function refresh_room({ room: read_room = true, quiet_history = false, check_revision = false, prioritize_room = false } = {}) {
   if (state.dragged_room) return;
   const rooms_read_seq = state.rooms_read_seq = (state.rooms_read_seq || 0) + 1;
   if (computer_rooms_only() && !state.remote_rooms) {
@@ -2993,11 +3157,12 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
   const archive_version = state.archive_version;
   const directory_version = state.directory_version;
   const room_id = state.room?.id;
-  // Opening a room reads content in parallel. Live notifications can wait for the directory already being read.
+  // Opening a known room reads its snapshot and incremental transcript before scanning the full directory.
   const links_at_read = new Map(saved_share_links);
-  const directory_read = request_json("/api/rooms");
   // A room being destroyed is gone from the website; its open conversation stays as it was until it dissolves.
   const reading = state.room && read_room && !state.destroying.has(room_id) ? room_id : null;
+  const prioritized = prioritize_room && Boolean(reading) && !check_revision;
+  const directory_read = prioritized ? null : request_json("/api/rooms");
   const versions = { folder: folder_version, archive: archive_version, directory: directory_version };
   const read_content = revision => refresh_current_snapshot(room_id, version, versions, { quiet_history, revision, check_revision });
   const content_read = !reading ? null : check_revision
@@ -3005,8 +3170,18 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     : read_content(state.rooms.find(room => room.id === room_id)?.revision);
   // A room removed meanwhile answers 404; the directory decides what is shown, so such answers may go unread.
   content_read?.catch(() => {});
-  const directory = await directory_read;
-  if (rooms_read_seq === state.rooms_read_seq) {
+  let directory = null;
+  if (prioritized) {
+    const active_content = state.opening_content = content_read.finally(() => {
+      if (state.opening_content === active_content) state.opening_content = null;
+    });
+    active_content.catch(() => {});
+    await active_content.catch(() => {});
+    if (rooms_read_seq === state.rooms_read_seq) directory = await request_json("/api/rooms");
+  } else {
+    directory = await directory_read;
+  }
+  if (directory && rooms_read_seq === state.rooms_read_seq) {
     state.attachment_limit_mib = directory.attachment_limit_mib || 20; // Older sites enforce 20 MiB.
     state.object_storage = directory.object_storage_enabled === true;
     // 0 keeps files until someone deletes them; an older site without the field set no threshold below the limit.
@@ -3020,6 +3195,7 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
       confirm_share_directory(directory.rooms, links_at_read);
       if (directory.destructions) announce_auto_destroyed(previous, state.rooms, directory.destructions);
       set_folder_directory(directory);
+      if (typeof sync_background_rooms === "function") sync_background_rooms(state.rooms);
     }
     if (directory.destructions) state.destructions = directory.destructions;
     // Account quotas this site keeps, shared by every room: the new-room cards show them for each software.
@@ -3084,12 +3260,17 @@ function opening_room() {
 }
 
 /** Tell the computer's website which room was opened, so another device opens it next; failures change nothing. */
-function remember_room(room_id) {
+function remember_room(room_id, after = null) {
   if (state.room?.system_kind) return;
   try { localStorage.setItem(LAST_ROOM_KEY, room_id); } catch { /* Keep working without remembering. */ }
   if (state.last_room === room_id || (computer_rooms_only() && !state.remote_rooms)) return;
   state.last_room = room_id;
-  request_json("/api/rooms/last", { room_id }).catch(() => {});
+  const save = () => {
+    if (state.last_room !== room_id) return;
+    request_json("/api/rooms/last", { room_id }).catch(() => {});
+  };
+  if (after) after.finally(save);
+  else save();
 }
 
 // A hosted account's sign-in that ran out sends the page to the entry's sign-in; the open room's unsent text waits in
@@ -3134,7 +3315,7 @@ function restore_room_composer(room_id) {
 }
 
 async function select_room(room_id) {
-  if (room_id) { state.welcome = false; state.welcome_folder = null; }
+  if (room_id) { state.welcome = false; state.welcome_folder = null; dirty_cached_rooms.delete(room_id); }
   keep_room_composer();
   state.navigation_version++;
   state.refresh_version++;
@@ -3186,7 +3367,6 @@ async function select_room(room_id) {
   // A share page is one file or one fixed address: its location and this browser's last room stay as they are.
   if (!SHARE) history.replaceState(null, "", state.room
     ? `/?${state.room.system_kind?.startsWith("steward") ? "moss" : "room"}=${encodeURIComponent(room_id)}` : "/");
-  if (state.room && !SHARE) remember_room(room_id);
   if (state.room) state.archive_view = Boolean(state.room.archived);
   else {
     element("host-brief-panel").hidden = true;
@@ -3202,9 +3382,11 @@ async function select_room(room_id) {
   render_rooms();
   if (cached) render_room();
   if (preloaded_room_models.has(room_id)) load_room_models();
-  if (cached_history) { render_messages(cached_history); schedule_earlier_prefetch(room_id); }
+  if (cached_history) render_messages(cached_history);
+  const reading = state.opening = refresh_room({ quiet_history: Boolean(cached_history), prioritize_room: Boolean(listed) });
+  if (state.room && !SHARE) remember_room(room_id, state.opening_content);
+  if (cached_history && !state.opening_content) schedule_earlier_prefetch(room_id);
   publish_view();
-  const reading = state.opening = refresh_room({ quiet_history: Boolean(cached_history) });
   try { await reading; }
   catch (error) {
     if (!cached_history) {
@@ -3218,6 +3400,7 @@ async function select_room(room_id) {
     if (state.messages_loading && state.room?.id === room_id) state.messages_loading = false;
     // A cached room shows at once while this read is still out; the page waits for it (`opening`) before locating a newer message.
     if (opened && state.room?.id === room_id) publish_view();
+    if (!state.opening && !live_updates.running && !live_updates.dirty) schedule_cached_room_sync();
   }
 }
 
@@ -7442,20 +7625,30 @@ function prepare_room_request(signature) {
   return state.pending_room;
 }
 
-/** Warm only the quick member settings before switching out of the creation view. */
-async function preload_room_models(room_id) {
-  if (!state.launch.available) return;
+/** Warm only the quick member settings in the background so opening a new room does not block on them. */
+function preload_room_models(room_id) {
+  if (!state.launch.available) return null;
   const generation = directory_source_generation;
   const version = room_config_version(room_id);
+  const existing = preloading_room_models.get(room_id);
+  if (existing && existing.generation === generation && existing.version === version) return existing.promise;
   let timeout;
-  try {
-    const models = await Promise.race([local_launch_request("room-models", { room_id, quick: true }),
-      new Promise(resolve => { timeout = setTimeout(resolve, ROOM_PRELOAD_LIMIT_MS, null); })]);
+  const promise = Promise.race([
+    local_launch_request("room-models", { room_id, quick: true }),
+    new Promise(resolve => { timeout = setTimeout(resolve, ROOM_PRELOAD_LIMIT_MS, null); }),
+  ]).then(models => {
     if (models && generation === directory_source_generation && version === room_config_version(room_id)) {
       cache_room_entry(preloaded_room_models, room_id, models);
+      return models;
     }
-  } catch { /* The room opens with its creation data even if settings are unavailable. */ }
-  finally { clearTimeout(timeout); }
+    return null;
+  }).catch(() => null)
+    .finally(() => {
+      clearTimeout(timeout);
+      if (preloading_room_models.get(room_id)?.promise === promise) preloading_room_models.delete(room_id);
+    });
+  preloading_room_models.set(room_id, { promise, generation, version });
+  return promise;
 }
 
 /**
@@ -7506,9 +7699,16 @@ async function submit_room(event, folder_id = null, { accepted = null, rejected 
   const still_creating = () => accepted && !state.room && state.navigation_version === navigation;
   const token = pending.token;
   pending.members ||= creation_members(payload.experts);
+  const member_names = pending.members.map(member => member.name);
+  const frozen_descriptions = Object.fromEntries(member_names.map(name => [name, description_draft(name)?.trim()]).filter(([, text]) => text));
+  const frozen_labels = Object.fromEntries(member_names.map(name => [name, label_drafts[name]?.trim()]).filter(([, text]) => text));
+  const frozen_max_rounds = max_rounds !== DEFAULT_CHAIN_ROUNDS ? max_rounds : undefined;
   // The website tracks the capability cli; a manual expert is a local reader and writer whose delivery lives in its member record.
   const experts = Object.fromEntries(Object.entries(payload.experts || {}).map(([name, mode]) => [name, mode === "manual" ? "cli" : mode]));
-  const input = { ...(launch_draft || {}), room: { ...payload, ...(payload.experts ? { experts } : {}), members: pending.members, submission_id: pending.id }, token };
+  const input = { ...(launch_draft || {}), room: { ...payload, ...(payload.experts ? { experts } : {}), members: pending.members, submission_id: pending.id,
+    ...(Object.keys(frozen_descriptions).length ? { descriptions: frozen_descriptions } : {}),
+    ...(Object.keys(frozen_labels).length ? { labels: frozen_labels } : {}),
+    ...(frozen_max_rounds !== undefined ? { max_rounds: frozen_max_rounds } : {}) }, token };
   const open_created = id => { state.archive_view = false; return select_room(id); };
   let room, opening = null;
   try {
@@ -7526,7 +7726,7 @@ async function submit_room(event, folder_id = null, { accepted = null, rejected 
         if (generation === directory_source_generation) {
           if (!room_views.has(created.id)) cache_room_entry(room_views, created.id, created);
           seed_empty_history(created);
-          if (still_creating()) await preload_room_models(created.id);
+          if (still_creating()) void preload_room_models(created.id);
         }
         return created;
       },
@@ -7710,9 +7910,25 @@ function restore_local_connection() {
   }
 }
 
+/** Background local-bridge panel queries that can wait ~100 ms while `select_room` loads the room's snapshot and messages. */
+function is_deferrable_local_read(action, payload) {
+  if (action === "room-models" || action === "room-skills" || action === "invited-list") return true;
+  if (action === "room-daemons") return !payload?.action || payload.action === "list";
+  if (action === "room-files") return !payload?.op;
+  if (action === "room-page") return !payload?.preview_op;
+  if (action === "workflows") return payload?.action === "list";
+  if (action === "settings") return ["list", "document_read"].includes(payload?.experience?.action);
+  return false;
+}
+
 /** Use the local bridge directly, or the paired computer when this device has none; plaintext never goes to the public server. */
 async function local_launch_request(action, payload, signal) {
   if (SHARE) throw Object.assign(new Error(t('分享页面不包含这部分内容')), { preflight: true });
+  while (state.opening_content && is_deferrable_local_read(action, payload)) {
+    const opening = state.opening_content;
+    await opening.catch(() => {});
+    signal?.throwIfAborted();
+  }
   // A website without rooms of its own reaches the computer only through the relay; pairing itself still needs the local bridge.
   if (relay_machine && (!local_connection || computer_rooms_only() && action !== "machine-link")) return relay_command(action, payload, signal);
   // Only the computer's own page has a local service at this address; elsewhere the computer is reached through the relay alone.
@@ -10059,9 +10275,11 @@ async function show_computer_rooms(remote) {
   state.remote_rooms = Boolean(remote);
   sync_room_media_observer();
   // The two lists share no rooms, so nothing read from one may be shown for the other.
+  clear_cached_room_sync();
   room_views.clear();
   recent_room_models.clear();
   preloaded_room_models.clear();
+  preloading_room_models.clear();
   state.launch.room_models = null;
   message_histories.clear();
   earlier_pages.clear();
@@ -10203,17 +10421,27 @@ async function submit_local_launch(input, title, direct = false, signature, max_
     localStorage.removeItem(key);
     refresh_launch_recoveries();
     const names = [...(record.input.room?.members || []).map(member => member.name), ...Object.keys(result.room?.experts || {})];
+    const requested_descriptions = record.input.room?.descriptions || {};
+    const requested_labels = record.input.room?.labels || {};
+    const requested_max_rounds = record.input.room?.max_rounds;
+    const missing_descriptions = Object.fromEntries(Object.entries(requested_descriptions).filter(([name, text]) => (result.room?.descriptions?.[name] || "") !== text));
+    const missing_labels = Object.fromEntries(Object.entries(requested_labels).filter(([name, text]) => (result.room?.labels?.[name] || "") !== text));
+    const needs_budget = requested_max_rounds !== undefined && result.room?.free?.max_rounds !== requested_max_rounds;
+    // Current backends apply descriptions, labels and max_rounds inside the creation transaction; only older servers need these follow-ups.
     const [descriptions, labels, budget] = await Promise.all([
-      send_descriptions(result.room?.id, record.input.token, Object.fromEntries(names.map(name => [name, description_draft(name)]))),
-      send_labels(result.room?.id, record.input.token, Object.fromEntries(names.map(name => [name, label_drafts[name]]))),
-      send_chain_rounds(result.room?.id, record.input.token, max_rounds),
+      Object.keys(missing_descriptions).length ? send_descriptions(result.room?.id, record.input.token, missing_descriptions) : null,
+      Object.keys(missing_labels).length ? send_labels(result.room?.id, record.input.token, missing_labels) : null,
+      needs_budget ? send_chain_rounds(result.room?.id, record.input.token, requested_max_rounds) : null,
     ]);
     if (result.room) {
       if (descriptions?.descriptions) result.room.descriptions = { ...result.room.descriptions, ...descriptions.descriptions };
       if (labels?.labels) result.room.labels = { ...result.room.labels, ...labels.labels };
       if (budget?.max_rounds !== undefined) result.room.free = { ...result.room.free, max_rounds: budget.max_rounds };
     }
-    for (const name of names) { delete description_drafts[name]; delete label_drafts[name]; }
+    for (const name of names) {
+      if ((description_drafts[name]?.trim() || "") === (requested_descriptions[name] || "")) delete description_drafts[name];
+      if ((label_drafts[name]?.trim() || "") === (requested_labels[name] || "")) delete label_drafts[name];
+    }
     return result;
   } catch (error) {
     const stage = error.launch?.stage || (record.direct && error.preflight ? "not_started" : undefined);
@@ -10282,6 +10510,7 @@ async function load_launch_settings({ relay_known = () => {} } = {}) {
   const local = state.admin.local || !paired_with_site() && ["127.0.0.1", "localhost"].includes(location.hostname);
   recent_room_models.clear();
   preloaded_room_models.clear();
+  preloading_room_models.clear();
   state.launch.room_models = null;
   state.launch.model_catalogs = {};
   state.launch.connect_command = local ? "codiscuss local open" : `codiscuss local connect "${location.origin}"`;
@@ -10485,6 +10714,8 @@ async function load_room_models(force = false) {
   const current = { participants: null, project_directory: "", extra_directories: [], project_workflows: [], project_experts: [], project_roots: [], ...(same_room ? previous : {}), room_id: room.id, revision, loading: true, error: "" };
   const preloaded = preloaded_room_models.get(room.id);
   preloaded_room_models.delete(room.id);
+  const inflight = !preloaded ? preloading_room_models.get(room.id) : null;
+  const shared = inflight && inflight.generation === directory_source_generation && inflight.version === version ? inflight.promise : null;
   if (preloaded) Object.assign(current, room_models_fields(preloaded), { loading: false });
   state.launch.room_models = current;
   state.launch.project_workflows = current.project_workflows || [];
@@ -10495,7 +10726,9 @@ async function load_room_models(force = false) {
   const same_room_open = () => state.room?.id === room.id && state.launch.room_models?.room_id === room.id;
   // agy is run to name its default model, which takes seconds; everything else is shown first and agy follows.
   try {
-    const result = preloaded || await local_launch_request("room-models", { room_id: room.id, quick: true });
+    const awaited = shared ? await shared : null;
+    if (shared) preloaded_room_models.delete(room.id);
+    const result = preloaded || awaited || await local_launch_request("room-models", { room_id: room.id, quick: true });
     if (live() && result.room_id === room.id) {
       for (const [name, profile] of Object.entries(result.participants || {})) {
         const prior = current.participants?.[name];
@@ -11906,6 +12139,7 @@ async function write_room_configuration(action, payload) {
   const result = await local_launch_request(action, payload);
   room_config_versions.set(room_id, room_config_version(room_id) + 1);
   preloaded_room_models.delete(room_id);
+  preloading_room_models.delete(room_id);
   recent_room_models.delete(room_id);
   const current = state.launch.room_models;
   if (current?.room_id === room_id) current.revision = "";
@@ -12657,7 +12891,7 @@ async function copy_member_join(name, with_credential = false, quiet = false) {
   const member = access.members.find(item => item.name === name);
   if (!access.can_manage || !member) throw new Error(t("请使用房主浏览器选择本房间成员"));
   if (with_credential && (member.access !== "manual" || !member.available)) throw new Error(t("当前浏览器没有此成员可复制的凭证"));
-  const skills = `请调用 discuss-participant${room.host === name ? " 和 discuss-host" : ""}。`;
+  const skills = `先运行 codiscuss skill path discuss-participant${room.host === name ? " 和 codiscuss skill path discuss-host" : ""} 取得本地 SKILL.md 路径并读取。`;
   let instruction;
   if (member.access === "runner") instruction = `${skills}等待本机程序交付有效任务，按 task 中的 access_file 和 execution 凭据操作；房间请求的回答必须绑定本次有效 execution_id。不要另建定时任务；只处理本次有效执行，失效或撤销后停止提交。下载的持久成员私有文件不能替代自动执行凭据。`;
   // The credential names the site and member, so the CLI fills them in; the room stays so a credential for another room is refused.
@@ -13632,6 +13866,7 @@ async function flush_live_refresh() {
   finally {
     live_updates.running = false;
     if (live_updates.dirty) schedule_live_refresh();
+    else schedule_cached_room_sync();
   }
 }
 
@@ -13760,6 +13995,9 @@ function start_live_updates({ refresh = true } = {}) {
       // reads the committed cursor, including on other devices; old relay frames carry only rooms.
       const cursor_only = named && current && !change.directory && Array.isArray(read_rooms)
         && read_rooms.includes(state.room.id) && read_rooms.every(id => rooms.includes(id));
+      const background_cursor_only = named && !change.directory && Array.isArray(read_rooms)
+        && rooms.every(id => read_rooms.includes(id));
+      if (named && !background_cursor_only) mark_cached_rooms_dirty(rooms.filter(id => id !== state.room?.id));
       room_timing_mark("push", { current, running: live_updates.running, queued: live_updates.timer !== null });
       // A named room's details can change without advancing its directory revision.
       const update = current && named && rooms.length === 1 && !cursor_only && !change.directory
@@ -13798,6 +14036,7 @@ async function reconnect_live_updates({ automatic = false } = {}) {
 function stop_live_updates() {
   state.observed_until ??= Date.now();
   live_updates.enabled = false;
+  clear_cached_room_sync();
   live_updates.source?.close();
   live_updates.source = null;
   live_updates.connected = false;

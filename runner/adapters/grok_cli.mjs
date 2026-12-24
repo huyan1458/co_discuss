@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { t } from '../i18n.mjs';
 import { cli_delivery, turn_log_entries } from './cli.mjs';
 import { DENIAL_FIELD, json_line, MAX_DENIALS, MODEL_PATTERN, model_entry, page_sessions, project_directory,
-  project_skill_directories, query_catalog, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable, trim_preview } from './common.mjs';
+  project_protected_entries, query_catalog, same_path, TASK_SUBCOMMANDS, delivery_policy, permission_level, tree_killable, trim_preview } from './common.mjs';
 import { adapter_profile } from './profiles.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -28,26 +28,29 @@ const COMMAND_HEAD = 80;
 const HEADLESS_BLOCK = /No one can approve this action in a non-interactive session|headless run cannot ask for approval/;
 
 function edit_rules(directories, flag) {
-  return [...new Set(directories.filter(Boolean).map(directory => resolve(directory).replaceAll('\\', '/').replace(/\/$/, '')))]
-    .flatMap(directory => [flag, 'Edit(' + directory + '/**)']);
+  const rules = directories.filter(Boolean).map(entry => {
+    const path = resolve(entry.path ?? entry).replaceAll('\\', '/').replace(/\/$/, '');
+    return 'Edit(' + path + (entry.directory === false ? ')' : '/**)');
+  });
+  return [...new Set(rules)].flatMap(rule => [flag, rule]);
 }
 
 /** Map a room tier to Grok's tool rules. The rules do not provide an OS filesystem boundary. */
 function permissions(config, task, policy = delivery_policy(config, task)) {
   const project_access = permission_level(policy);
   if (project_access === 'full') return ['--sandbox', 'disabled', '--always-approve'];
-  if (project_access === 'auto') return ['--permission-mode', 'auto'];
-  if (!['read', 'write'].includes(project_access)) throw new Error(t('Grok Build CLI 需要显式选择项目权限'));
+  if (!['read', 'write', 'auto'].includes(project_access)) throw new Error(t('Grok Build CLI 需要显式选择项目权限'));
 
   const project = project_directory(config);
   const extras = task.extra_directories || [];
   const writable = extras.filter(item => item.access === 'write').map(item => item.path);
   const project_roots = [project, ...writable].filter(Boolean);
+  const reserved = project_protected_entries(project_roots, project_access);
+  if (project_access === 'auto') return ['--permission-mode', 'auto', ...edit_rules(reserved, '--deny')];
   const protected_dirs = [
     task.member_directory, ...(task.skill_directories || []), ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path),
-    ...project_skill_directories(project_roots, project_access),
-    ...project_roots.map(root => join(root, '.grok', 'skills')),
+    ...reserved,
     project_access === 'read' && project,
   ];
   const commands = [...new Set([...TASK_SUBCOMMANDS, ...(policy.extra_commands || [])])]

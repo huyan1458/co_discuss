@@ -113,7 +113,7 @@ export function room_draft_key(directory) {
 
 /** Validate a launch draft with the same rules as a registered room configuration. */
 export function validate_config(input, base_directory, options = {}) {
-  const { allow_missing_executables = false, check_participants } = options;
+  const { allow_missing_executables = false, allow_missing_cwd = false, check_participants } = options;
   const enforced = new Set(check_participants || []);
   const config = structuredClone(input);
   // A saved project path goes stale when the package moves (e.g. renamed from ai_co_discuss to codiscuss); only an explicit cli_project must hold.
@@ -149,7 +149,11 @@ export function validate_config(input, base_directory, options = {}) {
       const hint = profile_facts?.unsupported_hints?.[participant.project_access];
       throw new Error(hint ? t(hint) : t('该软件不支持此项目权限档位'));
     }
-    if (participant.cwd && !statSync(participant.cwd).isDirectory()) throw new Error('cwd 必须是已有本机目录');
+    const needs_cwd = capabilities_of(participant.adapter).project;
+    const skip_missing_cwd = !needs_cwd || (allow_missing_cwd && !enforced.has(name));
+    if (participant.cwd && !skip_missing_cwd && !statSync(participant.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(t('工作目录不存在：{path}', { path: participant.cwd }));
+    }
     const skip_missing = allow_missing_executables && !enforced.has(name)
       && profile_facts?.location === 'executable' && !existsSync(participant.executable ?? '');
     if (!api && !skip_missing) validate_participant(participant, name);

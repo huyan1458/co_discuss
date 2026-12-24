@@ -278,6 +278,22 @@ test('Doubao ACP pauses run timeout during approval and auto-rejects on approval
   assert.deepEqual(resolved.map(ev => ev.status), ['expired', 'expired']);
 });
 
+test('Doubao protects existing and absent instructions in both writable roots before asking', async t => {
+  const ws = createWorkspace(t);
+  const paths = [ws.project, ws.writableExtra].flatMap(root => {
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude/settings.local.json'), '{}');
+    return ['.claude/settings.local.json', '.agents/hooks.json', '.dsh/skills/new/SKILL.md',
+      '.agents/rules/new.md', '.agents/hooks.json.bak'].map(name => join(root, name));
+  });
+  const plan = paths.map(file_path => ({ toolCall: { title: 'Write', kind: 'edit', rawInput: { file_path } } }));
+  const result = await runFakeAcp(ws, { policy: { grant: 'write', on_exceed: 'ask', workspace: 'local' }, plan });
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.approvals.length, 0);
+  assert.deepEqual(result.outcomes.map(item => item.outcome.optionId),
+    paths.map(path => path.endsWith('.bak') ? 'allow_once' : 'reject_once'));
+});
+
 test('Doubao ACP write+deny auto-allows project write and rejects shell without prompting', async t => {
   const ws = createWorkspace(t);
   const plan = [

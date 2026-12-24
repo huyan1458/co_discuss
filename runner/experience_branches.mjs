@@ -445,6 +445,17 @@ function save_workspace(state, input, branch) {
     with_branch(state, MAIN, sub => save(sub, { strategy, ...(memory === undefined ? {} : { memory }), summary: input.summary }, t('保存策略和记忆')));
     return;
   }
+  if (input.commit === true && strategy === undefined && memory !== undefined) {
+    require_active(docs);
+    if (memory === docs.memory) {
+      if (state.workspace) delete state.workspace.memory;
+      return;
+    }
+    const summary = checked_summary(input.summary, t('更新记忆'));
+    with_branch(state, branch, sub => save(sub, { strategy: docs.strategy, memory, summary }, summary));
+    if (state.workspace) delete state.workspace.memory;
+    return;
+  }
   if (strategy !== undefined) set_workspace(state, branch, 'strategy', strategy, docs.strategy);
   if (memory !== undefined) set_workspace(state, branch, 'memory', memory, docs.memory);
 }

@@ -424,10 +424,11 @@ test('provider errors fail the session request after bounded retries without lea
 test('Pi loads only required skills from the flat bundle', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const source = join(root, BUNDLED_SKILLS_DIR);
-  const task = { id: 'fixture', directory: root, api_context: { home: root }, skill_directories: [source] };
+  const task = { id: 'fixture', directory: root, api_context: { home: root }, skill_directories: [source, root],
+    skill_roots: [source, join(source, 'juice-design'), join(source, 'discuss-observer')] };
   const { skill_directories, confine } = native_pi_permissions({ project_access: 'read' }, task, '');
   assert.deepEqual(skill_directories, REQUIRED_BUNDLED_SKILLS.map(skill => realpathSync.native(join(root, skill.source))));
-  assert.deepEqual(confine.task_skills, [source]);
+  assert.deepEqual(confine.task_skills, [source, root]);
 });
 
 test('API participants load the shared skills and map CLI commands onto their room tools', () => {
@@ -1287,15 +1288,28 @@ test('Pi access tiers protect read-only roots and service files while allowing o
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, 'note.txt'), 'note');
   }
+  writeFileSync(join(project, '.claude/settings.local.json'), '{}');
+  writeFileSync(join(knowledge, 'SKILL.md'), 'not a mount root');
+  const selected = join(service, 'workflows', 'active-sibling');
+  const nested = join(workflow, 'nested'), personal = join(knowledge, 'personal');
+  const alias = join(home, 'alias');
+  for (const path of [selected, nested, personal, workflow]) {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, 'SKILL.md'), 'selected');
+  }
+  symlinkSync(nested, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const link = join(project, 'linked');
   symlinkSync(readonly, link, process.platform === 'win32' ? 'junction' : 'dir');
   const task = { id: 'free-1', directory: join(service, 'runtime'), member_directory: member,
     access_path: join(member, 'free-1.access.json'), api_context: { home: service, cwd: project },
     draft_directory: draft, knowledge_directory: knowledge, skill_directories: [project_skill, workflow],
+    workflow: { directory: workflow }, skill_roots: [selected, workflow, nested, alias, knowledge, personal],
     attachment_directories: [attachments], extra_directories: [{ path: readonly, access: 'read' }, { path: writable, access: 'write' }] };
   for (const access of ['read', 'write', 'full']) {
     const { skill_directories, confine } = native_pi_permissions({ project_access: access }, task, project, home);
-    assert.deepEqual(skill_directories, [project_skill, workflow, extra_skill].map(path => realpathSync.native(path)));
+    assert.deepEqual(skill_directories, [selected, project_skill, extra_skill].map(path => realpathSync.native(path)));
+    const standalone = { ...task, workflow: undefined, skill_roots: [knowledge, personal, selected] };
+    assert.deepEqual(native_pi_permissions({ project_access: access }, standalone, project, home).skill_directories, skill_directories);
     const call = (toolName, input) => Boolean(confined_call({ ...confine, tools: [] }, { toolName, input }, project)?.block);
     const file = (toolName, path) => call(toolName, { path });
     for (const root of [draft, knowledge, writable]) assert.equal(file('write', join(root, 'new.txt')), false, access);
@@ -1305,6 +1319,14 @@ test('Pi access tiers protect read-only roots and service files while allowing o
       join(link, 'new.txt'), join(project_skill, 'note.txt'), join(workflow, 'new.txt'), join(attachments, 'note.txt')]) {
       assert.equal(file('write', path), true, access + ' ' + path);
       assert.equal(file('edit', path), true, access + ' ' + path);
+    }
+    for (const dir of [project, writable]) {
+      for (const name of ['.agents/hooks.json', '.dsh/skills/new/SKILL.md', '.trae/rules/new.md', '.claude/settings.local.json']) {
+        const path = join(dir, name);
+        assert.equal(file('write', path), access !== 'full', path);
+        assert.equal(file('edit', path), access !== 'full', path);
+      }
+      assert.equal(file('write', join(dir, '.agents/hooks.json.bak')), dir === project && access === 'read');
     }
     // A project skill folder the room did not load as its own skills is writable at 全放开 only.
     assert.equal(file('edit', join(project_claude_skill, 'note.txt')), access !== 'full', access);

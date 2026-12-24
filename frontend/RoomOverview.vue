@@ -442,6 +442,19 @@ function reset_directories() {
   directories_draft.value = [...saved_extra_directories.value];
 }
 
+/** Clear a saved main project directory whose folder no longer exists on this computer. */
+async function clear_missing_main() {
+  const epoch = directory_epoch;
+  saving_directories.value = true;
+  try {
+    await bridge.set_room_project_directory("");
+    if (epoch !== directory_epoch) return;
+    reset_directories();
+    bridge.notify("info", t("已清空失效的主目录"));
+  } catch { /* The error is shown via notify. */ }
+  finally { if (epoch === directory_epoch) saving_directories.value = false; }
+}
+
 /** Save a new API request limit for this room; it applies from each API member's next execution. */
 async function save_requests(value) {
   requests_shown.value = value;
@@ -1076,13 +1089,15 @@ watch(() => [room.value.id, is_bot_window.value], () => {
     <!-- The room's project directories lead the page: every member works in them. One row each, the main one locked once set. -->
     <section v-if="saved?.registered || view.launch.available" class="overview-section overview-project" :aria-label="t('项目目录')">
       <header class="overview-project-head"><UIcon name="i-lucide-folder-tree" /><h3>{{ t("项目目录") }}</h3>
-        <span v-if="saved?.registered" class="overview-muted" :class="{ 'overview-phone-hidden': saved.project_directory }">{{ saved.project_directory
-          ? t('成员按自己的项目权限读写其他目录，在别处工作的成员只读。改动从各成员下一次执行起生效，会话保留。')
-          : t('主目录只能设置一次，之后不能更改。已在房间的成员保留原会话，按自己的项目权限读写它；之后邀请的成员在其中工作。') }}</span></header>
+        <span v-if="saved?.registered" class="overview-muted" :class="{ 'overview-phone-hidden': saved.project_directory && !saved.project_directory_missing }">{{ saved.project_directory_missing
+          ? t('原主目录在本机已不存在，请重新选择或清空。改动从各成员下一次执行起生效。')
+          : saved.project_directory
+            ? t('成员按自己的项目权限读写其他目录，在别处工作的成员只读。改动从各成员下一次执行起生效，会话保留。')
+            : t('主目录只能设置一次，之后不能更改。已在房间的成员保留原会话，按自己的项目权限读写它；之后邀请的成员在其中工作。') }}</span></header>
       <div v-if="saved?.registered" class="overview-directories">
         <template v-if="saved.project_directory">
-          <!-- MOSS 主理人's working folder can be moved (its MEMORY.md moves with it); every other room's main folder is set once. -->
-          <ProjectDirectoryField v-if="(room.system_kind === 'steward' || main_dirty) && directories_editable" :model-value="main_dirty ? main_draft : saved.project_directory" compact :disabled="saving_directories"
+          <!-- MOSS 主理人's working folder can be moved (its MEMORY.md moves with it); a missing folder can be re-selected or cleared. -->
+          <ProjectDirectoryField v-if="(room.system_kind === 'steward' || saved.project_directory_missing || main_dirty) && directories_editable" :model-value="main_dirty ? main_draft : saved.project_directory" compact :disabled="saving_directories"
             @update:model-value="edit_main" />
           <!-- Shaped like the extra directory rows below, but locked: the lock replaces the project picker, copy replaces removal. -->
           <div v-else class="overview-main-box" :title="t('主目录，设置后不能更改')"><span class="overview-main-prefix"><UIcon name="i-lucide-lock" /></span>
@@ -1092,9 +1107,10 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         </template>
         <ProjectDirectoryField v-else-if="directories_editable" :model-value="main_draft" compact :placeholder="t('为本房间设置项目目录的完整路径')" :disabled="saving_directories" @update:model-value="edit_main" />
         <span v-else class="overview-muted">{{ t("未指定") }}</span>
-        <div v-if="directories_editable && directories_changed" class="overview-directories-actions">
-          <UButton :label="t('取消')" color="neutral" variant="ghost" size="xs" :disabled="saving_directories" @click="reset_directories" />
-          <UButton :label="t('保存')" size="xs" class="channel-primary-button" :loading="saving_directories" @click="save_directories" />
+        <div v-if="directories_editable && (directories_changed || saved.project_directory_missing)" class="overview-directories-actions">
+          <UButton v-if="saved.project_directory_missing" :label="t('清空')" color="neutral" variant="ghost" size="xs" :disabled="saving_directories" @click="clear_missing_main" />
+          <UButton v-if="directories_changed" :label="t('取消')" color="neutral" variant="ghost" size="xs" :disabled="saving_directories" @click="reset_directories" />
+          <UButton v-if="directories_changed" :label="t('保存')" size="xs" class="channel-primary-button" :loading="saving_directories" @click="save_directories" />
         </div>
       </div>
       <div v-else class="overview-directories">

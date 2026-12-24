@@ -169,13 +169,15 @@ function write_cli_stub(home) {
 async function verify_installed_launches(package_path, execute, env, site) {
   const cli = join(package_path, 'runner/codiscuss.mjs');
   const home = env.DISCUSS_SERVICE_HOME;
-  installed_command(execute, cli, ['setup', '--yes', '--clients', 'codex', '--codex', process.execPath,
-    '--skills-home', dirname(home), '--no-start']);
-  assert(existsSync(join(dirname(home), '.agents/skills/discuss-host/references/launch.md')));
+  installed_command(execute, cli, ['setup', '--yes', '--clients', 'codex', '--codex', process.execPath, '--no-start']);
+  assert(!existsSync(join(dirname(home), '.agents/skills/discuss-host/references/launch.md')));
   assert(!existsSync(join(dirname(home), '.agents/skills/forum-browsing')));
-  installed_command(execute, cli, ['setup', '--yes', '--optional-skills', '--clients', 'codex', '--codex', process.execPath,
-    '--skills-home', dirname(home), '--no-start']);
-  assert(existsSync(join(dirname(home), '.agents/skills/forum-browsing/scripts/check.py')));
+  const skill_path_run = execute(cli, ['skill', 'path', 'discuss-participant'], env);
+  assert.equal(skill_path_run.status, 0, skill_path_run.stderr);
+  assert(skill_path_run.stdout.trim().startsWith(package_path) && existsSync(skill_path_run.stdout.trim()));
+  const skill_show_run = execute(cli, ['skill', 'show', 'discuss-participant'], env);
+  assert.equal(skill_show_run.status, 0, skill_show_run.stderr);
+  assert(skill_show_run.stdout.includes('discuss-participant'));
   write_cli_stub(home);
   const input = { site, entry: 'conversation', current_session_id: 'current-package-session', cwd: home,
     room: { title: '安装后的入口验收', host: 'Codex', experts: { Codex: 'cli' },
@@ -275,7 +277,7 @@ test('npm tarball installs outside the checkout and launches both entries with p
     env.npm_config_cache = join(temporary, 'npm-cache');
     const installed = execute(NPM, ['exec', '--offline', '--yes',
       '--package', join(temporary, tarball.filename), '--package', join(temporary, companion.filename), '--', 'codiscuss', 'install', '--prefix', prefix,
-      '--yes', '--clients', 'none', '--no-start', '--skills-home', temporary]);
+      '--yes', '--clients', 'none', '--no-start']);
     assert.equal(installed.status, 2, installed.stderr);
     const receipt = JSON.parse(installed.stdout);
     assert.equal(receipt.status, 'needs_attention');
@@ -290,16 +292,16 @@ test('npm tarball installs outside the checkout and launches both entries with p
     assert.equal(panel_import.status, 0, panel_import.stderr);
     const manifest = JSON.parse(readFileSync(join(package_path, 'package.json'), 'utf8'));
     assert.deepEqual(manifest.dependencies, { 'codiscuss-assets': companion.version });
-    const restored = join(temporary, 'installed-office-skills');
-    const skill_code = `const { install_optional_skills } = await import(process.argv[1]);
-      const [target, record] = process.argv.slice(2);
-      console.log(JSON.stringify(install_optional_skills(target, record, ['docx', 'pdf', 'pptx', 'xlsx'])));`;
+    const cache_home = join(temporary, 'service-home');
+    const skill_code = `const { packaged_skill_path } = await import(process.argv[1]);
+      console.log(JSON.stringify(['docx', 'pdf', 'pptx', 'xlsx'].map(name => ({ name, path: packaged_skill_path(name) }))));`;
     const skills = execute('--input-type=module', ['-e', skill_code,
-      pathToFileURL(join(package_path, 'runner/discussion_skills.mjs')).href, restored, join(temporary, 'skills-manifest.json')]);
+      pathToFileURL(join(package_path, 'runner/discussion_skills.mjs')).href], { ...env, DISCUSS_SERVICE_HOME: cache_home });
     assert.equal(skills.status, 0, skills.stderr);
-    assert.equal(JSON.parse(skills.stdout).length, 4);
-    for (const name of ['docx', 'pdf', 'pptx', 'xlsx']) {
-      assert.equal(optional_tree_hash(join(restored, name)), optional_tree_hash(join(ROOT, BUNDLED_SKILLS_DIR, name)), name);
+    const resolved_skills = JSON.parse(skills.stdout);
+    assert.equal(resolved_skills.length, 4);
+    for (const { name, path } of resolved_skills) {
+      assert.equal(optional_tree_hash(dirname(path)), optional_tree_hash(join(ROOT, BUNDLED_SKILLS_DIR, name)), name);
     }
     assert(!existsSync(join(package_path, 'node_modules/vue')));
     const help = execute(join(package_path, 'runner/codiscuss.mjs'), ['--help']);

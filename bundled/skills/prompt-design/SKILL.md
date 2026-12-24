@@ -1,6 +1,6 @@
 ---
 name: prompt-design
-description: 仅在用户明确要求使用“提示词设计原则”时启用，指导提示词、Skill 及其他面向 AI 的指令设计与修改，不自动触发。
+description: 设计、评审或修改提示词、Skill 及其他面向 AI 的指令时使用。
 ---
 
 # 提示词设计原则

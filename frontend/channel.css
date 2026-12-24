@@ -262,6 +262,7 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
   :is(.channel-directory-actions, .channel-room-actions, .channel-folder-actions) button { width: 32px; height: 32px; padding: 9px; }
   /* 16px keeps iOS Safari from zooming the page on focus, which would disable --keyboard-viewport-height fitting. */
   .channel-room-rename input { height: 32px; padding: 0 6px; font-size: 16px; }
+  html[data-theme^="channel"] .channel-rename-modal input { font-size: 16px; }
 }
 /* Sorted by recent activity a room has no place to be dragged to within its folder, so the grip gives its width back. */
 /* The name then starts where the grip's dots stood, in line with the show-more control below it. */
@@ -1381,8 +1382,9 @@ html[data-theme^="channel"] .channel-topic-tooltip { padding: 7px 10px; border: 
 /* Tablets and narrow desktop windows (< 1200px): match the progress drawer's width so room titles fit beside always-on touch actions (#18683). */
 .channel-navigation-drawer { max-width: min(420px, calc(100vw - 64px)); }
 .channel-navigation-drawer > .channel-sidebar { flex: 1; border-right: 0; }
-/* While the mobile keyboard is open, fit the navigation drawer to the visible area above it so inline rename and search stay reachable and scrollable. */
+/* While the mobile keyboard is open, fit the navigation drawer and touch rename modal to the visible area above it. */
 :root[style*="--keyboard-viewport-height"] .channel-navigation-drawer { top: 0; bottom: auto; height: var(--keyboard-viewport-height); max-height: var(--keyboard-viewport-height); }
+:root[style*="--keyboard-viewport-height"] .channel-rename-modal { top: calc(var(--keyboard-viewport-height) / 2) !important; }
 /* Phone: keep a clear strip on the right to tap closed, matching the phone progress drawer; side padding around rows stays
    trimmed by half (#18578, #18592), and root rooms keep their grips 28px from the edge-swipe zone. */
 @media (max-width: 700px) {

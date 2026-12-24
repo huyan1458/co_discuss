@@ -1031,7 +1031,7 @@ async function start_run(home, record, execution, { confined, software, request_
   }
   const result = await deliver(profile, { session_id: confined ? '' : record.session_id || '' }, {
     id: `external-${execution.id}`, participant: record.member, directory: base, member_directory: base, task_path, access_path,
-    draft_directory: drafts, extra_directories: [], skill_directories: [skills_directory], prompt: resume || prompt, profile, images: [],
+    draft_directory: drafts, extra_directories: [], skill_directories: [skills_directory], skill_roots: [], prompt: resume || prompt, profile, images: [],
     room_title: record.room_title, scene, widen, ...(lending ? { lending, on_cost } : {}),
     // For the model API: its room and repo tools go through `proxy_request` / `repo_command` with `external_access`;
     // no member credential or key is passed (CONTRACT §5.1).

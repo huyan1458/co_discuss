@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { t } from '../i18n.mjs';
-import { delivery_policy, permission_level, program_on_path } from './common.mjs';
+import { delivery_policy, permission_level, project_skill_directories, program_on_path } from './common.mjs';
 import { cli_delivery } from './cli.mjs';
 import { daemon_chat, daemon_link } from './codex_daemon.mjs';
 import { BackgroundTasks, background_state, CALL_TIMEOUT_MS, cli_max_run_ms, cli_timeout_reason, launch_directory, log_entries, model_entry, json_line, not_sent,
@@ -132,6 +132,12 @@ function mxc_profile(config, task, policy, platform) {
   ] };
 }
 
+function reserved_project_paths(config, task, level) {
+  if (level === 'own') return [];
+  const writable = (task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path);
+  return project_skill_directories([project_directory(config), ...writable], level);
+}
+
 /**
  * Build a per-invocation profile without inheriting a user's custom profile of the same name. The room's other project
  * directories (`task.extra_directories`) get their own read or write entry.
@@ -155,7 +161,8 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
   // is added (必 10, review M3).
   // The expert's own knowledge is writable like its drafts, whatever its project access.
   const knowledge = task.knowledge_directory ? { [resolve(task.knowledge_directory).replaceAll('\\', '/')]: 'write' } : {};
-  const protected_paths = Object.fromEntries((task.protected_workspace_paths || []).map(path => [path.replaceAll('\\', '/'), 'read']));
+  const reserved = [...reserved_project_paths(config, task, level), ...(task.protected_workspace_paths || [])];
+  const protected_paths = Object.fromEntries(reserved.map(path => [resolve(path).replaceAll('\\', '/'), 'read']));
   const filesystem = { ':root': 'read', ...extras, [drafts]: 'write', ...knowledge, ...protected_paths };
   const rules = toml_entries(filesystem);
   const profile = `{extends=${JSON.stringify(base)},filesystem={${rules}},network={enabled=true}}`;
@@ -294,6 +301,7 @@ function protected_approval_paths(config, task, policy) {
   const service_protected = service_home ? [service_home, join(service_home, 'api-keys')] : [];
   return [...new Set([
     ...readonly_project,
+    ...reserved_project_paths(config, task, permission_level(policy)),
     ...readonly_extras,
     ...service_protected,
     ...(task.skill_directories || []),

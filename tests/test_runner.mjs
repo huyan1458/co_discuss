@@ -3356,6 +3356,74 @@ function dsh_version_fixture(root, version) {
   return { executable, manifest };
 }
 
+test('DSH native prompt preserves literal text, replaces and clears it without dropping lockdown', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-prompt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { executable, manifest } = dsh_version_fixture(root, '0.3.0-rc.4');
+  const adapter = adapter_of('deepseek_harness');
+  assert.equal(adapter.capabilities.system_prompt, 'launch');
+  const config = { adapter: adapter.id, executable, cwd: root, project_access: 'write' };
+  const task = { access_path: join(root, 'access.json'), draft_directory: root, prompt: '任务', system_text: '原样保留' };
+  const invoke = (input = task, binding = {}) => adapter.invocation(config, binding, input);
+  const fallback = () => {
+    const { args, input } = invoke();
+    assert.equal(input, '任务\n\n原样保留');
+    assert.ok(args.some(arg => arg.endsWith('-lockdown.yaml')));
+    assert.ok(!args.some(arg => arg.endsWith('-prompt.yaml')));
+  };
+  fallback(); // Known version, missing dependencies.
+  function dependency(name) {
+    const dir = join(dirname(manifest), 'node_modules', '@deepseek-ai', name);
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/' + name, version: '0.3.0-rc.4', main: 'lib/index.js' }));
+    writeFileSync(join(dir, 'lib/index.js'), '');
+    return dir;
+  }
+  const registry = dependency('dsh-system-prompt');
+  const headless = dependency('dsh-headless');
+  writeFileSync(join(headless, 'cordis.patch.yml'), "- id: headless-runner\n  name: '@deepseek-ai/dsh-headless'\n  inject: [headlessStartup]");
+  fallback(); // No literal section support.
+  writeFileSync(join(registry, 'lib/index.js'), 'section(section) { return section.interpolate === false; }');
+  let previous;
+  for (const text of ['中'.repeat(5000) + '\n"引号" {{t:key}} {{model}}', '新规则', '']) {
+    const binding = previous ? { session_id: DSH_SESSION } : {};
+    const delivered = expert_prompt_delivery(task.prompt, { ...config, system_prompt: text }, adapter, binding, false, previous);
+    const { args, input } = invoke({ ...task, system_text: undefined, ...delivered }, binding);
+    assert.equal(input, delivered.prompt);
+    if (text) assert.ok(!input.includes(text));
+    else assert.match(input, /已全部撤销/);
+    previous = { session_id: DSH_SESSION, hash: delivered.expert_prompt_hash };
+    const patch = JSON.parse(readFileSync(args.find(arg => arg.endsWith('-prompt.yaml')), 'utf8'));
+    const runner_patch = JSON.parse(readFileSync(args.find(arg => arg.endsWith('-runner.yaml')), 'utf8'));
+    assert.ok(args.some(arg => arg.endsWith('-lockdown.yaml')));
+    assert.deepEqual(runner_patch[0].inject, ['headlessStartup', 'codiscussLockdown', 'codiscussPrompt']);
+    const [row] = patch[0].insert;
+    const plugin = await import(pathToFileURL(row.name).href);
+    const calls = [];
+    plugin.apply({ systemPrompt: { section: s => calls.push(s) }, provide: key => calls.push(key) }, row.config);
+    assert.deepEqual(calls, [{ name: 'codiscuss:prompt', order: 10000, text: delivered.system_text || '', interpolate: false }, 'codiscussPrompt']);
+    if (text) assert.ok(calls[0].text.includes(text));
+  }
+  config.project_access = 'full';
+  const path = invoke().args.find(arg => arg.endsWith('-runner.yaml'));
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8'))[0].inject, ['headlessStartup', 'codiscussPrompt']);
+  config.project_access = 'read';
+  const headless_patch = join(headless, 'cordis.patch.yml');
+  const saved = readFileSync(headless_patch, 'utf8');
+  writeFileSync(headless_patch, saved.replace('[headlessStartup]', '[headlessStartup, otherDependency]'));
+  fallback(); // Never overwrite an unknown runner dependency list.
+  writeFileSync(headless_patch, saved);
+  const overlay = join(root, 'turn-deepseek-harness-prompt.yaml');
+  unlinkSync(overlay);
+  mkdirSync(overlay);
+  fallback(); // Prompt overlay cannot be written, the permission overlay still must be written.
+  rmdirSync(overlay);
+  writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0' }));
+  fallback();
+  writeFileSync(manifest, '{}');
+  assert.throws(() => invoke());
+});
+
 test('DSH allows newer unverified versions with a warning while refusing below-minimum or broken runtime contracts', async t => {
   const { resolve_launch } = await import('../runner/adapters/index.mjs');
   const { apply: apply_lockdown } = await import('../runner/adapters/deepseek_harness_lockdown.mjs');
@@ -4502,7 +4570,9 @@ test('TRAE CLI is detected and saved as a separate local platform', async t => {
   assert.equal(card_platform_ready(home, 'TRAE-review'), true);
   const input = { project_access: 'full' };
   assert.deepEqual(participant_profile('TRAE-review', launch_settings(home).participants, input), defaults.TRAE);
-  assert.throws(() => participant_profile('TRAE-review', defaults, { project_access: 'read' }), /TRAE CLI/);
+  for (const project_access of ['read', 'write']) {
+    assert.deepEqual(participant_profile('TRAE-review', defaults, { project_access }), defaults.TRAE);
+  }
 });
 
 test('TRAE CLI passes UTF-8 stdin and captures the final message after binding the native session', async t => {
@@ -5909,6 +5979,11 @@ test('claude edits a project at write access and runs general commands only at a
     assert.equal(allowed.includes(project_edit), project_access === 'write');
     assert.equal(disallowed.includes(project_edit), project_access === 'read');
     for (const folder of ['.agents', '.claude']) assert.ok(disallowed.includes(`Edit(${claude_rule_path(join(project, folder, 'skills'))}/**)`), project_access + folder);
+    for (const file of ['.agents/hooks.json', '.claude/settings.local.json']) {
+      const path = claude_rule_path(join(project, file));
+      assert.ok(disallowed.includes(`Edit(${path})`));
+      assert.ok(!disallowed.includes(`Edit(${path}/**)`));
+    }
     assert.ok(!call.args.includes('Bash') && !call.args.includes('PowerShell'));
     assert.ok(call.args.includes('Bash(codiscuss room *)') && call.args.includes('--settings'));
   }
@@ -6288,6 +6363,21 @@ function load_config_from(f, project, project_access) {
     participants: { Codex: { adapter: 'codex_cli', executable: process.execPath } }, data_directory: f.config.directory }), f.config.directory);
 }
 
+test('skill roots exclude workflow, knowledge and bundle trees but keep a separate steward skill', async t => {
+  const { mountable_skill_roots } = await import('../runner/bundled_catalog.mjs');
+  const { config } = task_fixture(t);
+  const trees = ['workflow', 'knowledge', 'bundled/skills'].map(name => join(config.directory, name));
+  const candidates = ['workflow/agents/member', 'knowledge/expert', 'bundled/skills/juice-design',
+    'bundled/skills/discuss-observer', 'bundled/steward-skills/review'].map(name => join(config.directory, name));
+  for (const path of [...trees, ...candidates]) {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, 'SKILL.md'), 'fixture');
+  }
+  const alias = join(config.directory, 'alias');
+  symlinkSync(candidates[1], alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(mountable_skill_roots([...trees, ...candidates, alias], trees), [realpathSync.native(candidates.at(-1))]);
+});
+
 test('tasks direct website work to the approved codiscuss subcommands', t => {
   const f = task_fixture(t);
   const task = session_task(f.config);
@@ -6317,6 +6407,7 @@ test('tasks direct website work to the approved codiscuss subcommands', t => {
   assert.equal(read_task().skills.some(path => path.includes('discuss-host')), false);
   assert.equal(read_task().discussion_request.read_until, 0);
   assert.deepEqual(task.skill_directories, [join(f.config.project, 'bundled', 'skills')]);
+  assert.deepEqual(task.skill_roots, []);
 });
 
 test('one data directory cannot silently share bindings across rooms or sites', async t => {
@@ -9513,6 +9604,52 @@ test('stale member executables do not block loading or inviting healthy members,
   );
 });
 
+test('validate_config and FreeRoomRunner decouple room startup from missing cwd', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'codiscuss-missing-cwd-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const missing_cwd = join(directory, 'gone-project');
+  const config = {
+    site: 'http://127.0.0.1:8765',
+    room: 'room-cwd',
+    token: 'owner-credential'.repeat(3),
+    cwd: missing_cwd,
+    participants: {
+      Gemini: { adapter: 'antigravity_cli', executable: process.execPath },
+      Grok: { adapter: 'grok_bot' },
+    },
+    members: {
+      Gemini: { token: 'gemini-credential'.repeat(3) },
+      Grok: { token: 'grok-credential'.repeat(3) },
+    },
+  };
+  // Local adapters requiring project directories still fail strict validation.
+  assert.throws(() => validate_config(config, directory), /工作目录不存在：/);
+  // Remote bot adapters do not require a local cwd even when strictly checked.
+  const remote_only = { ...config, participants: { Grok: config.participants.Grok }, members: { Grok: config.members.Grok } };
+  assert.equal(validate_config(remote_only, directory, { check_participants: ['Grok'] }).participants.Grok.adapter, 'grok_bot');
+  // Service loading passes allow_missing_cwd so a missing folder does not paralyze the whole room.
+  const loaded = validate_config(config, directory, { allow_missing_executables: true, allow_missing_cwd: true });
+  assert.equal(loaded.participants.Gemini.adapter, 'antigravity_cli');
+  assert.throws(
+    () => validate_config(config, directory, { allow_missing_executables: true, allow_missing_cwd: true, check_participants: ['Gemini'] }),
+    /工作目录不存在：/,
+  );
+
+  // At execution time, a member needing the missing cwd fails cleanly with a visible reason instead of hanging.
+  const fixture = await free_fixture(t);
+  fixture.config.cwd = missing_cwd;
+  fixture.config.participants.Claude.cwd = missing_cwd;
+  fixture.state.pending = [{ id: 1, message_id: 11, created_by: 'user' }];
+  fixture.state.messages = [{ id: 11, author: '用户', source: 'user', text: 'hi' }];
+  let invoked = false;
+  const runner = new FreeRoomRunner(fixture.config, fixture.store, async () => { invoked = true; return { status: 'accepted' }; });
+  await runner.tick();
+  assert.equal(invoked, false);
+  const failed = fixture.state.executions.find(item => item.status === 'failed');
+  assert.ok(failed, 'execution status should be failed when cwd is missing');
+  assert.match(failed.result || '', /工作目录不存在：/);
+});
+
 test('a paused free execution stops its turn, waits, and resumes the same execution in its session with the owner words', async t => {
   const { state, store, config } = await free_fixture(t);
   state.pending = [{ id: 2, message_id: 12, created_by: 'user' }];
@@ -10894,5 +11031,11 @@ test('CodeBuddy edit hook refuses writes that reach outside the writable directo
   mkdirSync(protected_directory);
   symlinkSync(protected_directory, join(project, 'settings'), 'junction');
   assert.match(refusal(event(join(project, 'settings', 'new.txt')), [project], [protected_directory]), /受保护/);
+  const reserved = [join(project, '.agents/hooks.json'), join(project, '.agents/rules')];
+  assert.match(refusal(event(reserved[0]), [project], reserved), /受保护/);
+  assert.match(refusal(event(reserved[0]), [], reserved, true), /受保护/);
+  assert.equal(refusal(event(join(project, 'new.txt')), [], reserved, true), '');
+  assert.match(refusal(event(join(reserved[1], '..notes.md')), [project], reserved), /受保护/);
+  assert.equal(refusal(event(reserved[0] + '.bak'), [project], reserved), '');
   assert.equal(refusal(event(join(project, 'new.txt')), [project], [protected_directory]), '');
 });

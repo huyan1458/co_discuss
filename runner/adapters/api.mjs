@@ -8,7 +8,7 @@ import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUNDLED_SKILLS_DIR, REQUIRED_BUNDLED_SKILLS } from '../bundled_catalog.mjs';
+import { BUNDLED_SKILLS_DIR, REQUIRED_BUNDLED_SKILLS, mountable_skill_roots } from '../bundled_catalog.mjs';
 import { api_base_url, read_api_key } from '../discussion_api.mjs';
 import { access_label } from '../expert_prompts.mjs';
 import { command_tools, is_command_tool, run_command } from './api_commands.mjs';
@@ -19,7 +19,7 @@ import { is_lending_blocked_address, is_web_tool, run_web_tool, web_search_key, 
 import { create_lease_limiter, is_lender_read_tool, lender_read_tools, open_lender_roots, run_lender_read_tool } from './lending.mjs';
 import { mark_question_public } from '../question_weixin.mjs';
 import { ensure_pi } from '../pi_runtime.mjs';
-import { delivery_policy, log_entries, newest_record, not_sent, permission_level, project_skill_directories } from './common.mjs';
+import { delivery_policy, log_entries, newest_record, not_sent, permission_level, project_skill_directories, same_path } from './common.mjs';
 import { API_PROVIDERS, DEFAULT_API_MAX_REQUESTS, takes_images } from './profiles.mjs';
 import { room_image } from '../image_service.mjs';
 import { t } from '../i18n.mjs';
@@ -896,15 +896,18 @@ function native_rules(access, task, project_root, user_home = homedir(), ask = f
   const owned = [task.draft_directory, task.knowledge_directory].filter(Boolean);
   const task_skills = task.skill_directories || [];
   const local_skills = existing_skill_directories([project_root, ...extra_paths].filter(Boolean).map(path => join(path, '.agents', 'skills')));
-  // The flat bundle also contains optional skills; Pi should still load only the required ones from it.
-  const bundled_or_task_skills = task_skills.flatMap(path => resolve(path) === resolve(SKILLS)
-    ? REQUIRED_BUNDLED_SKILLS.map(skill => join(path, skill.id)) : [path]);
-  const skill_directories = existing_skill_directories([...bundled_or_task_skills, ...local_skills]);
+  // Keep Pi's existing required skills. Never turn an arbitrary protected directory into a --skill.
+  const required = task_skills.some(path => same_path(path, SKILLS))
+    ? REQUIRED_BUNDLED_SKILLS.map(skill => join(SKILLS, skill.id)) : [];
+  const roots = mountable_skill_roots(task.skill_roots, [SKILLS, task.knowledge_directory,
+    task.workflow?.directory, task.workflow_directory, ...(task.skill_root_exclusions || [])]);
+  const skill_directories = existing_skill_directories([...required, ...roots, ...local_skills]);
   const global_skills = existing_skill_directories(['.agents', '.claude', '.codex'].map(path => join(user_home, path, 'skills')));
   const read_only_resources = [...local_skills, ...global_skills, ...(task.attachment_directories || [])];
   const resources = [...task_skills, ...read_only_resources];
   // Project and the user's global skills stay readable at every level but are writable at 全放开 (project_skill_directories).
-  const protected_local = existing_skill_directories(project_skill_directories([project_root, ...extra_paths], access));
+  const protected_local = project_skill_directories([project_root,
+    ...extras.filter(item => item.access === 'write').map(item => item.path)], access);
   const denied = [task.directory, task.member_directory, ...protected_local, ...(access === 'full' ? [] : global_skills), ...(task.protected_workspace_paths || []), ...(task.attachment_directories || []),
     ...extras.filter(item => item.access === 'read').map(item => item.path)].filter(Boolean);
   return { skill_directories, confine: {
