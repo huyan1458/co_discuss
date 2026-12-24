@@ -2,6 +2,11 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.16 (2026-12-24 21:54)
+
+- Fixed: Scrolling through long rooms now pauses background timers and idle pet animations to reduce stuttering.
+- Changed: The working status wave animation now runs smoothly on the compositor thread, lowering page overhead in long rooms.
+
 ## 0.7.15 (2026-12-24 20:36)
 
 - Changed: The composer `/` menu now highlights matching search text and refines command badges for easier scanning.
