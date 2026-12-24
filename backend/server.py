@@ -318,7 +318,8 @@ for icon in (WEB_ROOT / "icons").iterdir():
         ASSETS[f"/icons/{icon.name}"] = (f"icons/{icon.name}", icon_type)
 ASSETS.update({"/pdfjs/" + file.relative_to(PREVIEW_ROOT / "pdfjs").as_posix():
                (file,
-                {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm"}.get(file.suffix, "application/octet-stream"))
+                {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm",
+                 ".css": "text/css", ".svg": "image/svg+xml"}.get(file.suffix, "application/octet-stream"))
                for file in (PREVIEW_ROOT / "pdfjs").rglob("*") if file.is_file()})
 # Office previews the page imports only when such a file is opened, with their WebAssembly and workers.
 if (PREVIEW_ROOT / "office").is_dir():

@@ -1220,6 +1220,8 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
 .channel-mention-option .channel-mention-brief { max-width: 320px; }
 .channel-mention-option .channel-mention-disabled { color: var(--ui-text-dimmed); }
 .channel-mention-option .channel-mention-broken { color: var(--ui-warning, #e0a33a); }
+.channel-mention-cmd { flex: none; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--ui-text) 6%, transparent); color: var(--ui-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+.channel-mention-hit { padding: 0; border-radius: 2px; background: color-mix(in srgb, var(--channel-accent) 26%, transparent); color: var(--ui-text-highlighted); font-weight: 600; }
 .channel-mention-tag { flex: none; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--channel-accent) 16%, transparent); color: var(--channel-accent); font-size: 10px; font-weight: 500; }
 .channel-mention-tag.is-project { background: var(--ui-bg-accented); color: var(--ui-text-muted); }
 .channel-mention-tag.is-warn { background: color-mix(in srgb, var(--ui-warning, #e0a33a) 16%, transparent); color: var(--ui-warning, #e0a33a); }
@@ -1330,6 +1332,7 @@ html[data-theme^="channel"] .channel-round-button:active:not(:disabled) { transf
   .channel-mention-heading { padding: 5px 8px; font-size: 11px; }
   .channel-mention-option { gap: 6px; padding: 4px 8px; font-size: 12px; line-height: 1.35; }
   .channel-mention-option small { font-size: 10px; }
+  .channel-mention-cmd { padding: 1px 4px; font-size: 10px; }
   .channel-mention-option .channel-avatar { width: 18px; height: 18px; font-size: 9px; }
   .channel-mention-group-icon { width: 18px; height: 18px; }
   .channel-mention-group-icon > svg { width: 12px; height: 12px; }

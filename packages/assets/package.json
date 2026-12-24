@@ -1,6 +1,6 @@
 {
   "name": "codiscuss-assets",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Offline preview assets and office skills for AI CoDiscuss",
   "license": "MIT",
   "repository": {
@@ -8,7 +8,15 @@
     "url": "git+https://github.com/huyan1458/co_discuss.git",
     "directory": "packages/assets"
   },
-  "files": ["web/**", "skills.json", "objects/**", "LICENSE", "THIRD_PARTY_NOTICES.md", "WEB_NOTICES.md", "ANTHROPIC.md"],
+  "files": [
+    "web/**",
+    "skills.json",
+    "objects/**",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "WEB_NOTICES.md",
+    "ANTHROPIC.md"
+  ],
   "scripts": {
     "prepack": "node ../../scripts/pack_assets.mjs",
     "postpack": "node ../../scripts/pack_assets.mjs --clean"

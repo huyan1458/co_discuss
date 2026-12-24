@@ -26,10 +26,38 @@ jobs:
       - run: npm install --global npm@latest
       - name: Check tag matches package version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - name: Check the pinned asset version is available
+      - name: Check the pinned asset version is available and matches web/
         run: |
           version=$(node -p "require('./package.json').dependencies['codiscuss-assets']")
           test "$(npm view "codiscuss-assets@$version" version)" = "$version"
+          mkdir -p "$RUNNER_TEMP/assets-check"
+          npm pack "codiscuss-assets@$version" --pack-destination "$RUNNER_TEMP/assets-check" >/dev/null
+          tar -xzf "$RUNNER_TEMP/assets-check/codiscuss-assets-$version.tgz" -C "$RUNNER_TEMP/assets-check" package/web
+          node -e "
+            const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+            const root = path.resolve('web'), other = path.join(process.argv[1], 'package', 'web');
+            const skip = (p) => /quickjs-eval\.(?:js|wasm)$/.test(p);
+            const hash = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+            const walk = (base, rel, out) => {
+              const full = path.join(base, rel);
+              if (!fs.existsSync(full)) return;
+              if (fs.statSync(full).isFile()) { if (!skip(rel)) out.push(rel.replace(/\\\\/g, '/')); return; }
+              for (const entry of fs.readdirSync(full)) walk(base, path.join(rel, entry), out);
+            };
+            const expected = [];
+            for (const name of ['office', 'pdfjs', 'katex', 'video-compress.js']) walk(root, name, expected);
+            const diffs = [];
+            for (const rel of expected) {
+              const a = path.join(root, rel), b = path.join(other, rel);
+              if (!fs.existsSync(b)) diffs.push('missing: ' + rel);
+              else if (hash(a) !== hash(b)) diffs.push('changed: ' + rel);
+            }
+            if (diffs.length) {
+              console.error('codiscuss-assets@' + process.argv[2] + ' does not match web/ (' + diffs.length + ' diffs):');
+              for (const line of diffs.slice(0, 20)) console.error('  ' + line);
+              process.exit(1);
+            }
+          " "$RUNNER_TEMP/assets-check" "$version"
       - name: Verify signed web manifest
         run: node scripts/build_web_manifest.mjs --verify --match-package
       # web/ build output is committed by the release skill, so publish the tagged tree as is.

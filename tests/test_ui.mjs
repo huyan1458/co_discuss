@@ -1951,7 +1951,25 @@ test("room viewport measurements use observer sizes and ignore hidden transcript
   assert.equal(updates.length, 2);
   context.update_room_viewports([{ target: nav, contentRect: { height: 200 } }, { target: transcript, contentRect: { width: 460 } }]);
   assert.equal(context.nav_height.value, 224);
-  assert.deepEqual(updates.slice(2), [["fold", 460, true]]);
+  assert.deepEqual(updates.slice(2), [["fold", 460, true], ["reveal", 224]]);
+});
+
+test("reading navigation follows fixed rows without measuring patched buttons", async () => {
+  const nav = { scrollTop: 99 };
+  const context = vm.createContext({
+    nextTick: async () => {}, message_map: { value: nav }, nav_height: { value: 80 },
+    active_message: { value: 2 }, nav_scroll: { value: 0 }, NAV_ENTRY_HEIGHT: 14, NAV_EDGE_INSET: 12,
+    nav_layout: { value: [{ top: 90, entries: [{ round: true }, { message: { id: 1 } }, { message: { id: 2 } }] }] },
+  });
+  vm.runInContext(discussion_source.match(/async function reveal_reading_position\([\s\S]*?\n\}/)[0], context);
+  await context.reveal_reading_position();
+  assert.equal(nav.scrollTop, 62);
+  context.nav_scroll.value = nav.scrollTop = 82;
+  await context.reveal_reading_position();
+  assert.equal(nav.scrollTop, 82);
+  context.nav_scroll.value = nav.scrollTop = 122;
+  await context.reveal_reading_position();
+  assert.equal(nav.scrollTop, 104);
 });
 
 test("fold styles are re-read only for the reading width, card text or theme", () => {

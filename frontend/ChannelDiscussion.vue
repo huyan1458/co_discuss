@@ -2248,6 +2248,29 @@ const mention_options = computed(() => addressed_skill_member.value
 /** A "/" whose typed text matches nothing is ordinary prose (e.g. "/task-ledger，后续…"), so the menu steps aside. */
 const mention_open = computed(() => !!mention_context.value && !(mention_context.value.command && mention_context.value.query
   && !mention_options.value.length && !member_skills_loading.value));
+const mention_command_query = computed(() => mention_context.value?.command ? mention_context.value.query : "");
+/** Split text into plain and matching spans for case-insensitive highlighting inside the "/" menu (no v-html). */
+function highlight_parts(value, query = mention_command_query.value) {
+  const text_value = String(value ?? "");
+  const needle = String(query ?? "").trim();
+  if (!text_value || !needle) return [{ text: text_value, hit: false }];
+  const lower_text = text_value.toLocaleLowerCase();
+  const lower_needle = needle.toLocaleLowerCase();
+  const parts = [];
+  let cursor = 0;
+  let index = lower_text.indexOf(lower_needle, cursor);
+  while (index !== -1) {
+    if (index > cursor) parts.push({ text: text_value.slice(cursor, index), hit: false });
+    parts.push({ text: text_value.slice(index, index + lower_needle.length), hit: true });
+    cursor = index + lower_needle.length;
+    index = lower_text.indexOf(lower_needle, cursor);
+  }
+  if (cursor < text_value.length) parts.push({ text: text_value.slice(cursor), hit: false });
+  return parts;
+}
+function command_label_visible(label, id) {
+  return Boolean(label && label !== id);
+}
 const mention_heading = computed(() => addressed_skill_member.value ? member_skill_group.value : mention_context.value?.command ? t('选择模式、工作流或技能') : project_directory.value ? t('选择成员或文件') : t('选择成员'));
 /** Until the user moves the selection, a bare @ selects the host, who takes unaddressed messages; otherwise the first. */
 const mention_default = computed(() => {
@@ -3261,11 +3284,37 @@ const settled_window = stable_computed(() => {
   return { start, end, before: Math.max(0, offsets[start]), after: Math.max(0, offsets[count] - offsets[end]) };
 });
 
+// Keep the visible anchor mounted through settlement, then retire only surplus rows.
+const retiring = shallowRef(null);
+let trim_frame = 0;
+function cancel_trim() {
+  cancelAnimationFrame(trim_frame);
+  trim_frame = 0;
+  retiring.value = null;
+}
+function trim_rows() {
+  const { start, end } = render_window.value;
+  const target = settled_window.value;
+  if (reader_scrolling.value || (start === target.start && end === target.end)) return cancel_trim();
+  retiring.value = { start: Math.min(start + 2, target.start), end: Math.max(end - 2, target.end) };
+  trim_frame = requestAnimationFrame(trim_rows);
+}
+watch(transcript_messages, cancel_trim, { flush: "sync" });
+onBeforeUnmount(cancel_trim);
+
 // Keep recently passed rows mounted during a desktop gesture. A short reversal
 // then reuses the cards (including code and images) without mounting them again.
 // Trim back to the usual overscan at rest. WebKit owns its gesture range separately.
 const render_window = computed((previous) => {
   const range = gesture_window.value?.range ?? settled_window.value;
+  const kept = retiring.value;
+  if (kept && !reader_scrolling.value && kept.start < range.end && kept.end > range.start) {
+    const start = Math.min(kept.start, range.start), end = Math.max(kept.end, range.end);
+    if (end - start <= WINDOW_MAX_ROWS) {
+      const { offsets } = window_offsets.value;
+      return { start, end, before: offsets[start], after: offsets.at(-1) - offsets[end] };
+    }
+  }
   if (!SCROLL_ANCHORING || is_share.value || !reader_scrolling.value || !previous
       || previous.end <= range.start || previous.start >= range.end) return range;
   const { offsets } = window_offsets.value;
@@ -3402,11 +3451,10 @@ function track_webkit_gesture(element) {
 }
 
 /** Retarget only when the reader nears the edge of the overscan, so ordinary scrolls keep the DOM intact. */
-function track_window(element, near_end) {
+function track_window(element, near_end, top) {
   if (is_share.value || (!SCROLL_ANCHORING && reader_busy())) return;
   const { start, end } = render_window.value;
   if (near_end && !reader_busy()) { window_focus.value = null; return; }
-  const top = reading_top(element);
   const first = before_window.value?.getBoundingClientRect().bottom ?? top;
   const last = after_window.value?.getBoundingClientRect().top ?? top;
   const height = element.clientHeight;
@@ -3499,6 +3547,7 @@ function mark_reader_scroll() {
   if (touch_active) { touch_scrolled = true; touch_at = last_scroll_at; }
   if (!reader_scrolling.value) {
     reader_scrolling.value = true;
+    cancel_trim();
     transcript.value?.setAttribute("data-reader-scrolling", "");
   }
   arm_settle();
@@ -3527,10 +3576,21 @@ function release_reader() {
   }
   if (reader_scrolling.value) {
     // A reversal may have stopped on a retained row outside the smaller range.
-    if (SCROLL_ANCHORING && !is_share.value && !prepend_anchor && !follow_tail.value
-        && render_window.value !== settled_window.value) {
-      const anchor = visible_anchor();
-      if (anchor) window_focus.value = anchor.id;
+    if (SCROLL_ANCHORING && !is_share.value && !follow_tail.value && render_window.value !== settled_window.value) {
+      // A prepended page can move every index while v-memo still shows the old DOM.
+      // Only retain rows actually mounted, never the new occupants of the old indices.
+      const mounted = element?.querySelectorAll("[data-transcript-row]");
+      if (mounted?.length) {
+        const { positions } = window_offsets.value;
+        const start = positions.get(row_id(mounted[0].dataset.transcriptRow));
+        const last = positions.get(row_id(mounted[mounted.length - 1].dataset.transcriptRow));
+        if (start != null && last - start + 1 === mounted.length) retiring.value = { start, end: last + 1 };
+      }
+      if (!prepend_anchor) {
+        const anchor = visible_anchor();
+        if (anchor) window_focus.value = anchor.id;
+      }
+      if (retiring.value) trim_frame = requestAnimationFrame(() => { trim_frame = requestAnimationFrame(trim_rows); });
     }
     reader_scrolling.value = false;
     element?.removeAttribute("data-reader-scrolling");
@@ -3660,7 +3720,7 @@ onBeforeUnmount(() => resize_rows.disconnect());
  * continue a scroll of theirs (momentum).
  */
 function note_scroll() {
-  const ours = transcript.value?.scrollTop === written_top;
+  const ours = written_top !== null && transcript.value?.scrollTop === written_top;
   written_top = null;
   if (ours) return;
   own_top = null;
@@ -3803,8 +3863,8 @@ function update_room_viewports(entries) {
     update_fold_area(!initial_style);
   }
   nav_height.value = height;
-  if (!nav_measured && height > 0) {
-    nav_measured = true;
+  if (height > 0 && nav_measured !== height) {
+    nav_measured = height;
     void reveal_reading_position();
   }
 }
@@ -3853,7 +3913,7 @@ function message_nodes(element) {
 onBeforeUnmount(() => card_observer?.disconnect());
 
 /** Polling follows new messages only while the reader is near the end. */
-function track_scroll() {
+function track_scroll(capture = false) {
   const element = transcript.value;
   // Mid-glide the distance to the end is the glide's, not the reader's; following stays on.
   if (!element || !element.clientHeight || glide.isAnimating() || (follow_frame && !reader_busy()) || toggle_hold || webkit_shift) return;
@@ -3862,6 +3922,8 @@ function track_scroll() {
   maybe_load_earlier(element);
   // After a resize the cards have rewrapped; until the reading position is restored this scrollTop is not the reader's.
   if (reading_position?.stale()) return;
+  const top = reading_top(element);
+  if (capture && (own_top === null || element.scrollTop !== own_top)) reading_position?.capture(top);
   if (SCROLL_ANCHORING || !reader_busy()) window_height.value = element.clientHeight;
   release_visual_tail_space(element);
   const destination = follow_destination(element);
@@ -3874,9 +3936,8 @@ function track_scroll() {
   }
   // A share is growing downward in local batches, not receiving new replies. Do not follow its temporary bottom.
   follow_tail.value = near_end && (!is_share.value || share_limit.value >= transcript_messages.value.length);
-  track_window(element, near_end);
+  track_window(element, near_end, top);
   const bounds = element.getBoundingClientRect();
-  const top = reading_top(element);
   const messages = message_nodes(element);
   const target = jump_target.value != null && messages.find((item) => Number(item.dataset.messageId) === jump_target.value);
   if (target && target.getBoundingClientRect().bottom > top && target.getBoundingClientRect().top < bounds.bottom) {
@@ -3900,13 +3961,19 @@ function track_scroll() {
 }
 
 // Scroll events can outnumber frames; measuring once per frame keeps the reading position current without stalling the scroll.
-let scroll_frame = 0;
+let scroll_frame = 0, capture_scroll = false;
 function schedule_track_scroll() {
   note_scroll();
+  capture_scroll = true;
   queue_track_scroll();
 }
 function queue_track_scroll() {
-  if (!scroll_frame) scroll_frame = requestAnimationFrame(() => { scroll_frame = 0; track_scroll(); });
+  if (!scroll_frame) scroll_frame = requestAnimationFrame(() => {
+    scroll_frame = 0;
+    const capture = capture_scroll;
+    capture_scroll = false;
+    track_scroll(capture);
+  });
 }
 onBeforeUnmount(() => cancelAnimationFrame(scroll_frame));
 
@@ -3925,7 +3992,7 @@ onMounted(() => {
       queue_track_scroll();
       return true;
     },
-    ignore_scroll: () => own_top !== null && element.scrollTop === own_top,
+    shared_frame: true,
   });
 });
 onBeforeUnmount(() => reading_position?.disconnect());
@@ -4488,13 +4555,17 @@ function reveal_navigation_entry(entry) {
 /** Follow actual reading changes without undoing independent wheel browsing. */
 async function reveal_reading_position() {
   await nextTick();
-  // nav_windows always includes the active button as the keyboard tab stop.
-  // After patching, use that button directly instead of scanning the history.
-  if (!nav_height.value || active_message.value == null) return;
-  const button = message_map.value?.querySelector('[data-jump-id="' + CSS.escape(String(active_message.value)) + '"]');
-  if (button) {
-    reveal_navigation_entry(button);
-    sync_navigation_scroll();
+  const nav = message_map.value;
+  if (!nav || !nav_height.value || active_message.value == null) return;
+  // Fixed grid rows already encode the bounds. Avoid flushing a newly patched transcript.
+  for (const section of nav_layout.value) {
+    const index = section.entries.findIndex(item => !item.round && item.message.id === active_message.value);
+    if (index < 1) continue;
+    const top = section.top + (index - 1) * NAV_ENTRY_HEIGHT;
+    const bottom = top + NAV_ENTRY_HEIGHT + 2 * NAV_EDGE_INSET;
+    if (top < nav_scroll.value) nav.scrollTop = top;
+    else if (bottom > nav_scroll.value + nav_height.value) nav.scrollTop = bottom - nav_height.value;
+    break;
   }
 }
 watch(active_message, reveal_reading_position);
@@ -6334,18 +6405,21 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
             <button :id="`channel-mention-${index}`" type="button" role="option" :aria-selected="option === mention_active" tabindex="-1" class="channel-mention-option" @pointerdown.prevent @click="select_mention(option)" @pointermove="mention_index = index">
               <template v-if="option.mode">
                 <UIcon :name="option.mode.command.startsWith('/goal') ? 'i-lucide-target' : 'i-lucide-messages-square'" class="channel-mention-file-icon" />
-                <span :class="{ 'channel-mention-disabled': option.mode.disabled }">{{ option.mode.label }}</span>
+                <span :class="{ 'channel-mention-disabled': option.mode.disabled }"><template v-for="(part, pi) in highlight_parts(option.mode.label)" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+                <code class="channel-mention-cmd"><template v-for="(part, pi) in highlight_parts(option.mode.command.trim())" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></code>
                 <small :title="option.mode.description">{{ option.mode.description }}</small>
               </template>
               <template v-else-if="option.workflow">
                 <UIcon :name="option.broken ? 'i-lucide-triangle-alert' : 'i-lucide-network'" class="channel-mention-file-icon" :class="{ 'channel-mention-broken': option.broken }" />
-                <span :class="{ 'channel-mention-disabled': option.disabled }">{{ option.workflow.label }}</span>
+                <span v-if="command_label_visible(option.workflow.label, option.workflow.id)" :class="{ 'channel-mention-disabled': option.disabled }"><template v-for="(part, pi) in highlight_parts(option.workflow.label)" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+                <code v-if="option.workflow.id" class="channel-mention-cmd">/<template v-for="(part, pi) in highlight_parts(option.workflow.id)" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></code>
                 <b v-if="option.project_badge" class="channel-mention-tag is-project">{{ option.project_badge }}</b>
                 <small class="channel-mention-brief" :class="{ 'channel-mention-broken': option.broken }" :title="option.disabled || option.notice || option.workflow.description">{{ option.disabled || option.notice || option.workflow.description }}</small>
               </template>
               <template v-else-if="option.skill">
                 <UIcon name="i-lucide-sparkles" class="channel-mention-file-icon" />
-                <span>{{ option.skill.label }}</span>
+                <span v-if="command_label_visible(option.skill.label, option.skill.id)"><template v-for="(part, pi) in highlight_parts(option.skill.label)" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+                <code v-if="option.skill.id" class="channel-mention-cmd">/<template v-for="(part, pi) in highlight_parts(option.skill.id)" :key="pi"><mark v-if="part.hit" class="channel-mention-hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></code>
                 <small :title="option.skill.description">{{ option.skill.description }}</small>
               </template>
               <template v-else-if="option.entry">
@@ -6563,7 +6637,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
 .channel-filter-summary > button { flex: none; white-space: nowrap; }
 .channel-filter-count:lang(en) { inline-size: max-content; }
 /* Keep any child's trailing margin inside the measured box, independent of card style. */
-.channel-message-group.transcript-row { display: flow-root; }
+.channel-message-group.transcript-row { display: flow-root; contain: style; }
 .channel-message-group.transcript-row-windowed :deep([data-message-id]) { content-visibility: visible; }
 .channel-free-recipients { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--ui-text-muted); }
 .channel-free-recipients button { min-height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; color: var(--ui-text-muted); transition: background .12s, color .12s; }

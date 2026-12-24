@@ -78,7 +78,8 @@ function share_of(node, top) {
  * @param {() => boolean} [options.can_write] False while the reader is scrolling: a restore then waits for `settle`.
  * @param {() => boolean} [options.take_resize] True when the caller handled or took ownership of a resize restore.
  * @param {() => boolean} [options.ignore_scroll] True for a scroll event the page itself wrote (it calls `mark`).
- * @returns {{ stale: () => boolean, drift: () => number | null, mark: () => void, settle: () => void, disconnect: () => void }}
+ * @param {boolean} [options.shared_frame] The caller records scrolls in its own frame before updating the view.
+ * @returns {{ stale: () => boolean, drift: () => number | null, mark: () => void, capture: (top: number) => void, settle: () => void, disconnect: () => void }}
  *   `stale` is true between a resize and its restore, while the pane's scrollTop belongs to the old layout; `drift` is how
  *   far (px, down positive) the content under the reading line has moved on screen since it was last recorded (on each
  *   scroll, or by `mark`).
@@ -102,7 +103,11 @@ export function keep_reading_position(element, options = {}) {
 
   function record() {
     if (!element.clientHeight || stale()) return;
-    const top = reading_top();
+    capture(reading_top());
+  }
+
+  /** Caller has already checked the viewport size in this frame. */
+  function capture(top) {
     const node = find_anchor(element, top);
     const keyed = node?.closest("[id]");
     const overflow = element.scrollHeight - element.clientHeight;
@@ -165,12 +170,13 @@ export function keep_reading_position(element, options = {}) {
     if (options.ignore_scroll?.()) return;
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; record(); });
   };
-  element.addEventListener("scroll", schedule_record, { passive: true });
+  if (!options.shared_frame) element.addEventListener("scroll", schedule_record, { passive: true });
   observer.observe(element);
   return {
     stale,
     drift,
     mark: record,
+    capture,
     /** Run a restore that waited for the reader to stop scrolling. */
     settle() { if (restore_pending) { restore(); record(); } },
     disconnect() {

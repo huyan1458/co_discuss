@@ -296,7 +296,10 @@ const views = computed(() => {
   }
   return list;
 });
-watch(selected_key, () => { views_open.value = false; });
+watch(selected_key, () => {
+  views_open.value = false;
+  section.value = "profile";
+});
 const views_box = ref(null);
 function close_views(event) {
   if (!views_open.value) return;

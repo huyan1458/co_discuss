@@ -260,7 +260,8 @@ test('npm tarball installs outside the checkout and launches both entries with p
       'docs/images/channel-preview.jpg']) assert(!files.includes(path), path);
     for (const path of ['web/join.html', 'web/guest/index.html', 'web/guest.js', 'web/guest.css', 'web/order/index.html']) assert(files.includes(path), path);
     for (const path of ['web/office/pptx.js', 'web/office/model.js', 'web/video-compress.js', 'web/katex/katex.min.css',
-      'web/pdfjs/pdf.min.mjs', 'web/pdfjs/pdf.worker.min.mjs', 'web/pdfjs/wasm/openjpeg.wasm',
+      'web/pdfjs/pdf.min.mjs', 'web/pdfjs/pdf.worker.min.mjs', 'web/pdfjs/pdf_viewer.mjs', 'web/pdfjs/pdf_viewer.css',
+      'web/pdfjs/images/altText_add.svg', 'web/pdfjs/wasm/openjpeg.wasm',
       'web/pdfjs/wasm/openjpeg_nowasm_fallback.js', 'web/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
       'web/pdfjs/standard_fonts/LiberationSans-Regular.ttf', 'web/pdfjs/iccs/CGATS001Compat-v2-micro.icc']) {
       assert(asset_files.includes(path), path);
