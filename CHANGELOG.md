@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.12 (2026-12-24 11:00)
+
+- New: Added a dedicated Experts page to edit pictures, prompts, skills, sources, and views, with “Start a room with it” and “Refine with AI”.
+- New: Experience docs now support “Add memory” to record host observations or facts directly.
+- Fixed: Missing room main folders now prompt you to choose another folder or clear them, and delivery reports missing paths clearly.
+- Fixed: Bundled PDF viewer stylesheet and toolbar icon assets are now included.
+
 ## 0.7.11 (2026-12-23 21:25)
 
 - Fixed: External bot configuration dialogs no longer close when clicking outside the panel.
