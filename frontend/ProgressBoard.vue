@@ -18,7 +18,10 @@ watch(() => [session.value?.id, session.value?.status, limits.value.elapsed_seco
   elapsed.value = seconds || 0;
   if (status !== "active" || room.value.archived) return;
   const started = Date.now();
-  const timer = setInterval(() => { elapsed.value = (seconds || 0) + Math.floor((Date.now() - started) / 1000); }, 1000);
+  const timer = setInterval(() => {
+    if (typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) return;
+    elapsed.value = (seconds || 0) + Math.floor((Date.now() - started) / 1000);
+  }, 1000);
   cleanup(() => clearInterval(timer));
 }, { immediate: true });
 const paused = computed(() => session.value?.status === "paused");

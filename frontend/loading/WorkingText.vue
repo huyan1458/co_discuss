@@ -25,13 +25,12 @@ const BEAT_MS = 900;
 // then flattens until it barely moves at two minutes; the three-minute warning takes over after that.
 const CALM_AFTER_SECONDS = 10;
 const STILL_AT_SECONDS = 120;
-const LIVELY_LOW_OPACITY = 0.4;
-const STILL_LOW_OPACITY = 0.85;
+const WAVE_TIERS = 4;
 const chars = computed(() => [...props.text]);
-/** The wave's dimmest point: deep while output is fresh, close to solid once it has been quiet for long. */
-const wave_low = computed(() => {
+/** Four discrete calm steps so keyframes keep literal opacity endpoints and stay on the compositor thread. */
+const wave_tier = computed(() => {
   const calm = Math.min(1, Math.max(0, props.silent - CALM_AFTER_SECONDS) / (STILL_AT_SECONDS - CALM_AFTER_SECONDS));
-  return (LIVELY_LOW_OPACITY + calm * (STILL_LOW_OPACITY - LIVELY_LOW_OPACITY)).toFixed(2);
+  return Math.min(WAVE_TIERS - 1, Math.round(calm * (WAVE_TIERS - 1)));
 });
 /** A stable fraction of the cycle from the seed, as a negative delay so the motion starts mid-cycle. */
 const phase = computed(() => {
@@ -55,26 +54,32 @@ onBeforeUnmount(() => clearTimeout(beat_timer));
 </script>
 
 <template>
-  <span class="working-text" :class="{ 'is-muted': muted, 'is-beat': beating }" :style="{ '--working-phase': phase, '--wave-low': wave_low }">
-    <span class="working-chars"><span v-for="(char, index) in chars" :key="index" :style="{ '--i': index }">{{ char }}</span></span>
-    <span v-if="dots" class="working-dots" aria-hidden="true"><i v-for="index in 3" :key="index" :style="{ '--i': index - 1 }">.</i></span>
+  <span class="working-text" :class="[`wave-${wave_tier}`, { 'is-muted': muted, 'is-beat': beating }]" :style="{ '--working-phase': phase }">
+    <span class="working-chars"><span v-for="(char, index) in chars" :key="index" class="working-char" :style="{ '--i': index }">{{ char }}</span></span>
+    <span v-if="dots" class="working-dots" aria-hidden="true"><i v-for="index in 3" :key="index" class="working-dot" :style="{ '--i': index - 1 }">.</i></span>
   </span>
 </template>
 
 <style scoped>
 .working-text { display: inline; }
-.working-chars span { white-space: pre; }
+.working-char { display: inline-block; white-space: pre; }
 .working-dots { margin-left: 1px; }
-.working-dots i { font-style: normal; opacity: 0; }
+.working-dot { display: inline-block; font-style: normal; opacity: 0; }
 /* Chinese labels are only a few characters long, so each one lags well behind the last for the wave to show. */
-html[data-theme^="channel"] .working-text:not(.is-muted) .working-chars span {
-  animation: working-wave 1.6s ease-in-out calc(var(--working-phase) + var(--i) * .18s) infinite;
+html[data-theme^="channel"] .working-text:not(.is-muted) .working-char {
+  animation: working-wave-0 1.6s ease-in-out calc(var(--working-phase) + var(--i) * .18s) infinite;
 }
-html[data-theme^="channel"] .working-dots i {
+html[data-theme^="channel"] .working-text.wave-1:not(.is-muted) .working-char { animation-name: working-wave-1; }
+html[data-theme^="channel"] .working-text.wave-2:not(.is-muted) .working-char { animation-name: working-wave-2; }
+html[data-theme^="channel"] .working-text.wave-3:not(.is-muted) .working-char { animation-name: working-wave-3; }
+html[data-theme^="channel"] .working-dot {
   animation: working-dot 1.6s ease-in-out calc(var(--working-phase) + var(--i) * .3s) infinite;
 }
 html[data-theme^="channel"] .working-text.is-beat { animation: working-beat .9s ease-out; }
-@keyframes working-wave { 0%, 100% { opacity: var(--wave-low, .4); } 50% { opacity: 1; } }
+@keyframes working-wave-0 { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
+@keyframes working-wave-1 { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@keyframes working-wave-2 { 0%, 100% { opacity: .7; } 50% { opacity: 1; } }
+@keyframes working-wave-3 { 0%, 100% { opacity: .85; } 50% { opacity: 1; } }
 @keyframes working-dot { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
 @keyframes working-beat { from { color: var(--channel-accent, var(--ui-text-highlighted)); } }
 </style>

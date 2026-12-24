@@ -888,6 +888,9 @@ let earlier_prefetch_timer = 0;
 let earlier_read_generation = 0;
 const earlier_pages = new Map();
 let view_publish_pending = false;
+let view_publish_deferred = false;
+let view_publish_defer_timer = 0;
+const VIEW_DEFER_MAX_MS = 2500;
 // A room ID or configuration cached for one directory source must not survive switching to another.
 let directory_source_generation = 0;
 // Whether each room was at work when the directory was last read, so its turning idle can be announced once.
@@ -2624,14 +2627,63 @@ function message_provenance(message) {
  * opened took ~0.3s for 600 messages, though only the newest cards are drawn. Read-only getters, cached in the closure,
  * so reading one changes nothing a view depends on.
  */
+const MARKDOWN_PREWARM_BUDGET_MS = 4;
+const markdown_prewarm_queue = [];
+const markdown_prewarm_queued = new WeakSet();
+let markdown_prewarm_handle = 0;
+
+function cancel_markdown_prewarm() {
+  markdown_prewarm_queue.length = 0;
+  if (markdown_prewarm_handle && typeof cancelIdleCallback === "function") {
+    cancelIdleCallback(markdown_prewarm_handle);
+  }
+  markdown_prewarm_handle = 0;
+}
+
+function run_markdown_prewarm(deadline) {
+  markdown_prewarm_handle = 0;
+  if (!markdown_prewarm_queue.length) return;
+  if (state.opening_content || (typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling"))) {
+    schedule_markdown_prewarm();
+    return;
+  }
+  const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+  while (markdown_prewarm_queue.length) {
+    const shown = markdown_prewarm_queue.pop();
+    shown?.prewarm_markdown?.();
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - start >= MARKDOWN_PREWARM_BUDGET_MS) break;
+    if (typeof deadline?.timeRemaining === "function" && deadline.timeRemaining() < 2 && now - start >= 1) break;
+  }
+  if (markdown_prewarm_queue.length) schedule_markdown_prewarm();
+}
+
+function schedule_markdown_prewarm() {
+  if (markdown_prewarm_handle || !markdown_prewarm_queue.length || typeof requestIdleCallback !== "function") return;
+  markdown_prewarm_handle = requestIdleCallback(run_markdown_prewarm, { timeout: 1200 });
+}
+
+function enqueue_markdown_prewarm(items) {
+  if (typeof requestIdleCallback !== "function" || !items?.length) return;
+  for (const shown of items) {
+    if (!shown?.needs_markdown_prewarm?.() || markdown_prewarm_queued.has(shown)) continue;
+    markdown_prewarm_queued.add(shown);
+    markdown_prewarm_queue.push(shown);
+  }
+  schedule_markdown_prewarm();
+}
+
 function rendered_on_read(shown, message) {
   let body = null, summary = null;
   const read_body = () => body ??= render_message_body(message);
+  const read_summary = () => summary ??= render_room_markdown(message.summary || "", { visual_label: t('交互式可视化') });
   return Object.defineProperties(shown, {
     rendered_text: { enumerable: true, configurable: true, get: () => read_body().rendered_text },
     visual_blocks: { enumerable: true, configurable: true, get: () => read_body().visual_blocks },
     inline_images: { enumerable: true, configurable: true, get: () => read_body().inline_images },
-    rendered_summary: { enumerable: true, configurable: true, get: () => summary ??= render_room_markdown(message.summary || "", { visual_label: t('交互式可视化') }) },
+    rendered_summary: { enumerable: true, configurable: true, get: read_summary },
+    needs_markdown_prewarm: { value: () => body === null || (Boolean(message.summary) && summary === null) },
+    prewarm_markdown: { value: () => { read_body(); if (message.summary) read_summary(); } },
   });
 }
 
@@ -2661,6 +2713,7 @@ function render_messages(result) {
     rendered_messages.set(message, shown);
     return shown;
   });
+  enqueue_markdown_prewarm(messages);
   // An unchanged transcript keeps its array, so views that depend on it are not recomputed.
   if (messages.length !== state.messages.length || messages.some((message, index) => message !== state.messages[index])) state.messages = messages;
   if (queued_send_visible(state.sending_preview, messages)) state.sending_preview = null;
@@ -2769,6 +2822,7 @@ async function read_message_history(room_id, query, wanted, start_trace, signal)
 
 /** Drop any in-flight or prefetched older-page read when switching rooms, filters or sites. */
 function reset_earlier_reads() {
+  cancel_markdown_prewarm();
   earlier_read_generation++;
   earlier_read = null;
   earlier_prefetch = null;
@@ -2881,7 +2935,21 @@ function prefetch_earlier_messages(room_id = state.room?.id) {
   const job = { key, before, scope, batch: null, raw };
   earlier_prefetch = job;
   raw.then(batch => {
-    if (earlier_prefetch === job) job.batch = batch;
+    if (earlier_prefetch !== job) return;
+    job.batch = batch;
+    if (Array.isArray(batch?.messages)) {
+      const withdrawn = new Map((state.room?.withdrawals || []).map((item) => [item.message_id, item.kind]));
+      const prewarmed = batch.messages.map((message) => {
+        let shown = rendered_messages.get(message);
+        if (!shown) {
+          const kind = withdrawn.get(message.id) || message.withdrawn || "";
+          shown = rendered_on_read({ ...message, withdrawn: kind }, message);
+          rendered_messages.set(message, shown);
+        }
+        return shown;
+      });
+      enqueue_markdown_prewarm(prewarmed);
+    }
   }, () => {
     if (earlier_prefetch === job) earlier_prefetch = null;
   });
@@ -3051,7 +3119,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     if (rebuild) render_messages(history);
     if (details.status === "rejected") throw details.reason;
     if (transcript.status === "rejected") throw transcript.reason;
-    if (room_changed || rebuild) publish_view();
+    if (room_changed || rebuild) publish_view(clock_only && !rebuild ? { deferrable: true } : undefined);
     if (history) schedule_earlier_prefetch(room_id);
     finish_traces("published");
   } catch (error) {
@@ -3232,7 +3300,7 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
     settle_destructions();
     warn_expiring_rooms();
     render_rooms();
-    publish_view();
+    publish_view(!read_room && state.room ? { deferrable: true } : undefined);
     if (directory.last_room !== undefined && !state.room) state.last_room = directory.last_room;
     // A room being destroyed leaves on its own once it has dissolved; a refresh meanwhile does not switch away under it.
     if (state.room && !state.rooms.some((item) => item.id === state.room.id) && !state.destroying.has(state.room.id)) return select_room(visible_rooms()[0]?.id);
@@ -14242,7 +14310,7 @@ async function refresh_live_progress(room_id, revision) {
     // The active room drives its own status lamp. Progress never rewrites the directory list.
     state.room = { ...state.room, free: { ...state.room.free, members: next_members, executions } };
     cache_room_entry(room_views, room_id, state.room);
-    publish_view();
+    publish_view({ deferrable: true });
   } finally {
     live_updates.progress_running = false;
     if (live_updates.progress_dirty) {
@@ -14458,18 +14526,44 @@ async function initialize() {
   // The network coming back (a phone leaving a lift, a laptop waking) reconnects at once.
   window.addEventListener("online", () => { if (!state.connected) reconnect_live_updates({ automatic: true }); });
   window.addEventListener("pageshow", start_live_updates);
+  window.addEventListener("discuss:reader-scrolling", event => {
+    if (!event?.detail) {
+      if (view_publish_deferred) publish_view();
+      if (markdown_prewarm_queue.length) schedule_markdown_prewarm();
+    }
+  });
 }
 
-/** Coalesce synchronous controller changes without waiting for network responses. */
-function publish_view() {
+function clear_deferred_view_publish() {
+  view_publish_deferred = false;
+  if (view_publish_defer_timer && typeof clearTimeout === "function") {
+    clearTimeout(view_publish_defer_timer);
+    view_publish_defer_timer = 0;
+  }
+}
+
+/** Coalesce synchronous controller changes; deferrable progress and clock ticks wait while the reader scrolls. */
+function publish_view(options) {
   if (view_publish_pending) return;
+  if (options?.deferrable && typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) {
+    view_publish_deferred = true;
+    if (!view_publish_defer_timer && typeof setTimeout === "function") {
+      view_publish_defer_timer = setTimeout(() => {
+        view_publish_defer_timer = 0;
+        if (view_publish_deferred) publish_view();
+      }, VIEW_DEFER_MAX_MS);
+    }
+    return;
+  }
+  clear_deferred_view_publish();
   view_publish_pending = true;
   queueMicrotask(flush_view_publish);
 }
 
 /** Finish a queued publication; synchronous bridge operations can make it visible before returning. */
 function flush_view_publish() {
-  if (!view_publish_pending) return;
+  if (!view_publish_pending && !view_publish_deferred) return;
+  clear_deferred_view_publish();
   view_publish_pending = false;
   document.dispatchEvent(new CustomEvent("discuss:view"));
 }

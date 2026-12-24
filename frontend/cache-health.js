@@ -146,7 +146,10 @@ let timer = null, users = 0;
 /** Start the shared clock for one user; returns the function that releases it. */
 export function use_clock() {
   users += 1;
-  if (!timer) timer = setInterval(() => { clock.value = Date.now() / 1000; }, 1000);
+  if (!timer) timer = setInterval(() => {
+    if (typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) return;
+    clock.value = Date.now() / 1000;
+  }, 1000);
   clock.value = Date.now() / 1000;
   return () => {
     users -= 1;

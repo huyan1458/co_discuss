@@ -741,7 +741,8 @@ const FOLLOW_TAIL_THRESHOLD = 70;
 const ROOM_SETTLE_MS = 8000;
 let settle_until = performance.now() + ROOM_SETTLE_MS, moved_by_hand = false;
 // Keep a few screens mounted on either side of the reader and use measured heights for evicted rows.
-const WINDOW_OVERSCAN = 2;
+const WINDOW_OVERSCAN = 3;
+const WINDOW_MIN_ROWS = 44;
 const WINDOW_MAX_ROWS = 100;
 const ESTIMATED_ROW_HEIGHT = 200;
 const LOAD_EARLIER_MARGIN = 2000;
@@ -1138,7 +1139,10 @@ const free_now = ref(Math.floor(Date.now() / 1000));
 watch(() => free_busy.value.length > 0 || free_queued.value.length > 0, (busy, _previous, cleanup) => {
   if (!busy) return;
   free_now.value = Math.floor(Date.now() / 1000);
-  const timer = setInterval(() => { free_now.value = Math.floor(Date.now() / 1000); }, 1000);
+  const timer = setInterval(() => {
+    if (typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) return;
+    free_now.value = Math.floor(Date.now() / 1000);
+  }, 1000);
   cleanup(() => clearInterval(timer));
 }, { immediate: true });
 /**
@@ -1827,7 +1831,10 @@ let recommendation_timer;
 watch(() => recommendations.value.size > 0, (counting_down) => {
   window.clearInterval(recommendation_timer);
   recommendation_timer = counting_down
-    ? window.setInterval(() => { recommendation_clock.value = Date.now(); }, 1000)
+    ? window.setInterval(() => {
+      if (typeof document !== "undefined" && document.documentElement?.hasAttribute?.("data-reader-scrolling")) return;
+      recommendation_clock.value = Date.now();
+    }, 1000)
     : undefined;
 }, { immediate: true });
 onBeforeUnmount(() => window.clearInterval(recommendation_timer));
@@ -3278,9 +3285,21 @@ const settled_window = stable_computed(() => {
   const focus = positions.get(window_focus.value);
   const top = focus == null ? Math.max(0, offsets[count] - height) : offsets[focus];
   const margin = height * WINDOW_OVERSCAN;
-  const start = Math.max(0, row_at(offsets, top - margin), (focus ?? count - 1) - Math.floor(WINDOW_MAX_ROWS / 2));
+  let start = Math.max(0, row_at(offsets, top - margin), (focus ?? count - 1) - Math.floor(WINDOW_MAX_ROWS / 2));
   const bottom = focus == null ? top + height : Math.max(top + height, offsets[focus + 1]);
-  const end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
+  let end = Math.min(count, Math.max(start + 1, row_at(offsets, bottom + margin) + 1), start + WINDOW_MAX_ROWS);
+  const min_rows = Math.min(count, WINDOW_MIN_ROWS);
+  if (end - start < min_rows) {
+    if (focus == null) {
+      end = count;
+      start = Math.max(0, end - min_rows);
+    } else {
+      const before_rows = Math.floor((min_rows - 1) / 2);
+      start = Math.max(0, Math.min(start, focus - before_rows));
+      end = Math.min(count, Math.max(end, start + min_rows));
+      if (end - start < min_rows) start = Math.max(0, end - min_rows);
+    }
+  }
   return { start, end, before: Math.max(0, offsets[start]), after: Math.max(0, offsets[count] - offsets[end]) };
 });
 
@@ -3541,6 +3560,15 @@ function write_scroll(element, top) {
 }
 // The last position the page wrote, kept until a scroll of someone else's: its scroll event records no reading position.
 let own_top = null;
+/** Broadcast active transcript scrolling so ambient animations and deferrable background ticks stand aside. */
+function set_global_reader_scrolling(active) {
+  if (typeof document !== "undefined") {
+    document.documentElement?.toggleAttribute?.("data-reader-scrolling", active);
+  }
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("discuss:reader-scrolling", { detail: active }));
+  }
+}
 /** One of the reader's scroll events: hold the page back until they stop. */
 function mark_reader_scroll() {
   last_scroll_at = performance.now();
@@ -3549,6 +3577,7 @@ function mark_reader_scroll() {
     reader_scrolling.value = true;
     cancel_trim();
     transcript.value?.setAttribute("data-reader-scrolling", "");
+    set_global_reader_scrolling(true);
   }
   arm_settle();
 }
@@ -3593,7 +3622,11 @@ function release_reader() {
       if (retiring.value) trim_frame = requestAnimationFrame(() => { trim_frame = requestAnimationFrame(trim_rows); });
     }
     reader_scrolling.value = false;
+    cached_topbar_height = NaN;
     element?.removeAttribute("data-reader-scrolling");
+    set_global_reader_scrolling(false);
+    if (free_busy.value.length > 0 || free_queued.value.length > 0) free_now.value = Math.floor(Date.now() / 1000);
+    if (recommendations.value.size > 0) recommendation_clock.value = Date.now();
     // Relayed images wait for this before taking their size (web/app.js load_relay_media).
     element?.dispatchEvent(new Event("reader-settled"));
   }
@@ -3835,6 +3868,19 @@ const nav_layout = computed(() => {
 });
 
 /** Only the visible ticks get buttons; grid rows keep the full navigation range scrollable. */
+const nav_labeled_entries = new WeakMap();
+function labeled_nav_entry(item) {
+  if (item.round) return item;
+  let cached = nav_labeled_entries.get(item);
+  if (!cached) {
+    cached = {
+      ...item,
+      label: t('{value1} · {value2} 的发言 #{value3}', { value1: item.group_label, value2: message_name(item.message), value3: item.message.id }),
+    };
+    nav_labeled_entries.set(item, cached);
+  }
+  return cached;
+}
 const nav_windows = computed(() => nav_layout.value.map((section) => {
   const tab_stop = active_message.value ?? view.value.messages[0]?.id;
   const active = section.entries.find((item) => !item.round && item.message.id === tab_stop);
@@ -3843,12 +3889,12 @@ const nav_windows = computed(() => nav_layout.value.map((section) => {
   const entries = end > start ? [section.entries[0], ...section.entries.slice(start + 1, end + 1)] : [];
   if (active && !entries.includes(active)) entries.push(active);
   // Only mounted navigation buttons need a translated accessible name.
-  return { ...section, entries: entries.map(item => item.round ? item : { ...item,
-    label: t('{value1} · {value2} 的发言 #{value3}', { value1: item.group_label, value2: message_name(item.message), value3: item.message.id }) }),
+  return { ...section, entries: entries.map(labeled_nav_entry),
     visible_working: end > start ? section.working.slice(Math.max(0, start - section.entries.length + 1), Math.max(0, end - section.entries.length + 1)) : [] };
 }));
 /** Both viewport sizes come from the same completed layout, before publishing either one to Vue. */
 function update_room_viewports(entries) {
+  cached_topbar_height = NaN;
   let height = nav_height.value, column = fold_column;
   for (const entry of entries) {
     if (entry.target === message_map.value) {
@@ -3890,9 +3936,14 @@ function jump_to_working(item) {
   jump_to(item.id);
 }
 
+let cached_topbar_element = null, cached_topbar_height = NaN;
 /** The glass top bar overlays the transcript, so readable content starts below it. */
 function reading_top(element) {
-  return element.getBoundingClientRect().top + (parseFloat(getComputedStyle(element).getPropertyValue("--channel-topbar-height")) || 0);
+  if (element !== cached_topbar_element || Number.isNaN(cached_topbar_height)) {
+    cached_topbar_element = element;
+    cached_topbar_height = parseFloat(getComputedStyle(element).getPropertyValue("--channel-topbar-height")) || 0;
+  }
+  return element.getBoundingClientRect().top + cached_topbar_height;
 }
 
 // Keep the mounted card list until a node is added or removed.
@@ -3996,7 +4047,10 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => reading_position?.disconnect());
-onBeforeUnmount(() => clearTimeout(settle_timer));
+onBeforeUnmount(() => {
+  clearTimeout(settle_timer);
+  if (reader_scrolling.value) set_global_reader_scrolling(false);
+});
 
 // The transcript's scroll position while it glides to a newly sent message; a later retarget keeps its velocity.
 const glide = useSpring(0, SEND_SPRING);

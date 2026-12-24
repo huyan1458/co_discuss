@@ -49,7 +49,7 @@ let roster_timer = 0;
 function roster_tick() {
   const [low, high] = PACES.roster;
   roster_timer = setTimeout(roster_tick, low + Math.random() * (high - low));
-  if (typeof document === "undefined" || document.hidden) return;
+  if (typeof document === "undefined" || document.hidden || document.documentElement?.hasAttribute?.("data-reader-scrolling")) return;
   const ready = [...roster_pets].filter((pet) => pet.idle_ready());
   ready[Math.floor(Math.random() * ready.length)]?.idle();
 }
@@ -124,7 +124,7 @@ function idle() {
 /** Whether this pet may take the roster's turn: on screen, not moving, not under the pointer. */
 function idle_ready() {
   const element = root.value;
-  if (!element?.isConnected || move.value || element.matches(":hover")) return false;
+  if (!element?.isConnected || move.value || document.documentElement?.hasAttribute?.("data-reader-scrolling") || element.matches(":hover")) return false;
   const box = element.getBoundingClientRect();
   return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
 }
@@ -180,7 +180,7 @@ onBeforeUnmount(() => { leave_roster(handle); clearTimeout(idle_timer); clearTim
         <span class="card-pet-breath">
           <template v-if="mark">
             <span class="card-pet-mark" :class="{ 'is-pixel': pixel }" v-html="mark" />
-            <span class="card-pet-eyes" :class="[`is-${eye_kind}`, { 'is-pixel-box': pixel }]" :style="eye_style"><i /><i /></span>
+            <span class="card-pet-eyes" :class="[`is-${eye_kind}`, { 'is-pixel-box': pixel }]" :style="eye_style"><i class="card-pet-eye" /><i class="card-pet-eye" /></span>
           </template>
           <img v-else-if="icon" class="card-pet-icon" :src="icon" alt="" />
         </span>

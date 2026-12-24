@@ -8847,3 +8847,80 @@ test("drop_attachments sets dropEffect to copy on file dragover and clears hint 
   assert.equal(box.dataset.dropHint, undefined);
   assert.deepEqual(added, [[dataTransfer.files, dropTarget]]);
 });
+
+test("scroll-aware view publish defers background progress ticks during scroll and prewarms Markdown in idle slices", async () => {
+  let scrolling = true, events = 0;
+  const timers = [], idle_tasks = [];
+  let now = 0;
+  const context = vm.createContext({
+    state: { opening_content: null, room: { id: "r1", withdrawals: [] }, messages: [], question_previews: [] },
+    view_publish_pending: false, view_publish_deferred: false, view_publish_defer_timer: 0, VIEW_DEFER_MAX_MS: 2500,
+    earlier_read_generation: 0, earlier_read: null, earlier_prefetch: null, earlier_prefetch_timer: 0,
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    document: {
+      documentElement: { hasAttribute: name => name === "data-reader-scrolling" && scrolling },
+      dispatchEvent(event) { if (event.type === "discuss:view") events++; },
+    },
+    queueMicrotask,
+    setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({ id, fn, delay, cleared: false }); return id; },
+    clearTimeout: id => { const item = timers.find(entry => entry.id === id); if (item) item.cleared = true; },
+    performance: { now: () => now },
+    requestIdleCallback: fn => { const id = idle_tasks.length + 1; idle_tasks.push({ id, fn, cancelled: false }); return id; },
+    cancelIdleCallback: id => { const item = idle_tasks.find(entry => entry.id === id); if (item) item.cancelled = true; },
+    t: s => s,
+    render_message_body: message => { now += 2.5; return { rendered_text: `<p>${message.text}</p>`, visual_blocks: [], inline_images: new Set() }; },
+    render_room_markdown: text => `<p>${text}</p>`,
+    queued_send_visible: () => false,
+  });
+  vm.runInContext(source.slice(source.indexOf("const MARKDOWN_PREWARM_BUDGET_MS ="), source.indexOf("/** The read of one transcript batch")), context);
+  vm.runInContext(source.slice(source.indexOf("function reset_earlier_reads("), source.indexOf("/** Keep conditional pages")), context);
+  vm.runInContext(source.slice(source.indexOf("function clear_deferred_view_publish("), source.indexOf("/** Start a browser-only diagnostic")), context);
+
+  context.publish_view({ deferrable: true });
+  await Promise.resolve();
+  assert.equal(events, 0, "deferrable publish waits while data-reader-scrolling is set");
+  assert.equal(timers.length, 1);
+
+  // Urgent publish overrides deferral immediately and clears the safety timer.
+  context.publish_view();
+  await Promise.resolve();
+  assert.equal(events, 1);
+  assert.equal(timers[0].cleared, true);
+
+  // Another deferrable tick waits until scrolling ends and flushes once on settle.
+  context.publish_view({ deferrable: true });
+  context.publish_view({ deferrable: true });
+  await Promise.resolve();
+  assert.equal(events, 1);
+  scrolling = false;
+  context.publish_view();
+  await Promise.resolve();
+  assert.equal(events, 2);
+
+  // Idle Markdown prewarm pauses while scrolling, then warms newest-first within the 4 ms slice budget.
+  let body_renders = 0;
+  context.render_message_body = message => {
+    body_renders++;
+    now += 2.5;
+    return { rendered_text: `<p>${message.text}</p>`, visual_blocks: [], inline_images: new Set() };
+  };
+  scrolling = true;
+  context.render_messages({
+    messages: [{ id: 1, text: "older" }, { id: 2, text: "middle" }, { id: 3, text: "newest", summary: "sum" }],
+    total: 3, pages: 1,
+  });
+  assert.equal(body_renders, 0, "render_messages stays lazy on the critical path");
+  assert.equal(idle_tasks.length, 1);
+  idle_tasks.shift().fn({ timeRemaining: () => 10 });
+  assert.equal(body_renders, 0, "idle slice yields while scrolling");
+  assert.equal(idle_tasks.length, 1);
+
+  scrolling = false;
+  idle_tasks.shift().fn({ timeRemaining: () => 10 });
+  assert.equal(body_renders, 2, "4 ms budget warms two messages (2 x 2.5 ms >= 4 ms) newest-first");
+  assert.equal(idle_tasks.length, 1, "remaining older message reschedules for the next idle slice");
+  idle_tasks.shift().fn({ timeRemaining: () => 10 });
+  assert.equal(body_renders, 3);
+  assert.equal(context.state.messages[0].rendered_text, "<p>older</p>");
+  assert.equal(body_renders, 3, "reading rendered_text hits the prewarmed closure cache without re-parsing");
+});

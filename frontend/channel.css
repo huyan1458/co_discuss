@@ -200,14 +200,14 @@ html[data-theme^="channel"] .channel-directory-menu [data-slot="itemTrailingIcon
 /* A room's state is a dot after its time, in a slot every row keeps (empty when nothing to show), so times line up
    and the dot never pushes the time aside (user #16181). Only what asks for the user is coloured. */
 .channel-room-attention { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.channel-room-dot { --lamp: transparent; flex-shrink: 0; width: var(--status-dot); height: var(--status-dot); margin-inline-end: 1px; border-radius: 50%; background: var(--lamp); }
+.channel-room-dot { --lamp: transparent; flex-shrink: 0; width: var(--status-dot); height: var(--status-dot); margin-inline-end: 1px; border-radius: 50%; background: var(--lamp); contain: layout style; }
 .channel-room-attention[data-attention="running"] .channel-room-dot { --lamp: var(--status-running); }
 .channel-room-attention:is([data-attention="waiting_user"], [data-attention="awaiting"]) .channel-room-dot { --lamp: var(--status-waiting); }
 .channel-room-attention[data-attention="new"] .channel-room-dot { --lamp: var(--status-new); }
 .channel-room-attention:is([data-attention="failed"], [data-attention="order"]) .channel-room-dot { --lamp: var(--status-error); }
 .channel-room-attention[data-attention="quota"] .channel-room-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--status-idle); }
 .channel-room-attention[data-running]:not([data-attention="quota"]) .channel-room-dot,
-.is-primary > .pb-dot, .is-primary .pb-status-line .pb-dot, .analytics-live-dot.is-running { position: relative; animation: channel-room-breathe 2s ease-in-out infinite; }
+.is-primary > .pb-dot, .is-primary .pb-status-line .pb-dot, .analytics-live-dot.is-running { position: relative; contain: layout style; animation: channel-room-breathe 2s ease-in-out infinite; }
 /* The glow is rasterized once; only the opacity of the dot and its glow changes. */
 .channel-room-attention[data-running]:not([data-attention="quota"]) .channel-room-dot::after,
 .is-primary > .pb-dot::after, .is-primary .pb-status-line .pb-dot::after, .analytics-live-dot.is-running::after {
@@ -788,7 +788,7 @@ html[data-motion="off"] .channel-working-jump .channel-jump-tick { opacity: .6; 
 .channel-round-range { position: relative; grid-column: 1; grid-row: 1 / -1; padding: 0; border-radius: 2px; }
 .channel-round-number { position: absolute; top: calc(50% - 6px); top: round(nearest, calc(50% - 6px), 1px); right: 12px; color: #9299a5; font-size: 11px; line-height: 12px; font-variant-numeric: tabular-nums; }
 .channel-message-jump { grid-column: 2; display: flex; align-items: center; justify-content: flex-start; width: 100%; height: var(--nav-entry-height); min-height: var(--nav-entry-height); padding: 0 0 0 4px; border-radius: 2px; }
-.channel-jump-tick { display: block; flex-shrink: 0; width: 8px; height: 1px; border-radius: 1px; background: var(--navigation-tick-fill, #a0a6af); transform-origin: left center;
+.channel-jump-tick { display: block; flex-shrink: 0; width: 8px; height: 1px; border-radius: 1px; background: var(--navigation-tick-fill, #a0a6af); transform-origin: left center; contain: layout style;
   /* NAV_SPRING (ChannelDiscussion.vue) sampled as a curve; it runs on the compositor. Height (1px ↔ 1.5px snaps to whole
      pixels anyway) switches at once, so moving the reading tick does not relayout the map every frame. */
   transition: transform .25s linear(0, .057, .183, .33, .472, .598, .702, .785, .849, .896, .931, .955, .972, .983, .991, .995, 1), opacity .25s linear(0, .057, .183, .33, .472, .598, .702, .785, .849, .896, .931, .955, .972, .983, .991, .995, 1); }
@@ -2706,3 +2706,32 @@ ol[data-slot="viewport"] { z-index: 2050; }
 .channel-experience-reference > summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-experience-reference > button { display: block; color: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 0; cursor: pointer; }
 .channel-experience-draft > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* Pause ambient breathing, pet idle loops and status waves while the reader scrolls, resuming in phase on settle.
+   Every selector ends in an explicit class (no `*`, bare tag names, or `:is()` combinators) so toggling
+   `[data-reader-scrolling]` on `<html>` invalidates only these ~25 nodes instead of walking the transcript DOM. */
+html[data-reader-scrolling] .channel-room-dot,
+html[data-reader-scrolling] .channel-room-dot::after,
+html[data-reader-scrolling] .pb-dot,
+html[data-reader-scrolling] .pb-dot::after,
+html[data-reader-scrolling] .analytics-live-dot,
+html[data-reader-scrolling] .analytics-live-dot::after,
+html[data-reader-scrolling] .channel-working-jump > .channel-jump-tick,
+html[data-reader-scrolling] .moss-avatar.is-running,
+html[data-reader-scrolling] .moss-window-card-lamp,
+html[data-reader-scrolling] .moss-window-tab-dot,
+html[data-reader-scrolling] .island-dot,
+html[data-reader-scrolling] .working-char,
+html[data-reader-scrolling] .working-dot,
+html[data-reader-scrolling] .card-pet-breath,
+html[data-reader-scrolling] .card-pet-body,
+html[data-reader-scrolling] .card-pet-body-box,
+html[data-reader-scrolling] .card-pet-shadow,
+html[data-reader-scrolling] .card-pet-eyes,
+html[data-reader-scrolling] .card-pet-eye,
+html[data-reader-scrolling] .card-pet-zzz,
+html[data-reader-scrolling] .pet-own-eye-shape,
+html[data-reader-scrolling] .channel-sidebar .animate-pulse,
+html[data-reader-scrolling] .channel-inspector .animate-pulse {
+  animation-play-state: paused !important;
+}
