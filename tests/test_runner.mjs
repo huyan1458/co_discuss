@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { room_text, room_payload } from '../runner/room_text.mjs';
 import { DEFAULT_REVIEW_DUTY_TEXT, EXPERIENCE_REVIEW_DUTY, occurrence, proactive_settings, revise_proactive_list, scheduled_duties, steward_proactive_tick } from '../runner/steward_proactive.mjs';
 
+test('local query and CLI errors preserve browser metadata and structured status', async () => {
+  const { launch_failure } = await import('../runner/discussion_launch.mjs');
+  assert.equal(launch_failure([], new Error('plain')), 'plain');
+  const error = Object.assign(new Error('stale'), { code: 'changed', http_status: 409, details: { revision: 4 } });
+  const body = { error: 'stale', code: 'changed', http_status: 409, revision: 4 };
+  assert.deepEqual(JSON.parse(launch_failure([], error)), body);
+  assert.deepEqual(JSON.parse(launch_failure(['--browser'], error)), { ...body, launch: { stage: 'not_started' } });
+});
+
 test('room-owned reasons carry source templates while replies and truncated text retain original content', () => {
   const reason = room_text('投递失败：{detail}', { detail: 'external error 原文' });
   assert.equal(reason, '投递失败：external error 原文');
@@ -9648,6 +9657,18 @@ test('validate_config and FreeRoomRunner decouple room startup from missing cwd'
   const failed = fixture.state.executions.find(item => item.status === 'failed');
   assert.ok(failed, 'execution status should be failed when cwd is missing');
   assert.match(failed.result || '', /工作目录不存在：/);
+
+  // A remote bot ignores cwd changes in member-context (e.g. after migrating user profiles).
+  const bot_fixture = await free_fixture(t);
+  bot_fixture.config.participants = { Grok: { adapter: 'grok_bot', cwd: 'C:\\Users\\huyan1458\\.codiscuss-workspace\\Musk-0a83fb' } };
+  bot_fixture.config.members = { Grok: { token: 'grok-credential'.repeat(3) } };
+  bot_fixture.store.db.prepare('INSERT INTO metadata VALUES (?,?)').run(
+    'member-context:Grok',
+    JSON.stringify(['grok_bot', '', '', 'c:/users/administrator/.codiscuss-workspace/musk-0a83fb', '', '']),
+  );
+  const bot_runner = new FreeRoomRunner(bot_fixture.config, bot_fixture.store, async () => ({ status: 'accepted' }));
+  bot_runner.adopt(bot_fixture.config);
+  assert.equal(bot_runner.context_errors.has('Grok'), false);
 });
 
 test('a paused free execution stops its turn, waits, and resumes the same execution in its session with the owner words', async t => {

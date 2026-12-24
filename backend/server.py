@@ -87,6 +87,7 @@ from .object_storage import (DOWNLOAD_SECONDS, OBJECT_MAX_BYTES, ObjectMissing, 
                              object_storage_quota_mib, object_storage_retention_days, object_storage_threshold_mib,
                              storage_http_error, storage_url)
 from . import object_storage as storage_admin
+from .local_queries import LocalQueries, reusable_read
 from .free_room import note_interjection_reads, record_bot_handoff_failure, save_relay_receipt
 from .room_links import list_links
 from .free_room import insert_request, require_owner_or_host
@@ -8158,6 +8159,7 @@ class DiscussionServer(ThreadingHTTPServer):
         if local_launch and (address[0] != "127.0.0.1" or hub):
             raise ValueError(Text('本机启动入口须绑定 127.0.0.1'))
         self.local_launch = local_launch
+        self.local_queries = LocalQueries(ROOT / "runner" / "local_queries.mjs")
         # Project media the local page may play: ticket -> (path, size, mtime_ns, content_type, name, expires).
         self.media_tickets = {}
         # Project pages opened in a tab of the computer's own browser: ticket -> (project folder, expires).
@@ -8222,6 +8224,7 @@ class DiscussionServer(ThreadingHTTPServer):
 
     def server_close(self):
         """Release streaming clients when the HTTP server stops."""
+        self.local_queries.close()
         with self.hub.updates:
             self.updates_closed = True
             self.hub.updates.notify_all()
@@ -9793,15 +9796,26 @@ class DiscussionHandler(BaseHTTPRequestHandler):
             arguments.append("--browser")
         if configuration_locked:
             arguments.append("--configuration-locked")
-        if payload is not None:
-            arguments.append("--stdin")
         timeout = (HIRE_LAUNCH_TIMEOUT if command == "room-invite" and (payload or {}).get("service") else
                    DIRECTORY_PICKER_TIMEOUT if command == "pick-directory" else
                    MEDIA_GENERATION_TIMEOUT if command in MEDIA_GENERATION_COMMANDS and not (payload or {}).get("async") else LOCAL_LAUNCH_TIMEOUT)
         try:
-            result = subprocess.run(arguments, input=json.dumps(payload) if payload is not None else None,
-                                    capture_output=True, encoding="utf-8", timeout=timeout,
-                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            data = json.dumps(payload) if payload is not None else None
+            result = None
+            if reusable_read(command, payload):
+                start = time.monotonic()
+                try:
+                    result = self.server.local_queries.run(arguments[2:], data, timeout)
+                except BrokenPipeError:
+                    # A mismatched or broken helper must not disable the original CLI.
+                    timeout -= time.monotonic() - start
+                    if timeout <= 0:
+                        raise subprocess.TimeoutExpired(arguments, timeout)
+            if result is None:
+                if payload is not None:
+                    arguments.append("--stdin")
+                result = subprocess.run(arguments, input=data, capture_output=True, encoding="utf-8", timeout=timeout,
+                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except FileNotFoundError as error:
             raise ValueError(Text('本机启动需要 Node.js 24+，请安装并加入 PATH')) from error
         except subprocess.TimeoutExpired as error:

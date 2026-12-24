@@ -358,8 +358,8 @@ function codex_expected(level, { cwd, external, library, offline, group }, windo
   if (level === 'full') return { name: '', args: ['--dangerously-bypass-approvals-and-sandbox'] };
   const base = level === 'read' ? ':read-only' : ':workspace';
   const fs = '":root"="read","/fixture/refs"="read","/fixture/out"="write","/fixture/draft"="write","/fixture/knowledge"="write"'
-    + (level === 'own' ? '' : project_skills(cwd).map(path => ',"' + path + '"="read"').join(''))
-    + (group ? ',"/fixture/empty/.agents"="read"' : '');
+    + (level === 'own' || windows ? '' : project_skills(cwd).map(path => ',"' + path + '"="read"').join(''))
+    + (group && !windows ? ',"/fixture/empty/.agents"="read"' : '');
   return { name: 'PROFILE', args: ['-c', 'default_permissions="PROFILE"', '-c',
     'permissions.PROFILE={extends="' + base + '",filesystem={' + fs + '},network={enabled=true}}',
     ...(level === 'auto' ? ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"'] : ['-c', 'approval_policy="never"']),
@@ -698,4 +698,22 @@ test('DeepSeek Harness restricted access with an unknown, older or newer unverif
     warning: newer_tpl.replace('{software}', 'DeepSeek Harness').replace('{version}', '0.4.0').replace('{verified}', DSH_VERSION),
     warning_text: { template: newer_tpl, params: { software: 'DeepSeek Harness', version: '0.4.0', verified: DSH_VERSION } },
   });
+});
+
+test('codex_cli on win32 locks only existing reserved paths and skips missing files/dirs', async () => {
+  const paths = fixture('codex_cli', 'codex-win32-existing-only');
+  const { config, task } = inputs('codex_cli', 'write', 'member', paths);
+  const existingFile = join(config.cwd, '.codex', 'config.toml');
+  const existingDir = join(config.cwd, '.claude', 'skills');
+  mkdirSync(join(config.cwd, '.codex'), { recursive: true });
+  writeFileSync(existingFile, 'model = "gpt-6.3-astra"\n');
+  mkdirSync(existingDir, { recursive: true });
+  const result = await launch(config, { ...task, platform: 'win32' }, paths.home);
+  const permArg = result.args.find(a => a.startsWith('permissions.'));
+  assert.ok(permArg, 'expected permissions profile arg');
+  const norm = p => p.replaceAll('\\', '/');
+  assert.ok(permArg.includes(`${JSON.stringify(norm(existingFile))}="read"`), 'existing .codex/config.toml should be locked');
+  assert.ok(permArg.includes(`${JSON.stringify(norm(existingDir))}="read"`), 'existing .claude/skills should be locked');
+  assert.ok(!permArg.includes('.codex/hooks.json'), 'missing .codex/hooks.json must be skipped on win32');
+  assert.ok(!permArg.includes('.claude/settings.local.json'), 'missing .claude/settings.local.json must be skipped on win32');
 });

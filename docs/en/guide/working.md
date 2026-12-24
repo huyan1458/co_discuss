@@ -29,6 +29,8 @@ The room owner can also use “Project access”, “Model”, and “Reasoning 
 
 ### 2. Understand main lines, branches, and assignment labels
 
+In desktop browsers with native scroll anchoring, consecutive mouse wheel steps add up as you scroll through messages. Press a key or mouse button to stop the motion. Turn off site animations or enable reduced motion in your system to scroll immediately.
+
 Room work can run on several lines in parallel. Labels at the top of a card show which line the work belongs to and what should happen when it finishes.
 
 - **Main line and branches.** The host’s speaking order, including a sequential handoff, and your `@all-seq` messages are on the **main line**. You or the host directly mentioning a member creates a **branch**. A branch does not use a place in the speaking order and can run alongside the main line.

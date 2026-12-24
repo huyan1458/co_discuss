@@ -18,7 +18,7 @@ import { locale, t } from "../frontend/i18n.js";
 import catalog from "../bundled/catalog.json" with { type: "json" };
 import { host_allowed } from "../runner/host_permissions.mjs";
 import { PINYIN_QUERY, pinyin_match } from "../runner/pinyin.mjs";
-import { workflow_problem } from "../frontend/workflow-library.js";
+import { workflow_problem, workflow_card_unavailable, workflow_key } from "../frontend/workflow-library.js";
 import { answer_stages, close_deploy, confirm_deploy, deploy_source, direct_stage_preview, generate_site_password, legacy_stage_entry, valid_site_password, load_room_sites, merge_answer_files, open_deploy, resolve_staged_entry, sites_state } from "../frontend/sites.js";
 import { compare_versions, version_mismatch_notice } from "../frontend/version-notice.js";
 import { member_protection } from "../frontend/external-guests.js";
@@ -4071,6 +4071,26 @@ test("manual invitations and rejoin reuse the original token after ambiguous res
   assert.equal(f.context.member_credentials('one')['Codex-2'].token, inputs[2].payload.token);
 });
 
+test("batch invitations publish both lists before admission and roll back only the failed seat", async () => {
+  const f = theme_fixture(), c = f.context, admitted = {};
+  c.test_state.room = { id: "one", members: [], free: { members: [] }, speaking_order: { items: [], movable: [] } };
+  c.window.discuss_backup = { adapter_profile: () => null };
+  let finish;
+  Object.assign(c, { launch_options: () => ({ participants: {} }), publish_view() {}, refresh_room: async () => {},
+    load_room_models() {}, notify() {}, local_launch_request: (_, payload) => new Promise(resolve => {
+      assert.equal(payload.batch.length, 3);
+      finish = resolve;
+    }) });
+  const pending = c.invite_batch({ picks: ["Codex", "Claude", "Antigravity"].map(name => ({ name, project_access: "read" })), admitted });
+  assert.equal(c.shown_room().members.length, 3);
+  assert.equal(c.shown_room().speaking_order.items.filter(item => item.state === "joining").length, 3);
+  finish({ free: { members: [{ name: "Codex", id: 1 }, { name: "Antigravity", id: 2 }], labels: {}, descriptions: {} },
+    results: [{ member: "Codex" }, { error: "failed" }, { member: "Antigravity" }] });
+  await pending;
+  assert.equal(c.shown_room().members.map(item => item.name).join(), "Codex,Antigravity");
+  assert.equal(c.shown_room().speaking_order.items.length, 2);
+});
+
 test("automatic invitations keep explicit project permissions across an uncertain retry", async () => {
   const f = theme_fixture(), inputs = [], members = [];
   f.context.test_state.room = { id: 'one', mode: 'free', free: { members } };
@@ -4096,6 +4116,42 @@ test("automatic invitations keep explicit project permissions across an uncertai
   await f.context.invite_member({ name: 'Codex', access: 'runner', session_id: ' thread-from-history ' });
   assert.equal(inputs[3].payload.participants[inputs[3].payload.name].session_id, 'thread-from-history', 'the runner resumes the existing conversation');
   assert.match(f.notified.at(-1)[1], /原会话/);
+});
+
+test("manual member invite sends label and description together and runner toast uses display name", async () => {
+  const f = theme_fixture(), c = f.context, requests = [];
+  c.test_state.room = { id: 'one', mode: 'free', members: [], free: { members: [] }, labels: {}, descriptions: {} };
+  f.storage.set('discuss-access:one', 'owner-secret');
+  c.window.discuss_backup = { adapter_profile: () => null };
+  c.write_label_draft('Codex', '欧包');
+  c.write_description_draft('Codex', '负责审查');
+  Object.assign(c, {
+    refresh_room: async () => {},
+    launch_options: () => ({ participants: {} }),
+    request_json: async (path, payload) => {
+      requests.push({ path, payload });
+      return {
+        members: [{ id: 10, name: payload.name, status: 'active', access: 'manual' }],
+        labels: { [payload.name]: payload.label },
+        descriptions: { [payload.name]: payload.description },
+      };
+    },
+    local_launch_request: async (_, payload) => ({
+      free: {
+        members: [{ id: 11, name: payload.name, status: 'active', access: 'runner' }],
+        labels: { [payload.name]: '小蜗' },
+        descriptions: {},
+      },
+    }),
+  });
+  await c.invite_member({ name: 'Codex', access: 'manual' });
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].path.endsWith('/members'));
+  assert.equal(requests[0].payload.label, '欧包');
+  assert.equal(requests[0].payload.description, '负责审查');
+  assert.equal(c.test_state.room.labels[requests[0].payload.name], '欧包');
+  await c.invite_member({ name: 'Antigravity', access: 'runner' });
+  assert.match(f.notified.at(-1)[1], /^小蜗 已加入/);
 });
 
 for (const recovery of [false, true]) test(`local defaults exclude session bindings and launch drafts are consumed after ${recovery ? 'saved-request recovery' : 'successful creation'}`, async () => {
@@ -4625,10 +4681,21 @@ test('updating an expert preset saves edited display names without leaking secon
 /** Invite dialog fixture for the shared member board. */
 function participant_connection_fixture(props = {}) {
   const view = ref({ room: { id: "one", members: [] }, launch: { available: true, profiles: {}, workspace: {} } });
+  for (const platform of ["Codex", "Claude"]) view.value.launch.profiles[platform] = { adapter: "claude", executable: "fixture" };
   const pending = ref(""), calls = [];
   const controls = { fail_invite_at: 0 };
   const invites = [];
   const act = async (name, payload) => {
+    if (name === "invite_batch" && controls.invite_batch) return controls.invite_batch(payload);
+    if (name === "invite_batch" && vm.runInContext("invite_workflow.value", dialog)) {
+      for (const pick of payload.picks) {
+        const card = vm.runInContext("invite_picks.value", dialog).find(item => item.name === pick.name).card;
+        const workflow_members = {};
+        const ok = await act("invite_member", { ...pick, card, workflow_members });
+        if (ok || workflow_members[card]) payload.admitted[pick.name] = workflow_members[card] || pick.name;
+      }
+      return true;
+    }
     calls.push(name);
     if (name === "invite_member") invites.push(payload.name);
     if (name === "invite_member" && calls.filter((item) => item === "invite_member").length === controls.fail_invite_at) return false;
@@ -4637,13 +4704,27 @@ function participant_connection_fixture(props = {}) {
   };
   // No external user in these rooms: the guest store stays empty.
   const dialog = vm.createContext({ computed, ref, watch, onBeforeUnmount() {}, defineProps: () => props, defineModel: () => ref(false),
-    access_unoffered, member_default_access, roster_platform_group, catalog: { experts: [] }, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
-    inject: () => ({ view, bridge: { launch_clients: {}, platform_of: (name) => name.split("-")[0],
+    workflow_card_unavailable, workflow_key, access_unoffered, member_default_access, roster_platform_group, catalog: { experts: [] }, use_guest_state: () => ({ state: ref(null), operations: ref({}) }),
+    inject: () => ({ view, bridge: { platform_configured: () => true, launch_clients: {}, platform_of: (name) => name.split("-")[0],
       unique_instance: (base, taken) => { let name = base; for (let number = 2; taken.has(name); number++) name = `${base}-${number}`; return name; } }, pending, act }) });
   const invite_dialog = readFileSync(new URL("../frontend/InviteDialog.vue", import.meta.url), "utf8");
   vm.runInContext(invite_dialog.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*;$/gm, ""), dialog);
   return { dialog, view, calls, invites, controls };
 }
+
+test("runner invitations close immediately while the batch is still pending", async () => {
+  const f = participant_connection_fixture();
+  let resolve;
+  f.controls.on_action = () => new Promise(done => { resolve = done; });
+  vm.runInContext("inviting.value = true", f.dialog);
+  await nextTick();
+  vm.runInContext('invite_picks.value = ["Codex", "Claude"].map(name => ({ name, mode: "cli" }))', f.dialog);
+  const invitation = f.dialog.invite();
+  assert.equal(vm.runInContext("inviting.value", f.dialog), false);
+  assert.deepEqual(f.calls, ["invite_batch"]);
+  resolve(true);
+  await invitation;
+});
 
 test("batch invitation stops at the first failure and keeps the remaining picks for a retry", async () => {
   const { dialog: context, calls, controls } = participant_connection_fixture();
@@ -4655,6 +4736,49 @@ test("batch invitation stops at the first failure and keeps the remaining picks 
   assert.deepEqual(calls, ["invite_member", "invite_member", "refresh"]);
   assert.equal(vm.runInContext("invite_picks.value.map((pick) => pick.name).join()", context), "Claude,Antigravity");
   assert.equal(vm.runInContext("invited_manual.value.join()", context), "Codex");
+});
+
+test('workflow invitations use real batch receipts, preserve failed drafts and bind renamed seats on retry', async () => {
+  const f = participant_connection_fixture(), c = theme_fixture().context;
+  const bridge = vm.runInContext('bridge', f.dialog);
+  const workflow = { id: 'writing', agents: [{ card: 'writer', name: 'Codex-writer' }, { card: 'editor', name: 'Claude-editor' }] };
+  Object.assign(bridge, { local_request: async () => workflow, workflow_preset: ({ card, ...preset }) => preset,
+    apply_expert_preset(name) { f.view.value.launch.profiles[name] = { adapter: 'claude', executable: 'fixture' }; } });
+  const batches = [], enabled = [];
+  c.test_state.room = { id: 'one', members: [], free: { members: [] } };
+  c.window.discuss_backup = { adapter_profile: () => null };
+  const drafts = vm.runInContext('({ labels: label_drafts, descriptions: description_drafts })', c);
+  for (const { name, card } of workflow.agents) {
+    drafts.labels[name] = card;
+    drafts.descriptions[name] = card + ' role';
+  }
+  Object.assign(c, { launch_options: () => ({ participants: {} }), publish_view() {}, refresh_room: async () => {}, notify() {},
+    local_launch_request: async (operation, { batch }) => {
+      assert.equal(operation, 'room-member');
+      batches.push(Array.from(batch, item => item.name));
+      const first = batches.length === 1;
+      const member = first ? 'Codex-writer2' : 'Claude-editor2';
+      if (!first) drafts.labels['Claude-editor'] = 'new draft';
+      return { results: first ? [{ member }, { error: 'rejected' }] : [{ member }],
+        free: { members: [{ id: batches.length, name: member }], labels: {}, descriptions: {} } };
+    } });
+  f.controls.invite_batch = c.invite_batch;
+  f.controls.on_action = async (action, payload) => {
+    if (action === 'enable_room_workflow') enabled.push({ ...payload.members });
+    return true;
+  };
+  vm.runInContext('inviting.value = true', f.dialog);
+  await nextTick();
+  await f.dialog.choose_workflow('writing');
+  await f.dialog.invite();
+  assert.equal(enabled.length, 0);
+  assert.deepEqual(Object.keys(drafts.labels), ['Claude-editor']);
+  assert.deepEqual(Object.keys(drafts.descriptions), ['Claude-editor']);
+  await f.dialog.invite();
+  assert.deepEqual(batches, [['Codex-writer', 'Claude-editor'], ['Claude-editor']]);
+  assert.deepEqual(enabled, [{ writer: 'Codex-writer2', editor: 'Claude-editor2' }]);
+  assert.equal(drafts.labels['Claude-editor'], 'new draft');
+  assert.deepEqual(Object.keys(drafts.descriptions), []);
 });
 
 test('workflow invitations isolate partial admissions, retain them on retry and never enable a removed set of cards', async () => {
@@ -4675,7 +4799,7 @@ test('workflow invitations isolate partial admissions, retain them on retry and 
   await f.dialog.invite();
   assert.equal(enabled.length, 0);
   await f.dialog.invite();
-  assert.deepEqual(enabled, [{ id: 'writing', members: { writer: 'Codex-writer-joined', editor: 'Claude-editor-joined' } }]);
+  assert.deepEqual(enabled, [{ id: 'writing', scope: 'global', members: { writer: 'Codex-writer-joined', editor: 'Claude-editor-joined' } }]);
   await nextTick();
   vm.runInContext('inviting.value = true', f.dialog); await nextTick();
   await f.dialog.choose_workflow('writing');
@@ -4716,7 +4840,7 @@ test('a slash workflow request previews cards, recalls members only on confirmat
   assert.equal(vm.runInContext('invite_picks.value.map(pick => pick.name).join()', f.dialog), 'Codex-editor');
   await f.dialog.invite();
   assert.deepEqual(f.calls, ['change_member', 'invite_member', 'enable_room_workflow', 'refresh']);
-  assert.deepEqual(enabled, [{ id: 'writing', members: { writer: 'Claude-old', editor: 'Codex-editor' } }]);
+  assert.deepEqual(enabled, [{ id: 'writing', scope: 'global', members: { writer: 'Claude-old', editor: 'Codex-editor' } }]);
 });
 
 test("model discovery shares executable catalogs without leaking a late response into another software draft", async () => {
@@ -5391,6 +5515,90 @@ test("recently opened rooms catch up incrementally in the background and seconda
   hold_B_messages = null;
   await Promise.all([bg_sync, foreground_B]);
   assert.deepEqual(Array.from(state.messages, m => m.id), [1, 2]);
+});
+
+test("cold room switch applies snapshot before history, caps concurrent local reads at 2, deduplicates settings/storage, and aborts abandoned room reads", async () => {
+  const fixture = update_fixture({ mock_refresh: false }), { context } = fixture;
+  const state = context.test_state;
+  const roomA = { id: "roomA", revision: 1, latest_id: 1, message_count: 1 };
+  const roomB = { id: "roomB", revision: 1, latest_id: 2, message_count: 2 };
+  let active_local = 0, max_local = 0, settings_fetches = 0, storage_fetches = 0;
+  const local_gates = [];
+  let hold_cold_messages = null;
+
+  context.document.getElementById = () => ({ value: "", setAttribute() {} });
+  context.AbortSignal = AbortSignal;
+  context.DOMException = DOMException;
+  context.fetch = async (path, options = {}) => {
+    if (path === "/api/local/settings" && options.method === "GET") settings_fetches++;
+    if (path === "/api/local/storage" && options.method === "GET") storage_fetches++;
+    active_local++;
+    max_local = Math.max(max_local, active_local);
+    const gate = Promise.withResolvers();
+    let aborted = false;
+    const on_abort = () => {
+      aborted = true;
+      gate.reject(options.signal?.reason || new DOMException("Aborted", "AbortError"));
+    };
+    options.signal?.addEventListener("abort", on_abort, { once: true });
+    local_gates.push({ path, body: options.body ? JSON.parse(options.body) : undefined, resolve: () => gate.resolve(), is_aborted: () => aborted });
+    try {
+      await gate.promise;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ total_bytes: 10, limits: {}, rooms: [], workflows: [], daemons: [] }) };
+    } finally {
+      options.signal?.removeEventListener("abort", on_abort);
+      active_local--;
+    }
+  };
+  Object.assign(context, { history: { replaceState() {} }, render_room() {}, render_rooms() {}, select_tab() {},
+    schedule_earlier_prefetch() {}, render_messages: history => { state.messages = history.messages; state.messages_loading = false; } });
+  context.request_json = async (path) => {
+    const url = new URL(path, "http://test.local");
+    if (url.pathname === "/api/rooms") return { rooms: [{ ...roomA }, { ...roomB }] };
+    if (url.pathname === "/api/rooms/last") return {};
+    const id = url.pathname.split("/")[3];
+    if (!url.pathname.endsWith("/messages")) {
+      return { ...(id === "roomA" ? roomA : roomB), experts: {}, free: { members: [{ id: 1, name: "Codex" }] } };
+    }
+    if (id === "roomB" && hold_cold_messages) await hold_cold_messages.promise;
+    return { messages: [{ id: 1, text: `${id}-1` }], has_earlier: false, has_more: false };
+  };
+
+  state.rooms = [{ ...roomA }, { ...roomB }];
+  state.admin.local = true;
+  await context.select_room("roomA");
+
+  // Launch 6 concurrent background `/api/local/*` reads (including duplicate settings & storage, plus roomA reads).
+  const s1 = context.local_launch_request("settings");
+  const s2 = context.local_launch_request("settings");
+  const st1 = context.local_launch_request("storage");
+  const st2 = context.local_launch_request("storage");
+  const daemonsA = context.local_launch_request("room-daemons", { room_id: "roomA", action: "list" });
+  const workflowsA = context.local_launch_request("workflows", { room_id: "roomA", action: "list" });
+  await Promise.resolve();
+  assert.equal(max_local, 2, "at most 2 concurrent background /api/local/* HTTP sockets are used");
+  assert.equal(settings_fetches, 1, "concurrent GET /api/local/settings deduplicates single-flight");
+  assert.equal(storage_fetches, 1, "concurrent GET /api/local/storage deduplicates single-flight");
+
+  // Cold-switch to uncached `roomB` while `history_read` is slow: `room_read` publishes `state.room.free` early so the right rail exits skeleton first,
+  // and `roomA`'s queued background local reads abort immediately instead of spawning subprocesses.
+  hold_cold_messages = Promise.withResolvers();
+  const cold_open = context.select_room("roomB");
+  await assert.rejects(daemonsA, { name: "AbortError" });
+  await assert.rejects(workflowsA, { name: "AbortError" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.room.id, "roomB");
+  assert.equal(Array.isArray(state.room.free?.members), true, "right rail gets room.free before cold history finishes");
+  assert.equal(state.messages_loading, true);
+  hold_cold_messages.resolve();
+  hold_cold_messages = null;
+  await cold_open;
+  assert.equal(state.messages_loading, false);
+  assert.deepEqual(Array.from(state.messages, m => m.text), ["roomB-1"]);
+
+  for (const g of local_gates) g.resolve();
+  await Promise.all([s1, s2, st1, st2]);
+  assert.equal(max_local, 2);
 });
 
 /** Hold real controller requests so UI state can be inspected before server replies. */

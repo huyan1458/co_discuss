@@ -57,7 +57,7 @@ import { member_protection, use_guest_state } from "./external-guests.js";
 
 const { view, bridge, act } = inject("discussion");
 const ACCESS_LABELS = { manual: t("手动接入") };
-const STATUS_LABELS = { active: t("在场"), away: t("暂离") };
+const STATUS_LABELS = { active: t("在场"), away: t("暂离"), joining: t("加入中") };
 const unregistered = awaiting_member;
 /** Desktop shows every status badge (including 在场); phones hide the default present badge to save header space. */
 function status_badge(member) {
@@ -1130,7 +1130,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
         <MemoBlock v-for="member in group.members" :key="member.name" :deps="[card_key(member)]">
         <li class="member-card" :class="[drag_class(member.name), { 'is-away': group.away }]" :data-movable="!group.away && movable_names.includes(member.name) ? '' : undefined" :inert="member.copy_pending || undefined">
           <header class="member-card-head">
-            <button v-if="!group.away && has_order_grip" type="button" class="member-card-grip" :disabled="!movable_names.includes(member.name)"
+            <UIcon v-if="member.copy_pending" name="i-lucide-loader-circle" class="animate-spin" />
+            <button v-else-if="!group.away && has_order_grip" type="button" class="member-card-grip" :disabled="!movable_names.includes(member.name)"
               :aria-label="movable_names.includes(member.name) ? t('{value1}，第 {value2} 位；拖动或用上下方向键调整发言顺序', { value1: bridge.display_name(member.name), value2: movable_names.indexOf(member.name) + 1 }) : t('{value1}；讨论或依次回答进行中，请在右栏调整发言顺序', { value1: bridge.display_name(member.name) })"
               :title="movable_names.includes(member.name) ? t('拖动调整成员顺序，右栏发言顺序与 @全体依次 同步') : t('讨论或依次回答进行中，请在右栏调整发言顺序')" @pointerdown="start_drag(member, $event)" @pointermove="move_drag" @pointerup="finish_drag"
               @pointercancel="finish_drag($event, true)" @lostpointercapture="finish_drag($event, true)"
@@ -1167,7 +1168,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
                   :disabled="!access(live(member)).editable" @click="switch_adapter(member, option.value)">{{ option.label }}</button>
               </div>
               <span v-else>{{ access(member).text }}</span>
-              <span v-if="unavailable(member)" class="overview-unavailable" :title="unavailable(member)"> · {{ unavailable(member) }}</span>
               <span v-if="adopted(member)" class="overview-muted" :title="t('从这台电脑上已有的会话接入，续接时沿用该会话的上下文与软件权限')"> · {{ t("接管已有会话") }}</span>
             </dd></div>
             <div class="overview-model-field"><dt>{{ t("模型") }}</dt><dd class="overview-model" :class="{ 'overview-muted': waiting(member.name) }" :title="bridge.participant_model(member.name, room, saved) || undefined"><span>{{ member.access === 'runner' ? bridge.participant_model(member.name, room, saved) || '—' : t('在它自己的会话里设置') }}</span>
@@ -1185,6 +1185,8 @@ watch(() => [room.value.id, is_bot_window.value], () => {
             <!-- The context at the card's end, always; it moves up beside the name only once it runs low (#15303). -->
             <div v-if="member_usage(view, member.name)?.context_used" class="overview-context"><dt>{{ t("上下文") }}</dt><dd><ContextMeter :usage="member_usage(view, member.name)" :member="live(member)" mode="full" /></dd></div>
             </template>
+            <div v-if="unavailable(member)" class="overview-outside" role="status" :title="unavailable(member)">
+              <UIcon name="i-lucide-triangle-alert" /><span>{{ unavailable(member) }}</span></div>
             <div v-if="saved?.participants?.[member.name]?.outside_directory" class="overview-outside" :title="bridge.display_path(saved.participants[member.name].outside_directory)">
               <UIcon name="i-lucide-triangle-alert" /><span>{{ t('在 {path} 工作，房间目录{access}', { path: bridge.display_path(saved.participants[member.name].outside_directory), access: saved.participants[member.name].outside_enforced ? t('只读') : t('只读（仅任务要求，程序拦不住）') }) }}</span></div>
             <!-- A host that keeps failing stalls the room; the owner is told how to hand the role to someone else (应 18). -->
@@ -1570,7 +1572,6 @@ watch(() => [room.value.id, is_bot_window.value], () => {
 .overview-model-feedback { margin: 0; overflow: hidden; color: var(--ui-text-muted); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .overview-model-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ui-border); }
 .overview-muted { color: var(--ui-text-muted); }
-.overview-unavailable { color: var(--ui-warning); }
 .overview-switch { width: max-content; max-width: 100%; }
 .overview-switch button { padding: 0 10px; white-space: nowrap; }
 .overview-external-switch:lang(en) { flex-wrap: wrap; }

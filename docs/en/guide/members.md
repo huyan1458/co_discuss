@@ -6,6 +6,8 @@ On the Room tab you can update several members in succession. Access, model and 
 
 ## Invite members
 
+When you invite only local members that connect automatically, the panel closes immediately. The member list and speaking order show who is joining. You can mention each member once they join. If someone fails to join, a notification explains why. Invite only those who failed again.
+
 The “Members” page of a new room and “Invite AI” in an existing room use the same roster panel. The roster on the left has “Platform”, “API” and “Presets” groups; click a card to select it, and select “+” on a card or double-click it to add it. You can add the same entry more than once, and each copy has its own settings. After you select a member, change its settings below the large card on the right (on a phone, select “Settings” to turn it over). Save presets with “Update” or “Save as” at the top right, or “Save as new expert” under “⋯”. Click the large card to open its profile: every member's profile has its prompt, and an advisor's also lists its sources. Click the name, description or prompt to edit it in place, then select “Update” or “Save as”. Browse a preset’s skill files in its profile. For bundled advisors and read-only presets, the top of the skills section explains why editing is unavailable. Saving a skill file writes directly to the preset without a separate “Update” step. The name `sources` is reserved. For the other steps of creating a room, see [Create a room and choose its settings](rooms.md#1-create-a-room-and-choose-its-settings).
 
 ### Steps

@@ -92,6 +92,26 @@ class RuntimeTests(unittest.TestCase):
             "member_id": self.member_id(name), "client_id": client_id or uuid.uuid4().hex,
         }, self.owner)
 
+    def test_batch_admission_isolates_errors_and_replays(self):
+        batch = [dict(name=f"Codex-{i}", adapter="codex_cli", token=uuid.uuid4().hex,
+                      label=label, description="Review") for i, label in enumerate(["Alpha", "Alpha", "Beta"], 20)]
+        for _ in range(2):
+            status, view = self.request(self.path + "/members", {"batch": batch}, self.owner)
+            self.assertEqual(status, 200, view)
+            self.assertEqual([r.get("member") for r in view["results"]], ["Codex-20", None, "Codex-22"])
+            self.assertNotIn("Codex-21", [m["name"] for m in view["members"]])
+            self.assertEqual(view["descriptions"]["Codex-22"], "Review")
+            self.assertEqual(view["labels"]["Codex-20"], "Alpha")
+
+    def test_single_manual_admission_writes_label_and_description(self):
+        status, view = self.request(self.path + "/members", {
+            "name": "Codex-25", "adapter": "", "access": "manual", "session_mode": "new",
+            "token": uuid.uuid4().hex, "label": "Manual Reviewer", "description": "Checks output",
+        }, self.owner)
+        self.assertEqual(status, 200, view)
+        self.assertEqual(view["labels"]["Codex-25"], "Manual Reviewer")
+        self.assertEqual(view["descriptions"]["Codex-25"], "Checks output")
+
     def invite(self, name):
         token = self.tokens.setdefault(name, uuid.uuid4().hex)
         status, room = self.request(self.path + "/members", {

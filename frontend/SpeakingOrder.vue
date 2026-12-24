@@ -5,7 +5,7 @@ import { reference_name } from './attachment-tokens.js';
  * The room's speaking order, shared by the free-room and discussion boards: who spoke, who speaks now and who is next.
  * The owner drags (or moves with the arrow keys) the members who have not spoken; each row's content comes from the board.
  */
-import { computed, inject, nextTick, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 // `round` numbers this round so later rounds of a plan can be labelled; the discussion board knows it.
 const props = defineProps({ away: { type: Array, default: () => [] }, round: { type: Number, default: 0 }, selecting: Boolean });
@@ -38,7 +38,14 @@ const sent = ref(null);
 const announcement = ref("");
 watch(() => order.value.revision, () => { sent.value = null; });
 const away_open = ref(false);
-watch(() => room.value.id, () => { drag.value = null; sent.value = null; announcement.value = ""; away_open.value = false; document.removeEventListener("keydown", cancel, true); });
+watch(() => room.value.id, () => {
+  drag.value = null;
+  sent.value = null;
+  announcement.value = "";
+  away_open.value = false;
+  document.removeEventListener("keydown", cancel, true);
+  cancel_out_drag();
+});
 
 /** Move one entry of a name list to another index. */
 function moved(names, from, to) {
@@ -58,7 +65,7 @@ const rows = computed(() => {
   const first = items.findIndex((item) => item.state === movable_state.value);
   const names = sent.value?.filter(name => shown_order.movable.includes(name)) || shown_order.movable;
   const shown = first < 0 ? items : [...items.slice(0, first), ...names.map((name) => ({ name, state: movable_state.value })), ...items.slice(first + names.length)];
-  const in_order = (item) => shown_order.kind === "default" || item.state !== "idle";
+  const in_order = (item) => shown_order.kind === "default" || (item.state !== "idle" && item.state !== "joining");
   const ranked = shown.filter(in_order).length;
   // A member queued twice keeps a stable key per occurrence.
   const seen = {};
@@ -150,22 +157,119 @@ function step(event, index, direction) {
 }
 /**
  * A member row dragged out carries a `[成员 名称]` token like a dragged room's (user 2026-11-26, #13309), so
- * dropping it on the composer writes it at the drop point without an @ that would wake it (user 2026-11-26, #13291). Not from the order grip, a control or
- * the rename field.
+ * dropping it on the messages or composer writes it at the caret without an @ that would wake it (user 2026-11-26, #13291).
+ * Uses pointer events (like room dragging in web/app.js) so even very fast flicks with few or zero intermediate
+ * move events still resolve against the exact pointerup coordinate. Not from the order grip, a control, touch or the rename field.
  */
-let drag_blocked = false;
-function row_drag(event, name) {
-  if (drag.value || drag_blocked) { event.preventDefault(); return; }
-  emit("leave");
-  event.dataTransfer.effectAllowed = "copy";
-  event.dataTransfer.setData("text/plain", t("[成员 {name}]", { name: reference_name(bridge.display_name(name)) }));
-  // The messages take the drop anywhere, as for a dragged room (user 2026-11-26, #13990); they need the name to say so.
-  window.dispatchEvent(new CustomEvent("codiscuss:member-drag", { detail: { name: bridge.display_name(name) } }));
+const MEMBER_DRAG_THRESHOLD = 4;
+const MEMBER_DRAG_OFFSET = 14;
+let out_drag = null;
+let suppress_drag_click = false;
+
+function announce_member_drag(d, phase, event) {
+  window.dispatchEvent(new CustomEvent("codiscuss:member-drag", {
+    detail: { phase, name: d.label, text: d.text, x: event.clientX, y: event.clientY, touch: d.touch },
+  }));
 }
-function row_drag_end() { window.dispatchEvent(new CustomEvent("codiscuss:member-drag", { detail: null })); }
-function row_press(event) {
-  drag_blocked = Boolean(event.target.closest?.("button, input, textarea, select, a, [contenteditable='true']"));
+
+function render_out_drag_preview(d, event) {
+  if (!d.preview) {
+    d.preview = document.createElement("div");
+    d.preview.className = "channel-drag-preview";
+    d.preview.textContent = d.label;
+    d.preview.setAttribute("aria-hidden", "true");
+    document.body.append(d.preview);
+  }
+  const left = Math.max(MEMBER_DRAG_OFFSET, Math.min(event.clientX + MEMBER_DRAG_OFFSET, window.innerWidth - d.preview.offsetWidth - MEMBER_DRAG_OFFSET));
+  const top = Math.max(MEMBER_DRAG_OFFSET, Math.min(event.clientY + MEMBER_DRAG_OFFSET, window.innerHeight - d.preview.offsetHeight - MEMBER_DRAG_OFFSET));
+  d.preview.style.transform = `translate(${left}px, ${top}px)`;
+}
+
+function block_select_start(event) {
+  if (out_drag) event.preventDefault();
+}
+
+function clear_out_drag_listeners() {
+  window.removeEventListener("pointermove", move_out_drag, true);
+  window.removeEventListener("pointerup", finish_out_drag, true);
+  window.removeEventListener("pointercancel", finish_out_drag, true);
+  window.removeEventListener("keydown", escape_out_drag, true);
+  window.removeEventListener("selectstart", block_select_start, true);
+  window.removeEventListener("blur", cancel_out_drag);
+}
+
+function cancel_out_drag() {
+  const d = out_drag;
+  if (!d) return;
+  out_drag = null;
+  clear_out_drag_listeners();
+  d.preview?.remove();
+  if (d.moved) announce_member_drag(d, "cancel", { clientX: -1, clientY: -1 });
+}
+
+function escape_out_drag(event) {
+  if (event.key !== "Escape" || !out_drag) return;
+  event.preventDefault();
+  event.stopPropagation();
+  cancel_out_drag();
+}
+
+function move_out_drag(event) {
+  const d = out_drag;
+  if (!d || event.pointerId !== d.pointer) return;
+  if (!d.moved && Math.hypot(event.clientX - d.origin_x, event.clientY - d.origin_y) < MEMBER_DRAG_THRESHOLD) return;
+  if (!d.moved) {
+    d.moved = true;
+    emit("leave");
+    document.getSelection()?.removeAllRanges();
+  }
+  event.preventDefault();
+  render_out_drag_preview(d, event);
+  announce_member_drag(d, "move", event);
+}
+
+function finish_out_drag(event) {
+  const d = out_drag;
+  if (!d || event.pointerId !== d.pointer) return;
+  const is_drop = event.type === "pointerup";
+  if (is_drop && !d.moved && Math.hypot(event.clientX - d.origin_x, event.clientY - d.origin_y) >= MEMBER_DRAG_THRESHOLD) {
+    d.moved = true;
+    emit("leave");
+    document.getSelection()?.removeAllRanges();
+  }
+  out_drag = null;
+  clear_out_drag_listeners();
+  d.preview?.remove();
+  if (!d.moved) return;
+  suppress_drag_click = true;
+  setTimeout(() => { suppress_drag_click = false; }, 0);
+  announce_member_drag(d, is_drop ? "drop" : "cancel", event);
+}
+
+onBeforeUnmount(cancel_out_drag);
+
+function row_press(event, name) {
   emit("press");
+  if (props.selecting || drag.value || event.button !== 0 || event.pointerType === "touch") return;
+  if (event.target.closest?.("button, input, textarea, select, a, [contenteditable='true']")) return;
+  cancel_out_drag();
+  const label = bridge.display_name(name);
+  out_drag = {
+    pointer: event.pointerId,
+    label,
+    text: t("[成员 {name}]", { name: reference_name(label) }),
+    origin_x: event.clientX,
+    origin_y: event.clientY,
+    moved: false,
+    touch: false,
+    preview: null,
+  };
+  window.addEventListener("pointermove", move_out_drag, true);
+  window.addEventListener("pointerup", finish_out_drag, true);
+  window.addEventListener("pointercancel", finish_out_drag, true);
+  window.addEventListener("keydown", escape_out_drag, true);
+  window.addEventListener("selectstart", block_select_start, true);
+  window.addEventListener("blur", cancel_out_drag);
 }
 function row_mousedown(event) {
   if (event.shiftKey && !event.target.closest?.("input, textarea, select, [contenteditable='true']")) event.preventDefault();
@@ -173,7 +277,7 @@ function row_mousedown(event) {
 
 /** A click on a member row, minus clicks on controls or a double-click rename; the board decides what it does. */
 function select_row(name, event) {
-  if (drag.value || event.defaultPrevented) return;
+  if (drag.value || suppress_drag_click || event.defaultPrevented) { suppress_drag_click = false; return; }
   if (event.target.closest?.("button, input, textarea, select, a, [role='menuitem']")) return;
   if (event.detail > 1 && event.target.closest?.(".member-name-text.is-editable")) return;
   emit("select", name, event);
@@ -188,9 +292,10 @@ function select_row(name, event) {
       <template v-for="(item, index) in rows" :key="item.key">
         <li v-if="item.outside" class="speaking-order-divider" aria-hidden="true"><span>{{ OUTSIDE_LABELS[order.kind] }}</span></li>
         <li class="pb-member speaking-order-row" :class="[`is-${item.state}`, drop_class(index), { 'is-movable': item.state === movable_state && can_reorder }]"
-          :data-key="item.key" :data-movable="item.state === movable_state ? '' : undefined" :draggable="!selecting" @dragstart="row_drag($event, item.name)" @dragend="row_drag_end"
-          @mouseenter="emit('enter', item.name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press" @click="select_row(item.name, $event)">
-          <slot v-if="selecting" name="selection" :memberName="item.name" />
+          :inert="item.state === 'joining' || undefined" :data-key="item.key" :data-movable="item.state === movable_state ? '' : undefined"
+          @mouseenter="emit('enter', item.name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press($event, item.name)" @click="select_row(item.name, $event)">
+          <span v-if="item.state === 'joining'" class="speaking-order-place"><UIcon name="i-lucide-loader-circle" class="animate-spin" /></span>
+          <slot v-else-if="selecting" name="selection" :memberName="item.name" />
           <button v-else-if="item.state === movable_state && can_reorder" type="button" class="speaking-order-grip" :aria-disabled="saving"
             :aria-label="t('{value1}，第 {value2} 位；拖动或用上下方向键调整发言顺序', { value1: item.name, value2: item.place })" :title="grip_title"
             @pointerdown="start($event, movable_index(index))" @pointermove="move" @pointerup="finish" @pointercancel="finish($event, true)" @lostpointercapture="finish($event, true)"
@@ -221,8 +326,8 @@ function select_row(name, event) {
         <span class="speaking-order-divider-line" aria-hidden="true"></span>
         <slot name="away-actions" />
       </li>
-      <li v-for="name in away_open ? props.away : []" :key="`away-${name}`" class="pb-member speaking-order-row is-away" :draggable="!selecting" @dragstart="row_drag($event, name)" @dragend="row_drag_end"
-        @mouseenter="emit('enter', name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press" @click="select_row(name, $event)">
+      <li v-for="name in away_open ? props.away : []" :key="`away-${name}`" class="pb-member speaking-order-row is-away"
+        @mouseenter="emit('enter', name, $event)" @mouseleave="emit('leave')" @mousedown="row_mousedown" @pointerdown="row_press($event, name)" @click="select_row(name, $event)">
         <slot v-if="selecting" name="selection" :memberName="name" />
         <span v-else class="speaking-order-place"></span>
         <slot :item="{ name, state: 'away' }" :place="0" />

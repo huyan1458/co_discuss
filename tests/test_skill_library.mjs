@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { import_skill, library_root, list_library } from '../runner/skill_library.mjs';
-import { SKILLS, STUB_MARKER_PREFIX, STUB_SKILL_IDS, install_skill_stubs, optional_tree_hash, packaged_skill_list, packaged_skill_path, packaged_skill_resource, render_skill_stub, skill_cli } from '../runner/discussion_skills.mjs';
+import { SKILLS, optional_tree_hash, packaged_skill_list, packaged_skill_path, packaged_skill_resource, skill_cli } from '../runner/discussion_skills.mjs';
 import { TASK_SUBCOMMANDS } from '../runner/expert_prompts.mjs';
 
 const ENV_SCRIPT = fileURLToPath(new URL('../runner/account_env.mjs', import.meta.url));
@@ -201,38 +201,4 @@ test('TASK_SUBCOMMANDS allows skill, skill list returns id/description/path, and
   assert.throws(() => packaged_skill_resource('discuss-participant', participant.path));
   assert.throws(() => packaged_skill_resource('discuss-participant', '/etc/passwd'));
   assert.throws(() => packaged_skill_resource('discuss-participant', 'references/nonexistent.md'));
-});
-
-test('install_skill_stubs writes 10 thin stubs with markers, skips user-owned skills, and updates idempotently', () => {
-  assert.equal(STUB_SKILL_IDS.length, 10);
-  const home = temp('stubs-home-');
-  const agents = join(home, '.agents', 'skills');
-  const claude_dir = join(home, '.claude');
-  mkdirSync(claude_dir, { recursive: true });
-  const claude_skills = join(claude_dir, 'skills');
-  // Seed a user-owned skill lacking the stub marker
-  mkdirSync(join(agents, 'docx'), { recursive: true });
-  writeFileSync(join(agents, 'docx', 'SKILL.md'), '# My custom docx skill\n', 'utf8');
-  // Seed an outdated managed stub with the marker
-  mkdirSync(join(agents, 'pdf'), { recursive: true });
-  writeFileSync(join(agents, 'pdf', 'SKILL.md'), `---\nname: pdf\ndescription: old\n---\n\n${STUB_MARKER_PREFIX}pdf -->\nold\n`, 'utf8');
-
-  const first = install_skill_stubs({ home });
-  assert.deepEqual(first.targets, [agents, claude_skills]);
-  assert.equal(first.skipped, 1);
-  assert.equal(first.updated, 1);
-  assert.equal(first.installed, 18);
-  // User-owned skill must stay untouched
-  assert.equal(readFileSync(join(agents, 'docx', 'SKILL.md'), 'utf8'), '# My custom docx skill\n');
-  // Stub contains marker and CLI instructions, never protocol skills
-  const prompt_stub = render_skill_stub('prompt-design');
-  assert.ok(prompt_stub.includes(`${STUB_MARKER_PREFIX}prompt-design -->`));
-  assert.ok(!prompt_stub.includes('不自动触发'));
-  assert.ok(!existsSync(join(agents, 'discuss-participant')));
-  // Second run is idempotent
-  const second = install_skill_stubs({ home });
-  assert.equal(second.installed, 0);
-  assert.equal(second.updated, 0);
-  assert.equal(second.skipped, 1);
-  assert.equal(second.unchanged, 19);
 });

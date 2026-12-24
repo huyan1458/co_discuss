@@ -686,18 +686,22 @@ const ROOM_TITLE_MAX = 80;
 const set_rename_input = (element) => { rename_input.value = element; };
 const can_rename = (room) => !view.value.directory_pending.includes(`rename:${room.id}`);
 
-/** Center the active inline rename field inside the sidebar scroll pane without scrolling the outer window. */
+/** Keep the active inline rename field inside the sidebar scroll pane without shifting an already visible row. */
 function scroll_rename_into_view() {
   const input = rename_input.value;
   if (!renaming_id.value || !input) return;
   const scroller = input.closest(".channel-sidebar-content");
   if (!scroller) {
-    input.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+    input.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
     return;
   }
   const scroller_rect = scroller.getBoundingClientRect();
   const input_rect = input.getBoundingClientRect();
-  scroller.scrollTop += (input_rect.top + input_rect.height / 2) - (scroller_rect.top + scroller_rect.height / 2);
+  if (input_rect.top < scroller_rect.top) {
+    scroller.scrollTop += input_rect.top - scroller_rect.top;
+  } else if (input_rect.bottom > scroller_rect.bottom) {
+    scroller.scrollTop += input_rect.bottom - scroller_rect.bottom;
+  }
 }
 
 /** Keep the active inline rename field visible inside the sidebar scroll pane (above the mobile keyboard). */
@@ -726,6 +730,13 @@ function focus_rename_dialog() {
   if (!input || typeof input.focus !== "function") return;
   input.focus({ preventScroll: true });
   input.select?.();
+}
+
+/** Clear the touch rename input and keep focus so the mobile keyboard stays open. */
+function clear_rename_dialog() {
+  rename_dialog_text.value = "";
+  const input = rename_dialog_input.value?.inputRef ?? rename_dialog_input.value;
+  input?.focus?.({ preventScroll: true });
 }
 
 /** Save a changed, non-empty name from the touch rename modal. */
@@ -957,14 +968,27 @@ function unread_descendants(room) {
       :content="{ onOpenAutoFocus: (event) => { event.preventDefault(); focus_rename_dialog(); } }">
       <template #body>
         <form class="dialog-form" @submit.prevent="submit_rename_dialog">
-          <UInput ref="rename_dialog_input" v-model="rename_dialog_text" :maxlength="ROOM_TITLE_MAX"
+          <div class="channel-rename-meta">
+            <label for="channel-rename-input">{{ t("新名称") }}</label>
+            <span class="channel-rename-count" :class="{ 'is-limit': rename_dialog_text.length >= ROOM_TITLE_MAX }">{{ rename_dialog_text.length }} / {{ ROOM_TITLE_MAX }}</span>
+          </div>
+          <UInput id="channel-rename-input" ref="rename_dialog_input" v-model="rename_dialog_text"
+            icon="i-lucide-pencil-line"
+            :maxlength="ROOM_TITLE_MAX"
+            :placeholder="t('请输入名称')"
             :aria-label="t('{name} 的新名称', { name: rename_dialog_room?.title || '' })"
-            autocomplete="off" class="w-full" @keydown.enter="rename_dialog_enter" />
+            autocomplete="off" class="w-full" @keydown.enter="rename_dialog_enter">
+            <template v-if="rename_dialog_text" #trailing>
+              <button type="button" class="channel-rename-clear" :aria-label="t('清空')" @pointerdown.prevent @click="clear_rename_dialog">
+                <UIcon name="i-lucide-x" />
+              </button>
+            </template>
+          </UInput>
+          <div class="dialog-actions">
+            <UButton color="neutral" variant="ghost" :label="t('取消')" @click="rename_dialog_open = false" />
+            <UButton type="submit" color="primary" class="channel-primary-button" :label="t('保存')" :disabled="!rename_dialog_text.trim()" />
+          </div>
         </form>
-      </template>
-      <template #footer>
-        <UButton color="neutral" variant="ghost" :label="t('取消')" @click="rename_dialog_open = false" />
-        <UButton color="primary" :label="t('保存')" :disabled="!rename_dialog_text.trim()" @click="submit_rename_dialog" />
       </template>
     </UModal>
     <UModal v-model:open="convert_open" :title="t('转为普通房间')"

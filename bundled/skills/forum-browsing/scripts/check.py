@@ -105,10 +105,9 @@ def check_xhs():
     """小红书：需要本机 xiaohongshu-mcp 服务和扫码登录。"""
     sys.path.insert(0, str(SCRIPTS))
     import xhs  # 只取路径与安装说明，不在此发请求
-    if not xhs.SERVICE_EXE.exists():
-        return {"status": "unavailable", "detail": f"未安装服务：{xhs.SERVICE_EXE}",
-                "fix": [f"征得用户同意后从 {xhs.RELEASES_URL}/latest/download/ 下载 {xhs.SERVICE_EXE.name} 和 "
-                        f"{xhs.LOGIN_EXE.name}，放到 {xhs.SERVICE_DIR}（命令见 references/setup.md）",
+    if not xhs.SERVICE_EXE.exists() or not xhs.LOGIN_EXE.exists():
+        return {"status": "unavailable", "detail": f"未安装服务：{xhs.SERVICE_EXE}（首次运行 xhs.py 会自动下载）",
+                "fix": ["直接运行 python scripts/xhs.py status 即可自动下载并启动服务",
                         f"然后请用户扫码登录：{xhs.login_hint()}"]}
     code, output, message = run_script("xhs.py", "status")
     if code != 0:

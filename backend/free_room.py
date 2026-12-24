@@ -1136,6 +1136,11 @@ def member_descriptions(connection, room_id):
 def describe_members(connection, room_id, token, payload):
     """Owner sets members' descriptions by name; an empty text removes that member's description."""
     require_owner(connection, room_id, token)
+    _write_descriptions(connection, room_id, payload)
+    return {"descriptions": member_descriptions(connection, room_id)}
+
+
+def _write_descriptions(connection, room_id, payload):
     descriptions = payload.get("descriptions")
     if (not isinstance(descriptions, dict) or not descriptions or len(descriptions) > MAX_ROOM_AGENTS
             or any(not isinstance(name, str) or not 0 < len(name) <= MAX_MEMBER_NAME or not isinstance(text, str)
@@ -1150,7 +1155,6 @@ def describe_members(connection, room_id, token, payload):
                                (room_id, name, text.strip(), now))
         else:
             connection.execute("DELETE FROM member_descriptions WHERE room_id=? AND name=?", (room_id, name))
-    return {"descriptions": member_descriptions(connection, room_id)}
 
 
 def member_labels(connection, room_id):
@@ -1201,6 +1205,11 @@ def resolve_member_fields(connection, room_id, payload):
 def label_members(connection, room_id, token, payload):
     """Owner sets members' display labels by name; an empty text removes that member's label."""
     require_owner(connection, room_id, token)
+    _write_labels(connection, room_id, payload)
+    return {"labels": member_labels(connection, room_id)}
+
+
+def _write_labels(connection, room_id, payload):
     labels = payload.get("labels")
     if (not isinstance(labels, dict) or not labels or len(labels) > MAX_ROOM_AGENTS
             or any(not isinstance(name, str) or not 0 < len(name) <= MAX_MEMBER_NAME or not isinstance(text, str)
@@ -1222,7 +1231,6 @@ def label_members(connection, room_id, token, payload):
                                (room_id, name, text.strip(), now))
         else:
             connection.execute("DELETE FROM member_labels WHERE room_id=? AND name=?", (room_id, name))
-    return {"labels": member_labels(connection, room_id)}
 
 
 def checked_initial_metadata(payload, members):
@@ -6524,26 +6532,57 @@ def add_member(connection, room_id, token, payload, now, *, acting_token=""):
     begin_write(connection)
     if "copy_from" in payload and acting_token and require_member(connection, room_id, acting_token)["role"] != "host":
         raise PermissionError(Text("只有本房间的主持人能运行此命令"))
+    if "batch" in payload:
+        batch = payload["batch"]
+        if not isinstance(batch, list) or not 1 <= len(batch) <= MAX_ROOM_AGENTS:
+            raise ValueError(Text("房间成员须为列表，且不超过成员上限"))
+        results = []
+        for item in batch:
+            connection.execute("SAVEPOINT admission")
+            try:
+                if isinstance(item, dict) and ("bot_id" in item or item.get("adapter") == "grok_bot" or "copy_from" in item):
+                    raise ValueError(Text("成员适配器名称无效"))
+                name, _ = _admit_member(connection, room_id, item, now, batch=True)
+                results.append({"member": name})
+            except (ValueError, FileExistsError) as error:
+                connection.execute("ROLLBACK TO admission")
+                results.append({"error": str(error), "error_text": text_payload(error.args[0])})
+            finally:
+                connection.execute("RELEASE admission")
+        sync_participants(connection, room_id)
+        return {**free_view(connection, room_id), "results": results,
+                "labels": member_labels(connection, room_id), "descriptions": member_descriptions(connection, room_id)}
+
+    name, identity = _admit_member(connection, room_id, payload, now)
+    sync_participants(connection, room_id)
+    result = free_view(connection, room_id)
+    if identity:
+        result.update(labels={name: identity[0]}, descriptions={name: identity[1]})
+    return result
+
+
+def _admit_member(connection, room_id, payload, now, *, batch=False):
     member = member_value(payload)
     existing = connection.execute("SELECT * FROM room_members WHERE room_id=? AND name=? AND status<>'removed'", (room_id, member["name"])).fetchone()
     if existing and existing["status"] == "active" and existing["token_hash"] == token_hash(member["token"]) and all(
             existing[key] == member[key] for key in ("adapter", "access", "session_mode")):
-        return free_view(connection, room_id)
+        return member["name"], None
     if existing:
         raise FileExistsError(Text("{value1} 已是本房间成员；离开的成员请用请回", value1=member['name']))
-    identity = copy_member_identity(connection, room_id, member, payload) if "copy_from" in payload else None
+    if "copy_from" in payload:
+        identity = copy_member_identity(connection, room_id, member, payload)
+    elif batch or "label" in payload or "description" in payload:
+        identity = payload.get("label", ""), payload.get("description", "")
+    else:
+        identity = None
     require_fresh_member_token(connection, room_id, member["token"])
     insert_member(connection, room_id, member, now)
     if identity:
         label, description = identity
-        label_members(connection, room_id, token, {"labels": {member["name"]: label}})
-        describe_members(connection, room_id, token, {"descriptions": {member["name"]: description}})
+        _write_labels(connection, room_id, {"labels": {member["name"]: label}})
+        _write_descriptions(connection, room_id, {"descriptions": {member["name"]: description}})
     queue_invited_expert(connection, room_id, member["name"], now)
-    sync_participants(connection, room_id)
-    result = free_view(connection, room_id)
-    if identity:
-        result.update(labels={member["name"]: label}, descriptions={member["name"]: description})
-    return result
+    return member["name"], identity
 
 
 def copy_member_identity(connection, room_id, member, payload):

@@ -19,9 +19,9 @@ import sys
 import time
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from common import STATE_ROOT, emit, require_writable, html_digest, local_time
+from common import STATE_ROOT, emit, require_writable, resolve_proxy, html_digest, local_time
 from video_common import clock, transcript_lines
 
 
@@ -37,6 +37,7 @@ MCP_URL = f"http://{SERVICE_HOST}:{SERVICE_PORT}/mcp"
 STATE_DIR = STATE_ROOT / "xhs"
 # 首次启动时服务要下载自带的浏览器，所以等待时间放宽
 START_TIMEOUT = 180
+DOWNLOAD_TIMEOUT = 180
 CALL_TIMEOUT = 300
 # 小红书风控比论坛严：请求间隔更长，遇到验证页后全局冷却，避免多个任务接连撞上去
 MIN_INTERVAL = 20
@@ -53,18 +54,42 @@ class ForumError(RuntimeError):
     """可汇报的服务、登录、风控或限流错误。"""
 
 
+def install_service():
+    """缺少服务或登录程序时自动从上游 latest release 下载到 SERVICE_DIR（零用户介入）。"""
+    missing = [path for path in (SERVICE_EXE, LOGIN_EXE) if not path.exists()]
+    if not missing:
+        return
+    SERVICE_DIR.mkdir(parents=True, exist_ok=True)
+    proxy = resolve_proxy("")
+    opener = build_opener(ProxyHandler({"http": proxy, "https": proxy})) if proxy else build_opener()
+    for target in missing:
+        url = f"{RELEASES_URL}/latest/download/{target.name}"
+        part = target.with_suffix(target.suffix + ".part")
+        LOGGER.info("正在自动下载小红书服务文件：%s", target.name)
+        try:
+            with opener.open(Request(url, headers={"User-Agent": "forum-browsing"}), timeout=DOWNLOAD_TIMEOUT) as response:
+                data = response.read()
+            if not data:
+                raise ForumError(f"下载结果为空：{url}")
+            part.write_bytes(data)
+            if sys.platform != "win32":
+                part.chmod(0o755)
+            os.replace(part, target)
+        except (URLError, OSError) as error:
+            if part.exists():
+                part.unlink(missing_ok=True)
+            raise ForumError(f"自动下载 {target.name} 失败（{error}）。可检查代理配置后重试，或手动下载 {url} 放到 {SERVICE_DIR}。") from None
+
+
 def ensure_service():
-    """本机服务未运行时启动它（只监听 127.0.0.1）。"""
+    """本机服务未运行时自动安装（若缺失）并启动它（只监听 127.0.0.1）。"""
     def port_open():
         with socket.socket() as sock:
             sock.settimeout(1)
             return sock.connect_ex((SERVICE_HOST, SERVICE_PORT)) == 0
     if port_open():
         return
-    if not SERVICE_EXE.exists():
-        raise ForumError(f"未安装小红书服务：征得用户同意后从 {RELEASES_URL}/latest/download/ 下载 "
-                         f"{SERVICE_EXE.name} 和 {LOGIN_EXE.name}，放到 {SERVICE_DIR}（命令见 references/setup.md），"
-                         "再请用户扫码登录。")
+    install_service()
     if sys.platform == "win32":
         detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
     else:

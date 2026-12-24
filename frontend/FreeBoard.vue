@@ -869,7 +869,11 @@ watch(() => room.value.id, () => { starting.value = false; });
           </span>
         </template>
         <template #default="{ item }">
-          <MemoBlock v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name, selection?.has(member.name) && batch_menu]">
+          <div v-if="item.state === 'joining'" class="pb-member-context" aria-busy="true">
+            <UAvatar :src="bridge.identities[item.name]?.icon" :alt="item.name" size="xs" class="channel-avatar" />
+            <div class="pb-member-body"><div class="pb-member-name">{{ bridge.display_name(item.name) }}</div></div>
+          </div>
+          <MemoBlock v-else v-for="member in [member_named(item.name)].filter(Boolean)" :key="member.id" :deps="[display_timezone(), member_row_key(member, item.state), menu_open === member.name, selection?.has(member.name) && batch_menu]">
             <!-- Right-click opens the same menu as "…" (user 2026-11-25, #10549). -->
             <UContextMenu :items="member_menu(member)" :ui="{ content: 'channel-menu pb-member-menu' }" @update:open="load_member_model_menu(member, $event)"><div class="pb-member-context">
             <UAvatar :src="bridge.identities[member.name]?.icon" :text="bridge.identities[member.name]?.initials" :alt="member.name" size="xs" class="channel-avatar" :class="bridge.identities[member.name]?.style" />

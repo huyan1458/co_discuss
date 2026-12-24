@@ -1440,6 +1440,24 @@ html[data-theme^="channel"] .channel-folder-modal [data-slot="close"] { position
 html[data-theme^="channel"] .channel-folder-modal .dialog-body { padding: 4px 24px 24px; }
 html[data-theme^="channel"] .channel-folder-modal .dialog-actions { border: 0; padding-top: 4px; margin: 0; gap: 8px; }
 html[data-theme^="channel"] .channel-manage-modal .dialog-form { gap: 10px; }
+.channel-rename-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 1.4; }
+.channel-rename-meta label { color: var(--ui-text-toned); font-weight: 500; }
+.channel-rename-count { color: var(--ui-text-dimmed); font-size: 11px; font-variant-numeric: tabular-nums; }
+.channel-rename-count.is-limit { color: var(--ui-warning); }
+html[data-theme^="channel"] .channel-rename-modal .dialog-form input { height: 40px; font-size: 13px; }
+.channel-rename-modal [data-slot="leading"] { color: var(--ui-text-dimmed); }
+.channel-rename-modal [data-slot="leading"] > * { width: 16px; height: 16px; }
+.channel-rename-clear { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px; color: var(--ui-text-dimmed); cursor: pointer; transition: background-color .15s, color .15s; }
+.channel-rename-clear:hover { background: var(--channel-ghost-hover); color: var(--ui-text-highlighted); }
+.channel-rename-clear > * { width: 15px; height: 15px; }
+html[data-theme^="channel"] .channel-rename-modal .dialog-actions { justify-content: flex-end; padding-top: 8px; }
+@media (max-width: 600px) {
+  html[data-theme^="channel"] .channel-folder-modal.channel-rename-modal { width: calc(100vw - 24px); max-width: 400px; border-radius: 14px; }
+  html[data-theme^="channel"] .channel-folder-modal.channel-rename-modal [data-slot="header"] { padding: 16px 18px 10px; }
+  html[data-theme^="channel"] .channel-folder-modal.channel-rename-modal .dialog-body { padding: 4px 18px 16px; }
+  html[data-theme^="channel"] .channel-rename-modal .dialog-form input { height: 44px; font-size: 16px; }
+  html[data-theme^="channel"] .channel-rename-modal .dialog-actions button { min-height: 36px; min-width: 68px; justify-content: center; }
+}
 /* 设置 (room #37022): a fixed-size panel, categories on the left, the chosen one's title and content on the right.
    The panel's size, the left column and the title stay put whichever category is open; only the content scrolls. */
 html[data-theme^="channel"] .studio-modal.channel-settings-modal { inset: 0 !important; margin: auto; --tw-translate-x: 0 !important; --tw-translate-y: 0 !important; translate: 0 0 !important;
@@ -2615,7 +2633,11 @@ ol[data-slot="viewport"] { z-index: 2050; }
     padding-inline-start: var(--composer-rail-overflow-x);
     margin-block-start: calc(-1 * var(--composer-rail-overflow-y));
     padding-block-start: calc(8px + var(--composer-rail-overflow-y));
-    background: linear-gradient(transparent max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)), var(--channel-fade-bg, var(--ui-bg)) calc(max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)) + 24px)) var(--composer-rail-overflow-x) 0 / calc(100% - var(--composer-rail-overflow-x)) 100% no-repeat;
+    background: none;
+  }
+  :root[style*="--keyboard-viewport-height"] .channel-conversation .channel-composer-dock:has(.composer-media-rail)::before {
+    inset-inline-start: var(--composer-rail-overflow-x);
+    background: linear-gradient(transparent max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)), var(--channel-fade-bg, var(--ui-bg)) calc(max(var(--channel-float-height, 0px), var(--composer-rail-overflow-y)) + 24px));
   }
   .channel-composer-dock > .channel-composer-column.has-composer-rail {
     --composer-rail-width: 40px;

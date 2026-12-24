@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { atomic_json } from './files.mjs';
 import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
 import { BUNDLED_CATALOG, PACKED_OFFICE_SKILLS, REQUIRED_BUNDLED_SKILLS } from './bundled_catalog.mjs';
-import { setup_clients } from './adapters/profiles.mjs';
 import { t } from './i18n.mjs';
 import { install_workflow_folder, parse_markdown, workflow_directory } from './workflows.mjs';
 
@@ -381,104 +380,4 @@ export function skill_cli(args = []) {
     return;
   }
   throw new Error(usage);
-}
-
-/** Single source of truth for the 10 thin skill stubs installed into discovered global skill dirs. */
-export const STUB_SKILL_IDS = Object.freeze([
-  'docx', 'pdf', 'pptx', 'xlsx', 'forum-browsing',
-  'model-generation', 'video-generation', 'juice-design', 'screen-acceptance', 'prompt-design',
-]);
-export const STUB_MARKER_PREFIX = '<!-- codiscuss-skill-stub: ';
-
-/** Render a minimal SKILL.md stub containing only name, description, marker, and CLI lookup line. */
-export function render_skill_stub(id) {
-  if (!STUB_SKILL_IDS.includes(id)) throw new Error(t('不支持的薄空壳技能：{value1}', { value1: String(id || '') }));
-  const catalog_by_id = new Map(BUNDLED_CATALOG.skills.map(skill => [skill.id, skill]));
-  let description = '';
-  try {
-    const file = packaged_skill_path(id);
-    description = skill_frontmatter_description(readFileSync(file, 'utf8'));
-  } catch { /* Fall back to catalog description when skill body isn't unpacked yet. */ }
-  if (!description) description = String(catalog_by_id.get(id)?.description || id).trim();
-  const safe_desc = JSON.stringify(description.replace(/\r?\n/g, ' ').trim());
-  return `---\nname: ${id}\ndescription: ${safe_desc}\n---\n\n${STUB_MARKER_PREFIX}${id} -->\n需要时运行 \`codiscuss skill show ${id}\` 读取完整说明并照做；如需参考资料或脚本，运行 \`codiscuss skill path ${id}\` 获取目录。\n`;
-}
-
-/** Always include `~/.agents/skills`, plus standalone global skill dirs for software detected under `home`. */
-export function default_stub_targets(home = homedir()) {
-  const seen = new Set();
-  const targets = [];
-  const add = path => {
-    const full = resolve(path);
-    const key = process.platform === 'win32' ? full.toLowerCase() : full;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push(full);
-  };
-  add(join(home, '.agents', 'skills'));
-  for (const client of setup_clients()) {
-    if (!Array.isArray(client.skills) || !client.skills.length) continue;
-    const target = join(home, ...client.skills);
-    if (resolve(target) === resolve(home, '.agents', 'skills')) continue;
-    if (existsSync(dirname(target))) add(target);
-  }
-  return targets;
-}
-
-/**
- * Install/update thin stubs for the 10 optional/specialist skills into target skill directories.
- * Never copies bodies/scripts, never installs `discuss-*` or workflows, and strictly skips user-owned skills
- * lacking the `<!-- codiscuss-skill-stub:` marker.
- */
-export function install_skill_stubs({ home = homedir(), targets = null } = {}) {
-  const list = Array.isArray(targets) ? [...new Set(targets.map(p => resolve(p)))] : default_stub_targets(home);
-  const rendered = new Map(STUB_SKILL_IDS.map(id => [id, render_skill_stub(id)]));
-  const entries = [];
-  for (const target of list) {
-    mkdirSync(target, { recursive: true });
-    for (const id of STUB_SKILL_IDS) {
-      const skill_dir = join(target, id);
-      const dest = join(skill_dir, 'SKILL.md');
-      try {
-        if (existsSync(skill_dir) && lstatSync(skill_dir).isSymbolicLink()) {
-          entries.push({ target, id, path: dest, status: 'skipped_user' });
-          continue;
-        }
-        const next = rendered.get(id);
-        if (existsSync(dest)) {
-          const stat = lstatSync(dest);
-          if (stat.isSymbolicLink() || !stat.isFile()) {
-            entries.push({ target, id, path: dest, status: 'skipped_user' });
-            continue;
-          }
-          const current = readFileSync(dest, 'utf8');
-          if (!current.includes(STUB_MARKER_PREFIX)) {
-            entries.push({ target, id, path: dest, status: 'skipped_user' });
-            continue;
-          }
-          if (current === next) {
-            entries.push({ target, id, path: dest, status: 'unchanged' });
-            continue;
-          }
-          writeFileSync(dest, next, 'utf8');
-          entries.push({ target, id, path: dest, status: 'updated' });
-          continue;
-        }
-        mkdirSync(skill_dir, { recursive: true });
-        writeFileSync(dest, next, 'utf8');
-        entries.push({ target, id, path: dest, status: 'installed' });
-      } catch {
-        entries.push({ target, id, path: dest, status: 'skipped_user' });
-      }
-    }
-  }
-  const count = status => entries.filter(item => item.status === status).length;
-  return {
-    targets: list,
-    installed: count('installed'),
-    updated: count('updated'),
-    unchanged: count('unchanged'),
-    skipped: count('skipped_user'),
-    entries,
-  };
 }

@@ -4817,6 +4817,51 @@ test('host invite presets identity with roster alone and batch presence is idemp
   assert.equal((await control('remove', { member: 'Reviewer' })).already, true);
 });
 
+test('batch admission replaces three room reads and writes with one set of requests', async t => {
+  const { home, site, config } = await host_management_fixture(t);
+  const owner = { site, room_id: config.room, token: config.token, action: 'add' };
+  const calls = [], send = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.startsWith('/api/rooms/' + config.room)) calls.push(path.slice(('/api/rooms/' + config.room).length));
+    return send(url, init);
+  });
+  const seats = offset => Array.from({ length: 3 }, (_, index) => ({
+    name: 'Codex-' + (offset + index), member_token: randomUUID()
+  }));
+  const routes = ['/inbox', '', '/members'];
+  for (const item of seats(30)) await room_member(home, { ...owner, ...item });
+  assert.deepEqual(calls.splice(0), [...routes, ...routes, ...routes]);
+  const batch = seats(40);
+  const { results } = await room_member(home, { ...owner, batch });
+  assert.deepEqual(results.map(r => r.member), batch.map(item => item.name));
+  assert.deepEqual(calls, routes);
+});
+
+test('batch admission keeps successful seats and retries by credential', async t => {
+  const { home, site, config, config_path } = await host_management_fixture(t);
+  const batch = ['Alpha', 'Alpha', 'Beta'].map((label, i) => ({
+    name: 'Codex-' + (20 + i), member_token: randomUUID(), label, description: 'Review'
+  }));
+  const input = { site, room_id: config.room, token: config.token, action: 'add', batch };
+  for (let i = 0; i < 2; i++) {
+    const response = await request(site, '/api/local/room-member', input, { 'X-CoDiscuss-Local': '1' });
+    assert.equal(response.status, 200);
+    const { results, free } = response.body;
+    assert.deepEqual(results.map(r => r.member), ['Codex-20', undefined, 'Codex-22'], JSON.stringify(results));
+    assert.equal(free.descriptions['Codex-22'], 'Review');
+    assert.equal(load_config(config_path).members['Codex-21'], undefined);
+  }
+  const { computer_command } = await import('../runner/relay_channel.mjs');
+  writeFileSync(join(home, 'local-settings.json'), JSON.stringify({ port: Number(new URL(site).port) }));
+  const command = computer_command(home, site, 'room-member', { room_id: config.room, action: 'add',
+    batch: [{ ...batch[1], label: 'Gamma' }] });
+  const paired = spawnSync(process.execPath, [join(ROOT, 'runner', 'discussion_launch.mjs'), command.command, '--remote', '--stdin'],
+    { input: JSON.stringify(command.input), encoding: 'utf8', windowsHide: true, env: { ...process.env, DISCUSS_SERVICE_HOME: home } });
+  assert.equal(paired.status, 0, paired.stderr);
+  assert.equal(JSON.parse(paired.stdout).results[0].member, 'Codex-21');
+});
+
 test('member copy uses an independent seat, keeps saved settings and honors overrides', async t => {
   const { home, site, config, config_path, access_file, grant, control } = await host_management_fixture(t);
   await grant(['roster', 'project_access']);
@@ -6440,7 +6485,7 @@ test('an invited existing session must exist locally, and Claude resumes only fr
   assert.equal(borrowed_session('Claude', { adapter: 'claude', session_id: claude_id }, other, env).cwd, original, 'a session elsewhere joins working in its own directory');
   assert.throws(() => borrowed_session('Claude', { adapter: 'claude', session_id: claude_id, cwd: other }, other, env), /只能在原目录续接/);
   assert.throws(() => borrowed_session('Antigravity', { adapter: 'antigravity_cli', session_id: claude_id }, '', env), /找不到 Antigravity CLI 会话/);
-  assert.throws(() => borrowed_session('Grok', { adapter: 'api', session_id: claude_id }, '', env), /只有 Codex CLI、Codex App、Claude Code、Antigravity CLI、Antigravity App 可以接入已有会话/);
+  assert.throws(() => borrowed_session('Grok', { adapter: 'api', session_id: claude_id }, '', env), /只有 Codex CLI、Codex App、Claude Code、CodeBuddy、豆包 CLI、Antigravity CLI、Antigravity App 可以接入已有会话/);
   const owner = randomUUID() + randomUUID();
   const launched = await launch_discussion(f.home, { ...f.input, token: owner }, f.options);
   await assert.rejects(room_member(f.home, { site: f.site, room_id: launched.room.id, token: owner, action: 'add', name: 'Claude-2',

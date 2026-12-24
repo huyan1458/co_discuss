@@ -172,7 +172,7 @@ const account_status = computed(() => {
 .channel-nav-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-nav-item > :deep(svg) { flex-shrink: 0; width: 16px; height: 16px; color: var(--ui-text-muted); }
 @media (hover: hover) { .channel-nav-item:hover:not(:disabled) { background: var(--channel-ghost-hover); color: var(--ui-text-highlighted); } }
-.channel-nav-item.active { background: var(--channel-ghost-active); color: var(--ui-text-highlighted); font-weight: 600; }
+.channel-nav-item.active { background: var(--channel-ghost-active); color: var(--ui-text-highlighted); }
 .channel-nav-item:disabled { opacity: .55; }
 .channel-nav-item:focus-visible { box-shadow: inset 0 0 0 1px var(--ui-border-accented); }
 /* Something in the workflow page wants a look (stopped, broken): a small dot at the row's end. */

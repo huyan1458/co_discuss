@@ -989,7 +989,14 @@ function load_image_from_file(file) {
   });
 }
 
+function reveal_shell_chrome() {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.remove("shell-booting");
+  }
+}
+
 function render_pairing_screen(root, scanned, on_paired) {
+  reveal_shell_chrome();
   stop_active_scan();
   last_shell_render = () => render_pairing_screen(root, scanned, on_paired);
   root.innerHTML = "";
@@ -1267,6 +1274,7 @@ function render_pairing_screen(root, scanned, on_paired) {
 }
 
 function render_offline_or_error(root, title, detail, { on_retry, allow_builtin = false, allow_unpair = false }) {
+  reveal_shell_chrome();
   stop_active_scan();
   last_shell_render = () => render_offline_or_error(root, title, detail, { on_retry, allow_builtin, allow_unpair });
   root.innerHTML = "";

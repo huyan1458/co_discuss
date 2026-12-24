@@ -141,9 +141,9 @@ const dock_summary = computed(() => {
     external_drafts.value.length && t("外部专家 ×{count}", { count: external_drafts.value.length }),
     guest_card.value && t("外部用户"),
     hire_card.value && t("使用码借用"),
-    invite_picks.value.some((pick) => pick.mode === "manual") && invite_picks.value.some((pick) => pick.mode !== "manual") && t("手动启动的成员排在程序启动的成员之后加入队列。"),
+    invite_picks.value.some((pick) => pick.mode === "manual") && invite_picks.value.some((pick) => pick.mode !== "manual") && t("手动接入的成员需要复制启动指令。"),
   ].filter(Boolean);
-  return parts.join(" · ") || (invite_picks.value.length ? t("邀请后逐位加入房间") : t("选择一位或多位 AI，同一 AI 可重复添加"));
+  return parts.join(" · ") || (invite_picks.value.length ? t("邀请后可在成员列表查看加入进度") : t("选择一位或多位 AI，同一 AI 可重复添加"));
 });
 // A fresh dialog starts with a clean choice; earlier notices belong to the board.
 // The workflow whose cards this invitation adds: { id, label }; enabled once all its cards have joined.
@@ -323,7 +323,7 @@ async function choose_workflow(id) {
   }
 }
 
-/** Invite one by one through the local service, which configures each expert from its card before the room admits it; stop at the first failure and keep the rest picked. */
+/** Keep manual instructions and external links independent of runner admission. */
 async function invite() {
   if (invite_blocked.value) return;
   submitting.value = true;
@@ -340,23 +340,32 @@ async function submit_invitation() {
     if (record(member.name)?.status === "away" && !await act("change_member", { member_id: member.id, name: member.name, action: "rejoin" })) return;
     workflow.members[member.card] = member.name;
   }
-  let invited_any = invite_picks.value.length > 0;
-  for (const pick of [...ordered_picks.value]) {
-    const profile = view.value.launch.profiles[pick.name] || {};
-    const manual = pick.mode === "manual";
-    const invited = await act("invite_member", { name: pick.name, access: manual ? "manual" : "runner",
-      project_access: profile.project_access || member_default_access(view.value.launch),
-      ...(!manual && profile.session_id ? { session_id: profile.session_id } : {}),
-      ...(pick.card && !manual ? { card: pick.card, workflow_members: workflow.members } : {}), refresh: false });
-    // Admission may already be durable when a later label/description update fails. Do not invite it twice on retry.
-    if (!invited) {
-      if (pick.card && workflow.members[pick.card]) invite_picks.value = invite_picks.value.filter((item) => item !== pick);
-      break;
+  const runners = ordered_picks.value.filter(pick => pick.mode !== "manual");
+  if (runners.length) {
+    const admitted = {};
+    const picks = runners.map(({ name }) => {
+      const profile = view.value.launch.profiles[name] || {};
+      return { name, project_access: profile.project_access || member_default_access(view.value.launch), session_id: profile.session_id || undefined };
+    });
+    const pending = act("invite_batch", { picks, admitted });
+    if (workflow) {
+      await pending;
+      if (workflow !== invite_workflow.value || !inviting.value) return;
+      for (const pick of runners) if (pick.card && admitted[pick.name]) workflow.members[pick.card] = admitted[pick.name];
     }
-    // A manual member only starts when its launch instruction reaches the user's own AI session, so the dialog stays for that step.
-    if (manual) manual_names.push(pick.name);
-    // A resumed conversation now belongs to this member; the platform's next card starts a new one.
-    if (profile.session_id) bridge.write_launch(pick.name, "session_id", null);
+    invite_picks.value = invite_picks.value.filter(pick => pick.mode === "manual" || (workflow && !admitted[pick.name]));
+    for (const pick of picks) if (pick.session_id && (!workflow || admitted[pick.name])) bridge.write_launch(pick.name, "session_id", null);
+    if (!workflow && !invite_picks.value.length && !external_drafts.value.length && !guest_card.value && !hire_card.value) {
+      inviting.value = false;
+      return;
+    }
+  }
+  let invited_any = Boolean(workflow && runners.length) || invite_picks.value.some(pick => pick.mode === "manual");
+  for (const pick of invite_picks.value.filter(item => item.mode === "manual")) {
+    const profile = view.value.launch.profiles[pick.name] || {};
+    if (!await act("invite_member", { name: pick.name, access: "manual",
+      project_access: profile.project_access || member_default_access(view.value.launch), refresh: false })) break;
+    manual_names.push(pick.name);
     invite_picks.value = invite_picks.value.filter((item) => item !== pick);
   }
   invited_manual.value = [...invited_manual.value, ...manual_names];

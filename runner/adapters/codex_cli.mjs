@@ -162,7 +162,10 @@ function permissions(config, task, policy = delivery_policy(config, task)) {
   // The expert's own knowledge is writable like its drafts, whatever its project access.
   const knowledge = task.knowledge_directory ? { [resolve(task.knowledge_directory).replaceAll('\\', '/')]: 'write' } : {};
   const reserved = [...reserved_project_paths(config, task, level), ...(task.protected_workspace_paths || [])];
-  const protected_paths = Object.fromEntries(reserved.map(path => [resolve(path).replaceAll('\\', '/'), 'read']));
+  // On Windows, Codex sandbox materializes non-existent filesystem="read" entries as empty directories with DENY ACLs,
+  // which turns missing files like .codex/config.toml into unreadable directories and crashes later Codex runs.
+  const effective_reserved = platform === 'win32' ? reserved.filter(path => existsSync(path)) : reserved;
+  const protected_paths = Object.fromEntries(effective_reserved.map(path => [resolve(path).replaceAll('\\', '/'), 'read']));
   const filesystem = { ':root': 'read', ...extras, [drafts]: 'write', ...knowledge, ...protected_paths };
   const rules = toml_entries(filesystem);
   const profile = `{extends=${JSON.stringify(base)},filesystem={${rules}},network={enabled=true}}`;

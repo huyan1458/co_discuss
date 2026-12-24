@@ -63,7 +63,7 @@
   "确认后请回，保留原会话": "Brought back on confirm, keeping its session",
   "已在场，沿用原成员": "Already here, reusing this member",
   "同一 AI 已有实例，将以 {name} 加入，使用独立会话。": "This AI already has an instance; it joins as {name} with its own session.",
-  "手动启动的成员排在程序启动的成员之后加入队列。": "Manually started members join the queue after members started by the service.",
+  "手动接入的成员需要复制启动指令。": "Copy the launch instructions for members joining manually.",
   "正在加入成员…": "Adding members…",
   "选择一位或多位 AI（同一 AI 可重复添加），点卡片翻面设置软件、模型与项目权限。": "Pick one or more AIs (the same AI can be added more than once). Flip a card to set its software, model and project access.",
   "邀请需要本机服务，请在运行 AI 的电脑打开本机网站。": "Inviting needs the local service. Open the local site on the computer that runs the AI.",

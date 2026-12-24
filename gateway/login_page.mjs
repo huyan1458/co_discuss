@@ -211,6 +211,7 @@ input.is-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-
 .shell-album-btn{margin-top:10px}
 .shell-album-btn svg,.shell-scan-actions svg{width:16px;height:16px;flex:none}
 [hidden]{display:none!important}
+:root.shell-booting .entry{display:none}
 `;
 
 const SHELL_CHROME_SCRIPT = `(function(){var T=__TEXTS__,LOCALE="codiscuss.locale",THEME="ai-codiscuss-theme",d=document.documentElement,$=function(s){return document.querySelector(s)},$$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
@@ -266,6 +267,8 @@ export function login_page({ action, refusal = '', name = '' }) {
   });
 }
 
+const SHELL_HIDE_SCRIPT = `(function(){try{var p=localStorage.getItem("codiscuss-paired"),h=location.hash||"";if(p&&h.indexOf("pair=")<0&&h.indexOf("codiscuss-bind=")<0&&h.indexOf("codiscuss-connect=")<0)document.documentElement.classList.add("shell-booting")}catch(e){}})()`;
+
 /**
  * The thin web shell entry page (`dist/pages/index.html`), reusing the exact same visual frame and settings menu.
  * @returns {string} The whole HTML document.
@@ -286,7 +289,7 @@ export function shell_page() {
   const card_html = `<div id="codiscuss-shell-root" aria-live="polite"><h1 id="shell-title">正在连接你的电脑…</h1><p class="sub" id="shell-detail">正在核对设备配对与网页版本</p><div class="shell-bar" id="shell-progress"><i id="shell-progress-fill"></i></div></div>`;
   return render_entry_page({
     title: '共议 · AI CoDiscuss',
-    extra_head: `<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><link rel="icon" href="${SHELL_FAVICON}">`,
+    extra_head: `<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><link rel="icon" href="${SHELL_FAVICON}"><script>${SHELL_HIDE_SCRIPT}</script>`,
     extra_style: SHELL_EXTRA_STYLE,
     card_html,
     script: `<script>${SHELL_CHROME_SCRIPT.replace('__TEXTS__', () => JSON.stringify(chrome_texts))}</script><script type="module" src="/boot.js"></script>`,

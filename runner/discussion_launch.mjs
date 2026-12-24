@@ -2816,6 +2816,64 @@ function manual_access(path, input, name, token) {
   return access_path;
 }
 
+// Keep one writer across allocation and admission. Persist credentials before sending so a lost
+// response can be replayed, and remove only newly staged seats the site definitively rejected.
+async function invite_batch(home, path, input, roster, headers) {
+  const config = configuration_snapshot(path).config;
+  const next = { ...config, api_home: home, participants: { ...config.participants }, members: { ...config.members } };
+  const taken = new Set([...roster.members.map(m => m.name), ...Object.keys(next.participants), ...Object.keys(next.members)]);
+  const defaults = launch_settings(home).participants;
+  const batch = [], indexes = [], results = [], staged = new Set();
+  const tokens = new Set();
+  for (const [index, item] of input.batch.entries()) {
+    try {
+      const { name: requested, member_token: token, label, description } = item;
+      if (typeof token !== 'string' || token.length < 32 || token.length > 256 || tokens.has(token)) throw new Error('member_token 须为 32–256 字符');
+      tokens.add(token);
+      if (!platform_of(requested) || !clients_of(requested) || item.bot_id !== undefined) throw new Error(t('请选择本房间在场的成员'));
+      const retry = Object.keys(next.members).find(key => next.members[key].token === token);
+      const name = retry || (taken.has(requested) ? free_instance(requested, taken) : requested);
+      let profile = next.participants[name];
+      if (!retry) {
+        const participants = { ...input.participants, [name]: input.participants?.[requested] };
+        profile = participant_profile(name, defaults, { ...input, participants, cwd: input.cwd || config.cwd }, false);
+        assert_model_available(home, name, profile);
+        if (profile.session_id) profile = borrowed_session(name, profile, input.cwd || config.cwd);
+        const member = { ...design_origin(home, profile), token, pending: '' };
+        validate_config({ ...next, participants: { ...next.participants, [name]: profile },
+          members: { ...next.members, [name]: member } }, dirname(path), { allow_missing_executables: true, check_participants: [name] });
+        next.participants[name] = profile;
+        next.members[name] = member;
+        staged.add(name);
+        taken.add(name);
+      }
+      batch.push({ name, token, adapter: profile.adapter, access: 'runner', session_mode: profile.session_id ? 'borrowed' : 'new', label, description });
+      indexes.push(index);
+    } catch (error) { results[index] = { error: error.message }; }
+  }
+  if (!batch.length) return { room_id: input.room_id, free: roster, results };
+  if (staged.size) atomic_json(path, next);
+  let free;
+  try {
+    free = await site_request(input.site, `/api/rooms/${input.room_id}/members`, input.token, { batch }, headers);
+  } catch (error) {
+    if (staged.size && [400, 403, 404, 409, 413].includes(error.status)) atomic_json(path, config);
+    throw error;
+  }
+  let changed = false;
+  for (const [i, result] of free.results.entries()) {
+    results[indexes[i]] = result;
+    const { name } = batch[i];
+    if (result.error && staged.has(name)) {
+      delete next.participants[name];
+      delete next.members[name];
+      changed = true;
+    } else if (result.member && bind_design_member(next, free.members.find(m => m.name === name))) changed = true;
+  }
+  if (changed) atomic_json(path, next);
+  return { room_id: input.room_id, free, results };
+}
+
 /**
  * Invite (add) or bring back (rejoin) one member of a room.
  * The local configuration is written before the website call, so a retry reuses the same credential.
@@ -2826,6 +2884,11 @@ export async function room_member(home, raw, locked = false, headers = {}, requi
   const { action, name } = input;
   const access = input.access || 'runner';
   const room = await site_request(input.site, `/api/rooms/${input.room_id}`, input.token);
+  if (action === 'add' && Array.isArray(input.batch) && !locked && !required_capability && input.bot_id === undefined) {
+    const release = acquire_lock(join(dirname(path), 'configuration-edit'));
+    try { return await invite_batch(home, path, input, room.free, headers); }
+    finally { release(); }
+  }
   if (action !== 'copy' && (!['add', 'rejoin'].includes(action) || !platform_of(name) || (access !== 'manual' && !clients_of(name)) || !['runner', 'manual'].includes(access))) {
     throw new Error('action 须为 add/rejoin，成员须为支持的 AI，接入方式须为 runner/manual');
   }
@@ -8659,7 +8722,7 @@ function host_rule_command(op, id, values) {
 }
 
 /** CLI and local HTTP bridge use the same commands and configuration validation. */
-export async function launch_main(args = process.argv.slice(2), input_text) {
+export async function launch_main(args = process.argv.slice(2), input_text, return_result = false) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     file: { type: 'string' }, 'dry-run': { type: 'boolean' }, browser: { type: 'boolean' }, remote: { type: 'boolean' }, device: { type: 'string' },
     'configuration-locked': { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, overwrite: { type: 'boolean' }, clear: { type: 'boolean' }, at: { type: 'string' }, timezone: { type: 'string' }, rule: { type: 'string' }, lenses: { type: 'string' }, 'exclude-rooms': { type: 'string' }, 'pin-rooms': { type: 'string' }, weekdays: { type: 'string' }, deliver: { type: 'string' }, preset: { type: 'string' }, workflow: { type: 'string' }, from: { type: 'string' },
@@ -9054,6 +9117,7 @@ export async function launch_main(args = process.argv.slice(2), input_text) {
     result = await (await import('./site_deploy.mjs')).site_command(home, positionals[0], input || {});
   }
   else throw new Error(help_text());
+  if (return_result) return result;
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
@@ -9067,16 +9131,20 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
 function run_launch_cli(args) {
   const stdin = args.includes('--stdin') ? readFileSync(0, 'utf8') : undefined;
   launch_main(args.filter(arg => arg !== '--stdin'), stdin).catch(error => {
-    // A request that needs the page to do something first (pair, renew, confirm writing) says so in a field it can read.
-    const need = error.need ? { need: error.need, ...(error.room_id ? { room_id: error.room_id } : {}) } : {};
-    // An error the page shows in its own language carries its template and a stable code (runner/external_client.mjs).
-    if (error.error_text) Object.assign(need, { error_text: error.error_text, ...(typeof error.code === 'string' ? { code: error.code } : {}) });
-    // Structured errors carry code, HTTP status and operation-specific details.
-    if (error.details && typeof error.code === 'string') {
-      Object.assign(need, { code: error.code, ...(Number.isInteger(error.http_status) ? { http_status: error.http_status } : {}), ...error.details });
-    }
-    const failure = args.includes('--browser') ? JSON.stringify({ error: error.message, ...need, launch: error.launch || { stage: 'not_started' } })
-      : error.need || error.error_text || (error.details && typeof error.code === 'string') ? JSON.stringify({ error: error.message, ...need }) : error.message;
-    process.stderr.write(`${failure}\n`); process.exitCode = 1;
+    process.stderr.write(`${launch_failure(args, error)}\n`); process.exitCode = 1;
   });
+}
+
+export function launch_failure(args, error) {
+  // A request that needs the page to do something first (pair, renew, confirm writing) says so in a field it can read.
+  const need = error.need ? { need: error.need, ...(error.room_id ? { room_id: error.room_id } : {}) } : {};
+  // An error the page shows in its own language carries its template and a stable code (runner/external_client.mjs).
+  if (error.error_text) Object.assign(need, { error_text: error.error_text, ...(typeof error.code === 'string' ? { code: error.code } : {}) });
+  // Structured errors carry code, HTTP status and operation-specific details.
+  if (error.details && typeof error.code === 'string') {
+    Object.assign(need, { code: error.code, ...(Number.isInteger(error.http_status) ? { http_status: error.http_status } : {}), ...error.details });
+  }
+  const failure = args.includes('--browser') ? JSON.stringify({ error: error.message, ...need, launch: error.launch || { stage: 'not_started' } })
+    : error.need || error.error_text || (error.details && typeof error.code === 'string') ? JSON.stringify({ error: error.message, ...need }) : error.message;
+  return failure;
 }

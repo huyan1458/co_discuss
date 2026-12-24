@@ -24,7 +24,7 @@ import { cwd_key } from './file_diff.mjs';
 import { capture_workspace, commit_workspace_checkpoint, diff_workspace, discard_workspace } from './workspace_worker.mjs';
 import { cleanup_room_checkpoints, inspect_checkpoint_root, observe_checkpoint_write, restore_rewound_checkpoints } from './file_checkpoint.mjs';
 import { correctable_refusals, free_task_text, HOST_MODEL_RULE_HEADING, HOST_MODEL_RULE_REPLACED, HOST_MODEL_RULE_REVOKED, HOST_STRATEGY_HEADING, HOST_STRATEGY_REVOKED, MAX_REFUSAL_RETRIES, PROMPTS_REPLACED, PROMPTS_REVOKED, refusal_retry_prompt, restart_resume_prompt, runs_commands, runs_read_commands, service_room_note, software_rule_sections, system_prompt_sections, system_text, TASK_SUBCOMMANDS } from './expert_prompts.mjs';
-import { host_skill_digest, packaged_skill_path } from './discussion_skills.mjs';
+import { host_skill_digest, packaged_skill_path, shipped_optional_skills } from './discussion_skills.mjs';
 import { BUNDLED_CATALOG, BUNDLED_SKILLS_DIR, mountable_skill_roots } from './bundled_catalog.mjs';
 import { entry_access, own_website, owner_key_file, site_fetch } from './entry_client.mjs';
 import { take_signed_approval } from './remote_policy.mjs';
@@ -1078,6 +1078,19 @@ export function free_task_files(config, member, execution, binding, { session = 
   for (const path of promoted_skills) {
     if (!selected_skills.some(existing => resolve(existing) === resolve(path))) selected_skills.push(path);
   }
+  const skill_catalog = ordinary_room_task
+    ? build_skill_catalog({
+      selected_skills,
+      knowledge_directory,
+      capabilities: {
+        model_generation: Boolean(config.model_generation && model_configured(config.api_home)),
+        video_generation: Boolean(config.video_generation),
+        juice_design: Boolean(juice_configured),
+        screen_acceptance: true,
+        prompt_design: true,
+      },
+    })
+    : [];
   atomic_json(task_path, { site: config.site, room: config.room, mode: 'free', member: member.name,
     ...(window ? { window } : {}),
     ...(member.role === 'host' ? { desktop: !no_desktop(), room_roster: task_room_roster(config, room, protection, roster_runtime) } : {}),
@@ -1118,6 +1131,7 @@ export function free_task_files(config, member, execution, binding, { session = 
     ...(knowledge_directory ? { knowledge_directory } : {}),
     ...(extra_directories.length ? { extra_directories } : {}),
     skills: selected_skills,
+    ...(skill_catalog.length ? { skill_catalog } : {}),
     // The workflow's SKILL.md is not a skill read on every task: the host opens it when a request fits its description.
     ...(workflow_field ? { workflow: { ...workflow_field, skill_path: host_workflow.skill_path } } : {}),
     ...(member.role === 'host' && config.host_workflows && !service_room ? { host_workflows: true, host_permissions: host_permissions(config).items } : {}),
@@ -1159,7 +1173,8 @@ export function free_task_files(config, member, execution, binding, { session = 
       ...(workflow && !workflow.error ? [workflow.directory] : [])]
       : steward_window ? [...new Set([...selected_skills.filter(file => basename(file) === 'SKILL.md'), ...catalog.map(skill => skill.path)].map(dirname))]
       : [...new Set([skills_directory, ...(readonly_knowledge ? [knowledge_directory] : []), ...(workflow && !workflow.error ? [workflow.directory] : []),
-        ...promoted_skills.map(dirname)])],
+        ...promoted_skills.map(dirname),
+        ...skill_catalog.map(item => dirname(item.path))])],
     // Registration is opt-in per skill, never inferred from the readable knowledge or bundle tree.
     // Protocol skills stay in task.json. A workflow tree can contain other cards' knowledge.
     skill_root_exclusions,
@@ -1189,28 +1204,97 @@ export function explicit_skill_mentions(texts = [], valid_ids = new Set()) {
   return found;
 }
 
+/** Read a concise one-line `description` from a SKILL.md YAML frontmatter block. */
+export function read_skill_frontmatter_description(skill_md_path) {
+  let content;
+  try { content = readFileSync(skill_md_path, 'utf8'); } catch { return ''; }
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return '';
+  const lines = match[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^description\s*:\s*(.*)$/);
+    if (!m) continue;
+    const raw = m[1].trim();
+    if (raw === '>' || raw === '|' || raw === '>-' || raw === '|-') {
+      const folded = [];
+      for (let j = i + 1; j < lines.length && /^[ \t]+/.test(lines[j]); j++) folded.push(lines[j].trim());
+      return folded.filter(Boolean).join(' ').trim();
+    }
+    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+      return raw.slice(1, -1).replace(/\\"/g, '"').trim();
+    }
+    return raw;
+  }
+  return '';
+}
+
+/** Collect `{ id, description, path }` from a member's own knowledge directory (ignoring symlinks). */
+export function knowledge_directory_skills(knowledge_directory) {
+  if (!knowledge_directory || !existsSync(knowledge_directory)) return [];
+  let root_stat;
+  try { root_stat = lstatSync(knowledge_directory); } catch { return []; }
+  if (root_stat.isSymbolicLink() || !root_stat.isDirectory()) return [];
+  const items = [];
+  for (const name of readdirSync(knowledge_directory).sort()) {
+    const dir = join(knowledge_directory, name);
+    let stat;
+    try { stat = lstatSync(dir); } catch { continue; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    const skill_md = join(dir, 'SKILL.md');
+    let file_stat;
+    try { file_stat = lstatSync(skill_md); } catch { continue; }
+    if (file_stat.isSymbolicLink() || !file_stat.isFile()) continue;
+    items.push({ id: name, description: read_skill_frontmatter_description(skill_md), path: resolve(skill_md) });
+  }
+  return items;
+}
+
+/**
+ * Build the unified `skill_catalog` for ordinary room members:
+ * 5 optional scenario skills + 5 capability skills (including `prompt-design`; `model-generation`, `video-generation`,
+ * and `juice-design` filtered by room capabilities) + this member's own `knowledge_directory` skills,
+ * deduplicated against `selected_skills`.
+ */
+export function build_skill_catalog({ selected_skills = [], capabilities = {}, knowledge_directory = '' } = {}) {
+  const seen = new Set((selected_skills || []).filter(Boolean).map(file => resolve(file)));
+  const optional_fallback = new Map(shipped_optional_skills().map(item => [item.name, item.description]));
+  const items = [];
+  const capability_allowed = id => {
+    if (id === 'prompt-design') return capabilities.prompt_design !== false;
+    if (id === 'model-generation') return Boolean(capabilities.model_generation);
+    if (id === 'video-generation') return Boolean(capabilities.video_generation);
+    if (id === 'juice-design') return Boolean(capabilities.juice_design);
+    if (id === 'screen-acceptance') return capabilities.screen_acceptance !== false;
+    return false;
+  };
+  for (const skill of BUNDLED_CATALOG.skills) {
+    const include = skill.install === 'optional' || (skill.kind === 'capability' && capability_allowed(skill.id));
+    if (!include) continue;
+    let path;
+    try { path = packaged_skill_path(skill.id); } catch { continue; }
+    const normalized = resolve(path);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const description = read_skill_frontmatter_description(path) || optional_fallback.get(skill.id) || skill.description || '';
+    items.push({ id: skill.id, description, path: normalized });
+  }
+  for (const entry of knowledge_directory_skills(knowledge_directory)) {
+    const normalized = resolve(entry.path);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    items.push({ id: entry.id, description: entry.description, path: normalized });
+  }
+  return items;
+}
+
 /** Return absolute SKILL.md paths promoted into `task.skills` by explicit `$id` or `/id` mentions. */
 export function promoted_skill_paths(texts = [], { knowledge_directory = '' } = {}) {
   const by_id = new Map();
   for (const entry of BUNDLED_CATALOG.skills) {
     try { by_id.set(entry.id.toLowerCase(), packaged_skill_path(entry.id)); } catch { /* Skip missing. */ }
   }
-  if (knowledge_directory && existsSync(knowledge_directory)) {
-    try {
-      const root_stat = lstatSync(knowledge_directory);
-      if (!root_stat.isSymbolicLink() && root_stat.isDirectory()) {
-        for (const name of readdirSync(knowledge_directory).sort()) {
-          const dir = join(knowledge_directory, name);
-          const stat = lstatSync(dir);
-          if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-          const skill_md = join(dir, 'SKILL.md');
-          if (!existsSync(skill_md)) continue;
-          const file_stat = lstatSync(skill_md);
-          if (file_stat.isSymbolicLink() || !file_stat.isFile()) continue;
-          by_id.set(name.toLowerCase(), resolve(skill_md));
-        }
-      }
-    } catch { /* Unreadable knowledge directory is skipped. */ }
+  for (const entry of knowledge_directory_skills(knowledge_directory)) {
+    by_id.set(entry.id.toLowerCase(), entry.path);
   }
   return explicit_skill_mentions(texts, new Set(by_id.keys())).map(id => by_id.get(id)).filter(Boolean);
 }
@@ -1620,7 +1704,9 @@ export class FreeRoomRunner {
     this.config_dirty = false;
     const participants = { ...config.participants };
     for (const [name, item] of Object.entries(config.participants)) {
-      const context = JSON.stringify([item.adapter, item.project_id || '', item.project_name || '', cwd_key(item.cwd), cwd_key(item.workdir), item.session_id || '']);
+      const uses_project = capabilities_of(item.adapter).project;
+      const context = JSON.stringify([item.adapter, item.project_id || '', item.project_name || '',
+        uses_project ? cwd_key(item.cwd) : '', uses_project ? cwd_key(item.workdir) : '', item.session_id || '']);
       const key = `member-context:${name}`;
       const previous = this.store.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value;
       if (previous && !this.same_context(name, previous, context)) {
@@ -1649,7 +1735,11 @@ export class FreeRoomRunner {
    */
   same_context(name, previous, current) {
     const [before, after] = [JSON.parse(previous), JSON.parse(current)];
-    for (const context of [before, after]) context[0] = adapter_of(context[0])?.session_family || context[0];
+    for (const context of [before, after]) {
+      const uses_project = capabilities_of(context[0]).project;
+      context[0] = adapter_of(context[0])?.session_family || context[0];
+      if (!uses_project) { context[3] = ''; context[4] = ''; }
+    }
     const bound = this.store.binding(name).session_id;
     if (before[5] !== after[5] && [before[5], after[5]].includes('') && [before[5], after[5]].includes(bound)) after[5] = before[5];
     return JSON.stringify(before) === JSON.stringify(after);

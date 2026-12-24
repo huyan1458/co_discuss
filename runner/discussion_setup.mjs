@@ -12,7 +12,7 @@ import { is_legacy_codiscuss_agy_rule } from './adapters/antigravity_cli.mjs';
 import { adapter_profile, setup_clients } from './adapters/profiles.mjs';
 import { launch_settings, save_launch_settings } from './discussion_launch.mjs';
 import { assert_shared_home, service_home } from './discussion_service.mjs';
-import { install_skill_stubs, install_workflows, shipped_workflows } from './discussion_skills.mjs';
+import { install_workflows, shipped_workflows } from './discussion_skills.mjs';
 import { asset_package_directory, has_packed_assets } from './asset_package.mjs';
 import { ask, checkbox_prompt, intro, outro, pad, short_path, spinner, step, styled, text_width, tone, tree_prompt } from './discussion_tui.mjs';
 import { launcher_installed } from './launcher.mjs';
@@ -580,7 +580,6 @@ async function setup(options) {
   step(t('已写入软件配置'), selected.map(client => `${pad(client.label, width)}  ${tone.dim(short_path(client.executable || ''))}`));
   // Shipped workflows preserve locally modified or unrecorded copies during setup; explicit admin updates still replace after backup.
   const workflows = workflow_names.length ? install_workflows(home, workflow_names, { preserve_modified: true }) : [];
-  const skill_stubs = install_skill_stubs();
   // Model API members run in Pi, which codiscuss installs itself, at the release this version pins.
   let pi = null, pi_error = '';
   // A given Pi (CODISCUSS_PI_CLI, as in tests) is used as it is.
@@ -599,7 +598,7 @@ async function setup(options) {
       work.done(t('“共议”快捷方式已就绪'), [tone.dim(short_path(launcher.shortcuts[0]))]);
     } catch (error) { launcher_error = error.message; work.fail(error.message); }
   }
-  const result = { home, python, clients: selected.map(item => item.name), ...configured, workflows, skill_stubs, ...(kept.hosting === true ? { hosting: true } : {}),
+  const result = { home, python, clients: selected.map(item => item.name), ...configured, workflows, ...(kept.hosting === true ? { hosting: true } : {}),
     command: check_command(), ai_verified: false, ...(pi ? { pi: pi.version } : {}), ...(launcher ? { launcher: launcher.shortcuts[0] } : {}) };
   result.issues = [...setup_issues(result)];
   if (git.status === 'failed') result.issues.push(t('Git 安装失败（{value1}）；文件差异、检查点和 Windows 模型 API 成员需要 Git。', { value1: git.error }));

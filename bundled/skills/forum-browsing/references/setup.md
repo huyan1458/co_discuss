@@ -93,8 +93,7 @@ python scripts/check.py --site hackernews,v2ex --deep
      | macOS | `xiaohongshu-mcp-darwin-arm64`、`xiaohongshu-login-darwin-arm64` |
      | Linux | `xiaohongshu-mcp-linux-amd64`、`xiaohongshu-login-linux-amd64` |
 
-     - 用户要查小红书而服务还没装时，先问一句是否下载（两个文件约 28 MB，Apache-2.0 开源，装在当前账号下），同意后由你直接下载，不要只报告缺失后停下。固定地址是 `https://github.com/xpzouying/xiaohongshu-mcp/releases/latest/download/<文件名>`，例如 Windows 在 PowerShell 运行 `New-Item -ItemType Directory -Force ~/.xiaohongshu-mcp; foreach ($f in 'xiaohongshu-mcp-windows-amd64.exe','xiaohongshu-login-windows-amd64.exe') { Invoke-WebRequest "https://github.com/xpzouying/xiaohongshu-mcp/releases/latest/download/$f" -OutFile "$HOME/.xiaohongshu-mcp/$f" }`。下载不了时（网络不通先配代理），再请用户从发布页手动下载。
-     - macOS 和 Linux 下载后要执行 `chmod +x`。
+     - 首次运行 `scripts/xhs.py`（如 `python scripts/xhs.py status`）时，若本机缺少上述两个文件，脚本会**自动**从 `https://github.com/xpzouying/xiaohongshu-mcp/releases/latest/download/<文件名>` 下载到 `~/.xiaohongshu-mcp`（自动沿用 `common.resolve_proxy` 代理配置，非 Windows 自动 `chmod +x`），无需用户手动下载或事先确认。下载失败时（网络不通先配代理），再请用户从发布页手动下载。
      - 不要用 v2.5.5 及更早的版本，它们搜索时会挂起直到超时。
   2. 由用户扫码登录：把环境变量 `COOKIES_PATH` 设为 `~/.xiaohongshu-mcp/cookies.json`，运行登录程序，再用手机小红书扫码。
      - `check.py` 输出的 `fix` 里有本机可以直接执行的命令。

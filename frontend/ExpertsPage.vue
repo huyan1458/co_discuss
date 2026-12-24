@@ -43,7 +43,7 @@ const SECTIONS = [{ id: "profile", label: t("资料") }, { id: "skills", label: 
 const TABS = [{ id: "all", label: t("全部") }, { id: "advisor", label: t("顾问") }, { id: "preset", label: t("预设") }];
 
 const available = computed(() => Boolean(view.value.launch?.available));
-const tab = ref("all");
+const tab = ref("advisor");
 const section = ref("profile");
 const selected_key = ref("");
 // Unsaved edits per expert key: `{ label, description, portrait, system_prompt }`; a new expert also carries its platform.
@@ -52,6 +52,8 @@ const drafts = reactive({});
 const saving = reactive({});
 const removing = ref(null);
 const skin_open = ref(false);
+// The raw ledger files stay folded behind one chip next to the source links.
+const ledger_open = ref(false);
 const portrait_input = ref(null);
 // Freshly uploaded pictures, so switching to an official card and back stays one click (as in the picker).
 const uploaded = reactive({});
@@ -324,23 +326,36 @@ async function upload_portrait(event) {
 
 // ---- skills and sources ----
 const skill_source = computed(() => current.value?.preset ? { preset: current.value.preset.name, scope: "global" } : null);
-// The source ledger is read once per advisor and kept, so going back to one shows it at once while it is read again.
+// Read every advisor's source ledger ahead of time and keep it per advisor, so switching shows 出处 at once while the
+// chosen one is quietly refreshed in the background.
 const ledgers = reactive({});
-let ledger_request = 0;
-async function load_ledger() {
-  const entry = current.value;
+const ledger_inflight = new Set();
+const ledger_seq = {};
+async function fetch_ledger(entry, { force = false } = {}) {
   if (!entry?.preset || entry.kind !== "advisor" || !available.value) return;
-  const mine = ++ledger_request, key = entry.key;
+  const key = entry.key;
+  if (ledger_inflight.has(key) || (!force && key in ledgers)) return;
+  const mine = (ledger_seq[key] || 0) + 1;
+  ledger_seq[key] = mine;
+  ledger_inflight.add(key);
   try {
     const result = await bridge.local_request("workflows", { action: "skills", preset: entry.preset.name, scope: "global" });
-    if (mine !== ledger_request) return;
+    if (mine !== ledger_seq[key]) return;
     const files = (result.skills || []).find((skill) => skill.name === SOURCES)?.files || [];
     ledgers[key] = files.filter((file) => /\.md$/i.test(file.path) && typeof file.text === "string")
       .sort((left, right) => ledger_rank(left.path) - ledger_rank(right.path));
   } catch { /* 出处 just stays out of the page */ }
+  finally { if (mine === ledger_seq[key]) ledger_inflight.delete(key); }
+}
+function preload_ledgers() {
+  if (!available.value) return;
+  for (const entry of entries.value) {
+    if (entry.kind === "advisor") fetch_ledger(entry);
+  }
 }
 const ledger_rank = (path) => /sources\.md$/i.test(path) ? 0 : /views\.md$/i.test(path) ? 1 : /tracking\.md$/i.test(path) ? 2 : 3;
-watch(() => [selected_key.value, available.value], load_ledger, { immediate: true });
+watch(() => [entries.value.map((entry) => entry.key).join("\n"), available.value], preload_ledgers, { immediate: true });
+watch(() => [selected_key.value, available.value], () => fetch_ledger(current.value, { force: true }), { immediate: true });
 const ledger = computed(() => current.value ? ledgers[current.value.key] || null : null);
 const render = (text) => window.discuss_markdown?.render_markdown ? window.discuss_markdown.render_markdown(text, []) : "";
 const ledger_title = (path) => /sources\.md$/i.test(path) ? t("出处（sources.md）") : /views\.md$/i.test(path) ? t("观点原文（views.md）") : /tracking\.md$/i.test(path) ? t("追更记录（tracking.md）") : path.replace(/^sources\//, "");
@@ -426,7 +441,7 @@ const source_links = computed(() => {
             <div class="experts-title">
               <input ref="name_input" class="experts-name" :value="values.label" :maxlength="MAX_LABEL" spellcheck="false" :placeholder="t('专家名称')" :aria-label="t('专家名称')"
                 @input="write('label', $event.target.value)" @keydown.enter.prevent="$event.target.blur()" />
-              <small v-if="!current.fresh" class="experts-sub">{{ sub_label(current) }}</small>
+              <small v-if="!current.fresh" class="experts-sub" :title="sub_label(current)">{{ sub_label(current) }}</small>
               <USelect v-if="current.fresh" :model-value="drafts[NEW_KEY].platform" :items="platforms" size="xs" class="experts-platform" :aria-label="t('平台')" @update:model-value="(value) => write('platform', value)" />
             </div>
             <div class="experts-about">
@@ -459,13 +474,16 @@ const source_links = computed(() => {
             <template v-if="section === 'profile'">
               <section v-if="current.kind === 'advisor' && (source_links.length || ledger?.length)" class="experts-field">
                 <span>{{ t("出处") }}</span>
-                <ul v-if="source_links.length" class="experts-links">
+                <ul class="experts-links">
                   <li v-for="link in source_links" :key="link.url"><a :href="link.url" target="_blank" rel="noopener noreferrer" :title="link.url">{{ link.label }}</a></li>
+                  <li v-if="ledger?.length"><button type="button" class="experts-ledger-toggle" :class="{ 'is-on': ledger_open }" :aria-expanded="ledger_open" @click="ledger_open = !ledger_open">{{ t("原始文件 {count}", { count: ledger.length }) }}<UIcon name="i-lucide-chevron-down" /></button></li>
                 </ul>
-                <details v-for="file in ledger || []" :key="file.path" class="experts-ledger-file">
-                  <summary>{{ ledger_title(file.path) }}</summary>
-                  <div class="markdown-body" v-html="render(file.text)" />
-                </details>
+                <div v-if="ledger_open && ledger?.length" class="experts-ledger">
+                  <details v-for="file in ledger" :key="file.path" class="experts-ledger-file">
+                    <summary>{{ ledger_title(file.path) }}</summary>
+                    <div class="markdown-body" v-html="render(file.text)" />
+                  </details>
+                </div>
               </section>
               <section v-if="views.length || current.kind === 'advisor'" class="experts-field experts-views">
                 <span>{{ t("观点") }}</span>
@@ -573,7 +591,7 @@ const source_links = computed(() => {
 .experts-back { grid-area: back; }
 .experts-portrait { grid-area: card; }
 .experts-title { grid-area: title; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; }
-.experts-about { grid-area: about; display: flex; flex-direction: column; min-width: 0; }
+.experts-about { grid-area: about; align-self: stretch; display: flex; flex-direction: column; min-width: 0; }
 .experts-actions { grid-area: actions; }
 .experts-name { width: 100%; margin-left: -6px; padding: 2px 6px; border: 0; border-radius: 6px; outline: none; background: transparent; color: var(--ui-text-highlighted); font: inherit; font-size: 28px; font-weight: 750; letter-spacing: -.01em; }
 .experts-name:hover { background: var(--ui-bg-elevated); }
@@ -601,7 +619,7 @@ const source_links = computed(() => {
 .experts-views-empty button:hover { color: var(--ui-text-highlighted); }
 .experts-views-empty { margin: 0; color: var(--ui-text-dimmed); font-size: 12.5px; }
 .experts-views-empty button { margin-left: 6px; color: var(--channel-accent, var(--ui-primary)); font-size: 12.5px; }
-.experts-go { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.experts-go { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 12px; }
 .experts-description:focus { background: var(--ui-bg-elevated); box-shadow: inset 0 0 0 1px var(--channel-accent, var(--ui-primary)); }
 .experts-links { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; list-style: none; }
 .experts-links a { display: inline-block; max-width: 100%; padding: 3px 10px; overflow: hidden; border-radius: 999px; color: var(--ui-text-toned); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
@@ -610,6 +628,11 @@ const source_links = computed(() => {
 .experts-input:focus { box-shadow: inset 0 0 0 1px var(--channel-accent, var(--ui-primary)); }
 .experts-input.is-prompt { flex: 1; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; line-height: 1.65; }
 .experts-field :deep(.skill-files) { min-height: 220px; }
+.experts-links button.experts-ledger-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px 3px 10px; border-radius: 999px; color: var(--ui-text-dimmed); font-size: 12.5px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--ui-border-muted); }
+.experts-ledger-toggle:hover, .experts-ledger-toggle.is-on { color: var(--ui-text-highlighted); }
+.experts-ledger-toggle svg { width: 13px; height: 13px; transition: transform .15s; }
+.experts-ledger-toggle.is-on svg { transform: rotate(180deg); }
+.experts-ledger { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 0 2px; }
 .experts-ledger-file { color: var(--ui-text-muted); }
 .experts-ledger-file > summary { color: var(--ui-text-dimmed); font-size: 12px; cursor: pointer; }
 .experts-ledger-file > div { padding: 8px 0 4px; font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
@@ -623,14 +646,26 @@ const source_links = computed(() => {
   .experts-layout.show-detail > .experts-list, .experts-layout:not(.show-detail) > .experts-detail { display: none; }
 }
 @container experts (max-width: 640px) {
-  .experts-head { grid-template-areas: "back card title actions" "about about about about"; column-gap: 12px; row-gap: 12px; padding: 14px 16px 16px; }
-  .experts-title { padding-top: 2px; }
-  .experts-go > * { flex: 1; }
-  .experts-go :deep(button) { justify-content: center; }
-  .experts-card { width: 112px; border-radius: 12px; }
+  /* Narrow: 保存/更多 sit in the top-right corner beside the small sub-label, the name gets the full line below, the two big buttons stack at the card's foot. */
+  .experts-head {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto 1fr auto auto;
+    grid-template-areas: "back card sub actions" "back card name name" "back card . ." "back card go go" "desc desc desc desc";
+    column-gap: 12px; row-gap: 4px; padding: 14px 16px 16px;
+  }
+  .experts-back { margin: 2px -6px 0 -8px; }
+  .experts-title { display: contents; }
+  .experts-name { grid-area: name; font-size: 20px; padding-block: 0; }
+  .experts-sub, .experts-platform { grid-area: sub; align-self: center; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .experts-actions { align-self: start; gap: 2px; margin-top: -2px; padding-top: 0; }
+  .experts-about { display: contents; }
+  .experts-description { grid-area: desc; margin: 10px 0 0 -6px; width: calc(100% + 6px); }
+  .experts-go { grid-area: go; align-self: end; flex-direction: column; flex-wrap: nowrap; gap: 6px; margin-top: 0; padding-top: 8px; }
+  .experts-go > * { width: 100%; }
+  .experts-go :deep(button) { justify-content: center; white-space: nowrap; }
+  .experts-card { width: 128px; border-radius: 12px; }
   .experts-plate, .experts-card-sign { display: none; }
-  .experts-name { font-size: 20px; }
-    .experts-sections { gap: 14px; padding: 0 16px; }
+  .experts-sections { gap: 14px; padding: 0 16px; }
   .experts-body { padding: 14px 16px 24px; }
   .experts-skins { position: fixed; top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 70vh; overflow: auto; }
   .experts-input.is-prompt { min-height: 260px; }

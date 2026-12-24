@@ -1399,11 +1399,15 @@ async function request_json(path, payload, access_token, trace, recording = null
   }
   if (SHARE) return share_answer(path, payload, localize);
   // Yield secondary room sub-resources and passive read-cursor saves until `select_room` finishes loading the room's snapshot and messages.
-  while (state.opening_content && DEFERRED_OPENING_ROOM_PATH.test(path)
+  const deferred_room_match = DEFERRED_OPENING_ROOM_PATH.test(path) ? path.match(/^\/api\/rooms\/([^/?]+)\//) : null;
+  while (state.opening_content && deferred_room_match
       && (payload === undefined || (path.endsWith("/owner-read") && !payload?.end_wait && !payload?.dismiss_failure))) {
     const opening = state.opening_content;
     await opening.catch(() => {});
     signal?.throwIfAborted();
+  }
+  if (deferred_room_match && payload === undefined && state.room?.id && decodeURIComponent(deferred_room_match[1]) !== state.room.id) {
+    throw typeof DOMException === "function" ? new DOMException("Room changed", "AbortError") : Object.assign(new Error("Room changed"), { name: "AbortError" });
   }
   // A share page records what the site answers now, so neither a kept copy nor an early read stands in for it.
   const record = (body) => {
@@ -2716,11 +2720,12 @@ function cache_message_history(key, { messages, cards, has_earlier }) {
 }
 
 /** A cold room reads just its newest batch. A cache hit or search reads forward to the newest result. */
-async function read_message_history(room_id, query, wanted, start_trace) {
+async function read_message_history(room_id, query, wanted, start_trace, signal) {
   const key = message_history_key(room_id, query);
   const read_batch = async (path) => {
     const trace = start_trace?.("messages");
-    const result = await request_json(path, undefined, undefined, trace);
+    const result = signal ? await request_json(path, undefined, undefined, trace, null, { signal })
+      : await request_json(path, undefined, undefined, trace);
     trace?.received();
     return result;
   };
@@ -3003,16 +3008,30 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
   const confirmed_members = [...member_changes].filter(item => item.room_id === room_id && item.done);
   const receipts = [...recipient_previews.values()].filter(item => item.room_id === room_id);
   const trace = start_trace?.("room");
-  const room_read = request_json(`/api/rooms/${room_id}`, undefined, undefined, trace).then(room => { trace?.received(); return room; });
+  const signal = state.room_content_signal || undefined;
+  const room_fetch = signal ? request_json(`/api/rooms/${room_id}`, undefined, undefined, trace, null, { signal })
+    : request_json(`/api/rooms/${room_id}`, undefined, undefined, trace);
+  const room_read = room_fetch.then(room => { trace?.received(); return room; });
   const history_key = message_history_key(room_id, state.query);
-  const history_read = messages_shown() ? read_message_history(room_id, state.query, current, start_trace) : null;
+  const history_read = messages_shown() ? read_message_history(room_id, state.query, current, start_trace, signal) : null;
   // Only a transcript not yet read shows the loading state; re-reading an empty room keeps its empty view.
   if (history_read && !state.messages.length && state.message_history?.key !== history_key) { state.messages_loading = true; publish_view(); }
+  // On a cold room switch (`!state.room?.free`), publish the room snapshot as soon as it arrives (~50 ms) so the right rail exits skeleton without waiting for history.
+  let early_room_applied = false;
+  if (history_read && !state.room?.free && !state.room?.experts) {
+    room_read.then(room => {
+      if (!current() || state.room?.free || state.room?.experts) return;
+      early_room_applied = true;
+      apply_room_read(room, versions, confirmed_members, receipts);
+      load_room_models();
+      publish_view();
+    }, () => {});
+  }
   try {
     const [details, transcript] = await Promise.allSettled([room_read, history_read]);
     if (!current()) { finish_traces(state.room?.id === room_id ? "discarded:superseded" : "discarded:room-changed"); return; }
     // A 304 hands back the very object already shown; with no overlay to settle there is nothing to rebuild or publish.
-    const room_unchanged = details.status === "fulfilled" && room_read_unchanged(details.value, versions, confirmed_members, receipts);
+    const room_unchanged = early_room_applied || (details.status === "fulfilled" && room_read_unchanged(details.value, versions, confirmed_members, receipts));
     let clock_only = false, room_changed = !room_unchanged;
     if (details.status === "fulfilled" && !room_unchanged) {
       const room = details.value, previous = room_views.get(room_id);
@@ -3037,6 +3056,7 @@ async function refresh_room_content(room_id, version, versions, quiet_history = 
     finish_traces("published");
   } catch (error) {
     finish_traces("discarded:read-failed");
+    if (!current() && (error?.name === "AbortError" || signal?.aborted)) return;
     // With the room's messages already on screen a failed re-read changes nothing there: the connection status says it,
     // and reconnecting reads again by itself. Only a room with nothing to show tells why in its place (2026-11-17: a
     // relay blip put a full-width error under the cards every few minutes).
@@ -3174,6 +3194,7 @@ async function refresh_room({ room: read_room = true, quiet_history = false, che
   if (prioritized) {
     const active_content = state.opening_content = content_read.finally(() => {
       if (state.opening_content === active_content) state.opening_content = null;
+      if (typeof pump_local_read_queue === "function") pump_local_read_queue();
     });
     active_content.catch(() => {});
     await active_content.catch(() => {});
@@ -3314,8 +3335,17 @@ function restore_room_composer(room_id) {
   fill_composer(kept.text, kept.drafts, kept.reply);
 }
 
+let room_content_controller = null;
+
 async function select_room(room_id) {
+  const previous_room_id = state.room?.id;
   if (room_id) { state.welcome = false; state.welcome_folder = null; dirty_cached_rooms.delete(room_id); }
+  if (previous_room_id && previous_room_id !== room_id) {
+    room_content_controller?.abort();
+    abort_stale_local_reads(room_id || "");
+  }
+  room_content_controller = typeof AbortController === "function" ? new AbortController() : null;
+  state.room_content_signal = room_content_controller?.signal || null;
   keep_room_composer();
   state.navigation_version++;
   state.refresh_version++;
@@ -4636,8 +4666,14 @@ function shown_room() {
     if (room?.id === edit.room_id) room = room_with_intervention(room, edit);
   }
   for (const copy of member_copies.values()) {
-    if (copy.room_id !== room?.id || room.members?.some(member => member.id === copy.member.id)) continue;
+    if (copy.room_id !== room?.id) continue;
     const { name } = copy.member;
+    const order = room.speaking_order;
+    if (order && !order.items.some(item => item.name === name)) {
+      room = { ...room, speaking_order: { ...order, items: [...order.items,
+        { name, state: copy.done ? "idle" : "joining" }] } };
+    }
+    if (room.members.some(member => member.id === copy.member.id || member.name === name)) continue;
     room = { ...room, members: [...room.members, copy.member],
       ...(copy.done && { free: { ...room.free, members: [...room.free.members, copy.member] } }),
       labels: { ...room.labels, [name]: copy.label }, descriptions: { ...room.descriptions, [name]: copy.description } };
@@ -4925,6 +4961,78 @@ function unique_label(label, labels) {
   return `${label}${number}`;
 }
 
+/** Stage every runner card before the first await. Only the admission receipt supplies the final instance name. */
+async function invite_batch({ picks, admitted }) {
+  const room_id = state.room.id;
+  const token = localStorage.getItem(`discuss-access:${room_id}`) || "";
+  const draft = launch_options();
+  const taken = new Set(shown_room().members.map(member => member.name));
+  const labels = { ...shown_room().labels };
+  const entries = [];
+  try {
+    for (const { name, project_access, session_id } of picks) {
+      const profile = draft.participants[name] || draft.participants[platform_of(name)] || {};
+      const adapter = profile.adapter;
+      const record = prepare_member_request(room_id, `add:${name}:runner`,
+        { name: unique_instance(name, taken), access: "runner", adapter: "", session_mode: "new" },
+        { project_access: full_only_hint(adapter) ? "full" : supported_access(adapter, project_access), session_id });
+      if (member_copies.has(record.key)) continue;
+      const instance = record.member.name;
+      taken.add(instance);
+      const label = unique_label(label_drafts[name], labels) || "";
+      labels[instance] = label;
+      const description = description_draft(name) || "";
+      const copy = { room_id, label, description, member: { id: record.key, name: instance, access: "runner",
+        adapter, role: "member", status: "joining", session_mode: "new", copy_pending: true } };
+      member_copies.set(record.key, copy);
+      entries.push({ name, record, copy, profile, draft_label: label_drafts[name], draft_description: description_drafts[name] });
+    }
+    if (!entries.length) return;
+    mark_launch_changed();
+    publish_view();
+    const batch = entries.map(({ record, copy, profile }) => {
+      const { name, token: member_token } = record.member;
+      draft.participants[name] = { ...profile, ...record.options };
+      return { name, member_token, label: copy.label, description: copy.description };
+    });
+    const result = await local_launch_request("room-member", { room_id, token, action: "add", batch,
+      participants: draft.participants, cwd: draft.cwd });
+    for (const [index, { name, record, copy, draft_label, draft_description }] of entries.entries()) {
+      const receipt = result.results[index];
+      if (receipt.error) {
+        localStorage.removeItem(record.key);
+        const detail = receipt.error_text;
+        notify("error", `${copy.label || name} · ${detail ? t(detail.template, detail.params) : receipt.error}`);
+        continue;
+      }
+      const member = result.free.members.find(item => item.name === receipt.member);
+      record.member.name = member.name;
+      admitted[name] = member.name;
+      Object.assign(copy, { member, done: true, label: result.free.labels[member.name], description: result.free.descriptions[member.name] });
+      finish_member_request(room_id, token, record, result);
+      // A new dialog may have edited the same card while admission was in flight.
+      if (label_drafts[name] === draft_label) delete label_drafts[name];
+      if (description_drafts[name] === draft_description) delete description_drafts[name];
+      if (state.room?.id === room_id && !state.room.members.some(row => row.id === member.id)) {
+        // Merge only confirmed additions so older batched replies cannot replace unrelated edits.
+        state.room.members = [...state.room.members, member];
+        if (state.room.free && !state.room.free.members.some(row => row.id === member.id))
+          state.room.free.members = [...state.room.free.members, member];
+        state.room.labels = { ...state.room.labels, [member.name]: copy.label };
+        state.room.descriptions = { ...state.room.descriptions, [member.name]: copy.description };
+      }
+    }
+    room_config_versions.set(room_id, room_config_version(room_id) + 1);
+    if (state.room?.id === room_id) {
+      void refresh_room().catch(() => {});
+    }
+  } finally {
+    for (const { record, copy } of entries) if (!copy.done) member_copies.delete(record.key);
+    mark_launch_changed();
+    publish_view();
+  }
+}
+
 /** Invite an independent member, retaining its credential before either delivery path runs. */
 async function invite_member({ name, access, project_access = "read", session_id = "", card = "", workflow_members = null, refresh = true }) {
   const room_id = state.room.id;
@@ -4932,8 +5040,14 @@ async function invite_member({ name, access, project_access = "read", session_id
   const taken = new Set((state.room.free?.members || state.room.members || []).map(member => member.name));
   const instance = unique_instance(name, taken);
   const adapter = (state.launch.profiles[name] || state.launch.profiles[platform_of(name)])?.adapter;
-  const record = prepare_member_request(room_id, `add:${name}:${access}`, { name: instance, access, adapter: "", session_mode: "new" },
-    { project_access: full_only_hint(adapter) ? "full" : supported_access(adapter, project_access), session_id: session_id.trim() });
+  const label = unique_label(label_drafts[name], state.room?.labels) || "";
+  const description = description_draft(name) || "";
+  const draft_label = label_drafts[name], draft_description = description_drafts[name];
+  const record = prepare_member_request(room_id, `add:${name}:${access}`, {
+    name: instance, access, adapter: "", session_mode: "new",
+    ...(access === "manual" && label ? { label } : {}),
+    ...(access === "manual" && description ? { description } : {}),
+  }, { project_access: full_only_hint(adapter) ? "full" : supported_access(adapter, project_access), session_id: session_id.trim() });
   let result;
   if (access === "runner") {
     const draft = launch_options();
@@ -4958,22 +5072,33 @@ async function invite_member({ name, access, project_access = "read", session_id
   // The admission answer carries the new roster, so the next invitation in a batch names its instance without a full reload.
   // The local service wraps it as `free`; the site's own /members answers with the roster view itself.
   const roster = result.free || (Array.isArray(result.members) ? result : null);
+  const confirmed_label = result.labels?.[record.member.name] ?? roster?.labels?.[record.member.name];
+  const confirmed_description = result.descriptions?.[record.member.name] ?? roster?.descriptions?.[record.member.name];
   if (state.room?.id === room_id && roster && state.room.free) {
     state.room.free = roster;
     if (Array.isArray(roster.members)) state.room.members = roster.members;
+    if (confirmed_label !== undefined || (access === "manual" && label))
+      state.room.labels = { ...state.room.labels, [record.member.name]: confirmed_label ?? label };
+    if (confirmed_description !== undefined || (access === "manual" && description))
+      state.room.descriptions = { ...state.room.descriptions, [record.member.name]: confirmed_description ?? description };
     if (access === "runner") load_room_models();
   }
-  await Promise.all([send_descriptions(room_id, token, { [record.member.name]: description_draft(name) }),
-    send_labels(room_id, token, { [record.member.name]: unique_label(label_drafts[name], state.room?.labels) })]);
-  delete description_drafts[name];
-  delete label_drafts[name];
+  const follow_ups = [];
+  if (confirmed_description === undefined && (record.member.description ?? description))
+    follow_ups.push(send_descriptions(room_id, token, { [record.member.name]: record.member.description ?? description }));
+  if (confirmed_label === undefined && (record.member.label ?? label))
+    follow_ups.push(send_labels(room_id, token, { [record.member.name]: record.member.label ?? label }));
+  if (follow_ups.length) await Promise.all(follow_ups);
+  if (label_drafts[name] === draft_label) delete label_drafts[name];
+  if (description_drafts[name] === draft_description) delete description_drafts[name];
   if (state.room?.id === room_id) {
     // A manual member's start step lives on the board row, the composer bar and the invite dialog; no extra notice.
+    const shown_name = display_name(record.member.name);
     const notice = access === "manual" ? ""
         : record.options?.session_id && window.discuss_backup.adapter_profile(adapter)?.copy_bound
-          ? t('{value1} 已加入，在原会话的分叉上工作；原会话里看不到房间里的后续记录。', { value1: record.member.name })
-        : record.options?.session_id ? t('{value1} 已接入原会话；它工作时请不要在原窗口继续操作。', { value1: record.member.name })
-        : t('{value1} 已加入，之后点名它即会由本机服务唤醒。', { value1: record.member.name });
+          ? t('{value1} 已加入，在原会话的分叉上工作；原会话里看不到房间里的后续记录。', { value1: shown_name })
+        : record.options?.session_id ? t('{value1} 已接入原会话；它工作时请不要在原窗口继续操作。', { value1: shown_name })
+        : t('{value1} 已加入，之后点名它即会由本机服务唤醒。', { value1: shown_name });
     if (notice) notify("info", notice);
     if (refresh) await refresh_room();
   }
@@ -7910,49 +8035,205 @@ function restore_local_connection() {
   }
 }
 
-/** Background local-bridge panel queries that can wait ~100 ms while `select_room` loads the room's snapshot and messages. */
+// Cap concurrent read-only `/api/local/*` requests so at least 3 of Chrome's 5 non-SSE HTTP/1.1 connections stay free for room reads.
+const LOCAL_READ_CONCURRENCY = 2;
+const local_read_queue = [];
+const local_read_active = new Set();
+let local_read_waiting_opening = null;
+let inflight_settings_read = null;
+let inflight_storage_read = null;
+
+function make_local_abort_error() {
+  return typeof DOMException === "function" ? new DOMException("Aborted", "AbortError") : Object.assign(new Error("Aborted"), { name: "AbortError" });
+}
+
+function merge_abort_signals(first, second) {
+  if (!first) return second;
+  if (!second) return first;
+  return typeof AbortSignal?.any === "function" ? AbortSignal.any([first, second]) : second;
+}
+
+/** Background local-bridge panel queries that yield during `opening_content` and share a bounded concurrency pool. */
 function is_deferrable_local_read(action, payload) {
-  if (action === "room-models" || action === "room-skills" || action === "invited-list") return true;
+  if (action === "room-models" || action === "room-skills") return !payload?.op;
+  if (action === "storage") return payload === undefined;
+  if (action === "invited-list") return !payload || Object.keys(payload).length === 0;
+  if (action === "devices") return !payload || (!payload.revoke && !payload.pair && Object.keys(payload).length === 0);
+  if (action === "agent-software") return !payload?.action;
+  if (action === "share-job") return payload?.op === "list";
   if (action === "room-daemons") return !payload?.action || payload.action === "list";
   if (action === "room-files") return !payload?.op;
   if (action === "room-page") return !payload?.preview_op;
   if (action === "workflows") return payload?.action === "list";
-  if (action === "settings") return ["list", "document_read"].includes(payload?.experience?.action);
+  if (action === "settings") return payload === undefined || ["list", "document_read"].includes(payload?.experience?.action);
   return false;
+}
+
+/** Room ID owning a background local read, or "" for global/share-export reads that survive room navigation. */
+function local_read_room_scope(action, payload) {
+  const room_id = payload?.room_id || payload?.experience?.room || "";
+  if (!room_id) return "";
+  if (action === "workflows" && (payload?.cwd || payload?.project_id)) return "";
+  if (action === "room-files" && share_draft?.room_id === room_id) return "";
+  return ["room-models", "room-skills", "room-daemons", "room-files", "room-page", "workflows", "settings"].includes(action) ? room_id : "";
+}
+
+function local_read_priority(action, payload) {
+  if (action === "settings" && payload === undefined) return 0;
+  const room_id = local_read_room_scope(action, payload);
+  if (action === "room-models" && payload?.quick && room_id === state.room?.id) return 0;
+  if (room_id && room_id === state.room?.id && !(action === "room-models" && !payload?.quick)) return 1;
+  return 2;
+}
+
+/** Cancel queued and in-flight background local reads for a room the user has just navigated away from. */
+function abort_stale_local_reads(next_room_id) {
+  for (let index = local_read_queue.length - 1; index >= 0; index--) {
+    const entry = local_read_queue[index];
+    if (!entry.room_id || entry.room_id === next_room_id || share_draft?.room_id === entry.room_id) continue;
+    local_read_queue.splice(index, 1);
+    entry.cleanup?.();
+    entry.reject(make_local_abort_error());
+  }
+  for (const entry of [...local_read_active]) {
+    if (!entry.room_id || entry.room_id === next_room_id || share_draft?.room_id === entry.room_id) continue;
+    local_read_active.delete(entry);
+    entry.controller?.abort();
+  }
+  pump_local_read_queue();
+}
+
+function pump_local_read_queue() {
+  if (state.opening_content) {
+    if (local_read_waiting_opening !== state.opening_content) {
+      const opening = local_read_waiting_opening = state.opening_content;
+      opening.finally(() => {
+        if (local_read_waiting_opening === opening) local_read_waiting_opening = null;
+        pump_local_read_queue();
+      }).catch(() => {});
+    }
+    return;
+  }
+  while (local_read_active.size < LOCAL_READ_CONCURRENCY && local_read_queue.length) {
+    let best_index = -1, best_priority = Infinity;
+    for (let index = 0; index < local_read_queue.length; index++) {
+      const candidate = local_read_queue[index];
+      if (candidate.room_id && state.room?.id && candidate.room_id !== state.room.id && share_draft?.room_id !== candidate.room_id) {
+        local_read_queue.splice(index--, 1);
+        candidate.cleanup?.();
+        candidate.reject(make_local_abort_error());
+        continue;
+      }
+      const priority = local_read_priority(candidate.action, candidate.payload);
+      if (priority < best_priority) {
+        best_priority = priority;
+        best_index = index;
+        if (priority === 0) break;
+      }
+    }
+    if (best_index < 0) break;
+    const entry = local_read_queue.splice(best_index, 1)[0];
+    entry.cleanup?.();
+    local_read_active.add(entry);
+    entry.resolve(entry);
+  }
+}
+
+function acquire_local_read_slot(action, payload, signal) {
+  signal?.throwIfAborted();
+  const room_id = local_read_room_scope(action, payload);
+  if (room_id && state.room?.id && room_id !== state.room.id && share_draft?.room_id !== room_id) {
+    return Promise.reject(make_local_abort_error());
+  }
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  if (!state.opening_content && local_read_active.size < LOCAL_READ_CONCURRENCY) {
+    const entry = { action, payload, room_id, controller };
+    local_read_active.add(entry);
+    return Promise.resolve(entry);
+  }
+  return new Promise((resolve, reject) => {
+    const entry = { action, payload, room_id, controller, resolve, reject, cleanup: null };
+    if (signal) {
+      const on_abort = () => {
+        const index = local_read_queue.indexOf(entry);
+        if (index !== -1) local_read_queue.splice(index, 1);
+        entry.cleanup?.();
+        reject(signal.reason || make_local_abort_error());
+      };
+      entry.cleanup = () => signal.removeEventListener("abort", on_abort);
+      signal.addEventListener("abort", on_abort, { once: true });
+    }
+    local_read_queue.push(entry);
+    pump_local_read_queue();
+  });
+}
+
+function clone_local_read(value) {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 }
 
 /** Use the local bridge directly, or the paired computer when this device has none; plaintext never goes to the public server. */
 async function local_launch_request(action, payload, signal) {
   if (SHARE) throw Object.assign(new Error(t('分享页面不包含这部分内容')), { preflight: true });
-  while (state.opening_content && is_deferrable_local_read(action, payload)) {
-    const opening = state.opening_content;
-    await opening.catch(() => {});
-    signal?.throwIfAborted();
+  const deferrable = is_deferrable_local_read(action, payload);
+  if (action === "settings" && payload === undefined && !signal) {
+    if (inflight_settings_read) return clone_local_read(await inflight_settings_read);
+    const pending = perform_local_launch_request(action, payload, signal, deferrable)
+      .finally(() => { if (inflight_settings_read === pending) inflight_settings_read = null; });
+    inflight_settings_read = pending;
+    return clone_local_read(await pending);
   }
+  if (action === "storage" && payload === undefined && !signal) {
+    if (inflight_storage_read) return clone_local_read(await inflight_storage_read);
+    const pending = perform_local_launch_request(action, payload, signal, deferrable)
+      .finally(() => { if (inflight_storage_read === pending) inflight_storage_read = null; });
+    inflight_storage_read = pending;
+    return clone_local_read(await pending);
+  }
+  return perform_local_launch_request(action, payload, signal, deferrable);
+}
+
+async function perform_local_launch_request(action, payload, signal, deferrable) {
   // A website without rooms of its own reaches the computer only through the relay; pairing itself still needs the local bridge.
-  if (relay_machine && (!local_connection || computer_rooms_only() && action !== "machine-link")) return relay_command(action, payload, signal);
+  if (relay_machine && (!local_connection || computer_rooms_only() && action !== "machine-link")) {
+    while (state.opening_content && deferrable) {
+      const opening = state.opening_content;
+      await opening.catch(() => {});
+      signal?.throwIfAborted();
+    }
+    return relay_command(action, payload, signal);
+  }
   // Only the computer's own page has a local service at this address; elsewhere the computer is reached through the relay alone.
   // An account entry on the computer forwards to the local website, which then reports itself as local under another address.
   if (!local_connection && !state.admin.local && (paired_with_site() || !["127.0.0.1", "localhost"].includes(location.hostname))) {
     throw Object.assign(new Error(COMPUTER_UNREACHABLE), { preflight: true, launch: { stage: "not_started" } });
   }
+  const slot = deferrable ? await acquire_local_read_slot(action, payload, signal) : null;
   const headers = { "Content-Type": "application/json", "X-CoDiscuss-Local": "1" };
   if (local_connection) headers["X-CoDiscuss-Connection"] = local_connection.token;
-  let response;
+  let response, raw;
   try {
-    // A bridged website's request carries its own credential header; the page's own site may sit behind an account entry,
-    // whose sign-in is a cookie.
-    response = await fetch(`${local_connection?.endpoint || ""}/api/local/${action}`, {
-      method: payload === undefined ? "GET" : "POST", headers, credentials: local_connection ? "omit" : "same-origin", redirect: "error",
-      body: payload === undefined ? undefined : JSON.stringify(payload),
-      ...(signal ? { signal } : payload === undefined || MODEL_CATALOG_ACTIONS.has(action)
-        ? { signal: AbortSignal.timeout(MODEL_CATALOG_ACTIONS.has(action) ? MODEL_CATALOG_TIMEOUT_MS : LOCAL_CONNECTION_TIMEOUT_MS) } : {}) });
-  } catch (error) {
-    if (!local_connection) throw error;
-    throw new Error(t('无法连接本机服务：请在这台电脑运行 codiscuss local open，并允许浏览器访问本机网络，再重试原请求'));
+    const base_signal = signal || ((payload === undefined || MODEL_CATALOG_ACTIONS.has(action)) && typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.timeout(MODEL_CATALOG_ACTIONS.has(action) ? MODEL_CATALOG_TIMEOUT_MS : LOCAL_CONNECTION_TIMEOUT_MS) : undefined);
+    const effective_signal = merge_abort_signals(slot?.controller?.signal, base_signal);
+    try {
+      // A bridged website's request carries its own credential header; the page's own site may sit behind an account entry,
+      // whose sign-in is a cookie.
+      response = await fetch(`${local_connection?.endpoint || ""}/api/local/${action}`, {
+        method: payload === undefined ? "GET" : "POST", headers, credentials: local_connection ? "omit" : "same-origin", redirect: "error",
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+        ...(effective_signal ? { signal: effective_signal } : {}) });
+    } catch (error) {
+      if (!local_connection || error?.name === "AbortError" || slot?.controller?.signal?.aborted) throw error;
+      throw new Error(t('无法连接本机服务：请在这台电脑运行 codiscuss local open，并允许浏览器访问本机网络，再重试原请求'));
+    }
+    // A proxy or tunnel in between may answer with a page instead of JSON; its status says more than the browser's parse error.
+    raw = await response.text();
+  } finally {
+    if (slot) {
+      if (local_read_active.delete(slot)) pump_local_read_queue();
+    }
   }
-  // A proxy or tunnel in between may answer with a page instead of JSON; its status says more than the browser's parse error.
-  const raw = await response.text();
   let result;
   try { result = JSON.parse(raw); }
   catch { throw new Error(t('本机服务返回了无法识别的内容（HTTP {status}）：{excerpt}', { status: response.status, excerpt: raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) })); }
@@ -15420,7 +15701,7 @@ async function execute_view_action(name, value) {
     copy_cli: () => copy_context(), copy_background,
     download_member_access, copy_member_access_text, copy_member_join, copy_member_launch: name => copy_member_join(name, true), copy_member_launch_quiet: name => copy_member_join(name, true, true), pause_discussion, restart_discussion, start_room_discussion, end_room_discussion, start_room_goal, update_room_goal, goal_control,
     save_launch_defaults, resume_launch, discard_launch, retry_launch_connection, check_launch_connection: load_launch_settings,
-    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, copy_room_member,
+    load_room_configuration, save_room_configuration, interrupt_member, detach_execution, retry_delivery, retract_message, retract_latest, stop_room, stop_host_checkin, rewind_to_composer, fork_room, change_member, reorder_speakers, invite_member, invite_batch, copy_room_member,
     change_members_presence, enable_room_workflow, move_workflow_members, sync_room_workflow, set_room_host_workflows,
     adopt_recommendation, rate_decision,
     message_interject: interject_message, message_delete: message_id => retract_message(message_id, false),
