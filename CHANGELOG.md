@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.13 (2026-12-24 16:50)
+
+- Fixed: Long rooms no longer stutter while scrolling or receiving messages, and desktop mouse-wheel scrolling is smoother and more precise.
+- Fixed: Switching to an uncached small room no longer stalls on the skeleton screen for over 5 seconds behind background local checks.
+- Changed: Repeated settings, storage, workflow, and background-service checks now reuse a persistent helper so panels reopen noticeably faster.
+
 ## 0.7.12 (2026-12-24 11:00)
 
 - New: Added a dedicated Experts page to edit pictures, prompts, skills, sources, and views, with “Start a room with it” and “Refine with AI”.
