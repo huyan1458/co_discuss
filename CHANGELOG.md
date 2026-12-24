@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.17 (2026-12-25 00:56)
+
+- New: Collaboration rooms now support “Hand over to a new team” to continue in fresh blank sessions while keeping history and a handover card.
+- New: When context is heavy or cache has expired, the context popover offers a quick “Hand over to a new team” button, and the sidebar multi-select menu supports handing over selected members.
+- Changed: Updated and refined bundled expert prompts and participant guidance.
+
 ## 0.7.16 (2026-12-24 21:54)
 
 - Fixed: Scrolling through long rooms now pauses background timers and idle pet animations to reduce stuttering.
