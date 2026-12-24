@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.15 (2026-12-24 20:36)
+
+- Changed: The composer `/` menu now highlights matching search text and refines command badges for easier scanning.
+- Fixed: Bundled PDF viewer styles and toolbar icons are now properly included and served with the right content types.
+- Fixed: Long rooms no longer jump when scrolling settles after retiring off-screen messages.
+
 ## 0.7.14 (2026-12-24 18:31)
 
 - New: Added a “Platform skills” group to the composer `/` menu for prompt design, screen acceptance, and configured modeling, video, and interior design skills.
