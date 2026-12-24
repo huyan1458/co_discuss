@@ -727,6 +727,7 @@ const source_links = computed(() => {
   .experts-go > * { width: 100%; }
   .experts-go :deep(button) { justify-content: center; white-space: nowrap; }
   .experts-card { width: 116px; border-radius: 12px; }
+  .experts-skin { top: 5px; right: 5px; height: 18px; padding: 0 4px; font-size: 9px; }
   .experts-plate, .experts-card-sign { display: none; }
   .experts-sections { gap: 14px; padding: 0 16px; }
   .experts-body { padding: 14px 16px 24px; }

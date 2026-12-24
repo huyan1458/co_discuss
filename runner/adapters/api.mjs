@@ -24,6 +24,7 @@ import { API_PROVIDERS, DEFAULT_API_MAX_REQUESTS, takes_images } from './profile
 import { room_image } from '../image_service.mjs';
 import { t } from '../i18n.mjs';
 import { site_fetch as entry_fetch } from '../entry_client.mjs';
+import { reading_allowed, reading_cli } from '../reading.mjs';
 import { mirror_file } from '../patch_mirror.mjs';
 
 // API participants follow the same skills that local software loads, read fresh for every execution.
@@ -137,6 +138,7 @@ function role_tools(context) {
     tool('read_goal', '读取 Goal 的目标、状态、续跑次数、用时与是否空闲'),
     // With Pi's own tools (a writable member) its read/edit/write/bash replace our file tools and registered commands.
     ...repo_tools(context), ...lender_read_tools(context.lender_roots), ...project_tools(context), ...web_tools(context), ...image_tools(context.image)];
+  if (reading_allowed(context)) tools.push(tool('search_reading', t('按关键词搜索房主收藏的阅读笔记。'), { keyword: TEXT }, ['keyword']));
   const document_help = t('先用 action=document_read 读取文档，再用 document_propose 提交 message_id、document、revision、start、end、before、after 和 summary。新增用 start=end+1，删除用空 after。仅房主可确认。');
   const document_fields = { action: TEXT, message_id: NUMBER, document: TEXT, revision: TEXT, start: NUMBER, end: NUMBER, before: TEXT, after: TEXT, summary: TEXT };
   if (context.moss_experience_access) tools.push(tool('moss_experience', document_help, document_fields, ['action']));
@@ -492,6 +494,9 @@ async function run_tool(context, call) {
   try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments || {}; }
   catch { return { result: { error: '工具参数必须为 JSON 对象' } }; }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return { result: { error: '工具参数必须为 JSON 对象' } };
+  if (call.name === 'search_reading' && reading_allowed(context)) {
+    return { result: reading_cli(context.home, ['search',args.keyword], context) };
+  }
   if (context.moss_experience_access && call.name === 'moss_experience') {
     const { moss_experience } = await import('../discussion_launch.mjs');
     return { result: await moss_experience(context.home, context.moss_experience_access, args) };

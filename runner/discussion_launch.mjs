@@ -69,6 +69,7 @@ import { own_website, site_fetch } from './entry_client.mjs';
 import { authorize_daemon, DAEMON_ACTIONS, DAEMON_LIMITS, daemon_request, daemon_revision } from './room_daemons.mjs';
 import { channel_locale, t, with_channel_locale } from './i18n.mjs';
 import { duty_schedule_options, edit_steward_memory, move_steward_memory, post_steward_request, require_steward_skill, require_steward_software, steward_access, steward_defaults, steward_private_defaults, steward_private_patch, steward_profile, steward_room_permissions, steward_settings_patch, steward_site, steward_software, steward_status, sync_steward_platform_skills } from './steward.mjs';
+import { reading_count } from './reading.mjs';
 import { proactive_settings, revise_proactive_list, steward_proactive_tick } from './steward_proactive.mjs';
 import { HOST_MODEL_FIELDS, host_configure_items, host_room_limit, without_host_item } from './host_permissions.mjs';
 import { guest_protection, guest_state_of, guest_withheld, HOST_ACTION_ITEMS, HOST_ITEMS, HOST_LEGACY_ITEMS, host_allowed, host_observer_protected, host_permission_fields, host_permissions, host_refusal, normalize_host_permissions } from './host_permissions.mjs';
@@ -6554,6 +6555,33 @@ function registered_room_config(home, site, room_id) {
   return { path, config: configuration_snapshot(path).config };
 }
 
+/** Reading is task-only. Derive privileges from the registered room and live execution, never caller flags. */
+export async function reading_task_access(home, file, access) {
+  const refuse = () => { throw new Error(t('此窗口执行无权使用该命令。')); };
+  if (!file || !access?.token || !Number.isSafeInteger(access.execution_id) || access.execution_id < 1 ||
+      access.transport === 'external' || access.private_chat || access.moss_source_window || access.restricted_group_report) refuse();
+  try {
+    const { path, config: saved } = registered_room_config(home, access.site, access.room);
+    if (!Object.hasOwn(saved.members, access.member) || saved.members[access.member].token !== access.token ||
+        saved.service_room || saved.moss_window || saved.restricted_origin || saved.protection === 'conservative') refuse();
+    const config = load_config(path);
+    const base = join(member_runtime(config, access.member), 'free-' + access.execution_id);
+    if (realpathSync(file) !== realpathSync(base + '.access.json')) refuse();
+    const task = JSON.parse(readFileSync(base + '.task.json', 'utf8'));
+    if (task.member !== access.member || task.execution_id !== access.execution_id || task.external || task.observer ||
+        task.restricted_origin || task.restricted_group_report || task.protection?.level === 'conservative') refuse();
+    const [room, run, guest] = await Promise.all([api(config, ''), api(config, '/executions/' + access.execution_id), guest_state(config)]);
+    const seat = room.free?.members?.find(item => item.name === access.member && item.status === 'active' && item.access === 'runner');
+    if (!seat || room.service_room || room.source_window_id || guest_protection(guest) === 'conservative' ||
+        run.member !== access.member || !['dispatched','started'].includes(run.status) || run.paused_at ||
+        !(run.lease_until > Date.now()/1000) || run.restricted_origin || run.restricted_group_report) refuse();
+    if (config.steward) return { reading_enabled: true, steward: true };
+    if (config.steward_private) return { reading_enabled: true, window: 'private' };
+    if (seat.role === 'host' && task.role === 'host') return { reading_enabled: true };
+  } catch { refuse(); }
+  refuse();
+}
+
 /** Beyond loopback a site takes a write naming another room only with that room's owner credential, held here. */
 function other_room_proof(home, site, room_id) {
   let token;
@@ -8538,7 +8566,9 @@ export async function poll_steward_proactive(home, { tick = steward_proactive_ti
     const current = () => proactive_settings(launch_settings(home).steward?.proactive);
     const settings = launch_settings(home).steward;
     const proactive = current();
-    const registration = proactive.duties.some(item => !item.disabled && (item.schedule || proactive.enabled)) ? await registered_steward(home, settings?.room_id) : null;
+    const active = proactive.duties.some(item => !item.disabled && (item.schedule || proactive.enabled));
+    const registration = active || (new Date().getHours() === 9 && reading_count(home))
+      ? await registered_steward(home, settings?.room_id) : null;
     await tick(home, registration?.config, proactive, { current, log });
   } catch (error) {
     log(`MOSS scheduled duties: ${error.message}`);

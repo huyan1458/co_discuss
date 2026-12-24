@@ -69,9 +69,10 @@ test('OneBot: the token rides in the URL, the first sender of the code is the ow
   assert.equal(Object.hasOwn(onebot_status, 'token'), false);
 
   const posted = [];
+  const privateMessages = [];
   const groups = [];
   const notices = [];
-  receive_replies(home, { signal: controller.signal, on_reply: async target => { posted.push(target); return '已发到房间'; },
+  receive_replies(home, { signal: controller.signal, on_moss: item => { privateMessages.push(item); }, on_reply: async target => { posted.push(target); return '已发到房间'; },
     on_group: async (channel, item) => groups.push({ channel: channel.id, ...item }),
     on_group_event: (channel, event) => notices.push([channel.id, event.chat_id]) });
   await delay(20);
@@ -127,6 +128,15 @@ test('OneBot: the token rides in the URL, the first sender of the code is the ow
   assert.deepEqual(FakeSocket.sent.at(-1), { group_id: 401, message: [
     { type: 'reply', data: { id: '301' } }, { type: 'at', data: { qq: String(OWNER) } },
     { type: 'at', data: { qq: '105' } }, { type: 'text', data: { text: '答复' } }] });
+  const { reading_cli } = await import('../runner/reading.mjs');
+  const before = FakeSocket.sent.length;
+  const card = [{ type: 'share', data: { title: 'Post', url: 'https://x.com/a/status/42' } }];
+  FakeSocket.push({ ...private_message(OWNER, card), message_id: 71 });
+  FakeSocket.push({ ...private_message(OWNER, '只看成本'), message_id: 72 });
+  await delay(50);
+  assert.deepEqual(privateMessages, []);
+  assert.equal(FakeSocket.sent.length, before);
+  assert.equal(reading_cli(home, ['view','R1'], { reading_enabled: true }).comments.at(-1), '只看成本');
   const path = join(home, 'media');
   writeFileSync(path, 'abc');
   const options = { chat: { kind: 'group', id: '401' }, reply_to: '301' };

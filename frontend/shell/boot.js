@@ -755,7 +755,6 @@ function strip_query(url_attr) {
 }
 
 const SHELL_OVERLAY_TIMEOUT_MS = 12000;
-const SHELL_OVERLAY_FADE_MS = 220;
 
 /**
  * Rewrite `:root` selectors for Shadow DOM host usage so compound selectors like
@@ -787,7 +786,7 @@ function preserve_shell_overlay() {
   const mode = document.documentElement.dataset.mode;
   if (theme) overlay.dataset.theme = theme;
   if (mode) overlay.dataset.mode = mode;
-  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;transition:opacity 0.18s ease;";
+  overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:var(--bg,#121416);";
 
   const shadow = overlay.attachShadow({ mode: "open" });
   const shell_css = rewrite_root_for_shadow_host(
@@ -810,14 +809,12 @@ function preserve_shell_overlay() {
     window.dispatchEvent(new Event("codiscuss-shell-overlay-done"));
     const bar_fill = shadow.getElementById("shell-progress-fill");
     if (bar_fill) bar_fill.style.width = "100%";
-    overlay.style.opacity = "0";
+    // Remove without crossfading so two loading screens never ghost over each other.
     overlay.style.pointerEvents = "none";
-    setTimeout(() => {
-      overlay.remove();
-      if (window.__CODISCUSS_SHELL_OVERLAY__?.finish === finish) {
-        delete window.__CODISCUSS_SHELL_OVERLAY__;
-      }
-    }, SHELL_OVERLAY_FADE_MS);
+    overlay.remove();
+    if (window.__CODISCUSS_SHELL_OVERLAY__?.finish === finish) {
+      delete window.__CODISCUSS_SHELL_OVERLAY__;
+    }
   };
   timer = setTimeout(finish, SHELL_OVERLAY_TIMEOUT_MS);
   window.__CODISCUSS_SHELL_OVERLAY_ACTIVE__ = true;

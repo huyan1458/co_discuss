@@ -2378,21 +2378,22 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
    row's right end. */
 .channel-working-main > .channel-working-actions { margin-left: auto; }
 .channel-working-strip .channel-corner-key { flex-shrink: 0; margin-left: auto; width: 24px; height: 24px; padding: 4px; }
-.channel-working-elapsed { display: none; }
+.channel-working-elapsed, .channel-working-time-top, .channel-working-status-compact { display: none; }
 @media (pointer: coarse) {
   .channel-working-strip .channel-corner-key { width: 28px; height: 28px; padding: 6px; }
 }
 @media (max-width: 700px) {
   .channel-corner-key [class*="icon"], .channel-message-toolbar .channel-private-chat-key [class*="icon"] { width: 12px; height: 12px; }
-  /* Phone: the strip is two lines on both sides (user 2026-11-22, #6945: the left read as two lines and the right as
-     three). Line one is the name, tags and model with private chat at its right end; line two is the status with the
-     time used and the stop key at its right end. The start time is left out: the time used says as much. */
+  /* Phone: the strip stays two lines on both sides. Line one holds name, tags, model, compact total elapsed time
+     (never truncated) and private chat; line two holds the compact stage status and the action buttons. */
   .channel-working-head > .channel-message-byline { flex-wrap: nowrap; }
   .channel-working-strip .channel-message-meta { flex-wrap: nowrap; min-width: 0; }
   .channel-working-strip .channel-message-model { flex: 1 1 0; max-width: max-content; }
   .channel-working-strip .channel-message-facts { display: none; }
-  /* The status is the line's main text: when both do not fit, the time used gives way first. */
-  .channel-working-elapsed { display: block; flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .channel-working-time-top { display: inline-flex; flex: none; align-items: center; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .channel-working-time-top + .channel-corner-key { margin-left: 0; }
+  .channel-working-status-full { display: none; }
+  .channel-working-status-compact { display: inline; }
 }
 /* Placed after the base rules above so the mouse layout overrides them. */
 @media (min-width: 701px) and (hover: hover) and (pointer: fine) {

@@ -1340,8 +1340,9 @@ function dispatch_badges(message_id) {
   return badges;
 }
 /** How long the working card has run or waited, with the retry attempt when it is being redelivered. */
-function working_elapsed(message, now, { show_replaced = false } = {}) {
+function working_elapsed(message, now, { show_replaced = false, compact = false } = {}) {
   const spent = format_elapsed(Math.max(0, now - message.created_at));
+  if (compact) return message.waiting ? t('已等 {value1}', { value1: spent }) : spent;
   const text = message.waiting ? t('手动启动{value1}', { value1: message.created_at ? t(' · 已等 {value1}', { value1: spent }) : '' })
     : message.queued ? t('已等 {value1}', { value1: spent }) : t('已用 {value1}', { value1: spent });
   if (show_replaced && message.replaced && !message.attempt) return t('重试 · {value1}', { value1: text });
@@ -1367,16 +1368,17 @@ function working_status(message, now) {
   // Paused from the private chat: its software is stopped on purpose, so the silence is no hang.
   if (message.paused) return { text: message.text, live: false };
   if (message.queued) return { text: message.text, live: true };
+  const short_silent = format_elapsed(silent);
   if (message.working && message.activity === "waiting_approval") {
-    return { text: t('正在外部客户端等待批准，已 {value1}', { value1: format_elapsed(silent) }), live: false, warning: true };
+    return { text: t('正在外部客户端等待批准，已 {value1}', { value1: short_silent }), short: t('等待批准 · {value1}', { value1: short_silent }), live: false, warning: true };
   }
   if (!message.working || !shows_progress(message) || silent < STALL_SECONDS) return { text: message.text, live: message.working };
-  if (message.activity === "command") return { text: t('命令已运行 {value1}', { value1: format_elapsed(silent) }), live: true };
-  if (message.activity === "waiting") return { text: t('正在等待后台任务，已 {value1}', { value1: format_elapsed(silent) }), live: true };
-  if (is_bot_window.value) return { text: t('已 {value1}无输出，可能在外部客户端等待批准或卡住', { value1: format_elapsed(silent) }), live: false, warning: true };
+  if (message.activity === "command") return { text: t('命令已运行 {value1}', { value1: short_silent }), short: t('运行命令 · {value1}', { value1: short_silent }), live: true };
+  if (message.activity === "waiting") return { text: t('正在等待后台任务，已 {value1}', { value1: short_silent }), short: t('等待后台任务 · {value1}', { value1: short_silent }), live: true };
+  if (is_bot_window.value) return { text: t('已 {value1}无输出，可能在外部客户端等待批准或卡住', { value1: short_silent }), short: t('无输出 · {value1}', { value1: short_silent }), live: false, warning: true };
   // Deep reasoning reports nothing until it ends; only a much longer silence there suggests a hang.
-  if (message.activity === "thinking" && silent < THINKING_STALL_SECONDS) return { text: t('正在执行，已 {value1}无中间输出', { value1: format_elapsed(silent) }), live: true };
-  return { text: t('已 {value1}无输出，可能卡住', { value1: format_elapsed(silent) }), live: false, warning: true };
+  if (message.activity === "thinking" && silent < THINKING_STALL_SECONDS) return { text: t('正在执行，已 {value1}无中间输出', { value1: short_silent }), short: t('执行中 · {value1}', { value1: short_silent }), live: true };
+  return { text: t('已 {value1}无输出，可能卡住', { value1: short_silent }), short: t('无输出 · {value1}', { value1: short_silent }), live: false, warning: true };
 }
 // A relay stopped at a user gate takes the owner's next unaddressed message as the owner's step.
 const relay_waits_owner = computed(() => free.value && Boolean(room.value?.speaking_order?.sequence?.waiting_user));
@@ -4360,10 +4362,22 @@ watch([() => view.value.room?.id, () => view.value.query, () => view.value.sourc
   release_reader();
   nextTick(() => sync_composer_height());
 });
+/** Place the transcript at its end before the first painted frame when opening a room. */
+function align_tail_now() {
+  const element = transcript.value;
+  if (!element || !follow_tail.value || prepend_anchor || toggle_hold || pending_reading.value || reader_busy() || glide.isAnimating()) return;
+  set_visual_tail_space(0);
+  const bottom = follow_destination(element);
+  if (Math.abs(element.scrollTop - bottom) > device_pixel()) write_scroll(element, bottom);
+  track_scroll();
+}
 watch([() => view.value.tab, messages_shown], ([, shown], [, was_shown]) => {
   reset_preview();
-  if (shown && !was_shown) nextTick(() => { sync_composer_height(); follow_messages(); });
-});
+  if (shown && !was_shown) {
+    sync_composer_height();
+    align_tail_now();
+  }
+}, { flush: "post" });
 // Each room keeps its reading place while another room is open, MOSS's windows included (#24119): the card on the
 // reading line and how far its top sits from that line. A room left at its end reopens at its end as before.
 const pending_reading = ref(view.value.room?.id ? room_reading.get(view.value.room.id) || null : null);
@@ -6200,6 +6214,7 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
               </div>
               <div class="channel-message-provenance channel-message-facts"><span v-if="message.replaced && !message.attempt" :title="replaced_title(message.replaced)">{{ t('重试') }}</span><time v-if="message.created_at" :title="format_datetime(message.created_at * 1000)">{{ short_clock_time(message.created_at * 1000) }}</time><LiveClock v-slot="{ now }"><span class="channel-message-elapsed">{{ working_elapsed(message, now) }}</span></LiveClock></div>
             </div>
+            <LiveClock v-slot="{ now }"><span class="channel-message-provenance channel-working-time-top" :title="working_elapsed(message, now, { show_replaced: true })">{{ working_elapsed(message, now, { compact: true }) }}</span></LiveClock>
             <UTooltip v-if="can_manage && shows_progress(message) && message.execution_id" :text="t('私聊：查看它正在做什么')"><UButton icon="i-lucide-message-square" class="channel-private-chat-key channel-corner-key" size="xs" variant="ghost" color="neutral" :aria-label="t('私聊 {value1}：查看本次执行过程', { value1: bridge.display_name(message.author) })" @click="open_private_chat(act, message.author, message.execution_id)" /></UTooltip>
           </div>
           <!-- Private chat, as on the answered card: in the hover column outside the strip with a mouse; on touch screens the
@@ -6212,11 +6227,15 @@ function copy_message(message) { act("copy", `${view.value.room_site}/r/${room.v
           <div class="channel-working-main">
             <LiveClock :message="message" v-slot="{ now, work }"><span v-for="status in [working_status(work, now)]" :key="message.id" class="channel-working-status" :class="{ 'channel-working-warning': status.warning }" role="status" :title="shows_progress(message) ? (message.waiting ? message.text : status.text) : t('此接入方式看不到进度，可在原窗口查看')">
               <span v-if="message.waiting">{{ message.text }}</span>
-              <WorkingText v-else-if="status.live" :text="status.text" :seed="message.author" :beat="work.activity_at" :silent="now - (work.activity_at || message.created_at)" dots :muted="!shows_progress(message)" />
-              <span v-else>{{ status.text }}</span>
-            </span>
-            <!-- Phone only: the time used moves here from the head, so both sides of the strip are two lines (user 2026-11-22, #6945). -->
-            <span class="channel-message-provenance channel-working-elapsed" :title="message.replaced && !message.attempt ? replaced_title(message.replaced) : undefined">{{ working_elapsed(message, now, { show_replaced: true }) }}</span></LiveClock>
+              <template v-else-if="status.live">
+                <span :class="{ 'channel-working-status-full': status.short }"><WorkingText :text="status.text" :seed="message.author" :beat="work.activity_at" :silent="now - (work.activity_at || message.created_at)" dots :muted="!shows_progress(message)" /></span>
+                <span v-if="status.short" class="channel-working-status-compact"><WorkingText :text="status.short" :seed="message.author" :beat="work.activity_at" :silent="now - (work.activity_at || message.created_at)" dots :muted="!shows_progress(message)" /></span>
+              </template>
+              <template v-else>
+                <span :class="{ 'channel-working-status-full': status.short }">{{ status.text }}</span>
+                <span v-if="status.short" class="channel-working-status-compact">{{ status.short }}</span>
+              </template>
+            </span></LiveClock>
             <span v-if="can_manage" class="channel-working-actions">
                 <UTooltip v-if="message.execution_id && !message.detached" :text="message.detach_blocked ? t('主持人正在安排讨论，转到后台会让讨论停住') : t('不等它，转到后台继续执行')">
                   <span class="inline-flex" :tabindex="message.detach_blocked ? 0 : undefined" :title="message.detach_blocked ? t('主持人正在安排讨论，转到后台会让讨论停住') : undefined"><UButton icon="i-lucide-split" variant="solid" color="neutral" class="channel-stop-button channel-retry-button" :disabled="message.detach_blocked" :aria-label="t('不等它')" @click="detach_execution(message)" /></span>

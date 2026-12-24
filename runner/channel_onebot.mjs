@@ -179,7 +179,10 @@ async function resolve_files(account, item, signal) {
 function owner_message(event) {
   if (event?.post_type !== 'message' || event.message_type !== 'private' || event.user_id == null) return null;
   const id = String(event.user_id);
-  return { sender_id: id, chat_id: id, sent_at: Number(event.time) * 1000,
+  const raw = event.message ?? event.raw_message;
+  const card = Array.isArray(raw) ? raw.some(part => ['json','share'].includes(part.type)) : /\[CQ:(json|share),/.test(raw);
+  return { ...(card ? { reading_card: true } : {}), ...(event.self_id != null ? { account_id: String(event.self_id) } : {}),
+    sender_id: id, chat_id: id, sent_at: Number(event.time) * 1000,
     chat: { kind: 'private', id, title: '' }, sender: { id, name: String(event.sender?.nickname || id) },
     ...(event.message_id != null ? { message_id: String(event.message_id) } : {}),
     ...message_parts(event.message ?? event.raw_message) };

@@ -35,8 +35,8 @@
       "type": "text/html; charset=utf-8"
     },
     "/i18n.js": {
-      "sha256": "0d3563fec833b20982dc7ec999c6ab5ecb58c3c30fcffea5d6750029b1e3d671",
-      "size": 885319,
+      "sha256": "978d54e901cdd6606e2c4e85af38b848acbe747494a65656c240257f7e762132",
+      "size": 885565,
       "type": "text/javascript; charset=utf-8"
     },
     "/icons/LICENSE.txt": {
@@ -295,13 +295,13 @@
       "type": "image/svg+xml"
     },
     "/index.app.html": {
-      "sha256": "9b98159bc5cbdf23c2723abfa28743a9a430bb2075a1ef1a9e5833e2c1525613",
-      "size": 25798,
+      "sha256": "24cb62a3e97fa011b8b56be80ffdc04f58af1238e84e44f4ec4c3abb728a1254",
+      "size": 25894,
       "type": "text/html; charset=utf-8"
     },
     "/index.html": {
-      "sha256": "9b98159bc5cbdf23c2723abfa28743a9a430bb2075a1ef1a9e5833e2c1525613",
-      "size": 25798,
+      "sha256": "24cb62a3e97fa011b8b56be80ffdc04f58af1238e84e44f4ec4c3abb728a1254",
+      "size": 25894,
       "type": "text/html; charset=utf-8"
     },
     "/join.html": {
@@ -430,13 +430,13 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/modern.css": {
-      "sha256": "19116d910e8e57176f25f8d63c82a8f2fe545a2ceb705eeca172bf98001974ef",
-      "size": 1155601,
+      "sha256": "b66b408088ea7c4539cea470e85baca76a89facb5f0aeb3bb13ee421f3406de5",
+      "size": 1155919,
       "type": "text/css; charset=utf-8"
     },
     "/modern.js": {
-      "sha256": "5ff3dab1c997a1a479f1cc3a5fa5d8911629930226c9895ec1094f4bf34b1459",
-      "size": 5074724,
+      "sha256": "554692587ece98aece02e54d0682543ed5809da2ad4fce551920f2dda5ccbfed",
+      "size": 5077808,
       "type": "text/javascript; charset=utf-8"
     },
     "/office/assets/pptx-source-worker-559Vl2R3.mjs": {
@@ -520,8 +520,8 @@
       "type": "text/javascript; charset=utf-8"
     },
     "/order/index.html": {
-      "sha256": "8f454a0042707ddde8bdea877b705c64e6938445e450cd8d97f61c073f02afc1",
-      "size": 24175,
+      "sha256": "c43e04f30c926ef233f4e1a1c379fdc341f0466d683603664985a8d88fb13ea1",
+      "size": 24271,
       "type": "text/html; charset=utf-8"
     },
     "/pdfjs/LICENSE": {
@@ -1960,5 +1960,5 @@
       "type": "text/javascript; charset=utf-8"
     }
   },
-  "signature": "tZtChoRAlHdIzcNkzKyh8vQ1969tzIZtLqey-QfGNr3dX_ZaUTzK4K2NzClOx6eQ5ymFfoi62p8V2xHrRdNECA"
+  "signature": "hpn9pdBv8gd3IHsswYCawnPtEMqtgz37q1Y72WZ5_xNWTz3WI3jfxDSHCVHgUImM1lip8X0qkKAJ91pxLQ6WAg"
 }

@@ -849,10 +849,16 @@ test('host room_roster joins by member ID and projects only safe current setting
   }
 });
 
-test('only a room host task reports whether its runner has a desktop', t => {
+test('only a room host task reports whether its runner has a desktop and a reading library', async t => {
   const { config } = task_fixture(t);
   config.api_home = config.directory;
+  config.cwd = config.directory;
   const task = (role, settings = config) => JSON.parse(readFileSync(session_task(settings, { role }).task_path, 'utf8'));
+  assert.equal(task('host').reading, undefined);
+  const { receive_reading } = await import('../runner/reading.mjs');
+  receive_reading(config.api_home, { message_id: '1', text: 'https://x.com/test/status/123' });
+  assert.equal(task('host').reading.count, 1);
+  assert.equal(task('member').reading, undefined);
   const previous = process.env[NO_DESKTOP_VARIABLE];
   t.after(() => {
     if (previous === undefined) delete process.env[NO_DESKTOP_VARIABLE];
@@ -864,7 +870,9 @@ test('only a room host task reports whether its runner has a desktop', t => {
   assert.equal(task('host').desktop, false);
   assert.equal(Object.hasOwn(task('member'), 'desktop'), false);
   for (const special of [{ steward: true }, { steward_private: true }, { moss_window: { channel: 'weixin', chat_id: 'fixture' } }]) {
-    assert.equal(Object.hasOwn(task('host', { ...config, ...special }), 'desktop'), false);
+    const specialTask = task('host', { ...config, ...special });
+    assert.equal(Object.hasOwn(specialTask, 'desktop'), false);
+    assert.equal(specialTask.reading, undefined);
   }
 });
 

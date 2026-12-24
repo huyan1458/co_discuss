@@ -32,6 +32,7 @@ import { channel_locale, text_locale, t, with_channel_locale } from './i18n.mjs'
 import { format_notice, plain_text, split_text } from './notice_text.mjs';
 import { discord_channel } from './channel_discord.mjs';
 import { feishu_channel } from './channel_feishu.mjs';
+import { receive_reading } from './reading.mjs';
 import { onebot_channel } from './channel_onebot.mjs';
 import { qq_channel } from './channel_qq.mjs';
 import { telegram_channel } from './channel_telegram.mjs';
@@ -239,6 +240,12 @@ async function route(home, channel, item, on_reply, on_moss, log) {
   const target = reply_target(read_store(home), channel.id, item.quoted, item.strict_quote, Boolean(on_moss));
   // Received files go to MOSS (a new message, or a reply to one of its answers); other rooms take text only.
   const files = on_moss && (!target || target.key?.startsWith('moss:')) ? item.files || [] : [];
+  if (channel.id === 'onebot' && on_moss && !target) {
+    try {
+      const receipt = receive_reading(home, item);
+      if (receipt !== null) return receipt;
+    } catch { return t('这条消息没能发给 MOSS，请稍后重试。'); }
+  }
   if (!item.text && !files.length) return item.media || item.files?.length ? t('目前只能转发文字回复。') : '';
   if (target?.web_only) return target.text;
   if (!target && !on_moss && item.strict_quote && item.quoted?.length) return t('找不到所引用的通知，这条回复没有发回房间。');
@@ -329,8 +336,9 @@ export function scheduled_report_channel(home) {
   return enabled_channels(home).find(item => item.bound(home) && item.ready(home));
 }
 
-export function route_scheduled_report(home, config, submission, message_id) {
-  const channel = scheduled_report_channel(home);
+export function route_scheduled_report(home, config, submission, message_id, preferred) {
+  const channel = preferred ? enabled_channels(home).find(c => c.id === preferred && c.bound(home) && c.ready(home))
+    : scheduled_report_channel(home);
   if (!channel) return;
   change_moss_routes(home, routes => { routes[submission] ??= { room: config.room, channel: channel.id, message_id }; });
 }

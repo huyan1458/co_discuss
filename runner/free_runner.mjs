@@ -1,4 +1,5 @@
 /** Free-room delivery: one live execution per member, carrying all of that member's open requests. */
+import { reading_count } from './reading.mjs';
 import { is_model_specialist, model_configured, model_environment } from './model_service.mjs';
 import { design_configured, design_environment, is_design_member } from './design_service.mjs';
 import { spawnSync } from 'node:child_process';
@@ -974,7 +975,12 @@ export function free_task_files(config, member, execution, binding, { session = 
   const image = service_room || config.steward || config.steward_private || config.moss_window ? null
     : task_image(config, member, room_members, protection, cli);
   const model_member = member.role === 'host' && room_members.find(item => is_model_specialist(config, item) && item.status === 'active');
+  const reading_enabled = !service_room && !config.moss_window && !moss_source_window && !room?.source_window_id &&
+    !execution.restricted_group_report && protection !== 'conservative' && member.access !== 'external' &&
+    Boolean(config.steward || config.steward_private || member.role === 'host');
+  const reading_size = reading_enabled && member.role === 'host' ? reading_count(config.api_home) : 0;
   atomic_json(access_path, { ...entry_access(), site: config.site, room: config.room, member: member.name, token: config.members[member.name].token,
+    ...(reading_enabled ? { reading_enabled } : {}),
     ...(config.steward ? { steward: true } : {}),
     ...(config.steward_private ? { window: 'private' } : config.moss_window ? { window: 'group' } : {}),
     ...(moss_source_window ? { moss_source_window } : {}),
@@ -1176,6 +1182,7 @@ export function free_task_files(config, member, execution, binding, { session = 
       && requests.every(request => request.purpose === 'notice')) ? { answer_capture: '正常结束且本次没有提交时，你最后一段文字收为本次回答（标自动收录，不派活）；已提交或被拒则不收录' } : {}),
     read_after: execution.read_until, cwd: profile.cwd || null, project_access: profile.project_access, draft_directory,
     scratch_directory, attachment_directories,
+    ...(reading_size ? { reading: { available: true, count: reading_size, command: cli + ' reading search <keyword>' } } : {}),
     ...(execution.restricted_origin ? { restricted_origin: true } : {}),
     ...(execution.restricted_group_report ? { restricted_group_report: true } : {}),
     ...extra_commands, ...(protection === 'conservative' ? { protection: { level: protection } } : {}),
@@ -1230,7 +1237,7 @@ export function free_task_files(config, member, execution, binding, { session = 
     // Protocol skills stay in task.json. A workflow tree can contain other cards' knowledge.
     skill_root_exclusions,
     skill_roots: mountable_skill_roots(selected_skills.filter(file => basename(file) === 'SKILL.md').map(dirname), skill_root_exclusions),
-    selected_skills, access_path, inbox, images,
+    selected_skills, access_path, inbox, images, reading_enabled,
     ...delivery, host_rule_text: rule_text, editable_text: user_text, prompt: [delivery.prompt, strategy_note].filter(Boolean).join('\n\n'),
     strategy_note, host_strategy: strategy, host_strategy_hash: strategy_hash, image,
     profile, ...(config.moss_window ? { window_note, window_skill_catalog: catalog } : {}), ...(workflow_field ? { workflow: { ...workflow_field, skill: host_workflow.skill, ...api_sub_workflows(workflow_field, host_workflow) } } : {}) };
@@ -3061,7 +3068,7 @@ export class FreeRoomRunner {
           }
         } } : {}),
         api_context: { site: this.config.site, room: this.config.room, token: this.config.members[member.name].token,
-          home: this.config.api_home, mode: 'free', role: this.config.steward || this.config.steward_private || group ? 'member' : member.role || 'member', execution_id: execution.id,
+          reading_enabled: task.reading_enabled, home: this.config.api_home, mode: 'free', role: this.config.steward || this.config.steward_private || group ? 'member' : member.role || 'member', execution_id: execution.id,
           ...(isolated_report ? { restricted_group_report: true } : {}), ...(no_web ? { no_web: true } : {}),
           ...(this.config.steward ? { moss_experience_access: task.access_path } : {}),
           ...(member.role === 'host' && !service_room && !group && !this.config.steward && !this.config.steward_private ? { experience_access: task.access_path } : {}),

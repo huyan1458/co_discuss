@@ -112,6 +112,12 @@ In the group window, such messages are marked “Internal” or “Speak in grou
 
 If the group software cannot browse, research is delegated. Work such as reviewing multiple sources or generating files goes to a separate task room whose working folder is the group's dedicated workspace, without mounting your projects. Tasks requested by other group members—even after the owner confirms them or answers a question card—stay at “Write” access and can write only to that dedicated workspace. Tasks started directly by the owner (including owner-initiated relays from the Steward or Direct messages) use “Full access” when the chosen software supports it (not restricted to that dedicated workspace), and fall back to “Write” otherwise. Follow-up messages to a Full access task room are allowed only from owner-initiated requests. The result returns to the group window so MOSS can reply in the original group. Each group defaults to five delegated tasks from other members per day. The owner's requests do not count.
 
+## Reading assistant
+
+Send a post link or share card in your bound personal QQ (OneBot) direct chat. MOSS saves it silently. When only one post was shared in the last 15 seconds, a short follow-up becomes a note. Quote the original notification to reply to another task. At 09:00 local time the computer running MOSS starts a digest if needed. Sunday reviews join the same digest. Fetching requires the local forum scripts and applicable site logins.
+
+Ask MOSS to find a post, remind you about R12 on Sunday, or cancel the reminder. Notes live in `reading/notes` in the workspace. Local regular room hosts can search on demand. Groups, external members, service rooms and conservatively protected runs cannot search.
+
 ## Set up proactive reports
 
 On the Steward’s “Rooms” tab, turn on the “Proactive reports” row; it applies at once. Choose “Settings” there to change the active hours and digest time, or restore muted reminders. Duties are listed in their own “Duties given to MOSS” row below, shown whether proactive reports are on or off, and can be deleted there. The switch is off by default. Each report that wakes MOSS uses some of your chosen AI app’s subscription quota. “Active hours” and “Digest time” default to 09:00–22:00 and 21:00 on the computer running MOSS.

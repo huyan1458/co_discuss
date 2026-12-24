@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 
 import { admin_main } from './admin_account.mjs';
 import { main as service_main, read_registry, run_service, service_home, service_pid } from './discussion_service.mjs';
-import { launch_main, room_patch, steward_task_memory } from './discussion_launch.mjs';
+import { launch_main, reading_task_access, room_patch, steward_task_memory } from './discussion_launch.mjs';
 import { setup_main, website_python } from './discussion_setup.mjs';
 import { detect_python } from './discussion_runner.mjs';
 import { local_main } from './discussion_local.mjs';
@@ -208,7 +208,7 @@ async function moss_window_guard(args) {
   const room_control = sub === 'host-control' && ['windows', 'rooms', 'folders', 'create-room', 'room-post', 'archive-room'].includes(action);
   const service_read = (command === 'service' && ['status', 'list', 'help', '--help', '-h'].includes(sub)) ||
     (command === '--json' && ['status', 'list'].includes(sub));
-  const private_skill = window === 'private' && (['analytics', 'schema'].includes(command) ||
+  const private_skill = window === 'private' && (['analytics', 'schema', 'reading'].includes(command) ||
     (['execution', 'state'].includes(command) && sub === 'view') ||
     (command === 'execution' && sub === 'proposal') ||
     (command === 'share-card' && ['materials', 'render', 'help', '--help', '-h'].includes(sub)));
@@ -240,6 +240,21 @@ async function main(args = process.argv.slice(2)) {
   if (['--help', '-h', 'help'].includes(command)) return process.stdout.write(HELP + '\n  ' + t('analytics  查看全房间协作统计') + '\n  ' + t('steward  查看、配置或请求MOSS') + '\n  ' + t('search  搜索单个或全部房间') + '\n  ' + t('patch  检查、应用或撤销补丁提案') + '\n  ' + t('daemon  管理房间后台服务') + '\n  ' + t('order-link / order-key / order  上架服务、发使用码、查看服务房间') + '\n');
   const access = bound_access_guard(args);
   await moss_window_guard(args);
+  if (command === 'reading') {
+    const { reading_cli } = await import('./reading.mjs');
+    const values = args.slice(1);
+    const index = values.findIndex(value => /^--access-file(?:=|$)/.test(value));
+    let file = process.env.DISCUSS_ACCESS_FILE;
+    if (index >= 0) {
+      const inline = values[index].split(/=(.*)/s)[1];
+      file ||= inline ?? values[index+1];
+      values.splice(index, inline === undefined ? 2 : 1);
+    }
+    const home = service_home();
+    const member = await reading_task_access(home, file, access || bound_access_guard([], { DISCUSS_ACCESS_FILE: file }));
+    const result = await reading_cli(home, values, member);
+    return process.stdout.write(JSON.stringify(result) + '\n');
+  }
   if (command === 'admin') return (await import('./admin_cli.mjs')).admin_cli(args.slice(1));
   if (command === 'daemon') {
     const { daemon_cli } = await import('./room_daemons.mjs');
