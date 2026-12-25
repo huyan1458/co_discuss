@@ -2,6 +2,13 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.19 (2026-12-25 13:38)
+
+- Changed: Upgraded Grok integration with finer permission routing and optional owner approval when requests exceed default rules.
+- Changed: Renamed “Hand over to a new team” to “Hand over”, with a dismissible hint when context is high and cache has expired.
+- New: Added an “Onboarding tour” and suggested demo topics that fill the composer draft in empty rooms.
+- Fixed: Online entry login failure tracking now separates visitors accurately instead of grouping everyone together.
+
 ## 0.7.18 (2026-12-25 02:41)
 
 - New: MOSS now includes a reading assistant that silently saves links or share cards sent to your bound QQ DM, with search, reminders, and morning digests.
