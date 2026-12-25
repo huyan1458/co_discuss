@@ -1118,7 +1118,7 @@ html[data-theme^="channel"] .channel-composer, html[data-theme^="channel"] .chan
 html[data-theme^="channel"] .channel-composer :is(textarea, input):focus { box-shadow: none !important; }
 html[data-theme^="channel"] .channel-composer:is(:focus, :focus-within, :has(:focus-visible)) { outline: none !important; border-color: var(--channel-edge-panel) !important; box-shadow: var(--channel-shadow-panel) !important; }
 .channel-composer-header { display: block !important; padding: 0 !important; }
-.channel-editor { padding: 14px 16px 6px !important; font-size: 15px !important; line-height: 1.6 !important; min-height: 44px; resize: none; color: #e2e6ee; outline: none !important; }
+.channel-editor { padding: 14px 16px 6px !important; font-size: 15px !important; line-height: 1.6 !important; min-height: 44px; max-height: min(40dvh, 320px); resize: none; color: #e2e6ee; outline: none !important; }
 .channel-editor::placeholder { color: #9ba3b1; }
 /* The textarea stays on top for typing and selection; the mirror behind it repeats the text with mentions colored. */
 .channel-editor-mirror { position: absolute; inset: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; scrollbar-gutter: stable; }

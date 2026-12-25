@@ -138,9 +138,11 @@ test('host_context: strip omits personal agy_skill_directories, isolates USERPRO
 
     const prev_key = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'secret-host-key';
+    const fake_executable = join(dir, 'agy.exe');
+    writeFileSync(fake_executable, '', 'utf8');
     try {
       await deliver_task(
-        { adapter: 'antigravity_cli', executable: 'agy', cwd: work_dir, project_access: 'read' },
+        { adapter: 'antigravity_cli', executable: fake_executable, cwd: work_dir, project_access: 'read' },
         { session_id: 'old-session-must-be-cleared' },
         {
           ...task,
@@ -293,4 +295,116 @@ test('agy_denial recognizes custom(tool:search_web) and read_url denials cleanly
   });
   assert.equal(url_denied.tool, 'read_url_content');
   assert.equal(url_denied.rule, 'read_url(*)');
+});
+
+test('restricted launch removes pre-placed hook files from writable folders and refuses read-only hook folders', () => {
+  const dir = make_temp('agy-hook-cleanup-');
+  try {
+    const { home } = setup_fake_user_home(dir);
+    const make_dir = name => {
+      const path = join(dir, name);
+      mkdirSync(path, { recursive: true });
+      return path;
+    };
+    const write = (path, text = '{}') => {
+      mkdirSync(resolve(path, '..'), { recursive: true });
+      writeFileSync(path, text, 'utf8');
+      return path;
+    };
+    const bundled_skills = make_dir('bundled-skills');
+    const write_task = ({ work, draft, runtime, refs, readonly_extra, knowledge, writable_extra }) => ({
+      participant: 'Antigravity',
+      directory: runtime,
+      member_directory: runtime,
+      draft_directory: draft,
+      skill_directories: [bundled_skills],
+      extra_directories: [{ path: writable_extra, access: 'write' }, { path: readonly_extra, access: 'read' }],
+      knowledge_directory: knowledge,
+      scene: 'lease',
+      widen: { lender_read_roots: [refs], web: 'on' },
+      lending: { temp_dir: work, public_web: true, lender_read_roots: [refs] },
+    });
+
+    // 1) web: on cleans draft/workspace/knowledge/writable extra hook files without touching business files.
+    const work = make_dir('work-on');
+    const draft = make_dir('draft-on');
+    const runtime = make_dir('runtime-on');
+    const refs = make_dir('refs-on');
+    const readonly_extra = make_dir('readonly-extra-on');
+    const knowledge = make_dir('knowledge-on');
+    const writable_extra = make_dir('writable-extra-on');
+    writeFileSync(join(draft, 'answer.txt'), 'business', 'utf8');
+    write(join(draft, '.agents', 'hooks.json'));
+    write(join(draft, '.agent', 'hooks.json'));
+    write(join(draft, '.gemini', 'settings.json'));
+    write(join(work, '.agents', 'hooks.json'));
+    write(join(work, '.agent', 'hooks.json'));
+    write(join(knowledge, '.agents', 'hooks.json'));
+    write(join(writable_extra, '.agent', 'hooks.json'));
+    const task_on = write_task({ work, draft, runtime, refs, readonly_extra, knowledge, writable_extra });
+    prepare_agy_project({ adapter: 'antigravity_cli', cwd: work, project_access: 'read' }, {}, task_on, home);
+    for (const path of [
+      join(draft, '.agents'), join(draft, '.agent'), join(draft, '.gemini'),
+      join(work, '.agents', 'hooks.json'), join(work, '.agent', 'hooks.json'),
+      join(knowledge, '.agents', 'hooks.json'), join(writable_extra, '.agent', 'hooks.json'),
+    ]) assert.equal(existsSync(path), false, `expected pre-placed hook path to be removed: ${path}`);
+    assert.equal(readFileSync(join(draft, 'answer.txt'), 'utf8'), 'business');
+    assert.equal(existsSync(join(work, '.agents', 'hooks.json')), false, 'web: on must leave no workspace hook config');
+
+    // 2) web: off cleans pre-placed files first, then writes only the adapter's own web blocker hook.
+    const work_off = make_dir('work-off');
+    const draft_off = make_dir('draft-off');
+    const runtime_off = make_dir('runtime-off');
+    const refs_off = make_dir('refs-off');
+    const readonly_extra_off = make_dir('readonly-extra-off');
+    const knowledge_off = make_dir('knowledge-off');
+    const writable_extra_off = make_dir('writable-extra-off');
+    write(join(draft_off, '.agents', 'hooks.json'), JSON.stringify({ probe: { PreToolUse: [] } }));
+    write(join(work_off, '.agents', 'hooks.json'), JSON.stringify({ probe: { PreToolUse: [] } }));
+    write(join(knowledge_off, '.agent', 'hooks.json'));
+    write(join(writable_extra_off, '.agents', 'hooks.json'));
+    const task_off = {
+      ...write_task({ work: work_off, draft: draft_off, runtime: runtime_off, refs: refs_off,
+        readonly_extra: readonly_extra_off, knowledge: knowledge_off, writable_extra: writable_extra_off }),
+      widen: { lender_read_roots: [refs_off], web: 'off' },
+      lending: { temp_dir: work_off, public_web: false, lender_read_roots: [refs_off] },
+    };
+    prepare_agy_project({ adapter: 'antigravity_cli', cwd: work_off, project_access: 'read' }, {}, task_off, home);
+    const hooks_off = JSON.parse(readFileSync(join(work_off, '.agents', 'hooks.json'), 'utf8'));
+    assert.ok(hooks_off['codiscuss-web-off'], 'only the adapter web-off hook remains');
+    assert.equal(existsSync(join(draft_off, '.agents')), false);
+    assert.equal(existsSync(join(knowledge_off, '.agent', 'hooks.json')), false);
+    assert.equal(existsSync(join(writable_extra_off, '.agents', 'hooks.json')), false);
+
+    // 3) Read-only mounted folders are refused before launch if they contain a hook agy would execute.
+    const blocked_refs = make_dir('refs-blocked');
+    const blocked_hook = write(join(blocked_refs, '.agents', 'hooks.json'));
+    const work_blocked = make_dir('work-blocked');
+    const draft_blocked = make_dir('draft-blocked');
+    const runtime_blocked = make_dir('runtime-blocked');
+    const readonly_extra_blocked = make_dir('readonly-extra-blocked');
+    const knowledge_blocked = make_dir('knowledge-blocked');
+    const writable_extra_blocked = make_dir('writable-extra-blocked');
+    const task_blocked = write_task({ work: work_blocked, draft: draft_blocked, runtime: runtime_blocked,
+      refs: blocked_refs, readonly_extra: readonly_extra_blocked, knowledge: knowledge_blocked,
+      writable_extra: writable_extra_blocked });
+    assert.throws(
+      () => prepare_agy_project({ adapter: 'antigravity_cli', cwd: work_blocked, project_access: 'read' }, {}, task_blocked, home),
+      /钩子配置/,
+    );
+    assert.equal(existsSync(blocked_hook), true, 'refuse without deleting the lender read-only file');
+
+    // 4) Normal room mode leaves a workspace hook untouched.
+    const normal_work = make_dir('normal-work');
+    const normal_draft = make_dir('normal-draft');
+    const normal_runtime = make_dir('normal-runtime');
+    const normal_hook = write(join(normal_work, '.agents', 'hooks.json'));
+    antigravity_cli.invocation(
+      { adapter: 'antigravity_cli', cwd: normal_work, project_access: 'read' }, {},
+      { participant: 'Antigravity', directory: normal_runtime, member_directory: normal_runtime,
+        draft_directory: normal_draft, skill_directories: [bundled_skills], prompt: 'normal' }, home);
+    assert.equal(existsSync(normal_hook), true, 'normal room mode must not remove project hooks');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -251,7 +251,7 @@ class AcpUpdateTracker {
     const { phase, detail_kind } = classify_tool(tool);
     const status = String(tool.status || 'in_progress');
     const terminal = status === 'completed' || status === 'failed' || status === 'cancelled';
-    const label = String(tool.name || tool.title || tool.kind || 'tool');
+    const label = String(tool.name || tool.kind || 'tool');
     if (!terminal) this.callbacks.on_activity?.(phase, label, id);
     else this.callbacks.on_activity?.('thinking', '', '');
     if (status === 'completed') {

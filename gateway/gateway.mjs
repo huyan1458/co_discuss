@@ -21,6 +21,7 @@ import { parseArgs } from 'node:util';
 import { ENTRY_KEY_PATTERN, verified_connection } from '../runner/entry_client.mjs';
 import { clear_instance_flag, read_os_users, secure_project_root } from '../runner/os_users.mjs';
 import { t } from '../runner/i18n.mjs';
+import { check_lease_request, is_trial_path_blocked } from '../runner/trial_lease.mjs';
 import { create_direct } from './direct.mjs';
 import { login_page } from './login_page.mjs';
 import { hosted_cloud_base } from './cloud_share.mjs';
@@ -58,7 +59,7 @@ const RESERVED_NAMES = new Set(['admin', 'workspace']);
 const SOFTWARE_FIELDS = ['adapter', 'executable', 'ipc_directory'];
 const LOCAL_SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'runner', 'discussion_local.mjs');
 const HELP = `用法：
-  node gateway/gateway.mjs serve [--host 127.0.0.1] [--port ${DEFAULT_ENTRY_PORT}] [--data 管理员目录]
+  node gateway/gateway.mjs serve [--host 127.0.0.1] [--port ${DEFAULT_ENTRY_PORT}] [--data 管理员目录] [--trial-root 试用租约目录]
   node gateway/gateway.mjs add 账号 [--port 实例端口] [--data 管理员目录]    新建账号与实例目录，输出一次性显示的密码
   node gateway/gateway.mjs passwd 账号 [--data 管理员目录]                  重设密码
   node gateway/gateway.mjs remove 账号 [--data 管理员目录]                  删除账号（保留实例目录）
@@ -482,7 +483,7 @@ export function instance_key(data, name) {
  *   An http.Server that is not yet listening. Sessions are saved beside the account list, so a restart keeps them; a
  *   password reset, disabling or removing the account ends them.
  */
-export function create_gateway({ data, now = Date.now, max_failure_entries = MAX_FAILURE_ENTRIES }) {
+export function create_gateway({ data, now = Date.now, max_failure_entries = MAX_FAILURE_ENTRIES, trial_root = process.env.CODISCUSS_TRIAL_ROOT || '' }) {
   const sessions = load_sessions(data, now());
   const failures = new Map();
   // Drop expired failure records and bound the map size so unknown/rotating sources cannot exhaust memory.
@@ -570,10 +571,20 @@ export function create_gateway({ data, now = Date.now, max_failure_entries = MAX
     // The site asks this to tell a page opened through the entry from one opened at the instance itself.
     // It also names the account, so the site shows who is signed in when no display name was set (#5688).
     if (path === SESSION_PATH && request.method === 'GET') return account ? send_json(response, 200, { signed_in: true, account: account.name }) : send_json(response, 401, { error: '请先登录', code: 'entry_login' });
-    if (account) return forward(request, response, account.port, { protected: account.protected === true,
+    if (account) {
+      if (account.trial === true) {
+        if (account.trial_lease_id && trial_root) {
+          const gate = check_lease_request({ root: trial_root }, account.trial_lease_id, path, now());
+          if (!gate.allowed) return send_json(response, gate.status, { error: gate.error });
+        } else if (is_trial_path_blocked(path)) {
+          return send_json(response, 403, { error: 'trial_route_forbidden' });
+        }
+      }
+      return forward(request, response, account.port, { protected: account.protected === true,
       key: account.protected === true ? instance_key(data, account.name) : '',
       cloud_base: /^\/api\/rooms\/cloud-attachments\/[0-9a-f]{32}\/shares$/.test(path) && request.method === 'POST'
         ? hosted_cloud_base(data, entry_settings(data), account.name) : '' });
+    }
     const page = request.method === 'GET' && String(request.headers.accept || '').includes('text/html');
     // A page goes to the sign-in; the site's own requests are told so, and it goes there itself (#5688).
     return page ? send(response, 302, { Location: LOGIN_PATH }) : send_json(response, 401, { error: '请先登录', code: 'entry_login' });
@@ -758,7 +769,7 @@ export async function stop_entry(data) {
  * Serve the entry: claim the directory, record the control key, then listen. Every step that can fail comes before the
  * listening socket, so a failure leaves nothing serving when the claim is given up.
  */
-async function serve(data, host, port) {
+async function serve(data, host, port, trial_root = '') {
   const key = randomBytes(32).toString('hex');
   let listening = 0;
   const claim = await claim_entry(data, request => {
@@ -771,7 +782,7 @@ async function serve(data, host, port) {
   });
   try {
     write_json(join(data, ENTRY_KEY_FILE), { key });
-    const server = create_gateway({ data });
+    const server = create_gateway({ data, ...(trial_root ? { trial_root } : {}) });
     await new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, done); });
     listening = port;
   } catch (error) { claim.close(); throw error; }
@@ -779,7 +790,7 @@ async function serve(data, host, port) {
 
 async function main(args) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-    host: { type: 'string' }, port: { type: 'string' }, data: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    host: { type: 'string' }, port: { type: 'string' }, data: { type: 'string' }, 'trial-root': { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   const [command, name] = positionals;
   const data = data_home(values.data);
   const print = value => process.stdout.write(`${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}\n`);
@@ -787,7 +798,7 @@ async function main(args) {
   if (command === 'serve') {
     const host = values.host || '127.0.0.1', port = Number(values.port || DEFAULT_ENTRY_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('入口端口须为 1–65535 的整数');
-    await serve(data, host, port);
+    await serve(data, host, port, values['trial-root'] || '');
     return print(`入口已启动：http://${host}:${port}（管理员目录 ${data}）`);
   }
   if (command === 'list') return print(Object.entries(read_accounts(data)).map(([account, { port, disabled }]) =>

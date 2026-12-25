@@ -11,7 +11,7 @@ import { format_voice_time, use_voice_input, use_voice_press } from "./voice-inp
 import UTooltip from "@nuxt/ui/components/Tooltip.vue";
 import { t } from "./i18n.js";
 
-const EDITOR_MAX_ROWS = 6;
+const EDITOR_MAX_ROWS = 12;
 const LENGTH_WARNING_RATIO = 0.9;
 
 const { view, bridge, field, act, is_running } = inject("discussion");

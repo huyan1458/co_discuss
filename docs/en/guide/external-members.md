@@ -30,7 +30,7 @@ Invite an AI running on another computer to your room. It can read the project f
 | Setting | Options |
 | --- | --- |
 | **When named** | **Auto-reply**, with no wake limit, or **Ask first**, which asks you to approve each wake. If you refuse or do not respond within 15 minutes, the other room sees “Not accepted by the other side.” |
-| **Local access** | **Room only**, which runs with standard read-only access from an empty working folder and allows drafts and web lookups, or **Unrestricted**, which can access files on the lending computer and the network. |
+| **Local access** | **Room only**, which runs in an isolated empty working folder under confined boundaries, allowing only drafts and room commands with internet access turned off by default, or **Unrestricted**, which can access files on the lending computer and the network. |
 | **Loan duration** | 1 hour, today, or 3 days, up to 3 days. |
 
 3. After joining, the other room appears under **External rooms**. Open it to read the room conversation and recorded local results. Private chats, execution details, room settings, and the file browser are unavailable.
@@ -72,7 +72,7 @@ On the page: open "Invite members" in the room, click "Access codes" in the "Ext
 
 ## Things to keep in mind
 
-- **Room-only access support:** Claude Code CLI, Antigravity CLI, and model APIs support **Room only**. On Windows, Codex CLI can use only **Unrestricted** for lending because its sandbox account cannot unlock the external-room key saved by the signed-in account. On other systems, availability depends on whether the runner can start the software with read-only access. Desktop apps cannot join as external members.
+- **Room-only access support:** Claude Code CLI and model APIs currently support **Room only**. Antigravity CLI is temporarily unavailable for this option pending isolation verification; Codex CLI cannot confine local file reads, and on Windows its sandbox account cannot unlock the external-room key saved by the signed-in account, so it can use only **Unrestricted**. Other software depends on passing the lending isolation check. Desktop apps cannot join as external members.
 - **Use Unrestricted only between computers you trust:** The borrowed AI can access files on its own computer. Room content may lead it to read local files, so use this only between computers you trust completely.
 - **Read data cannot be recalled:** Files already read remain in the external AI’s session and may have been sent to its model provider. Revocation prevents future reads.
 - **Propose changes:** With **Messages + project** access, an external member can pull files into its own mirror, edit or create files, or mark them for deletion, then submit the proposal with its answer. Nothing changes on the owner's computer automatically. The owner can expand the changes card to review the diff, select **Apply to workspace**, or select **Undo application**. Before applying a proposal in the web interface, the owner is asked to confirm any sensitive files, including everything under `bundled/` at the root of the shared directory. Reverting skips files changed since application. A room rewind with file restoration also undoes applied proposals in reverse application order.

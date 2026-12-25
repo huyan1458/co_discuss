@@ -690,4 +690,72 @@ function register_acp_tests(test, AcpClient, AcpError, acp_events) {
     assert.ok(disconnected_error instanceof AcpError);
     await client.close();
   });
+
+  test('tool_call without name does not leak parameter-bearing title into on_activity or detail tool label', async () => {
+    const client_to_server = new PassThrough();
+    const server_to_client = new PassThrough();
+    const activities = [];
+    const details = [];
+
+    const client = new AcpClient({
+      stdin: client_to_server,
+      stdout: server_to_client,
+      on_activity: (phase, tool, call_id) => activities.push({ phase, tool, call_id }),
+      on_detail: item => details.push(item),
+    });
+
+    createInterface({ input: client_to_server, crlfDelay: Infinity }).on('line', line => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        server_to_client.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })}\n`);
+      } else if (msg.method === 'session/new') {
+        server_to_client.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'title-sess' } })}\n`);
+      } else if (msg.method === 'session/prompt') {
+        const frames = [
+          {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'title-sess',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'tc-read',
+                kind: 'read',
+                title: "Read 'C:\\Users\\example\\.codiscuss\\launches\\secret.json'",
+                status: 'in_progress',
+              },
+            },
+          },
+          {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'title-sess',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'tc-cmd-no-kind',
+                title: "Execute 'codiscuss.cmd message list --after 41145'",
+                status: 'in_progress',
+              },
+            },
+          },
+          { jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } },
+        ];
+        server_to_client.write(frames.map(item => `${JSON.stringify(item)}\n`).join(''));
+      }
+    });
+
+    await client.open_session({ kind: 'new', cwd: process.cwd() });
+    await client.prompt('check');
+    await client.close();
+
+    assert.deepEqual(activities, [
+      { phase: 'tool', tool: 'read', call_id: 'tc-read' },
+      { phase: 'tool', tool: 'tool', call_id: 'tc-cmd-no-kind' },
+    ]);
+    const read_detail = details.find(item => item.id === 'tool-tc-read');
+    assert.equal(read_detail?.tool, 'read');
+    assert.equal(read_detail?.title, "Read 'C:\\Users\\example\\.codiscuss\\launches\\secret.json'");
+  });
 }

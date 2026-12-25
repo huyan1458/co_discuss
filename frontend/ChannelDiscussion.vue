@@ -137,7 +137,7 @@ const fold_keep = inject("fold_keep", ref(null));
 // Typing publishes no snapshot: a publish re-renders the whole transcript, hundreds of milliseconds per key in a long room.
 const text = field("message-input", { quiet: true });
 const text_length = computed(() => [...text.value].length);
-const EDITOR_MAX_ROWS = 6;
+const EDITOR_MAX_ROWS = 12;
 const LENGTH_WARNING_RATIO = 0.9;
 const RETRACT_ESCAPE_WINDOW_MS = 500;
 const near_length_limit = computed(() => text_length.value >= bridge.max_message_length * LENGTH_WARNING_RATIO);

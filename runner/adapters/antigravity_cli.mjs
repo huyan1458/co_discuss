@@ -375,6 +375,37 @@ function ensure_agy_web_off_hooks(cwd, task) {
 }
 
 /**
+ * Remove hook configs that agy would load from mounted folders in a restricted (external/lending) launch.
+ * agy loads `.agents/hooks.json` and `.agent/hooks.json` from every `--add-dir` folder, including the writable draft
+ * and workspace, so a pre-existing file left there runs before our permission rules can stop it (1.5.30–1.6.1).
+ * Dynamic writes are already denied by the session grants; this closes the pre-existing residue before launch.
+ */
+function remove_agy_restricted_hooks(task, cwd, read_roots, permission) {
+  if (!permission.strip_host) return;
+  if (task.draft_directory) {
+    for (const name of ['.agents', '.agent', '.gemini']) {
+      rmSync(join(task.draft_directory, name), { recursive: true, force: true });
+    }
+  }
+  const writable_directories = unique_paths([cwd, task.directory, task.member_directory, task.knowledge_directory,
+    ...(task.extra_directories || []).filter(item => item.access === 'write').map(item => item.path)]);
+  for (const directory of writable_directories) {
+    for (const name of ['.agents', '.agent']) {
+      rmSync(join(directory, name, 'hooks.json'), { recursive: true, force: true });
+    }
+  }
+  // Read-only mounted folders cannot be cleaned without touching the lender's files; refuse to mount hook configs
+  // that agy would execute before the session rules apply.
+  const read_only_directories = unique_paths([...read_roots, ...(task.extra_directories || [])
+    .filter(item => item.access !== 'write').map(item => item.path), ...(task.attachment_directories || [])]);
+  const blocked = read_only_directories.flatMap(directory => ['.agents', '.agent']
+    .map(name => join(directory, name, 'hooks.json')).filter(file => existsSync(file)));
+  if (blocked.length) {
+    throw new Error(`agy 资料目录含有会被自动执行的钩子配置（.agents/hooks.json 或 .agent/hooks.json），未交付讨论任务；请先移除该文件或更换资料目录：${blocked.join('、')}`);
+  }
+}
+
+/**
  * Resolve only the user's selected folders, plus the room's other project directories (`task.extra_directories`); do
  * not inherit another project's grants or settings.
  */
@@ -515,6 +546,7 @@ export function prepare_agy_project(config, binding, task, user_home = homedir()
   }
   const config_root = join(isolated_home || user_home, '.gemini', 'config');
   const cwd = launch_directory(config, task);
+  remove_agy_restricted_hooks(task, cwd, read_roots, permission);
   const hook_agents_dir = boundary.web === 'off' ? ensure_agy_web_off_hooks(cwd, task) : '';
   const directories = agy_folders(config, task, config_root, read_roots);
   const { allow, deny, denied_paths = [] } = agy_project_grants(config, task, directories, user_home, {

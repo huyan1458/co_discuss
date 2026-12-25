@@ -1,20 +1,23 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import entry_worker from '../backend/entry_worker.mjs';
-import { add_account, create_gateway } from '../gateway/gateway.mjs';
+import { add_account, create_gateway, read_accounts } from '../gateway/gateway.mjs';
 import {
   DEFAULT_MAX_LEASES,
   check_lease_request,
   create_lease,
+  create_trial_limiter,
   is_trial_path_blocked,
   list_leases,
   register_lease_runtime,
   restore_all_expired,
   restore_lease,
+  trial_child_env,
 } from '../runner/trial_lease.mjs';
 
 function make_temp(t, prefix = 'codiscuss-trial-') {
@@ -31,24 +34,24 @@ function make_master_demo(base) {
   return dir;
 }
 
-test('concurrent trial leases honor default cap of 5 and isolate coupon-ledger copies', t => {
+test('concurrent trial leases honor default cap of 10 and isolate coupon-ledger copies', t => {
   const dir = make_temp(t);
   const master_demo = make_master_demo(dir);
   const config = { root: join(dir, 'trial'), master_demo };
-  assert.equal(DEFAULT_MAX_LEASES, 5);
+  assert.equal(DEFAULT_MAX_LEASES, 10);
 
   const created = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 10; i++) {
     const result = create_lease(config, { visitor_label: `v${i}`, now: 1_000 });
     assert.equal(result.ok, true);
     assert.equal(existsSync(join(result.lease.demo_dir, 'ledger.py')), true);
     assert.equal(existsSync(join(result.lease.demo_dir, '__pycache__')), false);
     created.push(result.lease);
   }
-  const sixth = create_lease(config, { visitor_label: 'v5', now: 1_000 });
-  assert.equal(sixth.ok, false);
-  assert.equal(sixth.status, 429);
-  assert.equal(sixth.error, 'trial_capacity_full');
+  const eleventh = create_lease(config, { visitor_label: 'v10', now: 1_000 });
+  assert.equal(eleventh.ok, false);
+  assert.equal(eleventh.status, 429);
+  assert.equal(eleventh.error, 'trial_capacity_full');
 
   // Mutating lease 0 must not affect lease 1 or master.
   writeFileSync(join(created[0].demo_dir, 'ledger.py'), 'MODIFIED', 'utf8');
@@ -129,6 +132,40 @@ test('expired lease rejects new requests and one-click restore cleans residue in
   assert.equal(report.showcase_restored, true);
 });
 
+test('restore refuses empty session_roots and UNC paths, and wrappers reuse lending primitives', async t => {
+  const dir = make_temp(t);
+  const master_demo = make_master_demo(dir);
+  const outside_file = join(dir, 'keep-me.jsonl');
+  writeFileSync(outside_file, '{"keep":true}\n', 'utf8');
+
+  const config = { root: join(dir, 'trial'), master_demo };
+  const { lease } = create_lease(config, { visitor_label: 'guard', now: 1_000 });
+  register_lease_runtime(config, lease.id, { cli_session: outside_file });
+  assert.throws(() => register_lease_runtime(config, lease.id, { cli_session: '\\\\server\\share\\file' }), /UNC/);
+
+  // Without session_roots whitelist, restore must NOT delete recorded session files.
+  const report = await restore_lease(config, lease.id, { now: 2_000 });
+  assert.equal(existsSync(outside_file), true);
+  assert.deepEqual(report.removed_sessions, []);
+  assert.deepEqual(report.skipped_sessions, [outside_file]);
+
+  // trial_child_env strips host secrets and redirects temp dirs to the lease folder.
+  const env = trial_child_env(lease, {
+    PATH: 'C:\\Windows\\System32',
+    OPENAI_API_KEY: 'sk-secret',
+    CODISCUSS_PANEL_KEY: 'panel-secret',
+  });
+  assert.equal(env.PATH, 'C:\\Windows\\System32');
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.CODISCUSS_PANEL_KEY, undefined);
+  assert.equal(env.TEMP, join(lease.base_dir, 'tmp'));
+
+  // create_trial_limiter enforces duration/attempt/reply limits.
+  const limiter = create_trial_limiter({ max_replies: 1, max_attempts: 2, max_minutes: 1, started_at: 1_000 });
+  assert.equal(limiter.check_before_attempt(0, 30_000).allowed, true);
+  assert.equal(limiter.check_before_attempt(0, 61_000).allowed, false);
+});
+
 test('restore_all_expired restores only expired leases', async t => {
   const dir = make_temp(t);
   const master_demo = make_master_demo(dir);
@@ -207,4 +244,62 @@ test('gateway caps login failure map entries and expires stale records', async t
   // Advancing past TTL expires remaining records too.
   clock += 11 * 60 * 1000;
   assert.equal(await attempt('198.51.100.2'), 401);
+});
+
+test('gateway enforces trial route blocking and lease expiry before forwarding to instance', async t => {
+  const dir = make_temp(t, 'codiscuss-gw-trial-');
+  const data = join(dir, '.codiscuss');
+  const trial_root = join(dir, 'trial');
+  const master_demo = make_master_demo(dir);
+  let clock = 10_000;
+  const { lease } = create_lease({ root: trial_root, master_demo }, { visitor_label: 'guest1', minutes: 1, now: clock });
+
+  const hits = [];
+  const instance = http.createServer((req, res) => {
+    hits.push(req.url);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  await new Promise(done => instance.listen(0, '127.0.0.1', done));
+  t.after(() => instance.close());
+
+  const guest = add_account(data, 'guest1', instance.address().port);
+  const accounts = read_accounts(data);
+  accounts.guest1.trial = true;
+  accounts.guest1.trial_lease_id = lease.id;
+  writeFileSync(join(data, 'gateway-accounts.json'), JSON.stringify(accounts, null, 2));
+
+  const gateway = create_gateway({ data, now: () => clock, trial_root });
+  await new Promise(done => gateway.listen(0, '127.0.0.1', done));
+  t.after(() => gateway.close());
+  const origin = `http://127.0.0.1:${gateway.address().port}`;
+
+  const login = await fetch(`${origin}/_entry/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ name: 'guest1', password: guest.password }),
+  });
+  assert.equal(login.status, 303);
+  const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+
+  // Core room route reaches the instance.
+  const ok_res = await fetch(`${origin}/api/rooms/abc`, { headers: { Cookie: cookie } });
+  assert.equal(ok_res.status, 200);
+  assert.deepEqual(hits, ['/api/rooms/abc']);
+
+  // Management routes are blocked right at the gateway and never hit the instance.
+  for (const blocked of ['/_panel', '/api/admin/users', '/api/local/keys', '/api/local/browse', '/api/local/git/clone', '/api/moss/status', '/api/experience/propose', '/api/services', '/api/analytics']) {
+    const res = await fetch(`${origin}${blocked}`, { headers: { Cookie: cookie } });
+    assert.equal(res.status, 403, `expected 403 for ${blocked}`);
+    assert.equal((await res.json()).error, 'trial_route_forbidden');
+  }
+  assert.deepEqual(hits, ['/api/rooms/abc']);
+
+  // Once the lease expires, even core routes are rejected before reaching the instance.
+  clock += 61_000;
+  const expired_res = await fetch(`${origin}/api/rooms/abc`, { headers: { Cookie: cookie } });
+  assert.equal(expired_res.status, 410);
+  assert.equal((await expired_res.json()).error, 'lease_expired');
+  assert.deepEqual(hits, ['/api/rooms/abc']);
 });

@@ -9,13 +9,21 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
-  cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const DEFAULT_MAX_LEASES = 5;
+import {
+  create_lease_limiter,
+  is_inside,
+  is_unc_path,
+  lending_child_env,
+  resolve_real,
+} from './adapters/lending.mjs';
+
+export const DEFAULT_MAX_LEASES = 10;
 export const DEFAULT_LEASE_MINUTES = 60;
 const LEASES_FILE = 'leases.json';
 const MASTER_DEMO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'demo', 'coupon-ledger');
@@ -86,9 +94,15 @@ export function is_trial_path_blocked(pathname) {
 
 /** Resolve trial storage paths from config or environment. */
 export function resolve_trial_config(config = {}) {
-  const root = resolve(config.root || process.env.CODISCUSS_TRIAL_ROOT || join(process.cwd(), '.trial-leases'));
-  const master_demo = resolve(config.master_demo || process.env.CODISCUSS_TRIAL_MASTER_DEMO || MASTER_DEMO_DIR);
-  const master_showcase = resolve(config.master_showcase || process.env.CODISCUSS_TRIAL_MASTER_SHOWCASE || MASTER_SHOWCASE_DIR);
+  const raw_root = config.root || process.env.CODISCUSS_TRIAL_ROOT || join(process.cwd(), '.trial-leases');
+  const raw_demo = config.master_demo || process.env.CODISCUSS_TRIAL_MASTER_DEMO || MASTER_DEMO_DIR;
+  const raw_showcase = config.master_showcase || process.env.CODISCUSS_TRIAL_MASTER_SHOWCASE || MASTER_SHOWCASE_DIR;
+  for (const [label, value] of [['root', raw_root], ['master_demo', raw_demo], ['master_showcase', raw_showcase]]) {
+    if (is_unc_path(value)) throw new Error(`${label} 不允许使用 UNC 网络路径：${value}`);
+  }
+  const root = resolve(raw_root);
+  const master_demo = resolve(raw_demo);
+  const master_showcase = resolve(raw_showcase);
   const raw_max = config.max_leases ?? process.env.CODISCUSS_TRIAL_MAX_LEASES ?? DEFAULT_MAX_LEASES;
   const max_leases = Number(raw_max);
   if (!Number.isInteger(max_leases) || max_leases < 1) {
@@ -123,9 +137,39 @@ function save_leases(root, leases) {
   write_json(leases_path(root), leases);
 }
 
-function is_inside(base, target) {
-  const rel = relative(resolve(base), resolve(target));
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+function strictly_inside(base, target) {
+  if (is_unc_path(base) || is_unc_path(target)) return false;
+  const real_base = resolve_real(base);
+  const real_target = resolve_real(target);
+  return real_target !== real_base && is_inside(real_base, real_target);
+}
+
+function assert_safe_lease_dir(parent_dir, target_dir, label) {
+  if (is_unc_path(parent_dir) || is_unc_path(target_dir)) {
+    throw new Error(`${label} 不允许使用 UNC 网络路径：${target_dir}`);
+  }
+  const stat = lstatSync(target_dir, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) {
+    throw new Error(`${label} 是符号链接/目录联接，拒绝删除：${target_dir}`);
+  }
+  if (!strictly_inside(parent_dir, target_dir)) {
+    throw new Error(`${label} 不在受控父目录内，拒绝删除：${target_dir}`);
+  }
+}
+
+/** Build a whitelisted child environment for trial CLI processes via lending.mjs. */
+export function trial_child_env(lease, base_env = process.env, { home_dir = '', extra = {} } = {}) {
+  const temp_dir = lease?.base_dir ? join(lease.base_dir, 'tmp') : '';
+  if (temp_dir) mkdirSync(temp_dir, { recursive: true });
+  return lending_child_env(base_env, { temp_dir, home_dir, extra });
+}
+
+/** Create a per-lease circuit breaker (replies, attempts, duration, web calls) via lending.mjs. */
+export function create_trial_limiter(options = {}) {
+  return create_lease_limiter({
+    max_minutes: options.max_minutes ?? DEFAULT_LEASE_MINUTES,
+    ...options,
+  });
 }
 
 function copy_master_demo(master_demo, target_dir) {
@@ -236,7 +280,9 @@ export function register_lease_runtime(config, lease_id, { room_id, cli_session,
   if (!lease) throw new Error(`租约不存在：${lease_id}`);
   if (room_id) lease.room_id = String(room_id);
   if (cli_session) {
-    const resolved = resolve(String(cli_session));
+    const raw = String(cli_session);
+    if (is_unc_path(raw)) throw new Error(`cli_session 不允许使用 UNC 网络路径：${raw}`);
+    const resolved = resolve(raw);
     if (!lease.cli_sessions.includes(resolved)) lease.cli_sessions.push(resolved);
   }
   if (Number.isInteger(pid) && pid > 0 && !lease.pids.includes(pid)) {
@@ -284,6 +330,7 @@ export async function restore_lease(config, lease_id, deps = {}) {
     cancelled: false,
     killed_pids: [],
     removed_sessions: [],
+    skipped_sessions: [],
     restored_workspace: false,
     showcase_restored: false,
   };
@@ -301,18 +348,38 @@ export async function restore_lease(config, lease_id, deps = {}) {
   }
 
   // Step 4: delete recorded CLI history session files/directories.
-  const session_roots = Array.isArray(deps.session_roots) ? deps.session_roots.map(p => resolve(p)) : [];
+  // Never allow an empty session_roots whitelist to delete arbitrary paths.
+  const session_roots = Array.isArray(deps.session_roots)
+    ? deps.session_roots.filter(p => typeof p === 'string' && p.trim() && !is_unc_path(p)).map(p => resolve(p))
+    : [];
   for (const session_path of lease.cli_sessions || []) {
+    if (is_unc_path(session_path) || session_roots.length === 0) {
+      report.skipped_sessions.push(session_path);
+      continue;
+    }
     const resolved = resolve(session_path);
-    const allowed = session_roots.length === 0 || session_roots.some(base => is_inside(base, resolved));
-    if (!allowed) continue;
+    const stat = lstatSync(resolved, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      report.skipped_sessions.push(resolved);
+      continue;
+    }
+    const allowed = session_roots.some(base => strictly_inside(base, resolved));
+    if (!allowed) {
+      report.skipped_sessions.push(resolved);
+      continue;
+    }
     if (existsSync(resolved)) {
       rmSync(resolved, { recursive: true, force: true });
       report.removed_sessions.push(resolved);
     }
   }
 
-  // Step 5: wipe trial workspace & room data, then restore fresh coupon-ledger from master.
+  // Step 5: verify real parent directory ownership before wiping workspace & room data,
+  // then restore a fresh coupon-ledger copy from master.
+  const leases_root = join(cfg.root, 'leases');
+  assert_safe_lease_dir(leases_root, lease.base_dir, 'lease.base_dir');
+  assert_safe_lease_dir(lease.base_dir, lease.workspace_dir, 'lease.workspace_dir');
+  assert_safe_lease_dir(lease.base_dir, lease.rooms_dir, 'lease.rooms_dir');
   rmSync(lease.workspace_dir, { recursive: true, force: true });
   rmSync(lease.rooms_dir, { recursive: true, force: true });
   mkdirSync(lease.rooms_dir, { recursive: true });
