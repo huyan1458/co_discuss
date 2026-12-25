@@ -2,6 +2,12 @@
 
 This changelog records major changes by npm package version. Entries before 0.5.0 cover selected milestones. The Chinese edition is available in `CHANGELOG.zh-CN.md`. The version number at the top left of the website links to the changelog.
 
+## 0.7.20 (2026-12-25 20:03)
+
+- Changed: Increased the composer auto-grow cap from 6 rows to 12 rows in rooms and the welcome view for easier long-form editing.
+- Fixed: Tightened hook cleanup and isolation checks for restricted external-member runs and cleaned up tool activity labels.
+- Fixed: Trial mode now enforces management-route blocks and lease expiry directly at the gateway entry.
+
 ## 0.7.19 (2026-12-25 13:38)
 
 - Changed: Upgraded Grok integration with finer permission routing and optional owner approval when requests exceed default rules.
